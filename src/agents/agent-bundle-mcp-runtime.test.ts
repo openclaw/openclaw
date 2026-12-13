@@ -427,7 +427,7 @@ async function stdioRuntime(
   return { ...files, runtime };
 }
 
-async function startSessionExpiryServer(stateful: boolean) {
+async function startSessionExpiryServer(stateful: boolean, invalidSession = false) {
   const state: {
     activeServerSessionId: string | undefined;
     initializeCount: number;
@@ -492,7 +492,9 @@ async function startSessionExpiryServer(stateful: boolean) {
           (stateful && (!sessionId || sessionId !== state.activeServerSessionId)) ||
           (!stateful && message.method === "tools/call")
         ) {
-          res.writeHead(404).end("Session not found");
+          res
+            .writeHead(invalidSession ? 400 : 404)
+            .end(invalidSession ? "invalid session" : "Session not found");
         } else if (message.method === "notifications/initialized") {
           res.writeHead(202).end();
         } else if (message.method === "tools/list") {
@@ -516,8 +518,8 @@ async function startSessionExpiryServer(stateful: boolean) {
   };
 }
 
-async function expiryRuntime(stateful: boolean) {
-  const server = await startSessionExpiryServer(stateful);
+async function expiryRuntime(stateful: boolean, invalidSession = false) {
+  const server = await startSessionExpiryServer(stateful, invalidSession);
   const name = stateful ? "stateful" : "stateless";
   const pending = getSessionRuntime(
     sessionParams(
@@ -905,7 +907,8 @@ describe("session MCP runtime", () => {
       notifyListChangedReleasePath: pathFor("notify.release"),
       exitOnListCall: 2,
     }));
-    expect((await runtime.getCatalog()).tools).toHaveLength(1);
+    // A call starts this session's own server; a cold listing alone would not keep one.
+    await expectHealthyCall(runtime, "child");
     await fs.writeFile(file("notify.release"), "release", "utf8");
     await withinTest(receipts.waitFor(logPath, "notify tools/list_changed"), signal);
     await fs.rm(file("notify.release"));
@@ -1120,14 +1123,14 @@ describe("session MCP runtime", () => {
       callToolJsonRpcError: true,
       callToolJsonRpcErrorCode: -32001,
     }));
-    await runtime.getCatalog();
+    // The first call starts this session's own server; its pid must survive the failures.
+    const call = () => runtime.callTool("responsive", "slow_tool", {});
+    await expect(call()).rejects.toThrow("tool request failed");
     const pid = await readPid(pidPath);
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      await expect(runtime.callTool("responsive", "slow_tool", {})).rejects.toThrow(
-        "tool request failed",
-      );
+    for (let attempt = 1; attempt < 3; attempt += 1) {
+      await expect(call()).rejects.toThrow("tool request failed");
     }
-    await expect(runtime.callTool("responsive", "slow_tool", {})).rejects.toThrow(
+    await expect(call()).rejects.toThrow(
       'bundle-mcp server "responsive" is paused after repeated tool failures',
     );
     expect(await readPid(pidPath)).toBe(pid);
@@ -1141,7 +1144,8 @@ describe("session MCP runtime", () => {
         pidPath: files.pidPath,
         hangToolCallsUntilRestartMarkerPath: files.file("first-server.marker"),
       }),
-      { server: { requestTimeoutMs: 500 } },
+      // One runtime's process lifecycle; shared catalog discovery is out of scope here.
+      { direct: true, server: { requestTimeoutMs: 500 } },
     );
     expect((await runtime.getCatalog()).tools).toHaveLength(1);
     const pid = await readPid(pidPath);
@@ -2159,6 +2163,34 @@ describe("disposeSession timeout", () => {
   );
 
   it(
+    "recycles a stateful HTTP session after an invalid-session rejection",
+    { timeout: 15_000 },
+    async () => {
+      const { runtime, state } = await expiryRuntime(true, true);
+      expect((await runtime.getCatalog()).tools).toHaveLength(1);
+      await expect(
+        runtime.callTool("stateful", "probe", { attempt: "before" }),
+      ).resolves.toMatchObject({
+        content: [{ type: "text", text: "recovered server-session-1" }],
+      });
+      state.activeServerSessionId = undefined;
+      await expect(runtime.callTool("stateful", "probe", { attempt: "expired" })).rejects.toThrow(
+        "invalid session",
+      );
+      await expect(
+        runtime.callTool("stateful", "probe", { attempt: "after" }),
+      ).resolves.toMatchObject({
+        content: [{ type: "text", text: "recovered server-session-2" }],
+      });
+      expect(state.callAttempts).toEqual([
+        { attempt: "before", sessionId: "server-session-1" },
+        { attempt: "expired", sessionId: "server-session-1" },
+        { attempt: "after", sessionId: "server-session-2" },
+      ]);
+    },
+  );
+
+  it(
     "keeps catalog recovery single-flight while another server is recycled",
     { timeout: 15_000 },
     async ({ signal }) => {
@@ -2391,4 +2423,3 @@ describe("disposeSession timeout", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

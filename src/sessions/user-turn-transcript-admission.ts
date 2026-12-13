@@ -41,6 +41,7 @@ type AdmissionOwner = {
   ) => PreparedSessionMentionInvitation | undefined;
   /** Producer input before transcript hooks, not an execution grant. */
   inputProvenance?: PersistedUserTurnMessage["provenance"];
+  inputSenderIsOwner?: boolean;
   requesterOrigin: () => RequesterOrigin | undefined;
   promptReactionSource?: UserTurnPromptReactionSource;
   pendingInput: () => SessionPendingInputReceipt | undefined;
@@ -70,6 +71,7 @@ export function registerUserTurnTranscriptAdmissionOwner(
   owner: Omit<
     AdmissionOwner,
     | "inputProvenance"
+    | "inputSenderIsOwner"
     | "captureSubmittedText"
     | "invalidateSubmittedText"
     | "declarePromptProjection"
@@ -80,6 +82,7 @@ export function registerUserTurnTranscriptAdmissionOwner(
       !source.message && source.input?.provenance
         ? structuredClone(source.input.provenance)
         : undefined,
+    inputSenderIsOwner: !source.message ? source.input?.senderIsOwner : undefined,
     captureSubmittedText(message: PersistedUserTurnMessage | undefined) {
       if (!message || owner.pendingInput() || owner.receipt()) {
         return;
@@ -110,6 +113,17 @@ export function getUserTurnTranscriptAdmissionOwner(
   recorder: UserTurnTranscriptRecorder,
 ): AdmissionOwner | undefined {
   return admissionOwners.get(recorder);
+}
+
+export function isDispatchedUserTurnFallback(attempt: {
+  fallbackActive?: boolean;
+  userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
+}): boolean {
+  return (
+    attempt.fallbackActive === true &&
+    attempt.userTurnTranscriptRecorder !== undefined &&
+    admissionOwners.get(attempt.userTurnTranscriptRecorder)?.sentToProvider() === true
+  );
 }
 
 // Invitation plans travel with the exact host-owned guard, never SDK append options.

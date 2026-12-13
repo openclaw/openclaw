@@ -33,7 +33,7 @@ import { createReplyOperation } from "../../sessions/session-controller.operatio
 import { getAttachedBackend } from "../../sessions/session-controller.state.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { getAdmittedRunDelegatedAuthority } from "../admitted-run-context.js";
-import * as beforeToolCall from "../agent-tools.before-tool-call.js";
+import * as beforeToolCall from "../agent-tools.before-tool-call.policy.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
 import { callGatewayTool } from "../tools/gateway.js";
 import { createCliEventHandlers } from "./execute-events.js";
@@ -391,7 +391,7 @@ describe("plugin-owned CLI native tool policy", () => {
   });
 
   it("fails closed when canonical policy returns a non-record rewrite", async () => {
-    vi.spyOn(beforeToolCall, "runBeforeToolCallHook").mockResolvedValueOnce({
+    vi.spyOn(beforeToolCall, "runBeforeToolCallHookForRun").mockResolvedValueOnce({
       blocked: false,
       params: "invalid",
     });

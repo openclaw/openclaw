@@ -6,10 +6,8 @@ import {
   logTypingFailure,
   resolveAckReaction,
   shouldAckReaction,
-  type StatusReactionController,
 } from "openclaw/plugin-sdk/channel-feedback";
 import {
-  buildChannelInboundEventContext,
   createChannelInboundDebouncer,
   resolveInboundDebounceMs,
   formatInboundEnvelope,
@@ -76,6 +74,7 @@ import { createSignalNativeReplyIdPlan } from "../native-reply.js";
 import { normalizeSignalMessagingTarget } from "../normalize.js";
 import { resolveSignalReactionLevel } from "../reaction-level.js";
 import { registerSignalReplyContext } from "../reply-authors.js";
+import { getSignalRuntime } from "../runtime.js";
 import { sendReactionSignal, type SignalReactionOpts } from "../send-reactions.js";
 import { sendMessageSignal, sendReadReceiptSignal, sendTypingSignal } from "../send.js";
 import { handleSignalDirectMessageAccess, resolveSignalAccessState } from "./access-policy.js";
@@ -99,6 +98,7 @@ import {
 import { renderSignalMentions, resolveSignalMentionDecision } from "./mentions.js";
 import {
   buildSignalReactionSystemEventText,
+  finalizeSignalStatusReaction,
   isSignalReactionMessage,
   resolveSignalReactionTargets,
   resolveSignalStatusReactionTimestamp,
@@ -110,18 +110,6 @@ type SignalInboundDebounceParams = Parameters<
 >[0];
 type SignalInboundFlushFactory = Parameters<SignalInboundDebounceParams["onFlush"]>[1];
 type SignalInboundFlush = ReturnType<SignalInboundDebounceParams["onFlush"]>;
-
-async function finalizeSignalStatusReaction(params: {
-  controller: StatusReactionController;
-  outcome: "done" | "error";
-}): Promise<void> {
-  if (params.outcome === "done") {
-    await params.controller.setDone();
-  } else {
-    await params.controller.setError();
-  }
-  await params.controller.restoreInitial();
-}
 
 export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDeps) {
   const readConfig = createRuntimeConfigReader(deps.cfg);
@@ -190,9 +178,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       entry.isBatched === true,
     );
     const media = await toInboundMediaFactsWithMetadata(history?.media ?? entry.media);
-    const ctxPayload = (
-      deps.channelRuntime?.inbound.buildContext ?? buildChannelInboundEventContext
-    )({
+    const ctxPayload = getSignalRuntime().channel.inbound.buildContext({
       channel: "signal",
       supplemental: {
         quote: entry.replyToBody
@@ -256,6 +242,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       extra: {
         GroupSubject: entry.isGroup ? (entry.groupName ?? undefined) : undefined,
         ReplyThreading: replyThreading,
+        CommandCancelledQueuedCount: entry.cancelledQueuedCount,
       },
     });
 
@@ -653,7 +640,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       }),
     onFlush: flushNormalSignalInboundEntries,
     onError: reportSignalInboundFlushError,
-    onCancel: pendingInboundRegistry.complete,
+    onCancel: pendingInboundRegistry.cancelled,
   });
   const { debouncer: controlDebouncer } = createChannelInboundDebouncer<SignalInboundEntry>({
     cfg: deps.cfg,
@@ -1136,7 +1123,8 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       turnAdoptionLifecycle,
       resolveChannelIngress,
     };
-    pendingInboundRegistry.cancelPendingOnAbort(entry, debouncer.cancelKey);
+    entry.cancelledQueuedCount =
+      pendingInboundRegistry.cancelPendingOnAbort(entry, debouncer.cancelKey) || undefined;
     // Normal and stateful turns stay on the existing ingress path so core session admission owns
     // queueing and lifecycle mutations; only the narrow safe set uses channel-level serialization.
     const inboundLane = resolveSignalControlLaneKey(deps.accountId, entry)
@@ -1160,4 +1148,3 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     }
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

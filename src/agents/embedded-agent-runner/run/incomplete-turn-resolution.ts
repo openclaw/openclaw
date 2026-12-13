@@ -1,5 +1,8 @@
 import { hasOnlyAssistantReasoningContent } from "@openclaw/ai/internal/shared";
-import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
+import {
+  isProviderRefusalAssistantError,
+  REASONING_DISABLED_ERROR_CODE,
+} from "@openclaw/llm-core/diagnostics";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
@@ -15,7 +18,6 @@ import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome
 import type { AuthProfileFailureReason } from "../../auth-profiles.js";
 import { formatUserFacingAssistantErrorText } from "../../embedded-agent-helpers/error-text.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-helpers/user-facing-text.js";
-import type { MessagingToolSend } from "../../embedded-agent-messaging.types.js";
 import { isToolAuthoredSourceReplyForAssistant } from "../../embedded-agent-tool-authored-source-reply.js";
 import { renderAssistantRequestFailureCopy } from "../../failover/assistant-request-failure-copy.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
@@ -85,6 +87,12 @@ export function resolveIncompleteTurnPayloadText(params: {
   const assistantState = classifyAssistantTurn({ ...params, payloadCount });
   const textToolCallAttempt = params.attempt.textToolCallAttempt === true;
   const assistant = assistantState.assistant;
+  // A formatted configuration error is not an answer, even when it is already a payload.
+  const reasoningDisabledFailure =
+    assistant?.stopReason === "error" &&
+    assistant.errorCode === REASONING_DISABLED_ERROR_CODE &&
+    !assistantState.visibleText &&
+    !assistant.content.some((block) => block.type === "toolCall");
   const completionAttempt = {
     ...params.attempt,
     messagingToolSourceReplyPayloads: params.attempt.messagingToolSourceReplyPayloads?.filter(
@@ -95,7 +103,7 @@ export function resolveIncompleteTurnPayloadText(params: {
   const hasTerminalOutput = hasAttemptTerminalState(completionAttempt);
   // Tool-use expects a post-tool continuation, so partial visible text completes
   // nothing. A length stop that did produce visible text is a partial answer and
-  // is delivered with a truncation notice instead. (#76477)
+  // is delivered with a truncation notice instead.
   const incompleteTerminalAssistant = isIncompleteTerminalAssistantTurn({
     hasAssistantVisibleText: payloadCount > 0,
     hasTerminalOutput,
@@ -103,7 +111,7 @@ export function resolveIncompleteTurnPayloadText(params: {
   });
   // Thinking payloads can count toward payloadCount but carry no user-visible
   // content; bypass the visible-text guard when thinking was the only output
-  // so that incomplete-turn stall detection fires below. (#89787, #91953)
+  // so that incomplete-turn stall detection fires below.
   const thinkingOnlyTerminal =
     payloadCount !== 0 &&
     params.attempt.keptAnswer === undefined &&
@@ -118,7 +126,8 @@ export function resolveIncompleteTurnPayloadText(params: {
     (payloadCount !== 0 &&
       !incompleteTerminalAssistant &&
       !thinkingOnlyTerminal &&
-      !textToolCallAttempt) ||
+      !textToolCallAttempt &&
+      !reasoningDisabledFailure) ||
     (params.aborted && params.externalAbort) ||
     params.timedOut ||
     params.attempt.clientToolCalls ||
@@ -209,14 +218,22 @@ export function resolveIncompleteTurnPayloadText(params: {
           code: failureFacts.code,
         }))
       : undefined);
-  const providerRefusalText =
-    assistant && isProviderRefusalAssistantError(assistant)
+  const assistantFailureText =
+    assistant &&
+    (isProviderRefusalAssistantError(assistant) || (!promptError && reasoningDisabledFailure))
       ? formatUserFacingAssistantErrorText(assistant, {
           cfg: params.terminalFailure?.runParams.config,
         })
       : undefined;
+  const suppressedReasoningText =
+    stopReason === "stop" &&
+    !assistantState.visibleText &&
+    !assistant?.content.some((block) => block.type === "toolCall") &&
+    assistant?.diagnostics?.some((entry) => entry.type === "reasoning_suppressed")
+      ? "The model returned only reasoning and no answer. Ask again, or turn off thinking for this model on its server."
+      : undefined;
   if (params.hadPotentialSideEffects || params.attempt.replayMetadata.hadPotentialSideEffects) {
-    const failureText = promptFailureText ?? providerRefusalText;
+    const failureText = promptFailureText ?? assistantFailureText ?? suppressedReasoningText;
     return failureText
       ? `${failureText} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`
       : MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT;
@@ -227,8 +244,8 @@ export function resolveIncompleteTurnPayloadText(params: {
   if (preflightFailureText !== undefined) {
     return preflightFailureText;
   }
-  if (providerRefusalText !== undefined) {
-    return providerRefusalText;
+  if (assistantFailureText !== undefined) {
+    return assistantFailureText;
   }
   const authFailure = params.terminalFailure;
   const reason = authFailure?.assistantProfileFailureReason;
@@ -247,6 +264,7 @@ export function resolveIncompleteTurnPayloadText(params: {
   }
   return (
     promptFailureText ??
+    suppressedReasoningText ??
     (stopReason === "length"
       ? "⚠️ The model reached its output token limit before generating an answer. Please try again."
       : MISSING_REPLY_NOTICE_TEXT)
@@ -285,26 +303,19 @@ export function shouldRetryMissingAssistantTurn(params: {
   );
 }
 
-/** Fields needed to determine whether a yielded turn already delivered or can continue. */
+/** Same-attempt evidence that unfinished work can still resume or complete. */
 interface YieldContinuationAttempt {
   clientToolCalls?: readonly unknown[];
   didSendDeterministicApprovalPrompt?: boolean;
-  successfulCronAdds?: number;
   acceptedSessionSpawns?: readonly AcceptedSessionSpawn[];
   runtimeContinuationStarted?: boolean;
   yieldMessageWaitRegistered?: boolean;
   yieldExecWakeArmed?: boolean;
-  messagingToolSentTexts?: readonly string[];
-  messagingToolSentMediaUrls?: readonly string[];
-  messagingToolSentTargets?: readonly MessagingToolSend[];
   toolMetas?: readonly { asyncStarted?: boolean }[];
-  yieldAcknowledgment?: string;
 }
 
 /** Same-attempt work that can resume execution or deliver its completion. */
 export function hasRunContinuationEvidence(attempt: YieldContinuationAttempt): boolean {
-  // Only same-attempt evidence is causal here. Session-wide active descendants may be
-  // stale or unrelated and must not suppress the diagnostic for this yielded turn.
   return (
     (attempt.clientToolCalls?.length ?? 0) > 0 ||
     attempt.didSendDeterministicApprovalPrompt === true ||
@@ -317,28 +328,11 @@ export function hasRunContinuationEvidence(attempt: YieldContinuationAttempt): b
   );
 }
 
-/**
- * A deliberate yield can also leave accepted work or already-sent output. A waiting
- * acknowledgment is kept only for an armed completion, so that wake is its continuation.
- */
-export function hasYieldContinuationEvidence(attempt: YieldContinuationAttempt): boolean {
-  return (
-    Boolean(attempt.yieldAcknowledgment?.trim()) ||
-    hasAcceptedSessionSpawn(attempt.acceptedSessionSpawns) ||
-    hasCommittedMessagingToolDeliveryEvidence(attempt) ||
-    (attempt.successfulCronAdds ?? 0) > 0 ||
-    hasRunContinuationEvidence(attempt)
-  );
-}
-
-export const YIELD_DIAGNOSTIC_TEXT =
-  "⚠️ Turn yielded without a continuation source. Send a message to resume.";
-
 export const TRUNCATED_REPLY_NOTICE_TEXT =
-  "⚠️ Reply truncated at the model's output token limit. The text above is partial — ask to continue it.";
+  "⚠️ This reply is incomplete because it reached the length limit. Ask the assistant to continue.";
 
 export const CUT_OFF_SUMMARY_NOTICE_TEXT =
-  "⚠️ The model was cut off at its output token limit, so the summary above was written afterwards without tools. Some work may be unfinished — check before relying on it.";
+  "⚠️ The model reached a length limit. The summary above was written afterwards without tools. Some work may be unfinished — check before relying on it.";
 
 /**
  * Marks replay invalid whenever the recorded attempt might not be safe to

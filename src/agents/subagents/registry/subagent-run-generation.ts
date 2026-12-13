@@ -40,6 +40,13 @@ export function getSubagentRunIdentity(entry: SubagentRunIdentity): string {
   ]);
 }
 
+export function isSameSubagentTask(
+  current: Pick<SubagentRunIdentity, "runId" | "taskRunId">,
+  expected: Pick<SubagentRunIdentity, "runId" | "taskRunId">,
+): boolean {
+  return (current.taskRunId ?? current.runId) === (expected.taskRunId ?? expected.runId);
+}
+
 export function isSameSubagentRun(
   current: SubagentRunIdentity | undefined | null,
   expected: SubagentRunIdentity | undefined | null,
@@ -48,7 +55,7 @@ export function isSameSubagentRun(
     current &&
     expected &&
     current.runId === expected.runId &&
-    (current.taskRunId ?? current.runId) === (expected.taskRunId ?? expected.runId) &&
+    isSameSubagentTask(current, expected) &&
     normalizeGeneration(current) === normalizeGeneration(expected) &&
     asFiniteNumber(current.createdAt) === asFiniteNumber(expected.createdAt) &&
     current.childSessionKey === expected.childSessionKey &&

@@ -31,6 +31,11 @@ export const sqliteTestSingletonPublications: ReadonlyMap<string, readonly symbo
     source("src/infra/device-pairing-publication.ts"),
     [Symbol.for("openclaw.devicePairingPublications")],
   ],
+  // A Gateway still unwinding after a timeout must not lend its retired store to the next file.
+  [
+    source("src/agents/session-placement-admission.ts"),
+    [Symbol.for("openclaw.sessionPlacementAdmissionState")],
+  ],
   [source("src/state/openclaw-state-db-cache.ts"), [stateKey]],
   [
     source("src/state/openclaw-state-db-snapshot-owner.ts"),

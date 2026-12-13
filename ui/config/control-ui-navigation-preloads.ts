@@ -26,6 +26,7 @@ const entries = {
   palette: ["components/command-palette.tsx"],
   "model-picker": ["pages/chat/components/chat-model-picker-panel.tsx"],
   "chat-next": [
+    "pages/chat/components/chat-composer-queue.tsx",
     "pages/chat/components/chat-effort-picker-panel.tsx",
     "pages/chat/components/chat-composer-plus-menu-content.tsx",
     "pages/chat/components/chat-header-panel-menu-content.tsx",

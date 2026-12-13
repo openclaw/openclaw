@@ -17,6 +17,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
+import { revokeSqliteDatabaseAdmissionsForPath } from "./sqlite-database-admission.js";
 import * as snapshotSource from "./sqlite-snapshot-source.js";
 import { verifyUpdateStateConsistency } from "./update-data-at-risk.js";
 import { describeRecordedDataAtRisk } from "./update-run-data-at-risk.js";
@@ -40,7 +41,9 @@ const verify = () =>
 function setStateUserVersion(version: number) {
   closeOpenClawStateDatabaseForTest();
   const { DatabaseSync } = requireNodeSqlite();
-  const database = new DatabaseSync(resolveOpenClawStateSqlitePath(process.env));
+  const databasePath = resolveOpenClawStateSqlitePath(process.env);
+  revokeSqliteDatabaseAdmissionsForPath(databasePath);
+  const database = new DatabaseSync(databasePath);
   try {
     database.exec(`PRAGMA user_version = ${version}`);
   } finally {

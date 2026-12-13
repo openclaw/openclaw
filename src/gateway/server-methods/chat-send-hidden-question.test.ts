@@ -91,9 +91,7 @@ it.each([
         provider: owner.run.provider,
         model: owner.run.model,
       });
-      const replaceQuestion = vi.fn(async (assertCurrent: () => void) => {
-        assertCurrent();
-      });
+      const replaceQuestion = vi.fn<() => void>();
       const queueMessage = vi.fn<Injection["queueMessage"]>(
         async (_text, options, assertCurrent) => {
           assertCurrent();

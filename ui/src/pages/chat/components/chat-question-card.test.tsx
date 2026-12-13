@@ -220,14 +220,14 @@ describe("shared question panel", () => {
     container.querySelector<HTMLButtonElement>('[role="radio"]')?.click();
     flush();
 
-    expect(container.querySelector(".chat-question-panel__prompt")?.textContent).toBe(
+    expect(container.querySelector(".chat-question-panel__prompt")?.textContent?.trim()).toBe(
       "Which extras should I include?",
     );
     expect(container.querySelector(".chat-question-panel__progress")?.textContent).toBe("2/2");
     expect(document.activeElement).toBe(container.querySelector(".chat-question-panel"));
     container.querySelector<HTMLButtonElement>(".chat-question-panel__back")?.click();
     flush();
-    expect(container.querySelector(".chat-question-panel__prompt")?.textContent).toBe(
+    expect(container.querySelector(".chat-question-panel__prompt")?.textContent?.trim()).toBe(
       "Where should I send it?",
     );
     container.querySelector<HTMLButtonElement>('[role="radio"]')?.click();
@@ -600,7 +600,7 @@ describe("shared question panel", () => {
     expect([...updated].map((radio) => radio.tabIndex)).toEqual([-1, 0]);
     expect(updated[1]?.getAttribute("aria-checked")).toBe("true");
     expect(document.activeElement).toBe(updated[1]);
-    expect(container.querySelector(".chat-question-panel__prompt")?.textContent).toBe(
+    expect(container.querySelector(".chat-question-panel__prompt")?.textContent?.trim()).toBe(
       "Which format should I use?",
     );
   });

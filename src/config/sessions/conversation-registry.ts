@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
+import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
 import {
   withOpenClawAgentDatabaseReadOnly,
   type OpenClawAgentReadOnlyDatabase,
@@ -33,6 +34,7 @@ import { captureSessionActorStorageOwner } from "./session-actor-storage-binding
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
 import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
 import { retainSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
+import { canonicalTelegramGeneralTopicAddress } from "./telegram-general-topic-identity.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
 const conversationAuthority = { assertCurrent() {}, authorize() {} };
@@ -597,9 +599,23 @@ export async function resolveCurrentConversationByDelivery(
   | { conversation?: ConversationRecord; ambiguous?: false }
   | { ambiguous: true; primaryToConfirm?: ConversationRecord }
 > {
+  const canonical = canonicalTelegramGeneralTopicAddress({
+    channel: address.channel,
+    kind: "group",
+    peerId: normalizeConversationPeerId(address.channel, address.target),
+    deliveryTarget: address.target,
+    threadId: address.threadId,
+  });
   const conversations = await readConversationsAsync(scope, {
     channel: address.channel,
-    deliveryAddress: address,
+    deliveryAddress: {
+      accountId: address.accountId,
+      targets:
+        canonical && canonical.deliveryTarget !== address.target
+          ? [address.target, canonical.deliveryTarget]
+          : [address.target],
+      threadId: address.threadId,
+    },
     currentBindingOnly: true,
   });
   const conversation = conversations[0];

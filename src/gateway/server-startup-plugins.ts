@@ -16,6 +16,7 @@ import {
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { getRegisteredEmbeddingProvider } from "../plugins/embedding-providers.js";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "../plugins/installed-plugin-index-install-records.js";
+import { pluginIndexWriteLeaseOptions } from "../plugins/plugin-lifecycle-lease-identity.js";
 import { loadPluginLookUpTable } from "../plugins/plugin-lookup-table.js";
 import {
   completePluginMetadataSnapshot,
@@ -73,6 +74,7 @@ export async function runGatewayPostReadyStartupMaintenance(params: {
             signal: params.signal,
             assertCurrent: () => params.signal.throwIfAborted(),
             processBound: true,
+            ...pluginIndexWriteLeaseOptions,
           },
           (lease) =>
             refreshPluginRegistryAfterConfigMutation({

@@ -3,18 +3,22 @@ import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interr
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import type { RunExit } from "../process/supervisor/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { captureExecRequestCancellation } from "./bash-process-control.js";
 import { getFinishedSession, getSession, waitForExecScope } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createRunExit } from "./bash-tools.exec-runtime.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import { waitForPendingBridgeSettlement } from "./code-mode-state.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import {
   createCodeModeHarness,
   resetCodeModeTestState,
   resultDetails,
+  testing,
 } from "./code-mode.test-support.js";
+import { SESSIONS_YIELD_ABORT_REASON } from "./embedded-agent-runner/run/attempt-sessions-yield.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
 import {
   createAgentRunDirectAbortError,
@@ -171,44 +175,99 @@ afterEach(async () => {
   await resetCodeModeTestState();
 });
 
-test("Send now joins foreground exec exit without aborting the run", async () => {
+test("a new message ends a foreground exec wait and leaves the command running", async () => {
   const owner = identity("steer-now", "agent:main:steer-now", "steer-now-session");
   const runAbort = new AbortController();
   const callAbort = new AbortController();
   const spawned = createDeferredCore();
   supervisorMockState.onSpawn = () => spawned.resolve();
-  supervisorMockState.holdCancellation = true;
   const tool = wrapToolWithAbortSignal(makeTool(owner, owner.sessionKey), runAbort.signal);
-  let settled = false;
-  const pending = tool
-    .execute("foreground", { ...command, awaitResults: true }, callAbort.signal)
-    .finally(() => {
-      settled = true;
-    });
-  const completed = expect(pending).resolves.toMatchObject({ details: { status: "completed" } });
+  const pending = tool.execute("foreground", { ...command, awaitResults: true }, callAbort.signal);
   try {
     await spawned.promise;
     callAbort.abort(new ToolInterruptedByUser());
-    await vi.waitFor(() => expect(supervisorMockState.cancelled).toHaveLength(1));
-    expect(settled).toBe(false);
+    const sessionId = runningSession(resultDetails(await pending));
     expect(runAbort.signal.aborted).toBe(false);
-    for (const finish of supervisorMockState.finish.values()) {
-      finish();
-    }
-    await completed;
-    await waitForExecScope(owner.sessionKey);
-    expect(getSession(supervisorMockState.cancelled[0]!)).toBeUndefined();
+    expect(supervisorMockState.cancelled).toEqual([]);
+    expect(getSession(sessionId)?.backgrounded).toBe(true);
   } finally {
     for (const finish of supervisorMockState.finish.values()) {
       finish();
     }
-    await completed;
+    await waitForExecScope(owner.sessionKey);
   }
 });
 
 test.each([
-  { owned: false, reason: "unowned", abort: createAgentRunDirectAbortError },
-  { owned: true, reason: "Stop", abort: createAgentRunDirectAbortError },
+  ["finish", SESSIONS_YIELD_ABORT_REASON],
+  ["request stop", SESSIONS_YIELD_ABORT_REASON],
+  ["call stop", createAgentRunDirectAbortError("rpc")],
+  ["handoff without process", SESSIONS_YIELD_ABORT_REASON],
+  ["caller copy of handoff", { ...SESSIONS_YIELD_ABORT_REASON }],
+] as const)("a parked pending exec handles %s", async (outcome, reason) => {
+  const owner = identity("parked-exec", "agent:main:parked-exec", "parked-exec-session");
+  const request = new AbortController();
+  const invocation = new AbortController();
+  await withExecRequestTurn({ identity: owner, abortSignal: request.signal }, async () => {
+    const spawned = createDeferredCore();
+    supervisorMockState.onSpawn = () => spawned.resolve();
+    const harness = createCodeModeHarness({ abortSignal: invocation.signal });
+    const tools = [...harness.tools, makeTool(owner, owner.sessionKey)];
+    if (outcome !== "handoff without process") {
+      tools.push(createProcessTool({ scopeKey: owner.sessionKey }));
+    }
+    applyCodeModeCatalog({ ...harness.ctx, tools });
+    const result = harness.tools[0]!.execute(
+      "park-command",
+      {
+        code: `const pending = exec(${JSON.stringify({ ...command, yieldMs: 15_000 })}); await yield_control(); return await pending;`,
+        awaitResults: false,
+      },
+      invocation.signal,
+    );
+    try {
+      await spawned.promise;
+      const parked = resultDetails(await result);
+      expect(parked.status).toBe("waiting");
+      const pending = testing.activeRuns.get(String(parked.runId))?.pending ?? [];
+      expect(pending.some((entry) => entry.method === "callValue" && !entry.settled)).toBe(true);
+      const sessionId = [...supervisorMockState.finish.keys()][0]!;
+      expect(getSession(sessionId)?.backgrounded).toBe(false);
+      invocation.abort(reason);
+      await waitForPendingBridgeSettlement(pending, {
+        kind: "draining",
+        requiredRequestIds: pending.map((entry) => entry.id),
+      });
+      if (outcome !== "finish" && outcome !== "request stop") {
+        expect(supervisorMockState.cancelled).toEqual([sessionId]);
+        await waitForExecScope(owner.sessionKey);
+        expect(getSession(sessionId)).toBeUndefined();
+        return;
+      }
+      expect(supervisorMockState.cancelled).toEqual([]);
+      expect(getSession(sessionId)?.backgrounded).toBe(true);
+      if (outcome === "request stop") {
+        request.abort(createAgentRunDirectAbortError("rpc"));
+      } else {
+        supervisorMockState.finish.get(sessionId)?.();
+      }
+      await waitForExecScope(owner.sessionKey);
+      expect(getFinishedSession(sessionId)?.exitReason).toBe(
+        outcome === "finish" ? "exit" : "manual-cancel",
+      );
+    } finally {
+      for (const finish of supervisorMockState.finish.values()) {
+        finish();
+      }
+      await result;
+      await waitForExecScope(owner.sessionKey);
+    }
+  });
+});
+
+test.each([
+  { owned: false, reason: "unowned", abort: () => createAgentRunDirectAbortError("rpc") },
+  { owned: true, reason: "Stop", abort: () => createAgentRunDirectAbortError("rpc") },
   { owned: true, reason: "restart", abort: createAgentRunRestartAbortError },
 ])("invocation disposal preserves yielded exec until request $reason", async ({ owned, abort }) => {
   vi.useFakeTimers();
@@ -299,3 +358,40 @@ test.each([false, true])(
     }
   },
 );
+
+test("access loss stops only the named person's independent service", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+  const sessionKey = "agent:main:service-access-loss";
+  const launch = async (runId: string, profileId: string) => {
+    const owner = {
+      ...identity(runId, sessionKey, "service-access-session"),
+      initiatingPersonalOperator: createTestOperatorAuthority({ profileId, scopes: [] }),
+    };
+    return withExecRequestTurn({ identity: owner }, () =>
+      yieldExec(
+        makeTool(owner, sessionKey),
+        runId,
+        { ...command, background: true },
+        new AbortController().signal,
+      ),
+    );
+  };
+  const selected = await launch("service-selected", "selected");
+  const unrelated = await launch("service-unrelated", "unrelated");
+  try {
+    expect(captureExecRequestCancellation({ runId: "service-selected" }).cancel()).toBe(false);
+    const stopped = captureExecRequestCancellation(
+      {},
+      (requester) => requester.initiatingPersonalOperator?.profileId === "selected",
+      { includeIndependentServices: true },
+    );
+    expect(stopped.cancel()).toBe(true);
+    await stopped.settle();
+    expect(supervisorMockState.cancelled).toEqual([selected]);
+    expect(getFinishedSession(selected)).toMatchObject({ exitReason: "manual-cancel" });
+    expect(getSession(unrelated)?.exited).toBe(false);
+  } finally {
+    await finishProcesses();
+    await waitForExecScope(sessionKey);
+  }
+});

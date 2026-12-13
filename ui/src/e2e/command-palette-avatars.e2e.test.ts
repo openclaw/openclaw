@@ -84,7 +84,7 @@ suite.define(() => {
         [
           message,
           { modifiers: ["ControlOrMeta"] },
-          "/chat/main/worker?message=message-0&transcript=fixture-0",
+          "/chat/main/worker?message=message-0&transcript=fixture-0#hit=entry",
         ],
       ] satisfies [typeof session, Parameters<typeof session.click>[0], string][]) {
         expect(await result.getAttribute("href")).toBe(destination);

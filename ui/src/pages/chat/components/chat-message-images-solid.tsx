@@ -8,7 +8,7 @@ import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { observeChatAttachmentViewport } from "./chat-attachment-viewport.ts";
-import { ImageFrame, type ImagePresentation } from "./chat-image-frame.tsx";
+import { ImageFrame, updateImagePreview, type ImagePresentation } from "./chat-image-frame.tsx";
 import {
   resolveChatImagePreviewSize,
   type ChatImagePreviewSize,
@@ -391,11 +391,12 @@ function createMessageImagePresentation(props: MessageImageProps) {
     source = image.url,
     retry = false,
   ) {
+    const variant = managedImageInlineVariant(image);
     const resource = resolveManagedImageResource(
       source,
       subscriptionOptions,
       image.artifactId,
-      managedImageInlineVariant(image),
+      variant,
       retry,
       previewWidth,
     );
@@ -404,10 +405,9 @@ function createMessageImagePresentation(props: MessageImageProps) {
     if (!subscriptionOptions?.onMediaChange && resource.pending) {
       observeStandalonePreview(resource.pending);
     }
-    return {
-      previewUrl: resource.value || undefined,
-      reason: resource.value === null ? t("chat.imageLightbox.loadFailed") : undefined,
-    };
+    return resource.value === null
+      ? { reason: t("chat.imageLightbox.loadFailed"), previewUnavailable: variant === "thumbnail" }
+      : { previewUrl: resource.value };
   }
 
   function observeStandalonePreview(pending: Promise<unknown>) {
@@ -447,30 +447,13 @@ function createMessageImagePresentation(props: MessageImageProps) {
         stop: () => listeners.forEach((stop) => stop()),
       };
     }
-    const attribute = (name: string, value: string | number | undefined) => {
-      if (value === undefined) {
-        element.removeAttribute(name);
-      } else if (element.getAttribute(name) !== String(value)) {
-        element.setAttribute(name, String(value));
-      }
-    };
-    attribute("alt", title);
-    // Local bytes and a mounted handoff must not wait for another viewport admission.
-    attribute(
-      "loading",
-      isInlineImageSource(url) || retainedImage?.status === "retaining" ? "eager" : "lazy",
+    updateImagePreview(
+      element,
+      url,
+      title,
+      knownImageSize(image),
+      retainedImage?.status === "retaining",
     );
-    attribute(
-      "srcset",
-      url.includes("&variant=thumbnail&width=")
-        ? `${url.replace(/&width=\d+/u, "&width=480")} 1x, ${url.replace(/&width=\d+/u, "&width=960")} 2x`
-        : undefined,
-    );
-    const dimensions = knownImageSize(image);
-    attribute("width", dimensions.width);
-    attribute("height", dimensions.height);
-    // Assigning even an unchanged src can restart a no-cache native request.
-    attribute("src", url);
     return element;
   }
 

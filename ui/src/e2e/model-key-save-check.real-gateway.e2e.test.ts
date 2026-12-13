@@ -161,7 +161,8 @@ async function open(route: string) {
   return url.href;
 }
 
-const SETTLED = /API key saved|Added|verified|rejected|failed|no access|overloaded|error/i;
+const SETTLED =
+  /API key saved|Added|verified|didn’t accept|rejected|failed|no access|overloaded|error/i;
 
 /** Saves through `save` and returns the settled text. */
 async function saveAndRead(scope: Locator, save: () => Promise<void>) {
@@ -197,12 +198,12 @@ suite.define(() => {
         };
         await expect.poll(() => status.textContent()).toBe("Ready");
         const failed = await replace("sk-synthetic-quota");
-        expect(failed).toContain("rate limit");
-        expect.soft(await status.textContent()).toBe("Rate limited");
+        expect(failed).toContain("API key saved, but the account couldn’t be used.");
+        expect.soft(await status.textContent()).toBe("Billing problem");
         await row.getByRole("button", { name: "Test access: OpenAI", exact: true }).click();
         await expect
           .poll(() => row.locator(".model-providers__probe-summary").textContent())
-          .toBe("Rate limited");
+          .toBe("Billing problem");
         await expect
           .poll(() =>
             row.getByRole("button", { name: "Test access: OpenAI", exact: true }).isEnabled(),
@@ -223,10 +224,10 @@ suite.define(() => {
             }),
           );
         }
-        expect.soft(await status.textContent()).toBe("Rate limited");
+        expect.soft(await status.textContent()).toBe("Billing problem");
         await row.locator("button.provider-row__summary").click();
         expect(await row.locator(".provider-row__detail").count()).toBe(0);
-        expect.soft(await status.textContent()).toBe("Rate limited");
+        expect.soft(await status.textContent()).toBe("Billing problem");
         await expandProvider(page, "openai");
         const recovered = await replace("sk-synthetic-good");
         expect(recovered).toContain("API key saved and verified.");
@@ -243,7 +244,7 @@ suite.define(() => {
         await waitForControlUiGatewayReady(page);
         const row = await expandProvider(page, "fixture");
         const enterKey = async (key: string) => {
-          const button = row.getByRole("button", { name: "Replace API key: Fixture", exact: true });
+          const button = row.getByRole("button", { name: "Replace API key: fixture", exact: true });
           if ((await button.count()) > 0) {
             await button.click();
           }
@@ -252,8 +253,8 @@ suite.define(() => {
         const save = () => row.getByRole("button", { name: "Save", exact: true }).click();
 
         for (const [key, role, reason] of [
-          ["sk-synthetic-revoked", "alert", /didn’t accept it\. Authentication failed\./u],
-          ["sk-synthetic-noaccess", "alert", /didn’t accept it\. Authentication failed\./u],
+          ["sk-synthetic-revoked", "alert", /didn’t accept this key/u],
+          ["sk-synthetic-noaccess", "alert", /didn’t accept this key/u],
           // A 5xx says nothing about the key, so it's reported as an unfinished check.
           [
             "sk-synthetic-servererror",
@@ -290,7 +291,7 @@ suite.define(() => {
         const added = await saveAndRead(form, () =>
           form.getByRole("button", { name: "Save provider", exact: true }).click(),
         );
-        expect(added).toMatch(/Authentication failed/u);
+        expect(added).toContain("Enter a different one.");
         expect(await form.isVisible()).toBe(true);
         expect(await form.getByRole("textbox", { name: "API key" }).isEditable()).toBe(true);
       },

@@ -1,4 +1,7 @@
-import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  asOptionalObjectRecord as readObjectRecord,
+  asOptionalRecord as readRecord,
+} from "@openclaw/normalization-core/record-coerce";
 import {
   isSilentAssistantTranscriptMessage,
   parseAssistantTextSignature,
@@ -11,9 +14,31 @@ import {
   truncateChatHistoryText,
 } from "./chat-display-projection.helpers.js";
 
+export function sanitizeAssistantPhasedContentBlocks(content: unknown[]): unknown[] {
+  const hasExplicitPhasedText = content.some((block) => {
+    const entry = readObjectRecord(block);
+    return (
+      entry && isAssistantTextContentType(entry.type) && parseAssistantTextSignature(entry)?.phase
+    );
+  });
+  if (!hasExplicitPhasedText) {
+    return content;
+  }
+  const filtered = content.filter((block) => {
+    const entry = readObjectRecord(block);
+    return (
+      !entry ||
+      !isAssistantTextContentType(entry.type) ||
+      parseAssistantTextSignature(entry)?.phase === "final_answer"
+    );
+  });
+  return filtered.length === content.length ? content : filtered;
+}
+
 export function projectAssistantCommentaryFallbacks(
   message: unknown,
   maxChars: number,
+  includeLineRanges = false,
 ): { fallbacks: unknown[]; message: unknown } {
   const entry = readRecord(message);
   if (
@@ -40,9 +65,14 @@ export function projectAssistantCommentaryFallbacks(
     content: Record<string, unknown>[];
     text: string[];
     sourceBlocks: unknown[];
+    startLine: number;
+    endLine: number;
   }> = [];
   const commentaryContent = new Set<unknown>();
   let projectedUnphasedText = false;
+  // The index joins nonblank display text blocks with a newline. Record the original
+  // line span before grouping, truncation, and stripping display directives.
+  let nextLine = 0;
   let group: (typeof groups)[number] | undefined;
   for (const block of entry.content) {
     const content = readRecord(block);
@@ -61,6 +91,14 @@ export function projectAssistantCommentaryFallbacks(
     }
     const signature = parseAssistantTextSignature(content);
     const text = typeof content.text === "string" ? content.text : "";
+    const hasText = Boolean(text.trim());
+    const startLine = nextLine;
+    if (includeLineRanges && hasText && transcriptId && commentaryBlocks.size) {
+      nextLine++;
+      for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) {
+        nextLine++;
+      }
+    }
     const providerItemId = signature?.id?.trim();
     const itemId = providerItemId || transcriptId;
     if (!commentaryBlocks.has(block) || !itemId) {
@@ -71,6 +109,8 @@ export function projectAssistantCommentaryFallbacks(
       group = {
         itemId,
         providerKeyed: Boolean(providerItemId),
+        startLine,
+        endLine: nextLine,
         content: [],
         text: [],
         sourceBlocks: [],
@@ -81,40 +121,44 @@ export function projectAssistantCommentaryFallbacks(
     if (signature?.phase !== "commentary") {
       group.sourceBlocks.push(block);
     }
-    if (text.trim()) {
+    if (hasText) {
+      group.endLine = nextLine;
       group.content.push({ type: "text", text });
       group.text.push(text);
     }
   }
-  const fallbacks = groups.flatMap(({ itemId, providerKeyed, content, text, sourceBlocks }) => {
-    const hasMedia = content.some((block) => block.type !== "text");
-    if (content.length === 0 || (!providerKeyed && !hasMedia)) {
-      return [];
-    }
-    for (const block of sourceBlocks) {
-      commentaryContent.add(block);
-      projectedUnphasedText ||= isAssistantTextContentType(readRecord(block)?.type);
-    }
-    const projected = truncateChatHistoryText(text.join("\n"), maxChars);
-    const projectedMeta = projected.truncated
-      ? markChatHistoryDisplayTruncated(transcriptMeta)
-      : transcriptMeta
-        ? { ...transcriptMeta }
-        : undefined;
-    return [
-      {
-        role: "assistant",
-        content,
-        ...(typeof entry.timestamp === "number" ? { timestamp: entry.timestamp } : {}),
-        openclawStreamFallback: {
-          replacementText: projected.text,
-          source: "segment",
-          itemId,
+  const fallbacks = groups.flatMap(
+    ({ itemId, providerKeyed, content, text, sourceBlocks, startLine, endLine }) => {
+      const hasMedia = content.some((block) => block.type !== "text");
+      if (content.length === 0 || (!providerKeyed && !hasMedia)) {
+        return [];
+      }
+      for (const block of sourceBlocks) {
+        commentaryContent.add(block);
+        projectedUnphasedText ||= isAssistantTextContentType(readRecord(block)?.type);
+      }
+      const projected = truncateChatHistoryText(text.join("\n"), maxChars);
+      const projectedMeta = projected.truncated
+        ? markChatHistoryDisplayTruncated(transcriptMeta)
+        : transcriptMeta
+          ? { ...transcriptMeta }
+          : undefined;
+      return [
+        {
+          role: "assistant",
+          content,
+          ...(typeof entry.timestamp === "number" ? { timestamp: entry.timestamp } : {}),
+          openclawStreamFallback: {
+            replacementText: projected.text,
+            source: "segment",
+            itemId,
+            ...(endLine > startLine ? { startLine, endLine } : {}),
+          },
+          ...(projectedMeta ? { __openclaw: projectedMeta } : {}),
         },
-        ...(projectedMeta ? { __openclaw: projectedMeta } : {}),
-      },
-    ];
-  });
+      ];
+    },
+  );
   if (commentaryContent.size === 0) {
     return { fallbacks, message };
   }

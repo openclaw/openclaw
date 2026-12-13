@@ -214,8 +214,6 @@ export function createSqliteWorkerLifecycle({
     // Slot listeners share this closure scope; never capture the opening admission in it.
     const { carrierUrl } = options;
     const databaseAdmissionCursor = createSqliteDatabaseAdmissionCursor();
-    // The Worker constructor inherits this exact synchronous snapshot.
-    captureSqliteDatabaseAdmissions(databaseAdmissionCursor);
     // Lean: one carrier per class is a logical endpoint; external databases stay isolated.
     // A broker that captured unqualified native close retires carriers by worker exit.
     const hostedKey =
@@ -226,6 +224,11 @@ export function createSqliteWorkerLifecycle({
       hostedKey !== "" &&
       explicitSqliteCloseReleasesNativeResources &&
       claimsSharedHostSlot(carrierUrl, hostedKey);
+    // A new Worker constructor inherits this exact synchronous snapshot. A hosted endpoint joins
+    // an isolate started earlier, so its first admission reply must carry every publication.
+    if (!hosted) {
+      captureSqliteDatabaseAdmissions(databaseAdmissionCursor);
+    }
     // Only native carriers inherit workerData. Hosted carriers bind the pool on open.
     const postgresPool = hosted ? undefined : createPostgresPoolEndpoints();
     const { worker, exited } = runInDetachedAsyncContext(() => ({

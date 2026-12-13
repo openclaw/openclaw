@@ -22,19 +22,29 @@ import { resolveDetailsSession } from "../chat-details-snapshot.ts";
 import type { ChatMobileHost } from "../chat-mobile-host.ts";
 import { projectSessionPeople } from "../chat-mobile-people.ts";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
-import { DesktopDetailsContent } from "./chat-details-content-presence.ts";
+import {
+  DesktopDetailsContent,
+  hasDesktopDetailsMachine,
+  hasKnownDesktopDetailsContent,
+} from "./chat-details-content-presence.ts";
 import { ChatDetailsDesktopContent } from "./chat-details-desktop-body.tsx";
 import { loadChatDetailsObservers } from "./chat-details-desktop-loader.ts";
 import {
   DETAILS_DESKTOP_INLINE_INSET,
   DETAILS_DOCK_MIN_WIDTH,
   DETAILS_WIDTH,
-  measureChatDetailsDockingWidth,
+  measureChatDetailsFrame,
+  chatDetailsResizeTargets,
+  observeChatDetailsDestination,
   positionChatDetails,
   type ChatDetailsElements,
 } from "./chat-details-geometry.ts";
 import { ChatDetailsLoading } from "./chat-details-loading.tsx";
 import type { DesktopDetailsObservers } from "./chat-details-observers.tsx";
+import {
+  ProcessDetailsReturnFocus,
+  type ProcessDetailsReturn,
+} from "./chat-details-process-return.tsx";
 import "../../../styles/chat/details.css";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
@@ -69,10 +79,16 @@ export type ChatDetailsViewProps = {
   contentPending?: boolean;
   conversationVisible?: boolean;
   conversationMain?: boolean;
+  emptySidebar?: boolean;
   externalTrigger?: boolean;
   triggerContent?: Element;
 };
-export type ChatDetails = { open(source: HTMLElement): void; close(): void };
+export type ChatDetails = {
+  open(source: HTMLElement): void;
+  close(): void;
+  focusReturnedProcess(instanceId: string, source: HTMLButtonElement): void;
+  focusTrigger(): void;
+};
 let nextId = 0;
 
 /** Pane-local adaptive presentation. Data and mutations remain with the pane. */
@@ -140,26 +156,15 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     setSections((count) => count + 1);
     return () => setSections((count) => count - 1);
   };
-  const knownContent = createMemo(() => {
-    if (!desktop()) {
-      return false;
-    }
-    const chat = props.chat;
-    const environment = !chat?.sessionFactsReady && chat?.cachedDetails?.environment;
-    return Boolean(
-      chat?.environment?.placement ||
-      chat?.progressCard ||
-      chat?.progressCardError === "access-denied" ||
-      (chat?.displayPullRequests ?? chat?.pullRequests)?.length ||
-      chat?.githubPublication?.result?.status === "published" ||
-      (observers()?.hasKnownContent() ??
-        // Two distinct identities establish a People section even before the viewer is known.
-        (projectSessionPeople(resolveDetailsSession(chat)).length > 1 ||
-          (environment
-            ? environment.worktree || environment.branch
-            : chat?.selectedSession?.worktree || chat?.detailsWorkspace?.branch))),
-    );
-  });
+  // Two distinct identities establish a People section even before the viewer is known.
+  const hasKnownPeople = createMemo(
+    () => projectSessionPeople(resolveDetailsSession(props.chat)).length > 1,
+    { lazy: true },
+  );
+  const observedPresence = () => observers()?.hasKnownContent();
+  const knownContent = createMemo(
+    () => desktop() && hasKnownDesktopDetailsContent(props.chat, hasKnownPeople, observedPresence),
+  );
   const available = () =>
     !desktop() || knownContent() || observers()?.hasContent() || sections() > 0;
   // Discovery stays active when it alone found the current rows.
@@ -181,7 +186,13 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   const [sessionOpened] = createSignal<boolean>(
     (previous) =>
       previous ||
-      (opened() && (!props.contentPending || cachedReady() || intent() === "open" || !desktop())),
+      (opened() &&
+        (!props.contentPending ||
+          cachedReady() ||
+          intent() === "open" ||
+          !desktop() ||
+          hasDesktopDetailsMachine(props.chat) ||
+          hasKnownPeople())),
   );
   const [discoveryAdmitted, setDiscoveryAdmitted] = createSignal<boolean>(
     (previous) =>
@@ -196,6 +207,31 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   const panelId = `chat-details-${++nextId}`;
   let panel!: HTMLDivElement;
   let trigger!: HTMLButtonElement;
+  const [processReturn, setProcessReturn] = createSignal<ProcessDetailsReturn>();
+  const focusReturnedProcess = (instanceId: string, source: HTMLButtonElement) => {
+    const document = source.ownerDocument;
+    if (document.activeElement !== source) {
+      return;
+    }
+    const initialPresentation = presentation();
+    const request: ProcessDetailsReturn = {
+      instanceId,
+      focus: (target) => {
+        if (processReturn() !== request || presentation() !== initialPresentation || !opened()) {
+          return;
+        }
+        if (
+          !target.disabled &&
+          panel.contains(target) &&
+          (document.activeElement === document.body || document.activeElement === source)
+        ) {
+          setProcessReturn(undefined);
+          target.focus({ preventScroll: true });
+        }
+      },
+    };
+    setProcessReturn(request);
+  };
   let opener: { presentation: ReturnType<typeof presentation>; element: HTMLElement } | undefined;
   const focusSource = (
     mobile: boolean,
@@ -246,7 +282,23 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       parent.append(surface);
     }
   };
-  const position = (layout: ReturnType<typeof readLayout>) => {
+  const publishDockingWidth = (dockingWidth: number, presented: boolean, isDesktop: boolean) => {
+    const wide = dockingWidth >= DETAILS_DOCK_MIN_WIDTH;
+    if (presented && dockingWidth > 0 && !wide) {
+      entrancePending = false;
+    }
+    setWideEnough(wide);
+    if (isDesktop && props.dockingLayout) {
+      props.chat?.onDetailsSnapshot?.({
+        docking: { layout: props.dockingLayout, wide: canDock(wide) },
+      });
+    }
+  };
+  const position = (
+    layout: ReturnType<typeof readLayout>,
+    entries?: ResizeObserverEntry[],
+    sideTransition = false,
+  ) => {
     const [
       currentPresentation,
       open,
@@ -264,34 +316,41 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       return;
     }
     const { pane, frame } = elements ?? {};
-    const bounds = (
-      mobile ? (pane ?? frame) : conversationVisible ? frame : (pane ?? host)
-    )?.getBoundingClientRect();
-    if (!panel || !bounds) {
+    // With no inspector or side surface, the pane is the conversation's destination.
+    // Read its delivered border box, not a DOMRect during the parent's DOM commit.
+    if (
+      isDesktop &&
+      !open &&
+      !layout[14] &&
+      conversationVisible &&
+      props.emptySidebar &&
+      pane &&
+      frame &&
+      !sideTransition &&
+      !frame.style.getPropertyValue("--chat-details-frame-width")
+    ) {
+      const size = entries?.find((entry) => entry.target === pane)?.borderBoxSize[0];
+      if (size) {
+        publishDockingWidth(size.inlineSize, presented, true);
+      }
       return;
     }
-    const dockingWidth = measureChatDetailsDockingWidth(bounds, isDesktop, pane, frame);
-    if (isDesktop) {
-      frame?.style.setProperty("--chat-details-frame-width", `${dockingWidth}px`);
+    const geometry = measureChatDetailsFrame({
+      pane,
+      frame,
+      host,
+      mobile,
+      conversationVisible,
+      isDesktop,
+    });
+    if (!panel || !geometry) {
+      return;
     }
-    const wide = dockingWidth >= DETAILS_DOCK_MIN_WIDTH;
-    // A visible narrow pane has already settled; a later resize is not its entrance.
-    if (presented && dockingWidth > 0 && !wide) {
-      entrancePending = false;
-    }
-    setWideEnough(wide);
-    if (isDesktop && props.dockingLayout) {
-      // Hidden conversation widths must not prewarm a closed destination.
-      props.chat?.onDetailsSnapshot?.({
-        docking: { layout: props.dockingLayout, wide: canDock(wide) },
-      });
-    }
+    const { bounds, dockingWidth } = geometry;
+    publishDockingWidth(dockingWidth, presented, isDesktop);
     if (!open) {
       return;
     }
-    const footerBounds = conversationVisible
-      ? elements?.footer?.getBoundingClientRect()
-      : undefined;
     positionChatDetails(
       panel,
       bounds,
@@ -299,7 +358,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       mobile,
       conversationVisible,
       elements,
-      footerBounds,
       docked,
       () => focusSource(mobile, externalTrigger, currentPresentation),
     );
@@ -311,6 +369,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     }
   };
   const close = (restoreFocus = false, manual = false) => {
+    setProcessReturn(undefined);
     if (props.mobileHost) {
       props.mobileHost.close();
       return;
@@ -337,6 +396,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     if (!isPresented()) {
       return;
     }
+    setProcessReturn(undefined);
     opener = { presentation: presentation(), element: source };
     panel.toggleAttribute("data-instant", source.matches(":focus-visible"));
     if (props.mobileHost) {
@@ -351,8 +411,15 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     return path.includes(host) || path.includes(panel);
   };
   const outside = (event: Event) => {
+    if (processReturn()) {
+      setProcessReturn(undefined);
+    }
     if (!ownsEvent(event)) {
       detailsFocus = undefined;
+      // Closing Details here would move the adjacent notice before its button receives the click.
+      if (event.target instanceof Element && event.target.closest(".app-toast-lane--top-right")) {
+        return;
+      }
       if (opened() && !props.mobileHost && !docked()) {
         panel.removeAttribute("data-instant");
         close();
@@ -461,38 +528,31 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       }
     }
   });
-  const reposition = () => {
+  const reposition = (entries?: ResizeObserverEntry[], sideTransition = false) => {
     const layout = readLayout();
     mountSurface(layout);
-    position(layout);
+    position(layout, entries, sideTransition);
   };
   // Parent snapshots may change while these native observation targets stay the same.
-  const resizeTargets = createMemo(
-    () =>
-      [
-        props.elements?.pane,
-        props.elements?.header,
-        props.elements?.frame,
-        props.elements?.footer,
-        props.elements?.getComposerInput?.(),
-      ].filter((element): element is HTMLElement => Boolean(element)),
-    {
-      lazy: true,
-      equals: (before, after) =>
-        before.length === after.length &&
-        before.every((element, index) => element === after[index]),
-    },
-  );
-  createResizeObserver(resizeTargets, reposition);
+  const resizeTargets = createMemo(() => chatDetailsResizeTargets(props.elements), {
+    lazy: true,
+    equals: (before, after) =>
+      before.length === after.length && before.every((element, index) => element === after[index]),
+  });
+  createResizeObserver(resizeTargets, (entries) => reposition(entries));
   onSettled(() => {
-    props.setRef({ open: openFrom, close: () => close(true) });
+    props.setRef({
+      open: openFrom,
+      close: () => close(true),
+      focusReturnedProcess,
+      focusTrigger: () =>
+        focusSource(props.mobile, props.externalTrigger ?? false)?.focus({ preventScroll: true }),
+    });
     const pane = layoutElements()?.pane;
-    // The pane publishes target geometry in its class/style before CSS starts
-    // interpolating. ResizeObserver remains responsible for actual placement.
-    const layout = new MutationObserver(reposition);
-    if (pane && desktop()) {
-      layout.observe(pane, { attributes: true, attributeFilter: ["class", "style"] });
-    }
+    const stopLayout = observeChatDetailsDestination(
+      pane && desktop() ? pane : undefined,
+      (sideTransition) => reposition(undefined, sideTransition),
+    );
     const initialLayout = readLayout();
     mountSurface(initialLayout);
     // Open surfaces already measured in the presentation effect. Closed ones
@@ -500,10 +560,20 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     if (!initialLayout[1]) {
       position(initialLayout);
     }
+    const repositionViewport = () => {
+      // The closed desktop inspector uses pane size and the side-panel destination,
+      // both observed above. Viewport offsets position only a visible surface.
+      if (!desktop() || opened()) {
+        reposition();
+      }
+    };
     const stop = [
-      listen(window, "resize", reposition),
+      listen(window, "resize", repositionViewport),
       listen(document, "pointerdown", outside),
       listen(document, "focusin", (event) => {
+        if (processReturn()) {
+          setProcessReturn(undefined);
+        }
         detailsFocus = ownsEvent(event) ? presentation() : undefined;
       }),
       // Child overlays consume Escape before the inspector.
@@ -514,14 +584,14 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       }),
       ...(window.visualViewport
         ? [
-            listen(window.visualViewport, "resize", reposition),
-            listen(window.visualViewport, "scroll", reposition),
+            listen(window.visualViewport, "resize", repositionViewport),
+            listen(window.visualViewport, "scroll", repositionViewport),
           ]
         : []),
     ];
     return () => {
       props.setRef(undefined);
-      layout.disconnect();
+      stopLayout();
       stop.forEach((dispose) => dispose());
       hide();
       const frame = props.elements?.frame;
@@ -566,7 +636,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
               }
             };
             if (typeof requestIdleCallback === "function") {
-              const id = requestIdleCallback(start);
+              const id = requestIdleCallback(start, { timeout: 1500 });
               return () => cancelIdleCallback(id);
             }
             const timer = setTimeout(start, 1500);
@@ -645,13 +715,15 @@ export function ChatDetails(props: ChatDetailsViewProps) {
                     fallback={
                       <>
                         <SessionContent>
-                          <ChatDetailsSession
-                            props={props.chat}
-                            presented={isPresented() && opened()}
-                            dismissed={
-                              props.mobileHost ? !props.mobileHost.open : intent() === "closed"
-                            }
-                          />
+                          <ProcessDetailsReturnFocus value={processReturn}>
+                            <ChatDetailsSession
+                              props={props.chat}
+                              presented={isPresented() && opened()}
+                              dismissed={
+                                props.mobileHost ? !props.mobileHost.open : intent() === "closed"
+                              }
+                            />
+                          </ProcessDetailsReturnFocus>
                         </SessionContent>
                         <Show
                           when={props.chat?.progressCard || props.chat?.progressCardInitialLoading}
@@ -673,12 +745,14 @@ export function ChatDetails(props: ChatDetailsViewProps) {
                     <Show when={presentation()} keyed>
                       {(_identity) => (
                         <SessionContent>
-                          <ChatDetailsMobileHostContent
-                            details={props.chat!}
-                            host={props.mobileHost!}
-                            bindings={props.mobileBindings}
-                            presented={isPresented() && opened()}
-                          />
+                          <ProcessDetailsReturnFocus value={processReturn}>
+                            <ChatDetailsMobileHostContent
+                              details={props.chat!}
+                              host={props.mobileHost!}
+                              bindings={props.mobileBindings}
+                              presented={isPresented() && opened()}
+                            />
+                          </ProcessDetailsReturnFocus>
                         </SessionContent>
                       )}
                     </Show>
@@ -687,18 +761,20 @@ export function ChatDetails(props: ChatDetailsViewProps) {
               >
                 <Show when={sessionOpened()}>
                   <DesktopDetailsContent value={retainSection}>
-                    <ChatDetailsDesktopContent
-                      observers={observers}
-                      observing={observeDesktop()}
-                      chat={props.chat}
-                      presented={isPresented() && opened()}
-                      dismissed={intent() === "closed"}
-                      cachedReady={cachedReady()}
-                      progressMenuRef={(menu) => {
-                        progressMenu = menu;
-                      }}
-                      onHideProgress={hideProgress}
-                    />
+                    <ProcessDetailsReturnFocus value={processReturn}>
+                      <ChatDetailsDesktopContent
+                        observers={observers}
+                        observing={observeDesktop()}
+                        chat={props.chat}
+                        presented={isPresented() && opened()}
+                        dismissed={intent() === "closed"}
+                        cachedReady={cachedReady()}
+                        progressMenuRef={(menu) => {
+                          progressMenu = menu;
+                        }}
+                        onHideProgress={hideProgress}
+                      />
+                    </ProcessDetailsReturnFocus>
                   </DesktopDetailsContent>
                 </Show>
               </Show>

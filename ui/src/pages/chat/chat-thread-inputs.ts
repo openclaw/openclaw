@@ -2,6 +2,7 @@ import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type { PendingInputDisplayOptions } from "./chat-pending-input-display.ts";
 import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
 import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "./chat-progress.ts";
 import {
@@ -25,12 +26,10 @@ type InputBlock = {
 
 export type ChatInputOrderState = { keys: string[] };
 
-export type ChatInputPlacementProps = {
+export type ChatInputPlacementProps = PendingInputDisplayOptions & {
   queue?: ChatQueueItem[];
   initialTurnId?: string;
   pendingInputs?: ChatPendingInputsPage["items"];
-  workspaceSyncPendingRunIds?: readonly string[];
-  workerSetupPending?: boolean;
 };
 
 /** Canonical history, accepted custody, then local delivery are representations of one input. */
@@ -50,18 +49,22 @@ export function placeChatInputs(
   );
   const historicalKeys = new Set<string>();
   const pendingKeys = new Set<string>();
+  const unstartedRunIds = new Set<string>();
   const blocks: InputBlock[] = [];
   let activeInputKey: string | undefined;
   let previousStoppedKey: string | undefined;
   for (const input of pendingInputs) {
-    const inputItems = buildPendingInputItems(
-      [input],
-      props.workspaceSyncPendingRunIds,
-      props.workerSetupPending,
-    );
+    const inputItems = buildPendingInputItems([input], props);
     const first = inputItems[0];
     if (!first) {
       continue;
+    }
+    if (
+      input.state === "cancelled" &&
+      input.runId &&
+      inputItems.some((item) => item.kind === "notice" && item.retiredPendingInput)
+    ) {
+      unstartedRunIds.add(input.runId);
     }
     for (const item of inputItems) {
       hideSearchMiss(input.message, item.key);
@@ -83,6 +86,16 @@ export function placeChatInputs(
       historicalKeys.add(item.key);
     }
     previousStoppedKey = inputItems.at(-1)!.key;
+  }
+  // Unconsumed input needs the existing resend/dismiss notice, not a continuation
+  // of history that never received it. Keep the durable run diagnostic in storage.
+  if (unstartedRunIds.size > 0) {
+    for (let index = items.length - 1; index >= 0; index--) {
+      const item = items[index]!;
+      if (item.kind === "notice" && item.runError && unstartedRunIds.has(item.runError.runId)) {
+        items.splice(index, 1);
+      }
+    }
   }
 
   const acceptedBlocks = new Map(

@@ -9,7 +9,14 @@ openclaw-browser-panel {
     bottom: var(--oc-terminal-reserve-bottom, 0px);
   }
   .bp--right {
-    top: var(--shell-topbar-height, 0);
+    /* Keep the full Browser header below the desktop caption buttons. */
+    top: max(
+      var(--shell-topbar-height, 0px),
+      min(
+        var(--openclaw-native-window-controls-width, 0px),
+        var(--openclaw-native-titlebar-height, 0px)
+      )
+    );
     right: var(--oc-terminal-reserve-right, 0px);
     bottom: var(--oc-terminal-reserve-bottom, 0px);
   }
@@ -307,6 +314,25 @@ openclaw-browser-panel {
   .bp-stage {
     position: relative;
     width: 100%;
+  }
+  .bp-select-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+  }
+  .bp-select-list {
+    position: absolute;
+    left: clamp(0px, var(--bp-select-x), max(0px, 100% - 16rem));
+    top: clamp(0px, var(--bp-select-y), max(0px, 100% - 12rem));
+    box-sizing: border-box;
+    width: min(16rem, 100%);
+    max-height: min(12rem, 100%);
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
   }
   .bp-stage--native {
     flex: 1 1 auto;

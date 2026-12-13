@@ -216,7 +216,10 @@ export async function reconcileDurableSubagentKillIntent(params: {
         };
         const hasLiveRunContext = Boolean(getAgentRunContext(params.runId));
         const active = capture.operations.some((operation) => !operation.result);
-        const stopped = cancelCapturedSessionControllerSource(capture, { assertCurrent });
+        const stopped = cancelCapturedSessionControllerSource(capture, {
+          assertCurrent,
+          cause: "subagent-kill",
+        });
         assertCurrent();
         const aborted = stopped.activeCancelled > 0;
         const queuedInputsSettled = await waitForSessionControllerSettlement(

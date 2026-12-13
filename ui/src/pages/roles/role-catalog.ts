@@ -78,15 +78,18 @@ export function participantTools(definition: RoleDefinition): readonly string[] 
   return invitedTools ?? [...new Set([...DEFAULT_PARTICIPANT_TOOLS, ...(invitedAlsoAllow ?? [])])];
 }
 
+/** Session access where an invitation ceiling applies: everywhere for invited, member sessions otherwise. */
+export function acceptsInvitations(others: SessionsOthers): boolean {
+  return others === "invited" || others === "view" || others === "suggest";
+}
+
 /** Drops fields the Gateway would reject for the chosen session access. */
 export function normalizeRoleDefinition(definition: RoleDefinition): RoleDefinition {
   const sessions = { ...definition.sessions };
-  if (sessions.others !== "invited") {
+  if (!acceptsInvitations(sessions.others)) {
     delete sessions.maxInvitedAccess;
-    delete sessions.invitedPermission;
-    delete sessions.invitedTools;
-    delete sessions.invitedAlsoAllow;
-  } else if (sessions.maxInvitedAccess !== "send") {
+  }
+  if (sessions.maxInvitedAccess !== "send") {
     delete sessions.invitedPermission;
     delete sessions.invitedTools;
     delete sessions.invitedAlsoAllow;

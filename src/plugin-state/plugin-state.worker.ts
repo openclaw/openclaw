@@ -51,10 +51,8 @@ import {
   listPluginStateEntriesInKeyRange,
   lookupPluginStateEntries,
 } from "./plugin-state-store.reads.js";
-import {
-  readPluginStateRetention,
-  registerPluginStateEntry,
-} from "./plugin-state-store.retention.js";
+import { replacePluginStateNamespace } from "./plugin-state-store.replacement.worker.js";
+import { registerPluginStateEntry } from "./plugin-state-store.retention.js";
 import type {
   PluginStateOperationDefinitions,
   PluginStateOperationHandler,
@@ -369,6 +367,21 @@ export function executePluginStateCommand(
     );
   }
   try {
+    if (command.type === "pluginState.observe" && isPostgresSqlConnection(database.db)) {
+      // Observe has no postimage. Keep its authority checks and identity, while letting
+      // PostgreSQL read the committed row without taking the shared advisory writer lock.
+      admit("transaction");
+      return ok(
+        runSqliteReadSnapshotSync(database.db, () => {
+          const source = captureOpenClawStateDatabaseReadAdmission(database.path);
+          source.assertCurrent();
+          const result = observePluginStateEntry(database, command.input, source.identity.key);
+          source.assertCurrent();
+          admit("commit");
+          return result;
+        }),
+      );
+    }
     if (command.type === "pluginState.replaceEntry") {
       // Replacing an approval first revokes its predecessor, even if registration fails.
       admit("transaction");
@@ -408,20 +421,8 @@ export function executePluginStateCommand(
               case "pluginState.register":
               case "pluginState.replaceEntry":
                 return registerPluginStateEntry(store, command.input);
-              case "pluginState.replace": {
-                clearPluginStateNamespace(store.db, command.input);
-                if (command.input.entries.length === 0) {
-                  return undefined;
-                }
-                const retention = readPluginStateRetention(store.db, {
-                  ...command.input,
-                  now: Date.now(),
-                });
-                for (const entry of command.input.entries) {
-                  registerPluginStateEntry(store, { ...command.input, ...entry }, retention);
-                }
-                return undefined;
-              }
+              case "pluginState.replace":
+                return replacePluginStateNamespace(store, command.input);
               case "pluginState.registerIfAbsent":
                 return registerPluginStateEntryIfAbsent(store, command.input);
               case "pluginState.deleteIfEqual":

@@ -8,7 +8,7 @@ import {
   SkillsLibraryReadParamsSchema,
   SkillsLibrarySaveParamsSchema,
   SkillsLibraryUploadParamsSchema,
-} from "./skill-library.js";
+} from "./skill-library-schemas.js";
 
 const skillLibrary = {
   SkillsLibraryActivateParamsSchema,

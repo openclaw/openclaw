@@ -29,10 +29,13 @@ import {
   pathEntryExists as pathExists,
   resolveIdentityPathViaExistingAncestorSync,
 } from "../infra/path-existence.js";
+import { retireFileLogForStateRemoval } from "../logging/logger.js";
 import type { RuntimeEnv } from "../runtime.js";
+import type { IncompatibleOpenClawDatabase } from "../state/openclaw-database-preflight.types.js";
 import { prepareOpenClawStateDatabaseRemoval } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { resolveHomeDir, shortenHomeInString, shortenHomePath } from "../utils.js";
+import { removeAgentSessionStores } from "./cleanup-session-stores.js";
 
 type RemovalResult = {
   ok: boolean;
@@ -562,6 +565,7 @@ export async function removeStateAndLinkedPaths(
         );
       }
     }
+    await retireFileLogForStateRemoval(requestedStateDir, stateDir);
     admission.assertCurrent();
     const stateRemoval = await removePathPreserving(
       stateDir,
@@ -701,16 +705,19 @@ export async function removeAgentSessions(
 export async function removeConfigCredentialsAndSessions(
   cleanup: AgentSessionCleanup & Pick<CleanupResolvedPaths, "oauthDir">,
   runtime: RuntimeEnv,
-  { dryRun }: { dryRun: boolean },
+  { dryRun, skipped = [] }: { dryRun: boolean; skipped?: readonly IncompatibleOpenClawDatabase[] },
 ): Promise<boolean> {
   return withStateCleanupOwnership(cleanup, dryRun, async (lock) => {
     const lockPaths = lock ? await resolveStateCleanupLockPaths(lock) : [];
     let removed = true;
-    try {
-      await removeAgentSessionStores(cleanup.cfg, runtime, dryRun);
-    } catch (error) {
-      runtime.error(`Failed to reset session history: ${String(error)}`);
-      removed = false;
+    const skippedPaths = skipped.map((db) => db.path);
+    if (!skipped.some((db) => db.kind === "state")) {
+      try {
+        await removeAgentSessionStores(cleanup.cfg, runtime, dryRun, skippedPaths);
+      } catch (error) {
+        runtime.error(`Failed to reset session history: ${String(error)}`);
+        removed = false;
+      }
     }
     for (const target of [cleanup.configPath, cleanup.oauthDir]) {
       let entry = target;
@@ -718,6 +725,13 @@ export async function removeConfigCredentialsAndSessions(
         try {
           // Keep an explicitly configured path from deleting the lock itself.
           entry = (await resolveLinkedCleanupPath(target, lockPaths)) ?? target;
+          if (
+            skippedPaths.some((db) =>
+              isPathInside(entry, resolveIdentityPathViaExistingAncestorSync(db)),
+            )
+          ) {
+            throw new Error("The path contains a database selected to be kept.");
+          }
         } catch (error) {
           runtime.error(`Failed to remove ${shortenHomeInString(target)}: ${String(error)}`);
           removed = false;
@@ -730,40 +744,4 @@ export async function removeConfigCredentialsAndSessions(
     }
     return removed;
   });
-}
-
-async function removeAgentSessionStores(
-  cfg: OpenClawConfig,
-  runtime: RuntimeEnv,
-  dryRun: boolean,
-): Promise<void> {
-  const { previewSessionStoreReset, resetSessionStore } =
-    await import("../config/sessions/session-accessor.sqlite-reset.js");
-  const { resolveAllAgentSessionStoreTargetsSync } = await import("../config/sessions/targets.js");
-  const failures: string[] = [];
-  for (const target of resolveAllAgentSessionStoreTargetsSync(cfg)) {
-    try {
-      const preview = previewSessionStoreReset(target);
-      const label = shortenHomePath(preview.databasePath);
-      if (dryRun) {
-        runtime.log(
-          `[dry-run] remove session history from ${label}: ${preview.sessionKeys.length} sessions, ${preview.transcriptCount} transcripts, ${preview.archiveCount} retained archives`,
-        );
-        for (const sessionKey of preview.sessionKeys) {
-          runtime.log(`[dry-run] remove session ${sessionKey}`);
-        }
-        for (const artifact of preview.artifactPaths) {
-          runtime.log(`[dry-run] remove ${shortenHomePath(artifact)}`);
-        }
-      } else {
-        await resetSessionStore(target);
-        runtime.log(`Removed session history from ${label}`);
-      }
-    } catch (error) {
-      failures.push(`${shortenHomePath(target.storePath)}: ${String(error)}`);
-    }
-  }
-  if (failures.length > 0) {
-    throw new Error(failures.join("\n"));
-  }
 }

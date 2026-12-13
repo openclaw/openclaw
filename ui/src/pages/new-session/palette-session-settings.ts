@@ -44,9 +44,8 @@ export function resolvePaletteSessionSettings(options: SettingsOptions, search: 
   const projectState = resolveProjectChip({
     folder: place.folder,
     workspace: place.workspacePath(),
-    projectId: draft.browser.projectId,
+    selectedProject: draft.browser.listedProject,
     selectedRemoteProject: draft.browser.remoteProject,
-    projects: draft.browser.projects,
     recents: [],
     projectQuery: "",
     freshWorkspace: place.freshWorkspace,

@@ -5,7 +5,20 @@ import type {
   AgentHarnessAttemptParamsV2,
   AnyAgentTool,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { createAgentHarnessHostCapabilitiesForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  copyAgentToolMetadata,
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+  resolveTurnToolSurface,
+} from "openclaw/plugin-sdk/agent-runtime-test-contracts";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "openclaw/plugin-sdk/hook-runtime";
+import {
+  createAgentHarnessHostCapabilitiesForTest,
+  createMockPluginRegistry,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { Type } from "typebox";
@@ -16,7 +29,82 @@ import { buildAgentsApiToolSurface, type AgentsApiToolSurface } from "./agentsap
 // mock-isolation: Transcript persistence is independent of Gateway file authorization.
 vi.mock("./agentsapi-transcript.js", () => ({ recordAgentsApiToolTranscript: vi.fn() }));
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  resetGlobalHookRunner();
+  vi.restoreAllMocks();
+});
+
+it("omits both tool-call hooks for a pure gate", async () => {
+  const beforeToolCall = vi.fn();
+  const afterToolCall = vi.fn();
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      { hookName: "before_tool_call", handler: beforeToolCall },
+      { hookName: "after_tool_call", handler: afterToolCall },
+    ]),
+  );
+  const source: AnyAgentTool = {
+    name: "fixture_gate",
+    label: "Fixture gate",
+    description: "Inspect a fixture",
+    parameters: Type.Object({}),
+    execute: vi.fn(async () => ({ content: [], details: {} })),
+  };
+  const reason = "This tool is unavailable for this turn.";
+  const tool = markAgentToolExecutionUnavailable(
+    copyAgentToolMetadata(source, gateAgentToolExecution(source, reason)),
+  );
+  await withFixtureTool(tool, async (surface) => {
+    expect(await execute(surface, tool.name, "pure-gate", {})).toEqual({
+      success: false,
+      error: reason,
+    });
+    expect(beforeToolCall).not.toHaveBeenCalled();
+    expect(afterToolCall).not.toHaveBeenCalled();
+    expect(source.execute).not.toHaveBeenCalled();
+  });
+});
+
+it("keeps both tool-call hooks for scoped reads and management refusals", async () => {
+  const beforeToolCall = vi.fn();
+  const afterToolCall = vi.fn();
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      { hookName: "before_tool_call", handler: beforeToolCall },
+      { hookName: "after_tool_call", handler: afterToolCall },
+    ]),
+  );
+  const source: AnyAgentTool = {
+    name: "automations",
+    label: "Automations",
+    description: "Read and manage automations",
+    parameters: Type.Object({ action: Type.String() }),
+    execute: vi.fn(async () => ({
+      content: [{ type: "text" as const, text: "scoped read" }],
+      details: {},
+    })),
+  };
+  const [tool] = resolveTurnToolSurface({
+    turnTools: [source],
+    ownerOnlyDenied: new Set([source.name]),
+    hostSystemTurn: true,
+  }).tools;
+  assert(tool);
+  await withFixtureTool(tool, async (surface) => {
+    expect(await execute(surface, tool.name, "scoped-list", { action: "list" })).toEqual({
+      success: true,
+      output: "scoped read",
+    });
+    expect(beforeToolCall).toHaveBeenCalledOnce();
+    expect(afterToolCall).toHaveBeenCalledOnce();
+    expect(await execute(surface, tool.name, "scoped-add", { action: "add" })).toMatchObject({
+      success: false,
+    });
+    expect(beforeToolCall).toHaveBeenCalledTimes(2);
+    expect(afterToolCall).toHaveBeenCalledTimes(2);
+    expect(source.execute).toHaveBeenCalledOnce();
+  });
+});
 
 it("records source payloads separately from outbound message targets", async () => {
   const tool: AnyAgentTool = {
@@ -120,7 +208,7 @@ it("bounds oversized output with head, tail and a size-only notice", async () =>
     expect(result.output.length).toBeLessThan(full.length);
     expect(result.output).toContain("row 0\n");
     expect(result.output).toMatch(/LAST-ROW$/u);
-    expect(result.output).toMatch(/\[\.\.\. \d+ chars omitted\]/u);
+    expect(result.output).toMatch(/\[\.\.\. \d+ chars omitted\. Incomplete result[^\]]*\]/u);
     expect(result.output).not.toContain("Full output:");
   });
 });
@@ -147,23 +235,32 @@ it("keeps both untrusted-content markers when an image precedes the envelope", a
       details: {},
     }),
   };
-  await withFixtureTool(tool, async (surface) => {
-    const result = await execute(surface, tool.name, "envelope", {});
-    assert(result.success);
-    const placeholder = "[Image result omitted from Agents API function output]\n";
-    expect(result.output.startsWith(placeholder)).toBe(true);
-    expect(result.output).toContain(`<<<EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>`);
-    // The closed frame, then the trusted notice outside it, last.
-    const end = `<<<END_EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>\n\n`;
-    const notice = /\[\.\.\. (\d+) chars omitted\]$/u.exec(result.output);
-    assert(notice);
-    expect(result.output.slice(0, notice.index).endsWith(end)).toBe(true);
-    // The notice reports what this one cut removed (a second pass once reported a few chars):
-    // every other char sent is the page's, except the placeholder, the blank line and the
-    // `\n…\n` between the body's kept head and tail.
-    const kept = notice.index - placeholder.length - 2 - "\n…\n".length;
-    expect(Number(notice[1])).toBe(wrapped.length - kept);
-  });
+  // At a 1k-token window the frame shell and the incomplete-result notice no longer fit
+  // together, so the bound drops the frame whole; 4k keeps the case this test covers.
+  await withFixtureTool(
+    tool,
+    async (surface) => {
+      const result = await execute(surface, tool.name, "envelope", {});
+      assert(result.success);
+      const placeholder = "[Image result omitted from Agents API function output]\n";
+      expect(result.output.startsWith(placeholder)).toBe(true);
+      expect(result.output).toContain(`<<<EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>`);
+      // The closed frame, then the trusted notice outside it, last.
+      const end = `<<<END_EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>\n\n`;
+      const notice = /\[\.\.\. (\d+) chars omitted\. Incomplete result[^\]]*\]$/u.exec(
+        result.output,
+      );
+      assert(notice);
+      expect(result.output.slice(0, notice.index).endsWith(end)).toBe(true);
+      // The notice reports what this one cut removed (a second pass once reported a few chars):
+      // every other char sent is the page's, except the placeholder, the blank line and the
+      // `\n…\n` between the body's kept head and tail.
+      const kept = notice.index - placeholder.length - 2 - "\n…\n".length;
+      expect(Number(notice[1])).toBe(wrapped.length - kept);
+    },
+    undefined,
+    4_000,
+  );
 });
 
 // The blocks fit the 32,000-char budget (128k window) by one char; the two joining newlines

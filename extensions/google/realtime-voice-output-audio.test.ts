@@ -73,6 +73,60 @@ it.each([false, true])(
   },
 );
 
+it("plays consecutive split turns in order before each completion", async () => {
+  const seed = 0x205364;
+  let state = seed;
+  const next = (bound: number) => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return (state >>> 16) % bound;
+  };
+  const output = await openPlayback();
+  try {
+    for (let turn = 0; turn < 12; turn++) {
+      const audioStart = output.audio.length;
+      const eventStart = output.events.length;
+      const signal = Buffer.alloc(2 * (36 + next(48)));
+      for (let i = 0; i < signal.length; i += 2) {
+        signal.writeInt16LE(next(24_001) - 12_000, i);
+      }
+
+      const parts = [];
+      const splits: number[] = [];
+      for (let offset = 0; offset < signal.length;) {
+        const samples = Math.min(1 + next(9), (signal.length - offset) / 2);
+        parts.push(part(signal.subarray(offset, offset + samples * 2)));
+        splits.push(samples);
+        offset += samples * 2;
+      }
+      const groups: number[] = [];
+      const completeWithAudio = turn % 2 === 0;
+      while (parts.length > 0) {
+        const message = parts.splice(0, 1 + next(4));
+        groups.push(message.length);
+        output.send({
+          modelTurn: { parts: message },
+          turnComplete: completeWithAudio && parts.length === 0,
+        });
+      }
+      if (!completeWithAudio) {
+        output.send({ turnComplete: true });
+      }
+
+      const chunks = output.audio.slice(audioStart);
+      const label = `seed 0x${seed.toString(16)}, turn ${turn}, splits [${splits.join(",")}], groups [${groups.join(",")}]`;
+      expect(Buffer.concat(chunks).toString("hex"), label).toBe(
+        convertPcmToMulaw8k(signal, 24_000).toString("hex"),
+      );
+      expect(output.events.slice(eventStart), label).toEqual([
+        ...chunks.flatMap(() => ["audio", "mark"]),
+        "completed",
+      ]);
+    }
+  } finally {
+    await output.close();
+  }
+});
+
 it("discards interrupted playback and drains the next generation before extended turn completion", async () => {
   const output = await openPlayback("gemini-3.8-live-extended-thinking");
   output.send({ modelTurn: { parts: [part(Buffer.alloc(4))] } });

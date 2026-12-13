@@ -23,12 +23,14 @@ export function inheritSessionEventToolPolicy(
     sessionKey: string;
     sessionEventToolsAllow?: readonly string[];
     sessionEventToolsAllowSessionScoped?: true;
+    sessionEventToolsAllowHostPrepared?: true;
   },
   owner?: {
     agentId: string;
     sessionKey: string;
     sessionEventToolsAllow?: readonly string[];
     sessionEventToolsAllowSessionScoped?: true;
+    sessionEventToolsAllowHostPrepared?: true;
   },
 ) {
   return {
@@ -38,6 +40,17 @@ export function inheritSessionEventToolPolicy(
             owner.sessionEventToolsAllow!.includes(name),
           )
         : (identity.sessionEventToolsAllow ?? owner?.sessionEventToolsAllow),
+    // A merged ceiling stays prepared only while every contributing surface was prepared.
+    sessionEventToolsAllowHostPrepared:
+      identity.sessionEventToolsAllow && owner?.sessionEventToolsAllow
+        ? (identity.sessionEventToolsAllowHostPrepared &&
+            owner.sessionEventToolsAllowHostPrepared) ||
+          undefined
+        : identity.sessionEventToolsAllow
+          ? identity.sessionEventToolsAllowHostPrepared
+          : owner?.sessionEventToolsAllow
+            ? owner.sessionEventToolsAllowHostPrepared
+            : undefined,
     sessionEventToolsAllowSessionScoped:
       !owner ||
       (owner.agentId === identity.agentId.trim() &&

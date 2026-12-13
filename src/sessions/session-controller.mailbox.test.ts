@@ -97,7 +97,7 @@ afterEach(async () => {
     injection.finish(false);
   }
   findSessionControllerEntry(key)?.active?.complete();
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   for (const input of ownedInputs) {
     if (input.claim) {
       releaseSessionControllerClaim(input.claim);
@@ -396,10 +396,10 @@ describe("controller mailbox scheduling", () => {
     expect(input.protocolRunId).toBe(" id ");
     expect(getExistingSessionControllerMailbox(key)?.entries).toEqual([input]);
     const release = holdSessionControllerSourceWithdrawal(input);
-    expect(abortSessionControllerInput(input)).toBe(false);
+    expect(abortSessionControllerInput(input, undefined)).toBe(false);
     release();
     release();
-    expect(abortSessionControllerInput(input)).toBe(true);
+    expect(abortSessionControllerInput(input, undefined)).toBe(true);
     expect(cancel).toHaveBeenCalledOnce();
     expect(findSessionControllerEntry(key)).toBeUndefined();
   });
@@ -465,7 +465,7 @@ it("clearFollowupQueue retains delayed native injection and source adoption unti
   assert(input, "Missing source input");
   const injection = input.injection;
   const adoption = admitFollowupRunLifecycle(run);
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   expect(input.mailbox.entries).toContain(input);
   expect(input.injection).toBe(injection);
   expect(settled).not.toHaveBeenCalled();

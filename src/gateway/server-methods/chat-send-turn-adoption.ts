@@ -46,11 +46,12 @@ export function createChatSendTurnAdoptionLifecycle(params: {
   >;
   hasCronCreatorAuthority: boolean;
   suppressReplies?: boolean;
+  readCompletionError?: () => Promise<string | undefined>;
   releaseSourceWorkAdmission: () => void;
   retainWorkAdmission: () => () => void;
   armOperatorRunCancellation?: () => void;
   retireOperatorRunCancellation?: () => void;
-  recordUnstartedFailure?: (failure: { error: string; notice?: string }) => Promise<void>;
+  recordQueuedFailure?: (failure: { error: string; notice?: string }) => Promise<void>;
 }): {
   lifecycle: TurnAdoptionLifecycle;
   isEnqueued: () => boolean;
@@ -126,6 +127,17 @@ export function createChatSendTurnAdoptionLifecycle(params: {
       }
     }
   };
+  const recordResult = async (completion: Completion, publish = false) => {
+    const error =
+      completion.kind === "completed" && params.readCompletionError
+        ? await params.readCompletionError()
+        : undefined;
+    const result: Completion = error === undefined ? completion : { kind: "failed", error };
+    if (result.kind === "failed" && !terminalKnown && ownsQueueIdentity()) {
+      await params.recordQueuedFailure?.(result);
+    }
+    recordQueuedTerminal(result, publish);
+  };
   const recordQueuedAbort = (publish: boolean) =>
     recordQueuedTerminal(
       {
@@ -150,7 +162,7 @@ export function createChatSendTurnAdoptionLifecycle(params: {
     runId: params.runId,
     originatingChannel: params.originatingChannel,
     logGateway: params.context.logGateway,
-    onTerminalDrop: (completion) => recordQueuedTerminal(completion, true),
+    onTerminalDrop: (completion) => recordResult(completion, true),
     deliver: async (batch) => {
       if (
         batch.clientRunId === params.runId &&
@@ -171,20 +183,12 @@ export function createChatSendTurnAdoptionLifecycle(params: {
             })
           : { kind: "dropped" as const, reason: "no-visible-content" as const };
         if (batch.clientRunId === params.runId && batch.completion.kind !== "progress") {
-          if (batch.completion.kind === "failed" && batch.completion.notice) {
-            // A rejected preparation (memory flush, preflight compaction, sandbox
-            // setup) ends before any runtime lifecycle can record the run.
-            await params.recordUnstartedFailure?.({
-              error: batch.completion.error,
-              notice: batch.completion.notice,
-            });
-          }
-          recordQueuedTerminal(batch.completion);
+          await recordResult(batch.completion);
         }
         return result;
       } catch (error) {
         if (batch.clientRunId === params.runId && batch.completion.kind !== "progress") {
-          recordQueuedTerminal({ kind: "failed", error: String(error) });
+          await recordResult({ kind: "failed", error: String(error) });
         }
         throw error;
       }
@@ -296,6 +300,7 @@ export function createChatSendTurnAdoptionLifecycle(params: {
         lateFollowup.deliver.ownsCompletion(params.originatingChannel)
       ) {
         params.context.addChatRun(runId, {
+          chatSend: true,
           sessionKey: params.sessionKey,
           agentId: params.agentId,
           clientRunId: params.runId,

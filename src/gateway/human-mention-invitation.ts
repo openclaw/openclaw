@@ -59,7 +59,7 @@ export function prepareHumanMentionInvitation(
       if (!access.ok) {
         throw new Error(access.error);
       }
-      return policy?.sessions.others === "invited"
+      return policy?.sessions.others === "invited" || policy?.sessions.maxInvitedAccess
         ? [{ ...mention, access: access.value, profile }]
         : [];
     });

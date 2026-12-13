@@ -313,7 +313,7 @@ function createSessionMessageCutReader(
  * Semantic precheck before a local workspace is retired.
  *
  * An invalid history selection must leave the retained runtime and its workspace
- * edits untouched (#190219), so this answer has to be trustworthy: the caller
+ * edits untouched, so this answer has to be trustworthy: the caller
  * runs it inside a write transaction whenever the active-path projection lags,
  * and the reader reconciles that projection through its owner before reading.
  */

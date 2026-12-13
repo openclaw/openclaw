@@ -90,7 +90,7 @@ function mountPage(
     mounted.container.querySelector("openclaw-cloud-workers-page"),
     "Cloud workers page",
   );
-  return { page, request, harness, client };
+  return { page, request, harness, client, runtimeConfig };
 }
 
 type WorkerDetails = NonNullable<NonNullable<EnvironmentSummary["preparation"]>["details"]>;

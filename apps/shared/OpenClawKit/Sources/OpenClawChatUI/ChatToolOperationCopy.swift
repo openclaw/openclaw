@@ -2,8 +2,8 @@ import Foundation
 import OpenClawKit
 
 /// What a tool row says, in the Control UI's words: `catalogToolOperation` (chat-tool-operation-copy.ts) and
-/// the named branches of `resolveToolOperationLabel` (chat-tool-row-presentation.ts), openclaw main
-/// `1b06bd7b898e`. The wording lives in `tool-operations.json`, generated from the web's catalogs.
+/// the named branches of `resolveToolOperationLabel` (chat-tool-row-presentation.ts).
+/// The wording lives in `tool-operations.json`, generated from the web's catalogs.
 enum ChatToolOperationCopy {
     enum Outcome {
         case running
@@ -253,7 +253,16 @@ enum ChatToolOperationCopy {
             let receipt = status.flatMap { known.contains($0) ? $0 : nil } ?? "unknown"
             return self.toolCards("conversationDelivery.\(receipt)")
         }
-        guard let labels = ToolOperationCatalog.entry("operationLabels.\(name)") else { return nil }
+        let labelName = switch name {
+        case "knowledge_merge" where args["undo"] as? Bool == true: "knowledge_unmerge"
+        case "knowledge_history" where args["sequence"] is Int: "knowledge_revision"
+        case "knowledge_status" where args["view"] as? String == "diagnostics": "knowledge_diagnostics"
+        case "knowledge_timeline" where args["mode"] as? String == "last_seen": "knowledge_chronicle_last_seen"
+        case "knowledge_timeline" where args["mode"] as? String == "day" && args["week"] as? Bool != true:
+            "knowledge_chronicle_day"
+        default: name
+        }
+        guard let labels = ToolOperationCatalog.entry("operationLabels.\(labelName)") else { return nil }
         var action = args["action"] as? String
         let media = ["image_generate", "music_generate", "video_generate"].contains(name)
         if name == "message", action == "react" {
@@ -363,7 +372,7 @@ enum ChatToolOperationCopy {
                 .trimmingCharacters(in: .whitespaces)
             return flat.utf16.count > 120 ? self.prefixUTF16(flat, limit: 119) + "…" : flat
         }.flatMap(\.nilIfEmpty)
-        let base = "operationLabels.\(name).\(operation).\(phase)"
+        let base = "operationLabels.\(labelName).\(operation).\(phase)"
         guard let label = query.flatMap({ self.toolCards(base + "WithQuery", ["query": $0]) }) ?? self.toolCards(base)
         else { return nil }
         let target = name == "nodes" && operation == "describe"

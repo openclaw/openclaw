@@ -321,8 +321,16 @@ export default definePluginEntry({
                 return json(await queryActions[raw.action](raw));
               case "export": {
                 const helpers = await loadGoogleMeetPluginHelpers();
+                // The model chooses outputDir, so a workspace-only run writes under its root, as the file tools do.
+                const { fsPolicy } = toolContext;
+                const rootDir = fsPolicy?.workspaceOnly
+                  ? (fsPolicy.root ?? toolContext.workspaceDir)
+                  : undefined;
+                if (fsPolicy?.workspaceOnly && !rootDir) {
+                  throw new Error("Google Meet export has no session workspace to write in.");
+                }
                 return json(
-                  await helpers.exportGoogleMeetBundleFromParams(config, raw, api.runtime),
+                  await helpers.exportGoogleMeetBundleFromParams(config, raw, api.runtime, rootDir),
                 );
               }
               case "participate":

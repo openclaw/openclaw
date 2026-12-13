@@ -85,6 +85,10 @@ const mocks = vi.hoisted(() => {
   };
   // Registration runs before imports, like vi.mock; partials retain every other export.
   const partials = {
+    "../commands/doctor-platform-notes.js": {
+      noteStartupOptimizationHints: () => undefined,
+      noteMacGatewayPlatformWarnings: async () => undefined,
+    },
     "../infra/tmp-openclaw-dir.js": { resolvePreferredOpenClawTmpDir: handles.runtimeTmpDir },
     "../infra/openclaw-root.js": { resolveOpenClawPackageRoot: async () => handles.packageRoot() },
     "../daemon/service.js": { resolveGatewayService: () => handles.service() },
@@ -125,10 +129,6 @@ const mocks = vi.hoisted(() => {
     "../commands/doctor/shared/plugin-runtime-symlinks.js": {
       noteStalePluginRuntimeSymlinks: async () => undefined,
       removeStalePluginRuntimeSymlinks: async () => ({ changes: [], warnings: [] }),
-    },
-    "../commands/doctor-platform-notes.js": {
-      noteStartupOptimizationHints: () => undefined,
-      noteMacGatewayPlatformWarnings: async () => undefined,
     },
     // Keep config preparation outside service-lifecycle fixtures.
     "../commands/doctor-config-flow.js": {

@@ -1,4 +1,4 @@
-// Real Gateway admission, in-process sessions_send callback, and HTTP provider completion.
+// Real Gateway admission, in-process sessions_send, and HTTP provider completion.
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
@@ -23,27 +23,22 @@ import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 const REQUIRED_REQUEST = "REQUIRED_EMPTY_CONTROL";
 const REQUIRED_RECOVERED = "REQUIRED_RECOVERED";
-const variants = ["empty", "no-reply"] as const;
-type Variant = (typeof variants)[number];
 let instance: OpenClawTestInstance | undefined;
 let fixture: Awaited<ReturnType<typeof startFixture>> | undefined;
 
-function createScenario(variant: Variant) {
+function createScenario() {
   return {
-    variant,
-    parentKey: "agent:main:reply-obligation-" + variant,
-    peerKey: "agent:main:reply-obligation-peer-" + variant,
-    parentRunId: randomUUID(),
-    parentPrompt: "START_PARENT_" + variant,
-    parentFinal: "PARENT_FINAL_" + variant,
-    peerPrompt: "PEER_WORK_" + variant,
-    peerResult: "PEER_RESULT_" + variant,
+    parentKey: "agent:main:reply-obligation-parent",
+    peerKey: "agent:main:reply-obligation-peer",
+    parentPrompt: "START_PARENT",
+    parentFinal: "PARENT_FINAL",
+    peerPrompt: "PEER_WORK",
+    peerResult: "PEER_RESULT",
     peerStarted: createDeferred(),
     releasePeer: createDeferred(),
-    callbackTerminal: createDeferred<Record<string, unknown>>(),
+    peerTerminal: createDeferred<Record<string, unknown>>(),
     parentRequests: 0,
     peerRequests: 0,
-    callbackRequests: 0,
   };
 }
 type Scenario = ReturnType<typeof createScenario>;
@@ -60,11 +55,11 @@ afterEach(async () => {
 });
 
 it(
-  "Gateway trusted reply obligations silently settles late peer results without retrying, but recovers a required empty reply",
+  "Gateway keeps late peer results out of the sender and recovers a required empty reply",
   { timeout: 180_000 },
   async ({ signal }) => {
-    const scenarios = variants.map(createScenario);
-    const activeFixture = await startFixture(scenarios);
+    const scenario = createScenario();
+    const activeFixture = await startFixture(scenario);
     fixture = activeFixture;
     const profile = "reply-obligation-" + randomUUID();
     const gateway = await createOpenClawTestInstance({
@@ -117,11 +112,9 @@ it(
         ) {
           return;
         }
-        const scenario = scenarios.find(
-          (candidate) =>
-            payload.sessionKey === candidate.parentKey && payload.runId !== candidate.parentRunId,
-        );
-        scenario?.callbackTerminal.resolve(payload);
+        if (payload.sessionKey === scenario.peerKey) {
+          scenario.peerTerminal.resolve(payload);
+        }
       },
     });
     const history = async (sessionKey: string) =>
@@ -147,50 +140,44 @@ it(
       );
     try {
       await client.request("sessions.subscribe", {});
-      for (const scenario of scenarios) {
-        for (const key of [scenario.peerKey, scenario.parentKey]) {
-          await client.request("sessions.create", { key, agentId: "main" });
-        }
+      for (const key of [scenario.peerKey, scenario.parentKey]) {
+        await client.request("sessions.create", { key, agentId: "main" });
         await client.request("sessions.messages.subscribe", {
-          key: scenario.parentKey,
-          subscriptionId: "reply-obligation-" + scenario.variant,
+          key,
+          subscriptionId: key,
         });
-        const parent = await requestReply(
-          scenario.parentKey,
-          scenario.parentPrompt,
-          scenario.parentRunId,
-        );
-        expect(parent, gateway.logs()).toMatchObject({ status: "ok" });
-        await withinTest(scenario.peerStarted.promise, signal);
-        expect(scenario.callbackRequests).toBe(0);
-        expect(modelReplyTexts(await history(scenario.parentKey))).toEqual([scenario.parentFinal]);
-
-        // Release only after the original final is committed and publicly readable.
-        scenario.releasePeer.resolve();
-        const terminal = await withinTest(scenario.callbackTerminal.promise, signal);
-        expect(terminal.data, gateway.logs()).toMatchObject({ phase: "end" });
-        expect(asOptionalRecord(terminal.data)?.error).toBeUndefined();
-        const settled = await client.request(
-          "agent.wait",
-          { runId: terminal.runId, timeoutMs: 10_000 },
-          { timeoutMs: 15_000 },
-        );
-        expect(settled, gateway.logs()).toMatchObject({ status: "ok" });
-        expect(asOptionalRecord(settled)?.error).toBeUndefined();
-        const after = await history(scenario.parentKey);
-        expect(modelReplyTexts(after)).toEqual([scenario.parentFinal]);
-        expectForwardedInput(after, scenario.peerResult, {
-          provenance: { sourceSessionKey: scenario.peerKey },
-          senderSession: { agentId: "main", sessionKey: scenario.peerKey },
-          senderLabel: "Forwarded from main",
-        });
-        expect(scenario).toMatchObject({
-          parentRequests: 2,
-          peerRequests: 1,
-          callbackRequests: 1,
-        });
-        expect(errorSessions.filter((key) => key === scenario.parentKey)).toEqual([]);
       }
+      const parent = await requestReply(scenario.parentKey, scenario.parentPrompt);
+      expect(parent, gateway.logs()).toMatchObject({ status: "ok" });
+      await withinTest(scenario.peerStarted.promise, signal);
+      expect(modelReplyTexts(await history(scenario.parentKey))).toEqual([scenario.parentFinal]);
+
+      // Release only after the original final is committed and publicly readable.
+      scenario.releasePeer.resolve();
+      const terminal = await withinTest(scenario.peerTerminal.promise, signal);
+      expect(terminal.data, gateway.logs()).toMatchObject({ phase: "end" });
+      expect(asOptionalRecord(terminal.data)?.error).toBeUndefined();
+      const settled = await client.request(
+        "agent.wait",
+        { runId: terminal.runId, timeoutMs: 10_000 },
+        { timeoutMs: 15_000 },
+      );
+      expect(settled, gateway.logs()).toMatchObject({ status: "ok" });
+      expect(asOptionalRecord(settled)?.error).toBeUndefined();
+      const after = await history(scenario.parentKey);
+      expect(modelReplyTexts(after)).toEqual([scenario.parentFinal]);
+      expect(JSON.stringify(after)).not.toContain(scenario.peerResult);
+      const peerHistory = await history(scenario.peerKey);
+      expect(modelReplyTexts(peerHistory)).toEqual([scenario.peerResult]);
+      expectForwardedInput(peerHistory, scenario.peerPrompt, {
+        provenance: { sourceSessionKey: scenario.parentKey },
+        senderSession: { agentId: "main", sessionKey: scenario.parentKey },
+        senderLabel: "Forwarded from main",
+      });
+      expect(scenario).toMatchObject({
+        parentRequests: 2,
+        peerRequests: 1,
+      });
 
       const requiredKey = "agent:main:reply-obligation-required";
       // Public provenance is not the trusted owner's optional-reply decision.
@@ -203,6 +190,7 @@ it(
       const requiredHistory = await history(requiredKey);
       expect(modelReplyTexts(requiredHistory)).toEqual([REQUIRED_RECOVERED]);
       expectForwardedInput(requiredHistory, REQUIRED_REQUEST);
+      expect(errorSessions).toEqual([]);
       expect(activeFixture.failures).toEqual([]);
       expect(gateway.logs()).not.toContain("sessions_send reply flow failed");
     } finally {
@@ -279,7 +267,7 @@ function createConfig(url: string): OpenClawConfig {
   return config;
 }
 
-async function startFixture(scenarios: Scenario[]) {
+async function startFixture(scenario: Scenario) {
   const failures: string[] = [];
   let sequence = 0;
   let requiredRequests = 0;
@@ -320,33 +308,24 @@ async function startFixture(scenarios: Scenario[]) {
       }
       return final(requiredRequests === 1 ? "" : REQUIRED_RECOVERED);
     }
-    const scenario = scenarios.find((candidate) =>
-      userTexts.some((text) => text.includes(candidate.peerResult)),
-    );
-    if (scenario) {
-      scenario.callbackRequests += 1;
-      return final(scenario.variant === "empty" ? "" : "NO_REPLY");
-    }
-    const peer = scenarios.find((candidate) => userText.includes(candidate.peerPrompt));
-    if (peer) {
-      if (++peer.peerRequests !== 1) {
+    if (userText.includes(scenario.peerPrompt)) {
+      if (++scenario.peerRequests !== 1) {
         throw new Error("Peer work was repeated");
       }
-      peer.peerStarted.resolve();
-      await peer.releasePeer.promise;
-      return final(peer.peerResult);
+      scenario.peerStarted.resolve();
+      await scenario.releasePeer.promise;
+      return final(scenario.peerResult);
     }
-    const parent = scenarios.find((candidate) => userText.includes(candidate.parentPrompt));
-    if (!parent || ++parent.parentRequests > 2) {
+    if (!userText.includes(scenario.parentPrompt) || ++scenario.parentRequests > 2) {
       throw new Error("Unexpected provider turn outside the finite reply-obligation scenario");
     }
-    if (parent.parentRequests === 2) {
+    if (scenario.parentRequests === 2) {
       const output = input.findLast((item) => item?.type === "function_call_output");
       const serialized = JSON.stringify(output?.output);
-      if (!serialized?.includes("accepted") || !serialized.includes("pending")) {
-        throw new Error("Real sessions_send did not accept delayed peer delivery");
+      if (!serialized?.includes("accepted") || !serialized.includes("skipped")) {
+        throw new Error("Real sessions_send did not accept a one-way peer send");
       }
-      return final(parent.parentFinal);
+      return final(scenario.parentFinal);
     }
     const item = {
       type: "function_call",
@@ -354,8 +333,8 @@ async function startFixture(scenarios: Scenario[]) {
       call_id: "call_" + id,
       name: "sessions_send",
       arguments: JSON.stringify({
-        sessionKey: parent.peerKey,
-        message: parent.peerPrompt,
+        sessionKey: scenario.peerKey,
+        message: scenario.peerPrompt,
         timeoutSeconds: 0,
       }),
       status: "completed",
@@ -366,11 +345,7 @@ async function startFixture(scenarios: Scenario[]) {
     url: "http://127.0.0.1:" + reserved.claim.port,
     failures,
     requiredRequests: () => requiredRequests,
-    releaseAll: () => {
-      for (const scenario of scenarios) {
-        scenario.releasePeer.resolve();
-      }
-    },
+    releaseAll: () => scenario.releasePeer.resolve(),
     close: () =>
       runQaGatewayFixture(
         async () => {

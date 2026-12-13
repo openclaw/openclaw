@@ -160,9 +160,12 @@ async function warnOllamaWebSearchPrereqs(params: {
     return params.config;
   }
 
-  const { checkOllamaCloudAuth } = await import("./setup.runtime.js");
+  const { checkOllamaCloudAuth, OLLAMA_CLOUD_AUTH_UNAVAILABLE } =
+    await import("./setup.runtime.js");
   const auth = await checkOllamaCloudAuth(baseUrl);
-  if (!auth.signedIn) {
+  if (auth.status === "unavailable") {
+    await params.prompter.note(OLLAMA_CLOUD_AUTH_UNAVAILABLE, "Ollama Web Search");
+  } else if (auth.status === "signed-out") {
     await params.prompter.note(
       `Ollama Web Search requires \`ollama signin\`.\n${auth.signinUrl ?? "Run `ollama signin`."}`,
       "Ollama Web Search",

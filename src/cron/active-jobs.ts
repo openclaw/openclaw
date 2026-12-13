@@ -97,6 +97,7 @@ export type CronActiveJobMarker = {
     | { kind: "bound"; cancel: (reason: string) => void }
     | { kind: "requested"; reason: string };
   scheduleMutated?: true;
+  onceIntervalChangeId?: string;
   triggerMutated?: true;
   messageSourceAuthorityRevoked?: true;
   jobRemoved?: true;
@@ -225,11 +226,15 @@ export function clearCronJobActive(jobId: string, marker?: CronActiveJobMarker) 
 }
 
 /** Records a durable schedule edit against the exact run that was active for it. */
-export function noteActiveCronJobScheduleMutation(jobId: string): void {
+export function noteActiveCronJobScheduleMutation(
+  jobId: string,
+  onceIntervalChangeId?: string,
+): void {
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (marker) {
     // Keep mutation history on the admitted run: A→B→A has the original
     // schedule value but still belongs to the operator's newer edit.
+    marker.onceIntervalChangeId = marker.scheduleMutated ? undefined : onceIntervalChangeId;
     marker.scheduleMutated = true;
   }
 }

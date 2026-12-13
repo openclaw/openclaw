@@ -9,6 +9,7 @@ import {
   DoctorMaintenanceRefusalError,
   type UpdateDoctorWriteAuthority,
 } from "../infra/update-doctor-result.js";
+import type { UpdateRecoveryBaselineRef } from "../infra/update-recovery-baseline-capture.js";
 import { readUpdateRunDriver } from "../infra/update-run-driver.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -25,6 +26,7 @@ export async function preserveDoctorOriginalState(params: {
   assertCurrent: () => void;
   writeAuthority?: UpdateDoctorWriteAuthority;
   fullIntegrityCheck?: boolean;
+  recovery?: { originalCapture?: UpdateRecoveryBaselineRef };
 }): Promise<{ findings: readonly HealthFinding[]; warnings: readonly string[] }> {
   const log = createSubsystemLogger("doctor");
   const findings: HealthFinding[] = [];
@@ -74,6 +76,9 @@ export async function preserveDoctorOriginalState(params: {
           ? `Original update recovery copy retained. For manual recovery: ${retained.ref.manifestPath}.`
           : "Original update recovery copy is unavailable. Doctor will continue without creating another copy or replacing retained originals.",
       );
+      if (params.recovery) {
+        params.recovery.originalCapture = retained?.ref;
+      }
       return { findings, warnings };
     }
     const { captureUpdateRecoveryBaseline } =
@@ -191,6 +196,9 @@ export async function preserveDoctorOriginalState(params: {
         ? `Unchanged original recovery copy verified and retained before repair. For manual recovery: ${captured.ref.manifestPath}.`
         : `Recovery copy saved before repair. No action needed. For manual recovery: ${captured.ref.manifestPath}.`,
     );
+    if (params.recovery) {
+      params.recovery.originalCapture = captured.ref;
+    }
     await retireExpiredCaptures(standaloneRunId);
     warnings.push(...captured.diagnostics.databaseWarnings);
     findings.push(

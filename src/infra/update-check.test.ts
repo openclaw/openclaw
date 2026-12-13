@@ -397,6 +397,20 @@ it("returns exact_package_mismatch when exact readback differs", async () => {
   );
 });
 
+it.each(["2027.1.1-a.tgz", "2027.1.1-a.tar", "2027.1.1+a.TAR.GZ"])(
+  "rejects archive-shaped extended-stable version %s before exact lookup",
+  async (version) => {
+    registryReply("extended-stable", { json: { version } });
+    await expect(extendedStable()).resolves.toEqual({
+      status: "failed",
+      reason: "selector_query_failed",
+    });
+    expect(mockHttp.requests().map((request) => request.fullUrl)).toEqual([
+      registryUrl("extended-stable"),
+    ]);
+  },
+);
+
 it("rejects Git installs before making a registry request", async () => {
   await expect(extendedStable({ installKind: "git" })).resolves.toEqual({
     status: "failed",

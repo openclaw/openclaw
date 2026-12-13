@@ -38,6 +38,7 @@ appearance.hiddenSessionSections.*
 appearance.lobsterdex
 appearance.sessionObserverModel
 appearance.sessionSources.*
+appearance.tabIconShape
 browser.enabled
 channelsPage.browseAll
 channelsPage.channel.*
@@ -133,7 +134,6 @@ local.chatFollowUpMode
 local.chatMessageMaxWidth
 local.chatSendShortcut
 local.chatShowTaskProgress
-local.composerHoldToRecord
 local.customTheme
 local.fontChat
 local.fontUi
@@ -149,6 +149,9 @@ local.sessionDeleteConfirm
 local.sessionKey
 local.sidebarLiveActivity
 local.tabIcon
+local.talkChimeEnd
+local.talkChimeReply
+local.talkChimeStart
 local.terminalFontFamily
 local.textScale
 local.theme
@@ -168,7 +171,12 @@ notifications.account.categories.*
 notifications.account.detailLevel
 notifications.account.quietHours
 notifications.account.quietHoursWindow
+notifications.account.sessionScope
 notifications.account.timeZone
+notifications.chatApps.categories.*
+notifications.chatApps.detailLevel.*
+notifications.chatApps.enabled.*
+notifications.chatApps.sessionScope.*
 notifications.device.agents
 notifications.device.categories.*
 notifications.device.detailLevel
@@ -176,6 +184,7 @@ notifications.device.enabled
 notifications.device.label
 notifications.device.quietHours
 notifications.device.quietHoursWindow
+notifications.device.sessionScope
 notifications.device.timeZone
 notifications.permission
 notifications.pushSubscription
@@ -189,6 +198,7 @@ plugins.slots.memory
 profile.accessDetails
 profile.adminAccess
 profile.avatar
+profile.channelAccounts
 profile.discord
 profile.displayName
 profile.gitCoauthor
@@ -203,6 +213,7 @@ providers.*
 role.agents
 role.sandbox
 role.scopes.*
+role.sessions.invitations
 role.sessions.invitedPermission
 role.sessions.invitedTools
 role.sessions.maxInvitedAccess
@@ -246,4 +257,3 @@ updates.deviceCheck
 updates.scheduleCron
 updates.scheduleDay
 updates.scheduleTime
-updates.updateNow

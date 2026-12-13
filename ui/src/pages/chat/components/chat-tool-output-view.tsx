@@ -28,15 +28,13 @@ type Props = {
 
 export function ChatToolOutput(props: Props) {
   const [retry, setRetry] = createSignal(0);
-  const target = createMemo(() => ({
-    content: props.content,
-    epoch: props.connectionEpoch,
-    loader: props.loadFullMessage,
-    retry: retry(),
-  }));
+  const target = createMemo(
+    () => [props.content, props.connectionEpoch, props.loadFullMessage, retry()] as const,
+    { equals: (a, b) => a.every((value, index) => value === b[index]) },
+  );
   const lifetime = createMemo(
     () => {
-      const { content, epoch, loader, retry: attempt } = target();
+      const [content, epoch, loader, attempt] = target();
       return [content?.sessionKey, content?.agentId, content?.card.id, epoch, loader, attempt];
     },
     { equals: (a, b) => a.every((value, index) => value === b[index]) },
@@ -123,7 +121,7 @@ export function ChatToolOutput(props: Props) {
   }
   function Read(resource: { target: ReturnType<typeof target> }) {
     const output = createMemo(async (): Promise<OutputResult> => {
-      const { content, loader } = resource.target;
+      const [content, , loader] = resource.target;
       if (!content) {
         return { state: "idle", card: null };
       }

@@ -84,7 +84,11 @@ import type {
   StartChannelOptions,
   StopChannelOptions,
 } from "./server-channel-runtime.types.js";
-import { pauseChannelStarts } from "./server-channel-start-fence.js";
+import {
+  pauseChannelStarts,
+  reloadOwnsStart,
+  startChannelAccounts,
+} from "./server-channel-start-fence.js";
 import {
   runChannelAccountMonitor,
   runChannelAccountStartup,
@@ -136,9 +140,7 @@ type ChannelManagerOptions = {
 
 export type ChannelManager = ChannelAccountLifecycle & {
   getRuntimeSnapshot: (options?: ChannelRuntimeSnapshotOptions) => ChannelRuntimeSnapshot;
-  pauseChannelStarts: (
-    channelIds: Iterable<ChannelId>,
-  ) => (outcome: "published" | "rollback" | "failed", channelIds?: ReadonlySet<ChannelId>) => void;
+  pauseChannelStarts: (channelIds: Iterable<ChannelId>) => ReturnType<typeof pauseChannelStarts>;
   startChannels: () => Promise<void>;
   releaseChannelRouteHandoffs: (channel: ChannelId, accountId?: string) => void;
   setAutostartSuppression: (suppression: ChannelAutostartSuppression | null) => void;
@@ -399,15 +401,19 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     const { preserveRestartAttempts = false, preserveManualStop = false } = optsValue;
     const cfg = getRuntimeConfig();
     resetDirectoryCache({ cfg, channel: channelId, accountId });
-    const accountIds = accountId
+    const requestedAccountIds = accountId
       ? [accountId]
       : await measureStartup(`channels.${channelId}.list-accounts`, () =>
           plugin.config.listAccountIds(cfg),
         );
     assertStartCurrent();
     if (!accountId) {
-      evictStaleChannelAccountState(channelId, store, accountIds);
+      evictStaleChannelAccountState(channelId, store, requestedAccountIds);
     }
+    const accountIds =
+      optsValue.reason === "autostart-recovery" && store.startFence
+        ? requestedAccountIds.filter((id) => !reloadOwnsStart(store.startFence, id))
+        : requestedAccountIds;
     if (accountIds.length === 0) {
       return new Map();
     }
@@ -446,8 +452,10 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     const startOutcomes = new Map<string, ChannelAccountStartOutcome>();
     // Each account owns its preparation; a database wait must not occupy a
     // shared startup slot and prevent a healthy account from starting.
-    const startup = await Promise.allSettled(
-      accountIds.map(async (id) => {
+    const startup = await startChannelAccounts(
+      accountIds,
+      optsValue.reason === "plugin-reload" ? store.startFence : undefined,
+      async (id) => {
         const rKey = restartKey(channelId, id);
         const setRestartState = (restartPending: boolean, reconnectAttempts = 0) =>
           setRuntime(channelId, id, { restartPending, reconnectAttempts });
@@ -484,7 +492,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
               return;
             }
             // Cleanup has joined; a task that ignored abort needs no second
-            // caller request to recover (#77651, #94008).
+            // caller request to recover.
             recoveryStopTimedOut.delete(rKey);
             restarts.delete(rKey);
             store.lifetimes.get(id)?.capabilityLease.revoke();
@@ -958,7 +966,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
           }
           startGate.resolve();
         }
-      }),
+      },
     );
     const failed = startup.find((result) => result.status === "rejected");
     if (failed?.status === "rejected") {
@@ -1256,6 +1264,12 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
   const startChannelsWithOptions = async (startOptions: StartChannelOptions = {}) => {
     await Promise.all(
       listLoadedChannelPluginsForRegistry(getPluginRegistry()).map(async (plugin) => {
+        if (
+          startOptions.reason === "autostart-recovery" &&
+          reloadOwnsStart(channelStores.get(plugin.id)?.startFence)
+        ) {
+          return;
+        }
         try {
           await measureStartup(`channels.${plugin.id}.start`, () =>
             startChannelInternal(plugin.id, undefined, {
@@ -1319,7 +1333,10 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     });
   };
 
-  const captureChannelSnapshot = (plugin: ChannelPlugin, inspectAccounts = true) => {
+  const captureChannelSnapshot = (
+    plugin: ChannelPlugin,
+    { inspectAccounts = true, onAccountInventory }: ChannelRuntimeSnapshotOptions = {},
+  ) => {
     const channelId = plugin.id;
     const store = getStore(channelId);
     const cfg = getRuntimeConfig();
@@ -1332,6 +1349,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
       cfg,
       accountIds: configuredAccountIds,
     });
+    onAccountInventory?.(plugin, cfg, configuredAccountIdSet, defaultAccountId);
     const defaultRuntime = { ...plugin.status?.defaultRuntime };
     const accounts = Object.fromEntries(
       accountIds.map((id): [string, ChannelAccountSnapshot] => {
@@ -1403,7 +1421,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
   const getRuntimeSnapshot = (
     options: ChannelRuntimeSnapshotOptions = {},
   ): ChannelRuntimeSnapshot => {
-    const { channelId, inspectAccounts = true } = options;
+    const { channelId } = options;
     const channels: ChannelRuntimeSnapshot["channels"] = {};
     const channelAccounts: ChannelRuntimeSnapshot["channelAccounts"] = {};
     const reloadingChannels = new Map<ChannelId, string | undefined>();
@@ -1415,7 +1433,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
       const snapshot =
         fence && fence.state !== "published"
           ? fence.snapshot
-          : captureChannelSnapshot(plugin, inspectAccounts);
+          : captureChannelSnapshot(plugin, options);
       if (fence?.state === "paused") {
         reloadingChannels.set(plugin.id, snapshot?.defaultAccountId);
       }
@@ -1520,8 +1538,8 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
       restarts.delete(restartKey(channelId, accountId));
     },
     isHealthMonitorEnabled: (channelId, accountId) =>
+      !reloadOwnsStart(channelStores.get(channelId)?.startFence, accountId) &&
       resolveChannelHealthMonitorEnabled(getRuntimeConfig(), channelId, accountId),
   };
   return manager;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

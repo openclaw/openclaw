@@ -3,6 +3,7 @@ import { buildAgentGitShimInstallCommand } from "../../infra/agent-git-shim-inst
 import { AGENT_GIT_SANDBOX_BIN, AGENT_GIT_SANDBOX_SCRIPT } from "../../infra/agent-git-shim.js";
 import { createContainerEnvFile } from "../../infra/container-env-file.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { carryShellScript, SHELL_SCRIPT_ENV } from "../../infra/shell-script-carrier.js";
 import { stripGatewayAllocatorEnv } from "../../process/child-env.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { buildGitHubExecLaunchArgv } from "../github-exec-launch.js";
@@ -258,15 +259,22 @@ async function createContainerSandboxBackend(
   [ -d "$d" ] && { [ ! -w "$d" ] || [ ! -x "$d" ]; }
 ); then export ${defaults.map((key) => `${key}=/tmp`).join(" ")}; fi; `
                 : "";
+            const hostEnv = { ...(boundEngine.baseEnv ?? process.env) };
+            stripGatewayAllocatorEnv(hostEnv);
+            // The engine copies the script from its own environment; multi-line values
+            // cannot travel through the env file.
+            argv.push("--env", SHELL_SCRIPT_ENV);
             // Use absolute path for sh to avoid dependency on PATH resolution during exec.
             argv.push(
               containerId,
               "/bin/sh",
               "-lc",
-              `${pathExport}${fallback}mkdir -p -- "$TMPDIR" || exit; ${command}`,
+              carryShellScript(
+                "/bin/sh",
+                `${pathExport}${fallback}mkdir -p -- "$TMPDIR" || exit; ${command}`,
+                hostEnv,
+              ),
             );
-            const hostEnv = { ...(boundEngine.baseEnv ?? process.env) };
-            stripGatewayAllocatorEnv(hostEnv);
             return {
               argv: githubProfileDir
                 ? buildGitHubExecLaunchArgv(argv, githubProfileDir, {

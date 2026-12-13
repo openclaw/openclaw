@@ -307,11 +307,11 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
       };
       let authority: PluginGatewayAccessAuthority | undefined;
       if (options.grant && pluginId === options.grant.pluginId) {
-        // Without resume, the owner's current authorization may legitimately name a new grant.
+        // A stored source denotes one uninterrupted grant, including authorize-only policies.
         authority = policy.resume
           ? policy.resume({ ...input, grantId: options.grant.grantId })
           : policy.authorize(input);
-        if (policy.resume && (!authority || authority.grantId !== options.grant.grantId)) {
+        if (!authority || authority.grantId !== options.grant.grantId) {
           throw new GatewayOperatorAccessDeniedError("grant-revoked");
         }
       } else {

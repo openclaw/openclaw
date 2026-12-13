@@ -1,11 +1,27 @@
+import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { captureCliUncaughtExceptionListener } from "../cli/failure-output.test-support.js";
+import * as oneShotExit from "../cli/one-shot-exit.js";
+import { registerUpdateCli } from "../cli/update-cli.js";
 import * as immutableUpdate from "../cli/update-cli/update-command-immutable.js";
 import { updateCommand } from "../cli/update-cli/update-command.js";
 import { SystemdServiceAccountRefusalError } from "../daemon/service-inspection-error.js";
 import * as installSource from "../infra/install-source-utils.js";
+import type { PackagePostInstallVerifier } from "../infra/package-update-verification-step.js";
 import type * as registryTarget from "../infra/update-check-package-target.js";
+import { enableConsoleCapture } from "../logging/console.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
+import { loggingState } from "../logging/state.js";
+import {
+  captureConsoleSnapshot,
+  restoreConsoleSnapshot,
+} from "../logging/test-helpers/console-snapshot.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
@@ -18,6 +34,9 @@ const native = vi.hoisted(() => ({
   probe: vi.fn(),
   restart: vi.fn(),
   active: vi.fn(),
+  unit: vi.fn(),
+  gatewayStarted: true,
+  started: vi.fn(),
   install: vi.fn(),
   lookup: vi.fn(),
   target: vi.fn<typeof targetModule.resolveTarget>(),
@@ -69,8 +88,14 @@ vi.mock("../process/exec.js", async (original) => {
 });
 vi.mock("../daemon/systemd-exec.js", async (original) => ({
   ...(await original<typeof import("../daemon/systemd-exec.js")>()),
-  execSystemctl: async (args: string[]) =>
-    args.includes("restart") ? native.restart() : native.active(),
+  execSystemctl: async (args: string[], env: NodeJS.ProcessEnv) =>
+    args.includes("restart")
+      ? native.restart()
+      : args.includes("--property=ActiveState,MainPID,NRestarts")
+        ? native.unit()
+        : args.includes("show")
+          ? native.started(args, env)
+          : native.active(),
 }));
 vi.mock("../infra/package-update-steps.js", async (original) => ({
   ...(await original<typeof import("../infra/package-update-steps.js")>()),
@@ -97,6 +122,8 @@ vi.mock("./target.js", async (original) => ({
 let home: TempHomeEnv;
 let callerState: string;
 let serviceState: string;
+let gateway: http.Server;
+let gatewayPort: number;
 const serviceNode = "/usr/bin/node";
 const unit = {
   scope: "system",
@@ -152,23 +179,83 @@ beforeEach(async () => {
   }));
   native.metadata.mockResolvedValue({ version: "2026.11.29", nodeEngine: ">=24.0.0" });
   native.probe.mockResolvedValue({ code: 0, stdout: "v24.22.1\n", stderr: "" });
-  native.install.mockImplementation(async () => {
-    await fs.writeFile(
-      path.join(native.root, "package.json"),
-      '{"name":"openclaw","version":"2026.11.29"}',
-    );
-    return {
-      steps: [],
-      failedStep: null,
-      afterVersion: "2026.11.29",
-      recovery: { serviceRestartSafe: true },
-    };
-  });
+  // The swap owner runs the post-install step while it holds the previous package.
+  native.install.mockImplementation(
+    async ({ postVerifyStep }: { postVerifyStep?: PackagePostInstallVerifier }) => {
+      const manifest = path.join(native.root, "package.json");
+      const previous = await fs.readFile(manifest, "utf8");
+      await fs.writeFile(manifest, '{"name":"openclaw","version":"2026.11.29"}');
+      const started = await postVerifyStep?.(native.root, []);
+      if (started?.exitCode) {
+        await fs.writeFile(manifest, previous);
+        return {
+          steps: [started],
+          failedStep: started,
+          afterVersion: "2026.11.28",
+          recovery: {
+            serviceRestartSafe: false,
+            reason: "runtime-verification-failed",
+            packageRollbackVerified: true,
+          },
+        };
+      }
+      return {
+        steps: started ? [started] : [],
+        failedStep: null,
+        afterVersion: "2026.11.29",
+        recovery: { serviceRestartSafe: true },
+      };
+    },
+  );
   native.restart.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
   native.active.mockResolvedValue({ code: 0, stdout: "active", stderr: "" });
+  native.unit.mockResolvedValue({
+    code: 0,
+    stdout: "ActiveState=active\nMainPID=4242\nNRestarts=0\n",
+    stderr: "",
+  });
+  // The unit's Gateway (MainPID 4242) listens on a real loopback port and reports startup.
+  native.gatewayStarted = true;
+  gateway = http.createServer((req, res) =>
+    res.end(
+      JSON.stringify({
+        ok: true,
+        status: req.url === "/startupz" && native.gatewayStarted ? "started" : "starting",
+      }),
+    ),
+  );
+  await new Promise<void>((resolve) => {
+    gateway.listen(0, "127.0.0.1", resolve);
+  });
+  gatewayPort = (gateway.address() as AddressInfo).port;
+  const { readFile, readdir, readlink } = fs;
+  vi.spyOn(fs, "readFile").mockImplementation(((file: string, ...rest: unknown[]) =>
+    file === "/proc/net/tcp"
+      ? Promise.resolve(
+          `sl local rem st\n0: 0100007F:${gatewayPort.toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 0A 0:0 0:0 0 1001 0 777\n`,
+        )
+      : file === "/proc/net/tcp6" || file === "/proc/4242/task/4242/children"
+        ? Promise.resolve("")
+        : // @ts-expect-error forwarding the original overloads
+          readFile(file, ...rest)) as typeof fs.readFile);
+  vi.spyOn(fs, "readdir").mockImplementation(((dir: string) =>
+    dir === "/proc/4242/fd" ? Promise.resolve(["30"]) : readdir(dir)) as typeof fs.readdir);
+  vi.spyOn(fs, "readlink").mockImplementation(((file: string, ...rest: unknown[]) =>
+    file === "/proc/4242/fd/30"
+      ? Promise.resolve("socket:[777]")
+      : // @ts-expect-error forwarding the original overloads
+        readlink(file, ...rest)) as typeof fs.readlink);
+  native.started.mockReset().mockResolvedValue({
+    code: 0,
+    stdout: new Date(Date.now() + 10_000).toISOString(),
+    stderr: "",
+  });
   process.exitCode = undefined;
 });
 afterEach(async () => {
+  await new Promise((resolve) => {
+    gateway.close(resolve);
+  });
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   process.exitCode = undefined;
@@ -200,7 +287,11 @@ it.each([
       }),
     );
     expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-      expect.objectContaining({ message: expect.stringContaining("readiness not verified") }),
+      expect.objectContaining({
+        message: expect.stringContaining(
+          `openclaw-gateway.service serves a started Gateway on port ${gatewayPort}.`,
+        ),
+      }),
     );
     expect(process.exitCode).toBe(0);
     expect(await fs.readdir(serviceState)).toEqual(["openclaw.json"]);
@@ -211,11 +302,130 @@ it.each([
   },
 );
 
+it.each([
+  { name: "active after package publication", active: true, offsetMs: 10_000, restart: false },
+  { name: "inactive", active: false, offsetMs: 10_000, restart: true },
+  { name: "active before package publication", active: true, offsetMs: -10_000, restart: true },
+  { name: "unreadable start time", active: true, offsetMs: null, restart: true },
+])("recovers an already-current package with a unit that is $name", async (row) => {
+  native.install.mockResolvedValueOnce({
+    reason: "already-current",
+    steps: [],
+    failedStep: null,
+    afterVersion: "2026.11.28",
+    recovery: { serviceRestartSafe: true },
+  });
+  native.active.mockResolvedValueOnce({
+    code: row.active ? 0 : 3,
+    stdout: row.active ? "active" : "inactive",
+    stderr: "",
+  });
+  const installedAt = (await fs.lstat(native.root)).ctimeMs;
+  native.started.mockImplementationOnce((args: string[], env: NodeJS.ProcessEnv) => {
+    const utc = args.includes("--timestamp=us+utc") && env.LC_ALL === "C";
+    const start = new Date(installedAt + (row.offsetMs ?? 0) + (utc ? 0 : 19_800_000));
+    const timestamp = `${start.toUTCString().slice(0, 3)} ${start
+      .toISOString()
+      .replace("T", " ")
+      .replace("Z", utc ? "000 UTC" : "000 IST")}`;
+    return { code: 0, stdout: row.offsetMs === null ? "n/a" : timestamp, stderr: "" };
+  });
+
+  await updateCommand({ yes: true, json: true });
+
+  expect(native.restart).toHaveBeenCalledTimes(row.restart ? 1 : 0);
+  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+    expect.objectContaining({
+      message: expect.stringContaining(
+        row.restart ? `serves a started Gateway on port ${gatewayPort}.` : "Unit not restarted",
+      ),
+    }),
+  );
+  expect(await fs.stat(callerState).catch(() => null)).toBeNull();
+});
+
+it("refuses a root update before state work for an unrecognized other-account launcher", async () => {
+  const mismatch = serviceAccountMismatch();
+  mismatch.mismatch.programArguments = ["/bin/bash", "/opt/gateway/start.sh"];
+  native.command.mockRejectedValue(mismatch);
+  const before = await fs.readFile(path.join(native.root, "package.json"), "utf8");
+  const snapshot = captureConsoleSnapshot();
+  const previousLogging = { ...loggingState };
+  const stderr: string[] = [];
+  vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr.push(String(chunk));
+    return true;
+  });
+  const finalization = vi
+    .spyOn(oneShotExit, "runCliWithExitFinalization")
+    .mockResolvedValue(undefined);
+  vi.stubEnv("NODE_DISABLE_COMPILE_CACHE", "1");
+  vi.stubEnv("OPENCLAW_RELEASE_LAUNCHER_FORWARDED", "1");
+  const argv = process.argv;
+  process.argv = [
+    process.execPath,
+    fileURLToPath(new URL("../index.ts", import.meta.url)),
+    "update",
+    "--json",
+  ];
+  setLoggerOverride({ level: "info" });
+  loggingState.consolePatched = false;
+  enableConsoleCapture();
+  try {
+    const refusal = await updateCommand({ yes: true, tag: "2026.12.1-beta.2" }).catch(
+      (error: unknown) => error,
+    );
+    expect(refusal).toHaveProperty(
+      "message",
+      expect.stringContaining(
+        `sudo systemctl stop ${mismatch.mismatch.unitName} && sudo npm i -g --allow-scripts=openclaw --prefix ${path.join(home.home, "prefix")} openclaw@2026.12.1-beta.2 --no-fund --no-audit --loglevel=error --min-release-age=0 && (sudo systemctl reset-failed ${mismatch.mismatch.unitName} || true) && sudo systemctl start ${mismatch.mismatch.unitName}`,
+      ),
+    );
+    // Load the executable only after argv and its process-exit boundary are isolated.
+    await captureCliUncaughtExceptionListener(() => import("../index.js"));
+    expect(finalization).toHaveBeenCalledOnce();
+    await finalization.mock.calls[0]![0].onError(refusal);
+    await flushLogger();
+    expect(await fs.stat(callerState).catch(() => null)).toBeNull();
+    assert(refusal instanceof Error);
+    const message = refusal.message;
+    expect(stderr.join("")).toBe(`${message}\n`);
+    expect(process.exitCode).toBe(1);
+    expect(defaultRuntime.writeJson).toHaveBeenCalledWith({
+      ok: false,
+      error: { type: "cli_error", message },
+    });
+    process.argv = process.argv.filter((arg) => arg !== "--json");
+    const program = new Command();
+    registerUpdateCli(program);
+    await expect(
+      program.parseAsync(["node", "openclaw", "update", "--yes", "--tag", "2026.12.1-beta.2"]),
+    ).rejects.toMatchObject({ name: "ExpectedCliError", message });
+    await flushLogger();
+    expect(stderr.join("")).toBe(`${message}\n${message}\n`);
+    expect(await fs.stat(callerState).catch(() => null)).toBeNull();
+  } finally {
+    await flushLogger();
+    restoreConsoleSnapshot(snapshot);
+    Object.assign(loggingState, previousLogging);
+    process.argv = argv;
+  }
+  expect(native.target).not.toHaveBeenCalled();
+  expect(native.probe).not.toHaveBeenCalled();
+  expect(native.install).not.toHaveBeenCalled();
+  expect(native.restart).not.toHaveBeenCalled();
+  expect(await fs.readFile(path.join(native.root, "package.json"), "utf8")).toBe(before);
+  expect(await fs.readFile(path.join(serviceState, "openclaw.json"), "utf8")).toBe(
+    "not valid JSON; root must not read it",
+  );
+  expect(await fs.stat(callerState).catch(() => null)).toBeNull();
+});
+
 it.each(["inactive", "restart-failed"])(
   "does not report a %s boot as a successful update",
   async (failure) => {
     if (failure === "inactive") {
-      native.active.mockResolvedValue({ code: 3, stdout: "inactive", stderr: "" });
+      native.unit.mockResolvedValue({ code: 0, stdout: "ActiveState=failed\n", stderr: "" });
     } else {
       native.restart.mockRejectedValue(new Error("systemctl restart failed"));
     }
@@ -254,10 +464,39 @@ it("does not inspect activity until the blocking systemctl restart completes", a
   });
   const updating = updateCommand({ yes: true });
   await started.promise;
-  expect(native.active).not.toHaveBeenCalled();
+  expect(native.unit).not.toHaveBeenCalled();
   completed.resolve();
   await updating;
-  expect(native.active).toHaveBeenCalledOnce();
+  expect(native.unit).toHaveBeenCalled();
+});
+
+it("restores the previous package when the new build does not stay up", async () => {
+  // The first start crash-loops; systemd restarts it under a new MainPID.
+  native.unit
+    .mockResolvedValueOnce({
+      code: 0,
+      stdout: "ActiveState=active\nMainPID=5000\nNRestarts=0\n",
+      stderr: "",
+    })
+    .mockResolvedValueOnce({
+      code: 0,
+      stdout: "ActiveState=activating\nMainPID=0\nNRestarts=1\n",
+      stderr: "",
+    });
+  native.gatewayStarted = false;
+  native.restart.mockImplementation(async () => {
+    native.gatewayStarted = native.restart.mock.calls.length > 1;
+    return { code: 0, stdout: "", stderr: "" };
+  });
+  const updating = updateCommand({ yes: true });
+  await expect(updating).rejects.toThrow("openclaw 2026.11.29 did not start");
+  await expect(updating).rejects.toThrow(
+    `openclaw-gateway.service serves a started Gateway on port ${gatewayPort} again.`,
+  );
+  expect(
+    JSON.parse(await fs.readFile(path.join(native.root, "package.json"), "utf8")).version,
+  ).toBe("2026.11.28");
+  expect(native.restart).toHaveBeenCalledTimes(2);
 });
 
 it.each(["exit", "spawn"])(

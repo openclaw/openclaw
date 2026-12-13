@@ -23,10 +23,6 @@ import {
   createTranscriptDisplayPositionFromActivity,
   createTranscriptDisplaySource,
 } from "../../sessions/transcript-display-position.js";
-import {
-  MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES,
-  oversizedTranscriptStandIn,
-} from "../../sessions/transcript-display-row.js";
 import type {
   TranscriptReadWindow,
   TranscriptReadWindowOptions,
@@ -39,6 +35,8 @@ import type {
 import { readSessionActorMemoryBoundedTail } from "./session-actor-memory-history-facts.js";
 import {
   createSessionActorMemoryHistoryNavigation,
+  memoryHistoryDisplayEvent,
+  memoryHistoryDisplayRowBytes,
   resolveSessionActorMemoryHistoryStart,
   type SessionActorMemoryHistoryRow,
 } from "./session-actor-memory-history-navigation.js";
@@ -157,21 +155,12 @@ export function readSessionActorMemoryProjection(
     row: SessionActorMemoryHistoryRow,
     seq: number,
     standInAboveBytes = Number.POSITIVE_INFINITY,
-  ) => {
-    let event = row.event;
-    if (row.serializedBytes > standInAboveBytes) {
-      const record = isRecord(event) ? event : undefined;
-      const payload = isRecord(record?.message) ? record.message : undefined;
-      // Keep the original row's identity and display position without copying its payload.
-      event = oversizedTranscriptStandIn({
-        id: row.node?.id,
-        parentId: row.node?.parentId,
-        type: record?.type === "message" ? "message" : undefined,
-        role: typeof payload?.role === "string" ? payload.role : undefined,
-      });
-    }
-    return projectTranscriptEntryMessage(event, seq, position(row));
-  };
+  ) =>
+    projectTranscriptEntryMessage(
+      memoryHistoryDisplayEvent(row, standInAboveBytes),
+      seq,
+      position(row),
+    );
   const messages = (
     rows: SessionActorMemoryHistoryRow[],
     offset: number,
@@ -481,11 +470,10 @@ export function readSessionActorMemoryProjection(
         (index, remainingBytes) => {
           const candidate = rows[index]!;
           // Projection tests the raw row, not its larger response envelope.
-          if (candidate.serializedBytes > standInAboveBytes) {
-            return MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES;
-          }
-          return options.maxBytes === undefined || candidate.serializedBytes > remainingBytes
-            ? candidate.serializedBytes
+          return candidate.serializedBytes > standInAboveBytes ||
+            options.maxBytes === undefined ||
+            candidate.serializedBytes > remainingBytes
+            ? memoryHistoryDisplayRowBytes(candidate, standInAboveBytes)
             : jsonUtf8Bytes({
                 event: candidate.event,
                 eventSeq: candidate.rawSeq,

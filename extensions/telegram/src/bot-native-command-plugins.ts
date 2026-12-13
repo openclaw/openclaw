@@ -21,6 +21,7 @@ import {
 import { buildTelegramRoutingTarget, buildTelegramGroupFrom } from "./bot/helpers.js";
 import type { TelegramInlineButtons } from "./button-types.js";
 import { shouldSuppressLocalTelegramExecApprovalPrompt } from "./exec-approvals.js";
+import { createTelegramAdmittedSenderIngress } from "./ingress.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
 import { recordSentMessage } from "./sent-message-cache.js";
@@ -181,6 +182,15 @@ export async function executeTelegramPluginCommand(
     await params.continueAgentTurn({
       threadSpec: dispatch.threadSpec,
       storeAllowFrom: dispatch.storeAllowFrom,
+      channelIngress: createTelegramAdmittedSenderIngress({
+        accountId: dispatch.accountId,
+        cfg: dispatch.runtimeCfg,
+        chatId: dispatch.chatId,
+        isGroup: dispatch.isGroup,
+        senderId: dispatch.senderId,
+        threadId: dispatch.threadSpec.id,
+        eventKind: "native-command",
+      }),
       pluginCommandDispatch,
     });
     return;

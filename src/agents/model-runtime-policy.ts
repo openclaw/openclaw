@@ -216,7 +216,7 @@ function resolveAgentModelEntryRuntimePolicy(params: {
     return {};
   }
   // Point lookup: projecting the whole roster per model ref made runtime
-  // collection O(agents² × models) on large fleets (#135743).
+  // collection O(agents² × models) on large fleets.
   const agentEntry = params.agentId ? resolveAgentEntry(params.config, params.agentId) : undefined;
   const modelMaps: Array<Record<string, AgentModelEntryConfig> | undefined> = [
     agentEntry?.models,

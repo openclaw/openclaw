@@ -39,8 +39,8 @@ const gatewayAuth = () =>
 const tokenRef = { source: "store", provider: "default", id: "OPENCLAW_GATEWAY_TOKEN" } as const;
 
 async function createFixture(
-  value = REDACTED_SENTINEL,
-  options: DoctorOptions = {},
+  value: string,
+  options: DoctorOptions,
   kind: "secret" | "env" = "secret",
 ) {
   const env = { OPENCLAW_STATE_DIR: tempDirs.make("doctor-gateway-token-repair-") };

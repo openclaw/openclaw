@@ -1727,7 +1727,7 @@ it.each([false, true])(
     assert(typeof probeSource === "string");
     if (!historical) {
       expect(createHash("sha256").update(probeSource).digest("hex")).toBe(
-        "747c79c4720921675448ae7cbedf6c1889a32446f6e2153f5e3ce370a51fcb43",
+        "ec75b38f7f6d85651f548d5f4cd271ccb558ad91a6d7ce4e9f3b9367bb31a7fc",
       );
     }
     fs.writeFileSync(probe, probeSource);

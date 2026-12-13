@@ -158,6 +158,23 @@ describe("handleCompactCommand", () => {
     expect(vi.mocked(incrementCompactionCount)).not.toHaveBeenCalled();
   });
 
+  it("reports an agent compaction that is not confirmed as sent, without counting it", async () => {
+    vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({
+      ok: true,
+      compacted: false,
+      compactionKind: "native-harness",
+      reason: "Antigravity does not confirm compaction; the new size shows after your next message",
+      result: { tokensBefore: 154_000, details: { backend: "acpx", pending: true } },
+    });
+    const result = await handleCompactCommand(compactParams(), true);
+    expect(result?.reply?.text).toBe(
+      "⚙️ Compaction sent: Antigravity does not confirm compaction; the new size shows after your next message • Context 12.1k",
+    );
+    expect(formatContextUsageShort).toHaveBeenLastCalledWith(154_000, null);
+    expect(result?.sessionCompaction).toMatchObject({ compacted: false });
+    expect(vi.mocked(incrementCompactionCount)).not.toHaveBeenCalled();
+  });
+
   it("targets the persisted native CLI session for manual compaction", async () => {
     const cwd = path.resolve("task-repo");
     const workspaceDir = path.resolve("agent-workspace");
@@ -256,27 +273,6 @@ describe("handleCompactCommand", () => {
     expect(result?.reply?.text).toContain("Context trimmed because the summarizer refused");
     expect(result?.reply?.text).toContain("Resend essential older details");
     expect(result?.sessionCompaction?.compacted).toBe(true);
-  });
-
-  it("reports server-side compaction with before and after tokens", async () => {
-    vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({
-      ok: true,
-      compacted: true,
-      compactionKind: "server-endpoint",
-      result: {
-        kind: "server-endpoint",
-        tokensBefore: 8_614,
-        tokensAfter: 736,
-      },
-    });
-
-    const result = await handleCompactCommand(
-      compactParams({ sessionEntry: { sessionId: "server-session", updatedAt: Date.now() } }),
-      true,
-    );
-
-    expect(result?.reply?.text).toContain("Server-side compaction (8614 → 736)");
-    expect(requireIncrementCompactionCountCall().compactionKind).toBe("server-endpoint");
   });
 
   it("forwards the routed account id from the command context", async () => {

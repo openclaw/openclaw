@@ -57,7 +57,7 @@ const edge = vi.hoisted(() => {
     })),
     nativeClose: vi.fn(() => {
       database.db.isOpen = false;
-      return true;
+      return "closed" as const;
     }),
     releaseAgent: vi.fn(),
     releaseShared: vi.fn(),
@@ -148,7 +148,7 @@ vi.mock("./openclaw-agent-db-borrower.js", () => ({
 }));
 // mock-isolation: Retirement closes only the synthetic handle; native lifecycle work is forbidden.
 vi.mock("./openclaw-agent-db-lifecycle.js", () => ({
-  closeOpenClawAgentDatabaseByPath: edge.nativeClose,
+  closeAgentDatabaseByPathWithReceipt: edge.nativeClose,
 }));
 vi.mock("./openclaw-state-db.js", () => ({
   openOpenClawStateDatabase: () => ({ db: { isOpen: true, isTransaction: false } }),

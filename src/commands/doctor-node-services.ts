@@ -21,14 +21,15 @@ import { formatInstallOwnerMessage, readInstallOwner } from "../infra/install-ow
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import type { RuntimeEnv } from "../runtime.js";
+import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
 import {
   assertDoctorServiceSelection,
-  isServiceRepairDeferred,
+  isServiceRepairExternallyManaged,
   resolveServiceRepairPolicy,
 } from "./doctor-service-repair-policy.js";
 
-async function inspectNodeServiceRepair(env: NodeJS.ProcessEnv, report?: typeof note) {
+async function inspectNodeServiceRepair(env: NodeJS.ProcessEnv) {
   if (!isDefaultInstallIdentity(env) || resolveIsNixMode(env)) {
     return undefined;
   }
@@ -39,44 +40,41 @@ async function inspectNodeServiceRepair(env: NodeJS.ProcessEnv, report?: typeof 
     return undefined;
   }
   const { position } = resolveRuntimeScriptPosition(managed.programArguments);
+  if (typeof position !== "number") {
+    if (
+      position.kind === "not-runtime" &&
+      managed.programArguments.some(
+        (arg, index, args) =>
+          /[\\/]dist[\\/]index\.m?js$/u.test(arg) &&
+          args[index + 1] === "node" &&
+          args[index + 2] === "run",
+      )
+    ) {
+      return "Node service starts through a wrapper that Doctor does not rewrite; automatic node updates remain unavailable. Preserve its settings, then replace it with openclaw node install --force.";
+    }
+    return undefined;
+  }
   if (
-    typeof position !== "number" ||
     !/[\\/]dist[\\/]index\.m?js$/u.test(managed.programArguments[position] ?? "") ||
     managed.programArguments[position + 1] !== "node" ||
     managed.programArguments[position + 2] !== "run"
   ) {
     return undefined;
   }
-  report?.(
-    "Node service bypasses the node-host launcher, so automatic node updates cannot start. Run openclaw doctor --fix to repair it.",
-    "Node service",
-  );
-  if (isServiceRepairDeferred(resolveServiceRepairPolicy(env))) {
-    report?.(
-      "Node service repair deferred; its definition and activation were left unchanged.",
-      "Node service",
-    );
-    return undefined;
+  const policy = resolveServiceRepairPolicy(env);
+  if (isServiceRepairExternallyManaged(policy, env)) {
+    return "Node service is managed externally; its launcher was left unchanged. Repair it through your supervisor to enable automatic node updates.";
   }
   if (hasGatewayServiceLauncherOverride(command) || managed.environment?.OPENCLAW_WRAPPER?.trim()) {
-    report?.(
-      "Node service has a custom launcher. Update that launcher to invoke openclaw.mjs or dist/entry.js; it was left unchanged.",
-      "Node service",
-    );
-    return undefined;
+    return "Node service has a custom launcher. Update that launcher to invoke openclaw.mjs or dist/entry.js; it was left unchanged.";
   }
   const root = await resolveOpenClawPackageRoot({ argv1: managed.programArguments[position] });
   if (!root) {
-    report?.(
-      "Node service package ownership could not be verified; its definition was left unchanged.",
-      "Node service",
-    );
-    return undefined;
+    return "Node service package ownership could not be verified; its definition was left unchanged.";
   }
   const owner = await readInstallOwner(root);
   if (owner) {
-    report?.(formatInstallOwnerMessage(owner), "Node service");
-    return undefined;
+    return formatInstallOwnerMessage(owner);
   }
   const programArguments = [...managed.programArguments];
   programArguments[position] = await resolveNodeServiceEntrypoint(
@@ -103,11 +101,7 @@ async function inspectNodeServiceRepair(env: NodeJS.ProcessEnv, report?: typeof 
   // The native installer preserves arguments/env but needs a transaction to preserve custom policy.
   // Leave customized definitions with their owner instead of silently resetting those settings.
   if (driftError || drift.some((fact) => fact.kind !== "outdated")) {
-    report?.(
-      "Node service has custom or unverified native settings. Reinstall with openclaw node install --force after preserving those settings; it was left unchanged.",
-      "Node service",
-    );
-    return undefined;
+    return "Node service has custom or unverified native settings. Reinstall with openclaw node install --force after preserving those settings; it was left unchanged.";
   }
   const capability = await service.readDefinitionMutationCapability?.({
     env: serviceEnv,
@@ -116,11 +110,27 @@ async function inspectNodeServiceRepair(env: NodeJS.ProcessEnv, report?: typeof 
   if (capability) {
     assertServiceDefinitionWritable(capability);
   }
-  return { service, command, managed, serviceEnv, nativeEnv, programArguments };
+  const state = await service.readRuntime(serviceEnv, {
+    commandInspection: { kind: "present", command },
+  });
+  if (state.status !== "running" && state.status !== "stopped") {
+    return "Node service runtime could not be inspected; its launcher was left unchanged. Run openclaw doctor --fix when the service manager is available.";
+  }
+  if (policy === "update" && state.status !== "stopped") {
+    return "Node service repair deferred while the node is running; its launcher was left unchanged. Stop the node, then rerun openclaw update or openclaw doctor --fix to enable automatic node updates.";
+  }
+  return { service, command, managed, serviceEnv, nativeEnv, programArguments, state, policy };
 }
 
-export async function checkNodeServiceRepairPending(env: NodeJS.ProcessEnv) {
-  return (await inspectNodeServiceRepair(env)) ? "work" : "none";
+export async function checkNodeServiceRepairPending(
+  env: NodeJS.ProcessEnv,
+): Promise<{ pending: DoctorMaintenancePending; warning: string | undefined }> {
+  const repair = await inspectNodeServiceRepair(env);
+  const warning = typeof repair === "string" ? repair : undefined;
+  if (warning) {
+    note(warning, "Node service");
+  }
+  return { pending: typeof repair === "object" ? "work" : "none", warning };
 }
 
 /** Repair the shipped direct-entry node definition without rebuilding its launch options. */
@@ -128,34 +138,34 @@ export async function maybeRepairNodeServiceConfig(
   runtime: RuntimeEnv,
   prompter: DoctorPrompter,
   env: NodeJS.ProcessEnv = process.env,
-): Promise<void> {
+): Promise<string | undefined> {
   try {
-    const repair = await inspectNodeServiceRepair(env, note);
-    if (!repair) {
-      return;
+    const repair = await inspectNodeServiceRepair(env);
+    if (typeof repair === "string") {
+      note(repair, "Node service");
+      return repair;
     }
-    const { service, command, managed, serviceEnv, nativeEnv, programArguments } = repair;
+    if (!repair) {
+      return undefined;
+    }
+    const { service, command, managed, serviceEnv, nativeEnv, programArguments, state, policy } =
+      repair;
+    const confirmRepair =
+      policy === "update" ? prompter.confirmAutoFix : prompter.confirmRuntimeRepair;
     if (
-      !(await prompter.confirmRuntimeRepair({
+      !(await confirmRepair({
         message: "Repair the node service launcher?",
         initialValue: true,
       }))
     ) {
-      return;
+      const warning =
+        "Node service launcher was left unchanged. Run openclaw doctor --fix to enable automatic node updates.";
+      note(warning, "Node service");
+      return warning;
     }
     const pin = await withDaemonRuntimePinMigration(nativeEnv, () =>
       readDaemonRuntimePin({ kind: "node", env: serviceEnv }, command),
     );
-    const state = await service.readRuntime(serviceEnv, {
-      commandInspection: { kind: "present", command },
-    });
-    if (state.status !== "running" && state.status !== "stopped") {
-      note(
-        "Node service runtime could not be inspected; its definition was left unchanged.",
-        "Node service",
-      );
-      return;
-    }
     const args = {
       env: serviceEnv,
       stdout: process.stdout,
@@ -164,8 +174,15 @@ export async function maybeRepairNodeServiceConfig(
       preserveAutoStart: true,
       runtimePinUpdate: { expected: pin, pin: pin.pin, requireDefinitionMatch: true as const },
       beforeMutation: async () => {
+        const currentPolicy = resolveServiceRepairPolicy(env);
         if (
-          isServiceRepairDeferred(resolveServiceRepairPolicy(env)) ||
+          isServiceRepairExternallyManaged(currentPolicy, env) ||
+          (currentPolicy === "update" &&
+            (
+              await service.readRuntime(serviceEnv, {
+                commandInspection: { kind: "present", command },
+              })
+            ).status !== "stopped") ||
           !isDeepStrictEqual(await service.readCommand(env, { requireEffective: true }), command)
         ) {
           throw new Error(
@@ -181,7 +198,7 @@ export async function maybeRepairNodeServiceConfig(
         await service.restart({ env: serviceEnv, stdout: process.stdout });
       }
       note(
-        "Node service launcher repaired and restarted; automatic node updates can now start.",
+        "Node service launcher repaired. If the node is not running, run openclaw node start after Doctor exits; restart a running node if it still reports the old launcher.",
         "Node service",
       );
     } else {
@@ -191,10 +208,13 @@ export async function maybeRepairNodeServiceConfig(
         "Node service",
       );
     }
+    return undefined;
   } catch (error) {
     if (error instanceof GatewayServiceAuthorityError || hasCommandProcessCleanupError(error)) {
       throw error;
     }
-    runtime.error(`Node service repair did not complete: ${String(error)}`);
+    const warning = `Node service repair did not complete: ${String(error)}`;
+    runtime.error(warning);
+    return warning;
   }
 }

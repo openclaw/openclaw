@@ -8,7 +8,7 @@ import { readResponseWithLimit } from "../infra/http-body.js";
 import {
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
-  fetchProviderDownloadResponse,
+  fetchProviderDownload,
   type ProviderOperationDeadline,
 } from "../media-understanding/shared.js";
 import type { GeneratedMusicAsset } from "./types.js";
@@ -18,6 +18,12 @@ type GeneratedMusicFileCandidate = {
   url: string;
   mimeType?: string;
   fileName?: string;
+};
+
+type GeneratedMusicResponseHandle = {
+  response: Response;
+  release?: () => Promise<void>;
+  mimeType?: string;
 };
 
 function normalizeSpecificAudioMimeType(value: unknown): string | undefined {
@@ -100,11 +106,7 @@ export async function downloadGeneratedMusicAsset(params: {
   fetchResponse?: (params: {
     deadline: ProviderOperationDeadline;
     timeoutMs: () => number;
-  }) => Promise<{
-    response: Response;
-    release?: () => Promise<void>;
-    mimeType?: string;
-  }>;
+  }) => Promise<GeneratedMusicResponseHandle>;
 }): Promise<GeneratedMusicAsset> {
   const deadline = createProviderOperationDeadline({
     timeoutMs: params.timeoutMs,
@@ -114,18 +116,15 @@ export async function downloadGeneratedMusicAsset(params: {
     deadline,
     defaultTimeoutMs: params.timeoutMs,
   });
-  const handle = params.fetchResponse
+  const handle: GeneratedMusicResponseHandle = params.fetchResponse
     ? await params.fetchResponse({ deadline, timeoutMs })
-    : {
-        response: await fetchProviderDownloadResponse({
-          url: params.candidate.url,
-          init: { method: "GET" },
-          deadline,
-          fetchFn: params.fetchFn,
-          provider: params.provider,
-          requestFailedMessage: params.requestFailedMessage,
-        }),
-      };
+    : await fetchProviderDownload({
+        url: params.candidate.url,
+        timeoutMs,
+        fetchFn: params.fetchFn,
+        provider: params.provider,
+        requestFailedMessage: params.requestFailedMessage,
+      });
   try {
     const mimeType =
       handle.mimeType ??

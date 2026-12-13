@@ -41,6 +41,18 @@ function modelsText(card: ModelProviderCard): string | null {
   if (card.modelCount === 0) {
     return null;
   }
+  if (card.unknownModelCount === card.modelCount) {
+    return card.modelCount === 1
+      ? t("modelProviders.modelAvailabilityUnknown")
+      : t("modelProviders.modelsAvailabilityUnknown", { count: String(card.modelCount) });
+  }
+  if (card.unknownModelCount > 0) {
+    return t("modelProviders.modelsAvailabilityPartial", {
+      count: String(card.modelCount),
+      available: String(card.availableModelCount),
+      unknown: String(card.unknownModelCount),
+    });
+  }
   if (card.availableModelCount < card.modelCount) {
     return card.modelCount === 1
       ? t("modelProviders.modelsAvailableOne", { available: String(card.availableModelCount) })
@@ -163,7 +175,6 @@ function renderProbeResult(result: ModelsProbeResult | undefined) {
       <div class="model-providers__probe-summary">
         <SettingsStatus {...probeStatus(result)} />
       </div>
-      {result.error ? <div>{formatUiExternalText(result.error)}</div> : undefined}
       <For each={result.results}>
         {(target) => (
           <div class="model-providers__probe-target">
@@ -458,6 +469,7 @@ function ProviderActions(props: ProviderRowProps) {
           onClick={() =>
             props.onProbe(
               props.card.id,
+              providerName(props.card),
               props.card.credentialProviderIds.length
                 ? props.card.credentialProviderIds
                 : [props.card.id],
@@ -546,6 +558,10 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
   let summary: HTMLButtonElement | undefined;
   const card = () => props.card;
   const message = () => props.messages[`key:${card().id}`] ?? props.messages[card().id];
+  const keyRejection = () =>
+    keyEditorOpen(props) &&
+    message()?.kind === "error" &&
+    props.probeResults[card().id]?.status === "auth";
   // OpenAI also reports organization billing; account quota reads never replace that data.
   const organizationUsage = () =>
     card().usage?.costHistory || card().usage?.billing?.some((entry) => entry.type === "spend");
@@ -617,7 +633,8 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
           </span>
         </span>
         <span class="provider-row__status">
-          {renderProviderStatus(summaryCard(), props.probeResults[card().id])}
+          {(!open() || !keyRejection()) &&
+            renderProviderStatus(summaryCard(), props.probeResults[card().id])}
         </span>
         <Icon name="chevronDown" class="provider-row__chevron" />
       </button>
@@ -637,6 +654,7 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
             />
           </Show>
           <KeyEditor {...props} onCancel={() => summary?.focus()} />
+          {keyRejection() && renderMutationMessage(message())}
           <Show when={limits()}>
             {(usage) => (
               <section
@@ -655,8 +673,10 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
               </section>
             )}
           </Show>
-          {renderProbeResult(props.probeResults[card().id])}
-          {renderMutationMessage(message())}
+          <Show when={!keyRejection()}>
+            {renderProbeResult(props.probeResults[card().id])}
+            {renderMutationMessage(message())}
+          </Show>
           <ProviderActions {...props} />
         </div>
       </Show>

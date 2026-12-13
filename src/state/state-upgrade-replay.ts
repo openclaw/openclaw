@@ -16,8 +16,6 @@ type UpgradeOp = {
 
 type UpgradePlan = { appVersion: string; ops: UpgradeOp[] };
 
-const SQLITE_HEADER = Buffer.from("SQLite format 3\0", "latin1");
-
 function fsyncPath(pathname: string, directory = false): void {
   let fd: number | undefined;
   try {
@@ -30,23 +28,6 @@ function fsyncPath(pathname: string, directory = false): void {
     if (!(directory && (code === "EISDIR" || code === "EPERM" || code === "EACCES"))) {
       throw error;
     }
-  } finally {
-    if (fd !== undefined) {
-      fs.closeSync(fd);
-    }
-  }
-}
-
-function isSqliteFile(pathname: string): boolean {
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(pathname, "r");
-    const header = Buffer.alloc(SQLITE_HEADER.length);
-    return (
-      fs.readSync(fd, header, 0, header.length, 0) === header.length && header.equals(SQLITE_HEADER)
-    );
-  } catch {
-    return false;
   } finally {
     if (fd !== undefined) {
       fs.closeSync(fd);
@@ -109,9 +90,10 @@ function applyPlan(plan: UpgradePlan): void {
   ];
   for (const op of ordered) {
     directories.add(path.dirname(op.live));
-    if (op.next && isSqliteFile(op.next)) {
+    if (op.next && fs.existsSync(op.next)) {
       // Native close retains admission's identity descriptor. Windows cannot
       // replace either file until the joined swap owner releases that custody.
+      // Only admitted databases hold custody, so other files need no header probe.
       retireSqliteDatabaseAdmissionForPath(op.live);
       retireSqliteDatabaseAdmissionForPath(op.next);
     }

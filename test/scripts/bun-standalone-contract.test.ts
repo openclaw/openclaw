@@ -24,22 +24,16 @@ function fixture() {
   return { root, runtime };
 }
 
+const retained = ["run", "interpreter", "password", "toml", "yaml", "json5", "jsonc"];
+const aotFlags = ["--aot", "--aot-allow-code-from-disk", `--trim-allow=${retained.join(",")}`];
+const aotCompileOptions = { allowCodeFromDisk: true, trim: { allow: retained } };
+
 describe("standalone build interface", () => {
   it.each<[string[], string, string[], Record<string, unknown>]>([
     [[], "jit", [], {}],
     [["--bytecode"], "bytecode", ["--bytecode"], {}],
-    [
-      ["--compile-aot"],
-      "aot",
-      ["--aot", "--aot-allow-code-from-disk"],
-      { aotCompileOptions: { allowCodeFromDisk: true } },
-    ],
-    [
-      ["--aot-source"],
-      "aot",
-      ["--aot", "--aot-allow-code-from-disk"],
-      { source: true, aotCompileOptions: { allowCodeFromDisk: true } },
-    ],
+    [["--compile-aot"], "aot", aotFlags, { aotCompileOptions }],
+    [["--aot-source"], "aot", aotFlags, { source: true, aotCompileOptions }],
     [
       ["--plugins", "codex, slack,codex", "--bytecode"],
       "bytecode",
@@ -49,8 +43,8 @@ describe("standalone build interface", () => {
     [
       ["--compile-aot", "--support-output", "support"],
       "aot",
-      ["--aot", "--aot-allow-code-from-disk"],
-      { supportOutputDirectory: "support", aotCompileOptions: { allowCodeFromDisk: true } },
+      aotFlags,
+      { supportOutputDirectory: "support", aotCompileOptions },
     ],
     [["--bytecode", "--plugins", "slack"], "bytecode", ["--bytecode"], { pluginIds: ["slack"] }],
   ])("parses standalone options %j", (flags, mode, compileFlags, extra) => {
@@ -78,37 +72,7 @@ describe("standalone build interface", () => {
     expect(() => parseStandaloneArguments([])).toThrow("Usage:");
   });
 
-  it("limits type-mismatch logging to AOT and accepts either option order", () => {
-    for (const flags of [
-      ["--compile-aot", "--aot-log-type-mismatches"],
-      ["--aot-log-type-mismatches", "--compile-aot"],
-    ]) {
-      expect(parseStandaloneArguments(["out", ...flags])).toEqual({
-        outputDirectory: "out",
-        mode: "aot",
-        compileFlags: ["--aot", "--aot-log-type-mismatches", "--aot-allow-code-from-disk"],
-        aotCompileOptions: { aotLogTypeMismatches: true, allowCodeFromDisk: true },
-      });
-    }
-    expect(() => parseStandaloneArguments(["out", "--aot-log-type-mismatches"])).toThrow(
-      "requires --compile-aot",
-    );
-    expect(() =>
-      parseStandaloneArguments(["out", "--bytecode", "--aot-log-type-mismatches"]),
-    ).toThrow("requires --compile-aot");
-    expect(() =>
-      parseStandaloneArguments(["out", "--compile-aot", "--aot-type-errors=log"]),
-    ).toThrow("Unknown option");
-  });
-
   it("selects original TypeScript without changing the emitted-JavaScript AOT mode", () => {
-    expect(parseStandaloneArguments(["out", "--aot-source", "--aot-log-type-mismatches"])).toEqual({
-      outputDirectory: "out",
-      mode: "aot",
-      source: true,
-      compileFlags: ["--aot", "--aot-log-type-mismatches", "--aot-allow-code-from-disk"],
-      aotCompileOptions: { aotLogTypeMismatches: true, allowCodeFromDisk: true },
-    });
     expect(() => parseStandaloneArguments(["out", "--compile-aot", "--aot-source"])).toThrow(
       "at most one",
     );
@@ -124,7 +88,6 @@ describe("standalone build interface", () => {
         "--explain",
         "--explain=statistics",
         "--explain=trim",
-        "--trim",
         "--no-compile-function-source",
         "--disallow-code-generation-from-strings=strict",
         mode,
@@ -137,15 +100,14 @@ describe("standalone build interface", () => {
           "--explain",
           "--explain=statistics",
           "--explain=trim",
-          "--trim",
           "--no-compile-function-source",
           "--disallow-code-generation-from-strings=strict",
           "--aot-allow-code-from-disk",
-          "--trim-allow=interpreter,password,toml,yaml,json5,jsonc",
+          `--trim-allow=${retained.join(",")}`,
         ],
         aotCompileOptions: {
           trim: {
-            allow: ["interpreter", "password", "toml", "yaml", "json5", "jsonc"],
+            allow: retained,
             locales: ["en", "de"],
           },
           aotExplain: ["text", "statistics", "trim"],
@@ -157,103 +119,38 @@ describe("standalone build interface", () => {
     },
   );
 
-  it("retains disk-code capabilities when trimming with the non-strict string-code policy", () => {
+  it.each(["--compile-aot", "--aot-source"])("retains the JIT on request with %s", (mode) => {
+    const allow = [...retained, "jit"];
     expect(
-      parseStandaloneArguments([
-        "out",
-        "--compile-aot",
-        "--trim",
-        "--disallow-code-generation-from-strings",
-      ]),
+      parse(mode, "--trim-allow", "jit", "--disallow-code-generation-from-strings"),
     ).toMatchObject({
-      aotCompileOptions: {
-        trim: { allow: ["interpreter", "password", "toml", "yaml", "json5", "jsonc"] },
-        disallowCodeGenerationFromStrings: true,
-      },
+      compileFlags: expect.arrayContaining([`--trim-allow=${allow.join(",")}`]),
+      aotCompileOptions: { trim: { allow }, disallowCodeGenerationFromStrings: true },
     });
   });
 
-  it.each(["--compile-aot", "--aot-source"])(
-    "forwards compiler analysis opt-outs with %s",
-    (mode) => {
-      expect(
-        parse("--aot-disable", "flow-results", mode, "--aot-disable=pass:PlaceTypeTests"),
-      ).toMatchObject({
-        mode: "aot",
-        compileFlags: [
-          "--aot",
-          "--aot-disable=flow-results",
-          "--aot-disable=pass:PlaceTypeTests",
-          "--aot-allow-code-from-disk",
-        ],
-        aotCompileOptions: { aotDisable: ["flow-results", "pass:PlaceTypeTests"] },
-      });
-    },
-  );
-
-  it.each(["--compile-aot", "--aot-source"])(
-    "normalizes retained trim features with %s",
-    (mode) => {
-      for (const flags of [
-        ["--trim-allow", "run,jit,run", "--trim-locales=en,de"],
-        ["--trim-locales=en,de", "--trim-allow=jit,run"],
-        ["--trim", "--trim-allow=run", "--trim-allow=jit", "--trim-locales=en,de"],
-      ]) {
-        const parsed = parseStandaloneArguments(["out", mode, ...flags]);
-        expect(parsed).toMatchObject({
-          aotCompileOptions: {
-            trim: {
-              allow: ["run", "jit", "interpreter", "password", "toml", "yaml", "json5", "jsonc"],
-              locales: ["en", "de"],
-            },
-          },
-        });
-        if (!parsed.help) {
-          expect(parsed.compileFlags.filter((flag) => flag.startsWith("--trim-allow="))).toEqual([
-            "--trim-allow=run,jit,interpreter,password,toml,yaml,json5,jsonc",
-          ]);
-        }
-      }
-      expect(parseStandaloneArguments(["out", mode, "--trim-allow=run"])).toMatchObject({
-        aotCompileOptions: {
-          trim: { allow: ["run", "interpreter", "password", "toml", "yaml", "json5", "jsonc"] },
-        },
-      });
-    },
-  );
-
   it.each([
-    ["--trim"],
     ["--explain"],
     ["--no-compile-function-source"],
     ["--disallow-code-generation-from-strings=strict"],
-    ["--bytecode", "--trim"],
-    ["--trim-allow=run"],
-    ["--bytecode", "--trim-allow=run,jit"],
-    ["--aot-disable=flow-results"],
-    ["--bytecode", "--aot-disable=flow-results"],
+    ["--trim-allow=jit"],
+    ["--bytecode", "--trim-allow=jit"],
+    ["--bytecode", "--trim-locales=en"],
   ])("requires AOT for compiler options %j", (...flags) => {
     expect(() => parseStandaloneArguments(["out", ...flags])).toThrow("requires --compile-aot");
   });
 
   it.each([
-    ["--trim", "--trim"],
     ["--no-compile-function-source", "--no-compile-function-source"],
-    ["--aot-log-type-mismatches", "--aot-log-type-mismatches"],
     ["--disallow-code-generation-from-strings", "--disallow-code-generation-from-strings=strict"],
     ["--disallow-code-generation-from-strings=invalid"],
     ["--trim-locales"],
     ["--trim-locales=en,"],
-    ["--trim-locales=en"],
     ["--trim-allow"],
     ["--trim-allow="],
-    ["--trim-allow=run,"],
+    ["--trim-allow=run"],
     ["--trim-allow=ffi"],
     ["--explain="],
-    ["--aot-disable"],
-    ["--aot-disable="],
-    ["--aot-disable=flow-results,"],
-    ["--aot-disable", "--trim"],
   ])("rejects incomplete or repeated AOT options %j", (...flags) => {
     expect(() => parseStandaloneArguments(["out", "--compile-aot", ...flags])).toThrow();
   });

@@ -384,7 +384,7 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
   });
 
   it("skips entries that an in-flight live delivery has actively claimed", async () => {
-    // #70386: reconnect must share the live sender's active claim.
+    // Reconnect must share the live sender's active claim.
     const id = await enqueue();
     const claimResult = await withActiveDeliveryClaim(id, async () => {
       await drain();

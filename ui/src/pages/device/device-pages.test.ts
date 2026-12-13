@@ -258,8 +258,8 @@ it("switches Gateway hosting only when available and follows the native owner's 
   await waitForSolid(() => expect(toggleInput(hosting).hasAttribute("aria-disabled")).toBe(false));
   expect(toggleInput(hosting).checked).toBe(true);
   await waitForSolid(() =>
-    expect(hosting.querySelector('[role="alert"]')?.textContent).toContain(
-      "Couldn’t change whether OpenClaw stays running. Try again.",
+    expect(hosting.querySelector('[role="alert"]')?.textContent?.trim()).toBe(
+      "Gateway did not become ready.",
     ),
   );
   toggle(page, title, false);
@@ -376,8 +376,18 @@ it("renders new native snapshots and removes controls whose native capabilities 
   expect(page.querySelector('[aria-label="Dock icon"]')).toBeNull();
   expect(page.textContent).not.toContain("Import browser logins…");
   expect(page.querySelector('[aria-label="Target profile"]')).toBeNull();
-  expect(page.textContent).toContain("Cookie sync requires remote mode");
+  expect(row(page, "Cookie sync").textContent).toContain(
+    "Cookie sync requires a remote Gateway connection and the OpenClaw CLI on this Mac.",
+  );
   expect(page.textContent).not.toContain("Open Debug window…");
+});
+
+it("names a cookie sync failure without replacing the native status detail", async () => {
+  const detail = "Cookie sync exited with status 12 (simulated).";
+  const { page } = await setup(cookieSnapshot({ enabled: true, state: "error", detail }));
+  const status = row(page, "Cookie sync status");
+  expect(status.querySelector(".settings-status--danger")?.textContent?.trim()).toBe("Sync failed");
+  expect(status.querySelector(".settings-row__desc")?.textContent?.trim()).toBe(detail);
 });
 
 it("delegates iOS toggles and device panels", async () => {

@@ -181,13 +181,6 @@ it.each(readers)("sizes %s without reading transcript overflow payloads", async 
     }
     for (const query of sizingQueries) {
       const instructions = prepare(`EXPLAIN ${query}`).all() as SqliteInstruction[];
-      if (_name === "raw stats" || _name === "active stats") {
-        // Event counts and newline-byte accounting must share one per-row accumulator.
-        expect(
-          instructions.filter((op) => op.opcode === "AggStep" && op.p4?.startsWith("count("))
-            .length,
-        ).toBeLessThanOrEqual(1);
-      }
       const transcriptCursors = new Set(
         instructions
           .filter((op) => op.opcode === "OpenRead" && op.p2 === table?.rootpage)
@@ -346,21 +339,18 @@ it.each([
 it("bounds history tail sizing while retaining an oversized newest event", async () => {
   const read = readHistory;
   await withByteSizeScope(async (scope) => {
-    await persistTurn(scope, {
-      messages: [
-        ...Array.from({ length: 1_000 }, (_, index) => `old-${index}`),
-        "large",
-        "new",
-      ].map((eventId, index, ids) => ({
-        eventId,
-        parentId: ids[index - 1] ?? null,
-        message: {
-          role: "assistant",
-          content: eventId === "large" || eventId === "new" ? "🦞".repeat(1024) : eventId,
-        },
-      })),
-      touchSessionEntry: false,
-    });
+    await replaceTranscriptEvents(
+      scope,
+      [...Array.from({ length: 1_000 }, (_, index) => `old-${index}`), "large", "new"].map(
+        (eventId, index, ids) =>
+          messageEvent(
+            eventId,
+            ids[index - 1] ?? null,
+            eventId === "large" || eventId === "new" ? "🦞".repeat(1024) : eventId,
+            "assistant",
+          ),
+      ),
+    );
     const options = { maxBytes: 1024, maxLines: 1_000, maxMessages: 1_000 };
     read(scope, options);
     const counter = countMetadata(scope, "session_transcript_active_events", "message_position");

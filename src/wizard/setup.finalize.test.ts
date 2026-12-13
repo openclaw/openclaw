@@ -10,6 +10,7 @@ import * as programArgs from "../daemon/program-args.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { mockCall } from "../test-utils/mock-call-assertions.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import {
   createFinalizeArgs,
   createLaterPrompter,
@@ -25,7 +26,6 @@ import {
   createRuntimeProbeResult,
   expectNoteContains,
   expectNoteTitleNotCalled,
-  withPlatform,
   expectNoteNotContains,
 } from "./setup.finalize.test-support.js";
 
@@ -64,7 +64,7 @@ const {
   resolveExistingKey,
   hasExistingKey,
   hasKeyInEnv,
-  listConfiguredWebSearchProviders,
+  listWebSearchProviders,
   hasAuthProfileForProvider,
   isContainerEnvironment,
   startOnboardingGatewayProcess,
@@ -150,8 +150,9 @@ vi.mock("../agents/tools/model-config.helpers.js", () => ({
   hasAuthProfileForProvider,
 }));
 
+// mock-isolation: Setup summaries use fixture providers, not installed plugins.
 vi.mock("../web-search/runtime.js", () => ({
-  listConfiguredWebSearchProviders,
+  listWebSearchProviders,
 }));
 
 vi.mock("../daemon/service.js", async (importOriginal) => ({
@@ -856,7 +857,7 @@ describe("finalizeSetupWizard", () => {
   });
 
   it("preserves external supervision through unreachable container recovery", async () => {
-    await withPlatform("linux", async () => {
+    await withMockedPlatform("linux", async () => {
       await withEnvAsync({ OPENCLAW_SUPERVISOR_MODE: "external" }, async () => {
         isSystemdUserServiceAvailable.mockResolvedValue(false);
         isContainerEnvironment.mockReturnValue(true);
@@ -1021,12 +1022,10 @@ describe("finalizeSetupWizard", () => {
     gatewayServiceIsLoaded.mockResolvedValue(true);
     gatewayServiceRestart.mockResolvedValueOnce({ outcome: "scheduled" });
     const prompter = buildWizardPrompter({
-      select: vi.fn(async (params: { message: string }) => {
-        if (params.message === "Gateway service already installed") {
-          return "restart";
-        }
-        return "later";
-      }) as never,
+      select: vi.fn(
+        async ({ options }: { options: Array<{ value: unknown }> }) =>
+          options.find(({ value }) => value === "restart")?.value ?? "later",
+      ) as never,
       confirm: vi.fn(async () => false),
       progress: vi.fn(() => ({ update: progressUpdate, stop: progressStop })),
     });
@@ -1248,7 +1247,7 @@ describe("finalizeSetupWizard", () => {
   it.each(sessionGatewayTuiCases)(
     "joins the temporary Gateway around TUI %s (skipHealth=%s, ready=%s)",
     async (outcome, skipHealth, gatewayReady) => {
-      await withPlatform("linux", async () => {
+      await withMockedPlatform("linux", async () => {
         isSystemdUserServiceAvailable.mockResolvedValue(false);
         isContainerEnvironment.mockReturnValue(true);
         const probeStarted = createDeferred();
@@ -1339,7 +1338,7 @@ describe("finalizeSetupWizard", () => {
   it.each(["probe", "child"])(
     "closes a session gateway on %s failure before TUI launch",
     async (source) => {
-      await withPlatform("linux", async () => {
+      await withMockedPlatform("linux", async () => {
         isSystemdUserServiceAvailable.mockResolvedValue(false);
         isContainerEnvironment.mockReturnValue(true);
         const failure = new Error(`${source} failed`);
@@ -1400,7 +1399,7 @@ describe("finalizeSetupWizard", () => {
   });
 
   it("shows actionable gateway guidance instead of a hard error in no-daemon onboarding", async () => {
-    await withPlatform("linux", async () => {
+    await withMockedPlatform("linux", async () => {
       waitForGatewayReachable.mockResolvedValue({
         ok: false,
         detail: "gateway closed (1006 abnormal closure (no close frame)): no close reason",
@@ -1437,4 +1436,3 @@ describe("finalizeSetupWizard", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

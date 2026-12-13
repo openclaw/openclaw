@@ -12,7 +12,6 @@ enum OpenClawProMetric {
 
 enum OpenClawRadius {
     static let xs: CGFloat = 8
-    static let md: CGFloat = 12
 }
 
 enum OpenClawTextValue: ExpressibleByStringLiteral {
@@ -100,7 +99,8 @@ extension View {
             self
                 .font(OpenClawType.subheadSemiBold)
                 .buttonStyle(.glassProminent)
-                .tint(tint ?? OpenClawBrand.accentFill)
+                .tint(tint ?? OpenClawBrand.prominentFill)
+                .foregroundStyle(OpenClawBrand.prominentForeground)
         } else {
             self
                 .font(OpenClawType.subheadSemiBold)

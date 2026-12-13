@@ -115,8 +115,13 @@ type PrepareHostedSmsMediaParams = {
 };
 
 function normalizeBasePath(path: string): string {
-  const withLeadingSlash = path.trim().startsWith("/") ? path.trim() : `/${path.trim()}`;
-  return withLeadingSlash === "/" ? "" : withLeadingSlash.replace(/\/+$/u, "");
+  const trimmed = path.trim();
+  const withLeadingSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  let end = withLeadingSlash.length;
+  while (end > 0 && withLeadingSlash[end - 1] === "/") {
+    end -= 1;
+  }
+  return withLeadingSlash.slice(0, end);
 }
 
 function normalizeExactPath(path: string): string {

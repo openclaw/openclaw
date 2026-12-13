@@ -122,6 +122,7 @@ function checkDoctor(
 ARTIFACT_ROOT="$1"
 STATUS_JSON="$2"
 candidate_version="$3"
+baseline_version="$4"
 COMMAND_TIMEOUT=1
 openclaw_e2e_maybe_timeout() {
   printf '%s\\n' "$DOCTOR_REPORT" >"$ARTIFACT_ROOT/doctor-lint.json"
@@ -135,6 +136,7 @@ assert_legacy_operator_doctor_clean
       root,
       statusPath,
       "2026.10.6",
+      "2026.10.5",
     ],
     {
       encoding: "utf8",

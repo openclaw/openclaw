@@ -42,6 +42,7 @@ import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { loadInstalledPluginIndexInstallRecords } from "../../plugins/installed-plugin-index-records.js";
 import { readPersistedInstalledPluginIndex } from "../../plugins/installed-plugin-index-store.js";
+import { pluginIndexWriteLeaseOptions } from "../../plugins/plugin-lifecycle-lease-identity.js";
 import { withPluginLifecycleLease } from "../../plugins/plugin-lifecycle-lease.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -549,7 +550,7 @@ export async function convergePostCoreUpdatePlugins(params: {
     );
   }
   return await withUpdatePluginCohortConfigCapture(params.opts, () =>
-    withPluginLifecycleLease({ assertCurrent }, async () => {
+    withPluginLifecycleLease({ assertCurrent, ...pluginIndexWriteLeaseOptions }, async () => {
       // Entry points complete runtime artifacts and any legacy pre-convergence
       // Doctor before capturing config. This phase consumes that committed generation.
       const preparedConfig = await preparePostCorePluginConfig({

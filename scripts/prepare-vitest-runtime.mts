@@ -24,10 +24,8 @@ export async function prepareTestRuntime(
   options: { requireCurrentHead?: boolean; withAiPackage?: boolean } = {},
 ): Promise<number> {
   signal?.throwIfAborted();
-  const runtimeEnv = options.withAiPackage
-    ? { ...env, OPENCLAW_BUILD_PRIVATE_QA: "1", OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "0" }
-    : env;
-  let builtTypedAi = false;
+  const runtimeEnv = options.withAiPackage ? { ...env, OPENCLAW_BUILD_PRIVATE_QA: "1" } : env;
+  let builtAi = false;
   const initial = resolveRunNodePreparation(cwd, runtimeEnv, {
     allowEquivalentInputs: !options.requireCurrentHead,
   });
@@ -53,11 +51,10 @@ export async function prepareTestRuntime(
                 signal,
                 requireVerifiedGatewayFence: true,
               });
-              // Only this completed typed compiler generation can replace the E2E AI
-              // writer. Reused output and postbuild-only preparation cannot prove it ran.
-              builtTypedAi =
+              // Only a completed compiler generation can replace the E2E AI writer.
+              // Reused output and postbuild-only preparation cannot prove it ran.
+              builtAi =
                 result.exitCode === 0 &&
-                runtimeEnv.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD === "0" &&
                 result.timings.some(
                   (timing) => timing.label === "tsdown" && timing.status === "ran",
                 );
@@ -96,12 +93,12 @@ export async function prepareTestRuntime(
   if (
     status !== 0 ||
     !options.withAiPackage ||
-    (builtTypedAi && env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD !== "1")
+    (builtAi && env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD !== undefined)
   ) {
     return status;
   }
-  // Release runtime ownership before the standalone writer takes its own claim;
-  // retain the caller's environment rather than the typed QA preparation settings.
+  // Without an explicit declaration mode, qaRuntime builds JS only while AI needs
+  // its default typings. Release runtime ownership before that standalone writer.
   signal?.throwIfAborted();
   return runManagedCommand({
     bin: process.execPath,

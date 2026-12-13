@@ -15,7 +15,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const sessionAbort = { key: "agent:main", clearQueued: true, userInitiated: true };
+const sessionAbort = { key: "agent:main", userInitiated: true };
 const abortTarget = { runId: "run-main", sessionKey: "agent:main" };
 const readOnly = {
   requestHandlers: {},
@@ -26,7 +26,6 @@ const readOnly = {
 it.each([
   { action: "toolbar", message: "next prompt" },
   { action: "typed", message: "/stop" },
-  { action: "typed", message: "stop" },
   { action: "read-only", message: "/stop" },
   { action: "offline", message: "/stop" },
 ] as const)("handles a stop during a run via $action ($message)", async ({ action, message }) => {
@@ -126,7 +125,7 @@ it.each([
     expect(host.request).toHaveBeenCalledWith("sessions.abort", {
       key,
       userInitiated: true,
-      ...(scope === "global" ? { agentId: "work" } : { clearQueued: true }),
+      ...(scope === "global" ? { agentId: "work" } : {}),
     });
     expect(host.request).not.toHaveBeenCalledWith("chat.abort", expect.anything());
     expect(host.chatMessage).toBe("");

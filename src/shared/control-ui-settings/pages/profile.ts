@@ -7,6 +7,7 @@ export const PROFILE_SETTINGS = defineSettingsPage({
     "profile.avatar": { label: "Avatar" },
     "profile.displayName": { label: "Display name" },
     "profile.discord": { label: "Discord account" },
+    "profile.channelAccounts": { label: "Channel accounts" },
     "profile.openclawId": { label: "OpenClaw ID" },
     "profile.modelAccounts.*": { label: "Saved accounts" },
     "profile.github.mine": { label: "My GitHub" },

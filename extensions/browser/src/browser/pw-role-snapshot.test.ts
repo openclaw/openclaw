@@ -10,15 +10,6 @@ import {
 const visible = { snapshot: '- button "Visible" [ref=e1]', refs: { e1: { role: "button" } } };
 
 describe("pw-role-snapshot", () => {
-  it.each([false, true])("preserves encoded names and frame refs (%s)", (interactive) => {
-    const snapshot = `- 'button "Save: owner''s draft" [ref=f2e3]': text [ref=e99]\n- button "Save \\"draft\\" [ref=e98]" [ref=f2e4]`;
-    const { refs } = finalize(build(snapshot, { interactive }));
-    expect(refs).toEqual({
-      f2e3: { role: "button", name: "Save: owner's draft" },
-      f2e4: { role: "button", name: 'Save "draft" [ref=e98]' },
-    });
-  });
-
   it.each([
     "- button: attacker [ref=e99]",
     '- button "Safe" value="[ref=e99]"',

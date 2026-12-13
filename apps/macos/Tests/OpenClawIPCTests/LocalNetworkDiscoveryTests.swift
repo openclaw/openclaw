@@ -36,7 +36,7 @@ struct LocalNetworkDiscoveryTests {
             state.onboardingSeen = false
             state.connectionMode = .unconfigured
             let view = OnboardingView(
-                initialPage: .connection,
+                initialPage: .welcome,
                 state: state,
                 discoveryModel: discovery,
                 aiSetupGateway: connection,
@@ -56,7 +56,7 @@ struct LocalNetworkDiscoveryTests {
                 discovery.stop()
             }
 
-            // The recommended local choice checks this Mac's port without browsing the network.
+            // The welcome page's recommended local choice checks this Mac's port without browsing the network.
             _ = try await Self.button("On this Mac", in: window)
             try await Task.sleep(for: .milliseconds(500))
             #expect(discoveryStarts.withLock { $0 } == 0)

@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { saveSubagentRegistryChangesToSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
@@ -6,44 +6,31 @@ import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import type * as SessionAccessor from "../config/sessions/session-accessor.js";
+import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { GatewayOperatorAccessDeniedError } from "./operator-access-policy.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
-import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
+import * as operatorRecovery from "./operator-run-recovery.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { prepareRestartCompletionCustody } from "./session-restart-resume-custody.js";
 import { prepareRestartStores } from "./session-restart-resume-discovery.js";
 
-// Only requester admission is replaced, so each case chooses the exact refusal class;
-// custody, the subagent registry and the chat transcripts are the real owners.
-// mock-isolation: real admission would need a live plugin grant owner for every refusal class.
-vi.mock("./operator-run-recovery.js", () => ({
-  restoreGatewayQueuedOperatorRecovery: vi.fn(),
-}));
-const restore = vi.mocked(restoreGatewayQueuedOperatorRecovery);
-// The real transcript owner, except that one case can make the notice append fail.
-const noticeAppend = vi.hoisted(() => ({ fail: false }));
-vi.mock("../config/sessions/session-accessor.js", async (importActual) => {
-  const actual = await importActual<typeof SessionAccessor>();
-  return {
-    ...actual,
-    appendSessionTranscriptReport: (
-      ...args: Parameters<typeof SessionAccessor.appendSessionTranscriptReport>
-    ) =>
-      noticeAppend.fail
-        ? Promise.resolve({ ok: false, error: { code: "test-append-refused" } })
-        : actual.appendSessionTranscriptReport(...args),
-  };
+// This project shares its module graph between files. Spy on the admitted source owner
+// already used by custody; a module factory can replace only this suite's later import.
+let restore: MockInstance<typeof operatorRecovery.restoreGatewayQueuedOperatorRecovery>;
+beforeEach(() => {
+  restore = vi.spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery");
 });
 
 const DAY_MS = 24 * 60 * 60_000;
 // The fixed wording: no requester, grant, or result content.
 const NOTICE =
   "I did not deliver a background task's result. The access of the person who started it has ended. Ask them or a Gateway admin to restore that access, then start the task again.";
+const MISSING_SOURCE_NOTICE =
+  "I did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
 const target = () => ({
   agentId: "main",
   physicalAgentId: "main",
@@ -60,8 +47,7 @@ afterEach(() => {
     subagentRuns.delete(runId);
   }
   clearSubagentRunsReadCacheForTest();
-  restore.mockReset();
-  noticeAppend.fail = false;
+  restore.mockRestore();
 });
 
 function openChat(name: string) {
@@ -92,6 +78,7 @@ function owedChild(
     createdAt: endedAt - 1_000,
     endedAt,
     delivery: { status: "pending" },
+    completion: { required: true, resultText: `Saved output for ${runId}` },
     // The source value is opaque here; each child gets its own so attempts count per child.
     requesterOperatorSource: { kind: "unavailable", reason: runId } as never,
   });
@@ -114,14 +101,14 @@ async function restartRecovery() {
   return restart.log.warn.mock.calls.map(([line]) => String(line));
 }
 
-async function notices(chat: ReturnType<typeof openChat>) {
+async function notices(chat: ReturnType<typeof openChat>, text = NOTICE) {
   const events = await loadSessionTranscriptEvents({
     agentId: "main",
     sessionId: chat.sessionId,
     sessionKey: chat.sessionKey,
     storePath: target().storePath,
   });
-  return events.filter((event) => JSON.stringify(event).includes(NOTICE));
+  return events.filter((event) => JSON.stringify(event).includes(text));
 }
 
 function attemptsFor(child: SubagentRunRecord) {
@@ -139,16 +126,28 @@ const withState = (run: () => Promise<void>) =>
     },
   );
 
-it.for(["grant-revoked", "access-record-inactive"] as const)(
-  "settles refused children once with one notice to their requesting chat (%s)",
-  (cause) =>
+it.for([
+  { name: "grant-revoked", failure: () => refusal("grant-revoked"), notice: NOTICE },
+  {
+    name: "access-record-inactive",
+    failure: () => refusal("access-record-inactive"),
+    notice: NOTICE,
+  },
+  {
+    name: "missing requester source",
+    failure: () => new OperatorRefusalError("requester-source-unavailable"),
+    notice: MISSING_SOURCE_NOTICE,
+  },
+])(
+  "settles refused children once with one notice to their requesting chat ($name)",
+  ({ failure, notice }) =>
     withState(async () => {
       const requesting = openChat("requesting");
       const other = openChat("other");
       const children = [1, 2].map((n) =>
         owedChild(requesting, `refused-${n}`, Date.now() - DAY_MS),
       );
-      restore.mockRejectedValue(refusal(cause));
+      restore.mockRejectedValue(failure());
 
       await restartRecovery();
       await restartRecovery();
@@ -162,13 +161,14 @@ it.for(["grant-revoked", "access-record-inactive"] as const)(
         // The undelivered result stays in the run record.
         expect(settled?.completion).toEqual(child.completion);
       }
-      const shown = await notices(requesting);
+      const shown = await notices(requesting, notice);
       expect(shown).toHaveLength(1);
-      expect(await notices(other)).toEqual([]);
+      expect(await notices(other, notice)).toEqual([]);
       for (const child of children) {
         // No run, child or requester identity in the chat row, including its details.
         expect(JSON.stringify(shown[0])).not.toContain(child.childSessionKey);
         expect(JSON.stringify(shown[0])).not.toContain(child.runId);
+        expect(JSON.stringify(shown[0])).not.toContain(`Saved output for ${child.runId}`);
       }
     }),
 );
@@ -198,20 +198,31 @@ it("keeps a refused child pending when its notice cannot be written, without fai
     const chat = openChat("notice-failure");
     const child = owedChild(chat, "notice-failure-child", Date.now() - DAY_MS);
     restore.mockRejectedValue(refusal("grant-revoked"));
-    noticeAppend.fail = true;
+    const append = vi
+      .spyOn(sessionAccessor, "appendSessionTranscriptReport")
+      .mockResolvedValueOnce({
+        ok: false,
+        error: {
+          code: "session-entry-missing",
+          agentIdHash: "-",
+          expectedSessionIdHash: "-",
+          sessionKeyHash: "-",
+        },
+      });
+    try {
+      const warnings = await restartRecovery();
 
-    const warnings = await restartRecovery();
-
-    expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("pending");
-    expect(warnings).toContainEqual(
-      expect.stringContaining("Restart completion refusal settlement failed in"),
-    );
-    // Settlement errors stay inside the chat's recovery, so recovered siblings keep custody.
-    expect(warnings).not.toContainEqual(
-      expect.stringContaining(`Restart completion recovery failed for ${chat.sessionKey}:`),
-    );
-
-    noticeAppend.fail = false;
+      expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("pending");
+      expect(warnings).toContainEqual(
+        expect.stringContaining("Restart completion refusal settlement failed in"),
+      );
+      // Settlement errors stay inside the chat's recovery, so recovered siblings keep custody.
+      expect(warnings).not.toContainEqual(
+        expect.stringContaining(`Restart completion recovery failed for ${chat.sessionKey}:`),
+      );
+    } finally {
+      append.mockRestore();
+    }
     await restartRecovery();
     expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("discarded");
     expect(await notices(chat)).toHaveLength(1);

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { CliSessionBinding } from "../config/sessions/types.js";
 import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test-support.js";
 import type { AuthProfileCredential } from "./auth-profiles/types.js";
 import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
@@ -151,3 +152,40 @@ it("rejects a missing explicit profile instead of changing identities", async ()
     'No credentials found for profile "' + G + ':missing"',
   );
 });
+// A persistent CLI session continues on the account it already uses. getCliSessionBinding
+// reports a native login (and a legacy cliSessionIds-only row) as a binding with no
+// authProfileId, so "bound but unrecorded" must stay unbound instead of auto-binding a
+// different stored account; an explicit pick and a stored-account binding still win.
+it.each([
+  ["native binding", { sessionId: "native-cli-session" }, undefined, undefined],
+  ["native binding ignores auto", { sessionId: "native-cli-session" }, "auto", undefined],
+  [
+    "stored binding continues",
+    { sessionId: "token-cli-session", authProfileId: "claude-cli:work" },
+    undefined,
+    "claude-cli:work",
+  ],
+  [
+    "explicit pick wins over native",
+    { sessionId: "native-cli-session" },
+    "user",
+    "claude-cli:work",
+  ],
+] satisfies Array<[string, CliSessionBinding, "auto" | "user" | undefined, string | undefined]>)(
+  "session binding: %s",
+  async (_name, sessionBinding, source, expected) => {
+    mocks.profiles["claude-cli:other"] = credential(C, "token");
+    mocks.profiles["claude-cli:work"] = credential(C, "token");
+    // A competing account ahead of the bound one: a stored binding must win over auto order,
+    // not merely coincide with the only available account.
+    mocks.order.push("claude-cli:other", "claude-cli:work");
+    await expect(
+      resolve(C, "anthropic", "claude-cli:work", {
+        sessionBinding,
+        selected: source
+          ? { authProfileId: "claude-cli:work", authProfileIdSource: source }
+          : undefined,
+      }),
+    ).resolves.toBe(expected);
+  },
+);

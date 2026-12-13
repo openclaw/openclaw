@@ -7,6 +7,7 @@ import { loadSessionEntryForAdmission } from "../../config/sessions/session-acce
 import { resolveSessionWorkStartBlock } from "../../config/sessions/session-work-start.js";
 import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { admitOperatorSessionTarget } from "../../gateway/operator-admission.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
@@ -225,10 +226,14 @@ export async function admitReplyTurn(
       try {
         const storePath = params.storePath;
         let operation: ReplyOperation | undefined;
+        let inspectAwaitedOperation: ReturnType<typeof bindReplyAdmissionRelease> | undefined =
+          undefined;
         let admittedSessionEntry: InternalSessionEntry | undefined;
         let interruptedBeforeOperation = false;
         const admission = storePath
           ? await beginSessionEffect({
+              producer: "reply-turn",
+              inspectAwaitedOperation: () => inspectAwaitedOperation?.(),
               agentId: params.agentId,
               scope: storePath,
               isSettling: () =>
@@ -309,6 +314,21 @@ export async function admitReplyTurn(
                     `Session "${params.sessionKey}" was deleted while starting work. Retry.`,
                   );
                 }
+                admitOperatorSessionTarget(params.operatorAuthority, {
+                  agentId:
+                    params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId ?? "main",
+                  sessionKey: params.sessionKey,
+                  entry: currentEntry,
+                  // A fresh visible turn's session initialization persists this frozen
+                  // requirement. Existing rows must already satisfy it.
+                  sandbox:
+                    currentEntry?.sandbox ??
+                    (!currentEntry &&
+                    params.kind === "visible" &&
+                    params.operatorAuthority?.rolePolicy?.sandboxRequired
+                      ? "required"
+                      : undefined),
+                });
                 rotationObservation?.recordCompletions();
                 const activeOperationRotatedExpectedSession = rotations.hasExpectedSessionRotation({
                   expectedSessionId,
@@ -331,6 +351,7 @@ export async function admitReplyTurn(
                   {
                     allowPendingWorkspace: workspaceReadiness ? true : undefined,
                     providerReviewAcknowledgment: params.providerReviewAcknowledgment,
+                    ...(params.resetTriggered ? { purpose: "lifecycle-reset" as const } : {}),
                   },
                 );
                 if (archivedSessionError) {
@@ -357,6 +378,10 @@ export async function admitReplyTurn(
             throw new ReplyOperationChangedDuringAdmissionError();
           }
           if (!storePath) {
+            admitOperatorSessionTarget(params.operatorAuthority, {
+              agentId: params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId ?? "main",
+              sessionKey: params.sessionKey,
+            });
             params.captureRunSelection?.();
           }
           if (params.adoptOperation) {
@@ -414,7 +439,7 @@ export async function admitReplyTurn(
             : error;
         }
         const databaseClaim = admittedDatabaseClaim;
-        bindReplyAdmissionRelease({
+        inspectAwaitedOperation = bindReplyAdmissionRelease({
           operation,
           admission,
           databaseClaim,

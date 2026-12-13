@@ -16,6 +16,7 @@ import {
   waitForEmbeddingBatch,
   withRemoteHttpResponse,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
+import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   assertOkOrThrowProviderError,
   createProviderOperationDeadline,
@@ -53,15 +54,35 @@ const OPENAI_BATCH_MAX_REQUESTS = 50000;
 const OPENAI_BATCH_MAX_JSONL_BYTES = 190 * 1024 * 1024;
 const OPENAI_BATCH_MAX_POLL_BACKOFF_MS = 5 * 60_000;
 
+// Status polling owns its own deadline. Every other batch request needs this one,
+// because the transport timeout can be as long as an agent run (48h by default).
+async function withOpenAiBatchTimeout<T>(
+  phase: string,
+  timeoutMs: number,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const signal = AbortSignal.timeout(resolveTimerTimeoutMs(timeoutMs, 1));
+  try {
+    return await run(signal);
+  } catch (error) {
+    if (!signal.aborted) {
+      throw error;
+    }
+    throw new Error(`openai batch ${phase} timed out after ${timeoutMs}ms`, { cause: error });
+  }
+}
+
 async function submitOpenAiBatch(params: {
   openAi: OpenAiEmbeddingClient;
   requests: OpenAiBatchRequest[];
   agentId: string;
+  signal: AbortSignal;
 }): Promise<OpenAiBatchStatus> {
   const inputFileId = await uploadBatchJsonlFile({
     client: params.openAi,
     requests: params.requests,
     errorPrefix: "openai batch file upload failed",
+    signal: params.signal,
   });
 
   return await postJsonWithRetry<OpenAiBatchStatus>({
@@ -80,6 +101,7 @@ async function submitOpenAiBatch(params: {
       },
     },
     errorPrefix: "openai batch create failed",
+    signal: params.signal,
   });
 }
 
@@ -143,14 +165,21 @@ function parseOpenAiBatchOutputLine(line: string): ProviderBatchOutputLine {
 async function readOpenAiBatchError(params: {
   openAi: OpenAiEmbeddingClient;
   errorFileId: string;
+  timeoutMs: number;
 }): Promise<string | undefined> {
   try {
-    const content = await fetchOpenAiBatchResource({
-      openAi: params.openAi,
-      path: `/files/${params.errorFileId}/content`,
-      label: "openai.batch-file-content",
-      parse: (res) => readProviderTextResponse(res, "openai.batch-file-content"),
-    });
+    const content = await withOpenAiBatchTimeout(
+      "error file download",
+      params.timeoutMs,
+      (signal) =>
+        fetchOpenAiBatchResource({
+          openAi: params.openAi,
+          path: `/files/${params.errorFileId}/content`,
+          label: "openai.batch-file-content",
+          signal,
+          parse: (res) => readProviderTextResponse(res, "openai.batch-file-content"),
+        }),
+    );
     const lines = parseOpenAiBatchOutput(content);
     return formatBatchErrorDetail(extractBatchErrorMessage(lines));
   } catch (err) {
@@ -208,15 +237,26 @@ export async function runOpenAiEmbeddingBatches(
       });
     },
     submit: (group) =>
-      submitOpenAiBatch({ openAi: params.openAi, requests: group, agentId: params.agentId }),
-    readError: (errorFileId) => readOpenAiBatchError({ openAi: params.openAi, errorFileId }),
+      withOpenAiBatchTimeout("submit", params.timeoutMs, (signal) =>
+        submitOpenAiBatch({
+          openAi: params.openAi,
+          requests: group,
+          agentId: params.agentId,
+          signal,
+        }),
+      ),
+    readError: (errorFileId) =>
+      readOpenAiBatchError({ openAi: params.openAi, errorFileId, timeoutMs: params.timeoutMs }),
     readOutput: (fileId, parse) =>
-      fetchOpenAiBatchResource({
-        openAi: params.openAi,
-        path: `/files/${fileId}/content`,
-        label: "openai.batch-file-content",
-        parse,
-      }),
+      withOpenAiBatchTimeout("output download", params.timeoutMs, (signal) =>
+        fetchOpenAiBatchResource({
+          openAi: params.openAi,
+          path: `/files/${fileId}/content`,
+          label: "openai.batch-file-content",
+          signal,
+          parse,
+        }),
+      ),
     waitForBatch: async (batchInfo, pollIntervalMs, timeoutMs) => {
       const batchId = batchInfo.id;
       const { openAi, wait, debug } = params;
@@ -244,7 +284,8 @@ export async function runOpenAiEmbeddingBatches(
           resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs: timeoutMs }),
         waitForPoll: (delayMs) =>
           waitProviderOperationPollInterval({ deadline, pollIntervalMs: delayMs }),
-        readError: async (errorFileId) => await readOpenAiBatchError({ openAi, errorFileId }),
+        readError: async (errorFileId) =>
+          await readOpenAiBatchError({ openAi, errorFileId, timeoutMs }),
         backoff: {
           maxDelayMs: OPENAI_BATCH_MAX_POLL_BACKOFF_MS,
           shouldRetry: isRetryableOpenAiBatchPollError,

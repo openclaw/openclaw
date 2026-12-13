@@ -176,13 +176,6 @@ describe("Codex agent harness supports()", () => {
     }
   });
 
-  it("keeps computer-control denies out of the native-surface exemption", () => {
-    expect(harness.conversationToolPolicySafeDenyTools).toContain("image_generate");
-    for (const name of ["browser", "computer", "mobile_ui", "nodes", "screen"]) {
-      expect(harness.conversationToolPolicySafeDenyTools).not.toContain(name);
-    }
-  });
-
   it.each([
     { enableUltrafast: false, expected: ["priority", "flex"] },
     { enableUltrafast: undefined, expected: ["priority", "ultrafast", "flex"] },

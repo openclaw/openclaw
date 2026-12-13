@@ -240,6 +240,28 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     expect(emitted().data.errorObservation).toEqual({ provider: "gemini", failoverReason: "auth" });
   });
 
+  it("names the provider and stored billing cause of an auth-profile cooldown refusal", () => {
+    const terminal = createTerminal();
+
+    terminal.emit(
+      "error",
+      new FailoverError('Auth profile "google:private" is temporarily unavailable for google/m.', {
+        reason: "billing",
+        code: AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+        provider: "google",
+        model: "m",
+        profileId: "google:private",
+      }),
+    );
+
+    // The chat failure title and its Open Models action read this cause.
+    expect(emitted().data.errorObservation).toEqual({
+      provider: "google",
+      failoverReason: "billing",
+    });
+    expect(String(emitted().data.error)).toContain("reported a billing problem");
+  });
+
   it.each(
     (["typed", "raw"] as const).flatMap((kind) => [
       [
@@ -250,7 +272,10 @@ describe("createAgentLifecycleTerminalBackstop", () => {
       [
         kind,
         AUTH_PROFILE_COOLDOWN_ERROR_CODE,
-        "⚠️ The AI service needs a short break. Please try again in a few minutes.",
+        // A typed cooldown names its stored reason (auth); a raw code has none to name.
+        kind === "typed"
+          ? "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`."
+          : "⚠️ The AI service needs a short break. Please try again in a few minutes.",
       ],
     ]),
   )("sanitizes %s auth failure %s without provider discovery", (kind, code, expected) => {

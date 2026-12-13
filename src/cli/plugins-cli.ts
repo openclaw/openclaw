@@ -148,6 +148,7 @@ export function registerPluginsCli(program: Command) {
       "ClawHub package (optional @version/tag), npm:package, path/archive, or marketplace plugin name",
     )
     .option("-l, --link", "Link a local path instead of copying", false)
+    .option("--bundled", "Install the copy included with OpenClaw")
     .option(
       "--force",
       "Confirm non-ClawHub sources and overwrite an existing plugin or hook pack",

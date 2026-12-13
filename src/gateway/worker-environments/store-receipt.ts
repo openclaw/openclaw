@@ -10,6 +10,7 @@ type Postimage = {
   environment: WorkerEnvironmentFacts["environments"][number] | null;
   credential: WorkerEnvironmentFacts["credentials"][number] | null;
   attachment: WorkerEnvironmentFacts["attachments"][number] | null;
+  unreadable?: NonNullable<WorkerEnvironmentFacts["unreadable"]>[number];
   placements?: WorkerEnvironmentFacts["placements"];
 };
 
@@ -21,6 +22,7 @@ export function createWorkerEnvironmentReceipt(
   const environments = new Map(facts.environments.map((row) => [row.environmentId, row]));
   const credentials = new Map(facts.credentials.map((row) => [row.environmentId, row]));
   const attachments = new Map(facts.attachments.map((row) => [row.environmentId, row]));
+  const unreadable = new Map(facts.unreadable?.map((row) => [row.environmentId, row]));
   return createSqliteCommitReceipt<Postimage, SqliteCommitSource>({
     source,
     domain: "worker-environments",
@@ -31,6 +33,7 @@ export function createWorkerEnvironmentReceipt(
         environment: environments.get(id) ?? null,
         credential: credentials.get(id) ?? null,
         attachment: attachments.get(id) ?? null,
+        ...(unreadable.has(id) ? { unreadable: unreadable.get(id) } : {}),
         ...(facts.placements && {
           placements: facts.placements.filter((placement) => placement.environmentId === id),
         }),
@@ -62,9 +65,9 @@ export function readWorkerEnvironmentReceipt(
     if (!isRecord(fact) || fact.kind !== "postimage" || !isRecord(fact.value)) {
       throw new Error("Worker environment receipt has unknown facts");
     }
-    for (const field of ["environment", "credential", "attachment"] as const) {
+    for (const field of ["environment", "credential", "attachment", "unreadable"] as const) {
       const row: unknown = fact.value[field];
-      if (row === null) {
+      if (row === null || (field === "unreadable" && row === undefined)) {
         continue;
       }
       if (!isRecord(row) || row.environmentId !== id) {
@@ -73,6 +76,9 @@ export function readWorkerEnvironmentReceipt(
     }
     // SAFETY: The private worker owns row decoding; the envelope and every exact owner were checked.
     const postimage = fact.value as Postimage;
+    if (postimage.unreadable) {
+      (facts.unreadable ??= []).push(postimage.unreadable);
+    }
     if (postimage.environment) {
       facts.environments.push(postimage.environment);
     }

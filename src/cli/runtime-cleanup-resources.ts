@@ -8,13 +8,15 @@ import {
   stopActiveManagedProviderLocalServices,
 } from "../agents/provider-runtime-lifecycle.js";
 import { getActiveMcpLoopbackRuntime } from "../gateway/mcp-http.loopback-runtime.js";
+import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { cleanupSnapshotOperations } from "../infra/sqlite-readonly-location-cleanup.js";
 import { hasMemoryRuntime } from "../plugins/memory-state.js";
 import { markPluginRegistryRetired } from "../plugins/registry-lifecycle.js";
 import { finalizeActiveDebugProxyCaptures } from "../proxy-capture/runtime-cleanup.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { hasOpenClawAgentDatabaseAsyncResources } from "../state/openclaw-agent-db-resources.js";
 import type { CliHarnessCleanup } from "./runtime-cleanup-scope.js";
-import { runCliDisposer } from "./runtime-cleanup.js";
+import { runCliDisposer, waitForPendingCliDisposers } from "./runtime-cleanup.js";
 
 export async function finalizeCliResources(cleanup?: CliHarnessCleanup): Promise<void> {
   const runCleanup = cleanup?.pluginResources?.runCleanup;
@@ -75,22 +77,44 @@ export async function finalizeCliResources(cleanup?: CliHarnessCleanup): Promise
       }
     },
     "proxy-capture": finalizeActiveDebugProxyCaptures,
-    "agent-databases": async () => {
-      if (!hasOpenClawAgentDatabaseAsyncResources()) {
-        return;
-      }
-      const { closeOpenClawAgentDatabasesAsync } =
-        await import("../state/openclaw-agent-db-lifecycle.js");
-      await closeOpenClawAgentDatabasesAsync();
-    },
-    "sqlite-snapshots": async () => {
-      // CLI-owned snapshot workers are asynchronous owners. Signal cleanup is too
-      // late for a successful one-shot command, and the synchronous process exit
-      // hook cannot retire a retained native owner safely.
-      await cleanupSnapshotOperations();
-    },
   };
   for (const [name, finalize] of Object.entries(finalizers)) {
     await runCliDisposer(name, finalize, runCleanup);
   }
+  if (cleanup?.closeRootPluginRegistry) {
+    // Prepared inspections can borrow root plugin instances, and harness cleanup can pin
+    // those inspections. Release both after the harnesses and before joining root retirement.
+    await waitForPendingCliDisposers();
+    if (cleanup.harnessRegistryClaims?.size) {
+      const claims = [...cleanup.harnessRegistryClaims];
+      await runCliDisposer(
+        "agent-harness-registry-claims",
+        async () => {
+          throwSettledAggregate(
+            await Promise.allSettled(claims.map((release) => release())),
+            "CLI agent harness registry claims failed to close",
+          );
+        },
+        runCleanup,
+      );
+      await waitForPendingCliDisposers();
+    }
+    if (cleanup.closePreparedModelRuntime) {
+      await runCliDisposer("prepared-model-runtime", cleanup.closePreparedModelRuntime, runCleanup);
+      await waitForPendingCliDisposers();
+    }
+    await runCliDisposer("plugin-runtime-registry", cleanup.closeRootPluginRegistry, runCleanup);
+    await waitForPendingCliDisposers();
+  }
+  await runCliDisposer(
+    "agent-databases",
+    async () => {
+      if (hasOpenClawAgentDatabaseAsyncResources()) {
+        await closeOpenClawAgentDatabasesAsync();
+      }
+    },
+    runCleanup,
+  );
+  // CLI-owned snapshot workers need asynchronous retirement; process exit is too late.
+  await runCliDisposer("sqlite-snapshots", cleanupSnapshotOperations, runCleanup);
 }

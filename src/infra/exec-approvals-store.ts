@@ -389,15 +389,11 @@ export async function updateExecApprovals(
   }
 }
 
-type CommittedExecAuthorization = {
-  file: ExecApprovalsFile;
-  readCurrent: () => ExecApprovalsFile;
-};
 type PendingAuthorization = {
   input: ExecAuthorizationCommitInput;
   context: OpenClawStateWorkerContext;
   signal: AbortSignal | undefined;
-  resolve: (result: CommittedExecAuthorization) => void;
+  resolve: (assertLaunchLive: () => void) => void;
   reject: (error: unknown) => void;
   assertCurrent?: () => void;
 };
@@ -408,7 +404,7 @@ export function commitExecAuthorizations(
   input: ExecAuthorizationCommitInput,
   assertCurrent?: () => void,
   context = captureOpenClawStateWorkerContext(),
-): Promise<CommittedExecAuthorization> {
+): Promise<() => void> {
   const maintenance = getOpenClawDatabaseMaintenanceScope();
   return maintenance
     ? maintenance.run(() => enqueueExecAuthorization(input, assertCurrent, context))
@@ -419,8 +415,8 @@ function enqueueExecAuthorization(
   input: ExecAuthorizationCommitInput,
   assertCurrent?: () => void,
   context = captureOpenClawStateWorkerContext(),
-): Promise<CommittedExecAuthorization> {
-  const completion = createDeferredCore<CommittedExecAuthorization>();
+): Promise<() => void> {
+  const completion = createDeferredCore<() => void>();
   const request: PendingAuthorization = {
     input: structuredClone(input),
     context,
@@ -476,13 +472,9 @@ function enqueueExecAuthorization(
               item.reject(new Error(result?.message ?? "Missing exec authorization result"));
           }
           return () =>
-            item.resolve({
-              file: result.file,
-              readCurrent: () => {
-                item.signal?.throwIfAborted();
-                item.assertCurrent?.();
-                return result.file;
-              },
+            item.resolve(() => {
+              item.signal?.throwIfAborted();
+              item.assertCurrent?.();
             });
         });
       },

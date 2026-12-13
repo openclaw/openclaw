@@ -134,6 +134,13 @@ suite.define(() => {
           "gpt-5.5",
         ),
         "sessions.search": {
+          sessions: [
+            {
+              ...sessionRow("launch"),
+              sessionId: "session-launch",
+              derivedTitle: "Launch planning",
+            },
+          ],
           results: [
             searchHit(
               "launch",
@@ -164,10 +171,11 @@ suite.define(() => {
       query: "nebula launch",
       scope: searchScope,
     });
+    await captureUiProof("03-results.png");
     for (const text of ["Launch planning", "Assistant", "nebula launch checklist"]) {
       await expect.poll(() => result.textContent()).toContain(text);
     }
-    await captureUiProof("03-results.png");
+    expect(await result.textContent()).not.toContain("agent:main:launch");
 
     await search.getByRole("button", { name: "Clear" }).click();
     await expect.poll(() => input.inputValue()).toBe("");
@@ -194,6 +202,28 @@ suite.define(() => {
       .getByText("The nebula launch checklist is ready.", { exact: true })
       .waitFor({ state: "visible", timeout: 10_000 });
     await captureUiProof("04-matching-chat.png");
+  });
+
+  it("keeps a long match and its sender visible without sideways scrolling on a phone", async () => {
+    page = await newPage(844, 390);
+    const session = sessionRow(
+      "release",
+      "Review cross-platform launch readiness and keyboard navigation for the regional release",
+    );
+    const hit = searchHit(
+      "release",
+      "The keyboard navigation checks for the regional release are ready for review.",
+    );
+    await installMockGateway(page, {
+      sessions: [session],
+      methodResponses: { "sessions.search": { results: [hit], sessions: [session] } },
+    });
+    const { input } = await openSearch(page);
+    await input.fill("keyboard navigation");
+    await input.press("Enter");
+    const list = page.locator(".sessions-transcript-search__list");
+    await list.getByText(hit.snippet, { exact: true }).waitFor();
+    expect(await list.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   });
 
   it("clears transcript matches when switching from active to archived sessions", async () => {
@@ -224,14 +254,12 @@ suite.define(() => {
       },
     });
 
-    await page.getByRole("button", { name: "Filters", exact: true }).click();
     await page
-      .locator(
-        '.sessions-filter-popover:popover-open .sessions-view-segment input[value="archived"]',
-      )
+      .getByRole("group", { name: "Session state" })
+      .getByRole("button", { name: "Archived", exact: true })
       .click();
     await expect.poll(() => new URL(page!.url()).searchParams.get("status")).toBe("archived");
-    await waitText(page.locator(".session-data-row"), "Archived task");
+    await waitText(page.locator(".session-row"), "Archived task");
     await captureUiProof("filter-scope.png");
     expect(await page.locator(".sessions-transcript-search__result").count()).toBe(0);
     expect(await input.inputValue()).toBe("Release notes");
@@ -246,7 +274,7 @@ suite.define(() => {
   });
 
   it("finds an older off-roster transcript without enumerating session pages", async () => {
-    const first = sessionRow("first");
+    const first = sessionRow("first", "Recent planning");
     const missed = sessionRow("missed", "Earlier launch planning", timestamp - 86_400_000);
     page = await newPage();
     const gateway = await installMockGateway(page, {
@@ -268,13 +296,9 @@ suite.define(() => {
 
     const { input } = await openSearch(page);
     await input.waitFor({ state: "visible", timeout: 10_000 });
-    await page
-      .getByRole("checkbox", { name: `Select session: ${first.key}`, exact: true })
-      .waitFor();
+    await page.locator(".session-row").filter({ hasText: "Recent planning" }).waitFor();
     expect(
-      await page
-        .getByRole("checkbox", { name: `Select session: ${missed.key}`, exact: true })
-        .count(),
+      await page.locator(".session-row").filter({ hasText: "Earlier launch planning" }).count(),
     ).toBe(0);
     const listRequests = await gateway.getRequests("sessions.list");
     await input.fill("launch code");

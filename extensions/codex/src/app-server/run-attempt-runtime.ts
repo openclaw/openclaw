@@ -4,9 +4,9 @@ import {
   embeddedAgentLog,
   loadCodexBundleMcpThreadConfig,
   supportsModelTools,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resolveCodexMcpToolOverridesForAgent } from "openclaw/plugin-sdk/codex-mcp-projection";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { prepareCodexAppServerAuthBinding } from "./auth-binding.js";
 import { resolveCodexAppServerAuthAccountCacheKey } from "./auth-bridge.js";
 import {
@@ -39,6 +39,7 @@ import {
 } from "./shared-client.js";
 import { fingerprintJsonObject } from "./thread-fingerprints.js";
 import { resolveCodexAppServerThreadModelSelection } from "./thread-model-selection.js";
+import { prepareCodexThreadPrompt } from "./thread-prompt.js";
 import { resolveCodexWebSearchPlan, type CodexNativeWebSearchSupport } from "./web-search.js";
 
 export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnection) {
@@ -148,7 +149,6 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     requestedModelId: _outerRequestedModelId,
     fallbackReason: _outerFallbackReason,
     degradedReason: _outerDegradedReason,
-    thinkLevel: _outerThinkLevel,
     fastMode: _outerFastMode,
     ...paramsWithoutOuterNativeOwnership
   } = params;
@@ -162,15 +162,14 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: undefined,
     maxTokens: undefined,
-  } as unknown as EmbeddedRunAttemptParams["model"];
+  } as unknown as CodexRunAttemptParams["model"];
   const legacyScheduledAppRecoveryPrompt = buildLegacyScheduledCodexAppRecoveryPrompt(params);
-  const runtimeParams: EmbeddedRunAttemptParams = usesSupervisionConnection
+  const runtimeParams: CodexRunAttemptParams = usesSupervisionConnection
     ? {
         ...paramsWithoutOuterNativeOwnership,
         provider: "codex",
         modelId: effectiveRuntimeModelId,
         model: supervisedRuntimeModel,
-        thinkLevel: _outerThinkLevel,
         fastMode: _outerFastMode,
         sessionKey: contextSessionKey,
       }
@@ -187,6 +186,17 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
           : {}),
         ...(startupAuthProfileId ? { authProfileId: startupAuthProfileId } : {}),
       };
+  // A materialized native binding can supply the early estimate and the later request.
+  const nativeBinding =
+    usesSupervisionConnection && !mutable.startupBinding?.pendingSupervisionBranch
+      ? mutable.startupBinding
+      : undefined;
+  const nativeModel = nativeBinding?.model?.trim();
+  const nativeProvider = nativeBinding?.modelProvider?.trim();
+  const preparedRuntimePrompt =
+    nativeModel && nativeProvider
+      ? prepareCodexThreadPrompt(runtimeParams, { provider: nativeProvider, modelId: nativeModel })
+      : undefined;
   const startupAuthAccountCacheKey =
     usesSupervisionConnection || connection.workerHostedCloud || connection.nativeCommandAuth
       ? undefined
@@ -402,6 +412,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
       clientOptions,
       preparedAuthBinding,
       runtimeParams,
+      preparedRuntimePrompt,
       effectiveContextWindowInfo,
       effectiveContextTokenBudget,
       effectiveRuntimeProviderId,

@@ -1,11 +1,11 @@
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../../cli/command-format.js";
+import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { logConfigUpdated } from "../../config/logging.js";
 import { resolveAgentModelFallbackValues, toAgentModelListLike } from "../../config/model-input.js";
 import type { AgentModelEntryConfig } from "../../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { type RuntimeEnv, writeRuntimeJson, writeRuntimeStdout } from "../../runtime.js";
-import { loadModelsConfig } from "./load-config.js";
 import {
   ensureFlagCompatibility,
   mergePrimaryFallbackConfig,
@@ -55,10 +55,7 @@ export async function listFallbacksCommand(
   runtime: RuntimeEnv,
 ) {
   ensureFlagCompatibility(opts);
-  const cfg = await loadModelsConfig({
-    commandName: listCommandForFallbackKey(params.key),
-    runtime,
-  });
+  const cfg = await captureRuntimeConfigAsyncReader()();
   const fallbacks = getFallbacks(cfg, params.key);
 
   if (opts.json) {

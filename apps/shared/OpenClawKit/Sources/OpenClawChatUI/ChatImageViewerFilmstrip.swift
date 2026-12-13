@@ -12,6 +12,8 @@ struct ChatImageViewerFilmstrip: View {
     static let ringWidth: CGFloat = 2
 
     let chrome: ChatImageViewerChrome
+    let loadVisible: @MainActor ([Int]) async -> Void
+    @State private var visibleIndices: [Int] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// A single image has no row.
@@ -29,17 +31,20 @@ struct ChatImageViewerFilmstrip: View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
+                    LazyHStack(spacing: 0) {
                         ForEach(0..<count, id: \.self) { index in
                             self.thumbnail(index, count: count)
                                 .id(index)
                         }
                     }
+                    .scrollTargetLayout()
                     .padding(.horizontal, 16)
                     // Centered while the row fits; it scrolls once it does not.
                     .frame(minWidth: geometry.size.width)
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .onScrollTargetVisibilityChange(idType: Int.self, threshold: 0.05) { self.visibleIndices = $0 }
+                .task(id: self.visibleIndices) { await self.loadVisible(self.visibleIndices) }
                 .onAppear { proxy.scrollTo(self.chrome.stripIndex, anchor: .center) }
                 .onChange(of: self.chrome.stripIndex) { _, index in
                     if self.reduceMotion {

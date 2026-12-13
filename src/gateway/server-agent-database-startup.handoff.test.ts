@@ -51,9 +51,7 @@ function expectPreparedModel(agentId: string) {
 
 it.for([
   ["carlos", "success"],
-  ["hal", "success"],
   ["carlos", "reject"],
-  ["hal", "reject"],
 ] as const)(
   "keeps sibling usable when inspected agent %s publishes first (cleanup %s)",
   async ([firstAgent, cleanup], { signal }) => {

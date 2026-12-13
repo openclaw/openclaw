@@ -84,7 +84,7 @@ extension ScreenshotFixtureMode {
                     "lastRunStatus": Self.automationState(job)["lastRunStatus"] ?? "ok",
                 ]
             }
-            value = ["jobs": jobs, "hasMore": false, "snapshotRevision": "screenshot-fixture"]
+            value = ["jobs": jobs + Self.longListJobs, "hasMore": false, "snapshotRevision": "screenshot-fixture"]
         case "tools.effective":
             // Covers every starter example: calendar, email and web.
             value = ["agentId": "main", "profile": "full", "groups": [[
@@ -103,6 +103,26 @@ extension ScreenshotFixtureMode {
             throw CocoaError(.featureUnsupported)
         }
         return try JSONSerialization.data(withJSONObject: value)
+    }
+
+    /// Enough extra rows for the Automations list to scroll under its header.
+    private static var longListJobs: [[String: Any]] {
+        guard ProcessInfo.processInfo.arguments.contains("--openclaw-automations-long-list") else { return [] }
+        let names = [
+            "Morning inbox summary", "Calendar conflicts check", "Dependency update review",
+            "Weekly metrics digest", "Backup verification", "Support queue triage",
+            "Invoice reminders", "Release branch health", "Team standup notes",
+            "Customer feedback roundup", "Security advisories scan", "Monthly expense report",
+        ]
+        return names.enumerated().map { index, name in
+            [
+                "id": "long-\(index)",
+                "name": name,
+                "enabled": true,
+                "schedule": ["kind": "every", "everyMs": (index + 1) * 1_800_000],
+                "lastRunStatus": index == 2 ? "error" : "ok",
+            ]
+        }
     }
 
     /// The most recent scheduled run, counted back in days from now, at the job's own clock time.

@@ -221,6 +221,25 @@ it("persists and rebinds a finite authenticated requester cap", async () => {
   expect((await readJob())?.toolsAllowProvenance).toBeUndefined();
 });
 
+it("keeps the recorded requester when the job is disabled and enabled again", async () => {
+  const created = await cron.add(requesterDeclaration(), {
+    scheduledToolPolicy: requesterPolicy,
+    toolsAllowProvenance: nativeProvenance,
+  });
+  for (const enabled of [false, true]) {
+    await cron.update(created.id, { enabled });
+    expect(await readJob()).toMatchObject({ enabled, toolsAllowProvenance: nativeProvenance });
+  }
+});
+
+it("keeps the requester of a job created disabled", async () => {
+  await cron.add(requesterDeclaration({ enabled: false }), {
+    scheduledToolPolicy: requesterPolicy,
+    toolsAllowProvenance: nativeProvenance,
+  });
+  expect(await readJob()).toMatchObject({ enabled: false, toolsAllowProvenance: nativeProvenance });
+});
+
 it.each<[string, CronJobPatch, CronJobCreate["trigger"]?, boolean?]>([
   ["model selection", { payload: { kind: "agentTurn", model: "openai/test-model" } }],
   ["schedule", { schedule: { kind: "every", everyMs: 120_000 } }],

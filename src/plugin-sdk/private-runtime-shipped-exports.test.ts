@@ -1,5 +1,5 @@
 // Published plugins link these named imports from JavaScript-only SDK facades; a missing
-// name fails ESM linking and the whole plugin fails to load (#173386).
+// name fails ESM linking and the whole plugin fails to load.
 import { readFileSync } from "node:fs";
 import { readApprovalReactionDeliveryMetadata } from "openclaw/plugin-sdk/approval-reaction-runtime";
 import { describe, expect, it } from "vitest";

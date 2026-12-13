@@ -134,9 +134,12 @@ export async function abortControlledSubagents(params: {
       const sessionId = params.sessionId ?? sessionOrigin?.target.sessionId;
       yieldedRequesters = sessionId
         ? requestSelection.runs.flatMap((entry) => {
-            // A settled yielded cohort releases its spawning turn links. Stop
-            // captures the parent's current lifecycle owner instead of reviving them.
+            // A transferred wake owns the parked job even after another turn writes the chat.
+            const parked = entry.requesterSettleWake?.requesterYieldBatch
+              ? entry.requesterSettleWake.requesterRunId
+              : undefined;
             const requesterTurnRunId =
+              parked ??
               params.yieldedRequesterRunId ??
               (hasRequesterTurnYielded(entry) ? entry.requesterTurnRunId : undefined);
             return selected.ownsRoot(entry) &&
@@ -153,11 +156,13 @@ export async function abortControlledSubagents(params: {
                     requester: {
                       agentId: controller.controllerAgentId,
                       sessionKey: controller.controllerSessionKey,
-                      sessionId,
+                      sessionId: (parked && entry.completionRequesterSessionId) || sessionId,
                       lifecycleRevision:
-                        params.lifecycleRevision ??
-                        sessionOrigin?.target.lifecycleRevision ??
-                        undefined,
+                        parked && entry.completionRequesterSessionId
+                          ? entry.completionRequesterLifecycleRevision
+                          : (params.lifecycleRevision ??
+                            sessionOrigin?.target.lifecycleRevision ??
+                            undefined),
                       requesterTurnRunId,
                     },
                   },

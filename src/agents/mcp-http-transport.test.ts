@@ -150,6 +150,20 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     expect(redacted).toContain("[redacted response body]");
   });
 
+  it("keeps the HTTP status but redacts the body of a failed MCP connection", async () => {
+    const transport = new OpenClawStreamableHTTPClientTransport(new URL("http://mcp.invalid/mcp"), {
+      fetch: async () => new Response("upstream maintenance details", { status: 503 }),
+    });
+    const client = new Client({ name: "test", version: "1" });
+    try {
+      expect(await client.connect(transport).catch(redactMcpDiagnosticError)).toBe(
+        "Error POSTing to endpoint (HTTP 503): [redacted response body]",
+      );
+    } finally {
+      await disposeMcpClient({ client, transport, transportType: "streamable-http" });
+    }
+  });
+
   it("rejects an oversized JSON message before the SDK parses it", async () => {
     const fetchMock = initializedFetch({
       onGet: () => new Response(null, { status: 405 }),

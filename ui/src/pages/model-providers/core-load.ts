@@ -22,6 +22,9 @@ export type ModelProviderCatalogReceipt = { promise: Promise<string | null> };
 const PUBLICATION_SETTLE_MS = 150;
 
 type ModelProviderRefreshTarget = { providerId?: string; data: ModelProvidersData };
+export type ModelProviderAuthReconciler = (
+  status: ModelProvidersData["authStatus"],
+) => ModelProvidersData["authStatus"];
 
 function mergeConnectedProviderData(
   refreshed: ModelProvidersData,
@@ -186,11 +189,12 @@ export class ModelProviderCoreLoader {
     agentId: string,
     reason: ModelProviderRefreshReason,
     target?: ModelProviderRefreshTarget,
+    reconcileAuth?: ModelProviderAuthReconciler,
   ): Promise<void> {
     if (reason !== "publication") {
       // An explicit reload reads everything a pending publication would.
       this.cancelScheduledPublication();
-      return this.load(client, agentId, reason, target);
+      return this.load(client, agentId, reason, target, reconcileAuth);
     }
     if (this.active || this.catalogLoading) {
       // The active read's catch-up already re-reads after this notification.
@@ -227,6 +231,7 @@ export class ModelProviderCoreLoader {
     agentId: string,
     reason: ModelProviderRefreshReason,
     target?: ModelProviderRefreshTarget,
+    reconcileAuth?: ModelProviderAuthReconciler,
   ): Promise<void> {
     if (reason === "publication" && (this.active || this.catalogLoading)) {
       this.publicationPending = true;
@@ -281,7 +286,10 @@ export class ModelProviderCoreLoader {
         );
         const data = target ? mergeConnectedProviderData(refreshed, target) : refreshed;
         this.retryProvider = target && data.error ? target.providerId : undefined;
-        this.options.onComplete({ client, data });
+        this.options.onComplete({
+          client,
+          data: reconcileAuth ? { ...data, authStatus: reconcileAuth(data.authStatus) } : data,
+        });
         await catalog;
       }
     } catch {

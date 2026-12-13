@@ -61,6 +61,51 @@ struct ChatGatewayEventSubscriptionTests {
                 }
                 """#,
                 "observer:global:run-1"),
+            ("presence", #"{"presence":[]}"#, "presence"),
+            (
+                "session.typing",
+                #"""
+                {
+                  "sessionKey":"global",
+                  "sessionId":"transcript-1",
+                  "agentId":"research",
+                  "actor":{"id":"viewer"},
+                  "typing":true
+                }
+                """#,
+                "sessionTyping"),
+            (
+                "session.approval",
+                #"""
+                {
+                  "phase":"participant",
+                  "sessionKey":"global",
+                  "updatedAtMs":5,
+                  "approvalId":"approval-1",
+                  "runId":"run-1",
+                  "participantId":"viewer",
+                  "status":"pending",
+                  "expiresAtMs":99
+                }
+                """#,
+                "approval:global:approval-1"),
+            (
+                "session.suggestion",
+                #"""
+                {
+                  "action":"added",
+                  "suggestion":{
+                    "id":"suggestion-1",
+                    "sessionKey":"global",
+                    "agentId":"research",
+                    "author":{"type":"human","id":"viewer"},
+                    "text":"Synthetic suggestion",
+                    "createdAt":1,
+                    "state":"pending"
+                  }
+                }
+                """#,
+                "suggestion:added:suggestion-1"),
             ("seqGap", "null", "seqGap"),
             ("health", #"{"ok":false}"#, "health:false"),
             (
@@ -159,7 +204,7 @@ struct ChatGatewayEventSubscriptionTests {
         }
         // More traffic than the production 200-frame buffer. None of these names
         // maps to a chat effect, including the intentionally unused narration tail.
-        let noise = ["presence", "node.invoke.request", "talk.mode", "session.narration", "plugin.future.event"]
+        let noise = ["cron", "node.invoke.request", "talk.mode", "session.narration", "plugin.future.event"]
         for index in 0..<250 {
             await gateway._test_broadcastServerEvent(EventFrame(type: "event", event: noise[index % noise.count]))
         }
@@ -210,6 +255,10 @@ struct ChatGatewayEventSubscriptionTests {
         case let .sessionPullRequestsChanged(event): "pullRequests:\(event.sessions.keys.sorted())"
         case let .questionRequested(question): "question:\(question.id)"
         case let .questionResolved(question): "resolved:\(question.id)"
+        case .presence: "presence"
+        case .sessionTyping: "sessionTyping"
+        case let .sessionParticipantApproval(approval): "approval:\(approval.sessionKey):\(approval.approvalId)"
+        case let .sessionSuggestion(event): "suggestion:\(event.action):\(event.suggestion.id)"
         case .routeChanged: "routeChanged"
         case .reconnected: "reconnected"
         }

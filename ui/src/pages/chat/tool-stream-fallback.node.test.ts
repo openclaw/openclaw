@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionsListResult } from "../../api/types.ts";
@@ -11,6 +11,7 @@ import { handleSessionOperationEvent } from "./tool-stream-status.ts";
 import {
   agentEvent,
   createHost,
+  registerToolStreamNodeHooks,
   TOOL_STREAM_TEST_NOW,
   useToolStreamFakeTimers,
 } from "./tool-stream.test-helpers.ts";
@@ -106,25 +107,7 @@ function expectCompactionCompleteAndRetained(host: ReturnType<typeof createHost>
 }
 
 describe("app-tool-stream fallback lifecycle handling", () => {
-  const globalWithWindow = globalThis as typeof globalThis & {
-    window?: Window & typeof globalThis;
-  };
-  let installedTestWindow = false;
-
-  beforeAll(() => {
-    if (!globalWithWindow.window) {
-      globalWithWindow.window = globalThis as unknown as Window & typeof globalThis;
-      installedTestWindow = true;
-    }
-  });
-
-  afterAll(() => {
-    if (installedTestWindow) {
-      Reflect.deleteProperty(globalWithWindow, "window");
-    }
-  });
-
-  afterEach(() => vi.useRealTimers());
+  registerToolStreamNodeHooks();
 
   it("rejects idle fallback lifecycle events for other sessions", () => {
     useToolStreamFakeTimers();

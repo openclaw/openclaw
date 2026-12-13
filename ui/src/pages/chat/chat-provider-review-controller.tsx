@@ -19,6 +19,7 @@ import { t } from "../../lib/reactive/i18n.ts";
 import type { SessionRefreshOutcome } from "../../lib/sessions/session-capability.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
+import { dispatchChatSlashCommand } from "./chat-commands.ts";
 import {
   chatProviderReviewRow,
   holdProviderReviewQueuedInputs,
@@ -109,10 +110,11 @@ export function createChatProviderReview(deps: {
       checking: false,
     };
   });
+  // The run's own reason names the next step; a generic retry hint would contradict it.
   const failureMessage = (error?: string) =>
-    [t("chat.providerReview.continuationFailed"), error ? formatUiError(error) : null]
-      .filter(Boolean)
-      .join(" ");
+    error
+      ? `${t("chat.providerReview.continuationFailedWithReason")} ${formatUiError(error)}`
+      : t("chat.providerReview.continuationFailed");
   // Each review owns its transaction state so a retired request cannot hold its replacement.
   const activity = createMemo(() => {
     const current = binding();
@@ -299,6 +301,15 @@ export function createChatProviderReview(deps: {
       return preparation.catch(() => {});
     },
     close: () => update(activity(), { open: false }),
+    /** The paused composer cannot take /clear, so the dialog runs that existing reset path. */
+    async reset() {
+      const active = activity();
+      if (!active || !isCurrent(active.current) || active.current.continuing) {
+        return;
+      }
+      update(active, { open: false });
+      await dispatchChatSlashCommand(active.current.state, "clear", "");
+    },
     refresh() {
       const active = activity();
       if (active?.presentation.open) {
@@ -529,6 +540,14 @@ export function ChatProviderReviewDialog(props: ProviderReviewViewProps) {
                       )}
                     </button>
                   ) : null}
+                  <button
+                    type="button"
+                    class="btn"
+                    disabled={!view().canWrite || view().pending}
+                    onClick={() => void props.owner.reset()}
+                  >
+                    {t("chat.providerReview.resetChat")}
+                  </button>
                   {canContinue ? (
                     <button
                       type="button"

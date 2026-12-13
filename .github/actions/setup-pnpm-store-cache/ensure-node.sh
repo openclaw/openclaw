@@ -102,8 +102,15 @@ openclaw_find_toolcache_node() {
     fi
   done
 
-  local node_root candidate candidate_version
+  local node_root searched_root candidate candidate_version
+  local searched_roots=()
   for node_root in ${roots[@]+"${roots[@]}"}; do
+    # Runner variables and mounted toolcache aliases can name the same directory.
+    for searched_root in ${searched_roots[@]+"${searched_roots[@]}"}; do
+      [[ "$node_root" -ef "$searched_root" ]] && continue 2
+    done
+    # find does not traverse a symlink supplied as its starting path.
+    [[ -L "$node_root" ]] || searched_roots+=("$node_root")
     # Hosted binaries are at version/arch/bin/node (Windows omits bin);
     # cached distributions are shallower. Do not scan bundled npm trees.
     while IFS= read -r candidate; do

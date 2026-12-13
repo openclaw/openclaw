@@ -81,6 +81,7 @@ export const StateDatabaseAdmissionPendingError = resolveGlobalSingleton(
       constructor(
         readonly databasePath: string,
         message: string,
+        readonly holderPid?: number,
       ) {
         super(message);
       }
@@ -95,8 +96,17 @@ export const StateDatabaseOfflineMaintenanceError = resolveGlobalSingleton(
       constructor(
         readonly databasePath: string,
         message: string,
+        readonly holderPid?: number,
+        readonly localHolder = false,
       ) {
         super(message);
       }
     },
 );
+
+export function isStateDatabaseAdmissionRefusal(error: unknown) {
+  return (
+    error instanceof StateDatabaseAdmissionPendingError ||
+    error instanceof StateDatabaseOfflineMaintenanceError
+  );
+}

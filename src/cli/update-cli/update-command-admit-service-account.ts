@@ -31,6 +31,18 @@ export async function inspectSystemServiceAccountForAdmission(params: {
   if (!mismatch) {
     return undefined;
   }
+  return formatSystemServiceAccountRefusal(params, mismatch);
+}
+
+/** The same manual package hop serves candidate admission and unidentified root launchers. */
+export function formatSystemServiceAccountRefusal(
+  params: {
+    root: string;
+    installation: Pick<UpdateAdmissionContext["installation"], "packageManager" | "globalRoot">;
+    target: Pick<UpdateAdmissionContext["target"], "spec" | "source" | "tag" | "channel">;
+  },
+  mismatch: SystemdServiceAccountMismatch,
+): { message: string; nextAction: string } {
   const unit = quoteCliArg(mismatch.unitName);
   const globalRoot = params.installation.globalRoot ?? path.dirname(params.root);
   // npm's prefix owns package and launcher paths; pnpm/Bun bin paths are not in this context.
@@ -112,7 +124,15 @@ export async function findSystemServiceAccountMismatch(params: {
       programArguments: mismatch.programArguments,
       workingDirectory: mismatch.workingDirectory,
     });
-    if (runsThisInstallation === true) {
+    if (
+      runsThisInstallation === true ||
+      (runsThisInstallation === null &&
+        !skipped.includes(mismatch) &&
+        process.geteuid?.() === 0 &&
+        mismatch.serviceUser !== "" &&
+        mismatch.serviceUser !== "root" &&
+        mismatch.serviceUser !== "0")
+    ) {
       return mismatch;
     }
   }

@@ -8,6 +8,5 @@ export type { ExecApprovalUsageAuthorization } from "./exec-approvals-contracts.
 export async function commitExecAuthorizationLocked(
   input: ExecAuthorizationCommitInput,
 ): Promise<() => void> {
-  const { readCurrent } = await commitExecAuthorizations(input);
-  return () => void readCurrent();
+  return commitExecAuthorizations(input);
 }

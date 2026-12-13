@@ -20,6 +20,7 @@ import {
   stripSlackNativeDataBlocks,
 } from "./blocks-fallback.js";
 import { validateSlackBlocksArray } from "./blocks-input.js";
+import { slackComparisonText } from "./client-delivery.js";
 import { createSlackLookupClient, createSlackWriteClient, getSlackWriteClient } from "./client.js";
 import {
   listSlackConversationsWithClient,
@@ -45,7 +46,7 @@ import { sendMessageSlack } from "./send.js";
 import { formatSlackTarget } from "./target-parsing.js";
 import { resolveSlackBotToken } from "./token.js";
 import { countSlackTextUtf8Bytes, truncateSlackTextByUtf8Bytes } from "./truncate.js";
-import type { SlackAttachment } from "./types.js";
+import type { SlackAttachment, SlackFile } from "./types.js";
 import { addSlackUserProfiles, type SlackMessageUserProfile } from "./user-profiles.js";
 
 export type { SlackActionClientOpts } from "./action-context.js";
@@ -418,11 +419,7 @@ export async function editSlackMessage(
   content: string,
   opts: SlackActionClientOpts & { blocks?: (Block | KnownBlock)[] } = {},
 ) {
-  const accountId =
-    opts.accountId ?? (opts.cfg ? resolveDefaultSlackAccountId(opts.cfg) : undefined);
-  const tableMode = resolveMarkdownTableMode({ cfg: opts.cfg, channel: "slack", accountId });
-  const text = normalizeSlackOutboundText(content, { tableMode });
-  await editSlackRenderedMessage(channelId, messageId, text, opts);
+  await applySlackMessageEdit(channelId, messageId, content, opts);
 }
 
 function slackNativeEditLimitError(options?: ErrorOptions): Error {
@@ -439,9 +436,29 @@ export async function editSlackRenderedMessage(
   content: string,
   opts: SlackActionClientOpts & { blocks?: (Block | KnownBlock)[] } = {},
 ) {
+  await applySlackMessageEdit(channelId, messageId, content, {
+    ...opts,
+    preparedEditText: content,
+  });
+}
+
+/** Return final-comparison text for the successful update, including its native-block retry. */
+export async function applySlackMessageEdit(
+  channelId: string,
+  messageId: string,
+  content: string,
+  opts: SlackActionClientOpts & { blocks?: (Block | KnownBlock)[]; preparedEditText?: string },
+): Promise<string> {
+  let renderedContent = opts.preparedEditText;
+  if (renderedContent === undefined) {
+    const accountId =
+      opts.accountId ?? (opts.cfg ? resolveDefaultSlackAccountId(opts.cfg) : undefined);
+    const tableMode = resolveMarkdownTableMode({ cfg: opts.cfg, channel: "slack", accountId });
+    renderedContent = normalizeSlackOutboundText(content, { tableMode });
+  }
   const client = await getClient(opts, "write");
   const blocks = opts.blocks == null ? undefined : validateSlackBlocksArray(opts.blocks);
-  const editText = buildSlackEditTextPayload(content, blocks);
+  const editText = buildSlackEditTextPayload(renderedContent, blocks);
   const hasNativeData = hasSlackNativeDataBlock(blocks);
   const nativeFallbackText = hasNativeData
     ? appendSlackNativeDataFallbackText(editText, blocks)
@@ -461,7 +478,14 @@ export async function editSlackRenderedMessage(
     ...(blocks ? { blocks } : {}),
   };
   try {
-    await client.chat.update(update);
+    const response = await client.chat.update(update);
+    return blocks
+      ? text
+      : slackComparisonText(
+          response.message?.text ?? response.text ?? text,
+          renderedContent,
+          content,
+        );
   } catch (error) {
     if (!hasNativeData || !isSlackInvalidBlocksError(error)) {
       throw error;
@@ -469,7 +493,7 @@ export async function editSlackRenderedMessage(
     logVerbose("slack edit: native data block rejected, retrying with text fallback");
     const survivorBlocks = stripSlackNativeDataBlocks(blocks);
     const survivorText = buildSlackBlocksFallbackText(survivorBlocks);
-    const authoredEditText = content.trim();
+    const authoredEditText = renderedContent.trim();
     const baseText =
       authoredEditText && !survivorText.includes(authoredEditText) ? authoredEditText : "";
     const fallbackPlan = buildSlackNativeDataDeliveryPlan({
@@ -501,6 +525,7 @@ export async function editSlackRenderedMessage(
       text: fallbackText,
       ...(fallback.blocks ? { blocks: fallback.blocks } : {}),
     });
+    return fallbackText;
   }
 }
 
@@ -690,11 +715,18 @@ function hasSlackScopeProof(params: {
 /**
  * Downloads a Slack file by ID and saves it to the local media store.
  * Fetches a fresh download URL via files.info to avoid using stale private URLs.
- * Returns null when the file cannot be found or downloaded.
+ * Returns null when the file cannot be found or downloaded; `onOverLimit` fires when the file is
+ * larger than `maxBytes`.
  */
 export async function downloadSlackFile(
   fileId: string,
-  opts: SlackActionClientOpts & { maxBytes: number; channelId: string; threadId?: string },
+  opts: SlackActionClientOpts & {
+    maxBytes: number;
+    overLimitReason?: string;
+    onOverLimit?: () => void;
+    channelId: string;
+    threadId?: string;
+  },
 ): Promise<SlackMediaResult | null> {
   const token = resolveToken(opts.token, opts.accountId, opts.cfg);
   const client = await getClient(opts);
@@ -711,6 +743,7 @@ export async function downloadSlackFile(
     return null;
   }
 
+  const unavailableFiles = new Map<SlackFile, string>();
   const results = await resolveSlackMedia({
     files: [
       {
@@ -725,7 +758,15 @@ export async function downloadSlackFile(
     isRefreshedFileAllowed: isFileAllowed,
     token,
     maxBytes: opts.maxBytes,
+    overLimitReason: opts.overLimitReason,
+    unavailableFiles,
   });
-
-  return results?.[0] ?? null;
+  const media = results?.[0];
+  if (media) {
+    return media;
+  }
+  if (opts.overLimitReason && unavailableFiles.values().next().value === opts.overLimitReason) {
+    opts.onOverLimit?.();
+  }
+  return null;
 }

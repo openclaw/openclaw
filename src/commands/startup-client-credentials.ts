@@ -143,7 +143,7 @@ async function prepareNativeStartupRuntimePins(
   await withDaemonRuntimePinMigration(env, () => undefined, stateEngine);
 }
 
-async function readCredentialConfig(env: NodeJS.ProcessEnv) {
+async function readCredentialConfig(env: NodeJS.ProcessEnv, nativeStartup = false) {
   const { createConfigIO } = await import("../config/io.js");
   const snapshot = await createConfigIO({
     env,
@@ -151,6 +151,21 @@ async function readCredentialConfig(env: NodeJS.ProcessEnv) {
     observe: false,
     pluginValidation: "core-only",
   }).readConfigFileSnapshot();
+  if (!snapshot.valid && nativeStartup) {
+    // The app prepares credentials before its bundled Gateway update can run Doctor.
+    // Inspect the validated update candidate here; the update owns the backed-up write.
+    const [{ projectLegacyConfigForUpdateAdmission }, { withArtifactPreservingStateReads }] =
+      await Promise.all([
+        import("./doctor-automatic-heartbeat-repair.js"),
+        import("../state/artifact-preserving-state-reads.js"),
+      ]);
+    const projected = await withArtifactPreservingStateReads(() =>
+      projectLegacyConfigForUpdateAdmission(snapshot, env, false),
+    );
+    if (projected) {
+      return projected;
+    }
+  }
   if (!snapshot.valid) {
     throw new Error(`Cannot prepare client credentials with invalid config at ${snapshot.path}.`);
   }
@@ -224,7 +239,8 @@ export async function prepareStartupClientCredentials(
   ]);
   // Config supplies the engine, not a different migration target or process-wide environment.
   const engineEnv = cloneEnvWithPlatformSemantics(env);
-  const config = params.config ?? (await readCredentialConfig(engineEnv));
+  const config =
+    params.config ?? (await readCredentialConfig(engineEnv, params.prepareRuntimePins));
   if (preparation === "ready") {
     // Native startup still settles local runtime pins after an interrupted first launch.
     // The configured state engine identifies the legacy pin source without resolving its DSN.

@@ -158,9 +158,14 @@ function browserFixture(publicOnly = false, dynamicVoice = false) {
   };
 }
 
-async function invokeCreate(options: GatewayRequestHandlerOptions) {
+async function invokeCreate(input: Omit<GatewayRequestHandlerOptions, "req" | "isWebchatConnect">) {
+  const options: GatewayRequestHandlerOptions = {
+    ...input,
+    req: { type: "req", id: "voice-create", method: "talk.client.create", params: input.params },
+    isWebchatConnect: () => false,
+  };
   const admission = await resolveSessionMutationAuthorizationAsync({
-    method: "talk.client.create",
+    method: options.req.method,
     requestParams: options.params,
     context: options.context,
     client: options.client,
@@ -650,6 +655,15 @@ it("keeps the active selection when a pending same-id browser candidate fails", 
   expectErrorResponse(respond, expect.stringContaining("Candidate rejected"));
   expect(resolveVoice(client.connId, voiceSessionId)).toBe(original);
   expect(() => control?.bindControl?.({ sendUserMessage: vi.fn() })).not.toThrow();
+});
+
+it("offers a public browser provider the host consult callback without model function tools", async () => {
+  const fixture = browserFixture(true);
+  await fixture.create();
+  expectBrowserResponse(fixture.respond);
+  const request = fixture.createBrowserSession.mock.calls[0]?.[0];
+  expect(request?.tools).toBeUndefined();
+  expect(request?.runAgentConsult).toEqual(expect.any(Function));
 });
 
 it("cancels a public provider that resolves after its browser disconnects without creating a chat", async ({

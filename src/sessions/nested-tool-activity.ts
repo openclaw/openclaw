@@ -12,12 +12,15 @@ import {
   readCollectionErrorCount,
   SUBAGENT_COMPLETION_OUTCOMES,
 } from "../shared/subagent-completion.js";
+import { TRAJECTORY_RUNTIME_DATA_STRING_MAX_CHARS } from "../trajectory/paths.js";
 
 export const NESTED_TOOL_ACTIVITY_CUSTOM_TYPE = "openclaw.nested-tool.v1";
 
 const omittedResultText = "[Nested tool output omitted: exceeds display limit]";
 
-const correlationId = z.string().min(1).max(1024);
+// Provider tool-call ids can carry encoded thought signatures (thousands of chars); keep them
+// whole for correlation, under the same string bound the trajectory recorder applies.
+const correlationId = z.string().min(1).max(TRAJECTORY_RUNTIME_DATA_STRING_MAX_CHARS);
 const activityDetails = z
   .object({
     runId: correlationId,

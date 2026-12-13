@@ -30,10 +30,12 @@ import type { ChatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
+import type { GetReplyOptions } from "../get-reply-options.types.js";
 import {
   copyReplyPayloadMetadata,
   formatBtwTextForExternalDelivery,
   getReplyPayloadMetadata,
+  hasExplicitReplyTarget,
   shouldSuppressReasoningPayload,
   type ReplyDeliveryContext,
 } from "../reply-payload.js";
@@ -81,7 +83,7 @@ type RouteReplyParams = {
   threadId?: string | number;
   /** Originating inbound message fact for the owning channel's reply resolver. */
   currentMessageId?: string;
-  implicitFirstReplyToId?: string;
+  implicitReply?: GetReplyOptions["queuedOriginReply"];
   /** Reply policy fallback for delivery kinds that do not carry payload metadata. */
   replyDelivery?: ReplyDeliveryContext;
   cfg: OpenClawConfig;
@@ -303,35 +305,39 @@ async function routeReplyOperation(
     threading?.resolveReplyTransport?.({
       cfg,
       accountId,
+      to,
+      sessionKey: params.sessionKey,
       threadId,
       replyToId,
       currentMessageId: params.currentMessageId,
-      replyToIsExplicit: Boolean(
-        payloadMetadata?.replyToIdExplicit || normalized.replyToTag || normalized.replyToCurrent,
-      ),
+      replyToIsExplicit: hasExplicitReplyTarget(normalized),
       replyToCurrent: normalized.replyToCurrent,
       replyDelivery,
     }) ?? null;
-  const firstReplyToId =
+  const implicitReply =
     replyTransport?.replyToId === undefined &&
     payload.replyToId === undefined &&
     replyToId == null &&
     payload.replyToCurrent !== false
-      ? params.implicitFirstReplyToId
+      ? params.implicitReply
       : undefined;
   const resolvedReplyToId =
     replyTransport?.replyToId === null
       ? undefined
-      : (replyTransport?.replyToId ?? replyToId ?? firstReplyToId);
+      : (replyTransport?.replyToId ?? replyToId ?? implicitReply?.replyToId);
   const resolvedThreadId =
     replyTransport && Object.hasOwn(replyTransport, "threadId")
       ? (replyTransport.threadId ?? null)
       : (threadId ?? null);
-  const implicitReplyMode = firstReplyToId
-    ? "first"
-    : replyTransport?.replyToIdSource === "implicit"
+  const implicitReplyMode =
+    implicitReply?.mode ??
+    (replyTransport?.replyToIdSource === "implicit" ||
+    (replyDelivery?.replyToMode === "batched" &&
+      replyTransport?.replyToId === undefined &&
+      replyToId === params.currentMessageId &&
+      payloadMetadata?.replyToIdExplicit === false)
       ? (replyDelivery?.replyToMode ?? "all")
-      : undefined;
+      : undefined);
   const deliveryPayload = copyReplyPayloadMetadata(normalized, {
     ...externalPayload,
     replyToId: implicitReplyMode ? undefined : resolvedReplyToId,

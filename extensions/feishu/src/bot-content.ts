@@ -54,7 +54,8 @@ export function resolveFeishuGroupSession(params: {
 
   return {
     peerId,
-    parentPeer: topicScope ? { kind: "group" as const, id: chatId } : null,
+    // Scoped sessions inherit the group binding; an exact scoped binding still wins.
+    parentPeer: peerId === chatId ? null : { kind: "group" as const, id: chatId },
     groupSessionScope,
     replyInThread,
     threadReply,

@@ -705,6 +705,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       effectiveWorkspace,
       effectiveCwd,
       appServer,
+      ownsLocalExecution,
       sessionPermissionPolicy,
       nativeHookRelayEvents,
       runAbortController,

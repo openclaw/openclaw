@@ -97,6 +97,24 @@ afterEach(async () => {
   }
 });
 
+it("keeps recovered dictation out of presentation when its draft write fails", async () => {
+  draftRead().mockResolvedValue({ ...missing, pendingDictationIds: ["recording"] });
+  const state = createState({ settings: { gatewayUrl: "ws://dictation-empty.test/control" } });
+  const persistence = persistenceFor(state);
+  await persistence.restoring;
+  vi.mocked(write).mockResolvedValue({ status: "storage-failed" });
+  const recovery = persistence.dictationRecovery("session", () => true)!;
+  await expect(
+    recovery.commit(
+      "recording",
+      () => "Keep these words",
+      () => true,
+    ),
+  ).resolves.toBeUndefined();
+  expect(state.chatMessage).toBe("");
+  expect(await recovery.list()).toEqual(["recording"]);
+});
+
 it.each([
   { boundary: "gateway", privateSource: false },
   { boundary: "credential", privateSource: false },
@@ -333,6 +351,26 @@ it("keeps a synchronous reply cancellation when an older stored draft has a high
   );
   await settleStorage();
   expect(state).toMatchObject({ chatMessage: "", chatReplyTarget: null });
+});
+
+it("keeps prompt navigation when the saved draft is rehydrated on handoff", async () => {
+  const state = createState();
+  const draft = "Ask @Sam tomorrow";
+  const mentions = [{ profileId: "sam", start: 4, end: 8 }];
+  persist(state, state.sessionKey, { draft, mentions, draftRevision: 1 });
+  state.chatInputRecall = {
+    sessionKey: state.sessionKey,
+    items: ["Earlier prompt"],
+    index: 0,
+    draft: { chatMessage: draft, chatMentions: mentions },
+  };
+  state.chatMessage = "Earlier prompt";
+  draftRead().mockResolvedValue(foundDraft(draft, { mentions }));
+  persistenceFor(state);
+  await settleStorage();
+  expect(state.chatMessage).toBe("Earlier prompt");
+  expect(state.chatInputRecall?.draft.chatMentions).toEqual(mentions);
+  expect(write).not.toHaveBeenCalled();
 });
 
 it.each([false, true])(

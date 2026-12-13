@@ -2,6 +2,7 @@
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import type { SessionScope } from "../../config/sessions/types.js";
 import { isCronSessionKey, toAgentStoreSessionKey } from "../../routing/session-key.js";
+import { normalizeCronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import { isDetachedCronSessionTarget } from "../session-target.js";
 import type { CronJob } from "../types.js";
 
@@ -19,7 +20,7 @@ export function resolveCronAgentSessionKey(params: {
   });
   // Canonicalize so "agent:<id>:main" → "agent:<id>:<configuredMainKey>"
   // when cfg.session.mainKey differs from "main". Without this, cron sessions
-  // are orphaned when read paths use the configured mainKey alias (#29683).
+  // are orphaned when read paths use the configured mainKey alias.
   return canonicalizeMainSessionAlias({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -59,5 +60,26 @@ export function resolveCronRunSessionKeys(params: {
     currentBoundSourceKey && resolvedBaseSessionKey !== agentSessionKey
       ? resolvedBaseSessionKey
       : undefined;
-  return { baseSessionKey, usesDetachedRunSession, agentSessionKey, sourceSessionKey };
+  // A detached run never runs looser than the conversation that scheduled it: an agent-created
+  // job names that owner conversation in its stored scheduled tool policy.
+  const policy = normalizeCronScheduledToolPolicy(job.scheduledToolPolicy);
+  const ownerSessionKey =
+    policy?.mode === "account"
+      ? resolveCronAgentSessionKey({
+          sessionKey: policy.ownerSessionKey,
+          agentId,
+          mainKey: cfg.session?.mainKey,
+          cfg,
+        })
+      : undefined;
+  const permissionSourceSessionKey = usesDetachedRunSession
+    ? (sourceSessionKey ?? ownerSessionKey)
+    : undefined;
+  return {
+    baseSessionKey,
+    usesDetachedRunSession,
+    agentSessionKey,
+    sourceSessionKey,
+    permissionSourceSessionKey,
+  };
 }

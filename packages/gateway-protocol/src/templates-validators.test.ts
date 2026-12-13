@@ -40,6 +40,15 @@ const checkPlan = planResult.accepts;
 const rejectPlan = planResult.rejects;
 
 describe("Templates Gateway contract", () => {
+  it("accepts only the original request and its admitted agent for Add status", () => {
+    const status = validation(p.validateTemplatesAddStatusParams);
+    status.accepts({ requestId: "add-request", agentId: "demo-2" });
+    status.rejects(
+      { requestId: "add-request" },
+      { agentId: "demo-2" },
+      { requestId: "add-request", agentId: "demo-2", recoveryScope: "caller-supplied" },
+    );
+  });
   it("bounds browser archive sources to Add only", () => {
     const source = { kind: "upload", archiveBase64: "A".repeat(1398104) };
     addPlan.accepts({ source });

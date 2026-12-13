@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../agent-run-terminal-outcome.types.js";
+import type { RateLimitAccountResets } from "../auth-profiles/usage-state.js";
 import { isProviderRequestSizeCeilingError, isTimeoutErrorMessage } from "./message-patterns.js";
 import type { FailoverReason } from "./signal.js";
 
@@ -51,9 +52,11 @@ export type FallbackAttemptRecord = {
   reason: FailoverReason;
   status?: number;
   code?: string;
+  authMode?: string;
   error?: string;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
+  rateLimitAccounts?: RateLimitAccountResets;
 };
 
 /** Structured error used to carry model fallback/failover metadata across layers. */
@@ -82,9 +85,13 @@ export class FailoverError extends Error {
   // Actual timeout presence is independent of both its phase and the retry category.
   readonly timeout?: Pick<AgentRunTerminalOutcome, "timeoutPhase" | "providerStarted">;
   readonly attempts?: readonly FallbackAttemptRecord[];
+  /** The route the person asked for; reply copy describes its attempt, not the last fallback. */
+  readonly requested?: { provider: string; model: string };
   readonly soonestCooldownExpiry?: number | null;
   /** Absolute provider reset, preserved when diagnostics become user-facing text. */
   readonly rateLimitResetAt?: number;
+  /** Which account resets first when every account is limited; the reset above stays enforced. */
+  readonly rateLimitAccounts?: RateLimitAccountResets;
 
   constructor(
     message: string,
@@ -111,8 +118,10 @@ export class FailoverError extends Error {
     this.cliTimeout = params.cliTimeout;
     this.timeout = params.timeout;
     this.attempts = params.attempts;
+    this.requested = params.requested;
     this.soonestCooldownExpiry = params.soonestCooldownExpiry;
     this.rateLimitResetAt = params.rateLimitResetAt;
+    this.rateLimitAccounts = params.rateLimitAccounts;
   }
 }
 

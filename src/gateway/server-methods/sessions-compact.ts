@@ -152,7 +152,6 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
         canonicalKey: target.canonicalKey,
         sessionId,
         agentId: requestedAgentId,
-        defaultAgentId: compatibilityDefaultAgentId,
         signal: abortSignal,
         liveRuns: "preempt",
       });
@@ -170,6 +169,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
         preempt: {
           activeRun: "abort-if-abortable",
           waitingInputs: "keep",
+          cause: "compact",
           shouldPreempt: () => admissionError === undefined && compactionNoopReason === undefined,
         },
         assertCurrent: assertRequestCurrent,

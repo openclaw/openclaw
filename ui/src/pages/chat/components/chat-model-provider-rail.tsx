@@ -40,6 +40,9 @@ export function ChatModelProviderRail(props: {
       draggable: false,
     })),
   ]);
+  // Preload a transparent pixel so only the moving tab is visible during a native drag.
+  const dragImage = new Image();
+  dragImage.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
   let root!: HTMLDivElement;
   let source: string | undefined;
   let dragOrigin = { x: 0, y: 0 };
@@ -155,9 +158,10 @@ export function ChatModelProviderRail(props: {
                   if (event.dataTransfer) {
                     event.dataTransfer.effectAllowed = "move";
                     event.dataTransfer.setData("text/plain", source);
+                    if (dragImage.naturalWidth) {
+                      event.dataTransfer.setDragImage(dragImage, 0, 0);
+                    }
                   }
-                  // Paint the moving tab in the rail instead of the browser's drag image.
-                  event.dataTransfer?.setDragImage(document.createElement("canvas"), 0, 0);
                 }}
                 onDragEnd={endDrag}
                 onClick={(event) => {

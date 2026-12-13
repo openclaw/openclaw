@@ -10,6 +10,7 @@ import {
   resolveSessionStorePathCore,
   SessionStoreAgentIdRequiredError,
 } from "./paths.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 
 const tempDirs: string[] = [];
 
@@ -165,20 +166,56 @@ describe("resolveSessionFilePath cross-root reroot", () => {
 });
 
 describe("resolveStorePath", () => {
-  it.each([".openclaw", "custom-state"])(
-    "anchors a relative session.store to %s when the Gateway cwd is home",
-    (stateDirectory) => {
+  it.each(
+    ["", "./", "scratch/../"].flatMap((prefix) =>
+      [
+        { agentId: " WORK ", expectedAgent: "work" },
+        { agentId: "work/team", expectedAgent: "work-team" },
+      ].flatMap(({ agentId, expectedAgent }) =>
+        [false, true].flatMap((customState) =>
+          ["home", "state", "app"].map((cwd) => ({
+            prefix,
+            agentId,
+            expectedAgent,
+            customState,
+            cwd,
+          })),
+        ),
+      ),
+    ),
+  )(
+    "keeps $prefix stores for $agentId anchored to state (custom=$customState, cwd=$cwd)",
+    ({ prefix, agentId, expectedAgent, customState, cwd }) => {
       const home = path.join(path.parse(process.cwd()).root, "gateway-home");
-      const stateDir = path.join(home, stateDirectory);
-      const cfg = { session: { store: "agents/{agentId}/sessions/sessions.json" } };
-      const env = { HOME: home, OPENCLAW_STATE_DIR: stateDir };
-      vi.spyOn(process, "cwd").mockReturnValue(home);
-
-      expect(resolveSessionStorePathCore(cfg.session.store, { agentId: "main", env })).toBe(
-        path.join(stateDir, "agents", "main", "sessions", "sessions.json"),
+      const stateDir = path.join(home, customState ? "custom-state" : ".openclaw");
+      const env = { HOME: home, ...(customState ? { OPENCLAW_STATE_DIR: stateDir } : {}) };
+      vi.spyOn(process, "cwd").mockReturnValue(
+        cwd === "home" ? home : cwd === "state" ? stateDir : path.join(home, "app"),
       );
+
+      const store = resolveSessionStorePathCore(
+        `${prefix}agents/{agentId}/sessions/sessions.json`,
+        {
+          agentId,
+          env,
+        },
+      );
+      expect(store).toBe(path.join(stateDir, "agents", expectedAgent, "sessions", "sessions.json"));
+      expect(resolveUnsuffixedSqliteTargetFromSessionStorePath(store)).toEqual({
+        agentId: expectedAgent,
+        path: path.join(stateDir, "agents", expectedAgent, "agent", "openclaw-agent.sqlite"),
+      });
     },
   );
+
+  it("keeps a home-relative store independent of state and working directory", () => {
+    const home = path.join(path.parse(process.cwd()).root, "gateway-home");
+    const env = { HOME: home, OPENCLAW_STATE_DIR: path.join(home, "custom-state") };
+    vi.spyOn(process, "cwd").mockReturnValue(path.join(home, "app"));
+    expect(resolveSessionStorePathCore("~/shared/sessions.json", { env })).toBe(
+      path.join(home, "shared", "sessions.json"),
+    );
+  });
 
   it("resolves a fixed literal path without an agent owner", () => {
     const fixed = path.join(path.parse(process.cwd()).root, "shared", "sessions.json");
@@ -191,26 +228,21 @@ describe("resolveStorePath", () => {
     );
   });
 
-  it.each(["work", " WORK ", "work/team"])(
-    "joins the default store path for %s only once",
-    (agentId) => {
-      const stateDir = path.join(path.parse(process.cwd()).root, "openclaw-test-state");
-      const env = {
-        ...process.env,
-        OPENCLAW_STATE_DIR: stateDir,
-      };
-      const expected = path.join(
-        stateDir,
-        "agents",
-        agentId.includes("/") ? "work-team" : "work",
-        "sessions",
-        "sessions.json",
-      );
-      const join = vi.spyOn(path, "join");
+  it.each(["work", " WORK ", "work/team"])("resolves the default store for %s", (agentId) => {
+    const stateDir = path.join(path.parse(process.cwd()).root, "openclaw-test-state");
+    const env = {
+      ...process.env,
+      OPENCLAW_STATE_DIR: stateDir,
+    };
+    const expected = path.join(
+      stateDir,
+      "agents",
+      agentId.includes("/") ? "work-team" : "work",
+      "sessions",
+      "sessions.json",
+    );
 
-      expect(resolveSessionStorePathCore(undefined, { agentId, env })).toBe(expected);
-      expect(resolveSessionStorePathCore("", { agentId, env })).toBe(expected);
-      expect(join).toHaveBeenCalledTimes(2);
-    },
-  );
+    expect(resolveSessionStorePathCore(undefined, { agentId, env })).toBe(expected);
+    expect(resolveSessionStorePathCore("", { agentId, env })).toBe(expected);
+  });
 });

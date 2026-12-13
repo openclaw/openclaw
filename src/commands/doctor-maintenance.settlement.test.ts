@@ -743,6 +743,17 @@ it.each([false, true])(
   },
 );
 
+it("leaves the local Gateway stopped when repairing a remote profile", async () => {
+  boundary.stop.mockResolvedValue({ ...settlement.stopped, stopped: false });
+  boundary.read.mockResolvedValue({
+    ...(await boundary.read(resolveGatewayService())),
+    loadState: { status: "not-loaded" },
+  });
+  const maintenance = await begin();
+  await maintenance!.finish({ gateway: { mode: "remote" } });
+  expectCalls(0, "restart", "health");
+});
+
 it.each([false, true])(
   "leaves an already stopped Gateway stopped after update repair (public repair: %s)",
   async (reportStoppedService) => {

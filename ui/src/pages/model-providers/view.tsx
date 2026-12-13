@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { pathForRoute } from "../../app-route-paths.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -243,6 +244,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         </div>
       </Show>
       {props.installedAgents}
+      {props.modelPull}
       <Show when={hasDefaults() && defaultsBelow()}>{defaults()}</Show>
     </>
   );
@@ -324,9 +326,13 @@ function ProviderAccess(props: ModelProvidersViewProps) {
       description={t("modelProviders.accessDescription", { agent: props.credentialAgentLabel })}
       actions={
         <>
-          <button type="button" class="btn btn--sm btn--ghost" onClick={() => props.onOpenUsage()}>
+          <a
+            class="btn btn--sm btn--ghost"
+            href={pathForRoute("usage", props.basePath)}
+            data-app-route=""
+          >
             {t("modelProviders.viewUsage")}
-          </button>
+          </a>
           <RefreshButton
             class="model-providers__refresh-button"
             label={t("common.refresh")}

@@ -15,6 +15,13 @@ import { WorkerTaskPool, WorkerTaskError } from "../infra/worker-task-pool.js";
 import type { WorkerTaskInput, WorkerTaskOptions } from "../infra/worker-task-pool.types.js";
 import { createPluginCaptureOwner } from "../plugins/plugin-capture-native-resource.client.js";
 import type { PluginCaptureResourceRoot } from "../plugins/plugin-capture-native-resource.types.js";
+import type {
+  PreparedModelCatalogWorkerTask,
+  PreparedModelWorkerResult,
+} from "./prepared-model-catalog-worker.types.js";
+
+type CatalogTask = PreparedModelCatalogWorkerTask | "retire";
+type CatalogResult = PreparedModelWorkerResult | "retired";
 
 export type PreparedModelCatalogWorkerData = {
   databaseEngineSelection?: DatabaseEngineSelection;
@@ -24,6 +31,7 @@ export type PreparedModelCatalogWorkerData = {
 };
 
 export const GATEWAY_CATALOG_WORKERS = resolveWorkerPoolSize("singleton");
+const CATALOG_WORKER_RETIREMENT_TIMEOUT_MS = 3_000;
 // Leave room for source loaders and overlapping generations without inheriting the host heap budget.
 const CATALOG_WORKER_HEAP_LIMITS = { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 32 };
 
@@ -31,7 +39,9 @@ const CATALOG_WORKER_HEAP_LIMITS = { maxOldGenerationSizeMb: 512, maxYoungGenera
  * Without crash restart, the pool closes itself when its worker fails, exits or times out, even
  * while no task is waiting. It reports its first close so the owner can tell that from its own.
  */
-export class CatalogWorkerTaskPool<Input, Output> extends WorkerTaskPool<Input, Output> {
+export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogResult> {
+  private retiringReason?: Error;
+  private retirement?: Promise<void>;
   private captures?: Awaited<ReturnType<typeof createPluginCaptureOwner>>;
   private preparingRoot?: Promise<void>;
   private releasingRoot?: Promise<void>;
@@ -40,7 +50,7 @@ export class CatalogWorkerTaskPool<Input, Output> extends WorkerTaskPool<Input, 
 
   constructor(
     private readonly env: NodeJS.ProcessEnv,
-    validateResult: (result: Output) => void,
+    validateResult: (result: PreparedModelWorkerResult) => void,
     assertCurrent?: () => void,
     private readonly onClose?: (error?: Error) => void,
   ) {
@@ -53,6 +63,10 @@ export class CatalogWorkerTaskPool<Input, Output> extends WorkerTaskPool<Input, 
       idleTimeoutMs: 0,
       restartOnError: false,
       prepareWorker: () => {
+        // Losing the live slot must never start another worker to run its predecessor's drain.
+        if (this.retiringReason) {
+          throw this.retiringReason;
+        }
         assertCurrent?.();
         const capture = this.sourceCapture;
         const watch = createDirectoryWatchChannel();
@@ -75,12 +89,22 @@ export class CatalogWorkerTaskPool<Input, Output> extends WorkerTaskPool<Input, 
           },
         };
       },
-      validateResult,
+      validateResult: (result) => {
+        if (result !== "retired") {
+          validateResult(result);
+        }
+      },
     });
   }
 
-  override run(input: WorkerTaskInput<Input>, options: WorkerTaskOptions<Input>): Promise<Output> {
-    return super.run(async () => {
+  override async run(
+    input: WorkerTaskInput<PreparedModelCatalogWorkerTask>,
+    options: WorkerTaskOptions<CatalogTask>,
+  ): Promise<PreparedModelWorkerResult> {
+    if (this.retiringReason) {
+      throw this.retiringReason;
+    }
+    const result = await super.run(async () => {
       await (this.preparingRoot ??= (async () => {
         this.captures = await createPluginCaptureOwner(
           captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }),
@@ -101,12 +125,40 @@ export class CatalogWorkerTaskPool<Input, Output> extends WorkerTaskPool<Input, 
         void this.close(failure).catch(() => undefined);
         throw failure;
       }));
-      if (this.isClosed) {
-        throw new WorkerTaskError("worker task pool closed", "unavailable");
+      if (this.retiringReason || this.isClosed) {
+        throw this.retiringReason ?? new WorkerTaskError("worker task pool closed", "unavailable");
       }
-      // SAFETY: WorkerTaskInput defines callable inputs as factories.
-      return typeof input === "function" ? (input as () => Input | Promise<Input>)() : input;
+      return typeof input === "function" ? input() : input;
     }, options);
+    if (result === "retired") {
+      throw new Error("Unexpected retirement receipt for a catalog request");
+    }
+    return result;
+  }
+
+  retire(reason: Error): Promise<void> {
+    if (this.isClosed || this.getSnapshot().workers === 0) {
+      return this.close(reason);
+    }
+    this.retiringReason ??= reason;
+    return (this.retirement ??= this.drainAndClose(reason));
+  }
+
+  private async drainAndClose(reason: Error): Promise<void> {
+    // A hung discovery may hold the serial slot. Its pool still owns the unconditional native stop.
+    const deadline = AbortSignal.timeout(CATALOG_WORKER_RETIREMENT_TIMEOUT_MS);
+    try {
+      const receipt = await super.run("retire", { signal: deadline });
+      if (receipt !== "retired") {
+        throw new Error("Missing catalog worker retirement receipt");
+      }
+    } catch (error) {
+      if (!deadline.aborted && !this.isClosed) {
+        process.emitWarning(`Catalog worker child cleanup failed: ${String(error)}`);
+      }
+    } finally {
+      await this.close(reason);
+    }
   }
 
   private releaseRoot(): Promise<void> {

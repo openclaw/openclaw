@@ -4,13 +4,16 @@ import {
 } from "../../auto-reply/reply-payload.js";
 import {
   filterMessagingToolMediaDuplicates,
+  getMatchingMessagingToolReplyTargets,
   filterMessagingToolReplyPayload,
   resolveMessagingToolPayloadDedupe,
 } from "../../auto-reply/reply/reply-payloads-dedupe.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import {
-  normalizeTextForComparison,
+  currentMessagingToolText,
+  visibleMessageText,
+  getProgressPost,
   resolveCurrentSourceMessagingToolPartial,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
 import {
@@ -18,6 +21,7 @@ import {
   createAgentPluginRuntimeRefresh,
   type PluginRuntimeRefreshSource,
 } from "../plugin-runtime-refresh.js";
+import { TOOL_FAILURE_INSTRUCTION } from "../tool-outcome-instructions.js";
 import {
   copyAttemptDeliveryState,
   type AttemptDeliveryState,
@@ -47,28 +51,28 @@ function continuationPrompt(source: PluginRuntimeRefreshSource | undefined): str
 export function createEmbeddedAgentPluginRuntimeRefresh(
   callbacks: RunEmbeddedAgentParamsWithSessionFile,
 ) {
-  const refresh = createAgentPluginRuntimeRefresh();
   const pendingToolMedia = createPendingToolMediaCarry();
   const successfulToolNames = new Set<string>();
   let delivered: AttemptDeliveryState | undefined;
   let continuation: RunEmbeddedAgentParamsWithSessionFile | undefined;
+  let supersededRuntimeRetries = 0;
+  const refresh = createAgentPluginRuntimeRefresh({
+    getSupersededRuntimeRetries: () => supersededRuntimeRetries,
+  });
   const closeGeneration = () => {
     continuation = undefined;
     refresh.close();
   };
 
-  /** Called only after the attempt has persisted its completed tool results and released its tools. */
-  function continueAfterAttempt(
+  function buildContinuation(
     input: Parameters<typeof normalizeEmbeddedRunAttempt>[0],
     assertActive: () => void,
     isTurnTainted: () => boolean,
-  ): EmbeddedAgentRunResult | undefined {
-    if (
-      input.dispatchedAttempt.rawAttempt.terminal.kind !== "ok" ||
-      !captureAgentPluginRuntimeRefresh().continuesAfterAttempt()
-    ) {
-      return undefined;
-    }
+    options: {
+      continueFromTranscript: boolean;
+      prompt: string;
+    },
+  ): EmbeddedAgentRunResult {
     assertActive();
     const attempt = normalizeEmbeddedRunAttemptResult(input.dispatchedAttempt.rawAttempt);
     // Refresh ends before terminal preparation; keep settled successes with the logical run.
@@ -91,18 +95,22 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       initialTurnTainted: isTurnTainted(),
       preparedRunAdmission: undefined,
       pluginGeneration: undefined,
-      pluginRuntimeRefreshContinuation: true,
-      pluginRuntimeRefreshUserPrompt: params.pluginRuntimeRefreshUserPrompt ?? params.prompt,
-      pluginRuntimeRefreshMessages: [
-        ...(params.pluginRuntimeRefreshMessages ?? []),
-        ...(session.continuation?.messages ?? []),
-        ...(attempt.pluginRuntimeRefreshMessages ?? []),
-      ],
+      ...(options.continueFromTranscript
+        ? {
+            pluginRuntimeRefreshContinuation: true as const,
+            pluginRuntimeRefreshUserPrompt: params.pluginRuntimeRefreshUserPrompt ?? params.prompt,
+            pluginRuntimeRefreshMessages: [
+              ...(params.pluginRuntimeRefreshMessages ?? []),
+              ...(session.continuation?.messages ?? []),
+              ...(attempt.pluginRuntimeRefreshMessages ?? []),
+            ],
+            suppressNextUserMessagePersistence: true,
+            prompt: options.prompt,
+          }
+        : {}),
       modelHasVision: undefined,
       modelThinkingCapability: undefined,
       modelFallbackAvailability: undefined,
-      suppressNextUserMessagePersistence: true,
-      prompt: continuationPrompt(captureAgentPluginRuntimeRefresh().requestSource()),
     };
     return {
       meta: {
@@ -120,12 +128,54 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     };
   }
 
+  /** Called only after the attempt has persisted its completed tool results and released its tools. */
+  function continueAfterAttempt(
+    input: Parameters<typeof normalizeEmbeddedRunAttempt>[0],
+    assertActive: () => void,
+    isTurnTainted: () => boolean,
+  ): EmbeddedAgentRunResult | undefined {
+    if (
+      input.dispatchedAttempt.rawAttempt.terminal.kind !== "ok" ||
+      !captureAgentPluginRuntimeRefresh().continuesAfterAttempt()
+    ) {
+      return undefined;
+    }
+    return buildContinuation(input, assertActive, isTurnTainted, {
+      continueFromTranscript: true,
+      prompt: continuationPrompt(captureAgentPluginRuntimeRefresh().requestSource()),
+    });
+  }
+
+  /** Hands an attempt whose prepared model runtime was superseded to a freshly acquired generation. */
+  function continueAfterSupersededRuntime(
+    input: Parameters<typeof normalizeEmbeddedRunAttempt>[0],
+    assertActive: () => void,
+    isTurnTainted: () => boolean,
+    options: {
+      continueFromTranscript: boolean;
+      includeToolFailureInstruction?: boolean;
+    },
+  ): EmbeddedAgentRunResult {
+    supersededRuntimeRetries += 1;
+    const basePrompt = continuationPrompt("reload");
+    return buildContinuation(input, assertActive, isTurnTainted, {
+      continueFromTranscript: options.continueFromTranscript,
+      prompt: options.includeToolFailureInstruction
+        ? `${basePrompt} ${TOOL_FAILURE_INSTRUCTION}`
+        : basePrompt,
+    });
+  }
+
   return {
     run: <T>(run: () => T): T => {
       closeGeneration();
       return refresh.run(run);
     },
+    get supersededRuntimeRetries() {
+      return supersededRuntimeRetries;
+    },
     continueAfterAttempt,
+    continueAfterSupersededRuntime,
     mergeToolMedia: pendingToolMedia.merge,
     applyDeliveryState: <T extends Parameters<typeof copyAttemptDeliveryState>[0]>(
       attempt: T,
@@ -152,21 +202,27 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         accountId: params.agentAccountId,
         messagingToolSentTargets: delivery.messagingToolSentTargets,
       };
-      const decision = resolveMessagingToolPayloadDedupe(route);
-      const sentTexts = decision.shouldDedupePayloads
-        ? decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
-          ? decision.routeSentTexts
-          : delivery.messagingToolSentTexts
-        : [];
+      const matchingTargets = getMatchingMessagingToolReplyTargets(route);
+      const decision = resolveMessagingToolPayloadDedupe(route, matchingTargets);
+      const sourceTexts =
+        decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
+          ? matchingTargets.map(
+              (target) => getProgressPost(target) ?? currentMessagingToolText(target) ?? "",
+            )
+          : decision.shouldDedupePayloads
+            ? delivery.messagingToolSentTexts
+            : [];
+      const partial: Parameters<typeof resolveCurrentSourceMessagingToolPartial>[0] = {
+        currentSourceMessagingToolHeldPartial: undefined,
+        currentSourceMessagingToolSentTexts: sourceTexts.map((value) =>
+          typeof value === "string" ? visibleMessageText(value) : value,
+        ),
+      };
       const sentMediaUrls = decision.shouldDedupePayloads
         ? decision.matchingRoute && !decision.useGlobalSentMediaUrlEvidenceFallback
           ? decision.routeSentMediaUrls
           : delivery.messagingToolSentMediaUrls
         : [];
-      const partial: Parameters<typeof resolveCurrentSourceMessagingToolPartial>[0] = {
-        currentSourceMessagingToolHeldPartial: undefined,
-        currentSourceMessagingToolSentTextsNormalized: sentTexts.map(normalizeTextForComparison),
-      };
       const toolOnlySourceDelivered =
         params.sourceReplyDeliveryMode === "message_tool_only" &&
         (delivery.didDeliverSourceReplyViaMessageTool ||
@@ -181,9 +237,9 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
 
       return {
         ...params,
-        onAssistantMessageStart: () => {
+        onAssistantMessageStart: (assistantMessageIndex) => {
           partial.currentSourceMessagingToolHeldPartial = undefined;
-          return callbacks.onAssistantMessageStart?.();
+          return callbacks.onAssistantMessageStart?.(assistantMessageIndex);
         },
         onPartialReply: callbacks.onPartialReply
           ? (payload) => {
@@ -256,6 +312,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     },
     close: () => {
       closeGeneration();
+      supersededRuntimeRetries = 0;
       delivered = undefined;
       pendingToolMedia.clear();
       successfulToolNames.clear();

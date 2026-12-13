@@ -52,10 +52,10 @@ it("does not report a session authority refusal as a model fallback candidate", 
 
 it.each([
   ["Gateway shutdown", () => new GatewayDrainingError()],
-  ["Stop", () => createAgentRunDirectAbortError(true)],
+  ["Stop", () => createAgentRunDirectAbortError("user-stop")],
   [
     "client Stop RPC",
-    () => Object.assign(createAgentRunDirectAbortError(), { gatewayStopReason: "rpc" }),
+    () => Object.assign(createAgentRunDirectAbortError("rpc"), { gatewayStopReason: "rpc" }),
   ],
   [
     "unavailable memory persistence tools",
@@ -112,7 +112,7 @@ it("reports the owner's aborted operation as interrupted", async () => {
 });
 
 it.each([
-  createAgentRunDirectAbortError(),
+  createAgentRunDirectAbortError("rpc"),
   createAgentRunRestartAbortError(),
   new DOMException("deadline", "TimeoutError"),
   new DOMException("unrelated provider abort", "AbortError"),

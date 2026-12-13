@@ -1,15 +1,32 @@
 // Real transport -> accepted queue custody -> saved-source admission. No authority is manufactured.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TurnGrant } from "../agents/admitted-run-operator-authority.types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { ensureCanonicalGatewayOwnerProfile } from "../state/user-profile-writes.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { prepareUserProfileCatalogForTest } from "../test-utils/user-profile-catalog.js";
+import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import type { LiveAdmissionKind, Mode, Row } from "./operator-admission.contracts.test-support.js";
 import { createFixture, runCase } from "./operator-admission.fixture.test-support.js";
 import type { AdmissionFixture } from "./operator-admission.table.test-support.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import type {
   OperatorRunRecoverySnapshot,
   QueuedOperatorRecoverySource,
 } from "./operator-run-recovery-source.codec.js";
+import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import {
+  restoreGatewayQueuedOperatorRecovery,
+  restoreScheduledAutomationOperator,
+  restoreWorkerProvisionOperator,
+} from "./operator-run-recovery.js";
+import {
+  createContext,
+  createOperatorClient,
+} from "./server-plugin-in-process-dispatch.test-support.js";
 
 type HandshakeSnapshot = Exclude<OperatorRunRecoverySnapshot, { sourceIngress: "principal" }>;
 type AuthMethod = HandshakeSnapshot["authPolicy"]["authMethod"];
@@ -26,8 +43,11 @@ type Kind =
   | "plugin-grant"
   | Exclude<OperatorRunRecoverySnapshot["sourceIngress"], Ingress>
   | LiveAdmissionKind
-  // A saved channel owner has no socket handshake to replay; owed-exec-requester.test.ts has its cells.
-  | Exclude<QueuedOperatorRecoverySource["kind"], "gateway" | "unavailable" | "channel-owner">;
+  // Saved local/channel owners use their own admission cells below and in owed-exec-requester.test.ts.
+  | Exclude<
+      QueuedOperatorRecoverySource["kind"],
+      "gateway" | "unavailable" | "channel-owner" | "local-owner"
+    >;
 const rows: Record<Kind, Row> = {
   "token:control-ui": { credential: "token", ingress: "control-ui" },
   "token:internal": { credential: "token", ingress: "internal" },
@@ -160,6 +180,7 @@ describe.each(["token", "password", "trusted-proxy"] as const)("saved admission:
       ["plugin-grant", "plugin-resume-mismatch"],
       ["plugin-grant", "plugin-authorize-denied"],
       ["plugin-grant", "plugin-authorize-allowed"],
+      ["plugin-grant", "plugin-authorize-replaced"],
       ["plugin-grant", "plugin-owner-unavailable"],
     ] as const)("%s: %s", { timeout: 90_000 }, async ([kind, scenario], { signal }) => {
       await runCase(fixture, rows[kind], scenario, signal);
@@ -228,3 +249,39 @@ describe.each(["token", "password", "trusted-proxy"] as const)("saved admission:
     );
   }
 });
+
+it("keeps a local-owner's admitted scopes across equivalent saved starts", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const owner = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    const catalog = await prepareUserProfileCatalogForTest();
+    using _ = { [Symbol.dispose]: catalog.release };
+    let cfg: OpenClawConfig = { gateway: { auth: { mode: "none" } } };
+    const context = createContext([], () => cfg);
+    const client = createOperatorClient({ profileId: owner.id, scopes: ["operator.write"] });
+    client.internal = { isLocalClient: true };
+    client.authPolicy = captureGatewayAuthPolicy(cfg, { role: "operator", authMethod: "none" });
+    const initial = expectDefined(
+      await prepareGatewayOperatorRunAuthority({ client, context }),
+      "local admission",
+    );
+    const source = captureQueuedOperatorRecoverySource(initial.authority);
+    const grant = initial.authority.grant;
+    initial.release();
+    const params = { source, context, assertCurrent() {} };
+    const starts = [
+      () => restoreGatewayQueuedOperatorRecovery(params),
+      () => restoreScheduledAutomationOperator(params),
+      () => restoreScheduledAutomationOperator({ ...params, executionHost: "gateway" }),
+      () => restoreWorkerProvisionOperator({ ...params, committed: false }),
+    ];
+    for (const start of starts) {
+      const restored = await start();
+      expect(restored.authority.grant).toEqual(grant);
+      expect(restored.authority.grant.owner).toBe(false);
+      restored.release();
+    }
+    cfg = { gateway: { auth: { mode: "token", token: "synthetic-test-token" } } };
+    for (const start of starts) {
+      await expect(start()).rejects.toThrow("sign-in");
+    }
+  }));

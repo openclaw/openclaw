@@ -40,7 +40,7 @@ import {
 } from "./openclaw-state-worker-store.js";
 
 // Kill the real worker mid-operation, then refuse its lease release. Recovery must
-// retain cleanup custody without permanently refusing later requests (#159438).
+// retain cleanup custody without permanently refusing later requests.
 const fault = vi.hoisted(() => ({
   marker: "close-wedge-kill-marker",
   enabled: new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT),

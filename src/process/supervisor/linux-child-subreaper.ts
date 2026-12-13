@@ -7,7 +7,7 @@ import {
   reapChild,
 } from "@openclaw/proc-safe/reaper";
 import { runtimeHasSourceLoader } from "../../../cli-invocation.mjs";
-import { hasErrnoCode, ignoreMissingPath } from "../../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../../infra/errno.ts";
 
 function childPids(): number[] {
   const children = new Set<number>();

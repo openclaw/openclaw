@@ -13,7 +13,7 @@ export const DETAILS_DESKTOP_INLINE_INSET = 13;
 // Classic scrollbars can use a little of that measure without forcing an overlay.
 export const DETAILS_DOCK_MIN_WIDTH = 768 + 2 * 30 + DETAILS_WIDTH + DETAILS_DESKTOP_INLINE_INSET;
 
-export function measureChatDetailsDockingWidth(
+function measureChatDetailsDockingWidth(
   bounds: DOMRect,
   isDesktop: boolean,
   pane?: HTMLElement,
@@ -43,6 +43,73 @@ export function measureChatDetailsDockingWidth(
   return dockingWidth;
 }
 
+export function measureChatDetailsFrame({
+  pane,
+  frame,
+  host,
+  mobile,
+  conversationVisible,
+  isDesktop,
+}: ChatDetailsElements & {
+  host: HTMLElement;
+  mobile: boolean;
+  conversationVisible: boolean;
+  isDesktop: boolean;
+}) {
+  const bounds = (
+    mobile ? (pane ?? frame) : conversationVisible ? frame : (pane ?? host)
+  )?.getBoundingClientRect();
+  if (!bounds) {
+    return undefined;
+  }
+  const dockingWidth = measureChatDetailsDockingWidth(bounds, isDesktop, pane, frame);
+  if (isDesktop && frame) {
+    // A settled conversation already fills its destination. Pin a width only
+    // while its side panel is moving or Details is anchored outside that frame.
+    if (conversationVisible && !mobile && bounds.width === dockingWidth) {
+      frame.style.removeProperty("--chat-details-frame-width");
+    } else {
+      frame.style.setProperty("--chat-details-frame-width", `${dockingWidth}px`);
+    }
+  }
+  return { bounds, dockingWidth };
+}
+
+export function chatDetailsResizeTargets(elements?: ChatDetailsElements) {
+  return [
+    elements?.pane,
+    elements?.header,
+    elements?.frame,
+    elements?.footer,
+    elements?.getComposerInput?.(),
+  ].filter((element): element is HTMLElement => Boolean(element));
+}
+
+export function observeChatDetailsDestination(
+  pane: HTMLElement | undefined,
+  reposition: (sideTransition: boolean) => void,
+) {
+  if (!pane) {
+    return () => {};
+  }
+  // The pane publishes its destination before its side panel finishes moving.
+  const observer = new MutationObserver((records) =>
+    reposition(
+      records.some(
+        (record) =>
+          record.attributeName === "class" &&
+          record.oldValue?.split(" ").includes("sidebar-region--open"),
+      ),
+    ),
+  );
+  observer.observe(pane, {
+    attributes: true,
+    attributeFilter: ["class", "style"],
+    attributeOldValue: true,
+  });
+  return () => observer.disconnect();
+}
+
 export function positionChatDetails(
   panel: HTMLElement,
   bounds: DOMRect,
@@ -50,7 +117,6 @@ export function positionChatDetails(
   mobile: boolean,
   conversationVisible: boolean,
   elements: ChatDetailsElements | undefined,
-  footerBounds: DOMRect | undefined,
   docked: () => boolean,
   source: () => HTMLElement | undefined,
 ) {
@@ -71,6 +137,7 @@ export function positionChatDetails(
   );
   const viewportRight = (viewport?.offsetLeft ?? 0) + (viewport?.width ?? window.innerWidth);
   const viewportBottom = (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight);
+  const footerBounds = conversationVisible ? elements?.footer?.getBoundingClientRect() : undefined;
   const footerTop = footerBounds && footerBounds.height > 0 ? footerBounds.top : bounds.bottom;
   let top = minimumTop;
   let left: number;

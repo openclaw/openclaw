@@ -1,3 +1,5 @@
+import type { AssistantHistoryMessage } from "../llm/types.js";
+
 type ToolStartRecord = {
   startTime: number;
   toolUsageId?: string;
@@ -5,6 +7,7 @@ type ToolStartRecord = {
   hideFromChannelProgress?: boolean;
   parentToolCallId?: string;
   codeModeReadResult?: object;
+  issuingAssistant?: AssistantHistoryMessage;
   hasRepliedRef?: { value: boolean };
 };
 

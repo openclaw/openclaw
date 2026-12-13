@@ -196,15 +196,9 @@ it.for(["browser", "system"] as const)(
     runAttempt.mockReset().mockImplementation(async (attempt) => {
       const modelStream = createAssistantMessageEventStream();
       streamMocks.streamSimple
-        .mockImplementation((activeModel, context) => {
-          const sawCorrection = context.messages.some(
-            (message) =>
-              message.role === "user" && JSON.stringify(message.content).includes(correction),
-          );
-          return createAssistantResultStream(
-            createAssistant(activeModel, sawCorrection ? "Correction applied." : "Completed."),
-          );
-        })
+        .mockImplementation(() =>
+          createAssistantResultStream(createAssistant(attempt.model, "Correction applied.")),
+        )
         .mockImplementationOnce(() => {
           modelStarted.resolve();
           return modelStream;

@@ -30,6 +30,7 @@ import {
 } from "../infra/sqlite-snapshot-source.js";
 import type { DatabaseFileIdentity } from "../infra/sqlite-worker-identity.js";
 import { isUpdateRunAdmissionReadCommand } from "../infra/update-run-admission.types.js";
+import { prepareStateReadAdmission } from "./artifact-preserving-state-reads.js";
 import {
   borrowOpenClawStateDatabaseForAsyncRead,
   retainOpenClawStateDatabaseForIndependentRead,
@@ -128,8 +129,7 @@ export function startOpenClawStateReadOperation(
   command: OpenClawStateReadCommand,
   selection: Selection,
 ): OpenClawStateReadCompletion {
-  const { pathname, snapshot, scopes, context, preserveArtifacts, controller, signal, receipt } =
-    selection;
+  const { pathname, snapshot, scopes, context, controller, signal, receipt } = selection;
   type ReadTransport = ReturnType<
     ReturnType<typeof captureOpenClawStateReadSource>["createTransport"]
   >;
@@ -306,6 +306,17 @@ export function startOpenClawStateReadOperation(
     if (command.type === "admit") {
       return query(selectedTransport);
     }
+    const metadataRead =
+      command.type === "plugins.metadata.read" ||
+      command.type === "config.health.read" ||
+      isUpdateRunAdmissionReadCommand(command);
+    // The command holds this database, but its snapshot child cannot prove that from a PID alone.
+    const privateMetadata =
+      metadataRead &&
+      !isStatePostgres() &&
+      stateAccess?.role === "agent-embedded" &&
+      !stateAccess.processNamespace;
+    const preserveArtifacts = selection.preserveArtifacts || privateMetadata;
     const native =
       !snapshot && preserveArtifacts
         ? borrowOpenClawStateDatabaseForAsyncRead(pathname, "cached-read", stateAccess)
@@ -323,9 +334,18 @@ export function startOpenClawStateReadOperation(
         pathname,
         context.admission.identity.key,
       );
-    if (!snapshot && !borrowed && !(await statIfExists(pathname))) {
-      authority.assertCurrent();
-      return undefined;
+    if (!snapshot && !borrowed) {
+      const admitExisting = prepareStateReadAdmission(pathname, signal, async () => {
+        if (await statIfExists(pathname)) {
+          return true;
+        }
+        // A schema owner can create the missing database. Check again after it releases.
+        authority.assertCurrent();
+        return false;
+      });
+      if (!(await admitExisting())) {
+        return undefined;
+      }
     }
     if (!snapshot && !independentWarmSource) {
       // The live Gateway reads its own plugin ledger through the shared-state worker.
@@ -333,9 +353,9 @@ export function startOpenClawStateReadOperation(
       const ownedPluginRead = context.liveStateReads && stateAccess?.role === "gateway";
       const currentMetadata =
         !isStatePostgres() &&
-        ((command.type === "plugins.metadata.read" && !ownedPluginRead) ||
-          command.type === "config.health.read" ||
-          isUpdateRunAdmissionReadCommand(command)) &&
+        metadataRead &&
+        !privateMetadata &&
+        !(command.type === "plugins.metadata.read" && ownedPluginRead) &&
         !context.existingSchemaPath &&
         !context.maintenanceScope &&
         !getStateDatabaseSchemaLease(pathname) &&
@@ -411,6 +431,7 @@ export function startOpenClawStateReadOperation(
           expectedSourceIdentity: sourceIdentity,
           reuse: true,
           allowLiveOwner:
+            !privateMetadata &&
             selection.snapshotPreparation === "awaited" &&
             command.type === "plugins.metadata.read" &&
             context.maintenanceScope?.ownsSchemaMaintenance !== true &&

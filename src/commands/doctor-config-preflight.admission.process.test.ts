@@ -173,6 +173,8 @@ it.each<[string, AdmissionCase]>([
     const baseEnv = fixtureEnv(root, stateDir, configPath);
     const admitted = restored || canonicalIdentity || (unavailablePlugin && !repairable);
     const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
+    // Logs live under the state dir, which file logging refuses when group-writable (umask 0002).
+    fs.mkdirSync(stateDir, { mode: 0o700 });
     fs.mkdirSync(path.dirname(databasePath), { recursive: true });
     fs.mkdirSync(path.join(stateDir, "agents", "main", "agent"), { recursive: true });
     fs.mkdirSync(workspaceDir);
@@ -426,8 +428,11 @@ it.each<[string, AdmissionCase]>([
             .trimEnd()
             .split("\n")
             .map((line) => JSON.parse(line));
-          expect(records.length).toBeGreaterThan(0);
-          for (const record of records) {
+          const pluginWarnings = records.filter(
+            (record) => record["0"] === '{"subsystem":"plugins/doctor-contracts"}',
+          );
+          expect(pluginWarnings.length).toBeGreaterThan(0);
+          for (const record of pluginWarnings) {
             expect(record).toEqual(
               expect.objectContaining({
                 "0": '{"subsystem":"plugins/doctor-contracts"}',
@@ -438,43 +443,14 @@ it.each<[string, AdmissionCase]>([
           }
           delete after[logFile];
         }
-        if ((workspace || selectedSession || identityFile) && process.platform !== "win32") {
-          // Default diagnostics are state-local; only the verified new refusal log is exempt.
-          const added = Object.keys(after).filter((file) => !(file in before));
-          expect(added).toHaveLength(1);
-          const logFile = added[0]!;
-          expect(path.dirname(logFile)).toBe("logs");
-          expect(path.basename(logFile)).toMatch(/^openclaw-\d{4}-\d{2}-\d{2}\.log$/u);
-          const records = fs
-            .readFileSync(path.join(stateDir, logFile), "utf8")
-            .trimEnd()
-            .split("\n")
-            .map((line) => JSON.parse(line));
+        if (workspace || selectedSession || identityFile) {
           const migration = workspace
             ? "workspace setup state migration"
             : selectedSession
               ? "session store migration"
               : "state migration";
-          const refusal =
-            `gateway requires ${migration}. Stop the service with openclaw gateway stop ` +
-            "(or its service owner), then run openclaw doctor --fix, then start it again with openclaw gateway start.";
-          const unavailableLaunchd =
-            "failed to park the managed LaunchAgent: Native Gateway service membership could not be verified. " +
-            "From an interactive external shell not started by the service, run openclaw gateway stop && openclaw update --yes && openclaw gateway start. " +
-            "If the update fails, follow its recovery guidance before starting the Gateway. No service teardown was attempted. " +
-            "With native helper support (systemd-run on Linux), use openclaw gateway call update.run --params '{}' for a managed handoff.";
-          const messages =
-            records[0]?.message === unavailableLaunchd ? [unavailableLaunchd, refusal] : [refusal];
-          expect(records).toEqual(
-            messages.map((message) =>
-              expect.objectContaining({
-                "0": '{"subsystem":"gateway"}',
-                message,
-                _meta: expect.objectContaining({ logLevelName: "ERROR" }),
-              }),
-            ),
-          );
-          delete after[logFile];
+          expect(result.stderr).toContain(`Gateway requires ${migration}`);
+          expect(result.stderr).toContain("openclaw doctor --fix");
         }
         expect(after).toEqual(before);
         expect(schemaMetadata(databasePath)).toEqual(schemaBefore);
@@ -594,9 +570,11 @@ it.each<[string, string, boolean, string?]>([
       expect(result.stderr, output).toContain("__REFUSED__");
       expect(output).toContain(recovery);
       expect(output).toContain(reason);
+      expect(fs.readFileSync(configPath)).toEqual(configBefore);
     } else {
       expect(result.stdout, output).toContain("__READY__");
       expect(output).not.toContain("__REFUSED__");
+      expect(JSON.parse(fs.readFileSync(configPath, "utf8"))).toMatchObject(config);
       expect(fs.existsSync(approvalsPath)).toBe(false);
       expect(fs.existsSync(`${approvalsPath}.doctor-importing`)).toBe(false);
       const archives = fs
@@ -647,7 +625,6 @@ it.each<[string, string, boolean, string?]>([
       ).toEqual([]);
     }
     expect(fs.readFileSync(legacyPath)).toEqual(before);
-    expect(fs.readFileSync(configPath)).toEqual(configBefore);
     expect(hasActiveStartupMigrationLeaseForTest({ env })).toBe(false);
   },
   75_000,

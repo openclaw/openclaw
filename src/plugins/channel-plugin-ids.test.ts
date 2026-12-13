@@ -241,7 +241,7 @@ function createManifestRegistryFixture(): PluginManifestRegistry {
       origin: "global",
       contracts: { trustedToolPolicies: ["workflow-budget"] },
     },
-    // Keep the legacy installed-index origin: #76576 must exercise the original
+    // Keep the legacy installed-index origin: the test must exercise the original
     // context-engine regression even though current manifest origins are narrower.
     {
       id: "lossless-claw",
@@ -1871,4 +1871,3 @@ describe("listConfiguredChannelIdsForReadOnlyScope", () => {
     ).toStrictEqual(["shared"]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

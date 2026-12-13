@@ -259,7 +259,7 @@ afterEach(() => {
 });
 
 describe("openclaw skills workshop persisted CLI contract", () => {
-  it("lists skills for an agent configured only on the selected Gateway", async () => {
+  it.each([undefined, "remote"])("lists skills from the selected Gateway: %s", async (agentId) => {
     await fixture(async (state, config) => {
       const gatewayConfig: OpenClawConfig = {
         ...config,
@@ -271,7 +271,7 @@ describe("openclaw skills workshop persisted CLI contract", () => {
       );
       try {
         const listed = await withEnvAsync({ OPENCLAW_GATEWAY_URL: "ws://127.0.0.1:18789" }, () =>
-          runProgram(["list", "--agent", "remote", "--json"]),
+          runProgram(["list", ...(agentId ? ["--agent", agentId] : []), "--json"]),
         );
         expect(JSON.parse(listed)).toMatchObject({
           agentId: "remote",

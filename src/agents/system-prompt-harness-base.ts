@@ -16,6 +16,7 @@ import {
   buildCareSection,
   buildExecutionBiasSection,
   buildMediaGenerationToolLines,
+  buildProcessInputLine,
   buildRuntimeContextSection,
   buildToolCallStyleSection,
   normalizeProviderPromptBlock,
@@ -55,11 +56,7 @@ export function buildAgentHarnessBasePrompt(params: {
     buildRuntimeContextSection(),
     [""],
     params.nativeCommandGuidanceLines ?? [],
-    availableTools.has("process")
-      ? [
-          "Before input: process log; log/poll shows waitingForInput/stdinWritable. Lost id: process list.",
-        ]
-      : [],
+    availableTools.has("process") ? [buildProcessInputLine()] : [],
     availableTools.has("sessions_spawn")
       ? [
           "Follow each spawn's accepted completion mode: collectors need explicit result collection, not completion events.",

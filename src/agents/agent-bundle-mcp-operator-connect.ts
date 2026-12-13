@@ -25,19 +25,15 @@ export type OperatorMcpConnectContext = {
   metadata?: PluginMetadataSnapshot;
   senderIsOwner?: boolean;
   chatType?: string;
-  isTurnTainted?: () => boolean;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   toolDenylist?: string[];
 };
 
+/** Owner + direct chat, decided once when the run starts. */
 function canOfferOperatorMcpSignIn(
   context: OperatorMcpConnectContext | undefined,
 ): context is OperatorMcpConnectContext {
-  return (
-    context?.senderIsOwner === true &&
-    context.chatType === "direct" &&
-    context.isTurnTainted?.() === false
-  );
+  return context?.senderIsOwner === true && context.chatType === "direct";
 }
 
 /** Shared sign-in is turn-bound; never store its authority on the session runtime. */
@@ -87,11 +83,6 @@ async function createOperatorMcpConnect(
       missing.has(serverName)
         ? async (_toolCallId, input, signal) => {
             signal?.throwIfAborted();
-            if (context.isTurnTainted?.() !== false) {
-              throw new Error(
-                "Shared MCP sign-in requires an untainted owner turn in a direct chat.",
-              );
-            }
             const callbackUrl = isRecord(input) ? input.callbackUrl : undefined;
             if (callbackUrl !== undefined) {
               if (typeof callbackUrl !== "string") {
@@ -156,6 +147,6 @@ export async function resolveMcpConnectSurface(
         : undefined;
     },
     withSignIn: (tools: AnyAgentTool[]) =>
-      withMcpSignInCards(tools, () => canOfferOperatorMcpSignIn(context)),
+      withMcpSignInCards(tools, canOfferOperatorMcpSignIn(context)),
   };
 }

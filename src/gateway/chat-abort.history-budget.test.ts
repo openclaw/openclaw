@@ -223,7 +223,7 @@ describe("in-flight run selection and snapshot", async () => {
     );
     await claimRpcSourceForTest(source);
     if (opts?.aborted) {
-      requestRpcSourceCancellation(source);
+      requestRpcSourceCancellation(source, undefined);
     }
     return source;
   };
@@ -298,7 +298,7 @@ describe("in-flight run selection and snapshot", async () => {
       runId,
       events: [{ data: { phase: "preparing_worktree_base" } }],
     });
-    requestRpcSourceCancellation(source);
+    requestRpcSourceCancellation(source, undefined);
     expect(resolve()).toBeUndefined();
   });
 

@@ -466,7 +466,7 @@ describe("terminal fallback diagnostics", () => {
         timeoutPhase: "provider",
         providerStarted: true,
       }),
-    createAgentRunDirectAbortError,
+    () => createAgentRunDirectAbortError("rpc"),
   ])("does not replay a terminal timeout or direct abort", async (make) => {
     await expectTerminalStop(make());
   });

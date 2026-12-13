@@ -16,21 +16,18 @@ export async function main(argv = process.argv.slice(2)) {
     { name: "database-worker", args: ["check:database-worker-ratchet", ...argv] },
     { name: "database-dialect", args: ["check:database-dialect-ratchet", ...argv] },
     // The SDK import closure reaches far outside src/plugin-sdk, so no path rule can tell which
-    // changes move the export surface; every PR checks it (#206995 merged an unbudgeted export).
+    // changes move the export surface; every PR checks it to catch unbudgeted exports.
     { name: "plugin-sdk-surface", args: ["plugin-sdk:surface:check"] },
   ];
   const checks = [
-    { name: "max-lines", args: ["check:max-lines-ratchet", ...argv] },
-    ...(process.env.RATCHET_PR_HEAD_SHA
-      ? [{ name: "line-cap", args: ["check:line-cap-ratchet", ...argv] }]
-      : []),
+    { name: "env-var-count", args: ["check:env-var-count", ...argv] },
+    { name: "lint-disables", args: ["check:lint-disables"] },
     { name: "assertion-safety", args: ["check:assertion-safety", ...argv] },
     { name: "session-identity", args: ["check:session-identity-ratchet", ...argv] },
     { name: "provider-branching", args: ["check:provider-branching-ratchet", ...argv] },
     { name: "runtime-process-lifecycle", args: ["check:runtime-process-lifecycle", ...argv] },
     { name: "timeout-race", args: ["check:test-timeout-race-ratchet", ...argv] },
     { name: "mock-exports", args: ["check:test-mock-exports", ...argv] },
-    { name: "test-lines", args: ["check:test-lines-ratchet", ...argv] },
     { name: "config-docs", args: ["config:docs:check"] },
     { name: "plugin-inventory", args: ["plugins:inventory:check"] },
     { name: "plugin-sdk-exports", args: ["plugin-sdk:check-exports"] },

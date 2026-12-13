@@ -1,0 +1,11 @@
+{
+  "id": "channel-video-ingress",
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

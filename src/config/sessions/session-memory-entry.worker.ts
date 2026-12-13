@@ -214,6 +214,7 @@ async function streamSessionMemoryEntry(
                     startLine: page.startLine,
                     lines: [],
                     lineMap: [],
+                    entryIds: [],
                     messageTimestampsMs: [],
                     lineProvenance: [],
                     ...(page.messages ? { messages: page.messages } : {}),

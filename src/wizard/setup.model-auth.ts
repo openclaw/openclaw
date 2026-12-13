@@ -341,6 +341,7 @@ export async function runSetupModelAuthStep(params: {
     if (shouldPromptModelSelection) {
       const modelSelection = await promptDefaultModel({
         config: nextConfig,
+        configBeforeSetup: replacementBaseConfig,
         prompter,
         allowKeep: authChoiceModelSelectionPolicy.allowKeepCurrent,
         includeProviderPluginSetups: true,

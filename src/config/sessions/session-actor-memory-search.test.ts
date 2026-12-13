@@ -131,7 +131,7 @@ describe("actor-owned transcript search", () => {
   it("preserves literal phrases, AND terms, final prefix, accents and result bounds through the search adapter", async () => {
     const { create, search } = await fixture();
     await create("complete", [
-      message("complete", "Per-session communication controls in Café UI"),
+      message("complete", "Per-session communication controls\nin Café UI"),
     ]);
     await create("earlier-prefix", [
       message("earlier-prefix", "Periodic sessions communication controls in UI"),
@@ -153,6 +153,11 @@ describe("actor-owned transcript search", () => {
       ).toEqual(ids);
     }
     await expect(search(" ")).rejects.toThrow("query must not be empty");
+    const interactive = await search("per-session caf", {
+      match: "prefix",
+      includeMatchLines: true,
+    });
+    expect(interactive.hits[0]?.matchLines).toEqual([0, 1]);
     await expect(search("a".repeat(4097))).rejects.toThrow("query must not exceed 4096");
     const bounded = await search("communication", { limit: 1 });
     expect(bounded.hits).toHaveLength(1);

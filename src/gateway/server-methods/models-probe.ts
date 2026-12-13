@@ -196,6 +196,8 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
           provider,
           ...(profileId ? { profileIds: [profileId] } : {}),
           ...(!profileId ? { includeDirectKeys: true } : {}),
+          selectedProfileApi:
+            profileId && provider === "anthropic" ? "anthropic-messages" : undefined,
           timeoutMs,
           concurrency: PROBE_CONCURRENCY,
         },

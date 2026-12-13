@@ -67,6 +67,19 @@ struct OpenClawBrandTests {
     }
 
     @Test(arguments: [UIUserInterfaceStyle.light, .dark])
+    func `default tint is neutral ink`(style: UIUserInterfaceStyle) {
+        let traits = UITraitCollection(userInterfaceStyle: style)
+        for tint in [OpenClawBrand.uiDefaultTint, UIColor(OpenClawBrand.defaultTint)] {
+            let rgb = Self.rgbComponents(tint, traits: traits)
+            // Achromatic: a control that names no color must never read as red.
+            #expect(max(rgb.red, rgb.green, rgb.blue) - min(rgb.red, rgb.green, rgb.blue) < 0.02)
+            for background in [OpenClawBrand.uiVoid, OpenClawBrand.uiObsidian] {
+                #expect(Self.contrastRatio(tint, background, traits: traits) >= 7)
+            }
+        }
+    }
+
+    @Test(arguments: [UIUserInterfaceStyle.light, .dark])
     func `switch track when on is saturated red and meets contrast`(style: UIUserInterfaceStyle) {
         let traits = UITraitCollection(userInterfaceStyle: style)
         let track = OpenClawIOSBrand.switchOn

@@ -100,6 +100,9 @@ it.each([
         "users.self",
         "users.listModelAccounts",
         "users.prefs.get",
+        // The Discord row and the Channel accounts list each read their status.
+        "users.channelIdentity",
+        "users.channelIdentity",
         "users.channelIdentity",
         "users.channelIdentity",
       ].toSorted(),
@@ -120,6 +123,9 @@ it.each([
         "users.listModelAccounts",
         "users.prefs.get",
         "users.prefs.set",
+        // The Discord row and the Channel accounts list each read their status.
+        "users.channelIdentity",
+        "users.channelIdentity",
         "users.channelIdentity",
         "users.channelIdentity",
       ].toSorted(),
