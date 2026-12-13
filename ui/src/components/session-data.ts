@@ -58,7 +58,6 @@ import {
   loadSidebarPagination,
   publishScopedSessionError,
   publishSidebarSessionList,
-  refreshSidebarSessionList,
   scheduleFilteredSidebarSessions,
   sidebarSessionListQuery,
   subscribeFilteredSidebarSessions,
@@ -462,10 +461,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
 
     const previousAgentId = this.sessionScopeAgentId;
     const previousCatalogAgentId = this.sessionCatalogAgentId;
-    const agentChanged =
-      previousAgentId !== null &&
-      previousAgentId !== nextAgentId &&
-      this.sessionListQuery(this.inputs.expandedAgentId()).agentId !== undefined;
+    const agentChanged = previousAgentId !== null && previousAgentId !== nextAgentId;
     const catalogAgentChanged =
       previousCatalogAgentId !== null && previousCatalogAgentId !== nextCatalogAgentId;
     const ownsCurrentCanonicalList =
@@ -676,7 +672,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.sessionListScopeKey = null;
   }
 
-  private bindSessionList(): void {
+  private bindSessionList() {
     const sessions = this.context.sessions;
     if (this.inputs.sidebarAgentsMode === "roster") {
       this.retireFilteredSessions();
@@ -686,14 +682,14 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const query = this.sessionListQuery(normalizedAgentId);
     const scopeKey = JSON.stringify(query);
     if (this.sessionListScopeKey === scopeKey) {
-      return;
+      return query;
     }
     this.retireSidebarContinuation();
     this.retireFilteredSessions();
     this.sessionListScopeKey = scopeKey;
     if (!hasSidebarListFilter(this.inputs)) {
       void loadSidebarPagination.peek()?.pageSidebarSessions(this, true);
-      return;
+      return query;
     }
     this.unsubscribeFilteredSessions = subscribeFilteredSidebarSessions(
       this,
@@ -703,16 +699,25 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
         this.sessionListScopeKey === scopeKey &&
         this.context.sessions === sessions &&
         this.inputs.sidebarSessionStatusFilter() === query.archivedFilter &&
-        this.sessionListQuery(this.inputs.expandedAgentId()).agentId === query.agentId,
+        this.inputs.expandedAgentId() === query.agentId,
     );
+    return query;
   }
 
-  refreshSidebarSessions(affectedAgentId?: string): Promise<void> {
-    if (this.inputs.sidebarAgentsMode === "roster") {
+  async refreshSidebarSessions(affectedAgentId?: string): Promise<void> {
+    const query = this.bindSessionList();
+    if (!query) {
       return rosterActivityStore(this.context).refresh();
     }
-    this.bindSessionList();
-    return refreshSidebarSessionList(this, affectedAgentId);
+    if (affectedAgentId !== undefined && normalizeAgentId(affectedAgentId) !== query.agentId) {
+      return;
+    }
+    const { sessions } = this.context;
+    const continuation = this.sidebarContinuation;
+    await Promise.all([
+      sessions.refreshList({ ...query, force: true }),
+      continuation && sessions.refreshList({ ...continuation.scope, force: true }),
+    ]);
   }
 
   /** Gateway time crossed a saved pin's wake outside the sidebar window. */

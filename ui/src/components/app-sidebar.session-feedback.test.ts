@@ -738,13 +738,7 @@ describe("sidebar session feedback", () => {
     harness.publishList({ result: first });
     const { sidebar } = await mountSidebar(createGateway(client), harness.sessions);
     const button = await pageButton(sidebar);
-    return {
-      sidebar,
-      first,
-      button,
-      list: harness.list.mockClear(),
-      publishList: harness.publishList,
-    };
+    return { sidebar, first, button, list: harness.list.mockClear(), harness };
   }
 
   async function mountWorkerPage() {
@@ -791,9 +785,9 @@ describe("sidebar session feedback", () => {
   });
 
   it("rechecks a paged chat when the primary refresh drops its worker", async () => {
-    const { sidebar, first, list, publishList, parent, worker, child, describeWorker } =
+    const { sidebar, first, list, harness, parent, worker, child, describeWorker } =
       await mountWorkerPage();
-    publishList({ result: sessionsResult([...first.sessions, worker]) });
+    harness.publishList({ result: sessionsResult([...first.sessions, worker]) });
     list.mockResolvedValue({
       ...sessionsResult([...first.sessions, child]),
       hasMore: false,
@@ -805,7 +799,7 @@ describe("sidebar session feedback", () => {
     await sidebar.sessionData.refreshSidebarSessions();
     expect(children()).toContain(child.key);
     expect(describeWorker).not.toHaveBeenCalled();
-    publishList({ result: first });
+    harness.publishList({ result: first });
     await vi.waitFor(() => expect(children()).toContain(child.key));
     expect(describeWorker).toHaveBeenCalledOnce();
     expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child.key);

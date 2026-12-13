@@ -57,8 +57,6 @@ type SidebarSessionListOwner = {
   sessionsLoading: boolean;
   sessionsStartupPending?: boolean;
   sessionMutationError: string | null;
-  expandedAgentId(): string;
-  sessionListQuery(agentId: string): SessionListOptions;
   requestSessionDataUpdate(): void;
 };
 
@@ -208,27 +206,6 @@ export function scheduleFilteredSidebarSessions(
     },
     { background: true },
   );
-}
-
-export async function refreshSidebarSessionList(
-  owner: SidebarSessionListOwner,
-  affectedAgentId?: string,
-): Promise<void> {
-  const query = owner.sessionListQuery(owner.expandedAgentId());
-  const sessions = owner.context?.sessions;
-  if (
-    !sessions ||
-    (affectedAgentId !== undefined &&
-      query.agentId !== undefined &&
-      normalizeAgentId(affectedAgentId) !== normalizeAgentId(query.agentId))
-  ) {
-    return;
-  }
-  const continuation = owner.sidebarContinuation;
-  await Promise.all([
-    sessions.refreshList({ ...query, force: true }),
-    continuation && sessions.refreshList({ ...continuation.scope, force: true }),
-  ]);
 }
 
 type SessionGatewayEventOwner = {
