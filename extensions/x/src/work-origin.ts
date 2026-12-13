@@ -32,7 +32,6 @@ export function openXWorkOrigins(runtime: PluginRuntime) {
   return store;
 }
 
-/** References only: session tools still own inspection, continuation, and live access checks. */
 export async function buildXWorkSessionContext(params: {
   runtime: PluginRuntime;
   cfg: OpenClawConfig;
@@ -41,7 +40,6 @@ export async function buildXWorkSessionContext(params: {
   requesterSessionKey: string;
 }): Promise<string> {
   const { runtime, cfg, requesterSessionKey } = params;
-  // Reuse the bounded origin store; do not maintain a second conversation/session index.
   const candidates = (await openXWorkOrigins(runtime).entries())
     .filter(
       ({ key, value }) =>
@@ -94,7 +92,6 @@ export async function buildXWorkSessionContext(params: {
     ) {
       continue;
     }
-    // Titles and work transcripts may contain private content; expose only the origin and key.
     references.push(JSON.stringify({ sessionKey: key, originPostUrl: value.postUrl }));
     if (references.length === 8) {
       break;
@@ -109,7 +106,6 @@ export async function buildXWorkSessionContext(params: {
     : "";
 }
 
-/** Retain the original reply boundary when a work session delegates again. */
 export async function resolveXWorkOrigin(
   runtime: PluginRuntime,
   sessionKey: string,

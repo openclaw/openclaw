@@ -259,7 +259,6 @@ describe("AgentSession loop correctness", () => {
     expect(lookups.mock.calls.filter(([event]) => event === "message_update")).toHaveLength(
       updates,
     );
-    // Three iterator handoff promises, Agent dispatch, and the awaited session handler.
     if (!process.versions.bun) {
       expect(promises).toBeLessThanOrEqual(updates * 5);
     }

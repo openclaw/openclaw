@@ -170,7 +170,6 @@ export function createSidebarNarrationSubscriptions(onRelease: (key: string) => 
       ...createNarrationRetry(),
     };
     cancelRetry(pending);
-    // Both in-flight and non-retryable failures hold their slot until intent changes.
     pending.retryAt = Infinity;
     pendingSubscriptions.set(key, pending);
     try {
@@ -243,7 +242,6 @@ export function createSidebarNarrationSubscriptions(onRelease: (key: string) => 
   }
 
   function releaseSubscription(owned: NarrationSubscription): void {
-    // A failed unsubscribe may leave narration traffic until the next reconnect.
     void owned.source.unsubscribeMessages(owned.subscription).catch((error: unknown) => {
       console.warn("Failed to release sidebar narration subscription", error);
     });

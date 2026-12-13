@@ -5,7 +5,6 @@ import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   fixtureReceiptClientSource,
@@ -606,14 +605,19 @@ describe("runExec", () => {
   });
 
   it("supports an inherited file descriptor as stdin", async () => {
-    const descriptor = openSync(fileURLToPath(import.meta.url), "r");
-    const running = execNode("process.stdin.pipe(process.stdout)", {
-      stdinFileDescriptor: descriptor,
-      timeoutMs: 3_000,
+    await withTempDir("openclaw-exec-stdin-", async (dir) => {
+      const file = path.join(dir, "stdin.txt");
+      const input = "inherited input\n";
+      await fs.writeFile(file, input);
+      const descriptor = openSync(file, "r");
+      const running = execNode("process.stdin.pipe(process.stdout)", {
+        stdinFileDescriptor: descriptor,
+        timeoutMs: 3_000,
+      });
+      closeSync(descriptor);
+      const { stdout } = await running;
+      expect(stdout).toBe(input);
     });
-    closeSync(descriptor);
-    const { stdout } = await running;
-    expect(stdout).toContain("// Exec tests cover command execution");
   });
 
   it("can keep sensitive output out of verbose logs", async () => {

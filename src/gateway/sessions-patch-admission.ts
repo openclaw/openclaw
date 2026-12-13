@@ -13,7 +13,6 @@ import {
 } from "../sessions/model-overrides.js";
 import { invalidSessionRequest as invalid } from "./session-request-error.js";
 
-/** Validate lifecycle and execution choices before projecting any entry mutations. */
 export function validateSessionPatchAdmission(params: {
   cfg: OpenClawConfig;
   storeKey: string;
@@ -46,8 +45,6 @@ export function validateSessionPatchAdmission(params: {
     if (!params.existingEntry?.sessionId) {
       return invalid(`session not found: ${storeKey}`);
     }
-    // Only the in-process deferred snooze carries a chat selected by the writer.
-    // Public lifecycle patches still require their caller's view precondition.
     const selectedChat =
       params.deferredSelfSnooze?.sessionKey === storeKey &&
       typeof patch.snoozedUntil === "number" &&

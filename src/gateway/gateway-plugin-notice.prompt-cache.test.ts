@@ -15,7 +15,6 @@ import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-
 const PLUGIN_ID = "notice-cache-proof";
 const NOTICE_TEXT = "NOTICE_ROW_TEXT_7f3a";
 const SYSTEM_EVENT_TEXT = "SYSTEM_EVENT_TEXT_7f3a";
-// A real on-disk plugin: its Gateway method posts a transcript-only notice with a system event.
 const PLUGIN_SOURCE = `module.exports = { id: "${PLUGIN_ID}", register(api) {
   api.registerGatewayMethod("noticeproof.post", async ({ params, respond }) => {
     try {
@@ -81,9 +80,6 @@ const fixture = createChatFixture("plugin-notice-cache", {
 });
 
 beforeAll(async () => {
-  // Production loads the host runtime natively into the Gateway's module graph. Under Vitest a
-  // native require would load a second copy with its own config snapshot, so hand the loader
-  // this graph's real runtime factory instead.
   const resolveRuntime = vi.spyOn(sdkAlias, "resolvePluginRuntimeModulePathWithDiagnostics");
   const nativeLoad = nativeModule.tryNativeRequireModule;
   vi.spyOn(nativeModule, "tryNativeRequireModule").mockImplementation((modulePath, options) =>
@@ -124,14 +120,11 @@ it("keeps the foreground prompt prefix when a plugin posts a transcript-only not
   const [before, after] = turns.map((body) => JSON.parse(body) as Record<string, unknown>);
   const previous = snapshotProviderPrefix("openai-responses", before);
   const next = snapshotProviderPrefix("openai-responses", after);
-  // System prompt, tools, cache key and every history item of turn N stay byte-identical.
   assertStableProviderPrefix(previous, next, { label: "plugin notice between turns" });
   expect(after!.prompt_cache_key).toBe(before!.prompt_cache_key);
   expect(next.history.length).toBeGreaterThan(previous.history.length);
   const appended = next.history.slice(previous.history.length).join("\n");
-  // The queued system event reaches only the next turn's appended input.
   expect(previous.history.join("\n")).not.toContain(SYSTEM_EVENT_TEXT);
   expect(appended).toContain(SYSTEM_EVENT_TEXT);
-  // The transcript-only notice row never enters model context.
   expect(JSON.stringify(after)).not.toContain(NOTICE_TEXT);
 }, 180_000);

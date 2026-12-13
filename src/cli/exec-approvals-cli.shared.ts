@@ -31,7 +31,6 @@ function failApprovalsCommand(err: unknown, opts: { json?: boolean }): void {
   rethrowExpectedCliError(err);
   const message = formatCliError(err);
   if (opts.json) {
-    // Expose the bounded diagnostic without attaching its unsanitized cause.
     throw new Error(message);
   }
   defaultRuntime.error(message);
@@ -49,7 +48,6 @@ export async function runApprovalsAction(
   }
 }
 
-/** Cells own their line breaks; each line is sanitized as its own value so a value cannot add one. */
 export function renderEffectivePolicyTable(scopes: readonly ExecPolicyScopeSnapshot[]): string {
   const cell = (...lines: string[]) => lines.map(sanitizeTerminalText).join("\n");
   return renderTable({

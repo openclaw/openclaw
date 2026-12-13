@@ -1,4 +1,3 @@
-/** A path-loaded plugin explains tool availability through a real in-process Gateway. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";

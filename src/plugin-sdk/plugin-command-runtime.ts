@@ -1,4 +1,3 @@
-/** Focused registry-bound plugin command planning and execution contract. */
 export {
   createPluginCommandRuntime,
   PLUGIN_COMMAND_DISPATCH,

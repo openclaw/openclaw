@@ -1,12 +1,3 @@
-/**
- * Run on base and candidate with the same Node version:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-patch-label-owner-measure.ts
- * Five warm timing passes and one separate allocation pass, 5,000 updates per patch kind.
- * Uses the production label owner with 2,000 synthetic sessions (400 descendants).
- * Fixture construction and index initialization are excluded. This measures the label
- * bookkeeping phase, not validation, worker writes, row publication, or Gateway latency.
- * Acceptance: identical entry JSON, correct label ownership, lower CPU/allocation.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

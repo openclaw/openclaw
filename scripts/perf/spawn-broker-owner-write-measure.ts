@@ -1,13 +1,3 @@
-/**
- * Compare five serial before/after pairs and A/A controls on the same Node runtime.
- * Run timing, allocation, and byte measurement separately.
- *
- * node --import ./scripts/tsx.mjs scripts/perf/spawn-broker-owner-write-measure.ts \
- *   --shape rows --mode timing --writes 600 [--source-root /path/to/checkout]
- *
- * The fixture uses a real broker subprocess, resource lease, and socket. The
- * codec touches transmitted rows, so the fixture scales the payload directly.
- */
 import assert from "node:assert/strict";
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -52,7 +42,6 @@ const {
 let wireBytes = 0;
 let nativeWrites = 0;
 function measureWire(host: SpawnBrokerHost) {
-  // Measure the final Node IPC frame, including the native length prefix.
   const child: ChildProcess = Reflect.get(host, "process");
   const channelKey = Object.getOwnPropertySymbols(child).find(
     (key) => key.description === "kChannelHandle",

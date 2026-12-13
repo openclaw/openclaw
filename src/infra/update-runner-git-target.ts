@@ -43,7 +43,6 @@ const UNVERIFIED_GIT_CORRUPTION =
 const VERIFIED_GIT_CORRUPTION =
   /(?:broken link from|dangling (?:commit|tree|blob)|hash mismatch|invalid sha1 pointer|missing (?:blob|commit|tree)|object corrupt)/iu;
 
-/** Replace Git's unverified corruption guess when promised objects may be intentionally absent. */
 export async function classifyPartialCloneGitFailure(params: {
   result: Awaited<ReturnType<CommandRunner>>;
   root: string;
@@ -118,7 +117,6 @@ function gitConfigEntry(key: string, value: string): string {
   return `[${match[1]}${match[2] === undefined ? "" : ` ${quoteGitConfig(match[2])}`}]\n\t${match[3]} = ${quoteGitConfig(value)}\n`;
 }
 
-/** Fetch and candidate selection must not update the installed repository before admission. */
 export async function withGitTargetInspectionRoot<T>(
   params: {
     root: string;
@@ -149,7 +147,6 @@ export async function withGitTargetInspectionRoot<T>(
       (result.termination && result.termination !== "exit") ||
       (result.code !== 0 && !(allowMissing && result.code === 1))
     ) {
-      // Configuration can contain credentials; never include its output in errors.
       throw new Error(`Git target inspection ${args[0]} failed (exit ${result.code})`);
     }
     return result.stdout;
@@ -165,9 +162,6 @@ export async function withGitTargetInspectionRoot<T>(
       (await command(params.root, ["rev-parse", "--git-path", "shallow"])).trim(),
     );
     const refs = await command(params.root, ["for-each-ref", "--format=%(objectname) %(refname)"]);
-    // Git transports shallow clones instead of sharing their object store, which
-    // cannot serve absent promised objects. Snapshot refs and the shallow boundary
-    // privately, then let the original remotes hydrate only this inspection repo.
     await command(params.root, ["init", "--bare", "--template=", inspectionRoot], false, {
       ...(params.work ?? { timeoutMs: params.timeoutMs }),
       env: {
@@ -194,8 +188,6 @@ export async function withGitTargetInspectionRoot<T>(
     }
     if (objectIds.size > 0) {
       const ids = [...objectIds];
-      // ^{object} retains update-ref's native object parsing, including malformed
-      // commits. Probe privately so promised objects cannot hydrate the source.
       const checked = await command(
         inspectionRoot,
         ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
@@ -220,8 +212,6 @@ export async function withGitTargetInspectionRoot<T>(
         throw new Error("Git target inspection references an invalid object");
       }
     }
-    // One packed snapshot avoids a loose file and lock for every installed ref.
-    // Omit peeled/sorted headers: Git owns tag peeling and reference ordering.
     await fs.writeFile(path.join(inspectionRoot, "packed-refs"), refs);
     await command(
       inspectionRoot,
@@ -249,13 +239,9 @@ export async function withGitTargetInspectionRoot<T>(
     const runInspectionCommand: CommandRunner = (argv, options) =>
       params.runCommand(
         argv[0] === "git" && argv[1] === "-C" && argv[2] === inspectionRoot
-          ? // Keep relative remote URLs rooted at the original checkout, but direct
-            // all Git metadata writes to the private mirror's independent Git dir.
-            [
+          ? [
               "git",
               "-C",
-              // Publication may move a new checkout after validation. Cleanup
-              // owns only the private Git dir and needs no source-relative transport.
               argv[3] === "worktree" && argv[4] === "remove" ? inspectionRoot : params.root,
               `--git-dir=${inspectionRoot}`,
               ...argv.slice(3),
@@ -264,8 +250,6 @@ export async function withGitTargetInspectionRoot<T>(
         argv[0] === "git"
           ? {
               ...options,
-              // Source-context includes and worktree settings were flattened
-              // above. Do not apply globals twice or reselect includes here.
               env: {
                 ...options.env,
                 GIT_CONFIG_NOSYSTEM: "1",
@@ -280,7 +264,6 @@ export async function withGitTargetInspectionRoot<T>(
     cleanupUncertain = hasCommandProcessCleanupError(error);
     throw error;
   } finally {
-    // Only this invocation's private inspection repository, never the installed checkout.
     if (!cleanupUncertain) {
       const cleanup = async () => {
         let removed = true;
@@ -461,8 +444,6 @@ export async function fetchGitUpdateTarget(params: {
   const result = (ok: boolean) => ({ ok, refreshedRemotes, ...(devSource ? { devSource } : {}) });
   let missingPin: { sha: string; probe: () => RunStepOptions } | undefined;
   if (channel === "dev" && devTarget?.mode === "detached" && isFullGitObjectId(devTarget.ref)) {
-    // A pinned commit needs no remote freshness. Avoid promised-object hydration
-    // when Git supports it; candidate/transfer owners still verify its contents.
     const probe = step("git-resolve-target");
     const noLazyFetchArgs = await resolveGitNoLazyFetchArgs(probe.runCommand, {
       cwd: root,
@@ -529,8 +510,6 @@ export async function fetchGitUpdateTarget(params: {
       : devTarget?.mode === "tracked"
         ? await readGitRefFetchTarget(readGit, devTarget.upstreamRef, true)
         : await readGitUpdateFetchTarget(readGit, DEV_BRANCH, true);
-  // Implicit Dev updates use the same live source as discovery. Only an explicit
-  // detached target may search for its requested object on other remotes.
   const authority =
     devTarget?.mode === "detached"
       ? (targetRemote ?? (targetRef?.startsWith("refs/heads/") ? "origin" : undefined))
@@ -617,7 +596,6 @@ export async function fetchGitUpdateTarget(params: {
     }
   }
   if (channel === "dev") {
-    // FETCH_HEAD proves freshness; an excluded source can otherwise look current.
     if (devSource && devSource.remote !== ".") {
       const fetched = await runStep(
         step("git-resolve-target", "rev-parse", "--verify", "FETCH_HEAD^{commit}"),
@@ -626,7 +604,6 @@ export async function fetchGitUpdateTarget(params: {
       if (isFailedUpdateStep(fetched) || !revision) {
         return result(false);
       }
-      // An explicit source fetch need not have a configured remote-tracking mapping.
       devSource.revision = revision;
     }
     return result(true);
@@ -676,7 +653,6 @@ type PreferredGitChannelTarget = {
   sha: string;
 };
 
-/** Observe the preferred release without entering candidate admission or changing installed refs. */
 export async function readPreferredGitChannelTarget(params: {
   root: string;
   channel: PreferredGitChannelTarget["channel"];
@@ -748,7 +724,6 @@ export async function readPreferredGitChannelTarget(params: {
       if (!isFullGitObjectId(sha)) {
         return undefined;
       }
-      // Fetch preserves operator-only tags. A selected cached tag is not a fresh remote fact.
       const advertised = await runCommand(
         ["git", "-C", root, "ls-remote", "--tags", "--", fetched.releaseRemote, ref, `${ref}^{}`],
         { timeoutMs: params.timeoutMs },

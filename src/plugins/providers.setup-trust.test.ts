@@ -69,7 +69,6 @@ module.exports = {
       expect(
         providers.map(({ auth, ...metadata }) => {
           expect(Array.isArray(auth)).toBe(true);
-          // Compare descriptor data without requiring a native constructor on the managed array.
           return Object.assign(metadata, { auth: [...auth] });
         }),
       ).toStrictEqual(trusted ? [expected] : []);

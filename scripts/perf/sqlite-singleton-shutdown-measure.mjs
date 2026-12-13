@@ -1,9 +1,3 @@
-// Owner-level shutdown proof with real SQLite workers and a retained state lease.
-// Prepare once with shutdown-loaded-fixture.mjs; run each source checkout serially:
-// node --import ./scripts/tsx.mjs scripts/perf/sqlite-singleton-shutdown-measure.mjs \
-//   --checkout <source> --fixture <synthetic-shape> --output <new-result.json>
-// Measures agent close + final singleton drain, not channel drain or systemd.
-// CPU covers this process; sampled allocation covers only the main isolate.
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { readFile, writeFile } from "node:fs/promises";
@@ -120,7 +114,6 @@ const result = {
   workOutcome: await workOutcome,
   load: loadavg(),
 };
-// Outside measurement, retry failed baseline custody so fixtures and workers are joined.
 await state.closeOpenClawStateDatabaseAsync();
 const reopened = state.openOpenClawStateDatabase({ env: process.env });
 assert.equal(

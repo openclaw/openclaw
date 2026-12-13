@@ -1,6 +1,3 @@
-// Isolated synthetic replay: node --import ./scripts/tsx.mjs scripts/perf/doctor-session-manifests.ts
-// Positional arguments: source count (32), historical manifests (4), moves per manifest (2000).
-// Compare base/candidate serially with fresh HOME/OPENCLAW_STATE_DIR beneath .artifacts/.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { loadavg } from "node:os";
@@ -112,7 +109,6 @@ try {
   let parses = 0;
   let archiveParses = 0;
   let recoveryParses = 0;
-  // Every counted read enters the real schema parser; no manifest or database behavior is mocked.
   fs.readFileSync = function (...args: Parameters<typeof fs.readFileSync>) {
     if (
       String(args[0]).includes("/session-sqlite-migration-runs/") &&

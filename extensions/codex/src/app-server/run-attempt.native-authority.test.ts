@@ -160,7 +160,6 @@ it.each([
                     : { spawnedBy: "agent:main:other-parent" },
               });
             }
-            // Preparation has finished; the attempt stays live at the wire admission gate.
             host.assertActive();
           }
           if (options?.withCurrent) {

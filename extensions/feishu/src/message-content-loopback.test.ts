@@ -1,4 +1,3 @@
-// Prove Feishu message parsing against the real SDK, auth exchange, and HTTP transport.
 import { text as readText } from "node:stream/consumers";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { expect, it, vi } from "vitest";

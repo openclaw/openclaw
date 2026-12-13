@@ -78,7 +78,8 @@ it("reports context queue overload without losing context and completes every ad
     const expected = source.buildSessionContext();
     const release = createDeferredCore();
     const refusal = createDeferredCore<unknown>();
-    const run = WorkerTaskPool.prototype.run;
+    const run = Object.getOwnPropertyDescriptors(WorkerTaskPool.prototype).run.value;
+    assert.ok(run);
     const spy = vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(function (
       this: WorkerTaskPool<unknown, unknown>,
       input,
@@ -93,30 +94,37 @@ it("reports context queue overload without losing context and completes every ad
         options,
       );
     });
-    const reads = Array.from({ length: 129 }, async () =>
-      readModelAsync(scope).catch((error: unknown) => {
-        refusal.resolve(error);
-        throw error;
+    const overload = { name: "WorkerTaskError", code: "overloaded" };
+    let completed = 0;
+    const reads = Promise.allSettled(
+      Array.from({ length: 129 }, async () => {
+        try {
+          const context = await SessionManager.openModelContextAsync(scope);
+          completed++;
+          return context.buildSessionContext();
+        } catch (error) {
+          refusal.resolve(error);
+          throw error;
+        }
       }),
     );
-    const settled = Promise.allSettled(reads);
     try {
-      const error = await withinTest(refusal.promise, signal);
-      expect(error).toMatchObject({
-        name: "WorkerTaskError",
-        code: "overloaded",
-      });
+      expect(await withinTest(refusal.promise, signal)).toMatchObject(overload);
+      expect(completed).toBe(0);
       expect(source.buildSessionContext()).toEqual(expected);
       release.resolve();
-      const results = await settled;
-      expect(results.filter((result) => result.status === "fulfilled")).toEqual(
-        Array.from({ length: 128 }, () => ({ status: "fulfilled", value: expected })),
-      );
+      const results = await reads;
+      expect(results.filter((result) => result.status === "rejected")).toEqual([
+        { status: "rejected", reason: expect.objectContaining(overload) },
+      ]);
+      expect(
+        results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : [])),
+      ).toEqual(Array.from({ length: 128 }, () => expected));
       expect(await readModelAsync(scope)).toEqual(expected);
     } finally {
       release.resolve();
       spy.mockRestore();
-      await settled;
+      await reads;
     }
   });
 });
@@ -150,7 +158,6 @@ it("acquires a long sparse context with bounded queries and preserved message or
           .filter((entry) => !entry.message.excludeFromContext)
           .map((entry) => entry.message.content),
       );
-      // Protect acquisition cost independently of the exact chunk size or query implementation.
       expect(iterate.mock.calls.length + get.mock.calls.length).toBeLessThan(20);
       expect(await readModelAsync(scope)).toEqual(context);
     } finally {
@@ -393,7 +400,6 @@ it("keeps durable model reads non-persisting", async () => {
     expect(view.buildSessionContext()).toEqual(source.buildSessionContext());
     expect(view.isPersisted()).toBe(false);
     const database = openOpenClawAgentDatabase({ agentId: "main", path: scope.storePath });
-    // A transient reader reconstructs navigation from its own read snapshot, not a stale cache.
     database.db
       .prepare("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?")
       .run(scope.sessionId);
@@ -586,7 +592,6 @@ it.each(["details", "text", "duplicate-object", "late-array-call"])(
       if (marker === "duplicate-object") {
         await waitForSessionTranscriptProjection(scope);
         const database = openOpenClawAgentDatabase({ agentId: "main", path: scope.storePath });
-        // Preserve duplicate members from imported JSON; JavaScript objects would collapse them.
         const content = `{"part":{"type":"text","text":"ordinary"},"part":{"type":"text","text":${JSON.stringify(LEGACY_MISSING_TOOL_RESULT_TEXT)}}}`;
         database.db
           .prepare(
@@ -632,7 +637,6 @@ it.each(["reset", "compaction"])(
       } else {
         source.appendCompaction("summary", kept, 100);
       }
-      // A checkpoint after the boundary is retired too: provider compaction no longer replays.
       source.appendMessage(
         makeAgentAssistantMessage({
           content: [{ type: "text", text: "new answer" }],

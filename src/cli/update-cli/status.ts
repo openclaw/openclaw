@@ -66,7 +66,6 @@ import { resolveRefusedRestartRecovery } from "./update-refused-restart-recovery
 
 export async function updateStatusCommand(opts: UpdateStatusOptions): Promise<void> {
   const checkTimeoutMs = parseUpdateTimeoutMs(opts.timeout);
-  // --timeout bounds update checks; a short network budget must not discard local history.
   const timeoutMs = resolveSafeTimeoutDelayMs(Math.max(30_000, checkTimeoutMs ?? 0));
   const scope = new AsyncWorkScope();
   const timer = setTimeout(
@@ -99,15 +98,12 @@ async function inspectUpdateStatus(
   type RunStatus = Awaited<ReturnType<typeof readUpdateRunStatusWithOwedSteps>>;
   let retainedRunStatus: RunStatus | undefined;
   const readRunStatus = async (): Promise<RunStatus> => {
-    // Keep completed history if optional enrichment outlives either enclosing deadline race.
     retainedRunStatus = await readUpdateRunStatusWithOwedSteps((status) => {
       retainedRunStatus = status;
     });
     return retainedRunStatus;
   };
   const deadline = performance.now() + timeoutMs;
-  // RPC and child-process timeouts require integer milliseconds; a fractional
-  // remainder is rejected by the channels.status schema (`at /timeoutMs: must be integer`).
   const remainingMs = () => Math.max(1, Math.ceil(deadline - performance.now()));
   const inspect = async <T>(
     section: string,
@@ -142,8 +138,6 @@ async function inspectUpdateStatus(
     "state database",
     () =>
       withUpdateDatabaseEngine(process.env, async () => ({
-        // Start every database reader in the selected scope, but retain each result independently
-        // so a stalled migration reader cannot discard completed history or recovery information.
         status: Promise.all([
           inspect<RunStatus>("update history", readRunStatus, {
             runStatusError: "Update history inspection unavailable",
@@ -592,8 +586,6 @@ async function inspectUpdateStatus(
           `Abandoned update detected; the Gateway will reconcile its recorded outcome. Stop the Gateway first (${formatCliCommand("openclaw gateway stop --force")}), then run ${formatCliCommand("openclaw update repair")} to reconcile it now.`,
         );
       }
-      // A refused restart on a Gateway that is not responding has a recovery verified against
-      // the live service just now; name it as the next step, not as saved triage advice.
       const refusedRestartRecovery =
         currentRunHealth?.kind === "unavailable"
           ? await inspect(

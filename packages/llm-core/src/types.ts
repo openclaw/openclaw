@@ -573,6 +573,13 @@ export interface Model<TApi extends Api = Api> {
   remote?: true;
   reasoning: boolean;
   thinkingLevelMap?: ThinkingLevelMap;
+  /**
+   * Internal provenance: reasoning effort metadata (compat effort fields and
+   * thinkingLevelMap) was copied from the provider's live model catalog rather
+   * than authored in operator config. Providers that own a runtime capability
+   * cache may replace those fields with currently loaded capabilities.
+   */
+  catalogReasoningEfforts?: boolean;
   input: ("text" | "image")[];
   cost: RawModelCostConfig;
   contextWindow?: number;

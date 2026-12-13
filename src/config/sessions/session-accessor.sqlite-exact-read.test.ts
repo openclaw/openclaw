@@ -98,7 +98,6 @@ describe("exact SQLite session reads", () => {
       const read = (sessionKey = scope.sessionKey) => readEntry({ ...scope, sessionKey });
       if (admission !== "cold") {
         expect(read()?.entry.label).toBe("before");
-        // Keep admission warm while evicting the target row so the race reaches SQL.
         expect(read("agent:main:missing")).toBeUndefined();
       }
       const sibling = openNodeSqliteDatabase(database.path);
@@ -337,8 +336,6 @@ describe("exact SQLite session reads", () => {
       }
     }, scope);
     const database = openDatabase(scope);
-    // Retained sessions cluster under a few parents. Analyze 446 rows before
-    // new collectors and unrelated writes grow the store to 555 rows.
     database.db.exec("ANALYZE");
     const children = [
       ["z-parent", { parentSessionKey: parent, spawnedBy: otherParent }],
@@ -664,7 +661,6 @@ describe("SQLite exclusions and candidate reference reads", () => {
       put("agent:main:survivor", "shared");
       database.db.exec("UPDATE session_nodes SET entry_valid = 1");
     });
-    // Admit the fixture before measuring the hot lifecycle planning path.
     readSessionEntryStore(database);
     const keys = trackMaterializedKeys(database);
     const result = await plan([{ sessionKey: removedKey, expectedEntry: entry }]);
