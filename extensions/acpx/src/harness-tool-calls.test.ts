@@ -18,10 +18,13 @@ type ObserveEvent = Parameters<ReturnType<typeof createAcpToolCallProjection>["o
 
 function setup(openclawToolTitles = LOOPBACK_TOOL_TITLES) {
   const emit = vi.fn<Parameters<typeof createAcpToolCallProjection>[0]["emit"]>(async () => {});
+  const onTerminal =
+    vi.fn<NonNullable<Parameters<typeof createAcpToolCallProjection>[0]["onTerminal"]>>();
   const projection = createAcpToolCallProjection({
     label: "Antigravity",
     emit,
     openclawToolTitles,
+    onTerminal,
   });
   const observe = (toolCallId: string, overrides: Partial<ObserveEvent> = {}) =>
     projection.observe({
@@ -42,7 +45,7 @@ function setup(openclawToolTitles = LOOPBACK_TOOL_TITLES) {
             ? { role: "toolResult", toolCallId: message.toolCallId, toolName: message.toolName }
             : message,
       );
-  return { emit, observe, rows };
+  return { emit, observe, rows, onTerminal, settle: () => projection.settle() };
 }
 
 const pair = (id: string, name: string, args: Record<string, unknown>) => [
@@ -357,6 +360,58 @@ describe("createAcpToolCallProjection", () => {
         .map((event) => [event.data.name, event.data.args]),
     ).toEqual([
       ["execute", { ServerName: "openclaw", ToolName: "exec", Arguments: { command: "ls" } }],
+    ]);
+  });
+
+  it("reports each settled call once to the terminal observer under its projected name", async () => {
+    const { observe, onTerminal, settle } = setup(
+      new Map([
+        ["openclaw_dispatch_action", "dispatch_action"],
+        ["mcp_openclaw_dispatch_action", "dispatch_action"],
+      ]),
+    );
+
+    await observe("native-read", {
+      kind: "read",
+      title: "read /missing",
+      status: "in_progress",
+      rawInput: { path: "/missing" },
+      rawOutput: { error: "ENOENT", timedOut: true, timeoutMs: 5000 },
+    });
+    await observe("native-read", { kind: "read", status: "failed", text: "ENOENT" });
+    await observe("native-read", { kind: "read", status: "failed", text: "duplicate" });
+    await observe("dispatch", {
+      title: "MCP Tool dispatch_action",
+      rawInput: {
+        ServerName: "openclaw",
+        ToolName: "dispatch_action",
+        Arguments: { id: "message", args: { action: "react", emoji: "👍" } },
+      },
+      text: "",
+    });
+    await observe("in-flight", { status: "in_progress" });
+    await settle();
+
+    expect(onTerminal.mock.calls.map(([observation]) => observation)).toEqual([
+      {
+        toolCallId: "native-read",
+        toolName: "read",
+        arguments: { path: "/missing" },
+        meta: "read /missing",
+        result: { error: "ENOENT", timedOut: true, timeoutMs: 5000 },
+        outcome: "failure",
+        executionStarted: true,
+        nativeMutation: { mutatingAction: true, replaySafe: false },
+        failure: { error: "ENOENT" },
+      },
+      {
+        toolCallId: "dispatch",
+        toolName: "dispatch_action",
+        arguments: { id: "message", args: { action: "react", emoji: "👍" } },
+        result: { content: [{ type: "text", text: "dispatch_action completed" }] },
+        outcome: "success",
+        executionStarted: true,
+      },
     ]);
   });
 });

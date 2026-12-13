@@ -517,17 +517,35 @@ function failedToolStream(final?: string) {
 }
 
 it.each([undefined, "NO_REPLY"])(
-  "still explains a failed tool when the only send was a progress post (final %s)",
+  "keeps final %s and reports the failed tool to the shared terminal observer",
   async (final) => {
     toolsMock.close.mockResolvedValue({ didSendViaMessagingTool: true });
     failedToolStream(final);
-    await runToolsTurn();
+    const lastToolError = { toolName: "tool", error: "Send failed" };
+    const observeToolTerminal = vi.fn<
+      NonNullable<AgentHarnessAttemptParamsV2["observeToolTerminal"]>
+    >(() => ({
+      lastToolError,
+      executionStarted: true,
+      sideEffectEvidence: true,
+      effectReceipt: { state: "uncertain" },
+    }));
+    const result = await runToolsTurn(makeInput({ observeToolTerminal }));
     const calls = transcriptMock.appendStrict.mock.calls as unknown as Array<
       [{ message: { content: Array<{ text?: string }> } }]
     >;
-    expect(calls.at(-1)?.[0].message.content.at(-1)?.text).toContain(
-      "reported a failed tool operation",
+    expect(calls.at(-1)?.[0].message.content.at(-1)?.text).toBe(final);
+    expect(result.assistantTexts).toEqual(final ? [final] : []);
+    expect(observeToolTerminal).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        toolCallId: "t-1",
+        toolName: "tool",
+        outcome: "failure",
+        nativeMutation: { mutatingAction: true, replaySafe: false },
+        failure: { error: "Send failed" },
+      }),
     );
+    expect(result.lastToolError).toEqual(lastToolError);
   },
 );
 

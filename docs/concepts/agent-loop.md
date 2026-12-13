@@ -175,7 +175,7 @@ Final payloads are assembled from assistant text (plus optional reasoning), inli
 - Terminal producers recognize only a whole final that trims to uppercase `NO_REPLY`, record the terminal reply fact, and remove silent model text before delivery. Consumers forward prepared payloads without parsing the text again.
 - Messaging tool duplicates are removed from the final payload list.
 - A confirmed final messaging-tool reply to the current source remains completion evidence across provider retries. Progress-only, failed, partial, dry-run, and other-destination sends do not satisfy that requirement. A newly accepted steered input needs its own answer.
-- A fallback tool error warning appears only when a run ends with a tool failure and would otherwise leave the user with no reply. This guard is not configurable; a user-facing reply, including one already delivered by a messaging tool, prevents the warning.
+- A fallback tool error warning appears only when a run ends with a tool failure and would otherwise leave the user with no reply. This guard is not configurable; a user-facing reply, including one already delivered by a messaging tool, prevents the warning. Native ACP agents, such as Antigravity, use the same rule: a conversational turn that ends with `NO_REPLY` stays silent after an earlier tool failure.
 
 Embedded harnesses with Decision assistance enabled and a configured
 [Decision Model](/concepts/decision-models#group-participation) assess unmentioned

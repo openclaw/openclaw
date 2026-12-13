@@ -207,6 +207,7 @@ export async function runAcpHarnessAttempt(params: {
   let contextUsed: number | undefined;
   let attemptUsage: EmbeddedRunAttemptResult["attemptUsage"];
   const toolMetas: EmbeddedRunAttemptResult["toolMetas"] = [];
+  let lastToolError: EmbeddedRunAttemptResult["lastToolError"];
   let messages: AgentMessage[] = [];
   let loopback: ToolLoopback | undefined;
   const closeLoopback = () => {
@@ -718,6 +719,9 @@ export async function runAcpHarnessAttempt(params: {
     const toolCalls = createAcpToolCallProjection({
       label: params.label,
       openclawToolTitles,
+      onTerminal: (observation) => {
+        lastToolError = input.observeToolTerminal?.(observation)?.lastToolError;
+      },
       emit: async (update) => {
         emitAgentEvent({ runId: input.runId, sessionKey, sessionId: input.sessionId, ...update });
         await input.onAgentEvent?.(update);
@@ -901,13 +905,6 @@ export async function runAcpHarnessAttempt(params: {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
-    if (
-      (!text.trim() || (text === SILENT_REPLY_TOKEN && toolFacts?.didSendViaMessagingTool)) &&
-      toolMetas.some((tool) => tool.isError) &&
-      !toolFacts?.didDeliverSourceReplyViaMessageTool
-    ) {
-      text = `${params.label} reported a failed tool operation and did not return an answer.`;
-    }
     const usageBudgetMs = Math.min(
       ACP_FINAL_USAGE_TIMEOUT_MS,
       Math.floor((startedAtMs + input.timeoutMs - Date.now()) / 2),
@@ -1082,6 +1079,7 @@ export async function runAcpHarnessAttempt(params: {
         }
       : {}),
     toolMetas,
+    ...(lastToolError ? { lastToolError } : {}),
     didSendViaMessagingTool: false,
     messagingToolSentTexts: [],
     messagingToolSentMediaUrls: [],

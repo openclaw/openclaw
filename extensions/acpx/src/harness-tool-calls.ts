@@ -13,6 +13,9 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 type ToolCallEvent = Extract<AcpRuntimeEvent, { type: "tool_call" }>;
 type AgentEvent = Parameters<NonNullable<AgentHarnessAttemptParamsV2["onAgentEvent"]>>[0];
+type ToolTerminalObservation = Parameters<
+  NonNullable<AgentHarnessAttemptParamsV2["observeToolTerminal"]>
+>[0];
 type ToolCall = {
   id: string;
   name: string;
@@ -24,6 +27,7 @@ type ToolCall = {
   awaitingArgs?: boolean;
   started?: boolean;
   startedAt: number;
+  rawOutput?: unknown;
   result?: { text: string; isError: boolean; unknown: boolean; endedAt: number };
 };
 
@@ -46,6 +50,7 @@ export function createAcpToolCallProjection(params: {
   label: string;
   emit: (event: AgentEvent) => Promise<void>;
   openclawToolTitles?: ReadonlyMap<string, string>;
+  onTerminal?: (observation: ToolTerminalObservation) => void;
 }) {
   const calls = new Map<string, ToolCall>();
   const names = new Set(params.openclawToolTitles?.values());
@@ -164,18 +169,31 @@ export function createAcpToolCallProjection(params: {
       if (!call.started && (terminal || !resolving)) {
         await publishStart(call);
       }
-      if (call.result || !terminal) {
+      if (call.result) {
+        return;
+      }
+      if (event.rawOutput !== undefined) {
+        call.rawOutput = event.rawOutput;
+      }
+      if (!terminal) {
         return;
       }
       const isError = event.status === "failed";
       const output = readOutput(event);
-      await finish(call, {
-        text: output
-          ? truncateNativeToolTranscriptText(output, params.label)
-          : `${call.name} ${isError ? "failed" : "completed"}`,
-        isError,
-        unknown: false,
-        endedAt: Date.now(),
+      const text = output
+        ? truncateNativeToolTranscriptText(output, params.label)
+        : `${call.name} ${isError ? "failed" : "completed"}`;
+      await finish(call, { text, isError, unknown: false, endedAt: Date.now() });
+      params.onTerminal?.({
+        toolCallId: call.id,
+        toolName: call.name,
+        arguments: call.args,
+        ...(call.title ? { meta: call.title } : {}),
+        result: call.rawOutput ?? { content: [{ type: "text", text }] },
+        outcome: isError ? "failure" : "success",
+        executionStarted: true,
+        ...(call.unwrapped ? {} : { nativeMutation: { mutatingAction: true, replaySafe: false } }),
+        ...(isError ? { failure: { error: output ? text : event.text?.trim() || text } } : {}),
       });
     },
     async settle(): Promise<void> {
