@@ -189,15 +189,10 @@ struct CommandSessionActionsModifier: ViewModifier {
         let configuredMain = OpenClawChatSessionKey.agentID(from: mainKey) == nil
             ? mainKey
             : String(mainKey.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)[2])
-        guard !self.isArchived, !self.session.isArchived, self.session.isMain != true,
-              self.session.sessionId?.trimmedNonEmpty != nil,
-              self.session.kind != "global", self.session.kind != "unknown",
-              key != "main", key != "global", key != "unknown", sessionName != configuredMain,
-              !sessionName.hasPrefix("subagent:"), self.session.spawnedBy?.trimmedNonEmpty == nil
-        else { return false }
-        guard let parent = self.session.parentSessionKey?.trimmedNonEmpty else { return true }
-        // Ordinary dashboard conversations link to Home without becoming nested children.
-        return agentID.map { parent == "agent:\($0):main" } ?? false
+        return !self.isArchived && !self.session.isArchived && self.session.isMain != true &&
+            self.session.sessionId?.trimmedNonEmpty != nil &&
+            self.session.kind != "global" && self.session.kind != "unknown" &&
+            key != "main" && key != "global" && key != "unknown" && sessionName != configuredMain
     }
 
     @ViewBuilder
@@ -415,36 +410,5 @@ extension View {
             performMutation: performMutation,
             fork: fork,
             preview: preview))
-    }
-}
-
-struct CommandEmptyStateRow: View {
-    let icon: String
-    let title: OpenClawTextValue
-    let detail: OpenClawTextValue
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: self.icon)
-                .font(OpenClawType.captionBold)
-                .foregroundStyle(OpenClawBrand.ok)
-                .frame(width: 30, height: 30)
-                .background {
-                    RoundedRectangle(cornerRadius: OpenClawRadius.xs, style: .continuous)
-                        .fill(OpenClawBrand.ok.opacity(0.10))
-                }
-            VStack(alignment: .leading, spacing: 2) {
-                self.title.text
-                    .font(OpenClawType.subheadSemiBold)
-                    .lineLimit(1)
-                self.detail.text
-                    .font(OpenClawType.caption2Medium)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 6)
     }
 }

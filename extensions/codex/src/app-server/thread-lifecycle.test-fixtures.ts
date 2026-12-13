@@ -56,9 +56,6 @@ export const DEFAULT_CODEX_RUNTIME_THREAD_CONFIG = {
   "features.recommended_plugins": false,
   "features.goals": false,
   "tools.update_plan.enabled": false,
-  "agents.enabled": false,
-  "features.multi_agent": false,
-  "features.multi_agent_v2": false,
   "features.code_mode": true,
   "features.code_mode_only": false,
   "features.shell_tool": true,
@@ -92,6 +89,8 @@ export function nativeQuestionConfigFixture(enabled: boolean | undefined): Codex
   };
 }
 
+type NativeFixtureThreadResponse = JsonObject & { thread: JsonObject & { id: string } };
+
 type NativeFixtureThread = {
   response: Record<string, unknown>;
   thread: Record<string, unknown>;
@@ -113,7 +112,7 @@ export function readEmptyNativeConfig(method: string) {
 export function createCodexLifecycleHarness(options: {
   respond: (method: string, params?: unknown) => unknown;
   codexHome?: string;
-  persistedThreads?: Array<string | ReturnType<typeof nativeThreadStartResult>>;
+  persistedThreads?: Array<string | NativeFixtureThreadResponse>;
   unsubscribe?: (threadId: string) => unknown;
 }) {
   const threads = new Map<string, NativeFixtureThread>();

@@ -1,5 +1,5 @@
 // PERMANENT logical-identity guard above durable event_id tombstones. Feishu
-// can redeliver one text message with a fresh message_id/event_id (#46778),
+// can redeliver one text message with a fresh message_id/event_id,
 // and multi-account groups receive one logical broadcast per bot account.
 // Queue tombstones cannot cover either twin; claims commit at turn adoption.
 import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-dedupe";

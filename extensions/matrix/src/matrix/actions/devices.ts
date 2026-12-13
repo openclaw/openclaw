@@ -3,7 +3,10 @@ import { withResolvedActionClient } from "./client.js";
 import type { MatrixActionClientOpts } from "./types.js";
 
 export async function listMatrixOwnDevices(opts: MatrixActionClientOpts = {}) {
-  return await withResolvedActionClient(opts, async (client) => await client.listOwnDevices());
+  return await withResolvedActionClient(
+    { ...opts, readiness: "none" },
+    async (client) => await client.listOwnDevices(),
+  );
 }
 
 export async function pruneMatrixStaleGatewayDevices(opts: MatrixActionClientOpts = {}) {

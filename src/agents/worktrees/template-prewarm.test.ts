@@ -13,6 +13,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { prepareSessionWorktree } from "../../gateway/session-worktree-preparation.js";
 import { prewarmLocalWorkspaceTemplates } from "../../gateway/worker-environments/local-workspace-prewarm.js";
 import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timeline.js";
+import * as processExec from "../../process/exec.js";
 import { resolveSandboxConfigForAgent } from "../sandbox/config.js";
 import { DOCKER_SANDBOX_ENGINE } from "../sandbox/container-engine.js";
 import * as dependencies from "../sandbox/dependency-template.js";
@@ -446,3 +447,51 @@ it("bounds discovery to recent successful creates, idle admission and a reposito
   await f.pass();
   expect(observed).toEqual([b, c]);
 });
+
+it.skipIf(process.platform === "win32").each(["foreground", "idle"] as const)(
+  "stops automatic default fetches after the %s refresh times out",
+  async (phase) => {
+    const f = await fixture();
+    if (phase === "idle") {
+      await f.create("seed");
+    }
+    const cached = await git(f.repo, "rev-parse", "refs/remotes/origin/main");
+    await f.advance("remote advance\n");
+    // A push refreshes the local tracking ref. Restore the stale ref so the real
+    // default-base owner must attempt the advertised newer commit.
+    await git(f.repo, "update-ref", "refs/remotes/origin/main", cached);
+    const uploadPack = path.join(f.root, "slow-upload-pack");
+    await fs.writeFile(uploadPack, '#!/bin/sh\nsleep 1\nexec git-upload-pack "$@"\n', {
+      mode: 0o755,
+    });
+    await git(f.repo, "config", "remote.origin.uploadpack", uploadPack);
+    const runCommand = processExec.runCommandWithTimeout;
+    const fetchTimeouts: number[] = [];
+    // Keep the real isolated Git transport and process-tree cleanup; shorten only
+    // its test deadline so this regression does not wait for the 60-second budget.
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) => {
+      if (argv.includes("fetch")) {
+        fetchTimeouts.push(typeof options === "number" ? options : (options.timeoutMs ?? 120_000));
+        if (typeof options === "number") {
+          return runCommand(argv, 100);
+        }
+        return runCommand(argv, { ...options, timeoutMs: 100 });
+      }
+      return runCommand(argv, options);
+    });
+
+    if (phase === "foreground") {
+      const created = await f.create("fallback");
+      expect(await git(created.path, "rev-parse", "HEAD")).toBe(cached);
+    } else {
+      await f.pass();
+    }
+    expect(await git(f.repo, "rev-parse", "refs/remotes/origin/main")).toBe(cached);
+    f.tick(121_000);
+    await f.pass();
+    f.tick(121_000);
+    await f.pass();
+
+    expect(fetchTimeouts).toEqual([60_000]);
+  },
+);

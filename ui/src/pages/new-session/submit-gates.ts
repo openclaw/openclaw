@@ -148,17 +148,13 @@ export function requiresNewSessionModelSetup(options: {
   if (!gateway.placementPolicyReady) {
     return false;
   }
-  const selectedAgent = place.selectedAgent();
-  const agents = snapshot.context?.agents.state;
   return place.modelControl.requiresModelSetup({
     catalog:
       catalog.isTarget(snapshot.data) ||
       place.remotePlacement ||
       Boolean(pendingPlacement.sessionKey),
     connected: gateway.connected,
-    agentsLoaded: Boolean(agents?.agentsList),
-    selectedAgentFound: selectedAgent !== undefined,
-    agentModel: selectedAgent?.model?.primary,
+    selectedAgent: place.selectedAgent(),
   });
 }
 
@@ -376,7 +372,9 @@ export function resolveNewSessionSubmitBlock(
   }
   if (
     placementTarget &&
-    (!client.recoveryScope || !client.recoveryScopeReady || gateway.cloudProfilesPending)
+    (!client.recoveryScope ||
+      !client.recoveryScopeReady ||
+      (cloudProfileId !== "" && gateway.cloudProfilesPending))
   ) {
     return { gate: "placement-recovery", reason: t("newSession.placementNotReady") };
   }

@@ -474,6 +474,48 @@ it("hides empty reasoning but renders reasoning text", () => {
   );
 });
 
+it("keeps the longest fitting whole-word prefix in rendered reasoning", async () => {
+  const seed = 2137;
+  let state = seed;
+  const pick = (bound: number) => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return (state >>> 24) % bound;
+  };
+  const vocabulary = ["checking", "résumé", "αρχείο", "проверка", "𠮷田さん", "東京支店", "مرحبا"];
+  for (let sample = 0; sample < 16; sample++) {
+    const words = [
+      "𠮷田さん",
+      ...Array.from({ length: 10 }, () => vocabulary[pick(vocabulary.length)]!),
+    ];
+    const text = words.join(" ");
+    const prefix = words.slice(0, 7 + pick(3)).join(" ");
+    // Allow the prefix to fit exactly or leave space for only part of the next word.
+    for (const extra of [0, 2 + pick(2)]) {
+      const maxLineChars = Array.from(prefix).length + 3 + extra; // Two italics markers and an ellipsis.
+      let rendered = "";
+      const progress = createChannelProgressDraftCompositor({
+        active: true,
+        mode: "progress",
+        seed: "reasoning-words",
+        entry: { streaming: { progress: { label: false, toolProgress: true, maxLineChars } } },
+        update: (value) => {
+          rendered = value;
+          return true;
+        },
+      });
+      try {
+        await progress.pushToolProgress("Exec", { startImmediately: true });
+        await progress.pushReasoningProgress(text);
+        expect(rendered, JSON.stringify({ seed, sample, maxLineChars, text })).toBe(
+          `• Exec\n• _${prefix}…_`,
+        );
+      } finally {
+        progress.cancel();
+      }
+    }
+  }
+});
+
 it("updates keyed progress lines in place", () => {
   const input = item({ itemId: "preamble-1", itemKind: "preamble", title: "Preamble" });
   const first = buildLineInput({ ...input, progressText: "Checking" });

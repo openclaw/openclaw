@@ -401,6 +401,25 @@ describe("node host invoke", () => {
     });
   });
 
+  it("rejects agents.default before reading or writing node exec approvals", async () => {
+    execApprovalsStoreMock.hasReadResult = true;
+    execApprovalsStoreMock.readResult = createExecApprovalsSnapshot();
+    execApprovalsStoreMock.hasUpdateResult = true;
+    execApprovalsStoreMock.updateResult = createExecApprovalsSnapshot();
+
+    const result = await invokeExecApprovals("system.execApprovals.set", {
+      baseHash: "hash-before",
+      file: { version: 1, agents: { default: {} } },
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST", message: expect.stringContaining("Use agents.main") },
+    });
+    expect(execApprovalsStoreMock.readCalls).toBe(0);
+    expect(execApprovalsStoreMock.updateCalls).toBe(0);
+  });
+
   it("rejects an exec approvals update with a stale base hash", async () => {
     execApprovalsStoreMock.hasReadResult = true;
     execApprovalsStoreMock.readResult = createExecApprovalsSnapshot();
@@ -800,9 +819,11 @@ describe("node host invoke", () => {
         setRuntimeConfigSnapshot({});
         saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
         const executable = path.join(fs.realpathSync(state.root), "native-agent.cjs");
-        fs.writeFileSync(executable, `#!${process.execPath}\nprocess.stdout.write('ok');\n`, {
-          mode: 0o700,
-        });
+        fs.writeFileSync(
+          executable,
+          `#!${process.execPath}\nprocess.stdout.write(process.argv.includes("--version") ? "2.1.299 (Claude Code)" : "ok");\n`,
+          { mode: 0o700 },
+        );
         const request = vi.fn<GatewayClient["request"]>().mockResolvedValue(null);
         await handleInvoke(
           {

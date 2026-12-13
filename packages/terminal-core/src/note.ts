@@ -144,12 +144,23 @@ function createNoteOutput(output: NodeJS.WriteStream, columns: number): NodeJS.W
   return adaptedOutput;
 }
 
+function shouldSuppressNotes(): boolean {
+  return areNotesSuppressedInScope() || isSuppressedByEnv(process.env.OPENCLAW_SUPPRESS_NOTES);
+}
+
+/** Preserve shell syntax and here-document delimiters when the operator copies a command. */
+export function noteCommandBlock(commands: string) {
+  if (!shouldSuppressNotes()) {
+    resolveNoteOutput().write(`\n${commands}\n\n`);
+  }
+}
+
 export function noteToStream(
   message: unknown,
   title: string | undefined,
   output: NodeJS.WriteStream,
 ) {
-  if (areNotesSuppressedInScope() || isSuppressedByEnv(process.env.OPENCLAW_SUPPRESS_NOTES)) {
+  if (shouldSuppressNotes()) {
     return;
   }
   const columns = resolveNoteColumns(output.columns);

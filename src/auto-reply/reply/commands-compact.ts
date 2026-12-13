@@ -12,7 +12,6 @@ import {
   isBenignCompactionSkipResult,
 } from "../../agents/embedded-agent-runner/compact-reasons.js";
 import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
-import { resolveManualCompactionCliTarget } from "../../agents/session-runtime-compat.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -79,6 +78,15 @@ function resolveManualCompactContextModelId(params: { provider: string; model: s
   }
 
   return model;
+}
+
+function isPendingCompaction(details: unknown): boolean {
+  return (
+    typeof details === "object" &&
+    details !== null &&
+    "pending" in details &&
+    details.pending === true
+  );
 }
 
 export async function handleCompactCommand(
@@ -211,6 +219,7 @@ export async function handleCompactCommand(
       preempt: {
         activeRun: "abort-if-abortable",
         waitingInputs: "keep",
+        cause: "compact",
         shouldPreempt: () => {
           failure ??= authorityFailure();
           if (failure) {
@@ -283,10 +292,12 @@ export async function handleCompactCommand(
         if (params.sessionStore) {
           params.sessionStore[params.sessionKey] = prepared.entry;
         }
-        const compactionCliTarget = resolveManualCompactionCliTarget({
+        const runTarget = runtime.resolveManualCompactionRunTarget({
           provider: params.provider,
           entry: prepared.entry,
           cfg: params.cfg,
+          agentId: sessionAgentId,
+          sessionKey: params.sessionKey,
         });
         const assertActive = () => {
           assertOwnerBeforeAcceptance();
@@ -348,15 +359,11 @@ export async function handleCompactCommand(
             toolOverrides: expectedSession.toolOverrides,
             provider: params.provider,
             model: params.model,
-            authProfileId:
-              compactionCliTarget.cliSessionBinding?.authProfileId ??
-              expectedSession.authProfileOverride,
+            authProfileId: expectedSession.authProfileOverride,
             authProfileIdSource: resolveCollapsedSessionAuthPinSource(expectedSession),
             contextTokenBudget,
             currentTokenCount: runtime.resolveFreshSessionTotalTokens(prepared.entry),
-            agentHarnessId: compactionCliTarget.agentHarnessId,
-            cliSessionId: compactionCliTarget.cliSessionId,
-            cliSessionBinding: compactionCliTarget.cliSessionBinding,
+            ...runTarget,
             sessionEntry: expectedSession,
             modelSelectionLocked: expectedSession.modelSelectionLocked === true,
             thinkLevel,
@@ -399,8 +406,11 @@ export async function handleCompactCommand(
 
         const tokensAfterCompaction = result.result?.tokensAfter;
         const didCompact = result.ok && result.compacted;
-        let compactLabel =
-          result.ok || isBenignCompactionSkipResult(result)
+        const pending =
+          result.ok && !result.compacted && isPendingCompaction(result.result?.details);
+        let compactLabel = pending
+          ? "Compaction sent"
+          : result.ok || isBenignCompactionSkipResult(result)
             ? "Compaction skipped"
             : "Compaction failed";
         if (didCompact) {
@@ -408,7 +418,7 @@ export async function handleCompactCommand(
             tokensAfterCompaction === undefined
               ? "Compaction finished (resulting context unknown)"
               : result.result?.tokensBefore != null
-                ? `${result.compactionKind === "server-endpoint" ? "Server-side compaction" : "Compacted"} (${runtime.formatTokenCount(result.result.tokensBefore)} → ${runtime.formatTokenCount(tokensAfterCompaction)})`
+                ? `Compacted (${runtime.formatTokenCount(result.result.tokensBefore)} → ${runtime.formatTokenCount(tokensAfterCompaction)})`
                 : "Compacted";
           const compactionCount = await runtime.incrementCompactionCount({
             agentId: sessionAgentId,
@@ -432,7 +442,8 @@ export async function handleCompactCommand(
         }
         const totalTokens = didCompact
           ? tokensAfterCompaction
-          : runtime.resolveFreshSessionTotalTokens(targetSessionEntry);
+          : (pending && result.result?.tokensBefore) ||
+            runtime.resolveFreshSessionTotalTokens(targetSessionEntry);
         const contextSummary = runtime.formatContextUsageShort(
           totalTokens !== undefined && totalTokens > 0 ? totalTokens : null,
           contextTokenBudget ?? null,

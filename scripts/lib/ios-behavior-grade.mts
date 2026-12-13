@@ -375,7 +375,7 @@ export type Rect = { x: number; y: number; width: number; height: number };
  * Text drawn inside the transcript: recognized lines whose center lies in `transcript` (points)
  * and outside every `exclude` rect (progress card, run footer: chrome that stays drawn while the
  * messages are gone). This is the screen oracle: it judges pixels, not the view or accessibility
- * tree, which both still listed content while a real iPhone showed a blank chat (#191478).
+ * tree, which both still listed content while a real iPhone showed a blank chat.
  */
 export function transcriptText(
   lines: ScreenLine[],

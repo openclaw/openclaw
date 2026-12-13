@@ -846,5 +846,3 @@ export async function promptResolvedAllowFrom(params: {
     return mergeAllowFromEntries(params.existing, ids);
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

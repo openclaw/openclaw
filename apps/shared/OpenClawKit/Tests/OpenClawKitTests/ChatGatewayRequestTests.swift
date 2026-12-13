@@ -5,6 +5,21 @@ import Testing
 @testable import OpenClawChatUI
 
 struct ChatGatewayRequestTests {
+    @Test(arguments: [nil, "research"] as [String?])
+    func `full message requests preserve the shared wire contract`(agentID: String?) {
+        let request = OpenClawChatGatewayRequests.fullMessage(
+            sessionKey: "agent:research:main", agentID: agentID, messageID: "reply-id")
+        #expect(request.method == "chat.message.get")
+        #expect(request.timeoutMs == 15000)
+        #expect(request.params["sessionKey"]?.stringValue == "agent:research:main")
+        #expect(request.params["messageId"]?.stringValue == "reply-id")
+        #expect(request.params["maxChars"]?.intValue == 500_000)
+        #expect(request.params["agentId"]?.stringValue == agentID)
+        #expect(Set(request.params.keys) == (agentID == nil
+                ? ["sessionKey", "messageId", "maxChars"]
+                : ["sessionKey", "messageId", "maxChars", "agentId"]))
+    }
+
     @Test(arguments: [
         ("global", "research", "global", Optional("research")),
         ("agent:research:global", "research", "agent:research:global", nil),

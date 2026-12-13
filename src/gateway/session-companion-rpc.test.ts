@@ -330,6 +330,7 @@ it("reads companion visibility while an unrelated writer remains admitted", asyn
       expectError(hidden, "INVALID_REQUEST");
       expect(state).toHaveBeenCalledExactlyOnceWith({
         agentId: "main",
+        entry: expect.objectContaining({ sessionId: "companion-shared" }),
         sessionKey: keys[0],
         ownerId: `profile:${client.authenticatedUserProfile?.profileId}`,
       });

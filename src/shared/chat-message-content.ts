@@ -8,6 +8,7 @@ import { stripMixedSilentReplyTokens } from "../auto-reply/reply/mixed-silent-re
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { hasPersistedMedia } from "../sessions/user-turn-media.js";
+import { projectAssistantDisplayContent } from "./assistant-display-content.js";
 
 /** Returns inline string content or the first array text block without scanning later blocks. */
 export function extractFirstTextBlock(message: unknown): string | undefined {
@@ -188,10 +189,15 @@ export function extractAssistantPhaseText(message: unknown): string | undefined 
   );
 }
 
-/** Captures authored display sources without making commentary a final reply. */
+/**
+ * Captures authored display sources without making commentary a final reply. Reads the displayed
+ * content, so model-only blocks (a stopped partial's interruption tag) never reach shares or hooks.
+ */
 export function extractAssistantTranscriptSourceText(message: unknown): string | undefined {
-  const commentary = extractAssistantTextForPhase(message, { phase: "commentary" });
-  const reply = extractAssistantPhaseText(message);
+  const record = asOptionalObjectRecord(message);
+  const displayed = record ? projectAssistantDisplayContent(record) : message;
+  const commentary = extractAssistantTextForPhase(displayed, { phase: "commentary" });
+  const reply = extractAssistantPhaseText(displayed);
   return commentary && reply ? `${commentary}\n${reply}` : (commentary ?? reply);
 }
 
@@ -211,7 +217,7 @@ export function readTerminalSourceReplyDeliveryMirror(
   return { sourceTurnId, ...(toolCallId ? { toolCallId } : {}) };
 }
 
-export type AssistantSilenceBlockFact = {
+type AssistantSilenceBlockFact = {
   ignored: boolean;
   text?: string | null;
   phase?: AssistantPhase;
@@ -219,7 +225,7 @@ export type AssistantSilenceBlockFact = {
 };
 
 /** Only a bounded control-token fragment survives; arbitrary reply text does not. */
-export function collectAssistantSilenceBlockFact(value: unknown): AssistantSilenceBlockFact {
+function collectAssistantSilenceBlockFact(value: unknown): AssistantSilenceBlockFact {
   const block = asOptionalRecord(value);
   const textType = isAssistantTextContentBlockType(block?.type);
   const phase = textType && block ? parseAssistantTextSignature(block)?.phase : undefined;
@@ -243,7 +249,7 @@ export function collectAssistantSilenceBlockFact(value: unknown): AssistantSilen
   };
 }
 
-export function assistantSilenceOverride(message: unknown): boolean | undefined {
+function assistantSilenceOverride(message: unknown): boolean | undefined {
   const record = asOptionalObjectRecord(message);
   if (record?.role !== "assistant") {
     return false;
@@ -267,7 +273,7 @@ export function assistantSilenceOverride(message: unknown): boolean | undefined 
   return tagged ? tagged.text === undefined : isSilentReplyText(inline);
 }
 
-export function isSilentAssistantFromFacts(
+function isSilentAssistantFromFacts(
   override: boolean | undefined,
   blocks: readonly AssistantSilenceBlockFact[] | undefined,
   phase?: AssistantPhase,

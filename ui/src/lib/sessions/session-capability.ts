@@ -44,7 +44,15 @@ export function createSessionState(
 
 type SessionRoster = ReturnType<typeof createSessionRosterRefresh>;
 type SessionGroups = ReturnType<typeof createSessionGroupCatalog>;
-type SessionGroupMethod = "load" | "status" | "invalidate" | "put" | "rename" | "update" | "delete";
+type SessionGroupMethod =
+  | "load"
+  | "status"
+  | "invalidate"
+  | "create"
+  | "put"
+  | "rename"
+  | "update"
+  | "delete";
 
 /** Public operations come from their concrete owners; internal lifecycle methods stay private. */
 export type SessionCapability = Pick<
@@ -60,6 +68,7 @@ export type SessionCapability = Pick<
   | "assignOwner"
   | "retireModelOverride"
   | "settingsPreview"
+  | "sidebarRootPreview"
   | "patchRowLocal"
   | "isPreparedWorkSession"
   | "reset"

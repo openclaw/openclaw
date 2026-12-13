@@ -173,6 +173,27 @@ suite.define(() => {
           );
           if (archived) {
             const archivedSession = { ...selectedSession, archived: true };
+            for (const method of ["chat.startup", "chat.history"] as const) {
+              const history = fixture.scenario.methodResponses?.[method];
+              if (!isRecord(history) || !Array.isArray(history.cases)) {
+                throw new Error(`Expected case-based ${method} fixture`);
+              }
+              const cases: unknown[] = [...history.cases];
+              for (const [index, entry] of cases.entries()) {
+                if (
+                  isRecord(entry) &&
+                  isRecord(entry.response) &&
+                  isRecord(entry.response.sessionInfo) &&
+                  entry.response.sessionInfo.key === sessionKey
+                ) {
+                  cases[index] = {
+                    ...entry,
+                    response: { ...entry.response, sessionInfo: archivedSession },
+                  };
+                }
+              }
+              await gateway.setMethodResponse(method, { ...history, cases });
+            }
             await gateway.setSessionsListResponse(
               sessionsListResponse(
                 fixture.scenario.sessions!.map((row) =>

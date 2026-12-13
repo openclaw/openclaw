@@ -104,7 +104,7 @@ export const HOOK_MAPPING_FAN_OUT_MAX_ITEMS = 200;
 // escaped control chars) plus header/snippet/label overhead per message. A
 // rejected batch is never retried smaller: gog rewinds its history cursor and
 // Pub/Sub redelivers the same batch forever, so undersizing this bound wedges
-// inbound mail permanently (#120278).
+// inbound mail permanently.
 const GMAIL_HOOK_BATCH_MAX_MESSAGES = 100;
 const GMAIL_HOOK_JSON_ESCAPING_FACTOR = 3;
 const GMAIL_HOOK_PER_MESSAGE_OVERHEAD_BYTES = 8 * 1024;

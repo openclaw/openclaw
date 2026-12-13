@@ -191,6 +191,7 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
             <Match when={route()?.mode === "live"}>
               <div id="activity-live-panel">
                 <CurrentWork
+                  agents={pageProps.page.agents.read().agentsList?.agents}
                   basePath={state().context.basePath}
                   fallbackAgentId={resolveUiDefaultAgentId(sessionHost())}
                   mainKey={resolveUiConfiguredMainKey(sessionHost())}

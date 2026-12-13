@@ -10,27 +10,31 @@ import {
   listBundledChannelPluginIds,
 } from "./test-helpers/bundled-channel-plugin-loader.js";
 
-// Bundled channels expected to ship a top-level thread-binding artifact.
-const THREAD_BINDING_ARTIFACT_PLUGIN_IDS = ["discord", "matrix"] as const;
+const DEFAULT_PLACEMENT_PLUGIN_IDS = ["discord", "matrix"] as const;
 
 describe("bundled channel thread-binding artifact parity", () => {
-  const artifactPlacements = new Map<string, unknown>();
+  const artifacts = new Map<
+    string,
+    NonNullable<Awaited<ReturnType<typeof getBundledChannelThreadBindingArtifactAsync>>>
+  >();
 
   beforeAll(async () => {
     for (const id of listBundledChannelPluginIds()) {
       const artifact = await getBundledChannelThreadBindingArtifactAsync(id);
       if (artifact) {
-        artifactPlacements.set(id, artifact.defaultTopLevelPlacement);
+        artifacts.set(id, artifact);
       }
     }
   });
 
   it("keeps the artifact table in sync with bundled channels that ship one", () => {
-    expect([...artifactPlacements.keys()].toSorted()).toEqual([
-      ...THREAD_BINDING_ARTIFACT_PLUGIN_IDS,
-    ]);
-    for (const id of THREAD_BINDING_ARTIFACT_PLUGIN_IDS) {
-      expect(["current", "child"]).toContain(artifactPlacements.get(id));
+    expect([...artifacts.keys()].toSorted()).toEqual([...DEFAULT_PLACEMENT_PLUGIN_IDS, "telegram"]);
+    for (const id of DEFAULT_PLACEMENT_PLUGIN_IDS) {
+      expect(["current", "child"]).toContain(artifacts.get(id)?.defaultTopLevelPlacement);
     }
+    expect(artifacts.get("telegram")).toMatchObject({
+      captureTransportContext: expect.any(Function),
+      resolveDeliveryPlacement: expect.any(Function),
+    });
   });
 });

@@ -42,6 +42,7 @@ import {
   prepareEmbeddedAttemptSessionBoundary,
   prepareEmbeddedAttemptSessionManager,
 } from "./attempt-session-prepare.js";
+import { createEmbeddedAttemptSessionResources } from "./attempt-session-settle.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 import { buildRuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -101,7 +102,7 @@ async function appendOversizedCacheSnapshot(manager: SessionManager) {
 }
 
 export async function withInterruptedTurn(
-  appendOnlyRuntimeContext: boolean,
+  persistedRuntimeContext: boolean,
   run: (fixture: {
     attempt: EmbeddedRunAttemptParams;
     prepare: (
@@ -187,7 +188,7 @@ export async function withInterruptedTurn(
         timestamp: 1,
       }),
     );
-    if (appendOnlyRuntimeContext) {
+    if (persistedRuntimeContext) {
       const carrier = buildRuntimeContextCustomMessage("Original runtime context")!;
       await original.appendCustomMessageEntryAsync(
         carrier.customType,
@@ -351,11 +352,13 @@ export async function withInterruptedTurn(
 
 export async function withReplaySession(
   fixture: Parameters<Parameters<typeof withInterruptedTurn>[1]>[0],
-  appendOnlyRuntimeContext: boolean,
   run: (
     session: AgentSession,
     submit: () => Promise<void>,
     manager: SessionManager,
+    currentInput: ReturnType<
+      typeof createEmbeddedAttemptSessionResources
+    >["getCurrentUserMessages"],
   ) => Promise<void>,
   options: {
     beforeStart?: () => Promise<unknown>;
@@ -363,6 +366,9 @@ export async function withReplaySession(
     recovery?: "retry" | "compaction";
     compactionReserveTokens?: number;
     images?: ImageContent[];
+    /** Submit outside pending-input custody, as a scheduled run's resend does. */
+    withoutPendingInput?: boolean;
+    customTools?: NonNullable<Parameters<typeof createTestSession>[0]>["customTools"];
   } = {},
 ) {
   const { attempt, target, prepare } = fixture;
@@ -390,6 +396,7 @@ export async function withReplaySession(
   };
   const { session } = await createTestSession({
     sessionManager: prepared.sessionManager,
+    customTools: options.customTools,
     resourceLoader: await createResourceLoader(handlers),
     settingsManager: SettingsManager.inMemory({
       compaction: {
@@ -408,7 +415,6 @@ export async function withReplaySession(
   try {
     await prepareEmbeddedAttemptSessionBoundary({
       activeSession: session,
-      appendOnlyRuntimeContext,
       attempt,
       ...prepared.userMessageBoundary,
       isRawModelRun: false,
@@ -421,7 +427,6 @@ export async function withReplaySession(
       submitEmbeddedAttemptPrompt({
         attempt,
         activeSession: session,
-        appendOnlyRuntimeContext,
         contextTokenBudget: 8000,
         images: options.images ?? [],
         modelPrompt: attempt.prompt,
@@ -437,11 +442,17 @@ export async function withReplaySession(
         transcriptPrompt: attempt.prompt,
         runtimeContextMessage: buildRuntimeContextCustomMessage("Current runtime context"),
         promptActiveSession: (text, opts) =>
-          attempt.userTurnTranscriptRecorder!.withPendingInput!(() =>
-            session.prompt(text, { ...opts, expandPromptTemplates: false }),
-          ),
+          options.withoutPendingInput
+            ? session.prompt(text, { ...opts, expandPromptTemplates: false })
+            : attempt.userTurnTranscriptRecorder!.withPendingInput!(() =>
+                session.prompt(text, { ...opts, expandPromptTemplates: false }),
+              ),
       });
-    await run(session, submit, prepared.sessionManager);
+    const resources = createEmbeddedAttemptSessionResources(new AbortController().signal);
+    resources.resources.session = session;
+    resources.resources.getUserTranscriptContexts =
+      prepared.userMessageBoundary.getUserTranscriptContexts;
+    await run(session, submit, prepared.sessionManager, resources.getCurrentUserMessages);
   } finally {
     session.dispose();
   }

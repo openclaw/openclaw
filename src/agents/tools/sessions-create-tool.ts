@@ -17,8 +17,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
   return {
     label: "New session",
     name: "sessions_create",
-    description:
-      "Create a persistent visible session only for user-requested independent sessions, tasks, or standalone recurring automations. Ordinary helper delegation and unrequested follow-ups do not authorize creation. For standalone recurring automation, create an idle named session, then schedule against its returned sessionKey. Omit message for idle; supply it to start work. Inherits this conversation's sandbox, tool, and permission limits; not a supervised child or transcript fork. Returns sessionKey, sessionId, runStarted and, when available, runId or runError. Startup failure leaves the session available. No child completion event or yield expectation.",
+    description: spawn.description,
     parameters: SessionsCreateToolSchema,
     execute: async (toolCallId, rawArgs, signal) => {
       const params = asOptionalRecord(rawArgs);
@@ -73,7 +72,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
         sessionId: created.sessionId,
         runStarted: created.runStarted,
         ...(created.runId ? { runId: created.runId } : {}),
-        ...(message !== undefined && !created.runStarted ? { runError: created.runError } : {}),
+        ...(created.runError ? { runError: created.runError } : {}),
       });
     },
   };

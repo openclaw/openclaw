@@ -246,6 +246,7 @@ function handleSessionsChangedEvent(
   const changesBranchTopology =
     matchesChat && typeof source?.reason === "string" && BRANCH_TOPOLOGY_REASONS.has(source.reason);
   if (resetsSelectedSession || changesBranchTopology) {
+    state.resetChatInputHistoryNavigation?.();
     retirePendingChatLiveEvents(state);
     retirePullRequestRefreshes(state);
   }

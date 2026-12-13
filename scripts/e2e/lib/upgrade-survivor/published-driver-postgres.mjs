@@ -106,6 +106,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       );
     });
     const token = "published-postgres-synthetic-token";
+    const profileId = "fixture:manual";
     const gatewayArgs = ["--url", `ws://127.0.0.1:${port}`, "--token", token, "--json"];
     fs.mkdirSync(state);
     fs.mkdirSync(env.XDG_RUNTIME_DIR, { mode: 0o700 });
@@ -121,6 +122,10 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         },
         gateway: { mode: "local", port, bind: "loopback", auth: { mode: "token", token } },
         plugins: { enabled: false },
+        auth: {
+          profiles: { [profileId]: { provider: "fixture", mode: "api_key" } },
+          order: { fixture: [profileId] },
+        },
         agents: {
           ownership: "explicit",
           entries: { main: { workspace: path.join(home, "workspace") } },
@@ -190,7 +195,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
 
     const marker = `postgres-upgrade-${randomUUID()}`;
     let session;
-    const assertHistory = async (call) => {
+    const assertPublishedData = async (call) => {
       const history = await call("history", "chat.history", {
         agentId: "main",
         sessionKey: session.key,
@@ -198,6 +203,16 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       });
       assert.equal(history.sessionId, session.sessionId);
       assert(JSON.stringify(history.messages).includes(marker), "Missing published transcript");
+      const auth = await call("auth-status", "models.authStatus", {
+        agentId: "main",
+        refresh: true,
+      });
+      const provider = auth.providers.find((entry) => entry.provider === "fixture");
+      assert.deepEqual(provider?.profileOrder, [profileId]);
+      assert.equal(provider.profileOrderLocked, "auth-config");
+      const profile = provider.profiles.find((entry) => entry.profileId === profileId);
+      assert.equal(profile?.type, "api_key");
+      assert.equal(profile.status, "static");
     };
     await withGateway("before", originalBuild, async (call) => {
       session = await call("create", "sessions.create", {
@@ -211,7 +226,14 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         message: marker,
       });
       assert(injected.ok && injected.messageId);
-      await assertHistory(call);
+      // A real credential and an existing agent anchor exercise pre-plugin Doctor's auth.order scan.
+      const saved = await call("save-profile", "models.authSetApiKey", {
+        agentId: "main",
+        provider: "fixture",
+        apiKey: "synthetic-published-postgres-key",
+      });
+      assert.equal(saved.profileId, profileId);
+      await assertPublishedData(call);
     });
 
     const pg = createRequire(path.join(packageRoot, "package.json"))("pg");
@@ -270,9 +292,9 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       assert.equal(after[role].storeId, before[role].storeId);
       assert.equal(after[role].version, targetManifest.openclaw.schemaVersions[role]);
     }
-    await withGateway("after", targetBuild, assertHistory);
+    await withGateway("after", targetBuild, assertPublishedData);
     console.log(
-      `Published ${baseline} PostgreSQL state ${before.state.version} → ${after.state.version}, agent ${before.agent.version} → ${after.agent.version}; Gateway history preserved`,
+      `Published ${baseline} PostgreSQL state ${before.state.version} → ${after.state.version}, agent ${before.agent.version} → ${after.agent.version}; Gateway history and configured auth order preserved`,
     );
     return 0;
   } finally {

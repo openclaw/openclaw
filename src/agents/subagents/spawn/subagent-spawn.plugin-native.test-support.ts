@@ -17,8 +17,9 @@ import {
   readAdmittedRunOperatorAuthority,
   resolvePreparedRunAdmission,
 } from "../../admitted-run-context.js";
-import { registerNativePluginListCases } from "../../plugin-native-subagent.list.test-support.js";
+import * as collector from "../../tools/agents-wait-tool.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
+import * as registry from "../registry/subagent-registry.js";
 import * as subagentSessionReconciliation from "../registry/subagent-session-reconciliation.js";
 import { holdQueuedSwarmRun, releaseSwarmRun } from "../swarm/swarm-scheduler.js";
 import { visibleResult } from "./subagent-spawn.fixtures.test-support.js";
@@ -50,7 +51,6 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
     throwBoundFailures,
     runEmbeddedAgent,
   } = options;
-  registerNativePluginListCases();
   registerNativePluginPolicyCases(options);
   registerNativePluginProfileCases(options);
   registerNativePluginCommandCases(options);
@@ -442,6 +442,15 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
                 status: "done",
               }),
             ]);
+            // The collector has the terminal result when a publication invalidates the receipt read.
+            using read = vi.spyOn(registry, "prepareSubagentRunsByRunIds");
+            const parse = collector.readNativeSubagentCollection;
+            using _ = vi
+              .spyOn(collector, "readNativeSubagentCollection")
+              .mockImplementationOnce((details) => {
+                read.mockResolvedValueOnce({ consume: () => ({ ready: false }) });
+                return parse(details);
+              });
             const result = await nativeSubagentRuntime.collect({
               ids: [acceptedRunId],
               awaitResults: true,

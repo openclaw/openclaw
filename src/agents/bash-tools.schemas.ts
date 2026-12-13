@@ -51,18 +51,13 @@ export const execSchema = Type.Object({
   background: Type.Optional(
     Type.Boolean({
       description:
-        "Start an independent service now. It keeps running after this call, the turn, request Stop and a one-shot CLI exit; session reset, new, delete or archive stops it, and a subagent's services stop when the subagent ends; stop it earlier with process kill. Use yieldMs for ordinary work. No built-in timeout; timeoutSeconds or a configured default applies.",
-    }),
-  ),
-  durable: Type.Optional(
-    Type.Boolean({
-      description:
-        "Survive Gateway restart using Linux systemd user services or macOS launchd jobs; requires background or yieldMs. No interactive input or proxy-backed secrets.",
+        "Start an independent service now. It keeps running after this call, the turn, request Stop and a one-shot CLI exit. Without pty, on a Gateway host with a systemd user manager or a macOS login session, it also survives a Gateway restart but takes no process input. Session reset, new, delete or archive stops it, and a subagent's services stop when the subagent ends; stop it earlier with process kill. Use yieldMs for ordinary work. No built-in timeout; timeoutSeconds or a configured default applies.",
     }),
   ),
   timeoutSeconds: Type.Optional(
     Type.Number({
-      description: "Process lifetime in seconds; 0 disables.",
+      description:
+        "Seconds before this call returns; 0 disables the timeout. With awaitResults, on node hosts, or without the process tool, the command is stopped at that time; otherwise it keeps running in the background until the configured exec timeout (default 1800) and you get a handle. Larger values extend that limit. With background, it is the service lifetime.",
     }),
   ),
   pty: Type.Optional(
@@ -128,7 +123,7 @@ function buildExecSchemas(
       description: `Omit: named node or configured host (${configuredTarget === "auto" ? (sandboxAvailable ? "sandbox" : "gateway") : configuredTarget}). auto: configured host.`,
     }),
   });
-  return { standard, completion: Type.Omit(standard, ["yieldMs", "background", "durable"]) };
+  return { standard, completion: Type.Omit(standard, ["yieldMs", "background"]) };
 }
 
 /** Parameters exposed by node-only exec surfaces. */

@@ -1,3 +1,5 @@
+import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
+import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import {
@@ -11,8 +13,11 @@ import {
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../../process/gateway-work-admission.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import { mergeAcceptedSessionSpawnsForRun } from "../../accepted-session-spawn.js";
+import { adoptCliMcpStartup } from "../../cli-runner/completion-mcp-startup.js";
 import { removeInternalSessionEffectsSession } from "../../internal-session-effects.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
+import type { CompletedRequesterReview } from "../announce/subagent-announce-dispatch.js";
 import { replaceRequesterCronAuthorityEntry } from "../requester-cron-authority.js";
 import {
   matchesSubagentChildSessionOwner,
@@ -22,14 +27,11 @@ import { assertRequiredCompletionCustody } from "./subagent-completion-batch-aut
 import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
 import {
   clearDeliveryState,
+  hasConsumedRequesterInput,
   normalizeSubagentRunState,
   resetRequesterSettleWakeRetry,
 } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
-import {
-  safeRemoveAttachmentsDir,
-  shouldRemoveSubagentAttachments,
-} from "./subagent-registry-helpers.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
@@ -70,6 +72,25 @@ function continuesPausedSubagentRun(row: SubagentRunRecord): boolean {
     !row.requesterSettleWake &&
     !row.requesterTurnRunId &&
     row.pauseReason === undefined
+  );
+}
+
+/**
+ * Deterministic replacement IDs (such as `announce:requester-settle:...`) may be retried after a
+ * prior unstarted attempt settled as a terminal error on the same child session. Allow replacing
+ * that dead error row while continuing to reject active, paused, unsettled, successful, or foreign
+ * collisions.
+ */
+function canReuseSettledFailedReplacementRunId(
+  existing: SubagentRunRecord,
+  source: SubagentRunRecord,
+): boolean {
+  return (
+    matchesSubagentChildSessionOwner(existing, source.childSessionKey, source.childAgentId) &&
+    existing.execution.status === "terminal" &&
+    existing.execution.outcome?.status === "error" &&
+    existing.cleanupHandled === true &&
+    !isSubagentPausedByYield(existing)
   );
 }
 
@@ -194,9 +215,11 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
    */
   readonly adoptPausedSubagentRunForFollowUp = async (params: {
     childSessionKey: string;
+    startedByPluginId?: string;
     childAgentId?: string;
     runId: string;
     task: string;
+    sessionEntry?: SubagentRunRecord["childSessionIdentity"];
     /** Exact paused owner captured by explicit task-resume admission. */
     expected?: SubagentRunRecord;
     gatewayContextResolver?: GatewayContextResolver;
@@ -238,7 +261,9 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       onPublished: params.onPublished,
       previousRunId: paused.runId,
       nextRunId: runId,
+      startedByPluginId: params.startedByPluginId,
       expected: paused,
+      sessionEntry: params.sessionEntry,
       // A paused row is terminal by construction; adoption is exactly the case the
       // ended-source gate exists to keep out of unrelated replacement callers.
       allowEndedSource: true,
@@ -312,7 +337,80 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     }
   };
 
+  readonly adoptDescendantReview = async (
+    child: SubagentRunRecord,
+    review: CompletedRequesterReview,
+    assertChildCurrent: () => void,
+  ): Promise<void> => {
+    const instance = subagentRuns.getRequesterRunInstance(child);
+    const parent = instance && this.options.runs.get(instance.runId);
+    const receipt = child.delivery?.requesterDelivery;
+    const requester = subagentRuns.getRequesterCompletion(child);
+    const admitted = {
+      sessionId: review.sessionId,
+      lifecycleRevision: review.lifecycleRevision ?? undefined,
+    };
+    if (
+      !parent ||
+      !instance ||
+      (requester && !isSameSubagentRunOwner(this.options.runs.get(requester.runId), parent)) ||
+      (parent.execution.startedAt ?? parent.createdAt) >= child.createdAt ||
+      (child.completionTarget === "parent" && parent.completionTarget !== "parent") ||
+      review.sessionKey !== child.requesterSessionKey ||
+      !matchesSubagentChildSessionOwner(parent, review.sessionKey, child.requesterAgentId) ||
+      resolveSubagentChildAuthority(parent, admitted).status !== "verified" ||
+      receipt?.state !== "consumed" ||
+      !receipt.runId ||
+      !matchesPersistedClientRunId(receipt.runId, review.runId)
+    ) {
+      return;
+    }
+    // Completion custody binds this child to the spawning attempt across resumes.
+    // An individual review cannot speak for a multi-child cohort, including a sibling
+    // already cleaned up. Count the attempt's accepted receipts, not session history.
+    const [spawn, sibling] = mergeAcceptedSessionSpawnsForRun(instance);
+    if (!spawn || sibling || spawn.childSessionKey !== child.childSessionKey) {
+      return;
+    }
+    const stillWaiting = () => {
+      const current = this.options.runs.get(parent.runId);
+      return (
+        current?.wakeOnDescendantSettle === true &&
+        current.execution.outcome?.status === "ok" &&
+        !current.suppressCompletionDelivery &&
+        !current.suppressAnnounceReason &&
+        !current.cleanupCompletedAt &&
+        current.delivery?.status === "pending" &&
+        !hasConsumedRequesterInput(current) &&
+        this.currentRunOwnsSession(parent)
+      );
+    };
+    if (!stillWaiting()) {
+      return;
+    }
+    await this.replaceSubagentRunAfterSteer({
+      previousRunId: parent.runId,
+      nextRunId: review.runId,
+      reviewedFinal: !review.spawnedChildren,
+      expected: parent,
+      onPublished: (next) => adoptCliMcpStartup(parent, next, admitted),
+      allowEndedSource: true,
+      preserveRequesterSettleWake: true,
+      lifecycleGeneration:
+        child.execution.lifecycleGeneration ?? getAgentEventLifecycleGeneration(),
+      assertCurrent: () => {
+        assertChildCurrent();
+        if (!stillWaiting()) {
+          throw new SubagentRegistryMutationRejectedError(
+            "Descendant review lost its waiting parent",
+          );
+        }
+      },
+    });
+  };
+
   readonly replaceSubagentRunAfterSteer = async (replaceParams: {
+    startedByPluginId?: string;
     previousRunId: string;
     nextRunId: string;
     expected?: SubagentRunRecord;
@@ -323,9 +421,10 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     preserveCompletedRun?: boolean;
     /** An explicitly admitted paused follow-up owns fresh completion authority. */
     refreshCompletionAuthority?: true;
-    /** Current admitted child identity for a new task, never a historical task rebind. */
+    /** Admitted identity for a new task or verification of a paused task's Goal return. */
     sessionEntry?: SubagentRunRecord["childSessionIdentity"];
     preserveFrozenResultFallback?: boolean;
+    reviewedFinal?: boolean;
     // A follow-up that continues a paused run inherits the original requester's
     // wake credential. An operator steer intentionally drops it: the operator is
     // already the live audience, so re-arming would wake a requester that is no
@@ -343,6 +442,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
   }): Promise<boolean> => {
     const previousRunId = replaceParams.previousRunId.trim();
     const nextRunId = replaceParams.nextRunId.trim();
+    const { startedByPluginId } = replaceParams;
     if (!previousRunId || !nextRunId) {
       return false;
     }
@@ -369,6 +469,12 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     const authority = refreshCompletionAuthority
       ? await captureOperatorToolGatewayContinuationContext(undefined, { retainRequester: true })
       : undefined;
+    const newTaskSource = preserveCompletedRun
+      ? (captureQueuedOperatorRecoverySource(authority?.operatorAuthority) ?? {
+          kind: "unavailable" as const,
+          reason: "no-source" as const,
+        })
+      : undefined;
     let custodyTransferred = false;
     const runIds = new Set([
       previousRunId,
@@ -379,7 +485,13 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       ),
       ...(selected.requesterSettleWake?.batchRunIds ?? []),
     ]);
-    let replacement: { source: SubagentRunRecord; next: SubagentRunRecord } | undefined;
+    let replacement:
+      | {
+          source: SubagentRunRecord;
+          next: SubagentRunRecord;
+          replacedFailedNext?: SubagentRunRecord;
+        }
+      | undefined;
     let publishedNext: SubagentRunRecord | undefined;
     try {
       if (refreshCompletionAuthority) {
@@ -406,6 +518,10 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             return { value: undefined };
           }
           const absorbed = replaceParams.successor ? rows.get(nextRunId) : undefined;
+          const existingNext =
+            !replaceParams.successor && previousRunId !== nextRunId
+              ? rows.get(nextRunId)
+              : undefined;
           if (replaceParams.successor) {
             if (
               !isSubagentPausedByYield(source) ||
@@ -416,7 +532,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             ) {
               return { value: undefined };
             }
-          } else if (previousRunId !== nextRunId && rows.get(nextRunId)) {
+          } else if (existingNext && !canReuseSettledFailedReplacementRunId(existingNext, source)) {
             throw new SubagentRegistryMutationRejectedError(
               "Replacement subagent id already exists",
             );
@@ -432,7 +548,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           }
           const now = Date.now();
           const generation = nextSubagentRunGeneration(
-            [...siblings, source],
+            [...siblings, source, ...(existingNext ? [existingNext] : [])],
             source.childSessionKey,
             source.childAgentId,
           );
@@ -490,12 +606,18 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             runId: nextRunId,
             // Completed follow-ups start a new task; steer retains its task's lineage.
             taskRunId: preserveCompletedRun ? nextRunId : (source.taskRunId ?? source.runId),
+            requesterOperatorSource: preserveCompletedRun
+              ? newTaskSource
+              : source.requesterOperatorSource,
             requesterTurnRunId: preserveCompletedRun ? undefined : source.requesterTurnRunId,
             requesterTurnYielded: preserveCompletedRun ? undefined : source.requesterTurnYielded,
             retireAfterSettle: preserveCompletedRun ? undefined : source.retireAfterSettle,
             task: nextTask,
             generation,
             createdAt: now,
+            taskCreatedAt: preserveCompletedRun
+              ? undefined
+              : (source.taskCreatedAt ?? source.createdAt),
             ...(childSessionIdentity ? { childSessionIdentity } : {}),
             sessionStartedAt,
             accumulatedRuntimeMs,
@@ -512,6 +634,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             execution: {
               ...(absorbed?.execution ?? {
                 status: "running",
+                ...(startedByPluginId ? { startedByPluginId } : {}),
                 startedAt: now,
                 lifecycleGeneration,
                 transcriptTarget: replaceParams.transcriptTarget,
@@ -523,6 +646,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             swarmLaunchPending: false,
             completion: {
               required: source.expectsCompletionMessage === true,
+              reviewedFinal: replaceParams.reviewedFinal || undefined,
               fallbackResultText: preserveFrozenResultFallback
                 ? source.completion?.resultText
                 : undefined,
@@ -570,7 +694,11 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           } else if (previousRunId !== nextRunId) {
             postimages.set(previousRunId, null);
           }
-          return { value: { source, next }, postimages, removalReason: "superseded" };
+          return {
+            value: { source, next, ...(existingNext ? { replacedFailedNext: existingNext } : {}) },
+            postimages,
+            removalReason: "superseded",
+          };
         },
         {
           runs: this.options.runs,
@@ -593,6 +721,14 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             );
             if (!preserveCompletedRun) {
               subagentRuns.transferCompletionAuthority(value.source, next);
+              if (
+                replaceParams.preserveRequesterSettleWake &&
+                isSubagentPausedByYield(value.source)
+              ) {
+                const admitted =
+                  replaceParams.sessionEntry ?? replaceParams.successor?.childSessionIdentity;
+                adoptCliMcpStartup(value.source, next, admitted);
+              }
             }
             if (refreshCompletionAuthority && authority) {
               // The newly admitted caller replaces predecessor custody, including
@@ -615,12 +751,16 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
                   ? requesterRunInstance
                   : undefined,
                 sameRequesterTask ? subagentRuns.getRequesterCompletion(next) : undefined,
+                sameRequesterTask ? subagentRuns.getProducingRunModel(next) : undefined,
               );
               custodyTransferred = true;
             }
             subagentRuns.commitOwnership(next);
             if (replaceParams.successor) {
               subagentRuns.releaseCompletionAuthority(replaceParams.successor);
+            }
+            if (value.replacedFailedNext) {
+              subagentRuns.releaseCompletionAuthority(value.replacedFailedNext);
             }
             if (!preserveCompletedRun && previousRunId !== nextRunId) {
               // Remapped cohorts must not queue behind their replaced input.
@@ -660,15 +800,16 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
         preserve: replaceParams.preserveRequesterSettleWake === true,
       });
     }
+    if (replacement.replacedFailedNext) {
+      this.options.clearPendingLifecycleError(nextRunId);
+      this.options.resumedRuns.delete(getSubagentRunRuntimeKey(replacement.replacedFailedNext));
+    }
     if (preserveCompletedRun && !source.cleanupHandled) {
       this.options.resumedRuns.delete(getSubagentRunRuntimeKey(source));
       this.options.resumeSubagentRun(previousRunId);
     } else if (!preserveCompletedRun && previousRunId !== nextRunId) {
       this.options.clearPendingLifecycleError(previousRunId);
       this.options.resumedRuns.delete(getSubagentRunRuntimeKey(source));
-      if (shouldRemoveSubagentAttachments(source)) {
-        void safeRemoveAttachmentsDir(source);
-      }
       if (
         resolveSubagentChildAuthority(source).status === "verified" &&
         source.execution.transcriptTarget &&

@@ -5,6 +5,7 @@ import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src
 import { withinTest } from "../../../test/helpers/promise.js";
 import * as events from "../../auto-reply/reply/session-event-handoff.js";
 import {
+  buildEventToolRunContext,
   configureEventState,
   openEventToolHost,
   runEventFixture,
@@ -52,7 +53,6 @@ import {
 } from "../admitted-run-context.js";
 import { wrapToolWithAbortSignal } from "../agent-tools.abort.js";
 import { SESSIONS_YIELD_ABORT_REASON } from "../embedded-agent-runner/run/attempt-sessions-yield.js";
-import { buildEmbeddedAttemptToolRunContext } from "../embedded-agent-runner/run/attempt-tool-run-context.js";
 import { runEmbeddedAgent } from "../embedded-agent.js";
 import { createAgentHarnessHostCapabilities } from "../harness/host-capability.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../harness/tool-authority.runtime.js";
@@ -100,13 +100,15 @@ it.each([
   ["same-ID unmatched run", ""],
   ["permission denied", "operator.admin"],
   ["personal permission denied", "operator.admin"],
+  ["cron run", "Plugin reload did not start. This automation run ends when this turn ends"],
 ])("ends the turn before reload and resumes once: %s", async (outcome, expectedText) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const sessionKey = "agent:main:reload";
+    const sessionKey = outcome === "cron run" ? "agent:main:cron:j:run:s" : "agent:main:reload";
     const sessionId = "reload-session";
     const runId = "reload-run";
     const withoutRunId = outcome === "same-ID without run ID";
     const refusesHandoff =
+      outcome === "cron run" ||
       outcome === "same-ID unmatched run" ||
       outcome === "same-ID without run ID" ||
       outcome === "permission denied" ||
@@ -204,11 +206,11 @@ it.each([
             : tool.execute("handoff", request);
         };
         if (refusesHandoff) {
-          await expect(execute()).rejects.toThrow(
-            outcome.includes("permission denied") ? "operator.admin" : callerRequired,
-          );
+          await expect(execute()).rejects.toThrow(expectedText || callerRequired);
+          // Refused before anything yields, fences or reloads; the turn keeps running.
           expect(order).toEqual([]);
           expectNoHandoff();
+          expect(runAbort.signal.aborted).toBe(false);
           expect(operation.result).toBeNull();
           if (other) {
             expect(other).toMatchObject({ result: null, abortSignal: { aborted: false } });
@@ -507,13 +509,7 @@ it.for([
               host.capabilities.createToolSurfaceAsync,
               "tool surface",
             )({
-              ...buildEmbeddedAttemptToolRunContext({
-                ...params,
-                model:
-                  params.provider && params.model
-                    ? { provider: params.provider, id: params.model }
-                    : undefined,
-              }),
+              ...buildEventToolRunContext(params),
               config: params.config,
               agentId: params.agentId,
               sessionId: params.sessionId,
@@ -574,11 +570,10 @@ it.for([
             expect(readOperatorToolGatewayAuthority()?.operatorRunAuthority?.profileId).toBe(
               client?.authenticatedUserProfile?.profileId,
             );
-            // The live operator source's admitted grant decides owner tools; the flag alone grants none.
+            // The live operator source's admitted grant decides owner tools.
             const tool = createPluginsTool({
               sessionId,
               runId: "reload-source",
-              senderIsOwner: true,
               onYield: () => {
                 operation.completeWithAfterClearBarrier(cleanup.promise);
               },

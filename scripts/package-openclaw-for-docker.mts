@@ -25,6 +25,7 @@ import {
 } from "./lib/package-lifecycle-marker.mjs";
 import {
   cleanPackedOpenClawTarballs,
+  DEFAULT_PACKAGE_PACK_TIMEOUT_MS,
   newestOpenClawTarball,
   validatePackedTarballOutputName,
 } from "./lib/packed-openclaw-tarballs.mts";
@@ -37,7 +38,6 @@ import { resolvePnpmRunner } from "./pnpm-runner.mts";
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_PACKAGE_BUILD_TIMEOUT_MS = 45 * 60 * 1000;
 const DEFAULT_PACKAGE_INVENTORY_TIMEOUT_MS = 5 * 60 * 1000;
-const DEFAULT_PACKAGE_PACK_TIMEOUT_MS = 15 * 60 * 1000;
 const DEFAULT_PACKAGE_TARBALL_CHECK_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_TIMEOUT_KILL_AFTER_MS = 5_000;
 const PROCESS_GROUP_EXIT_POLL_MS = 25;
@@ -968,13 +968,29 @@ export async function packOpenClawPackageForDocker(
         outputPath,
         ...(packTool === "npm" ? ["--json=false"] : []),
       ];
-      const runPack = () =>
-        runCaptureImpl(packTool, packArgs, sourcePath, {
-          timeoutMs: resolveTimeoutMs(
-            "OPENCLAW_DOCKER_PACKAGE_PACK_TIMEOUT_MS",
-            DEFAULT_PACKAGE_PACK_TIMEOUT_MS,
-          ),
+      const timeoutMs = resolveTimeoutMs(
+        "OPENCLAW_DOCKER_PACKAGE_PACK_TIMEOUT_MS",
+        DEFAULT_PACKAGE_PACK_TIMEOUT_MS,
+      );
+      const runPack = async () => {
+        const pack = (directory: string) =>
+          runCaptureImpl(
+            packTool,
+            directory === sourcePath ? packArgs : [...packArgs, directory],
+            sourcePath,
+            {
+              timeoutMs,
+            },
+          );
+        if (packTool !== "npm") {
+          return pack(sourcePath);
+        }
+        const { withNpmPackSource } = await import("./lib/package-bundled-links.mts");
+        return withNpmPackSource(sourcePath, pack, {
+          timeoutMs,
+          bundleOwners: bundledPluginOwners,
         });
+      };
       try {
         packOutput = await runPack();
       } catch (error) {

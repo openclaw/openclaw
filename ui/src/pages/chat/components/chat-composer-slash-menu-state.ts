@@ -76,7 +76,7 @@ export function getActiveSlashMenuOptionId(state: SlashMenuState, paneId: string
   if (state.slashMenuMode === "args") {
     const commandName = state.slashMenuCommand?.name;
     const arg = state.slashMenuArgItems[state.slashMenuIndex];
-    return commandName && arg ? getSlashArgOptionId(paneId, commandName, arg) : null;
+    return commandName && arg !== undefined ? getSlashArgOptionId(paneId, commandName, arg) : null;
   }
   const cmd = state.slashMenuItems[state.slashMenuIndex];
   return cmd ? getSlashCommandOptionId(paneId, cmd) : null;
@@ -89,7 +89,7 @@ export function getActiveSlashMenuOptionLabel(state: SlashMenuState): string {
   if (state.slashMenuMode === "args") {
     const commandName = state.slashMenuCommand?.name;
     const arg = state.slashMenuArgItems[state.slashMenuIndex];
-    return commandName && arg ? `/${commandName} ${arg}` : "";
+    return commandName && arg !== undefined ? `/${commandName}${arg ? ` ${arg}` : ""}` : "";
   }
   const cmd = state.slashMenuItems[state.slashMenuIndex];
   if (!cmd) {
@@ -392,6 +392,7 @@ export function createSlashMenu() {
       return;
     }
     const cmdName = command?.name ?? "";
+    const invocation = `/${cmdName}${arg ? ` ${arg}` : ""}`;
     if (
       run &&
       state.slashMenuCompletion?.inline &&
@@ -402,16 +403,16 @@ export function createSlashMenu() {
     ) {
       resetSlashMenuState(state);
       removeInlineSlashSelection(completion, host);
-      host.runInlineCommand(`/${cmdName} ${arg}`);
+      host.runInlineCommand(invocation);
       return;
     }
     if (completion?.inline && (!run || !command || !executesInlineImmediately(command))) {
       resetSlashMenuState(state);
-      replaceSlashToken(`/${cmdName} ${arg}`, completion, host);
+      replaceSlashToken(invocation, completion, host);
       return;
     }
     resetSlashMenuState(state);
-    host.commitDraft(`/${cmdName} ${arg}`);
+    host.commitDraft(invocation);
     if (run) {
       host.runCommand();
     }

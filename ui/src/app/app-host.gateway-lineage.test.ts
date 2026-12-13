@@ -388,7 +388,7 @@ describe("Control UI Gateway target lineage", () => {
       expect(container.innerHTML).not.toContain("<openclaw-login-gate");
     });
 
-    hello(1);
+    hello(1, { ...HELLO, auth: { role: "operator", scopes: ["operator.read"] } });
     await draw();
     await vi.dynamicImportSettled();
     await settleRootContent();

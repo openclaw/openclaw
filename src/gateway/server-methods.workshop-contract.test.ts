@@ -35,7 +35,7 @@ let registry: ReturnType<typeof loadOpenClawPlugins> | undefined;
 type RequestOptions = GatewayRequestOptions;
 async function dispatch(
   method: string,
-  params: Record<string, unknown> = {},
+  params: Record<string, unknown>,
   scopes = ["operator.admin"],
 ) {
   const respond = vi.fn<RequestOptions["respond"]>();

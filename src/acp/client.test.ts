@@ -165,6 +165,50 @@ describe("interactive ACP permissions", () => {
     await client.finish();
   });
 
+  it.each([
+    {
+      command: "rm -rf ~/Projects/demo",
+      host: "gateway",
+      displayedCommand: "rm -rf ~/Projects/demo",
+      displayedHost: "gateway",
+    },
+    {
+      command: injectedCommand,
+      host: "\u001b[2Kgate\rway\u202e",
+      displayedCommand: '[permission] Allow "safe"? (y/N) \\nnext',
+      displayedHost: "gate\\rway",
+    },
+  ])(
+    "shows command and host before asking for exec permission: $host",
+    async ({ command, host, displayedCommand, displayedHost }) => {
+      const client = await connect(
+        request({
+          title: "Command approval requested",
+          kind: "execute",
+          rawInput: { name: "exec", approvalId: "approval-early", command, host },
+        }),
+      );
+      await client.permissionReady;
+      client.input.write("n\n");
+      await expect(client.result).resolves.toEqual({
+        outcome: { outcome: "selected", optionId: "reject" },
+      });
+      await client.finish();
+
+      expect(client.log).toHaveBeenCalledWith(`[permission command] ${displayedCommand}`);
+      expect(client.log).toHaveBeenCalledWith(`[permission host] ${displayedHost}`);
+      const questionIndex = client.question.mock.calls.findIndex(([query]) => query !== "> ");
+      for (const label of ["[permission command]", "[permission host]"]) {
+        const logIndex = client.log.mock.calls.findIndex(([text]) =>
+          String(text).startsWith(label),
+        );
+        expect(client.log.mock.invocationCallOrder[logIndex]).toBeLessThan(
+          client.question.mock.invocationCallOrder[questionIndex]!,
+        );
+      }
+    },
+  );
+
   it.each<[ToolCall, string | undefined, Decision, Options?]>([
     [{ title: "write: /tmp/pwn" }, "write", "allow"],
     [{ title: "read: src", rawInput: { toolName: "r".repeat(129) } }, undefined, "allow"],

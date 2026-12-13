@@ -1,6 +1,7 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { configSettingId, isConfigSettingWithin } from "../lib/config-setting-id.ts";
 import { getLocale, t } from "../lib/reactive/i18n.ts";
 import { createProgressiveList } from "../lib/reactive/progressive-list.ts";
 import { SECTION_META } from "./config-form.meta.ts";
@@ -39,6 +40,19 @@ export function ConfigTierGroups(
         hints: props.hints,
       }),
   );
+  const linkedAdvanced = createMemo(() => {
+    const target = props.linkedSetting;
+    return target &&
+      Object.keys(split().advanced?.properties ?? {}).some((key) =>
+        isConfigSettingWithin(target, configSettingId([...props.path, key])),
+      )
+      ? target
+      : undefined;
+  });
+  const [linkOpen, setLinkOpen] = createSignal<boolean | undefined>(() =>
+    linkedAdvanced() ? true : undefined,
+  );
+  const revealAdvanced = () => linkOpen() ?? props.revealAdvanced;
   return (
     <div class="config-tier-groups">
       <Show when={split().common || props.commonPrelude || props.flat}>
@@ -53,15 +67,18 @@ export function ConfigTierGroups(
       <Show when={props.flat ? null : split().advanced}>
         {(node) => (
           <SettingsDisclosure
+            info
             class="config-advanced-disclosure"
             title={t("configForm.advancedSettings")}
-            open={props.revealAdvanced}
+            open={revealAdvanced()}
             onToggle={(event) => {
               const disclosure = event.currentTarget;
-              if (disclosure.open === props.revealAdvanced) {
+              if (disclosure.open === revealAdvanced()) {
                 return;
               }
-              if (disclosure.open) {
+              if (linkOpen() !== undefined) {
+                setLinkOpen(disclosure.open);
+              } else if (disclosure.open) {
                 props.onShowAdvanced();
               } else if (props.onHideAdvanced) {
                 props.onHideAdvanced();
@@ -70,7 +87,7 @@ export function ConfigTierGroups(
               }
             }}
           >
-            <Show when={props.revealAdvanced}>{props.renderTier(node)}</Show>
+            <Show when={revealAdvanced()}>{props.renderTier(node)}</Show>
           </SettingsDisclosure>
         )}
       </Show>

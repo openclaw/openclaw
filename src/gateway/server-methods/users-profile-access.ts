@@ -15,7 +15,8 @@ import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-export async function prepareAuthenticatedProfile(
+/** Writers recheck this authority at commit; reads use prepareAuthenticatedProfile. */
+export async function prepareAuthenticatedProfileMutation(
   options: GatewayRequestHandlerOptions,
   includeProfile = false,
 ) {
@@ -73,12 +74,23 @@ export async function prepareAuthenticatedProfile(
   return { profileId: profile?.profileId, listItem: profile?.listItem, assertCurrent };
 }
 
+/** A read checks its requester once at admission and publishes with that captured profile. */
+export async function prepareAuthenticatedProfile(
+  options: GatewayRequestHandlerOptions,
+  includeProfile = false,
+) {
+  const { profileId, listItem } = await prepareAuthenticatedProfileMutation(
+    options,
+    includeProfile,
+  );
+  return { profileId, listItem };
+}
+
 export async function prepareProfileMutationAccess(
   options: GatewayRequestHandlerOptions,
   profileId: string,
 ) {
-  const requester = await prepareAuthenticatedProfile(options);
-  requester.assertCurrent();
+  const requester = await prepareAuthenticatedProfileMutation(options);
   const target = options.client?.connect.scopes?.includes(ADMIN_SCOPE)
     ? undefined
     : await prepareUserProfileRoleAuthority(profileId);

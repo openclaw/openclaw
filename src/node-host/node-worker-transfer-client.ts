@@ -495,7 +495,8 @@ async function uploadWorkspace(params: WorkspaceTransferOperation<"upload">): Pr
   );
   params.setStage("capture");
   const currentRef = await captureManifest({
-    mode: "all",
+    // Unbound captures must match preparation's receipt; session results also retain authored artifacts.
+    mode: params.prepared?.row.state === "available" && base.baseCommit ? "eligible" : "all",
     workspaceDir: params.workspaceDir,
     manifestHome: params.manifestHome,
     baseCommit: base.baseCommit,
@@ -599,7 +600,7 @@ async function uploadWorkspace(params: WorkspaceTransferOperation<"upload">): Pr
         },
         async (response) => {
           params.setStage("acknowledgement");
-          await requireOk(response);
+          await requireOk(response, contentLength);
           const payload = JSON.parse(
             (await readResponseBody(response, TRANSFER_RESULT_MAX_BYTES)).toString("utf8"),
           ) as { manifestRef?: unknown };

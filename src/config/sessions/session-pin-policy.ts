@@ -12,8 +12,8 @@ import type { SessionEntry } from "./types.js";
 export function isPinnableSessionEntry(
   storeKey: string,
   entry: Pick<SessionEntry, "spawnedBy" | "parentSessionKey" | "sidebarRoot"> | undefined,
+  parsed = parseAgentSessionKey(storeKey),
 ): boolean {
-  const parsed = parseAgentSessionKey(storeKey);
   if (normalizeLowercaseStringOrEmpty(parsed?.rest ?? storeKey).startsWith("subagent:")) {
     return false;
   }

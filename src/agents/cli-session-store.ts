@@ -1,16 +1,20 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { CliSessionBinding, InternalSessionEntry, SessionEntry } from "../config/sessions.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import {
   sessionEntryCommitGuardOptions,
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
 import { formatErrorMessageForDisplay } from "../infra/error-diagnostics.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { isStoppedPartialMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { appendAgentRunFailure, hasCommittedCliFinalReply } from "./agent-run-result.js";
+import { forgetLiveCliForkRequester } from "./cli-fork-requester.js";
 import {
   applyCliSessionBindingResult,
   assertCliSessionBindingResultCommitAllowed,
@@ -154,15 +158,20 @@ export function buildCliSessionForkRunParams(
   );
   const expected =
     "expectedSession" in params ? params.expectedSession : params.sessionStore[sessionKey];
-  let claimed: SessionEntry | undefined;
+  let claimed: { entry: SessionEntry; storePath: string } | undefined;
   return {
     claimCliSessionFork: async () => {
       if (!expected || !getCliSessionForkSource(expected, params)) {
         return false;
       }
+      let selectedStorePath = storePath;
       const current = await readSessionEntryInWorker(
         { agentId, sessionKey, storePath, readConsistency: "latest" },
         assertCurrent,
+        undefined,
+        (selected) => {
+          selectedStorePath = selected.storePath;
+        },
       );
       if (
         claimed ||
@@ -172,7 +181,7 @@ export function buildCliSessionForkRunParams(
       ) {
         return false;
       }
-      claimed = current;
+      claimed = { entry: current, storePath: selectedStorePath };
       return true;
     },
     persistCliSessionForkSuccessor: async (successorCliSessionId: string) => {
@@ -185,14 +194,89 @@ export function buildCliSessionForkRunParams(
             binding.forkNextResume
               ? { ...binding, sessionId: successorCliSessionId, forkNextResume: undefined }
               : undefined,
-          claimed,
+          claimed.entry,
         ));
-      if (!persisted) {
+      if (!persisted || !claimed) {
         throw new Error("CLI session fork successor could not be persisted");
       }
+      forgetLiveCliForkRequester(
+        {
+          agentId,
+          sessionKey,
+          storePath: claimed.storePath,
+          sessionId: persisted.sessionId,
+        },
+        params.provider,
+      );
       onEntryPatched?.(persisted);
     },
   };
+}
+
+/** A native result can update continuity only for the binding it resumed. */
+function getResumedCliSessionBinding(
+  entry: SessionEntry,
+  provider: string,
+  resultBinding: CliSessionBinding | undefined,
+): CliSessionBinding | undefined {
+  const stored = getCliSessionBinding(entry, provider);
+  return stored?.sessionId === resultBinding?.sessionId ? stored : undefined;
+}
+
+/** Compaction rewrites the native transcript, not its account, cursor, or reuse fingerprints. */
+export async function persistCliCompactionCheckpoint(
+  params: CliSessionStoreTarget & {
+    expectedSession: InternalSessionEntry;
+    binding: CliSessionBinding;
+    assertCommitAllowed?: SessionSourceAssertion;
+  },
+): Promise<void> {
+  const checkpointId = params.binding.resumeCheckpointId;
+  let compactionAnchor: CliSessionBinding["compactionAnchor"];
+  if (checkpointId && params.sessionKey && params.storePath) {
+    // The backend reported a forkable summary. Pair its native pin with the copied transcript.
+    try {
+      const reader = prepareSessionTranscriptHydration({
+        agentId: params.agentId,
+        sessionId: params.expectedSession.sessionId,
+        sessionKey: params.sessionKey,
+        storePath: params.storePath,
+      });
+      const tail = await reader.readRecentActiveEvents(2);
+      const tip = tail.at(-1);
+      // Stop saves the streamed answer locally. Native compaction can cover its input alone.
+      const last =
+        isIndexedSessionEntry(tip) && tip.type === "message" && isStoppedPartialMessage(tip.message)
+          ? tail.at(-2)
+          : tip;
+      if (isIndexedSessionEntry(last)) {
+        compactionAnchor = { checkpointId, entryId: last.id };
+      }
+    } catch {
+      // Compaction already succeeded. Keep the new pin even when local replay is unavailable.
+      createSubsystemLogger("agents/cli-runner").warn(
+        "Could not anchor the native summary in local history",
+      );
+    }
+  }
+  await patchCliSessionBindingInStore({
+    ...params,
+    preserveActivity: true,
+    skipMaintenance: true,
+    update: (entry) => {
+      const current = getResumedCliSessionBinding(entry, params.provider, params.binding);
+      if (current && !current.forkNextResume && current.resumeCheckpointId !== checkpointId) {
+        current.compactionAnchor = compactionAnchor;
+      } else {
+        return false;
+      }
+      setCliSessionBinding(entry, params.provider, {
+        ...current,
+        resumeCheckpointId: params.binding.resumeCheckpointId,
+      });
+      return true;
+    },
+  });
 }
 
 /** A rejected continuity write cannot erase completed effects or reopen model fallback. */
@@ -244,15 +328,10 @@ export async function persistCliSessionBindingResult(
         if (!params.preserveBinding) {
           return applyCliSessionBindingResult(entry, params.provider, meta);
         }
-        const binding = getCliSessionBinding(entry, params.provider);
         const resultBinding = meta?.cliSessionBinding;
+        const binding = getResumedCliSessionBinding(entry, params.provider, resultBinding);
         const transcriptCursor = resultBinding?.transcriptCursor;
-        if (
-          meta?.clearCliSessionBinding === true ||
-          !binding ||
-          binding.sessionId !== resultBinding?.sessionId ||
-          !transcriptCursor
-        ) {
+        if (meta?.clearCliSessionBinding === true || !binding || !transcriptCursor) {
           return false;
         }
         // Preserved completions acknowledge input only in the native session they resumed.

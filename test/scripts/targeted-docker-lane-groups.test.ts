@@ -142,7 +142,7 @@ it.each([32, 48, 64])(
   },
 );
 
-it("isolates the weekly mobile and watch scenarios by baseline", () => {
+it("retains unsupported baseline cells for the lane planner to report as omitted", () => {
   const baselines = "2026.7.1 2026.8.1";
   const scenarios = "mobile-pairing-reconnect watchos-direct-node";
   const groups = planGroups("update-migration", baselines, scenarios);
@@ -151,6 +151,7 @@ it("isolates the weekly mobile and watch scenarios by baseline", () => {
     ["openclaw@2026.8.1", "mobile-pairing-reconnect"],
     ["openclaw@2026.8.1", "watchos-direct-node"],
     ["openclaw@2026.7.1", "mobile-pairing-reconnect"],
+    ["openclaw@2026.7.1", "watchos-direct-node"],
   ]);
 });
 

@@ -21,9 +21,9 @@ import {
   refreshSessionCatalogsLive,
   SessionCatalogLiveState,
 } from "./app-sidebar-session-catalog-live.ts";
+import { loadSidebarSessionCatalog } from "./app-sidebar-session-catalog-loader.ts";
 import {
   excludeSessionCatalogRows,
-  mergeSessionCatalogPage,
   preserveExpandedCatalogHost,
   refetchExpandedSessionCatalogPages,
   sessionCatalogRequestError,
@@ -502,67 +502,11 @@ export async function loadMoreSessionCatalog(
       hostIds: Object.keys(cursors),
       cursors,
     });
+    const { applySessionCatalogPage } = await loadSidebarSessionCatalog();
     if (!isCurrent()) {
       return;
     }
-    const page = result.catalogs.find((candidate) => candidate.id === catalogId);
-    const current = owner.sessionCatalogs.find((candidate) => candidate.id === catalogId);
-    if (!current) {
-      return;
-    }
-    const discoveryPages = owner.sessionCatalogLive.discoveryPages;
-    const merged = mergeSessionCatalogPage({
-      current,
-      page,
-      cursors,
-      previousCursors: new Map(
-        current.hosts.flatMap((host) => {
-          const discovery = discoveryPages.get(sessionCatalogHostKey(catalogId, host.hostId));
-          return discovery ? [[host.hostId, discovery.cursors] as const] : [];
-        }),
-      ),
-    });
-    for (const hostId of merged.repeatedHostIds) {
-      discoveryPages.delete(sessionCatalogHostKey(catalogId, hostId));
-    }
-    for (const [hostId, cursor] of Object.entries(cursors)) {
-      if (!merged.advancedHostIds.includes(hostId)) {
-        continue;
-      }
-      const key = sessionCatalogHostKey(catalogId, hostId);
-      const discovery = discoveryPages.get(key);
-      const previous = current.hosts.find((host) => host.hostId === hostId);
-      const nextHost = merged.catalog.hosts.find((host) => host.hostId === hostId);
-      const depth = (discovery?.depth ?? owner.sessionCatalogPageDepths.get(key) ?? 0) + 1;
-      if (
-        discovering &&
-        previous?.sessions.length === 0 &&
-        nextHost?.sessions.length === 0 &&
-        !owner.sessionCatalogPageDepths.has(key)
-      ) {
-        if (nextHost.nextCursor) {
-          const seenCursors = discovery?.cursors ?? new Set<string>();
-          seenCursors.add(cursor);
-          discoveryPages.set(key, {
-            headCursor: discovery?.headCursor ?? cursor,
-            nextCursor: nextHost.nextCursor,
-            depth,
-            cursors: seenCursors,
-          });
-        } else {
-          // Renew the sweep at the next invalidation: membership can change behind a cursor.
-          discoveryPages.delete(key);
-        }
-      } else {
-        discoveryPages.delete(key);
-        owner.sessionCatalogPageDepths.set(key, depth);
-      }
-    }
-    owner.sessionCatalogs = owner.sessionCatalogs.map((candidate) =>
-      candidate.id === catalogId ? merged.catalog : candidate,
-    );
-    owner.requestSessionDataUpdate();
-    owner.sessionCatalogRevision += 1;
+    applySessionCatalogPage(owner, catalogId, cursors, result, discovering);
   } catch (error) {
     if (!isCurrent()) {
       return;

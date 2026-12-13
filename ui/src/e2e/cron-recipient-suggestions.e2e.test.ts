@@ -53,31 +53,46 @@ suite.define(() => {
         agentId: "main",
       });
       expect(await page.getByRole("button", { name: "Retry", exact: true }).count()).toBe(0);
-      const detailCopy = (await alert.textContent())?.trim();
+      const expected = `Couldn’t load recipient suggestions. In the editor, fill in Recipient next to Send results. Details: ${details}`;
+      expect((await alert.textContent())?.trim()).toBe(expected);
       await page.getByRole("button", { name: "Edit", exact: true }).click();
       await page.locator("fieldset.cron-editor").waitFor();
-      const errorCopy = (await alert.textContent())?.trim();
+      expect((await alert.textContent())?.trim()).toBe(expected);
 
-      const advanced = page
-        .locator("details.cron-advanced > summary")
-        .filter({ hasText: "Advanced" });
-      const results = page.locator("details.cron-advanced .settings-section").filter({
-        has: page.getByRole("heading", { name: "Results", exact: true }),
+      const deliveryFields = page.getByRole("group").filter({
+        has: page.getByText("Send results", { exact: true }),
       });
-      const recipient = results.locator("input#cron-delivery-to");
-      expect(await recipient.isVisible()).toBe(false);
-      await advanced.click();
-      await results.getByText("Recipient", { exact: true }).waitFor();
+      const recipient = deliveryFields.getByLabel(/^Recipient/);
+      await recipient.waitFor({ state: "visible" });
       await recipient.fill(newRecipient);
       expect(await gateway.getRequests("cron.update")).toHaveLength(0);
       const updateCount = await gateway.deferNext("cron.update");
-      await page.getByRole("button", { name: "Save changes", exact: true }).click();
+      const save = page.locator('[data-test-id="cron-submit"]');
+      await save.focus();
+      await page.keyboard.press("Enter");
       const { params } = await gateway.waitForRequest("cron.update", { after: updateCount });
       expect(params).toMatchObject({
         id: job.id,
         expectedConfigRevision: "digest-v1",
         patch: { delivery: { mode: "announce", channel: "telegram", to: newRecipient } },
       });
+      await expect.poll(() => save.textContent()).toBe("Saving…");
+      const saveHasFocus = () => save.evaluate((element) => element === document.activeElement);
+      expect(await saveHasFocus()).toBe(true);
+      expect(await save.getAttribute("aria-disabled")).toBe("true");
+      await page.keyboard.press("Enter");
+      expect(await gateway.getRequests("cron.update")).toHaveLength(updateCount + 1);
+
+      const refusal = "The automation could not be saved";
+      await gateway.rejectDeferred("cron.update", { code: "UNAVAILABLE", message: refusal });
+      await page.getByRole("alert").filter({ hasText: refusal }).waitFor();
+      expect(await recipient.inputValue()).toBe(newRecipient);
+      expect(await saveHasFocus()).toBe(true);
+      const retryCount = await gateway.deferNext("cron.update");
+      await page.keyboard.press("Enter");
+      const retry = await gateway.waitForRequest("cron.update", { after: retryCount });
+      expect(retry.params).toEqual(params);
+
       // Have the fixture return the submitted recipient on the next load.
       const saved = {
         ...job,
@@ -90,10 +105,7 @@ suite.define(() => {
       await page.locator('.cron-page[data-view="detail"]').waitFor();
       await page.reload();
       await editAutomation(page, job.id);
-      await advanced.click();
       expect(await recipient.inputValue()).toBe(newRecipient);
-      const expected = `Couldn’t load recipient suggestions. You can enter the recipient in the editor under Advanced → Results. Details: ${details}`;
-      expect([detailCopy, errorCopy]).toEqual([expected, expected]);
     });
   });
 });

@@ -1,12 +1,12 @@
 // Release Version keeps the core and macOS release metadata aligned.
 import fs from "node:fs";
 import path from "node:path";
-import { expectDefined } from "../packages/normalization-core/src/expect.js";
+import { expectDefined } from "../packages/normalization-core/src/expect.ts";
 import { booleanFlag, parseFlagArgs } from "./lib/arg-utils.mts";
 import { parseReleaseVersion } from "./lib/release-version.mjs";
 import { versionValueFlag } from "./lib/version-script-args.ts";
 
-const MACOS_INFO_PLIST = "apps/macos/Sources/OpenClaw/Resources/Info.plist";
+export const MACOS_INFO_PLIST = "apps/macos/Sources/OpenClaw/Resources/Info.plist";
 
 type ReleaseVersionMode = "check" | "write";
 
@@ -149,6 +149,17 @@ function planMacosInfoPlist(
 ) {
   const filePath = path.join(rootDir, MACOS_INFO_PLIST);
   const currentContent = fs.readFileSync(filePath, "utf8");
+  return {
+    currentContent,
+    nextContent: stampMacosInfoPlist(currentContent, releaseVersion),
+    path: filePath,
+  };
+}
+
+export function stampMacosInfoPlist(
+  currentContent: string,
+  releaseVersion: NonNullable<ReturnType<typeof parseReleaseVersion>>,
+) {
   const buildVersion = [
     String(releaseVersion.year),
     String(releaseVersion.month).padStart(2, "0"),
@@ -161,13 +172,7 @@ function planMacosInfoPlist(
     releaseVersion.baseVersion,
     MACOS_INFO_PLIST,
   );
-  const nextContent = replacePlistString(
-    shortVersionContent,
-    "CFBundleVersion",
-    buildVersion,
-    MACOS_INFO_PLIST,
-  );
-  return { currentContent, nextContent, path: filePath };
+  return replacePlistString(shortVersionContent, "CFBundleVersion", buildVersion, MACOS_INFO_PLIST);
 }
 
 function replacePlistString(content: string, key: string, value: string, filePath: string): string {

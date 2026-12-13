@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
@@ -134,6 +135,7 @@ it("sends workspace-relative PDF bytes directly to a native provider", async () 
   expect(analyze.mock.calls[0]?.[0].pdfs[0]?.base64).toBe(bytes.toString("base64"));
   expect(extract).not.toHaveBeenCalled();
   expect(result.content).toEqual(textContent("native summary"));
+  expect(getInternalToolResultContentSource(result)).toBeUndefined();
 });
 
 it("rejects paths outside the workspace", async () => {
@@ -184,14 +186,18 @@ it("resolves a producer-staged bare PDF handle", async () => {
   expect(result.details).toMatchObject({ rewrittenFrom: "file_upload" });
 });
 
-it("passes web_fetch SSRF policy to remote PDF loading", async () => {
+it("passes web_fetch SSRF policy to remote PDF loading and marks the result as network content", async () => {
   const { pdf, loadSpy } = await native({
     config: {
       ...pdfConfig(ANTHROPIC),
       tools: { web: { fetch: { ssrfPolicy: { allowRfc2544BenchmarkRange: true } } } },
     },
   });
-  await pdf.execute("pdf", { pdf: "http://198.18.0.153/doc.pdf", maxBytesMb: "0.5" });
+  const result = await pdf.execute("pdf", {
+    pdf: "http://198.18.0.153/doc.pdf",
+    maxBytesMb: "0.5",
+  });
+  expect(getInternalToolResultContentSource(result)).toBe("network");
   expect(loadSpy).toHaveBeenCalledWith(
     "http://198.18.0.153/doc.pdf",
     expect.objectContaining({
@@ -245,7 +251,8 @@ it("selects later pages and reports partial extraction to both models", async ()
   );
   const notice = "[Partial document: requested page selection limited to 2 pages.]";
   expect(contextText()).toContain(notice);
-  expect(contextText()).toContain("<<<EXTERNAL_UNTRUSTED_CONTENT");
+  expect(contextText()).toContain(`${notice}\n`);
+  expect(contextText()).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
   expect(result.content).toEqual(textContent(`${notice}\nfallback summary`));
   expect(result.details).toMatchObject({ native: false, model: OPENAI });
 });

@@ -20,7 +20,7 @@ export type StructuredInputField = {
 };
 
 type StructuredInputPlan =
-  | { kind: "form"; intro: string; fields: StructuredInputField[] }
+  | { kind: "form"; intro: string; message?: string; fields: StructuredInputField[] }
   | { kind: "url"; question: AgentHarnessUserInputQuestion };
 
 export type StructuredInputCompileResult =

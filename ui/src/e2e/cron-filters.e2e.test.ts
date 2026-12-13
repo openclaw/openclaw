@@ -152,6 +152,7 @@ suite.define(() => {
         { lastRunStatus: "ok", lastRunAtMs: Date.parse("2026-05-29T08:10:00.000Z") },
       ),
       description: "Explain the nightly digest without granting write access",
+      payload: agentPayload("# Nightly digest"),
     };
     await suite.withPage(contextOptions, async ({ page }) => {
       const gateway = await installCronGateway(
@@ -188,6 +189,11 @@ suite.define(() => {
       await page.getByText("Read-only history remains available", { exact: true }).waitFor();
       await page.locator('[data-test-id="cron-edit"]').click();
       await page.locator("fieldset.cron-editor:disabled").waitFor();
+      await page.getByText("Prompt preview", { exact: true }).click();
+      await page
+        .getByRole("region", { name: "Prompt preview" })
+        .getByRole("heading", { name: "Nightly digest" })
+        .waitFor();
       await expectCount(page, '[data-test-id="cron-submit"]', 0);
 
       const mutationMethods = new Set(["cron.add", "cron.remove", "cron.run", "cron.update"]);
@@ -410,6 +416,31 @@ suite.define(() => {
       await page.keyboard.press("Enter");
       await expectCount(page, '[data-filter="status"] .oc-menu-item:focus', 1);
       await dismissDropdownToNextTrigger(page, statusTrigger, deliveryTrigger);
+    });
+  });
+
+  it("returns from Edit to the chosen automation’s history with Back", async () => {
+    const job = cronJob("morning-digest", "Morning digest", { kind: "every", everyMs: 86_400_000 });
+    await suite.withPage(contextOptions, async ({ page }) => {
+      await installCronGateway(page, {
+        "cron.list": cronListResponseFixture(cronListResponse([job])),
+        "cron.get": job,
+        "cron.runs": cronRunsResponse([run(1, job.id, "Morning report ready")]),
+      });
+      await page.goto(`${suite.server.baseUrl}cron`);
+      await openAutomationActivity(page);
+      await openAutomation(page, job.id);
+      const historyUrl = page.url();
+      await page.locator('[data-test-id="cron-edit"]').click();
+      await page.locator("fieldset.cron-editor").waitFor();
+      await page.goBack();
+      await page.locator('.cron-page[data-view="detail"] .cron-run-entry__header').click();
+      expect(page.url()).toBe(historyUrl);
+      await page.goForward();
+      await page.locator("fieldset.cron-editor").waitFor();
+      await page.locator('[data-test-id="cron-cancel"]').click();
+      await page.locator('.cron-page[data-view="detail"]').waitFor();
+      expect(page.url()).toBe(historyUrl);
     });
   });
 

@@ -440,7 +440,7 @@ describe("session actor usage accounting", () => {
     });
   });
 
-  it("snapshots estimatedCostUsd instead of accumulating (fixes #69347)", async () => {
+  it("snapshots run billing totals without accumulating or inflating last-call context", async () => {
     const session = await usageSession();
 
     const cfg: OpenClawConfig = {
@@ -463,7 +463,16 @@ describe("session actor usage accounting", () => {
         modelUsed: "gpt-5.4",
         contextTokensUsed: 200_000,
       });
-      expect(session.read().estimatedCostUsd).toBeCloseTo(0.007725, 8);
+      const stored = session.read();
+      expect(stored).toMatchObject({
+        inputTokens: 2_000,
+        outputTokens: 500,
+        cacheRead: 1_000,
+        cacheWrite: 200,
+        totalTokens: 1_350,
+        totalTokensFresh: true,
+      });
+      expect(stored.estimatedCostUsd).toBeCloseTo(0.007725, 8);
     }
   });
 

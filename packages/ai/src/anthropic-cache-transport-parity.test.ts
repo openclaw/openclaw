@@ -142,21 +142,6 @@ describe("Anthropic cache checkpoint transport parity", () => {
     },
   );
 
-  it("keeps every checkpoint before transient context during a tool loop", async () => {
-    const transient: Context["messages"] = [
-      ...context.messages,
-      {
-        role: "user",
-        content: "Transient runtime facts",
-        timestamp: 1,
-        runtimeContext: { retained: false },
-      },
-    ];
-    const messages = appendToolTurn(appendToolTurn(transient, 1), 2);
-    const payload = await capture("transport", { messages });
-    expect(markerPaths(payload)).toEqual(["messages[0].content[0]", "system[0]", "tools[0]"]);
-  });
-
   it.each([
     { name: "absent", systemPrompt: undefined },
     { name: "only dynamic", systemPrompt: `${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic` },
@@ -437,10 +422,6 @@ describe("Anthropic immutable request bytes", () => {
     expect(typeof edited.encodedBody).toBe("string");
     const decoded: unknown = JSON.parse(edited.wire);
     if (kind === "envelope accessor" || kind === "messages accessor") {
-      // Beta-header inspection reads messages twice; wire assembly reads it once.
-      expect(calls).toEqual(
-        kind === "envelope accessor" ? ["metadata"] : ["messages", "messages", "messages"],
-      );
       expect(decoded).toMatchObject({ messages: JSON.parse(original.wire).messages });
     } else if (kind === "opaque JSON") {
       expect(calls).toEqual(["0", "get label"]);

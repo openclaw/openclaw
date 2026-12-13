@@ -55,6 +55,7 @@ import type { WorkerWorkspaceOperationCoordinator } from "./workspace-operation-
 import {
   createWorkspaceResultJournal,
   finalizeWorkspaceResultConflicts,
+  resumeWorkspaceAfterResultFailure,
   settleStagedWorkspaceResult,
 } from "./workspace-result-settlement.js";
 import { workerWorkspaceResultRef } from "./workspace-result-staging.js";
@@ -179,13 +180,6 @@ export async function reconcileWorkspaceAfterTurn(params: {
     return undefined;
   }
   const transcriptTarget = { ...params.transcriptTarget };
-  const requireCurrentPlacement = () => {
-    const currentPlacement = params.placements.preparedWorkspaceResultPlacement(params.turnClaim);
-    if (currentPlacement?.state !== "active" && currentPlacement?.state !== "draining") {
-      throw new Error("Cloud worker placement changed before workspace reconciliation");
-    }
-    return currentPlacement;
-  };
   const assertResultCurrent = () => {
     if (!params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
       throw new Error("Cloud worker workspace result lost its placement owner");
@@ -196,7 +190,10 @@ export async function reconcileWorkspaceAfterTurn(params: {
   const completed = await withSessionTranscriptHydrationCaller("workspace-result", () =>
     SessionManager.openAsync(transcriptTarget),
   );
-  const currentPlacement = requireCurrentPlacement();
+  const currentPlacement = params.placements.preparedWorkspaceResultPlacement(params.turnClaim);
+  if (currentPlacement?.state !== "active" && currentPlacement?.state !== "draining") {
+    throw new Error("Cloud worker placement changed before workspace reconciliation");
+  }
   assertResultCurrent();
   const priorWorkspaceConflict =
     currentPlacement.workspaceResultConflict ??
@@ -242,7 +239,7 @@ export async function reconcileWorkspaceAfterTurn(params: {
         throw new Error("Cloud worker workspace result lost its turn claim");
       }
       const quiescence = await params.tunnel.quiesceWorkspace(currentPlacement.remoteWorkspaceDir);
-      let resumed = false;
+      let resumeAttempted = false;
       try {
         const stagedResultRef = workerWorkspaceResultRef(
           params.turnClaim.claimId + (params.beforeTurn ? "-inputs" : ""),
@@ -354,14 +351,15 @@ export async function reconcileWorkspaceAfterTurn(params: {
               }
             : {}),
           beforeComplete: async () => {
+            resumeAttempted = true;
             await quiescence.resume();
-            resumed = true;
           },
         });
-      } finally {
-        if (!resumed) {
-          await quiescence.resume();
+      } catch (error) {
+        if (!resumeAttempted) {
+          await resumeWorkspaceAfterResultFailure(quiescence, currentPlacement.sessionId);
         }
+        throw error;
       }
     };
     await params.workspaceOperations.run(

@@ -25,7 +25,15 @@ export function CronView(props: CronProps) {
   const sidebarListsJobs = () => sectionListsItems("automations");
   return (
     <>
-      {mode() === "overview" && props.activityOpen ? (
+      {mode() === "overview" && props.unresolvedJob && props.connected && !props.listError ? (
+        <SettingsPage>
+          <BackRow {...props} />
+          <ErrorBanner error={props.error} statusError={props.statusError} />
+          <Show when={!props.error}>
+            <p role="status">{t("common.loading")}</p>
+          </Show>
+        </SettingsPage>
+      ) : mode() === "overview" && props.activityOpen ? (
         <ActivityView {...props} />
       ) : mode() === "overview" && props.listsJobs ? (
         <>
@@ -106,7 +114,7 @@ function OverviewNotices(props: CronProps) {
           {t("cron.runNotStarted.stopped")}
         </InlineAlert>
       </Show>
-      <ErrorBanner error={props.error} />
+      <ErrorBanner error={props.error} statusError={props.statusError} />
       <NoticeBanner notice={props.notice} />
     </>
   );

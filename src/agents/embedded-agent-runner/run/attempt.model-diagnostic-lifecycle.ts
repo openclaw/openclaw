@@ -3,6 +3,7 @@ import {
   modelRequestBodyState,
 } from "@openclaw/ai/internal/model-request-body";
 import { withProviderAcceptanceObserver } from "@openclaw/ai/transports";
+import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -58,6 +59,7 @@ import type {
 } from "../../../plugins/hook-types.js";
 import { captureAsyncWorkTracker } from "../../../shared/async-work-scope.js";
 import type { EmbeddedAgentEvent } from "../../embedded-agent-subscribe.shared-types.js";
+import type { ModelOutputDeltaKind } from "../../model-run-output-observers.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { log } from "../logger.js";
 import type {
@@ -77,7 +79,7 @@ export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "
   /** Request observation ended; cleanup settlement and replay admission remain separately owned. */
   onFinished?: (callId: string) => void;
   /** Each streamed non-empty text, thinking or tool-call delta; keepalives never count. */
-  onOutputDelta?: () => void;
+  onOutputDelta?: (kind: ModelOutputDeltaKind) => void;
   onTerminal?: () => void;
   onSucceeded?: (startedAt: number) => void;
   onAgentEvent?: (event: EmbeddedAgentEvent) => void | Promise<void>;
@@ -104,7 +106,7 @@ function modelContentPrivateData(modelContent: DiagnosticModelCallContent | unde
   return modelContent ? { modelContent } : undefined;
 }
 
-function isModelOutputDelta(chunk: unknown): boolean {
+function isModelOutputDelta(chunk: unknown): chunk is { type: ModelOutputDeltaKind } {
   return (
     isRecord(chunk) &&
     (chunk.type === "text_delta" ||
@@ -199,6 +201,7 @@ function dispatchModelCallHook(
 
 export function createModelLifecycle(params: {
   ctx: ModelCallDiagnosticContext;
+  modelReasoning: boolean;
   options: ModelCallStreamOptions;
   requestTimeoutMs?: number;
   createObserver: (capturePromptStats: boolean, captureByteStats: boolean) => ModelCallObserver;
@@ -210,6 +213,8 @@ export function createModelLifecycle(params: {
     runId: params.ctx.runId,
     requestId: callId,
     priority: params.ctx.priority,
+    maxRetryDelayMs: params.options?.maxRetryDelayMs,
+    timeoutMs: clampPositiveTimerTimeoutMs(params.options?.timeoutMs),
     onRateLimitWait: (retryAt: number) => {
       const delayMs = Math.max(0, retryAt - Date.now());
       reportStatus({
@@ -389,7 +394,7 @@ export function createModelLifecycle(params: {
   signal?.addEventListener("abort", clearWait, { once: true });
   function emitModelCallEnded(failure: { error: unknown } | undefined): void {
     const { ownerGeneration, config } = params.ctx;
-    if (observer.state.reasoningSuppressed) {
+    if (observer.state.reasoningSuppressed && !params.modelReasoning) {
       const warning = recordReasoningSuppressedDiagnostic(
         {
           sessionKey: eventBase.sessionKey,
@@ -535,7 +540,7 @@ export function createModelLifecycle(params: {
       observer.observeResponseChunk(startedAt, chunk);
       reportStreamProgress(observer.state.terminalEventEmitted ? undefined : callId);
       if (params.ctx.onOutputDelta && isModelOutputDelta(chunk)) {
-        params.ctx.onOutputDelta();
+        params.ctx.onOutputDelta(chunk.type);
       }
     },
     emitCompleted() {

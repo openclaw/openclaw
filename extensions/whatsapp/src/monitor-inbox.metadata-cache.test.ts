@@ -15,6 +15,7 @@ import {
   getSock,
   settleInboundWork,
   startInboxMonitor,
+  waitForInboundWorkDrained,
   waitForMessageCalls,
   type InboxMonitorOptions,
   type InboxOnMessage,
@@ -56,14 +57,17 @@ describe("web monitor inbox metadata cache", () => {
     const { listener } = await startInboxMonitor(onMessage as InboxOnMessage);
     sock.groupMetadata.mockRejectedValueOnce(new Error("group metadata unavailable"));
 
-    emitText(sock, nextMessageId("group-no-facts"));
+    try {
+      emitText(sock, nextMessageId("group-no-facts"));
+      await waitForInboundWorkDrained();
 
-    await waitForMessageCalls(onMessage, 1);
-    const inbound = inboundMessage(onMessage);
-    expect(inbound.admission?.conversation.kind).toBe("group");
-    expect(inbound.group).toBeUndefined();
-
-    await listener.close();
+      expect(onMessage).toHaveBeenCalledTimes(1);
+      const inbound = inboundMessage(onMessage);
+      expect(inbound.admission?.conversation.kind).toBe("group");
+      expect(inbound.group).toBeUndefined();
+    } finally {
+      await listener.close();
+    }
   });
 
   it("bounds hydrated group metadata and serves reconnects after live fetch failures", async () => {

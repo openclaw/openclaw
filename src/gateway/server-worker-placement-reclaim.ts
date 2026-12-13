@@ -119,7 +119,7 @@ export function createGatewayWorkerPlacementReclaimBarriers(
       assertCancellationCurrent = assertCurrent,
       pendingSettlement?: Promise<unknown>,
     ) => {
-      const reason = createAgentRunDirectAbortError();
+      const reason = createAgentRunDirectAbortError("placement-reclaim");
       assertCurrent();
       closeWorkAdmissions(reason);
       let released: Promise<void> | undefined;
@@ -265,7 +265,7 @@ export function createGatewayWorkerPlacementReclaimBarriers(
     const release = closeSessionControllerAdmission({
       scope: target.storePath,
       identities: lifecycleIdentities,
-      reason: createAgentRunDirectAbortError(),
+      reason: createAgentRunDirectAbortError("placement-reclaim"),
     });
     try {
       const cancelRunningWork =

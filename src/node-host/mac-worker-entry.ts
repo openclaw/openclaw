@@ -12,6 +12,7 @@ import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import { withCliPluginInvocation } from "../cli/run-main-plugin-cache.js";
 import { withCliProcessScope } from "../cli/runtime-cleanup-scope.js";
 import { closeCliResources } from "../cli/runtime-cleanup.js";
+import { installDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
 import { normalizeEnv } from "../infra/env.js";
 import { isMainModule } from "../infra/is-main.js";
 import { ensureOpenClawExecMarkerOnProcess } from "../infra/openclaw-exec-env.js";
@@ -83,6 +84,9 @@ async function runMacNodeWorkerEntry(argv: string[] = process.argv): Promise<voi
 }
 
 if (isMainModule({ currentFile: fileURLToPath(import.meta.url) })) {
+  // Like the CLI's `node worker`, release SQLite handles after each read. The
+  // app can stay open while a Gateway update needs exclusive state access.
+  installDatabaseProcessRole("cli-oneshot");
   // This sealed entry bypasses runMain. Give its registrations and plugin
   // children the same explicit executable lifetime, including failed startup.
   await runCliWithExitFinalization({

@@ -66,6 +66,17 @@ export function readComposerSkillReferences(
   );
 }
 
+export function transcriptSkillReferences(
+  markdown: string | null,
+  commands?: readonly SlashCommandDef[],
+) {
+  return markdown && commands?.length
+    ? readComposerSkillReferences(markdown, undefined, commands).map(
+        ({ start, end, label }) => [markdown.slice(start, end), label] as const,
+      )
+    : undefined;
+}
+
 /** Native drafts need only prove absence. Leave any possible reference (even an
  * unknown name) to the parser, since the caret or catalog may admit it later. */
 export function createNativeSkillProbe(

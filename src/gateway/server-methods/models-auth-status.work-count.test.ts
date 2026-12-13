@@ -148,7 +148,7 @@ it("does not let retained configs keep retired auth generations alive", async ()
 
 it("serves repeated Models page loads from one auth and usage refresh per provider set", async () => {
   // The page reads models.authStatus (refreshable credentials) and usage.status
-  // (every usage provider) together; #174741 made each read evict the other's refresh.
+  // (every usage provider) together. Neither read should evict the other's refresh.
   const loadPage = async () => {
     const auth = createOptions("models.authStatus");
     const usage = createOptions("usage.status");

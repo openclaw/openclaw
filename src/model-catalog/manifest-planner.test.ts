@@ -66,6 +66,31 @@ describe("manifest model catalog planner", () => {
     ]);
   });
 
+  it("keeps bundled choices only when the hosted window is unchanged and has no new budget", () => {
+    const contextWindows = [
+      { id: "small", label: "Small", contextWindow: 32_000 },
+      { id: "large", label: "Large", contextWindow: 96_000 },
+    ];
+    const models = ["capped", "changed", "unchanged"].map((id) => ({
+      id,
+      contextWindow: 96_000,
+      contextWindows,
+      contextWindowDefault: "small",
+    }));
+    const { rows } = planRows({
+      registry: catalog("host", { models }),
+      resolveRemoteProvider: () => ({
+        models: [
+          { id: "capped", contextWindow: 96_000, contextTokens: 16_000 },
+          { id: "changed", contextWindow: 64_000 },
+          { id: "unchanged", contextWindow: 96_000 },
+        ],
+      }),
+    });
+    expect(rows.map((row) => row.contextWindowDefault)).toEqual([undefined, undefined, "small"]);
+    expect(rows[2]?.contextWindows).toEqual(contextWindows);
+  });
+
   it("fills thinking and compat facts a hosted row omits from the bundled row", () => {
     const rows = planRows({
       registry: catalog("host", {
@@ -193,7 +218,7 @@ describe("manifest model catalog planner", () => {
     );
   });
 
-  // #73876: OpenRouter's org slug must resolve to the direct provider.
+  // OpenRouter's org slug must resolve to the direct provider.
   it("normalizes Moonshot aliases and scopes requested merge keys through refreshes", () => {
     const model = { id: "kimi-k2.6" };
     const alias = {

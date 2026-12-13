@@ -199,8 +199,10 @@ describe("Sessions archive outcome lifetime", () => {
       const successor = { ...target, sessionId: "successor-session", label: "Replacement work" };
       const fixture = await setup(target, true);
       const { page, pending, started, patches, gateway } = fixture;
+      page.querySelector<HTMLButtonElement>(".sessions-select")!.click();
+      await page.updateComplete;
       const checkbox = () =>
-        page.querySelector<HTMLInputElement>(`input[aria-label="Select session: ${target.key}"]`)!;
+        page.querySelector<HTMLInputElement>('.session-row input[type="checkbox"]')!;
       checkbox().click();
       await page.updateComplete;
       const completion = page.patchSession(
@@ -517,7 +519,7 @@ describe("sessions command outcomes", () => {
 
     expect(page.result?.sessions[0]?.hiddenFromInvolvingMe).toBe(true);
     const refreshCalls = refreshList.mock.calls.length;
-    page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click();
+    page.querySelector<HTMLButtonElement>(".sessions-toolbar__refresh")!.click();
     await waitForFast(() => {
       expect(refreshList).toHaveBeenCalledTimes(refreshCalls + 1);
       expect(page.querySelector('[role="alert"]')).toBeNull();
@@ -563,7 +565,7 @@ describe("sessions command outcomes", () => {
     );
 
     refreshFails = false;
-    page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click();
+    page.querySelector<HTMLButtonElement>(".sessions-toolbar__refresh")!.click();
     await waitForFast(() => expect(page.querySelector('[role="alert"]')).toBeNull());
   });
 });

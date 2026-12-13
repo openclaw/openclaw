@@ -4,13 +4,21 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runtimeProcessEntrypoints } from "../../src/infra/runtime-process-entrypoints.ts";
+import { createCompactModuleLabelsPlugin } from "./compact-module-labels.mts";
 import { createFsSafeWindowsHelperAssetPlugin } from "./fs-safe-windows-helper-asset.mts";
 import { createManagedHandoffBuildConfigs } from "./managed-handoff-build-config.mts";
 import { vitestWorkerRuntimeAssets } from "./package-root-modules.mts";
+import { createPackageRuntimeUrlBuildPlugin } from "./package-runtime-url-build-plugin.mts";
 import { createPublicSessionCardAssetsPlugin } from "./public-session-card-assets.mts";
-import { createPublicSessionLocalesPlugin } from "./public-session-locales.mts";
+import {
+  createPublicSessionLocalesLoader,
+  createPublicSessionLocalesPlugin,
+} from "./public-session-locales.mts";
 import { runtimeProcessBuildEntries } from "./runtime-process-build-entries.mts";
 import {
+  getSharedRuntimeProcessMinify,
+  getStandaloneRuntimeProcessBundledDependencies,
+  getStandaloneRuntimeProcessMinify,
   getStandaloneRuntimeProcessOutputOptions,
   sharedRuntimeChunkFileNames,
   sharedRuntimeProcessBuildEntries,
@@ -20,6 +28,7 @@ import {
 import { createSqliteSchemaAssetsPlugin } from "./sqlite-schema-assets.mts";
 import { createStateSchemaInlinePlugin } from "./state-schema-inline-plugin.mts";
 import { isCiLikeEnv } from "./vitest-local-scheduling.mts";
+import { batchVitestWork, sendVitestWork } from "./vitest-work-progress.mts";
 import {
   hashVitestWorkerArtifact,
   verifyVitestWorkerArtifacts,
@@ -44,6 +53,7 @@ const require = createRequire(import.meta.url);
 async function compileVitestWorkerArtifacts(
   directory: string,
   preset: VitestWorkerPreset,
+  onProgress?: () => void,
 ): Promise<void> {
   const started = performance.now();
   const reportPhase = (phase: string) => {
@@ -54,7 +64,7 @@ async function compileVitestWorkerArtifacts(
   const cache = useVitestWorkerCache(process.env, process.execArgv)
     ? await (
         await import("./vitest-worker-cache.mts")
-      ).createVitestWorkerCache(root, directory, preset)
+      ).createVitestWorkerCache(root, directory, preset, onProgress)
     : undefined;
   const restored = await cache?.restore();
   if (cache) {
@@ -113,7 +123,8 @@ async function compileVitestWorkerArtifacts(
       return;
     }
     if (fs.statSync(filename).isFile()) {
-      inputs[filename] ??= hashVitestWorkerArtifact(fs.readFileSync(filename));
+      inputs[filename] = hashVitestWorkerArtifact(fs.readFileSync(filename));
+      onProgress?.();
     }
   };
   for (const name of [
@@ -143,6 +154,7 @@ async function compileVitestWorkerArtifacts(
       ? [
           "scripts/lib/vitest-batch-runner.mts",
           "scripts/test-projects.mts",
+          "scripts/ci-failed-tests.mts",
           "scripts/ci-refit-test-timings.mts",
         ]
       : preset === "runtime"
@@ -161,11 +173,16 @@ async function compileVitestWorkerArtifacts(
     !id.startsWith("@openclaw/fs-safe/") &&
     id !== "@openclaw/proc-safe" &&
     !id.startsWith("@openclaw/proc-safe/");
+  const shouldBundleWorkerDependency = (id: string) =>
+    shouldBundleWorkspaceDependency(id) || shouldBundleRuntimeSqliteDependency(id);
+  const shouldBundleRuntimeDependency = (id: string) =>
+    shouldBundleWorkerDependency(id) || id === "zod" || id.startsWith("zod/");
+  const loadLocales = createPublicSessionLocalesLoader(root);
   const createInputPlugins = (outputPrefix: string) => {
     const schemaPlugin = createStateSchemaInlinePlugin(root);
     return [
       createPublicSessionCardAssetsPlugin(root, recordInput),
-      createPublicSessionLocalesPlugin(root, recordInput),
+      createPublicSessionLocalesPlugin(root, recordInput, loadLocales),
       createSqliteSchemaAssetsPlugin(root, recordInput),
       {
         ...schemaPlugin,
@@ -204,6 +221,7 @@ async function compileVitestWorkerArtifacts(
             outputs[outputPrefix + name] = hashVitestWorkerArtifact(
               output.type === "chunk" ? output.code : Buffer.from(output.source),
             );
+            onProgress?.();
           }
         },
       },
@@ -221,6 +239,10 @@ async function compileVitestWorkerArtifacts(
     ].map((workerEntry) =>
       path.normalize(fs.realpathSync(path.join(root, workerEntry.sourceModulePath))),
     ),
+  );
+  // The private handoff fixture also loads configured plugins from the source host.
+  sourceHostWorkerEntries.add(
+    path.normalize(fs.realpathSync(path.join(root, "src/cli/daemon-cli.ts"))),
   );
   const fixtureModuleBoundaries = new Map([
     [path.join(root, "src/daemon/service.ts"), "triage-maintenance/service.js"],
@@ -252,9 +274,8 @@ async function compileVitestWorkerArtifacts(
     clean: false,
     outExtensions: () => ({ js: ".js" }),
     deps: {
-      // Runtime entries share bundled query builders; other root dependencies stay external.
-      alwaysBundle: (id) =>
-        shouldBundleWorkspaceDependency(id) || shouldBundleRuntimeSqliteDependency(id),
+      alwaysBundle:
+        preset === "tooling" ? shouldBundleWorkerDependency : shouldBundleRuntimeDependency,
       // Installed tooling resolves native bindings and assets from its own package directory.
       neverBundle: [/^(?:vitest|vite|tsdown|rolldown|esbuild|typescript)(?:\/|$)/u],
     },
@@ -352,6 +373,25 @@ async function compileVitestWorkerArtifacts(
         },
       },
       {
+        name: "openclaw:fs-safe-fixture-state",
+        resolveId: {
+          filter: { id: /^\.\/(?:native-config|test-hooks)\.js$/u },
+          handler(id, importer) {
+            if (!importer) {
+              return null;
+            }
+            const dependency = path.resolve(path.dirname(importer), id);
+            if (
+              path.dirname(dependency) !== path.dirname(require.resolve("@openclaw/fs-safe/config"))
+            ) {
+              return null;
+            }
+            recordInput(dependency);
+            return { id: pathToFileURL(dependency).href, external: "absolute" };
+          },
+        },
+      },
+      {
         name: "openclaw:quickjs-package-boundary",
         resolveId(id, importer) {
           if (
@@ -400,15 +440,42 @@ async function compileVitestWorkerArtifacts(
     ],
   };
   const compileShared = async () => {
-    await build({ ...config, outputOptions: { chunkFileNames: sharedRuntimeChunkFileNames } });
+    await build({
+      ...config,
+      ...(preset === "tooling"
+        ? {}
+        : {
+            minify: getSharedRuntimeProcessMinify(),
+            plugins: [createCompactModuleLabelsPlugin(), config.plugins],
+          }),
+      outputOptions: { chunkFileNames: sharedRuntimeChunkFileNames },
+    });
     reportPhase("shared entries compiled");
     if (preset === "tooling") {
       return;
     }
     for (const group of standaloneRuntimeProcessBuildGroups(entry)) {
+      const bundledDependencies = getStandaloneRuntimeProcessBundledDependencies(
+        Object.keys(group),
+      );
       await build({
         ...config,
         entry: group,
+        minify: getStandaloneRuntimeProcessMinify(Object.keys(group)[0]!),
+        deps: {
+          ...config.deps,
+          alwaysBundle: (id) =>
+            shouldBundleRuntimeDependency(id) ||
+            bundledDependencies.some(
+              (packageName) => id === packageName || id.startsWith(`${packageName}/`),
+            ),
+        },
+        plugins: [
+          config.plugins,
+          ...(bundledDependencies.includes("@openclaw/fs-safe")
+            ? [createPackageRuntimeUrlBuildPlugin("@openclaw/fs-safe")]
+            : []),
+        ],
         outputOptions: getStandaloneRuntimeProcessOutputOptions(Object.keys(group)[0]!),
       });
     }
@@ -441,6 +508,7 @@ async function compileVitestWorkerArtifacts(
       root,
       // Load hooks forward the complete original namespaces through query imports.
       unbundle: true,
+      deps: { ...config.deps, alwaysBundle: shouldBundleWorkerDependency },
       treeshake: false,
       inputOptions: { preserveEntrySignatures: "strict" },
       outputOptions: { entryFileNames: "[name].js", chunkFileNames: "[name].js" },
@@ -518,7 +586,9 @@ async function compileVitestWorkerArtifacts(
     // Output paths stay relative to dist, including package-root runtime assets.
     outputs[path.relative(outDir, destination).replaceAll("\\", "/")] = hash;
   }
-  const manifest = await prepareVitestWorkerManifest(directory, inputs, outputs, started);
+  const manifest = await prepareVitestWorkerManifest(directory, inputs, outputs, started, {
+    onProgress,
+  });
   reportPhase("compiler outputs verified");
   if (cache) {
     manifest.cacheSignature = await cache.seal(manifest);
@@ -535,7 +605,11 @@ async function prepareVitestWorkerManifest(
   inputs: Record<string, string>,
   outputs: Record<string, string>,
   started: number,
-  { restored = false, cacheSignature }: { restored?: boolean; cacheSignature?: string } = {},
+  {
+    restored = false,
+    cacheSignature,
+    onProgress,
+  }: { restored?: boolean; cacheSignature?: string; onProgress?: () => void } = {},
 ): Promise<VitestWorkerManifest> {
   const outDir = path.join(directory, "dist");
   const buildInfo = `${JSON.stringify(resolveVitestWorkerBuildInfo(root), null, 2)}\n`;
@@ -557,13 +631,14 @@ async function prepareVitestWorkerManifest(
   // Restoration verified these bytes before transferring exclusive ownership.
   // The borrower boundary still verifies the refreshed manifest before lending.
   if (!restored) {
-    await verifyVitestWorkerArtifacts(directory, manifest);
+    await verifyVitestWorkerArtifacts(directory, manifest, { onVerified: onProgress });
   }
   manifest.durationMs = performance.now() - started;
   return manifest;
 }
 
 if (import.meta.main) {
+  const progress = process.connected ? batchVitestWork(sendVitestWork) : undefined;
   try {
     const preset =
       process.argv[3] === "--preset=tooling"
@@ -581,9 +656,11 @@ if (import.meta.main) {
     ) {
       throw new Error("Compiled subprocess compiler requires a fresh invocation directory");
     }
-    await compileVitestWorkerArtifacts(directory, preset);
+    await compileVitestWorkerArtifacts(directory, preset, progress?.record);
   } catch (error) {
     console.error(error);
     process.exitCode = 1;
+  } finally {
+    progress?.stop();
   }
 }

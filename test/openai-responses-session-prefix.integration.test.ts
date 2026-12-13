@@ -5,10 +5,6 @@ import { configureAiTransportHost, getAiTransportHost } from "../packages/ai/src
 import { makeProviderModel } from "../packages/ai/src/providers/provider-model.test-support.js";
 import { cleanupSessionResources } from "../packages/ai/src/session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "../packages/ai/src/transports/openai-responses-client.js";
-import {
-  buildOpenAIResponsesReasoningReplayMetadata,
-  captureOpenAIResponsesCompaction,
-} from "../packages/ai/src/transports/openai-responses-compaction-replay.js";
 import type { SdkResponse } from "../packages/ai/src/transports/openai-responses-sdk.test-support.js";
 import {
   completedResponse,
@@ -78,9 +74,7 @@ async function createSession() {
   const registry = ModelRegistry.inMemory(auth);
   const coreStream = createOpenAITextVerbosityWrapper(
     createOpenAIFastModeWrapper(
-      createOpenAIResponsesContextManagementWrapper(createOpenAIResponsesTransportStreamFn(), {
-        responsesServerCompaction: false,
-      }),
+      createOpenAIResponsesContextManagementWrapper(createOpenAIResponsesTransportStreamFn()),
     ),
     "low",
   );
@@ -131,16 +125,7 @@ async function createSession() {
   });
   assert(stream);
   session.agent.streamFn = stream;
-  const checkpoint = assistant([]);
-  captureOpenAIResponsesCompaction(
-    checkpoint,
-    { type: "compaction", encrypted_content: "synthetic checkpoint" },
-    0,
-    model,
-    buildOpenAIResponsesReasoningReplayMetadata(model, { sessionId: manager.getSessionId() }),
-  );
   const history: Context["messages"] = [
-    checkpoint,
     userMessage("retained question"),
     assistant([{ type: "toolCall", id: "call_read", name: "read", arguments: {} }]),
     toolResult(retainedOutput, "call_read"),

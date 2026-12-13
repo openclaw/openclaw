@@ -17,6 +17,16 @@ import { useSqliteSchemaTestFixture } from "./sqlite-schema-facts.test-support.j
 describe("connection-local SQLite physical cache facts", () => {
   const { tempDirs, openDatabase } = useSqliteSchemaTestFixture();
 
+  it("preserves the catalog for an optimize preview and publishes the table created by ANALYZE", () => {
+    const database = openDatabase();
+    const catalog = getAdmittedSqliteSchemaFacts(database);
+    database.prepare("PRAGMA main.optimize(0x10003)").all();
+    expect(getAdmittedSqliteSchemaFacts(database)?.admissionId).toBe(catalog?.admissionId);
+
+    database.exec("ANALYZE main");
+    expect(getAdmittedSqliteSchemaFacts(database)?.tables.has("sqlite_stat1")).toBe(true);
+  });
+
   it("retries first publication after capture and acknowledgement failures", () => {
     const filename = path.join(tempDirs.make("sqlite-first-publication-"), "state.sqlite");
     const database = openDatabase(undefined, false, filename);

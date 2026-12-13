@@ -7,11 +7,13 @@ import {
 } from "../../packages/gateway-protocol/src/index.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { captureMemoryExactSessionReader } from "../config/sessions/session-accessor.memory-exact-read.js";
+import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toAgentStoreSessionKey } from "../routing/session-key.js";
 import type { SessionOperatorScope } from "../shared/session-method-scopes-base.js";
 import { readParticipantPublicationAuthority } from "./github-publication-participation.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
 import {
   authenticatedProfileUnavailableError,
@@ -105,7 +107,7 @@ export function prepareSessionMutationAuthorizationRequest(
       : {}),
   };
   params.preparedProfiles?.readCurrent();
-  if (params.method === "chat.send") {
+  if (params.method === "chat.send" || params.method === "chat.videoUpload") {
     const normalized = resolveChatSendAuthorizationParams(
       params.context.getRuntimeConfig(),
       params.requestParams,
@@ -187,6 +189,10 @@ export function prepareSessionMutationAuthorizationRequest(
         // Restoring a removed workspace is the same creator-or-admin action as unarchiving.
         params.method === "worktrees.restore",
       ownerAction: requiresCommunicationAuthority ? "change communication settings" : undefined,
+      ownerRefusalMessage:
+        params.method === "worktrees.restore"
+          ? operatorRefusalText("workspace-not-owned", "restore this workspace")
+          : undefined,
     },
   };
 }
@@ -238,9 +244,13 @@ export function resolveOwnSessionProfileAuthorization(params: {
 
 export function sessionMutationTargetChanged(method: string, sessionKey: string) {
   return new SessionMutationAuthorizationChangedError(
-    errorShape(ErrorCodes.INVALID_REQUEST, `session changed before ${method}; retry the request`, {
-      details: { code: "SESSION_MUTATION_AUTHORIZATION_CHANGED", method, sessionKey },
-    }),
+    errorShape(
+      ErrorCodes.INVALID_REQUEST,
+      `session changed before ${method}; ${method === "sessions.dispatch" ? "retry dispatch" : "retry the request"}`,
+      {
+        details: { code: "SESSION_MUTATION_AUTHORIZATION_CHANGED", method, sessionKey },
+      },
+    ),
   );
 }
 
@@ -253,7 +263,8 @@ export function expectedSessionMutationTargetError(
     (!target ||
       target.agentId !== expected.agentId ||
       target.canonicalKey !== expected.sessionKey ||
-      target.storePath !== expected.storePath ||
+      (target.storePath !== expected.storePath &&
+        !sameSessionTranscriptStorePath(target.readSource?.path, expected.storePath)) ||
       target.entry.sessionId?.trim() !== expected.sessionId)
     ? sessionMutationTargetChanged(method, expected.sessionKey).error
     : null;

@@ -50,15 +50,12 @@ A watcher is a session that holds a cursor (`session_watch_cursors`) on a target
 
 - **Implicit (spawn edges).** When a session spawns a sub-agent or ACP child, the parent's cursor is seeded automatically at the child's spawn version. Parents never subscribe manually.
 - **Ambient groups.** Under `session.groupScope: "per-group"`, the agent's main session watches its isolated group, room, and channel sessions after their first human turn. This is independent of `session.dmScope`. Routing a room into main needs no watch, because it already shares the main conversation.
-- **Explicit (`sessions_send watch: true`).** A coordinator with normal status visibility can watch a non-spawned target. Pass `watch: true` on `sessions_send`. A per-agent `tools.agentToAgent.send` rule alone does not grant watch access to otherwise hidden sessions. After the send dispatches successfully, the sender is registered as a watcher of the session that actually received the message. Registration starts at the target's current state version — prior history never produces notices. The tool result reports `watched: true|false` when the parameter was set.
 
 Both watcher and target must have valid agent-qualified session keys. An explicitly
 selected target agent must agree with the target key. Raw keys such as `global`
 are ambiguous across agents: their owner-scoped durable log and `changesSince`
-remain available, but proactive watches are refused. `sessions_send watch: true`
-reports `watched: false` with an explanation for these targets without turning an
-accepted send into a failed send. Registry-owned child completion is independent
-of a proactive state watch.
+remain available, but proactive watches are refused. Registry-owned child completion
+is independent of a proactive state watch.
 
 A watch also records its watcher's physical store. Changing `session.store` does
 not transfer its queued notices to another conversation with the same key. Older

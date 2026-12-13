@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
 import { onceMessage } from "../../test/helpers/gateway-websocket.js";
 import { createAcpMeta } from "../acp/runtime/session-meta-lifecycle.test-support.js";
 import { writeAcpSessionMetaForMigration } from "../acp/runtime/session-meta.js";
@@ -126,6 +127,7 @@ it.each([false, true])(
     try {
       await started.server.startupSettled;
       await preparation;
+      await waitForGatewayStartup(started.port);
       expect((await fetch(`http://127.0.0.1:${started.port}/readyz`)).status).toBe(200);
       expect(readAgentDatabaseAdmissionRefusal("main", { env })).toBeUndefined();
       expect(readAgentDatabaseAdmissionRefusal("b", { env })).toMatchObject({

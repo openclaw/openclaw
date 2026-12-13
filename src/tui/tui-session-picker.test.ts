@@ -1,21 +1,28 @@
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { FilterableSelectList } from "./components/filterable-select-list.js";
+import { SearchableSelectList } from "./components/searchable-select-list.js";
 import {
   createTuiCommandHandlersHarness,
   firstMockArg,
 } from "./tui-command-handlers-test-support.js";
 import { buildSessionChoices, resolveResumeSession } from "./tui-session-picker.js";
 
-it("cancels the session picker before the session list arrives", async () => {
-  const held = createDeferred<unknown>();
-  const h = createTuiCommandHandlersHarness({ listSessions: vi.fn(() => held.promise) });
-  const pending = h.openSessionSelector();
+it.each(["sessions", "agents"])("cancels /%s before its list arrives", async (command) => {
+  const held = createDeferred<boolean>();
+  const h = createTuiCommandHandlersHarness({
+    listSessions: vi.fn(() =>
+      held.promise.then(() => ({ sessions: [{ key: "agent:main:late" }] })),
+    ),
+    refreshAgents: vi.fn(() => held.promise),
+    agents: [{ id: "late" }],
+  });
+  const pending = h.handleCommand(`/${command}`);
   const picker = firstMockArg(h.openOverlay, "openOverlay");
-  assert.instanceOf(picker, FilterableSelectList);
+  assert(picker instanceof FilterableSelectList || picker instanceof SearchableSelectList);
   picker.handleInput("\x1b");
   expect(h.closeOverlay).toHaveBeenCalledExactlyOnceWith(h.overlayHandle);
-  held.resolve({ sessions: [{ key: "agent:main:late" }] });
+  held.resolve(true);
   await pending;
   expect(h.openOverlay).toHaveBeenCalledOnce();
   expect(picker.render(80).join("\n")).not.toContain("late");

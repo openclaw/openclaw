@@ -81,6 +81,17 @@ const failedDelivery = () =>
     ],
   ]);
 
+it("keeps Markdown links out of async question announcement regions", () => {
+  draw({
+    itemId: "markdown-title",
+    questions: [{ title: "Use [docs](https://example.test/docs)?" }],
+  });
+  const regions = liveRegions();
+  expect(regions).toHaveLength(1);
+  expect(regions[0]!.textContent).toContain("Use [docs](https://example.test/docs)?");
+  expect(regions[0]!.querySelector("a, button, input")).toBeNull();
+});
+
 it("keeps delivery status and error announced while Retry stays out of every live region", () => {
   draw(twoQuestions, { delivery: failedDelivery(), retry: vi.fn() });
 

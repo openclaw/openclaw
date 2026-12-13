@@ -575,6 +575,31 @@ describe("node worker transfer client", () => {
     },
   );
 
+  it("reports the declared workspace upload size when HTTP 413 has no transfer limit code", async () => {
+    const { root, workspaceDir, upload, download } = fixture("untyped-limit");
+    const { rawManifest, manifestRef } = manifestFixture();
+    const content = Buffer.from("worker result\n");
+    await writeManifest(root, rawManifest);
+    await fs.mkdir(workspaceDir);
+    await fs.writeFile(path.join(workspaceDir, "result.txt"), content);
+    let declaredBytes: string | undefined;
+    await using gateway = await serveTransfer(
+      createHttpServer((req, res) => {
+        declaredBytes = req.headers["content-length"];
+        res.writeHead(413).end("opaque response detail");
+      }),
+    );
+
+    await expect(download(gateway.gatewayUrl, manifestRef)).rejects.toThrow(
+      /^workspace-transfer-failed: gateway returned 413$/u,
+    );
+    const failure = await upload(gateway.gatewayUrl, manifestRef).catch((error: unknown) => error);
+    expect(Number(declaredBytes)).toBeGreaterThan(content.byteLength);
+    expect(failure).toMatchObject({
+      message: `workspace-transfer-failed: HTTP 413 for workspace upload (${declaredBytes} bytes declared). Check request body size limits along the upload route.`,
+    });
+  });
+
   it("uploads the captured snapshot when the live workspace changes before transmission", async () => {
     const { workspaceDir, download, upload } = fixture("snapshot");
     const workspaceFile = path.join(workspaceDir, "result.txt");

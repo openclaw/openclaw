@@ -97,6 +97,9 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .option("--wrapper <path>", "Executable wrapper for generated service ProgramArguments")
     .option("--allow-unconfigured", "Allow the service to start without gateway.mode=local")
     .option("--force", "Reinstall if already installed (may restart a running Gateway)", false)
+    .addOption(
+      new Option("--stage-only", "Refresh installed service files without starting").hideHelp(),
+    )
     .option("--json", "Output JSON", false)
     .addOption(updateExecutorOption())
     .action(async (cmdOpts, command) => {

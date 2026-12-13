@@ -310,6 +310,108 @@ it.each([false, true])(
   },
 );
 
+it.each([false, true])(
+  "recovers mid-turn 401 auth errors for refreshable stored OAuth profiles (refresh fails: %s)",
+  async (refreshFails) => {
+    const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-auth-controller-"));
+    onTestFinished(() => fs.rm(agentDir, { recursive: true, force: true }));
+    harness.models.runtime.provider = "google";
+    const profileId = "google:default";
+    const auth = {
+      apiKey: "synthetic-old-oauth-access",
+      mode: "oauth",
+      profileId,
+      source: "profile",
+    };
+    const authStore: AuthProfileStore = {
+      version: 1,
+      profiles: {
+        [profileId]: {
+          type: "oauth",
+          provider: "google",
+          access: "synthetic-old-oauth-access",
+          refresh: "synthetic-refresh-grant",
+          expires: Date.now() - 1000,
+        },
+      },
+    };
+    saveAuthProfileStore(authStore, agentDir);
+    mocks.getApiKeyForModelCore.mockResolvedValueOnce(auth).mockImplementation(async (params) => {
+      expect(params).toMatchObject({
+        profileId,
+        forceRefresh: true,
+        lockedProfile: true,
+      });
+      if (refreshFails) {
+        throw new Error("synthetic oauth refresh failure");
+      }
+      return { ...auth, apiKey: "synthetic-renewed-oauth-access" };
+    });
+    const controller = createController({
+      agentDir,
+      provider: "google",
+      profileCandidates: [profileId],
+      authStore,
+      fallbackConfigured: true,
+    });
+    onTestFinished(() => controller.close());
+    await controller.initializeAuthProfile();
+    expect(harness.runtimeAuthState).toBeNull();
+    const error =
+      'Google Interactions API error HTTP 401: {"error":{"code":401,"message":"Request had invalid authentication credentials.","status":"UNAUTHENTICATED"}}';
+    await expect(controller.maybeRefreshRuntimeAuthForAuthError(error, false)).resolves.toBe(
+      !refreshFails,
+    );
+    expect(setRuntimeApiKey).toHaveBeenLastCalledWith(
+      "google",
+      refreshFails ? "synthetic-old-oauth-access" : "synthetic-renewed-oauth-access",
+    );
+    // Bounded 1-shot retry: a second 401 after refresh does not refresh again.
+    await expect(controller.maybeRefreshRuntimeAuthForAuthError(error, true)).resolves.toBe(false);
+    expect(mocks.getApiKeyForModelCore).toHaveBeenCalledTimes(2);
+    expect(harness.lastProfileId).toBe(profileId);
+  },
+);
+
+it("does not force-refresh a stored OAuth profile without a refreshable grant", async () => {
+  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-auth-controller-"));
+  onTestFinished(() => fs.rm(agentDir, { recursive: true, force: true }));
+  harness.models.runtime.provider = "google";
+  const profileId = "google:no-refresh";
+  const authStore: AuthProfileStore = {
+    version: 1,
+    profiles: {
+      [profileId]: {
+        type: "oauth",
+        provider: "google",
+        access: "synthetic-oauth-access",
+        refresh: "synthetic-expired-refresh-grant",
+        refreshExpiresAt: Date.now() - 1000,
+        expires: Date.now() - 1000,
+      },
+    },
+  };
+  saveAuthProfileStore(authStore, agentDir);
+  mocks.getApiKeyForModelCore.mockResolvedValue({
+    apiKey: "synthetic-oauth-access",
+    mode: "oauth",
+    profileId,
+    source: "profile",
+  });
+  const controller = createController({
+    agentDir,
+    provider: "google",
+    profileCandidates: [profileId],
+    authStore,
+  });
+  onTestFinished(() => controller.close());
+  await controller.initializeAuthProfile();
+  await expect(
+    controller.maybeRefreshRuntimeAuthForAuthError("HTTP 401 UNAUTHENTICATED", false),
+  ).resolves.toBe(false);
+  expect(mocks.getApiKeyForModelCore).toHaveBeenCalledOnce();
+});
+
 it.each([
   ["openai", "api-key", undefined, "401 token_expired"],
   ["openai", "oauth", undefined, "401 token_expired"],
@@ -711,6 +813,24 @@ it.each(["billing", "auth_permanent"] as const)(
     });
   },
 );
+
+it("refuses a billing-cooled profile with its stored reason when no fallback is configured", async () => {
+  const profileId = "custom-openai:paid";
+  const controller = createController({
+    profileCandidates: [profileId],
+    authStore: {
+      version: 1,
+      profiles: { [profileId]: keyProfile("unused-key") },
+      usageStats: {
+        [profileId]: { cooldownUntil: Date.now() + 60_000, cooldownReason: "billing" },
+      },
+    },
+  });
+
+  const error = await controller.initializeAuthProfile().catch((err: unknown) => err);
+
+  expect(error).toMatchObject({ reason: "billing", code: "auth_profile_cooldown", profileId });
+});
 
 it("preserves selected-profile identity through auth exhaustion bookkeeping", async () => {
   mocks.getApiKeyForModelCore.mockRejectedValue(

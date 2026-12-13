@@ -1,5 +1,6 @@
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import type { SandboxContext } from "openclaw/plugin-sdk/sandbox";
+import type { CodexAppServerClient } from "../client.js";
 import type { CodexNativeProcessClient } from "../native-process-authority.js";
 import type { JsonObject, JsonValue } from "../protocol.js";
 import type { SandboxChild, SandboxChildOwner } from "./sandbox-child.js";
@@ -101,10 +102,8 @@ type OpenClawExecServerLease = {
 
 /** Locally interpreted exec-server protocol backed by an OpenClaw sandbox. */
 export type OpenClawExecServer = OpenClawExecServerLease & {
-  processAuthorities?: Map<
-    string,
-    { authority: CodexNativeProcessClient; unsubscribe: () => void }
-  >;
+  clients: Map<CodexAppServerClient, { unsubscribe: () => void; authorityPath?: string }>;
+  processAuthorities?: Map<string, CodexNativeProcessClient>;
   backend: NonNullable<SandboxContext["backend"]>;
   fsBridge: NonNullable<SandboxContext["fsBridge"]>;
   readonly networkIsolated: boolean;

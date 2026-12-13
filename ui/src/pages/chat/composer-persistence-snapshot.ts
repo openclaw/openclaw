@@ -16,6 +16,7 @@ import {
   captureDurableChatAttachments,
   durableComposerScopeIdentity,
 } from "./durable-composer-persistence.ts";
+import { chatDraftForPersistence } from "./input-history.ts";
 
 export function captureChatComposerDraftSnapshot(
   state: DurableChatComposerPersistenceState,
@@ -35,10 +36,11 @@ export function captureChatComposerDraftSnapshot(
     );
   const durableScope = replaced ? (previous.durable?.scope ?? null) : candidateDurableScope;
   const scope = resolveUiConversationIdentity(state, state.sessionKey);
-  const text = normalizeChatComposerDraft(state.chatMessage);
+  const draft = chatDraftForPersistence(state);
+  const text = normalizeChatComposerDraft(draft.chatMessage);
   const goalMode = state.chatGoalDraftMode ?? undefined;
   const replyTarget = state.chatReplyTarget ?? undefined;
-  const mentions = readHumanMentions(state.chatMessage, state.chatMentions);
+  const mentions = readHumanMentions(draft.chatMessage, draft.chatMentions);
   const attachments = state.chatAttachments ?? [];
   const writeId = `${draftRevision}:${Math.random().toString(36).slice(2)}`;
   const durable = durableScope

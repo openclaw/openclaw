@@ -8,9 +8,7 @@ import type {
 import { normalizeCatalogTimestamp } from "../../../packages/gateway-protocol/src/public-session-catalog.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationNavigationOptions } from "../app/context.ts";
-import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import { formatRelativeTimestamp } from "../lib/format.ts";
 import { pathDisplayName } from "../lib/path-display.ts";
 import type {
   CatalogSessionContinuedDetail,
@@ -36,22 +34,6 @@ export function catalogSessionActivity(
     unread ||= row?.unread === true;
   }
   return { running, unread };
-}
-
-export function formatSidebarTimestamp(timestampMs: number | null | undefined): string {
-  const now = Date.now();
-  if (
-    timestampMs != null &&
-    Number.isFinite(timestampMs) &&
-    timestampMs <= now &&
-    now - timestampMs < 60_000
-  ) {
-    return t("common.now");
-  }
-  return formatRelativeTimestamp(timestampMs, {
-    fallback: "",
-    suffix: timestampMs != null && timestampMs > now,
-  });
 }
 
 export function findCatalogSessionHovercardRow(params: {

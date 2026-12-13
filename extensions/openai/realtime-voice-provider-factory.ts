@@ -146,6 +146,7 @@ export function buildOpenAIRealtimeVoiceProvider(
     }
     return {
       authParams: { configuredApiKey: config.apiKey, cfg, agentId },
+      model,
       allowsPlatform: !requiresOpenAIGptLiveSubscriptionAuth(model),
       allowsSubscription: hasBroker && (!isGptLive || isOpenAIGptLiveSubscriptionModel(model)),
     };
@@ -504,6 +505,45 @@ export function buildOpenAIRealtimeVoiceProvider(
       );
     },
     isBrowserSessionConfiguredAsync,
+    resolveBrowserSessionAuthRoute: async ({ cfg, providerConfig, agentId }) => {
+      const prepared = prepareBrowserSessionAuth({ cfg, providerConfig, agentId });
+      if (!prepared) {
+        return undefined;
+      }
+      const routes = isOpenAIGptLiveSubscriptionModel(prepared.model)
+        ? (["chatgpt-sign-in", "api-key"] as const)
+        : (["api-key", "chatgpt-sign-in"] as const);
+      for (const route of routes) {
+        if (route === "api-key") {
+          if (
+            prepared.allowsPlatform &&
+            (await hasOpenAIRealtimePlatformAuthInputAsync(prepared.authParams, context))
+          ) {
+            return route;
+          }
+        } else if (prepared.allowsSubscription) {
+          if (
+            await hasOpenAIChatGptSubscriptionAuthInputAsync(
+              { cfg, agentId, profileTypes: ["oauth"] },
+              context,
+            )
+          ) {
+            return route;
+          }
+          // A pasted bearer can fall through to API-key auth. A presence probe
+          // cannot establish its identity, so omit the route rather than guess.
+          if (
+            await hasOpenAIChatGptSubscriptionAuthInputAsync(
+              { cfg, agentId, profileTypes: ["token"] },
+              context,
+            )
+          ) {
+            return undefined;
+          }
+        }
+      }
+      return undefined;
+    },
     resolveBrowserSessionCapabilities: ({ cfg, providerConfig, agentId, model, clientControl }) => {
       const config = normalizeProviderConfig(providerConfig);
       if (config.baseUrl) {

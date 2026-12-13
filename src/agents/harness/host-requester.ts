@@ -27,18 +27,23 @@ export function buildHarnessHostRequester(
   };
 }
 
+/** Only the current user prompt can borrow its producer's original recording. */
+export function readCurrentUserInputProvenance(
+  turn: Pick<Partial<EmbeddedRunAttemptParams>, "trigger" | "userTurnTranscriptRecorder">,
+  internalPrompt: boolean | undefined,
+) {
+  return turn.trigger === "user" && !internalPrompt && turn.userTurnTranscriptRecorder
+    ? getUserTurnTranscriptAdmissionOwner(turn.userTurnTranscriptRecorder)?.inputProvenance
+    : undefined;
+}
+
 /** Host facts for constructing tools; the recorded input origin is metadata, not tool policy. */
 export function captureHarnessToolConstructionFacts(attempt: Partial<EmbeddedRunAttemptParams>) {
-  const recorder = attempt.userTurnTranscriptRecorder;
   return {
     githubPublicationAvailable: attempt.githubPublicationAvailable,
     sessionProjectMoveEligible: attempt.sessionProjectMoveEligible,
-    recordedInputProvenance:
-      !attempt.inputProvenance &&
-      attempt.trigger === "user" &&
-      !attempt.skipPreparedUserTurnMessage &&
-      recorder
-        ? getUserTurnTranscriptAdmissionOwner(recorder)?.inputProvenance
-        : undefined,
+    recordedInputProvenance: attempt.inputProvenance
+      ? undefined
+      : readCurrentUserInputProvenance(attempt, attempt.skipPreparedUserTurnMessage),
   };
 }

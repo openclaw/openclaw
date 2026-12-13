@@ -34,6 +34,7 @@ export type UtilityCompletionAttempt = Pick<
 function resolveUtilityCompletionForAgent(
   params: Parameters<typeof resolveSimpleCompletionSelectionForAgent>[0] & {
     preferredProfile?: string;
+    sessionPrimary?: Parameters<typeof resolveAutomaticUtilityRuntimeOverride>[0]["sessionPrimary"];
   },
 ) {
   const selection = resolveSimpleCompletionSelectionForAgent(params);
@@ -46,6 +47,7 @@ function resolveUtilityCompletionForAgent(
         agentId: params.agentId,
         utilityProvider: selection.provider,
         utilityModelId: selection.modelId,
+        sessionPrimary: params.sessionPrimary,
         ...(params.manifestPlugins
           ? {
               metadataSnapshot:
@@ -144,7 +146,9 @@ export async function runUtilityCompletion(
         model,
         ...(options?.modelRoutingProvenance.stage === "fallback"
           ? {
-              authProfileId: provider === params.provider ? params.authProfileId : undefined,
+              authProfileId:
+                options.configuredFallbackProfileId ??
+                (provider === params.provider ? params.authProfileId : undefined),
               agentHarnessRuntimeOverride: undefined,
             }
           : {}),
@@ -293,7 +297,9 @@ export async function hasAvailableUtilityCompletionAuth(
       const prepared = {
         ...params,
         ...candidate,
-        authProfileId: candidate.provider === params.provider ? params.authProfileId : undefined,
+        authProfileId:
+          candidate.configuredFallbackProfileId ??
+          (candidate.provider === params.provider ? params.authProfileId : undefined),
         agentHarnessRuntimeOverride: index === 0 ? params.agentHarnessRuntimeOverride : undefined,
       };
       if (await resolveUtilityCompletionRuntimeForAgent(runtimeParams, prepared)) {

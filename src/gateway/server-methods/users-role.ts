@@ -1,8 +1,13 @@
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   type UsersListParams,
   type UsersSetRoleParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { isRestrictedSessionGuest } from "../../shared/operator-scope-compat.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
 import {
   readUserProfileSnapshot,
@@ -49,7 +54,6 @@ export async function handleUsersSetRole(
   }
   holdGatewayPolicyResponse(respond);
   let recorded: Promise<void> | undefined;
-  let lostAccess: string | undefined;
   const write = setCanonicalUserProfileRole(profileId, role, {
     assertCurrent: () => {
       assertCurrent();
@@ -68,7 +72,10 @@ export async function handleUsersSetRole(
     onRoleChanged: (change) => {
       recorded = recordRoleAssignmentChange(change, options.client, context.logGateway);
       if (roleChangeLosesAccess(context.getRuntimeConfig(), change, target)) {
-        lostAccess = change.profileId;
+        recorded = Promise.all([
+          recorded,
+          stopWorkStartedBy(context, { profileId: change.profileId, stopReason: "access-reduced" }),
+        ]).then(() => undefined);
       }
     },
   });
@@ -77,10 +84,6 @@ export async function handleUsersSetRole(
     () => recorded,
     () => recorded,
   );
-  // The new role is committed, so the person's next message is admitted against it.
-  if (lostAccess) {
-    await stopWorkStartedBy(context, { profileId: lostAccess, stopReason: "access-reduced" });
-  }
   respond(true, { profile: await write });
 }
 
@@ -88,7 +91,12 @@ export async function listUserProfiles({
   params,
   respond,
   context,
+  client,
 }: Omit<GatewayRequestHandlerOptions, "params"> & { params: UsersListParams }): Promise<void> {
+  const showsInvitePending = hasGatewayClientCap(
+    client?.connect?.caps,
+    GATEWAY_CLIENT_CAPS.INVITE_PENDING_PROFILES,
+  );
   const { githubAccountIds } = params;
   const result =
     githubAccountIds === undefined
@@ -102,16 +110,24 @@ export async function listUserProfiles({
       ...result,
       profiles: result.profiles.map((profile) => {
         const canonical = profilesById.get(profile.mergedInto ?? profile.id) ?? profile;
-        return Object.assign(
-          profile,
-          resolveOperatorRoleSelection(
-            canonical.id,
-            canonical.role ?? null,
-            cfg,
-            canonical.githubIdentity?.host ? null : (canonical.githubIdentity?.login ?? null),
-            operatorRoleSubject(catalog.readCurrentIdentity(canonical.id)),
-          ),
+        if (!showsInvitePending) {
+          delete profile.invitePending;
+        }
+        const selection = resolveOperatorRoleSelection(
+          canonical.id,
+          canonical.role ?? null,
+          cfg,
+          canonical.githubIdentity?.host ? null : (canonical.githubIdentity?.login ?? null),
+          operatorRoleSubject(catalog.readCurrentIdentity(canonical.id)),
         );
+        const role = selection.effectiveRole
+          ? cfg.gateway?.roles?.definitions[selection.effectiveRole]
+          : undefined;
+        return Object.assign(profile, selection, {
+          isGuest: role
+            ? isRestrictedSessionGuest({ scopes: role.scopes, sessionCap: role.sessions.others })
+            : undefined,
+        });
       }),
     });
   } finally {

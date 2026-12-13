@@ -9,6 +9,7 @@ import { mock } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { TranscriptEvent } from "../src/config/sessions/session-accessor.sqlite-contract.js";
+import { runtimeNeedsTypeScriptLoader } from "../src/infra/runtime-worker-url.js";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 
 const profiles = {
@@ -399,6 +400,8 @@ async function main() {
     TEMP: stateDir,
   };
   delete workerEnv.TSX_DISABLE_CACHE;
+  const workerEntry = fileURLToPath(import.meta.url);
+  const workerArgs = runtimeNeedsTypeScriptLoader(workerEntry) ? ["--import", "tsx"] : [];
   const results: unknown[] = [];
   try {
     for (const name of selected) {
@@ -417,9 +420,8 @@ async function main() {
         const child = spawnSync(
           process.execPath,
           [
-            "--import",
-            "tsx",
-            fileURLToPath(import.meta.url),
+            ...workerArgs,
+            workerEntry,
             "--worker",
             stateDir,
             "--profile",

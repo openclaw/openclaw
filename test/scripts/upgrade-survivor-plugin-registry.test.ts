@@ -231,6 +231,26 @@ fi
   return { captureDir, packageTarball, result, root };
 }
 
+it("passes the measured migration budgets to direct legacy operator runs", () => {
+  const { captureDir, result } = runSurvivor({
+    OPENCLAW_CURRENT_PACKAGE_TGZ: undefined,
+    OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: "openclaw@2026.10.8",
+    OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE: "openclaw@2026.11.10",
+    OPENCLAW_UPGRADE_SURVIVOR_SCENARIO: "legacy-operator-state",
+    OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: "auto-auth",
+    OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT: undefined,
+    OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT: undefined,
+  });
+  expect(result.status, result.stderr).toBe(0);
+  const args = read(captureDir, "docker-run-args").split("\0");
+  expect(args.slice(args.indexOf("timeout"), args.indexOf("timeout") + 3)).toEqual([
+    "timeout",
+    "--kill-after=30s",
+    "2700s",
+  ]);
+  expect(args).toContain("OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT=1500s");
+});
+
 it("keeps synthetic state through inner finalization until the Docker owner joins", () => {
   const root = tempDirs.make("worker-cell-inner-finalization-");
   const runtime = join(root, "runtime");

@@ -9,6 +9,10 @@ export function validateReleaseManifestAdvisoryJobs(
 export const SPLIT_CHANGELOG_EVIDENCE_REUSE_POLICY: "split-changelog-release-v1";
 export const GHOST_JOBS_ADVICE: string;
 export function isSplitChangelogEvidenceDelta(paths: unknown, version: unknown): boolean;
+export function classifyReleaseNotesDelta(
+  files: { filename: string; status: string }[],
+  version: string,
+): { changedPaths: string[]; policy: string };
 export function classifyReleaseEvidenceComparison(
   comparison: unknown,
   identity: {

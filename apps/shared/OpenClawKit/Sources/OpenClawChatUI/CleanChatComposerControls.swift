@@ -97,17 +97,20 @@ enum CleanChatComposerMetrics {
 
 #if !os(macOS)
 /// The speed mark shared by the composer dial and the speed menu. Standard keeps the needle.
+/// Both marks use the Control UI zap so Ultrafast reads as the Fast bolt plus a second one.
 enum ChatSpeedBolt: String {
     case fast = "on"
     case ultrafast
 
-    static let fastSymbolName = "bolt.fill"
+    var assetName: String {
+        switch self {
+        case .fast: "zapFilled"
+        case .ultrafast: "zapDouble"
+        }
+    }
 
     var image: Image {
-        switch self {
-        case .fast: Image(systemName: Self.fastSymbolName)
-        case .ultrafast: Image("zapDouble", bundle: .module)
-        }
+        Image(self.assetName, bundle: .module)
     }
 }
 
@@ -151,8 +154,10 @@ struct CleanChatEffortGauge: View {
                     .foregroundStyle(OpenClawChatTheme.accent)
                     .offset(x: -0.25 * unit, y: 1.75 * unit)
             case .fast:
-                Image(systemName: ChatSpeedBolt.fastSymbolName)
-                    .font(.system(size: 9.5 * unit, weight: .semibold))
+                ChatSpeedBolt.fast.image
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 14 * unit, height: 14 * unit)
                     .foregroundStyle(OpenClawChatTheme.accent)
                     .offset(y: 2.5 * unit)
             case nil:
@@ -210,15 +215,14 @@ struct ChatComposerPlaceholder: View {
             if let compactText {
                 ViewThatFits(in: .horizontal) {
                     Text(self.text)
-                        .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                     Text(compactText)
-                        .lineLimit(1)
                 }
             } else {
                 Text(self.text)
             }
         }
+        .lineLimit(1)
         .font(OpenClawChatTypography.body)
         #if os(iOS)
         .foregroundStyle(OpenClawChatTheme.placeholder)
@@ -730,6 +734,7 @@ struct ChatAttachmentTile: View {
             artifactId: self.tile.viewerID,
             thumbnail: preview,
             thumbnails: self.gallery.previews,
+            usesReducedThumbnails: true,
             load: { id in media[id].map(OpenClawChatLoadedMedia.data) })
     }
 
@@ -986,6 +991,16 @@ struct OpenClawChatCameraPicker: UIViewControllerRepresentable {
 #endif
 #endif
 
+#if os(iOS)
+/// The composer's outline microphone: a rounded capsule, an arc and a stem in one thin stroke. It ships as
+/// custom symbols (with weights and a slashed twin for Mute) so it sizes and swaps like an SF Symbol.
+enum ChatComposerMicSymbol {
+    static func image(muted: Bool = false) -> Image {
+        Image(muted ? "composer.mic.slash" : "composer.mic", bundle: .module)
+    }
+}
+#endif
+
 struct OpenClawChatMicButton: View {
     enum DictationPrimaryAction: Equatable {
         case start
@@ -1047,23 +1062,34 @@ struct OpenClawChatMicButton: View {
     private var label: some View {
         let showsStop = self.isDictationPending || self.dictationControl?.isActive == true
         #if os(iOS)
-        let font = OpenClawChatTypography.composerGlyph
         let idleTint = CleanChatComposerMetrics.footerInk
         #else
-        let font = Font.system(size: OpenClawChatTypography.scaled(17), weight: .medium)
         let idleTint = Color.secondary
         #endif
-        return Image(systemName: showsStop ? "stop.fill" : "mic")
-            .font(font)
+        return self.glyph(showsStop: showsStop)
             .foregroundStyle(showsStop ? OpenClawChatTheme.accent : idleTint)
-            #if os(iOS)
-            .offset(y: showsStop ? 0 : -1)
-            #endif
             .frame(width: self.controlWidth ?? self.controlSize, height: self.controlSize)
             // A full-size target in its own slot: the extra width sits on the leading side, so the glyph
             // keeps its place next to the primary button.
             .frame(width: self.controlSize, height: self.controlSize, alignment: .trailing)
             .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func glyph(showsStop: Bool) -> some View {
+        #if os(iOS)
+        if showsStop {
+            Image(systemName: "stop.fill")
+                .font(OpenClawChatTypography.composerStopGlyph)
+        } else {
+            ChatComposerMicSymbol.image()
+                .font(OpenClawChatTypography.composerMicGlyph)
+        }
+        #else
+        let font = Font.system(size: OpenClawChatTypography.scaled(17), weight: .medium)
+        Image(systemName: showsStop ? "stop.fill" : "mic")
+            .font(font)
+        #endif
     }
 
     private func performDictationAction() {

@@ -30,6 +30,13 @@
   flex: none;
 }
 
+.agents-page-menu__toast-anchor {
+  position: absolute;
+  inset-inline: 0;
+  top: 100%;
+  pointer-events: none;
+}
+
 .btn.agents-page-menu__trigger {
   width: var(--settings-control-height);
   height: var(--settings-control-height);
@@ -364,7 +371,10 @@
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  justify-content: space-between;
+
+  > .agent-file-actions {
+    margin-inline-start: auto;
+  }
 }
 
 .agent-files-workspace,
@@ -668,6 +678,13 @@
   .settings-kv.agent-tool-access-facts > dt:not(:first-child) {
     margin-top: 0;
   }
+}
+
+.agent-tools-preview-session {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agent-tools-buttons,

@@ -109,7 +109,8 @@ describe("cli json stdout contract", () => {
           }
           if (tty && format === "text") {
             expect(result.stdout).toContain("OpenClaw");
-            expect(result.stderr).toContain("\u001B[?25h");
+            // Stdin stays piped: no spinner may hide or restore its cursor.
+            expect(result.stderr).toBe("\r\u001B[2K");
             expect(result.stderr).not.toContain("TELEMETRY_NETWORK_FORBIDDEN");
           } else {
             expect(result.stderr).toBe("");
@@ -266,6 +267,7 @@ describe("cli json stdout contract", () => {
       await withTempHome(
         async (tempHome) => {
           const pluginDir = path.join(tempHome, "capability-plugin");
+          const disposerMarker = path.join(tempHome, "capability-plugin-disposed");
           const workspace = path.join(tempHome, "workspace");
           await fs.mkdir(pluginDir);
           await fs.mkdir(workspace);
@@ -306,7 +308,8 @@ describe("cli json stdout contract", () => {
           );
           await fs.writeFile(
             path.join(pluginDir, "index.js"),
-            `export const plugin = {
+            `import { writeFileSync } from "node:fs";
+            export const plugin = {
               id: ${JSON.stringify(id)}, meta: ${JSON.stringify(meta)},
               capabilities: { chatTypes: ["direct"] },
               configSchema: { schema: ${JSON.stringify(schema)} },
@@ -320,7 +323,10 @@ describe("cli json stdout contract", () => {
                 async buildCapabilitiesDiagnostics() { return ${stage === "diagnostics" ? "new Promise(() => {})" : "{ lines: [] }"}; },
               },
             };
-            export default { id: plugin.id, register(api) { api.registerChannel({ plugin }); } };`,
+            export default { id: plugin.id, register(api) {
+              api.registerChannel({ plugin });
+              api.lifecycle.onDispose(() => writeFileSync(${JSON.stringify(disposerMarker)}, "disposed"));
+            } };`,
           );
           const configPath = path.join(tempHome, "openclaw.json");
           await fs.writeFile(
@@ -345,6 +351,8 @@ describe("cli json stdout contract", () => {
           );
 
           expect(result.status, result.stderr).toBe(0);
+          expect(result.stderr).not.toContain("CLI cleanup timed out");
+          expect(await fs.readFile(disposerMarker, "utf-8")).toBe("disposed");
           const [report] = JSON.parse(result.stdout).channels;
           expect(report.channel).toBe(id);
           if (stage === "probe") {

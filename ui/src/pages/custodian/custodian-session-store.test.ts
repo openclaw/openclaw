@@ -765,8 +765,16 @@ it("retries failed health on tick, then stops polling", async () => {
   expect(healthRequest).toHaveBeenCalledOnce();
   emitGatewayEvent({ event: "tick", payload: {} });
   await waitForFast(() => expect(store.eventNudge?.kind).toBe("config-reload"));
+  const published = vi.fn();
+  const stop = store.subscribe(published);
   emitGatewayEvent({ event: "tick", payload: {} });
+  emitGatewayEvent({ event: "sessions.changed", payload: { key: "agent:main:other" } });
   expect(healthRequest).toHaveBeenCalledTimes(2);
+  expect(published).not.toHaveBeenCalled();
+  emitGatewayEvent({ event: "health", payload: { channels: {} } });
+  expect(published).toHaveBeenCalledOnce();
+  expect(store.eventNudge).toBeNull();
+  stop();
 });
 
 it.each(["event", "reconnect", "variant", "operator"] as const)(

@@ -83,6 +83,7 @@ export function buildSidebarAttentionEntries(params: {
               : "attention.reconnect",
         ),
         routeId: "model-providers",
+        agentId: params.modelAuthAgentId ?? null,
       },
       signature,
       action: {

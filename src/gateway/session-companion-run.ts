@@ -8,6 +8,7 @@ import {
 } from "../agents/admitted-run-context.js";
 import { buildBtwCliPrompt } from "../agents/btw-prompts.js";
 import type { PreparedCliRunContext } from "../agents/cli-runner/types.js";
+import type { ModelRef } from "../agents/model-ref-shared.js";
 import { withSessionManagerWrite } from "../agents/sessions/session-manager-write-admission.js";
 import { makeZeroUsageSnapshot } from "../agents/usage.js";
 import { resolveSessionStorePathCore } from "../config/sessions.js";
@@ -33,6 +34,7 @@ export type SessionCompanionRunParams = {
   cfg: OpenClawConfig;
   agentId: string;
   modelRef: string;
+  cliPrimary?: ModelRef;
   controls?: SessionCompanionRunControls;
   sessionKey: string;
   workspaceDir: string;

@@ -181,6 +181,8 @@ describe("runLocalAgentCommand MCP transport settlement", () => {
     { name: "borrowed retained", borrowed: true, cleanup: false, preparationFailure: false },
     { name: "borrowed cleanup", borrowed: true, cleanup: true, preparationFailure: false },
   ])("settles $name without retiring another session", async (scenario) => {
+    // The cold catalog listing runs in its own short-lived stdio transport.
+    const listing = await createMcpPeer("listing");
     const survivor = await createMcpPeer("survivor");
     const commandPeer = await createMcpPeer("command");
     const survivorClock = createGatewaySchedulerClock();
@@ -274,7 +276,9 @@ describe("runLocalAgentCommand MCP transport settlement", () => {
       await disposeAllSessionMcpRuntimes();
       await scheduler.stop();
       await host.close();
-      await Promise.all([survivor.server.close(), commandPeer.server.close()]);
+      await Promise.all(
+        [listing, survivor, commandPeer].map(async (peer) => await peer.server.close()),
+      );
     }
   });
 });

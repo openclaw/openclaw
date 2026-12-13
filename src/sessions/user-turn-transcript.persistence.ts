@@ -19,7 +19,7 @@ import type {
 } from "./user-turn-transcript.types.js";
 
 export type CommittedUserTurnTranscript = TranscriptMessageAppendResult<PersistedUserTurnMessage> &
-  Pick<UserTurnTranscriptPersistResult, "sessionEntry" | "sessionTurnMutationResult">;
+  Pick<UserTurnTranscriptPersistResult, "sessionEntry">;
 
 export async function resolveUserTurnTranscriptTarget(
   target: UserTurnTranscriptTargetResolver,
@@ -98,7 +98,6 @@ export async function persistUserTurnTranscript(
       initialSessionEntry: params.initialSessionEntry,
       expectedSessionState: params.expectedSessionState,
       sessionLifecyclePatch: params.sessionLifecyclePatch,
-      sessionTurnMutation: params.sessionTurnMutation,
       updateMode: params.updateMode ?? "inline",
       onMessageCommitted: (result, acceptCompletion, committedTurn) => {
         if (!isUserMessage(result.message)) {
@@ -151,7 +150,6 @@ export async function persistUserTurnTranscript(
       ...result,
       message: result.message,
       sessionEntry: turn.sessionEntry,
-      sessionTurnMutationResult: turn.sessionTurnMutationResult,
     },
     params,
   );

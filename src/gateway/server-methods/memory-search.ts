@@ -24,6 +24,7 @@ import {
   captureChannelReadScope,
   withChannelReadAuthority,
 } from "../../shared/channel-read-authority.js";
+import { refuseAgentOutsideRole } from "./agent-id-shared.js";
 import {
   captureLocalStateMutationGuard,
   localStateOwnerChangedError,
@@ -154,6 +155,9 @@ async function searchMemory(options: GatewayRequestHandlerOptions, assertCurrent
       respondError(respond, ErrorCodes.INVALID_REQUEST, error.message);
       return;
     }
+  }
+  if (refuseAgentOutsideRole(options.client, cfg, agentId, respond)) {
+    return;
   }
   // Only a native owner is asked for its backend; a legacy runtime keeps its manager calls.
   const backend = isActiveMemoryProviderNative({ cfg, agentId })

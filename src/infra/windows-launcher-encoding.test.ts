@@ -45,7 +45,7 @@ it("fails closed for ASCII cmd syntax on OEMCP 864", () => {
 it.each([
   ["隆", "gbk", 936], // Valid UTF-8 bytes must still decode as GBK.
   ["똠이", "euc-kr", 949], // CP949 extensions are absent from ICU's KS X 1001 decoder.
-  ["Yiğit Öğün", "cp857", 857], // Turkish OEM paths (#108774).
+  ["Yiğit Öğün", "cp857", 857], // Turkish OEM paths.
 ] as const)("round-trips %s using %s", roundTrip);
 
 it("fails closed when no OEM code page is available", () => {

@@ -400,8 +400,15 @@ export async function withSystemdDefinitionMutation<T>(
           }
         }
       }
-      if (unchanged && !isDeepStrictEqual(current.fingerprint, expected)) {
-        throw new Error("Managed service artifacts changed during publication.");
+      if (unchanged) {
+        const changed = [...new Set([...expected.keys(), ...current.fingerprint.keys()])]
+          .filter((file) => current.fingerprint.get(file) !== expected.get(file))
+          .toSorted();
+        if (changed.length > 0) {
+          throw new Error(
+            `Service files changed during installation: ${changed.join(", ")}. Wait for other service-file changes to finish, then retry installation.`,
+          );
+        }
       }
       initial = current;
     };

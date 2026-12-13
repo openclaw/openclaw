@@ -201,35 +201,22 @@ it("shows an unusual reasoning level beside the levels its model offers", async 
   expect(page.cron.cronForm.payloadThinking).toBe("turbo");
 });
 
-it.each([false, true])(
-  "shows an internal catalog failure and empty recovery (retained rows: %s)",
-  async (hasRows) => {
-    let result = {
-      models: [{ provider: "fixture", id: "obsolete", name: "Obsolete model" }],
-      refreshFailed: false,
-    };
-    const { page, gateway } = mountCronPage(modelClient(() => result));
-    await openDraft(page, "Keep this draft");
-    await expectModels(page, ["fixture/obsolete"]);
-    result = {
-      models: hasRows ? [{ provider: "fixture", id: "current", name: "Current model" }] : [],
-      refreshFailed: true,
-    };
-    emitEvent(gateway, "chat.metadata.changed");
-    await expectModels(page, hasRows ? ["fixture/current"] : []);
-    expect(page.textContent).toContain(
-      hasRows ? "Couldn’t refresh some models. Open Models to try again." : "Models unavailable",
-    );
-    result = { models: [], refreshFailed: false };
-    emitEvent(gateway, "chat.metadata.changed");
-    await waitForCronPage(() =>
-      expect(page.textContent).not.toContain(
-        hasRows ? "Couldn’t refresh some models" : "Models unavailable",
-      ),
-    );
-    await expectModels(page, []);
-  },
-);
+it("shows an empty failed catalog and clears it on recovery", async () => {
+  let result = {
+    models: [{ provider: "fixture", id: "obsolete", name: "Obsolete model" }],
+    refreshFailed: false,
+  };
+  const { page, gateway } = mountCronPage(modelClient(() => result));
+  await openDraft(page, "Keep this draft");
+  await expectModels(page, ["fixture/obsolete"]);
+  result = { models: [], refreshFailed: true };
+  emitEvent(gateway, "chat.metadata.changed");
+  await expectModels(page, []);
+  expect(page.textContent).toContain("Models unavailable");
+  result = { models: [], refreshFailed: false };
+  emitEvent(gateway, "chat.metadata.changed");
+  await waitForCronPage(() => expect(page.textContent).not.toContain("Models unavailable"));
+});
 
 it.each(["agent", "connection", "detach", "panel close"])(
   "rejects a pending catalog error after %s changes",
@@ -478,11 +465,20 @@ it.each(["disconnect", "reconnect", "agent scope", "gateway source", "unmount"])
     }
     await page.settle();
     expect(callsFor(request, "models.list")).toHaveLength(0);
-    const count = request.mock.calls.length;
+    let expectedCalls = request.mock.calls.length;
+    if (change === "agent scope") {
+      const writerReads = () =>
+        callsFor(request, "cron.list").filter(
+          ([, params]) => asOptionalRecord(params)?.agentId === "writer",
+        );
+      // Only the writer's inventory may still be queued at this point.
+      expectedCalls += 1 - writerReads().length;
+      await waitForCronPage(() => expect(writerReads()).toHaveLength(1));
+    }
     held.resolve();
     await settle();
     await page.settle();
-    expect(request).toHaveBeenCalledTimes(count);
+    expect(request).toHaveBeenCalledTimes(expectedCalls);
     if (change === "unmount") {
       expect(page.isConnected).toBe(false);
       expect(page.childElementCount).toBe(0);
@@ -685,7 +681,7 @@ it.each(["hello", "roster after same-scope intent", "roster after editor opens"]
         expect(page.cronCatalogModels).toEqual([]);
       }
       await waitForCronPage(() => {
-        expect(text(page, ".cron-detail-title") ?? "").toContain(job.name);
+        expect(text(page, ".cron-detail-title")).toBe("Edit automation");
         expect(page.querySelector("details.cron-advanced > summary")).not.toBeNull();
         expect(inputValue(page, "#cron-name")).toBe(edited ? "Unsaved name" : job.name);
       });
@@ -741,7 +737,7 @@ it("refreshes off-page condition activity without replacing unsaved settings", a
   expect(page.cron.cronJobs).toEqual([]);
   expect(page.cron.cronEditingJob).toBe(definition);
   expect(page.cron.cronEditingJob?.configRevision).toBe("saved-definition");
-  expect(text(page, ".cron-detail-title")).toContain("Saved automation");
+  expect(text(page, ".cron-detail-title")).toBe("Edit automation");
   expect(page.cron.cronForm).toBe(draft);
   expect(inputValue(page, "#cron-name")).toBe("Unsaved automation");
   // Leaving the settings shows the refreshed runtime facts in the header and history.

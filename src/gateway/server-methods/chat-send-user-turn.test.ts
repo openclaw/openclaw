@@ -9,7 +9,7 @@ import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { hydratePromptMediaMessages } from "../../agents/embedded-agent-runner/run/images.js";
 import { normalizeCommandBody } from "../../auto-reply/commands-registry.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
-import { buildInboundUserContextPrefix } from "../../auto-reply/reply/inbound-meta.js";
+import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
 import { resolveSessionResetCommand } from "../../auto-reply/reply/session-reset-command.js";
 import { getRequesterProfile } from "../../auto-reply/requester-profile.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
@@ -172,7 +172,7 @@ describe("prepareChatSendUserTurn", () => {
       },
     });
     const ctx = finalizeInboundContext({ ...prepared.ctx });
-    const prompt = buildInboundUserContextPrefix(ctx);
+    const prompt = buildInboundUserContext(ctx).text;
     if (verified && !synthetic) {
       expect(requesterProfile(prompt)).toEqual({ id: profileId, display_name: "Ada" });
     } else {
@@ -202,7 +202,7 @@ describe("prepareChatSendUserTurn", () => {
         invalidated: false,
       };
       const { ctx } = prepareTurn({ client, request: { clientInfo: client.connect.client } });
-      const render = () => buildInboundUserContextPrefix(finalizeInboundContext({ ...ctx }));
+      const render = () => buildInboundUserContext(finalizeInboundContext({ ...ctx })).text;
       expect(requesterProfile(render())).not.toHaveProperty("github");
       syncGitHubIdentity({
         identity: { accountId: 101, login: "verified-guest" },
@@ -240,13 +240,13 @@ describe("prepareChatSendUserTurn", () => {
       // JSON or sender labels cannot recreate the host-only requester binding.
       const serializedContext = JSON.stringify(ctx);
       expect(
-        buildInboundUserContextPrefix(
+        buildInboundUserContext(
           finalizeInboundContext({
             ...JSON.parse(serializedContext),
             SenderId: profile.id,
             SenderUsername: "verified-guest",
           }),
-        ),
+        ).text,
       ).not.toContain("requester_profile");
     }));
 
@@ -277,7 +277,7 @@ describe("prepareChatSendUserTurn", () => {
           },
         },
       });
-      const rendered = buildInboundUserContextPrefix(finalizeInboundContext(ctx));
+      const rendered = buildInboundUserContext(finalizeInboundContext(ctx)).text;
       expect(requesterProfile(rendered)).toEqual({
         id: profile.id,
         display_name: "Guest",
@@ -343,7 +343,7 @@ describe("prepareChatSendUserTurn", () => {
           },
         );
         const ctx = finalizeInboundContext({ ...prepared.ctx });
-        expect(requesterProfile(buildInboundUserContextPrefix(ctx))).toEqual({
+        expect(requesterProfile(buildInboundUserContext(ctx).text)).toEqual({
           id: profile.id,
           display_name: "Queued Ada",
         });

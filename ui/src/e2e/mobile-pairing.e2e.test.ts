@@ -14,7 +14,6 @@ import { requireRecord, requireString } from "./chat-flow.test-support.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
-  tooltipTitleText,
 } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -122,25 +121,17 @@ suite.define(() => {
         },
       });
       await page.goto(`${suite.server.baseUrl}chat`);
-      await page.locator(".sidebar-identity-card").click();
-      const menu = page.locator(".sidebar-identity-menu");
-      const pair = menu.locator('[data-value="command:pair-mobile"]');
-      await pair.waitFor();
+      await page.goto(`${suite.server.baseUrl}settings/devices`);
+      const pending = page.locator(".device-entry", { hasText: "Synthetic browser" });
+      await pending.waitFor();
+      const pair = page.getByRole("button", { name: "Connect a device", exact: true });
       if (captureUiProofEnabled) {
         const frame = await takeControlUiScreenshotFrame(page, page.locator("body"), [pair], {
           animations: "disabled",
         });
-        await writeFile(path.join(uiProofArtifactDir, "pairing-operator-menu.png"), frame.png);
+        await writeFile(path.join(uiProofArtifactDir, "pairing-operator-devices.png"), frame.png);
       }
-      expect(await pair.getAttribute("disabled")).not.toBeNull();
-      expect(await tooltipTitleText(pair)).toBe("You need admin access to create setup codes.");
-      await page.keyboard.press("Escape");
-      await page.goto(`${suite.server.baseUrl}settings/devices`);
-      const pending = page.locator(".device-entry", { hasText: "Synthetic browser" });
-      await pending.waitFor();
-      expect(
-        await page.getByRole("button", { name: "Connect a device", exact: true }).isDisabled(),
-      ).toBe(true);
+      expect(await pair.isDisabled()).toBe(true);
       await gateway.setMethodResponse("device.pair.list", { pending: [], paired: [] });
       await pending.getByRole("button", { name: "Approve Synthetic browser", exact: true }).click();
       const approved = await gateway.waitForRequest("device.pair.approve");

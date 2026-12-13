@@ -47,6 +47,8 @@ test("encodeKeySequence uses SS3 sequences in application cursor key mode", () =
 });
 
 test.each([
+  ["C-Home", `${ESC}[1;5H`],
+  ["C-End", `${ESC}[1;5F`],
   ["M-up", `${ESC}[1;3A`],
   ["S-M-C-PgDn", `${ESC}[6;8~`],
   ["S-F4", `${ESC}[1;2S`],

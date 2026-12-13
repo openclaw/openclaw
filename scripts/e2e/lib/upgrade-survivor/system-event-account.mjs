@@ -8,6 +8,9 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { assertCompletedUpdate } from "../../../lib/update-receipt.mjs";
+import { readMockUserText } from "../mock-inference-facts.ts";
+import { waitForUpdateActivation } from "./first-hop-activation.mjs";
 import { readDatabase } from "./observations.mjs";
 
 // Disposable published-driver prefix, fresh state root, packed candidate, full expected commit.
@@ -16,8 +19,9 @@ assert(["stored", "literal", "env-ref", "no-model"].includes(mode));
 assert.match(commit, /^[a-f0-9]{40}$/);
 const port = Number(rawPort);
 const run = promisify(execFile);
-const cli = path.join(prefix, "bin/openclaw");
-const pkg = path.join(prefix, "lib/node_modules/openclaw");
+let cli = path.join(prefix, "bin/openclaw");
+let pkg = path.join(prefix, "lib/node_modules/openclaw");
+let residentLauncher;
 const readJson = async (file) => JSON.parse(await fs.readFile(file, "utf8"));
 assert.equal((await readJson(path.join(pkg, "package.json"))).version, version);
 process.umask(0o077);
@@ -116,8 +120,16 @@ async function stop(proc) {
 }
 async function gateway(name) {
   const proc = await start(
-    cli,
-    ["gateway", "--bind", "loopback", "--port", String(port), "--allow-unconfigured"],
+    residentLauncher ? process.execPath : cli,
+    [
+      ...(residentLauncher ? [residentLauncher] : []),
+      "gateway",
+      "--bind",
+      "loopback",
+      "--port",
+      String(port),
+      "--allow-unconfigured",
+    ],
     name,
   );
   for (let i = 0; i < 180; i++) {
@@ -143,13 +155,10 @@ function storedJob(id) {
   return readDatabase(path.join(state, "state/openclaw.sqlite"), (db) => {
     const row = db.prepare("SELECT job_json FROM cron_jobs WHERE job_id = ?").get(id);
     assert(row, "expected the original job row");
-    const { inferenceBinding, name, enabled, schedule, payload, agentId, sessionTarget, delivery } =
-      JSON.parse(row.job_json);
-    return {
-      settings: { name, enabled, schedule, payload, agentId, sessionTarget, delivery },
-      profile: inferenceBinding?.profileId ?? null,
-      source: inferenceBinding?.source ?? null,
-    };
+    const { name, enabled, schedule, payload, agentId, sessionTarget, delivery } = JSON.parse(
+      row.job_json,
+    );
+    return { settings: { name, enabled, schedule, payload, agentId, sessionTarget, delivery } };
   });
 }
 async function occurrence(id) {
@@ -255,7 +264,6 @@ try {
   assert.equal(before.status, "ok");
   await stop(old);
   const original = storedJob(job.id);
-  assert.equal(original.profile, null);
   if (latestStable && mode === "stored") {
     // Retain a successful key-only run before introducing an eligible stored account.
     await saveAccount();
@@ -277,17 +285,24 @@ try {
       { env: updateEnv },
     ),
   );
-  assert.equal(update.status, "ok");
+  let updatedGateway;
+  if (update.status === "running" && update.phase === "activating" && update.runId) {
+    // A release-aware updater hands off a trial. Its launcher, not the previous npm package,
+    // owns the next Gateway start and the terminal update receipt.
+    residentLauncher = path.join(state, "git-install/openclaw-launcher.mjs");
+    updatedGateway = await gateway("new-gateway");
+    await waitForUpdateActivation(state, update.runId);
+    pkg = path.join(state, "git-install/openclaw");
+    cli = path.join(pkg, "openclaw.mjs");
+  } else {
+    assertCompletedUpdate(update);
+  }
   const installed = (await readJson(path.join(pkg, "dist/build-info.json"))).commit;
   assert.equal(installed, commit);
   const upgraded = storedJob(job.id);
   assert.deepEqual(upgraded.settings, original.settings);
-  assert.equal(
-    upgraded.profile,
-    mode === "stored" ? "proof:fixture" : mode === "literal" ? "proof:default" : null,
-  );
   await fs.writeFile(requestLog, "");
-  const updatedGateway = await gateway("new-gateway");
+  updatedGateway ??= await gateway("new-gateway");
   const retained = JSON.parse(
     await call(["cron", "runs", "--id", job.id, "--limit", "5", "--json"]),
   ).entries.find((row) => row.runAtMs === before.runAtMs && row.jobId === job.id);
@@ -300,40 +315,6 @@ try {
   const requests = (await fs.readFile(requestLog, "utf8"))
     .split("\n")
     .filter((line) => line.includes("upgrade-event-fixture")).length;
-  let recovery;
-  if (mode === "literal" || mode === "env-ref") {
-    let command = `openclaw automations edit ${job.id} --model proof/proof-model@proof:default`;
-    if (mode === "env-ref") {
-      // Introducing a stored account later exercises manual recovery without an intervening Doctor.
-      await stop(updatedGateway);
-      await saveAccount("proof:default");
-      await call(["config", "set", "models.providers.proof.apiKey", "proof:default"]);
-      await gateway("stored-account-gateway");
-      const refusal = await occurrence(job.id);
-      assert.equal(refusal.status, "error");
-      assert(refusal.error.includes(`Record the account with ${command}.`), refusal.error);
-      command = refusal.error.match(/Record the account with (.+?)\. For eligible/u)[1];
-    }
-    await call(command.split(" ").slice(1));
-    await fs.writeFile(requestLog, "");
-    const repaired = await occurrence(job.id);
-    assert.equal(repaired.status, "ok", repaired.error);
-    const persisted = storedJob(job.id);
-    assert.deepEqual(persisted.settings, original.settings);
-    assert.equal(persisted.profile, "proof:default");
-    assert.equal(persisted.source, "user");
-    const recoveryRequests = (await fs.readFile(requestLog, "utf8"))
-      .split("\n")
-      .filter((line) => line.includes("upgrade-event-fixture")).length;
-    assert.equal(recoveryRequests, 1);
-    recovery = {
-      command,
-      status: repaired.status,
-      profile: persisted.profile,
-      source: persisted.source,
-      requests: recoveryRequests,
-    };
-  }
   let fresh;
   if (mode === "literal") {
     await stop(updatedGateway);
@@ -366,7 +347,6 @@ try {
         "--json",
       ]),
     );
-    assert.equal(storedJob(reminder.id).profile, null);
     const runWithAccount = async (id, expected) => {
       accountHits.length = 0;
       const result = await occurrence(id);
@@ -378,27 +358,22 @@ try {
     await stop(gw);
     await call(["doctor", "--fix", "--non-interactive"]);
     await gateway("after-repeat-doctor");
-    assert.equal(storedJob(reminder.id).profile, null);
     await runWithAccount(reminder.id, "other");
-    await runWithAccount(job.id, "default");
+    await runWithAccount(job.id, "other");
     fresh = {
       id: reminder.id,
-      profileAfterDoctor: storedJob(reminder.id).profile,
       accounts: ["default", "other"],
-      repairedAccount: "default",
+      upgradedAccount: "other",
     };
   }
   console.log(
     JSON.stringify({
       fresh,
-      recovery,
       version,
       mode,
       installed,
       jobId: job.id,
       settings: upgraded.settings,
-      profileBefore: original.profile,
-      profileAfter: upgraded.profile,
       retainedRun: { runId: retained.runId, runAtMs: retained.runAtMs, status: retained.status },
       before: before.status,
       after: after.status,
@@ -415,6 +390,49 @@ try {
   } else {
     assert.equal(after.status, "ok", after.error);
     assert(requests > 0, "saved event did not reach the model");
+  }
+  if (mode === "stored") {
+    // Reuse the reminder created by the old binary and upgraded by its own updater.
+    const notice = "upgrade-pending-notice-" + randomBytes(8).toString("hex");
+    const due = Date.now() + 60_000;
+    await call(["cron", "edit", job.id, "--at", new Date(due).toISOString(), "--keep-after-run"]);
+    assert.deepEqual(
+      JSON.parse(
+        await call(["system", "event", "--mode", "next-heartbeat", "--text", notice, "--json"]),
+      ),
+      { ok: true },
+    );
+    await stop(updatedGateway);
+    assert(Date.now() < due, "Gateway did not stop before the reminder");
+    await fs.writeFile(requestLog, "");
+    await gateway("restart-with-pending-notice");
+    let finished;
+    for (const timeout = due + 180_000; Date.now() < timeout;) {
+      const { entries } = JSON.parse(
+        await call(["cron", "runs", "--id", job.id, "--limit", "1", "--json"]),
+      );
+      finished = entries.find((entry) => entry.runAtMs >= due);
+      if (finished) {
+        break;
+      }
+      await delay(2000);
+    }
+    assert.equal(finished?.status, "ok", "upgraded reminder did not complete");
+    const modelRequests = (await fs.readFile(requestLog, "utf8"))
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+      .filter((entry) => entry.method === "POST" && entry.path === "/v1/chat/completions");
+    assert.equal(modelRequests.length, 1, "expected one inference request after restart");
+    const { messages } = JSON.parse(modelRequests[0].body);
+    const input = messages
+      .slice(messages.findLastIndex((message) => message.role === "assistant") + 1)
+      .map(readMockUserText)
+      .findLast((value) => value !== undefined);
+    assert(input?.includes(text), "new input did not contain the reminder");
+    assert.equal(input.split(notice).length - 1, 1, "expected exactly one notice in the new input");
+    console.log(`Restarted reminder ${finished.runId}: one notice in its new input`);
   }
 } finally {
   for (const child of [...children].toReversed()) {

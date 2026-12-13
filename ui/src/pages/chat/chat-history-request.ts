@@ -13,6 +13,8 @@ import {
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
 import {
   chatHistoryRequestParams,
+  CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS,
+  CHAT_HISTORY_REQUEST_MAX_BYTES,
   CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
 } from "./chat-history-request-params.ts";
 import { retryChatHistoryRead } from "./chat-history-retry.ts";
@@ -293,22 +295,28 @@ export async function requestOlderChatHistoryPage(
   selector: OlderHistorySelector,
   isCurrent: () => boolean,
   signal?: AbortSignal,
+  compactFill = false,
 ): Promise<ChatHistoryResult> {
   const result = attachHistoryActivity(
     await retryChatHistoryRead({
       method: "chat.history",
       controller: new AbortController(),
       signal,
+      timeoutMs: compactFill ? 2_000 : undefined,
       isCurrent,
       request: (readSignal) =>
         client.request<ChatHistoryResult>(
           "chat.history",
           {
             sessionKey,
-            toolResultMaxChars: CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
+            toolResultMaxChars: compactFill
+              ? CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS
+              : CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
             ...(requestAgentId ? { agentId: requestAgentId } : {}),
-            limit: "messageId" in selector ? 1 : CHAT_HISTORY_OLDER_PAGE_LIMIT,
-            maxBytes: CHAT_HISTORY_OLDER_PAGE_MAX_BYTES,
+            limit: "messageId" in selector ? 1 : compactFill ? 16 : CHAT_HISTORY_OLDER_PAGE_LIMIT,
+            maxBytes: compactFill
+              ? CHAT_HISTORY_REQUEST_MAX_BYTES
+              : CHAT_HISTORY_OLDER_PAGE_MAX_BYTES,
             ...selector,
           },
           { signal: readSignal },
@@ -325,6 +333,7 @@ export async function loadOlderChatHistoryPage(
   state: ChatState,
   selector: OlderHistorySelector,
   signal?: AbortSignal,
+  compactFill = false,
 ): Promise<ChatHistoryResult | undefined> {
   if (!state.client || !state.connected) {
     return undefined;
@@ -348,6 +357,7 @@ export async function loadOlderChatHistoryPage(
     selector,
     () => acceptsHistoryResult(state, ownership),
     signal,
+    compactFill,
   );
   if (signal?.aborted || !acceptsHistoryResult(state, ownership)) {
     return undefined;

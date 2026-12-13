@@ -1,4 +1,3 @@
-import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { Cron } from "croner";
 import { describe, expect, it, vi } from "vitest";
 import { computeNextRunAtMs, computePreviousRunAtMs } from "./schedule.js";
@@ -87,16 +86,36 @@ describe("cron schedule", () => {
     );
   });
 
-  it("rejects every schedule numbers outside the ECMAScript Date range", () => {
-    for (const fields of [
-      { everyMs: MAX_DATE_TIMESTAMP_MS + 1 },
-      { everyMs: 1, anchorMs: MAX_DATE_TIMESTAMP_MS + 1 },
+  const maxDateMs = 8_640_000_000_000_000n;
+  it.each([
+    ...[
+      { everyMs: Number(maxDateMs) + 1 },
+      { everyMs: 1, anchorMs: Number(maxDateMs) + 1 },
       { everyMs: 0.5, anchorMs: 0 },
       { everyMs: 1, anchorMs: -1 },
-    ]) {
-      expect(computeNextRunAtMs({ kind: "every", ...fields }, 0)).toBeUndefined();
-    }
-  });
+    ].map((fields) => ({ fields, nowMs: 0, expected: undefined })),
+    ...[1n, maxDateMs - 8n, maxDateMs - 4n, maxDateMs - 2n, maxDateMs].flatMap((anchor) =>
+      [1n, 2n, 3n, 5n].flatMap((interval) =>
+        [-1n, 0n, 1n].map((offset) => {
+          const cursor = anchor + offset;
+          // These cursors need at most the third occurrence; BigInt keeps the oracle exact.
+          const next = [anchor, anchor + interval, anchor + 2n * interval].find(
+            (candidate) => candidate > cursor && candidate <= maxDateMs,
+          );
+          return {
+            fields: { everyMs: Number(interval), anchorMs: Number(anchor) },
+            nowMs: Number(cursor),
+            expected: next === undefined ? undefined : Number(next),
+          };
+        }),
+      ),
+    ),
+  ])(
+    "keeps interval occurrences Date-valid: $fields after $nowMs",
+    ({ fields, nowMs, expected }) => {
+      expect(computeNextRunAtMs({ kind: "every", ...fields }, nowMs)).toBe(expected);
+    },
+  );
 
   it("returns undefined instead of throwing for an invalid NaN cursor", () => {
     expect(computeNextRunAtMs({ kind: "every", everyMs: 60_000 }, Number.NaN)).toBeUndefined();

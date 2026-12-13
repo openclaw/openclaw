@@ -24,6 +24,7 @@ const copies = {
 };
 it.each([false, true])("re-pins main and defers only if it moves again: %s", async (movesAgain) => {
   const r = await harness.run({
+    eventName: "schedule",
     publish: true,
     advanceDuringCheckout: true,
     advanceAfterCatchup: movesAgain,
@@ -72,7 +73,7 @@ it.each([
     const workerIds = r.workerRequests.flatMap((request) => request.ids);
     expect(workerIds).toHaveLength(26);
     expect(new Set(workerIds).size).toBe(26);
-    expect(r.workerRequests.flatMap((request) => request.ids)).toContain(id("keep"));
+    expect(workerIds).toContain(id("keep"));
     expect(r.providerRequests.flatMap((request) => request.ids).includes(id("keep"))).toBe(
       retranslatesKeep,
     );
@@ -95,6 +96,17 @@ it.each([
   const r = await harness.run({ ...provenance, publish: true });
   noEffects(r);
   expect(r.publication.branchExists).toBe(false);
+});
+
+it("checks open generated PRs on main pushes without translating or publishing", async () => {
+  const r = await harness.run({ eventName: "push", publish: true });
+  validated(r);
+  expect(r).toMatchObject({
+    workerRequests: [],
+    providerRequests: [],
+    publicationCalls: [expect.stringContaining("api --method GET repos/openclaw/openclaw/pulls")],
+    publication: { branchExists: false, mergeCalls: "" },
+  });
 });
 
 it("propagates failed publisher admission before effects", async () => {

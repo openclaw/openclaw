@@ -93,7 +93,6 @@ async function fixture(quiescenceError?: Error) {
       });
       return accept({
         stagingRoot: remote,
-        base: previous,
         current: current.manifest,
         baseRaw: serializeWorkerWorkspaceManifest(previous),
         currentRaw: serializeWorkerWorkspaceManifest(current.manifest),

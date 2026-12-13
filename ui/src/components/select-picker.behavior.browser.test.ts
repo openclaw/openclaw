@@ -491,6 +491,7 @@ describe("Picker", () => {
       await expect.element(p.trigger).toHaveAttribute("aria-expanded", "true");
       expect(p.params.onChange).not.toHaveBeenCalled();
       await userEvent.keyboard("{Enter}");
+      await expect.element(p.trigger).toHaveAttribute("aria-expanded", "false");
       expect(p.params.onChange).toHaveBeenCalledExactlyOnceWith(expected);
     },
   );

@@ -9,7 +9,7 @@ import {
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { useAutoCleanupTempDirTracker, withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CopilotSessionBinding } from "./harness.js";
 import {
@@ -231,20 +231,18 @@ describe("Copilot harness", () => {
       content: [{ type: "text" as const, text: "final answer" }],
       stopReason: "stop" as const,
     };
+    const marked = { ...assistant, __openclaw: { turnTainted: true } };
+    const reply = { assistantTexts: ["final answer"], currentAttemptCompletedAssistant: assistant };
     nextSession("sdk");
-    mocks.attempt.mockResolvedValueOnce(
-      asCompleteAttemptResult({
-        assistantTexts: ["final answer"],
-        currentAttemptCompletedAssistant: assistant,
-      }),
-    );
+    mocks.attempt.mockResolvedValueOnce(asCompleteAttemptResult(reply));
     await f.harness.runAttempt(input);
     await expect(
       f.harness.finalizeSettledTurn?.({
         attempt: asFinalizationAttempt(input),
-        settledAttempt: RESULT,
+        settledAttempt: asCompleteAttemptResult({ messagesSnapshot: [marked] }),
       }),
-    ).resolves.toMatchObject({ assistant });
+    ).resolves.toMatchObject({ assistant: marked });
+    expect(mocks.attempt.mock.calls[1]?.[0]?.isTurnTainted()).toBe(true);
     expect(replay(1)).toEqual({ sdkSessionId: "sdk" });
     expect(mocks.attempt.mock.calls[1]?.[0]?.sessionId).toBe("oc");
     expect(mocks.attempt.mock.calls[1]?.[1]).toMatchObject({
@@ -270,18 +268,20 @@ describe("Copilot harness", () => {
     "uses the Fusion %s tier for isolated completions",
     async (fusionTier) => {
       const f = isolated({ content: "Four.", messageId: "fusion-answer" });
-      const result = await f.complete({
-        modelId: "fusion",
-        authorization: {
-          ...ISOLATED.authorization,
-          model: { ...ISOLATED.authorization.model, id: "fusion" },
-        },
-        config: {
-          agents: {
-            defaults: { models: { "github-copilot/fusion": { params: { fusionTier } } } },
+      const result = await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, async () =>
+        f.complete({
+          modelId: "fusion",
+          authorization: {
+            ...ISOLATED.authorization,
+            model: { ...ISOLATED.authorization.model, id: "fusion" },
           },
-        },
-      });
+          config: {
+            agents: {
+              defaults: { models: { "github-copilot/fusion": { params: { fusionTier } } } },
+            },
+          },
+        }),
+      );
       expect(result?.assistant.content).toEqual([{ type: "text", text: "Four." }]);
       expect(f.createSession).toHaveBeenCalledWith(
         expect.objectContaining({ model: "fusion", capi: { fusionTier } }),
@@ -1090,4 +1090,3 @@ describe("Copilot harness", () => {
     expect(f.compactRpc).toHaveBeenCalledWith(undefined);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

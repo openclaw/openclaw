@@ -179,7 +179,13 @@ it("retains canonical capacity and exact scope for a compact selection", () => {
           ? "blacksmith-16vcpu-ubuntu-2404"
           : "blacksmith-32vcpu-ubuntu-2404",
       );
-      expect(group.env?.OPENCLAW_VITEST_MAX_WORKERS ?? String(group.fallbackMaxWorkers)).toBe("2");
+      expect(
+        group.env?.OPENCLAW_VITEST_MAX_WORKERS ??
+          job.env?.OPENCLAW_VITEST_MAX_WORKERS ??
+          // CI gives overlapping children two workers without a serialized pin.
+          String(group.fallbackMaxWorkers ?? (job.planConcurrency === 2 ? 2 : undefined)),
+        `${job.checkName}/${group.shard_name}`,
+      ).toBe("2");
     }
   }
 });

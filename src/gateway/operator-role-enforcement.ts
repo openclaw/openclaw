@@ -27,14 +27,25 @@ export function isOperatorRoleEnforcedFor(
   );
 }
 
-/** Join prepared canonical account links with the service's resident membership owner. */
+/**
+ * Join prepared canonical account links with the service's resident membership owner. An invite
+ * placeholder counts as a member: nobody can sign in as it, and its invite role decides which
+ * sessions a mention may invite it into before the invitee joins.
+ */
 export function operatorRoleSubject(
   profile:
-    | { profileId?: string; id?: string; openclawIdAccountIds?: readonly string[] }
+    | {
+        profileId?: string;
+        id?: string;
+        openclawIdAccountIds?: readonly string[];
+        invitePlaceholder?: boolean;
+      }
     | undefined,
 ): OperatorRoleSubject {
   return {
     profileId: profile?.profileId ?? profile?.id,
-    openclawIdMember: isOpenClawIdProfileMember(profile?.openclawIdAccountIds),
+    openclawIdMember:
+      profile?.invitePlaceholder === true ||
+      isOpenClawIdProfileMember(profile?.openclawIdAccountIds),
   };
 }

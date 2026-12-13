@@ -10,12 +10,13 @@ import {
 import { bindGatewayLifecycleRequest } from "../../../gateway/server-lifecycle-runtime-context.js";
 import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../../../gateway/server-plugin-runtime-client.js";
+import { reactivateCompletedSubagentSession } from "../../../gateway/session-subagent-reactivation.js";
 import { onAgentEvent } from "../../../infra/agent-events.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import { ensureProfileForEmail } from "../../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
-import { registerSubagentRun } from "./subagent-registry.js";
+import { completeSubagentRunWithRecovery, registerSubagentRun } from "./subagent-registry.js";
 import { resetSubagentRegistryForTests } from "./subagent-registry.test-helpers.js";
 
 vi.mock("../../../gateway/call.js", { spy: true });
@@ -75,4 +76,91 @@ it("saves the spawning requester's restart source on the registered run", () =>
     expect(saved?.requesterOperatorSource).toEqual(
       captureQueuedOperatorRecoverySource(live.authority),
     );
+  }));
+
+it("records the newly admitted requester when a completed child starts a new task", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    setRuntimeConfigSnapshot({});
+    const childSessionKey = "agent:main:subagent:new-requester";
+    const make = async (name: string, scopes: string[]) =>
+      createOperatorRecoveryFixture({
+        stateDir,
+        profileId: ensureProfileForEmail(`${name}@example.test`).id,
+        context: createContext(),
+        config: {},
+        scopes,
+        device: pairedOperator(),
+        ...(name === "original"
+          ? { sessionKey: childSessionKey, sessionId: "new-requester-child" }
+          : {}),
+      });
+    const original = await make("original", ["operator.admin"]);
+    const next = await make("next", ["operator.write"]);
+    using originalLive = await restoreFixture(original);
+    using nextLive = await restoreFixture(next);
+    const under = <T>(
+      source: typeof original,
+      authority: typeof originalLive.authority,
+      run: () => Promise<T>,
+    ) =>
+      withPluginRuntimeGatewayRequestScope(
+        {
+          client: createSyntheticPluginRuntimeClient({
+            operatorRunAuthority: authority,
+            scopes: [...authority.scopes],
+          }),
+          context: source.context,
+          resolveGatewayContext: () => source.context,
+          isWebchatConnect: () => false,
+        },
+        run,
+      );
+    await under(original, originalLive.authority, () =>
+      registerSubagentRun({
+        runId: "original-task",
+        startedByPluginId: "worker-plugin",
+        label: "plugin:worker-plugin",
+        childSessionKey,
+        childAgentId: "main",
+        sessionEntry: { sessionId: "new-requester-child" },
+        requesterSessionKey: "agent:main:main",
+        requesterDisplayKey: "main",
+        task: "original task",
+        cleanup: "keep",
+        spawnMode: "session",
+        gatewayContextResolver: () => original.context,
+      }),
+    );
+    await completeSubagentRunWithRecovery(
+      {
+        runId: "original-task",
+        outcome: { status: "ok" },
+        reason: "subagent-complete",
+        triggerCleanup: false,
+        suppressSessionEffects: true,
+      },
+      "requester-source-test",
+    );
+    expect(
+      await under(next, nextLive.authority, () =>
+        reactivateCompletedSubagentSession({
+          sessionKey: childSessionKey,
+          runId: "next-task",
+          task: "next task",
+          operatorAuthority: nextLive.authority,
+          gatewayContextResolver: () => next.context,
+        }),
+      ),
+    ).toBe(true);
+    const rows = loadSubagentRegistryFromSqlite();
+    expect(rows.get("original-task")?.execution.startedByPluginId).toBe("worker-plugin");
+    expect(rows.get("next-task")?.execution.startedByPluginId).toBeUndefined();
+    expect(rows.get("original-task")?.requesterOperatorSource).toEqual(
+      captureQueuedOperatorRecoverySource(original.sourceAuthority),
+    );
+    expect(rows.get("next-task")).toMatchObject({
+      taskRunId: "next-task",
+      task: "next task",
+      requesterOperatorSource: captureQueuedOperatorRecoverySource(next.sourceAuthority),
+    });
   }));

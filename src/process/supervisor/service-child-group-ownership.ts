@@ -325,6 +325,27 @@ export function isProcessGroupGoneByCensus(pgid: number): boolean {
   }
 }
 
+/**
+ * One census answering `isProcessGroupGoneByCensus` for many groups: the groups that still have
+ * a live member, or undefined when that census cannot be trusted.
+ */
+export function readLiveProcessGroups(): Set<number> | undefined {
+  if (!isOwnProcfs()) {
+    return undefined;
+  }
+  try {
+    const live = new Set<number>();
+    for (const member of readProcessGroupMembers(1_000)) {
+      if (!live.has(member.pgid) && isLiveCensusMember(member)) {
+        live.add(member.pgid);
+      }
+    }
+    return live;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Runtime group cleanup needs topology; command inspection retains its synchronous contract. */
 export async function* readLinuxProcessGroupMembersAsync(
   timeoutMs: number,

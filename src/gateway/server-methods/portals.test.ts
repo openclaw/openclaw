@@ -25,9 +25,10 @@ const portal = {
   url: `http://127.0.0.1:43123/?openclaw_portal=${"a".repeat(64)}`,
 } satisfies PortalOpenResult;
 
-function createService(overrides: Partial<GatewayPortalService> = {}): GatewayPortalService {
+function createService(overrides: Partial<GatewayPortalService>): GatewayPortalService {
   return {
     list: () => [],
+    listClosedPermanent: () => [],
     listWorkerPortals: () => [],
     open: vi.fn(),
     close: vi.fn(),
@@ -118,6 +119,15 @@ describe("portal gateway methods", () => {
     expect(await list("operator.read")).toEqual({ portals: [publicPortal] });
     expect(await list("operator.write")).toEqual({ portals: [portal] });
     expect(await list("operator.admin")).toEqual({ portals: [portal] });
+  });
+
+  it("lists closed permanent portals so any operator can see what to reopen", async () => {
+    const closedPermanent = [{ name: "docs", title: "Docs", port: 3000 }];
+    const service = createService({ list: () => [], listClosedPermanent: () => closedPermanent });
+    for (const scope of ["operator.read", "operator.write"]) {
+      const response = await harness(service, [scope]).invoke("portal.list", {});
+      expect(response.mock.calls[0]?.[1]).toEqual({ portals: [], closedPermanent });
+    }
   });
 
   it("rejects malformed requests before service access and reports absent transports", async () => {

@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { resolveServiceManagerEnv } from "../../src/daemon/service-process-env.js";
+import { resolveReadOnlyShmSqliteFileUri } from "../../src/infra/node-sqlite.js";
 import {
   assertManagedHandoffTestConsumer,
   createManagedHandoffTestBinding,
@@ -279,11 +280,12 @@ it.each(["database-symlink", "database-hardlink", "wal-symlink", "parent-replace
   },
 );
 
-it("keeps startup SQLite probes inside the guarded fixture after runner temp relocation", () => {
+it("keeps startup and read-only SQLite probes inside the guarded fixture", () => {
   const root = fs.realpathSync(temporary.make("openclaw-handoff-probe-"));
   const outside = fs.realpathSync(temporary.make("openclaw-handoff-runner-"));
   const handoff = path.join(root, "handoff");
   fs.mkdirSync(handoff);
+  const readOnlyPath = path.join(handoff, "readonly.sqlite");
   const guard = writePrivateUpdateHandoffChildGuard(
     path.join(handoff, "managed-update-handoffs.sqlite"),
     handoff,
@@ -301,7 +303,14 @@ it("keeps startup SQLite probes inside the guarded fixture after runner temp rel
       const db = new DatabaseSync(path.join(directory, "probe.sqlite"));
       db.exec("CREATE TABLE probe(value)");
       db.close();
+      const writer = new DatabaseSync(${JSON.stringify(readOnlyPath)});
+      writer.exec("CREATE TABLE probe(value); INSERT INTO probe VALUES (42)");
+      writer.close();
+      const reader = new DatabaseSync(${JSON.stringify(resolveReadOnlyShmSqliteFileUri(readOnlyPath))}, { readOnly: true });
+      assert.equal(reader.prepare("SELECT value FROM probe").get().value, 42);
+      reader.close();
       assert.throws(() => new DatabaseSync(${JSON.stringify(path.join(outside, "refused.sqlite"))}), /owned fixture/);
+      assert.throws(() => new DatabaseSync(${JSON.stringify(resolveReadOnlyShmSqliteFileUri(path.join(outside, "refused.sqlite")))}), /owned fixture/);
       fs.rmSync(directory, { recursive: true });
     `,
     ],

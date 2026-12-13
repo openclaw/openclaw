@@ -3,7 +3,7 @@ import { resolveSessionToolListingClientCaps } from "../../agents/openclaw-tools
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { resolveCommandAuthorization } from "../../auto-reply/command-auth.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
-import { buildInboundUserContextPrefix } from "../../auto-reply/reply/inbound-meta.js";
+import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
 import { deriveSessionMetaPatch } from "../../config/sessions/metadata.js";
 import { parseCanonicalSqliteSessionEntry } from "../../config/sessions/session-entry-json.js";
 import { createRemoteControlUiIngressTestContext } from "../remote-control-ui.test-support.js";
@@ -125,7 +125,11 @@ describe("chat send command authority", () => {
     },
   );
 
-  it.each([{ clientCapabilities: ["approvals", "webchat-prompt-reactions"] }, {}])(
+  it.each([
+    { clientCapabilities: ["approvals", "webchat-prompt-reactions"] },
+    { clientCapabilities: [] },
+    {},
+  ])(
     "replays stored sessions written before this change (catalog=$clientCapabilities)",
     ({ clientCapabilities }: { clientCapabilities?: string[] }) => {
       const sessionKey = "agent:main:dashboard:stored-before-upgrade";
@@ -145,7 +149,7 @@ describe("chat send command authority", () => {
           clientCaps: [...(ctx.GatewayClientCaps ?? [])],
           preparedSessionEntry: { sessionKey, entry },
         }),
-      ).toEqual(clientCapabilities ?? []);
+      ).toEqual(clientCapabilities);
     },
   );
 
@@ -275,7 +279,7 @@ describe("chat send command authority", () => {
       attachments: { parsedMessage: "Change my theme" },
       client,
     });
-    const render = () => buildInboundUserContextPrefix(finalizeInboundContext({ ...ctx }));
+    const render = () => buildInboundUserContext(finalizeInboundContext({ ...ctx })).text;
     expect(render()).toContain("requester_profile");
     expect(render()).toContain("profile-ada");
     switch (change) {

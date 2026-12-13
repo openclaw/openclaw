@@ -239,7 +239,7 @@ describe("selected incognito announcement requester", () => {
         } finally {
           operation.complete();
           retireSessionControllerInput(input);
-          clearSessionControllerMailbox(input.mailbox, () => {});
+          clearSessionControllerMailbox(input.mailbox, () => {}, "reset");
         }
       }
     },

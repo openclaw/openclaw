@@ -95,7 +95,12 @@ struct ChatNoticeCard: View {
                         .font(OpenClawChatTypography.body(size: 15, weight: .semibold, relativeTo: .subheadline))
                 }
                 .buttonStyle(.borderedProminent)
+                #if os(iOS)
+                .tint(OpenClawChatTheme.prominentFill)
+                .foregroundStyle(OpenClawChatTheme.prominentForeground)
+                #else
                 .tint(OpenClawChatTheme.accent)
+                #endif
                 .controlSize(.large)
             }
         }

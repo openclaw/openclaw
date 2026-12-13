@@ -5,7 +5,7 @@ import {
 import type { OpenClawPluginCommandDefinition } from "./types.js";
 
 export function pluginCommandSupportsChannel(
-  command: OpenClawPluginCommandDefinition,
+  command: Pick<OpenClawPluginCommandDefinition, "channels">,
   channel?: string,
 ): boolean {
   if (!command.channels || command.channels.length === 0 || !channel) {

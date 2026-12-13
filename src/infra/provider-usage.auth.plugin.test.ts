@@ -204,6 +204,43 @@ describe("provider usage auth boundary", () => {
     });
   });
 
+  it.each(["anthropic", "openai"])(
+    "checks the pinned %s account outside automatic rotation",
+    async (provider) => {
+      const profileId = "account-b";
+      const oauth = { type: "oauth", refresh: "", expires: 1_900_000_000_000 } as const;
+      const store = seed(
+        {
+          "account-a": { ...oauth, provider: "anthropic", access: "fixture-a" },
+          [profileId]: { ...oauth, provider, access: "fixture-b" },
+        },
+        { anthropic: ["account-a"] },
+      );
+      resolveKey.mockImplementation(async ({ profileId: id }) => {
+        const credential = store.profiles[id];
+        return credential?.type === "oauth"
+          ? { apiKey: credential.access, provider: credential.provider, profileId: id }
+          : null;
+      });
+      resolvePlugin.mockImplementation(
+        async ({ context }) => (await context.resolveOAuthToken()) ?? { handled: true },
+      );
+      const auth = await resolveProviderAuths({
+        providers: ["anthropic"],
+        config: {},
+        env: {},
+        store,
+        requiredAuthProfileId: profileId,
+      });
+      if (provider === "anthropic") {
+        expect(auth).toEqual([{ provider, token: "fixture-b", authProfileId: profileId }]);
+      } else {
+        expect(auth).toEqual([]);
+        expect(resolveKey).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("excludes native profiles while preserving the selected OAuth flow", async () => {
     seed(
       {

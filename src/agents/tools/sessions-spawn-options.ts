@@ -1,4 +1,5 @@
 import type { CyberAccessProgram } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
+import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
 import type { ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SpawnedToolContext } from "../spawned-context.js";
@@ -15,6 +16,7 @@ export type SessionsSpawnToolOptions = {
   agentSessionKey?: string;
   /** Trusted parent invocation fact, not a model-facing spawn parameter. */
   senderIsOwner?: boolean;
+  telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
   requesterTurnRunId?: string;
   /** Separate key used only for completion routing (registerSubagentRun requesterSessionKey). */
   completionOwnerKey?: string;

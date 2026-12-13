@@ -182,10 +182,6 @@ export function canReconcileUpdateRunCandidates(
   );
 }
 
-export function readUpdateRunStatusInDatabase(db: EngineConnection) {
-  return { activeRun: readActiveUpdateRun(db), lastRun: readLatestUpdateRun(db) };
-}
-
 export function readUpdateRunHistoryStatusInDatabase(db: EngineConnection) {
   return {
     activeRun: readActiveUpdateRun(db),

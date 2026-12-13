@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { prepareFilesystemRestrictedLaunch } from "@openclaw/proc-safe/filesystem-launch";
@@ -262,6 +263,43 @@ describe.runIf(process.platform === "linux")("node worker writable workspace gra
     async () => {
       const f = fixture();
       await expect(f.prepare("/usr/src")).resolves.toBeDefined();
+    },
+  );
+
+  it.skipIf(!fs.existsSync("/etc/pki/tls/openssl.cnf"))(
+    "starts a confined worker with Red Hat-family OpenSSL configuration and trust",
+    async () => {
+      const f = fixture();
+      const workspace = path.join(f.root, "workspace");
+      fs.mkdirSync(workspace);
+      const config = "/etc/pki/tls/openssl.cnf";
+      const includes = "/etc/pki/tls/openssl.d";
+      const files = [
+        config,
+        "/etc/pki/tls/fips_local.cnf",
+        "/etc/crypto-policies/back-ends/opensslcnf.config",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+      ].filter((file) => fs.existsSync(file));
+      const code = [
+        'const fs = require("node:fs");',
+        ...files.map((file) => `fs.readFileSync(${JSON.stringify(file)});`),
+        ...(fs.existsSync(includes) ? [`fs.readdirSync(${JSON.stringify(includes)});`] : []),
+      ].join("\n");
+      const launch = await prepareNodeWorkerFilesystem({
+        workspaceDir: workspace,
+        bundleRoot: f.bundleRoot,
+        entry: path.join(f.entryRoot, "worker.mjs"),
+        homeDir: f.homeDir,
+        env: f.env,
+        args: ["--openssl-shared-config", `--openssl-config=${config}`, "-e", code],
+      });
+      try {
+        const result = spawnSync(launch.command, launch.args, { encoding: "utf8" });
+        expect(result.error).toBeUndefined();
+        expect(result.status, result.stderr).toBe(0);
+      } finally {
+        await launch.cleanup();
+      }
     },
   );
 });

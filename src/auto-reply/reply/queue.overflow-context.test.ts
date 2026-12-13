@@ -237,7 +237,7 @@ describe("followup queue overflow summary context", () => {
     const request = createRun({ prompt: "old request" });
     q.add(request);
     q.add(createRun({ prompt: "old ambient", currentInboundEventKind: "room_event" }));
-    clearFollowupQueue(q.key);
+    clearFollowupQueue(q.key, "reset");
     await request.controllerInput?.settlement.promise;
     q.add(createRun({ prompt: "new request" }));
     await q.drain();

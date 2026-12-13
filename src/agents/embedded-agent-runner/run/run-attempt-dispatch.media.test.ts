@@ -158,17 +158,39 @@ describe("plugin harness prompt media", () => {
   });
 
   it.each([
-    { name: "identity-less fact", media: [{ kind: "image" as const }] },
+    {
+      name: "identity-less fact",
+      media: [{ kind: "image" as const }],
+      reason: "no image available from source",
+    },
     {
       name: "sanitization after a suppressed fact",
       images: [{ ...image, data: "%%%" }],
       media: suppressedInlineImageFacts(),
+      reason: "invalid image payload",
     },
-  ])("surfaces inline hydration failure: $name", async ({ name: _name, ...input }) => {
-    await expect(
-      preparePluginHarnessPromptImages({ imageOrder: ["inline"], ...input }),
-    ).rejects.toThrow("failed to hydrate 1 structured image attachment");
-  });
+  ])(
+    "drops the unreadable image and reports the failure: $name",
+    async ({ name: _name, ...input }) => {
+      const result = await prepareEmbeddedAttemptPromptExecution({
+        attempt: {
+          workspaceDir: "/tmp",
+          config: { agents: { defaults: { sandbox: { mode: "off" } } } },
+          imageOrder: ["inline"],
+          ...input,
+          model: { input: ["text", "image"] },
+        },
+        mediaOwnerAgentId: "main",
+        effectiveWorkspace: "/tmp",
+        effectiveFsWorkspaceOnly: false,
+        prompt: "",
+        skipPromptSubmission: false,
+        pluginHarness: true,
+      });
+      expect(result.failedMediaCount).toBe(1);
+      expect(result.images).toEqual([]);
+    },
+  );
 
   it("retains an intentionally non-hydrating remote-only image as a type-only fact", async () => {
     const media = buildInboundMediaNoteProjection({

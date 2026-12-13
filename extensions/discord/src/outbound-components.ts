@@ -16,6 +16,7 @@ export const DISCORD_PRESENTATION_CAPABILITIES = {
   context: true,
   divider: true,
   charts: false,
+  titleLinks: true,
   limits: {
     actions: {
       maxActions: 25,

@@ -107,7 +107,7 @@ it("records displayed bytes only from HTTP cache without replacing the live imag
   );
   vi.stubGlobal("fetch", fetch);
   const [live, setLive] = createSignal(true);
-  const mediaOwner = vi.fn();
+  const mediaOwner = {};
   const view = mountSolid(() => (
     <ChatRowDisplayContext value={() => row}>
       <MessageImages

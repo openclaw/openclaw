@@ -43,8 +43,11 @@ suite.define(() => {
       // Involving me excludes off-window child links. Keep an owned roster
       // larger than a boot page so its children still require a separate read.
       const ownedRoots = fixture.sidebarListInput.rows.slice(0, fixture.counts.firstPage + 1);
-      const children = fixture.sidebarListInput.rows.filter((row) => childKeys.includes(row.key));
-      for (const row of [...ownedRoots, ...children]) {
+      // The warm-reload comparison needs the pinned rows and their PR badges in this filter.
+      const pinsAndChildren = fixture.sidebarListInput.rows.filter(
+        (row) => row.pinned || childKeys.includes(row.key),
+      );
+      for (const row of [...ownedRoots, ...pinsAndChildren]) {
         row.owner = owner;
       }
       const lists = createTeamScaleSidebarListOwner(fixture.sidebarListInput);
@@ -342,7 +345,6 @@ suite.define(() => {
               await releaseChildren();
               await page.clock.resume();
               await saved().waitFor();
-              await revealSidebarTarget(viewport, toggle);
               const now = fixture.sidebarListInput.now + 1000;
               const renamed = {
                 ...fixture.sidebarListInput.rows[1]!,

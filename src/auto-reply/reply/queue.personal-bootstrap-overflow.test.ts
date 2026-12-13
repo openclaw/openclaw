@@ -99,7 +99,7 @@ it.each([
         }
       } catch (error) {
         // Surface detached drain failures through the awaited completion.
-        clearFollowupQueue(key);
+        clearFollowupQueue(key, "reset");
         completed.reject(error);
       }
     };
@@ -149,7 +149,7 @@ it.each([
       }
     } finally {
       releaseFirstAttempt.resolve();
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
     }
   },
 );

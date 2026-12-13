@@ -39,7 +39,6 @@ import {
 } from "./exec-approvals.js";
 import { escapeTelegramHtml } from "./format.js";
 import { parseTelegramThreadId } from "./outbound-params.js";
-import { resolveTelegramSendThreadSpec } from "./reply-parameters.js";
 import {
   editMessageReplyMarkupTelegram,
   editMessageTelegram,
@@ -47,6 +46,7 @@ import {
   sendTypingTelegram,
 } from "./send.js";
 import { normalizeTelegramChatId, parseTelegramTarget } from "./targets.js";
+import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 
 const log = createSubsystemLogger("telegram/approvals");
 // Retain one origin notice across all terminal entries for an approval.

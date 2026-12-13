@@ -119,6 +119,38 @@ it("returns null for invalid refs", () => {
 });
 
 it.each([
+  ["listed key", "openai/openai/gpt-5.5", ["openai/openai/gpt-5.5"], "openai/openai/gpt-5.5"],
+  [
+    "qualified ref",
+    "openai/openai/openai/gpt-5.5",
+    ["openai/openai/gpt-5.5"],
+    "openai/openai/gpt-5.5",
+  ],
+  [
+    "exact ID before a longer ID",
+    "openai/openai/gpt-5.5",
+    ["openai/openai/gpt-5.5", "openai/gpt-5.5"],
+    "openai/gpt-5.5",
+  ],
+] as const)(
+  "preserves the configured proxy model selected by its %s",
+  (_name, raw, ids, expectedId) => {
+    const cfg = config({ model: { primary: raw } }, undefined, {
+      openai: {
+        api: "openai-responses",
+        baseUrl: "https://proxy.example/v1",
+        models: ids.map((id) => ({ id })),
+      },
+    });
+    const expected = ref("openai", expectedId);
+    expect(resolveModelRefFromString({ cfg, raw, defaultProvider: "openai" })?.ref).toEqual(
+      expected,
+    );
+    expect(resolveConfiguredRefForTest(cfg)).toEqual(expected);
+  },
+);
+
+it.each([
   [
     "splits legacy combined refs",
     { overrideModel: "ollama-beelink2/qwen2.5-coder:7b" },

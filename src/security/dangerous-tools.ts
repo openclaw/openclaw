@@ -184,3 +184,14 @@ export function resolveGatewayOwnerOnlyToolDenylist(
     (name) => senderIsOwner !== true && (senderIsOwner === false || name === "intent"),
   );
 }
+
+/**
+ * Tools an admitted operator runs under their own access (session_project lists the projects
+ * their scopes allow). A turn without an admitted operator runs them only for the owner sender.
+ */
+export function resolveOperatorScopedToolDenylist(
+  senderIsOwner: boolean | undefined,
+  operatorAuthority: AdmittedRunOperatorAuthority | undefined,
+): string[] {
+  return operatorAuthority || senderIsOwner === true ? [] : ["session_project"];
+}

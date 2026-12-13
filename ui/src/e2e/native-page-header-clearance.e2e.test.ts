@@ -214,7 +214,7 @@ suite.define(() => {
       }
       const header = page.locator(".content .content-header.hub-page-header");
       const title = header.locator(".page-title");
-      await expect.poll(() => title.textContent()).toBe("Sessions");
+      await header.getByRole("heading", { level: 1, name: "Sessions", exact: true }).waitFor();
       const tabs = header.locator(".hub-page-header__tabs");
       const alignment = () =>
         header.evaluate((element) => {
@@ -249,7 +249,9 @@ suite.define(() => {
         expect((await alignment()).titleY).toBeGreaterThanOrEqual(toolbar.y + toolbar.height);
       }
       await tabs.getByRole("tab", { name: "Worktrees" }).click();
-      await expect.poll(() => title.textContent()).toBe("Worktrees");
+      await header
+        .getByRole("heading", { level: 1, name: "Sessions – Worktrees", exact: true })
+        .waitFor();
       await expectAlignedHub();
       if (width > 560) {
         await expect

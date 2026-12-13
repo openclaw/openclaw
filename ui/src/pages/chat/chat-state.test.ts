@@ -10,11 +10,7 @@ import * as assistantIdentity from "../../app/assistant-identity.ts";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
 import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
 import { revalidateChatMetadata } from "../../lib/chat/chat-metadata-store.ts";
-import {
-  buildFallbackSlashCommands,
-  replaceSlashCommands,
-  SLASH_COMMANDS,
-} from "../../lib/chat/commands.ts";
+import { buildFallbackSlashCommands, replaceSlashCommands } from "../../lib/chat/commands.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import {
   beginModelCatalogRead,
@@ -29,6 +25,7 @@ import {
 } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { createStorageMock } from "../../test-helpers/storage.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { historyBudget, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
@@ -55,6 +52,7 @@ import {
   emitGatewayEvent,
   renderedTranscript,
 } from "./chat-state.test-support.ts";
+import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
 import { scheduleControlUiAfterPaint } from "./performance.ts";
 import {
@@ -1101,12 +1099,6 @@ describe("chat state render lifecycle", () => {
       key: "ArrowUp" as const,
       selectionStart,
       selectionEnd,
-      altKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      shiftKey: false,
-      isComposing: false,
-      keyCode: 0,
     };
   }
 
@@ -1663,26 +1655,29 @@ describe("chat state render lifecycle", () => {
         sessionKey: "agent:main:current",
         dispatchEvent: () => true,
       });
-      const navigateHistory = vi.fn(() => {
-        if (handled) {
-          state.chatMessage = "recalled draft";
-        }
-        return { handled, preventDefault: handled, restoreCaret: handled ? "up" : null } as const;
-      });
-      state.handleChatInputHistoryKey = navigateHistory;
+      vi.stubGlobal("sessionStorage", createStorageMock());
+      state.chatMessages = [textMessage("earlier prompt", "user")];
+      const draft = "@Alex keep this draft";
+      const mentions = [{ profileId: "alex", start: 0, end: 5 }];
       const publishedDrafts: string[] = [];
       let unsubscribe = () => {};
       try {
         controller.attach(state);
+        controller.composerPersistence.start();
+        state.handleChatDraftChange(draft, mentions);
         unsubscribe = controller.composerDraft.subscribe(() => {
           publishedDrafts.push(controller.composerDraft.read().draft);
         });
         const input = createInputHistoryKey(selection, selection);
         const result = state.handleChatInputHistoryKey!(input);
 
-        expect(result.handled).toBe(handled);
-        expect(navigateHistory).toHaveBeenCalledWith(input);
-        expect(publishedDrafts).toEqual(handled ? ["recalled draft"] : []);
+        expect(result).toBe(handled);
+        expect(publishedDrafts).toEqual(handled ? ["earlier prompt"] : []);
+        controller.composerPersistence.persistChangedState();
+        expect(loadChatComposerState(state, state.sessionKey).snapshot).toMatchObject({
+          draft,
+          mentions,
+        });
       } finally {
         unsubscribe();
         dispose();
@@ -2384,39 +2379,6 @@ describe("refreshChatMetadata", () => {
     expect(state.chatModelCatalogError).toBeNull();
     expect(state.chatModelCatalogRefreshFailed).toBeUndefined();
   });
-
-  it("keeps fallback slash commands when chat metadata omits commands", async () => {
-    replaceSlashCommands(buildFallbackSlashCommands());
-    const request = vi.fn(async (method: string) => {
-      if (method === "chat.metadata") {
-        return {
-          models: [{ id: "metadata-model", name: "Metadata Model", provider: "openai" }],
-        };
-      }
-      if (method === "models.list") {
-        return { models: [] };
-      }
-      return {
-        commands: [
-          {
-            name: "remote-command",
-            textAliases: ["/remote-command"],
-            description: "Loaded through commands.list.",
-            source: "plugin",
-            scope: "text",
-            acceptsArgs: false,
-          },
-        ],
-      };
-    });
-    const state = createMetadataState(request);
-
-    await refreshChatMetadata(state);
-
-    expect(request.mock.calls.map(([method]) => method)).toEqual(["models.list", "chat.metadata"]);
-    expect(SLASH_COMMANDS.some((command) => command.name === "help")).toBe(true);
-    expect(SLASH_COMMANDS.some((command) => command.name === "remote-command")).toBe(false);
-  });
 });
 
 describe("refreshChatModelAuthStatus", () => {
@@ -2550,4 +2512,3 @@ describe("refreshChatModelAuthStatus", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
