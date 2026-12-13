@@ -179,11 +179,11 @@ it.for([1, 2])(
     const maxHistoryChars = 64_000;
     await appendUser("z".repeat(maxHistoryChars) + "Earlier task");
     const opener = await append(openingRequest, images.slice(0, split));
-    await append(
-      "Use these instead".padEnd(maxHistoryChars, "x") + "Final correction",
-      images.slice(split),
-      run.runId,
-    );
+    const correctionText =
+      "Use these instead".padEnd(10_000, "x") +
+      "Use row 42.".padEnd(split === 1 ? 10_000 : maxHistoryChars - 10_000, "y") +
+      "Final correction";
+    await append(correctionText, images.slice(split), run.runId);
     const { target, binding } = await copyParent();
     const check = async (order: string, expected: typeof images, retry = false) => {
       execute.mockClear();
@@ -205,6 +205,7 @@ it.for([1, 2])(
         history,
         await prepareCliSessionHistoryInput({
           messages: history.reseedMessages,
+          retryCaptions: history.retryCaptions,
           prompt: context.params.prompt,
           workspaceDir: dir,
           maxHistoryChars,
@@ -222,13 +223,19 @@ it.for([1, 2])(
       assert(quoted);
       const captions: { content: string }[] = JSON.parse(quoted);
       const correction = retry ? "Final correction" : "Use these instead";
-      expect(captions[0]?.content, "opening screenshot description").toEqual(
-        retry ? expect.stringContaining("Inspect the table.") : openingRequest,
-      );
-      expect(captions[0]?.content).toContain(directive);
+      if (retry && split === 1) {
+        expect(request.prompt, "full correction fits in transcript").toContain(correctionText);
+        expect(request.prompt).toContain(openingRequest);
+      } else {
+        expect(captions[0]?.content).toEqual(
+          retry ? expect.stringContaining("Inspect the table.") : openingRequest,
+        );
+        expect(captions[0]?.content).toContain(directive);
+        expect(captions[1]?.content).toContain(correction);
+      }
       expect(captions).toMatchObject([
         { images: split === 2 ? [1, 2] : [1] },
-        { content: expect.stringContaining(correction), images: split === 2 ? [3] : [2, 3] },
+        { images: split === 2 ? [3] : [2, 3] },
       ]);
       expect(request.prompt).toContain("Earlier task");
       expect(
@@ -251,7 +258,9 @@ it.for([1, 2])(
       );
     };
     await check("1, 2, 3", images);
-    if (split === 2) {
+    if (split === 1) {
+      await check("1, 2, 3", images, true);
+    } else {
       await fs.unlink(images[1]!.path);
       await check("1, 3", [images[0]!, images[2]!]);
       await check("1, 3", [images[0]!, images[2]!], true);
@@ -455,8 +464,16 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       expect(opening.resumeContext).toContain("[Image attachment]");
     }
     const rejected = await fresh("session-expired", target, requesterId, binding.sessionId);
-    Object.assign(context, rejected);
-    context.openClawHistoryPrompt = context.params.prompt;
+    Object.assign(
+      context,
+      rejected,
+      await prepareCliSessionHistoryInput({
+        messages: rejected.reseedMessages,
+        retryCaptions: rejected.retryCaptions,
+        prompt: context.params.prompt,
+        workspaceDir: dir,
+      }),
+    );
     for (const code of ["cli_resume_at_unsupported", undefined]) {
       await runFresh(code);
       const replacement = execute.mock.calls.at(-1)?.[0];
@@ -468,8 +485,8 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
         /STOPPED-123|BEGIN-FABLE|unrelated queued input/,
       );
     }
-    assert(rejected.freshForkImageContext);
-    context.openClawHistoryPrompt = rejected.freshForkImageContext;
+    assert(context.freshForkImageContext);
+    context.openClawHistoryPrompt = context.freshForkImageContext;
     context.beforeModelRequest = async ({ prompt }) => ({ prompt });
     await runFresh();
     expect(execute.mock.calls.at(-1)?.[0].promptContext?.forkInputImages).toBeUndefined();
