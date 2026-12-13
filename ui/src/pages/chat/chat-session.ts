@@ -411,7 +411,8 @@ export async function switchChatModel(
         ? !isSessionRuntimePinned(activeRow?.agentRuntime)
         : isSessionRuntimePinned(activeRow?.agentRuntime) &&
           activeRow?.agentRuntime?.id === runtimeSelection));
-  if (currentOverride === nextModel && runtimeUnchanged) {
+  // After a provider declined Fast, choosing the current model again is a retry too.
+  if (currentOverride === nextModel && runtimeUnchanged && !activeRow?.fastModeDeclinedReason) {
     return true;
   }
   const modelOwnerAgentId = scopedAgentParamsForSession(host, targetSessionKey).agentId;

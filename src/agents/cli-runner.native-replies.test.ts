@@ -68,7 +68,7 @@ async function createSession(name: string) {
     records: unknown[],
     mode: "exit" | "fail" | "hang" = "exit",
     stopWhenStreamed?: string,
-    fastMode?: boolean,
+    fast?: { fastMode: boolean | "auto"; fastModeStartedAtMs?: number },
   ) => {
     turn += 1;
     const recordsFile = path.join(root, `records-${turn}.json`);
@@ -86,7 +86,7 @@ async function createSession(name: string) {
       storePath: target.storePath,
       persistAssistantTranscript: true,
       abortSignal: abort.signal,
-      ...(fastMode === undefined ? {} : { fastMode }),
+      ...fast,
     });
     Object.assign(context.preparedBackend.backend, {
       command: process.execPath,
@@ -207,11 +207,17 @@ it("reports a Fast refusal only for a run that launched with Fast", async () => 
   };
   const records = [init("native-fast"), reply("native-fast", "f-1", "one"), declined];
 
-  const withFast = await session.run(records, "exit", undefined, true);
+  const withFast = await session.run(records, "exit", undefined, { fastMode: true });
   expect(withFast?.meta.agentMeta?.fastModeDeclined).toEqual({
     runtime: "claude-cli",
     reason: "extra_usage_disabled",
   });
-  const withoutFast = await session.run(records, "exit", undefined, false);
+  const withoutFast = await session.run(records, "exit", undefined, { fastMode: false });
   expect(withoutFast?.meta.agentMeta).not.toHaveProperty("fastModeDeclined");
+  // Auto past its Fast window launches at standard speed.
+  const lateAuto = await session.run(records, "exit", undefined, {
+    fastMode: "auto",
+    fastModeStartedAtMs: 0,
+  });
+  expect(lateAuto?.meta.agentMeta).not.toHaveProperty("fastModeDeclined");
 });
