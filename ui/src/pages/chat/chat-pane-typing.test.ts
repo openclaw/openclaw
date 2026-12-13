@@ -152,8 +152,6 @@ describe("chat pane typing presence", () => {
     extent += 83;
     vi.advanceTimersToNextFrame();
     expect(scrollport.scrollTop).toBe(1500);
-    // Smooth sends wait through layout measurement; a peer update during
-    // that frame must not cancel the reader’s pending manual command.
     pane.handleSessionTypingEvent({
       ...typing,
       actor: { type: "human", id: "second-writer", label: "Second writer" },
@@ -452,8 +450,6 @@ describe("chat pane typing presence", () => {
     render.mockClear();
     vi.advanceTimersByTime(10_000);
     flush();
-    // The active-only overflow vanishes in bounded updates even though the
-    // first two preview drafts remain retained for their own idle deadline.
     expect(render.mock.calls.length).toBeLessThan(12);
     expect(pane.collaboration.typingViews).toHaveLength(2);
     expect(pane.collaboration.typingOverflow).toBeUndefined();
@@ -470,7 +466,6 @@ describe("chat pane typing presence", () => {
     ]);
     expect(pane.collaboration.typingOverflow).toBeUndefined();
     expect(vi.getTimerCount()).toBe(1);
-    // A boolean-only actor has its own 2.5s deadline, not the draft deadline.
     pane.handleSessionTypingEvent({ ...event(1000), preview: undefined });
     vi.advanceTimersByTime(2_500);
     expect([...pane.typingActors.keys()]).toEqual(["peer-999"]);
