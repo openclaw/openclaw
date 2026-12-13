@@ -336,27 +336,70 @@ it.each([
   },
 );
 
-it("rejects restored media that exceeds selected-history bytes despite fitting image tokens", async () => {
+it("restores a photo that fits the history token budget despite its base64 length", async () => {
+  const { params } = seedParams();
+  params.authoredContextTokenCap = 40_000;
+  params.contextTokenBudget = 40_000;
+  const data = Buffer.concat([
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+      "base64",
+    ),
+    Buffer.alloc(130_000),
+  ]).toString("base64");
+  params.hostCapabilities = {
+    ...params.hostCapabilities,
+    prepareContextMedia: async () => ({
+      images: [{ type: "image", mimeType: "image/png", data }],
+    }),
+  };
+  const requests = await runTurn(params, selectedHarness(), "restore-photo");
+  const items = selectedItems(requests);
+  expect(
+    items
+      .flatMap((item) => (isJsonObject(item) && Array.isArray(item.content) ? item.content : []))
+      .filter(isImage),
+  ).toEqual([{ type: "input_image", image_url: `data:image/png;base64,${data}` }]);
+});
+
+it("still charges image tokens when restored media is small", async () => {
   await expect(
     buildCodexSelectedHistoryItems({
-      messages: [userMessage("Earlier image question", 1)],
-      tokenBudget: 100_000,
+      messages: [userMessage("Earlier question", 1)],
+      tokenBudget: 1_000,
       prepareFileContext: async () => ({
-        images: Array.from({ length: 12 }, () => ({
-          type: "image" as const,
-          mimeType: "image/png",
-          data: Buffer.concat([
-            Buffer.from(
-              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
-              "base64",
-            ),
-            Buffer.alloc(75_000),
-          ]).toString("base64"),
-        })),
+        images: [{ type: "image", mimeType: "image/png", data: "AAAA" }],
       }),
     }),
-  ).rejects.toThrow("Selected history or restored attachments exceed their rendered allowance");
+  ).rejects.toThrow("exceed their rendered allowance");
 });
+
+it.each([1, 2])(
+  "bounds encoded media across %i history messages even when image tokens fit",
+  async (count) => {
+    await expect(
+      buildCodexSelectedHistoryItems({
+        messages: Array.from({ length: count }, (_, i) =>
+          userMessage("Earlier image question", i + 1),
+        ),
+        tokenBudget: 100_000,
+        prepareFileContext: async () => ({
+          images: Array.from({ length: 12 / count }, () => ({
+            type: "image" as const,
+            mimeType: "image/png",
+            data: Buffer.concat([
+              Buffer.from(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+                "base64",
+              ),
+              Buffer.alloc(75_000),
+            ]).toString("base64"),
+          })),
+        }),
+      }),
+    ).rejects.toThrow("Selected history or restored attachments exceed their rendered allowance");
+  },
+);
 
 it("installs >1,048,576 characters in UTF-8-bounded quotes with ordered media before readiness", async () => {
   const { params, assemble } = seedParams();
