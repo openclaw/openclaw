@@ -31,7 +31,6 @@ let gateway: Awaited<ReturnType<typeof startConnectedServerWithClient>>;
 afterAll(async () => {
   gateway.ws.close();
   await gateway.server.close();
-  // Minimal test gateways skip the skills close hook; retire their discovery worker here.
   await closeSkillsWatchers(true);
 });
 

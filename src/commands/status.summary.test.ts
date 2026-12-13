@@ -342,7 +342,6 @@ describe("getStatusSummary", () => {
         }),
       ),
     );
-    // Distinct physical stores keep each agent's literal global row separate.
     vi.mocked(resolveSessionStorePathCore).mockImplementation(
       (_store, options) => `/tmp/${options?.agentId}/sessions.json`,
     );

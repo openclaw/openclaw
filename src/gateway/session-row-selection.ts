@@ -58,7 +58,6 @@ function duplicateSelectionKey(key: string) {
   );
 }
 
-/** Resolve an indexed ordinary key in the federation scope. Sentinels use physical ownership. */
 export function selectUniqueSessionRow(
   cfg: OpenClawConfig,
   scope: SelectionScope,
@@ -77,7 +76,6 @@ export function selectUniqueSessionRow(
   return winner;
 }
 
-// Topology retires scopes; accepted facts advance only their affected partitions.
 const sessionRowSelections = new WeakMap<
   SessionRowSelectionSource,
   Map<SelectionScope, Map<boolean, ReturnType<typeof createSessionRowSelection>>>
@@ -118,7 +116,6 @@ export function createSessionRowSelection(
   activeOnly: boolean,
   getContext: () => SessionListRowContext,
 ) {
-  // Singleton rows live only in winners; retain physical competitors only when needed.
   const groups = new Map<string, Map<string, IndexedTarget>>();
   const winners = new Map<string, IndexedTarget>();
   const sharedPinRank = ([key]: SessionEntryPair) => winners.get(key)?.row.selection.pinnedAt ?? 0;
@@ -133,12 +130,10 @@ export function createSessionRowSelection(
       ignoreSharedPins: boolean;
     }
   >();
-  // Archive populations own separate revisions; each winner belongs to only one partition.
   let partitions:
     | Array<{
         archived: boolean;
         revision: object;
-        // Membership publications rotate only invited views of this partition.
         invitedRevision?: object;
         entries: Map<string, SessionEntryPair>;
       }>
@@ -178,7 +173,6 @@ export function createSessionRowSelection(
     } else {
       creators.delete(profileId);
     }
-    // Retired arrays remain stable for readers awaiting repository facts.
     creatorOrders.delete(profileId);
   };
   const compareCreated = (left: IndexedTarget, right: IndexedTarget) =>
@@ -192,7 +186,6 @@ export function createSessionRowSelection(
       throw duplicateSelectionKey(key);
     }
   };
-  // Store-admission scopes also include ACP IDs; owner facets use only the agent roster.
   const configuredAgentIds = scope.ownerAgentIds;
   let involvementRevision: object | undefined;
   const removeInvolvement = (key: string) => {
@@ -298,7 +291,6 @@ export function createSessionRowSelection(
     } else {
       duplicates.delete(key);
     }
-    // Raw selections without an owner snapshot still need structural comparison.
     if (
       winner &&
       oldWinner &&
@@ -338,7 +330,6 @@ export function createSessionRowSelection(
       partition.entries.set(key, winner!.pair);
     }
     if (involvementRevision) {
-      // Publication records only the changed metadata; identity preparation stays in the reader.
       removeInvolvement(key);
       if (winner) {
         changedInvolvements.add(key);

@@ -1,4 +1,3 @@
-// Repo-local helpers for environment, network, filesystem, and time fixtures.
 export {
   getCliProcessTestTimeout,
   runCliProcessChild,

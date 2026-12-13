@@ -122,8 +122,6 @@ it.each(process.platform === "win32" || process.versions.bun ? [false] : [false,
     try {
       await broker?.ready();
       const nativeLaunches = vi.mocked(childProcess.spawn).mock.calls.length;
-      // The child runs the plan's statement verbatim, so the statement can read back the
-      // pragma that connection applied before the KNN query.
       await expect(
         runWithSpawnBroker(broker, () =>
           runVectorKnnInSubprocess({

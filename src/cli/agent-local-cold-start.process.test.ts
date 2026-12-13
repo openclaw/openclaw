@@ -17,15 +17,6 @@ import { createCliProcessFixture } from "./isolated-process-fixture.test-support
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// Work a one-shot `agent --local` turn starts before its first model request. Every
-// Node process and worker thread boots its own module graph on the critical path, so
-// counts catch cold-start regressions that wall time on a shared CI host cannot.
-// The budget is a ceiling set from Linux CI (macOS starts one worker fewer); lower it in
-// the PR that removes work. NODE_OPTIONS carries the ledger into descendant processes
-// that inherit the environment and into every worker; spawn calls are counted
-// separately for descendants that start with a clean environment. Main-thread modules
-// and bytes count the CLI process's own graph from source (this test runs the CLI
-// through tsx), so they track graph growth, not the bundled dist numbers.
 const COLD_START_BUDGET = {
   nodeProcesses: 4,
   nodeSpawns: 5,
@@ -85,7 +76,6 @@ if (ledger && !globalThis[marker]) {
 }
 `;
 
-// Windows always respawns for its stack size, so its launch topology differs by design.
 it.skipIf(process.platform === "win32")(
   "agent --local stays within its process and worker budget before the first request",
   { timeout: 120_000 },
@@ -99,7 +89,6 @@ it.skipIf(process.platform === "win32")(
       NO_COLOR: "1",
       NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
-      // Count the default startup; only host CA discovery stays environment-dependent.
       OPENCLAW_NO_RESPAWN: undefined,
       OPENCLAW_NODE_EXTRA_CA_CERTS_READY: "1",
       OPENCLAW_TEST_COLD_START_LEDGER: ledger,
@@ -134,7 +123,6 @@ it.skipIf(process.platform === "win32")(
       await fixture.writeConfig(config);
       const result = await runCliProcessChild({
         env: fixture.env,
-        // The default install runs the CLI on Node, also when Vitest itself runs on Bun.
         nodeExecutable: resolveTestNodeExecPath(),
         nodeArgs: [
           "--import",

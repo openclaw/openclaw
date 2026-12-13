@@ -43,7 +43,6 @@ async function fixture(initialSettings?: typeof settings) {
   };
   const entry = { ...original, ...initialSettings };
   replaceSessionEntrySync(scope, entry);
-  // These cases exercise the live-writer fence; stored references follow the key.
   const generation = await prepareLeaseFacts({
     ...scope,
     ...entry,
@@ -83,7 +82,6 @@ it.each([false, true])(
       vi.restoreAllMocks();
     });
     const results = await prepareChatLeaseBatch(
-      // A key with no row cannot be leased; the others stay live.
       scopes.map((scope, index) =>
         chatRef(index === 1 ? { ...scope, sessionKey: `${scope.sessionKey}:missing` } : scope),
       ),
@@ -148,7 +146,6 @@ it("checks retained delivery and source authority without polling and refuses da
   const nativeRealpathProbe = vi.spyOn(fs.realpathSync, "native");
   const filesystem = [...filesystemFunctions, nativeRealpathProbe];
   syncBuiltinESMExports();
-  // Exercise the identity owner's named imports before resetting the measured counters.
   databaseIdentity.inspectDatabasePathIdentitySync(database.path);
   expect(nativeRealpathProbe).toHaveBeenCalled();
   expect(filesystem[filesystemMethods.indexOf("statSync")]).toHaveBeenCalled();
@@ -210,9 +207,7 @@ it("writes under a prepared generation without synchronous probes or SQL", async
     <Args extends unknown[], Value>(fn: (...args: Args) => Value) =>
     (...args: Args) => {
       const until = performance.now() + 25;
-      while (performance.now() < until) {
-        // A main-thread probe would reproduce its injected storage latency.
-      }
+      while (performance.now() < until) {}
       return fn(...args);
     };
   const assertIdentity = databaseIdentity.assertDatabasePathIdentity;
@@ -302,7 +297,6 @@ it.each(["runtime", "automation"] as const)(
   async (scope) => {
     const { generation, database, scope: target } = await fixture();
     sessionChanges.emit({ all: true, scope: "profiles" });
-    // Unkeyed catalog notification (session groups, sharing) after committed writer facts.
     sessionChanges.emit({ all: true, scope: "sessions" });
     expect(generation.assertCurrent).not.toThrow();
     runOpenClawAgentWriteTransaction(
@@ -390,7 +384,6 @@ it("refuses reentrant delivery during raw execution and unfinished RETURNING cur
     expect(generation.assertCurrent).toThrow(generationError());
     return 1;
   });
-  // A SELECT can call arbitrary native callbacks without changing a mutation revision.
   database.db.exec("SELECT assert_delivery_fenced()");
   for (const method of ["run", "get", "all"] as const) {
     database.db.prepare("SELECT assert_delivery_fenced()")[method]();
@@ -411,7 +404,6 @@ it("refuses reentrant delivery during raw execution and unfinished RETURNING cur
   generation.assertCurrent();
 });
 
-// Windows does not permit replacing the open database files used by this proof.
 it.skipIf(process.platform === "win32").each(["before preparation", "during preparation"] as const)(
   "refuses the next guarded write after its database file is replaced %s",
   async (phase) => {

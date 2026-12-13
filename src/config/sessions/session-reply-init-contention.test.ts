@@ -20,7 +20,6 @@ it("initializes twelve independent sessions while unrelated archive work is held
         ctx: finalizeInboundContext({ Body: "hello", SessionKey: `agent:${agentId}:${name}` }),
       });
     };
-    // Admission may legitimately use archive validation before the stores are ready.
     for (const agentId of ["main", "other"]) {
       await initialize(agentId, "warmup");
     }

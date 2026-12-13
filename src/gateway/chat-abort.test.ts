@@ -1,8 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Value } from "typebox/value";
-// Chat abort tests protect in-flight run tracking, stop-command parsing, provider
-// abort fanout, history snapshots, and cleanup of buffered streaming state.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ChatEventSchema,
@@ -203,7 +201,6 @@ function expectRunAborted(params: {
 }): void {
   expect(params.result).toEqual({ aborted: true });
   expect(params.entry.input.abortSignal.aborted).toBe(true);
-  // Cancellation is not producer settlement; the exact claim still protects retries.
   expect(rpcSourceTesting.get(params.runId)).toBe(params.entry);
   expect(isRpcSourceActive(params.entry)).toBe(false);
 }
@@ -238,7 +235,6 @@ it.each([
       } else {
         expect(result).toEqual({ aborted: true });
         expect(entry.input.abortSignal.aborted).toBe(true);
-        // No producer or pending source work remains to retain this registration.
         expect(rpcSourceTesting.has(runId)).toBe(false);
         expect(entry.input.phase).toBe("consumed");
         await expect(entry.input.settlement.promise).resolves.toBeUndefined();
@@ -391,7 +387,6 @@ describe("registerChatAbortController", () => {
   });
 });
 
-// Every cancel names its source in one log line; the stored stop reason stays as before.
 describe("chat run cancel cause", () => {
   const register = (runId: string, sessionKey = "main") => {
     rpcSourceTesting.clear();

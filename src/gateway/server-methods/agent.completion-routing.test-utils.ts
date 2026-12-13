@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
 import { afterEach, describe, expect, it } from "vitest";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import {

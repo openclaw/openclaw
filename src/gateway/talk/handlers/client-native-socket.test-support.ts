@@ -25,7 +25,6 @@ export function createNativeSocketFixture() {
       this.emit("sent", payload);
     }
 
-    /** Await a captured or future outgoing frame without polling the transport. */
     waitForSent(matches: (payload: string) => boolean): Promise<string> {
       const captured = this.sent.find(matches);
       if (captured !== undefined) {
@@ -35,8 +34,6 @@ export function createNativeSocketFixture() {
         return Promise.reject(new Error("Native socket closed before the expected frame"));
       }
       return new Promise((resolve, reject) => {
-        // Subscribe synchronously after inspecting captured frames, so a send cannot
-        // cross an asynchronous gap between the snapshot and its event listener.
         const cleanup = () => {
           this.off("sent", onSent);
           this.off("close", onClose);

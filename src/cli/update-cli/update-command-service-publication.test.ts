@@ -273,7 +273,6 @@ export function prepareBundledPluginRuntime() {
                   );
                 });
                 const before = readExpiry();
-                // The heartbeat has its own clock; stall the parent through real expiry.
                 Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_500);
                 lease.assertOwned();
                 expect(readExpiry()).toBeGreaterThan(before);
@@ -756,7 +755,6 @@ it("settles cleanup writes and releases publication custody after disposal fails
     );
     try {
       await entered.promise;
-      // Let the rejected disposal batch settle while its accepted write is still blocked.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });

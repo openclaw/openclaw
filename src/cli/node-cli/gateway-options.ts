@@ -37,7 +37,6 @@ export function resolveNodePairGatewayOptions(
   return resolveNodePairGatewayPayload(decodePairingSetupCode(input, options));
 }
 
-/** Project a validated pairing payload into the canonical node-host candidate list. */
 export function resolveNodePairGatewayPayload(payload: ReturnType<typeof decodePairingSetupCode>) {
   const candidates = (payload.urls ?? [payload.url]).map((url) =>
     gatewayConfigFromUrl(url, url === payload.url ? payload.tlsFingerprint : undefined),
@@ -78,7 +77,6 @@ export function resolveNodeGatewayOptions(
     gatewayHostForComparison(host) !== gatewayHostForComparison(baselineHost) ||
     (port !== null && port !== baselinePort);
   const baselineTlsFingerprint = pair?.tlsFingerprint ?? savedGateway?.tlsFingerprint;
-  // Empty CLI values must not discard the saved endpoint's certificate pin.
   const selectedTlsFingerprint =
     options.tls === false
       ? undefined
