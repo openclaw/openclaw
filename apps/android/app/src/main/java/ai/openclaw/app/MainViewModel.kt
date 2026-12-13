@@ -876,7 +876,7 @@ class MainViewModel internal constructor(
       val targetAlreadyPaired =
         prefs.gatewayRegistry.entries.value
           .any { it.stableId == endpoint.stableId }
-      if (addition != null && targetAlreadyPaired) {
+      if (addition != null && targetAlreadyPaired && config.tlsFingerprintSha256 == null) {
         // Keep the confirmed form and its staged login until persistence succeeds.
         if (plan.proxyAuthAction != GatewayProxyAuthAction.Keep) {
           val result = runtime.updateGatewayProxyCredentials(endpoint, proxyCredentials, operation)
@@ -895,7 +895,7 @@ class MainViewModel internal constructor(
       addition?.let(::dismissGatewayAddition)
       val blankCredentials = config.token.isEmpty() && config.bootstrapToken.isEmpty() && config.password.isEmpty()
       val preservesPairedTarget =
-        targetAlreadyPaired && blankCredentials && plan.savedAuthAction == GatewaySavedAuthAction.REPLACE_ENDPOINT
+        targetAlreadyPaired && (addition != null || (blankCredentials && plan.savedAuthAction == GatewaySavedAuthAction.REPLACE_ENDPOINT))
       val replacesSavedAuth = plan.savedAuthAction != GatewaySavedAuthAction.PRESERVE && !preservesPairedTarget
       runtime.configureGatewayAndConnect(
         endpoint = endpoint,
@@ -911,6 +911,7 @@ class MainViewModel internal constructor(
           },
         operation = operation,
         replaceAuth = replacesSavedAuth,
+        setupTlsFingerprint = config.tlsFingerprintSha256,
         persistProxyAuth =
           if (plan.proxyAuthAction == GatewayProxyAuthAction.Keep) {
             null

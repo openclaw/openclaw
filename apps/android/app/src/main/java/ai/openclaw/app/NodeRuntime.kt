@@ -1410,6 +1410,7 @@ class NodeRuntime internal constructor(
     var handedOff = false
     var waitingForAdmission = true
     var deadlineExpired = false
+    var setupTlsPinApplied = false
 
     // Set by the timeout recovery action: open manual pin entry instead of re-probing a handshake that stalls.
     var manualTlsTrust = false
@@ -3516,6 +3517,7 @@ class NodeRuntime internal constructor(
     explicitAuth: GatewayConnectAuth?,
     operation: GatewayConnectionOperation,
     replaceAuth: Boolean,
+    setupTlsFingerprint: String? = null,
     persistProxyAuth: (() -> Unit)? = null,
     clearComposer: suspend () -> Unit,
     persistConfig: () -> Unit,
@@ -3539,6 +3541,10 @@ class NodeRuntime internal constructor(
       synchronized(gatewayLifecycleIntentLock) {
         if (!operation()) return@synchronized false
         if (!persistGatewayConfigOrReportFailure(persistConfig)) return@synchronized false
+        if (setupTlsFingerprint != null) {
+          prefs.saveGatewayTlsFingerprint(endpoint.stableId, setupTlsFingerprint)
+          intent.setupTlsPinApplied = true
+        }
         resumeSecondaryProxyConnectionLocked(endpoint.stableId)
         true
       }
@@ -4839,6 +4845,11 @@ class NodeRuntime internal constructor(
     connectAttemptId: Long,
   ) {
     _pendingGatewayTrust.value = null
+    if (intent.setupTlsPinApplied) {
+      finishGatewayConnectionOperation(intent)
+      connectAfterTlsCheckLocked(endpoint = endpoint, auth = auth, connectAttemptId = connectAttemptId)
+      return
+    }
     val tls = connectionManager.resolveTlsParams(endpoint)
     // Basic auth requires platform trust, but an existing pin still needs explicit replacement.
     if (tls?.requireSystemTrust == true && tls.expectedFingerprint.isNullOrBlank()) {

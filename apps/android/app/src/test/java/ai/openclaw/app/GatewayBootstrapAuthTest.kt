@@ -25,12 +25,19 @@ import ai.openclaw.app.node.InvokeDispatcher
 import ai.openclaw.app.protocol.OpenClawCameraCommand
 import ai.openclaw.app.protocol.OpenClawLocationCommand
 import ai.openclaw.app.protocol.OpenClawTalkCommand
+import ai.openclaw.app.ui.GatewayConnectPlan
+import ai.openclaw.app.ui.GatewaySavedAuthAction
 import ai.openclaw.app.ui.canFinishOnboarding
+import ai.openclaw.app.ui.resolveGatewayConnectConfig
+import ai.openclaw.app.ui.resolveScannedSetupCodeResult
 import ai.openclaw.app.voice.MicCaptureManager
 import ai.openclaw.app.voice.TalkModeManager
 import android.Manifest
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -99,6 +106,7 @@ import java.net.Proxy
 import java.net.ProxySelector
 import java.net.SocketAddress
 import java.net.URI
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
@@ -774,6 +782,50 @@ class GatewayBootstrapAuthTest {
     assertFalse(auth.bootstrapHandoff!!.allowStoredTokenRecovery)
     prefs.saveGatewayCredentials(endpoint.stableId, bootstrapToken = "setup-bootstrap-token")
     assertTrue(runtime.resolveGatewayConnectAuth(endpoint).bootstrapHandoff!!.allowStoredTokenRecovery)
+  }
+
+  @Test
+  fun setupCodeConnectionUsesSetupFingerprintInsteadOfStoredPin() {
+    val oldFingerprint = "aa".repeat(32)
+    val setupFingerprint = "bb".repeat(32)
+    val (app, prefs, runtime) = gatewayFixture { _, _ -> GatewayTlsProbeResult(fingerprintSha256 = oldFingerprint) }
+    val endpoint = tlsGatewayEndpoint()
+    neutralizeColdStartAutoConnect(runtime)
+    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+    prefs.saveGatewayCredentials(endpoint.stableId, token = "stale-shared-token")
+    prefs.saveGatewayTlsFingerprint(endpoint.stableId, oldFingerprint)
+    val payload = """{"url":"wss://${endpoint.host}:${endpoint.port}","bootstrapToken":"setup-bootstrap-token","tlsFingerprint":"$setupFingerprint"}"""
+    val code = Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toByteArray())
+    val scanned = resolveScannedSetupCodeResult(code)
+    val config = requireNotNull(resolveGatewayConnectConfig(true, requireNotNull(scanned.setupCode), "", "", false, "", "", ""))
+    val nodeApp = app as NodeApp
+    val originalRuntime = nodeApp.peekRuntime()
+    bindNodeRuntimeTestFixture(nodeApp, runtime)
+    val viewModel = MainViewModel(nodeApp, prefs, SavedStateHandle())
+    val store = ViewModelStore().apply { put("setup", viewModel) }
+    try {
+      val previousJobs =
+        viewModel.viewModelScope.coroutineContext.job.children
+          .toSet()
+      viewModel.saveGatewayConfigAndConnect(GatewayConnectPlan(config, GatewaySavedAuthAction.REPLACE_SETUP))
+      val connectionJobs =
+        viewModel.viewModelScope.coroutineContext.job.children
+          .filter { it !in previousJobs }
+          .toList()
+      drainWithMainLooper {
+        withTimeout(5_000) { connectionJobs.joinAll() }
+      }
+
+      assertNull(runtime.pendingGatewayTrust.value)
+      val desired = checkNotNull(desiredConnection(runtime, "nodeSession"))
+      assertEquals(endpoint.stableId, readField<GatewayEndpoint>(desired, "endpoint").stableId)
+      assertEquals("setup-bootstrap-token", readField<String?>(desired, "bootstrapToken"))
+      assertEquals(setupFingerprint, readField<GatewayTlsParams>(desired, "tls").expectedFingerprint)
+      assertEquals(setupFingerprint, prefs.loadGatewayTlsFingerprint(endpoint.stableId))
+    } finally {
+      store.clear()
+      bindNodeRuntimeTestFixture(nodeApp, originalRuntime)
+    }
   }
 
   @Test
