@@ -37,7 +37,8 @@ import {
 } from "./agent-deletion-cleanup.js";
 import { isArtifactPreservingStateRead } from "./artifact-preserving-state-reads.js";
 import {
-  clearStagedLateSubagentBracketRunIds,
+  enterLateSubagentBracketTransactionFrame,
+  exitLateSubagentBracketTransactionFrame,
   withStagedLateSubagentBracketCommitFence,
 } from "./late-subagent-bracket-fence.js";
 import { retainAgentDatabase } from "./openclaw-agent-db-borrower.js";
@@ -249,13 +250,17 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
           }
         }
       : deletionCommit;
-    const withCommit = (commit: () => void) => {
-      if (baseWithCommit) {
-        baseWithCommit(() => withStagedLateSubagentBracketCommitFence(database.db, commit));
-      } else {
-        withStagedLateSubagentBracketCommitFence(database.db, commit);
-      }
-    };
+    const ownsOuterTransaction =
+      !isPostgresSqlConnection(database.db) && !database.db.isTransaction;
+    const withCommit = ownsOuterTransaction
+      ? (commit: () => void) => {
+          if (baseWithCommit) {
+            baseWithCommit(() => withStagedLateSubagentBracketCommitFence(database.db, commit));
+          } else {
+            withStagedLateSubagentBracketCommitFence(database.db, commit);
+          }
+        }
+      : baseWithCommit;
     const write = () => {
       assertAgentDeletionDatabaseCleanupAccess(database, options);
       assertAgentCreationClaimAccess(database, options);
@@ -269,8 +274,10 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
         () => runSqliteSingleStatementSync(database.db, write),
       );
     }
+    enterLateSubagentBracketTransactionFrame(database.db);
+    let committed = false;
     try {
-      return withSqlitePostCommitPublications(database.db, () =>
+      const result = withSqlitePostCommitPublications(database.db, () =>
         runSqliteImmediateTransactionSync(database.db, write, {
           busyTimeoutMs: writeOptions.busyTimeoutMs ?? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
           databaseLabel: database.path,
@@ -279,8 +286,10 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
           withCommit,
         }),
       );
+      committed = true;
+      return result;
     } finally {
-      clearStagedLateSubagentBracketRunIds(database.db);
+      exitLateSubagentBracketTransactionFrame(database.db, committed);
     }
   }
 

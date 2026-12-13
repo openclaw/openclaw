@@ -4913,6 +4913,138 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
   );
 
   it(
+    "preserves staged bracket IDs across nested savepoint release to outer COMMIT, refuses when subagent_runs is missing, and refuses against a stale BEGIN DEFERRED snapshot",
+    { timeout: 45_000 },
+    async () => {
+      const { openOpenClawAgentDatabase, runOpenClawAgentWriteTransaction } =
+        await import("../state/openclaw-agent-db.js");
+      const { openOpenClawStateDatabase } = await import("../state/openclaw-state-db.js");
+      const { withLateSubagentBracketRunIdsStateFence } =
+        await import("../state/late-subagent-bracket-fence.js");
+      const { appendTranscriptEventInTransaction } =
+        await import("../config/sessions/session-accessor.sqlite-transcript-store.js");
+      const { resolveSqliteTranscriptScope } =
+        await import("../config/sessions/session-accessor.sqlite-scope.js");
+
+      // Round 30 (1): Nested savepoint transaction (worker-turn commit pattern):
+      // inner savepoint appends a raw delegate bracket and releases its savepoint;
+      // competing cleanup commits before outer COMMIT -> outer COMMIT MUST refuse & roll back.
+      const nestedRun = await spawnRun();
+      const nestedEndedAt = await markRunEnd();
+      const nestedStorePath = resolveSessionStorePathCore(undefined, {
+        agentId: nestedRun.childAgentId,
+      });
+      const nestedSessionId = `session-${nestedRun.runId}`;
+      await upsertSessionEntryCore(
+        {
+          agentId: nestedRun.childAgentId,
+          sessionKey: nestedRun.childSessionKey,
+          storePath: nestedStorePath,
+        },
+        { sessionId: nestedSessionId, updatedAt: nestedEndedAt },
+      );
+      const nestedScope = resolveSqliteTranscriptScope({
+        agentId: nestedRun.childAgentId,
+        sessionKey: nestedRun.childSessionKey,
+        sessionId: nestedSessionId,
+        storePath: nestedStorePath,
+      });
+      expect(() =>
+        runOpenClawAgentWriteTransaction(
+          () => {
+            // Inner nested savepoint transaction (mirrors appendTranscriptMessageSnapshotSync).
+            runOpenClawAgentWriteTransaction(
+              (innerDb) => {
+                appendTranscriptEventInTransaction(innerDb, nestedScope, {
+                  type: "message",
+                  id: "r30-nested-savepoint-1",
+                  timestamp: new Date(nestedEndedAt).toISOString(),
+                  message: {
+                    role: "assistant",
+                    content: [
+                      { type: "text", text: "Nested [[CONTINUE_DELEGATE: QR-R30-NESTED]]" },
+                    ],
+                    api: "messages",
+                    provider: "anthropic",
+                    model: "claude-test",
+                    stopReason: "stop",
+                    timestamp: nestedEndedAt,
+                    __openclaw: { runId: nestedRun.runId, runTerminal: true },
+                  },
+                } as never);
+              },
+              { agentId: nestedRun.childAgentId, storePath: nestedStorePath },
+            );
+            // Savepoint released! Now competing process commits cleanup BEFORE outer COMMIT.
+            const competingDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+            const row = competingDb
+              .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+              .get(nestedRun.runId) as { payload_json: string } | undefined;
+            const parsed = JSON.parse(row!.payload_json) as Record<string, unknown>;
+            parsed.cleanupHandled = true;
+            parsed.cleanupCompletedAt = nestedEndedAt + 1;
+            competingDb
+              .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+              .run(JSON.stringify(parsed), nestedRun.runId);
+            competingDb.close();
+          },
+          { agentId: nestedRun.childAgentId, storePath: nestedStorePath },
+        ),
+      ).toThrow(/Cannot append continuation delegate bracket to completed subagent run/);
+      await closeOpenClawAgentDatabasesForTestAsync();
+      const verifyNestedDb = openOpenClawAgentDatabase({
+        agentId: nestedRun.childAgentId,
+        storePath: nestedStorePath,
+      });
+      const nestedCount = verifyNestedDb.db
+        .prepare("SELECT count(*) AS cnt FROM transcript_events WHERE session_id = ?")
+        .get(nestedSessionId) as { cnt: number };
+      expect(nestedCount.cnt).toBe(0);
+      await closeOpenClawAgentDatabasesForTestAsync();
+
+      // Round 30 (4b): Existing BEGIN DEFERRED read transaction on shared state.db handle must
+      // NOT let a stale snapshot approve a late bracket after another connection committed cleanup.
+      const deferredRun = await spawnRun();
+      const deferredEndedAt = await markRunEnd();
+      const sharedStateDb = openOpenClawStateDatabase().db;
+      sharedStateDb.exec("BEGIN DEFERRED");
+      try {
+        // Pin a stale read snapshot before cleanup commits.
+        sharedStateDb.prepare("SELECT count(*) FROM subagent_runs").get();
+        // Another connection commits cleanupCompletedAt.
+        const writerDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+        const dRow = writerDb
+          .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+          .get(deferredRun.runId) as { payload_json: string } | undefined;
+        const dParsed = JSON.parse(dRow!.payload_json) as Record<string, unknown>;
+        dParsed.cleanupHandled = true;
+        dParsed.cleanupCompletedAt = deferredEndedAt + 1;
+        writerDb
+          .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+          .run(JSON.stringify(dParsed), deferredRun.runId);
+        writerDb.close();
+        expect(() =>
+          withLateSubagentBracketRunIdsStateFence([deferredRun.runId], () => "should-not-run"),
+        ).toThrow(/Cannot append continuation delegate bracket to completed subagent run/);
+      } finally {
+        if (sharedStateDb.isTransaction) {
+          sharedStateDb.exec("ROLLBACK");
+        }
+      }
+
+      // Round 30 (4a): Missing subagent_runs table MUST refuse raw delegate bracket (never allow).
+      sharedStateDb.exec("ALTER TABLE subagent_runs RENAME TO subagent_runs_r30_hidden");
+      try {
+        expect(() =>
+          withLateSubagentBracketRunIdsStateFence([deferredRun.runId], () => "should-not-run"),
+        ).toThrow(/Cannot verify subagent_runs cleanup state/);
+      } finally {
+        sharedStateDb.exec("ALTER TABLE subagent_runs_r30_hidden RENAME TO subagent_runs");
+      }
+    },
+  );
+
+  it(
     "refuses to record absent from silent/empty display disposition when raw parts hide a delegate bracket, survives restart and real pre-wake path, flags unresolved agentId unavailable, and clears presence on steer replacement",
     { timeout: 35_000 },
     async () => {
