@@ -22,7 +22,10 @@ import {
   type resolveAssistantMediaPolicy,
   type AssistantMediaTicketPayload,
 } from "./assistant-media-policy.js";
-import { resolveDeviceFolderMediaSource } from "./control-ui-assistant-media-device-folder.js";
+import {
+  deviceFolderHomeReference,
+  resolveDeviceFolderMediaSource,
+} from "./control-ui-assistant-media-device-folder.js";
 import { respondNotFound, respondPlainText } from "./control-ui-http-utils.js";
 
 type AssistantMediaAvailability =
@@ -85,6 +88,10 @@ export function resolveAssistantMediaSource(
   source: string,
   policy: AssistantMediaPolicy,
 ): string | null {
+  const home = policy.deviceFolder ? deviceFolderHomeReference(source) : undefined;
+  if (home) {
+    return home;
+  }
   if (
     policy.deviceFolder &&
     !path.posix.isAbsolute(source) &&

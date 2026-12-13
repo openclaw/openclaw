@@ -628,6 +628,69 @@ it("matches message-scoped device-folder media by the device's path rules", asyn
   );
 });
 
+it("expands home-relative device-folder media on the device, not the Gateway", async () => {
+  entry.permissionMode = "full";
+  entry.deviceFolder = { deviceId: "paired-device", path: project };
+  const deviceRoot = path.join(temp, "device");
+  await image("docs/mobile.png", deviceRoot);
+  // The device's home holds its folder; the Gateway's home is unrelated.
+  vi.stubEnv("HOME", temp);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const context = deviceContext(deviceRoot);
+  const source = "~/device/docs/mobile.png";
+  await expectMetadata(
+    source,
+    { available: true, mimeType: "image/png", sizeBytes: PNG.length },
+    { context },
+  );
+  const ticket = await mediaTicket(source, { context });
+  await expectBytes(source, { ticket, context }, PNG, "image/png");
+  expect(context.commands.some((input) => input.includes('"~/device/docs/mobile.png"'))).toBe(true);
+  await image("elsewhere.png", temp);
+  await expectMetadata("~/elsewhere.png", { available: false }, { context });
+  await expectWithheld("~/elsewhere.png", { bytes: true, context });
+  // A message reader matches the same home-relative reference.
+  state.auth.mockResolvedValue({ authMethod: "token", operatorScopes: ["operator.sessions.read"] });
+  state.message = {
+    role: "assistant",
+    content: [{ type: "text", text: "Here it is.\nMEDIA:~/device/./docs/mobile.png" }],
+  };
+  onTestFinished(() => {
+    state.message = undefined;
+  });
+  const messageTicket = await mediaTicket(source, { context, messageId: "device-message" });
+  await expectBytes(
+    source,
+    { ticket: messageTicket, context, messageId: "device-message" },
+    PNG,
+    "image/png",
+  );
+});
+
+it("reads home-relative media from a device folder below an @ directory", async () => {
+  entry.permissionMode = "full";
+  const folder = path.join(temp, "@team", "project");
+  entry.deviceFolder = { deviceId: "paired-device", path: folder };
+  await image("docs/mobile.png", folder);
+  await image("@report.png", folder);
+  await image("report.png", folder, Buffer.concat([PNG, Buffer.from("sibling")]));
+  vi.stubEnv("HOME", temp);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const context = deviceContext(folder, undefined, folder);
+  for (const source of ["~/@team/project/docs/mobile.png", "~/@team/project/@report.png"]) {
+    await expectMetadata(
+      source,
+      { available: true, mimeType: "image/png", sizeBytes: PNG.length },
+      { context },
+    );
+    await expectBytes(source, { context }, PNG, "image/png");
+  }
+});
+
 it("cancels a pending device read when the client disconnects", async () => {
   entry.permissionMode = "full";
   entry.deviceFolder = { deviceId: "paired-device", path: project };

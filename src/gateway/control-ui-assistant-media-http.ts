@@ -34,6 +34,7 @@ import {
 } from "./assistant-media-policy.js";
 import {
   deviceFolderAbsolutePath,
+  deviceFolderHomeReference,
   deviceFolderRelativePath,
   respondDeviceFolderAssistantMedia,
 } from "./control-ui-assistant-media-device-folder.js";
@@ -129,7 +130,9 @@ function messageMediaSources(message: unknown): string[] {
 }
 
 function mediaIdentity(source: string, policy: MediaPolicy) {
-  const normalized = normalizeAssistantMediaSource(source);
+  const normalized =
+    (policy.deviceFolder ? deviceFolderHomeReference(source.trim()) : undefined) ??
+    normalizeAssistantMediaSource(source);
   if (!normalized) {
     return undefined;
   }
@@ -140,7 +143,9 @@ function mediaIdentity(source: string, policy: MediaPolicy) {
   const resolved = resolveAssistantMediaSource(normalized, policy);
   if (resolved && policy.deviceFolder) {
     // Device-folder references compare by the device's path rules, not the Gateway's.
-    return deviceFolderAbsolutePath(resolved, policy.deviceFolder);
+    return (
+      deviceFolderAbsolutePath(resolved, policy.deviceFolder) ?? deviceFolderHomeReference(resolved)
+    );
   }
   return resolved && path.isAbsolute(resolved) ? path.resolve(resolved) : undefined;
 }
@@ -267,7 +272,11 @@ export async function handleControlUiAssistantMediaRequest(
     return false;
   }
   applyControlUiSecurityHeaders(res, getRemoteControlUiIngressContext(req));
-  let source = normalizeAssistantMediaSource(url.searchParams.get("source") ?? "");
+  // Home-relative references wait for the policy: a device folder expands them on its device.
+  const requestedSource = url.searchParams.get("source") ?? "";
+  let source =
+    deviceFolderHomeReference(requestedSource.trim()) ??
+    normalizeAssistantMediaSource(requestedSource);
   if (!source) {
     respondControlUiNotFound(res);
     return true;
@@ -346,7 +355,10 @@ export async function handleControlUiAssistantMediaRequest(
     return true;
   }
   using mediaPolicy = { ...policy, [Symbol.dispose]: () => policy.release() };
-  const resolvedSource = resolveAssistantMediaSource(source, policy);
+  if (!policy.deviceFolder && deviceFolderHomeReference(source)) {
+    source = normalizeAssistantMediaSource(source);
+  }
+  const resolvedSource = source ? resolveAssistantMediaSource(source, policy) : null;
   if (!resolvedSource) {
     respondControlUiNotFound(res);
     return true;

@@ -186,10 +186,9 @@ export async function resolveDeviceFolderWorkspaceAccess(
         }
       }
       if (text === "~" || /^~[\\/]/.test(text)) {
-        // The device's home is unknown here; compare the opened file from the first @ segment.
-        const segments = path.posix.normalize(text.replaceAll("\\", "/")).split("/");
-        const index = segments.findIndex((segment) => segment.startsWith("@"));
-        return index < 0 ? undefined : { tail: segments.slice(index).join("/") };
+        // The device's home is unknown here; the opened path must end the requested one.
+        const home = path.posix.normalize(text.replaceAll("\\", "/"));
+        return home.split("/").some((segment) => segment.startsWith("@")) ? { home } : undefined;
       }
       const relative = devicePaths
         .relative(folder.path, devicePaths.resolve(folder.path, text))
@@ -200,7 +199,7 @@ export async function resolveDeviceFolderWorkspaceAccess(
     const requestedPath =
       "path" in request && typeof request.path === "string" ? request.path : undefined;
     const selected = requestedPath === undefined ? undefined : selection(requestedPath);
-    const literalPath = selected?.relative ?? selected?.tail;
+    const literalPath = selected?.relative ?? selected?.home;
     if (!literalPath) {
       const result = await run(operation, request);
       if ("file" in result && result.file) {
@@ -218,7 +217,7 @@ export async function resolveDeviceFolderWorkspaceAccess(
       const opened = file?.workspacePath?.replaceAll("\\", "/");
       const matches = selected?.relative
         ? opened === literalPath
-        : opened === literalPath || Boolean(opened?.endsWith(`/${literalPath}`));
+        : Boolean(opened && literalPath.endsWith(`/${opened}`));
       if (file && !file.missing && !matches) {
         throw new DeviceFolderLiteralNameError(literalPath);
       }

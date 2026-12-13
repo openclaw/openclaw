@@ -47,8 +47,22 @@ export function deviceFolderAbsolutePath(source: string, folder: DeviceFolder): 
     : resolved;
 }
 
-/** The workspace path of a reference inside the session's device folder, else undefined. */
+/** A home-relative reference, kept for the device to expand; never the Gateway's home. */
+export function deviceFolderHomeReference(source: string): string | undefined {
+  if (source !== "~" && !/^~[\\/]/.test(source)) {
+    return undefined;
+  }
+  const normalized = path.posix.normalize(source.replaceAll("\\", "/"));
+  return normalized === "~" || normalized.startsWith("~/") ? normalized : undefined;
+}
+
+/** The device path of a reference inside the session's device folder, else undefined. */
 export function deviceFolderRelativePath(source: string, folder: DeviceFolder): string | undefined {
+  const home = deviceFolderHomeReference(source);
+  if (home) {
+    // The device expands its own home and keeps the read inside the folder.
+    return home;
+  }
   const paths = folderPath(folder);
   if (!paths.isAbsolute(source)) {
     return undefined;

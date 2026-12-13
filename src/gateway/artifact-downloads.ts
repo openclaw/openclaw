@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { pipeline } from "node:stream/promises";
 import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { ARTIFACT_DOWNLOAD_PATH } from "../../packages/gateway-protocol/src/artifact-download.js";
+import { createHttpRequestAbortSignal } from "../infra/http-request-lifecycle.js";
 import { ScratchFileExpiredError } from "../infra/scratch-expiry.js";
 import { normalizeChatImageRenditionWidth } from "../shared/chat-image-renditions.js";
 import {
@@ -151,13 +152,15 @@ export async function handleArtifactDownloadHttpRequest(
   if (prepared.stream) {
     const stream = prepared.stream;
     let retained: ReturnType<typeof retainArtifactDownloadStream> | undefined;
+    // pipeline aborts its source signal only once the source settles; a closed browser must also
+    // stop a source still waiting on its next read.
+    const requestAbort = createHttpRequestAbortSignal(req, res);
     try {
       retained = retainArtifactDownloadStream(opts.clients, client, ticket, grant);
       assertGrantCurrent = retained.assertCurrent;
       await pipeline(
         async function* (options) {
-          // pipeline supplies its cancellation signal to function sources.
-          const signal = options!.signal!;
+          const signal = AbortSignal.any([options!.signal!, requestAbort.signal]);
           for await (const chunk of stream(signal)) {
             signal.throwIfAborted();
             assertCurrent();
@@ -172,6 +175,7 @@ export async function handleArtifactDownloadHttpRequest(
       // acquire a successful end marker or a second HTTP response.
       res.destroy();
     } finally {
+      requestAbort.cleanup();
       retained?.release();
     }
   } else {

@@ -21,6 +21,7 @@ export async function* streamSessionFileWindows(params: {
   read: (
     offset: number,
     identity: string,
+    signal: AbortSignal,
   ) => Promise<{ status: "ok"; identity: string; data: string } | { status: "missing" }>;
   identity: string;
   size: number;
@@ -33,7 +34,7 @@ export async function* streamSessionFileWindows(params: {
   for (let offset = params.start; offset < end;) {
     signal.throwIfAborted();
     assertCurrent();
-    const window = await params.read(offset, identity);
+    const window = await params.read(offset, identity, signal);
     signal.throwIfAborted();
     assertCurrent();
     if (window.status !== "ok" || window.identity !== identity) {
@@ -79,7 +80,7 @@ export async function respondSessionFileDownload(params: {
     repository?.assertCurrent();
     hostRead.assertCurrent();
   };
-  const read = (offset?: number, identity?: string) =>
+  const read = (offset?: number, identity?: string, signal?: AbortSignal) =>
     repository?.kind === "active"
       ? repository.inspect(
           "download",
@@ -90,6 +91,7 @@ export async function respondSessionFileDownload(params: {
             identity,
           },
           assertCurrent,
+          signal,
         )
       : readSessionFileDownloadWindow({
           ...params.loaded,

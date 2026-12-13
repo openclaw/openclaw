@@ -836,3 +836,81 @@ it("reads an existing device folder on its device, never the Gateway copy", asyn
   await expect(files.request("get", "notes.txt")).rejects.toThrow("offline");
   expect(run).not.toHaveBeenCalled();
 });
+
+it("opens home-relative files in a device folder below an @ directory", async () => {
+  using connection = createSessionFileDownloadClient();
+  sessionKey = "agent:main:dashboard:device-folder-at-parent";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: workspace },
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  writeFile("notes.txt", "device notes\n");
+  writeFile("@report.txt", "literal at\n");
+  writeFile("report.txt", "sibling\n");
+  // The device expands its own home, where the folder lives at ~/@team/project.
+  const currentReader = run.getMockImplementation()!;
+  run.mockImplementation(async (command) => {
+    const input = JSON.parse(command.input!);
+    const home = "~/@team/project/";
+    return currentReader(
+      typeof input.path === "string" && input.path.startsWith(home)
+        ? {
+            ...command,
+            input: JSON.stringify({ ...input, path: `./${input.path.slice(home.length)}` }),
+          }
+        : command,
+    );
+  });
+  expect((await files.ok("get", "~/@team/project/notes.txt")).file.content).toBe("device notes\n");
+  expect((await files.ok("get", "~/@team/project/@report.txt")).file.content).toBe("literal at\n");
+  const download = await files.ok("download", "~/@team/project/notes.txt", undefined, connection);
+  expect(Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString()).toBe(
+    "device notes\n",
+  );
+});
+
+it("cancels a pending device-folder download window when the browser cancels", async () => {
+  using connection = createSessionFileDownloadClient();
+  sessionKey = "agent:main:dashboard:device-folder-cancel";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: workspace },
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  const bytes = Buffer.alloc(8 * 1024 * 1024 + 3, 0xee);
+  writeFile("large.bin", bytes);
+  const download = await files.ok("download", "large.bin", undefined, connection);
+  const pending = createDeferredCore<AbortSignal | undefined>();
+  const readWindow = run.getMockImplementation()!;
+  run.mockImplementation(async (command) => {
+    if (JSON.parse(command.input!).offset > 0) {
+      pending.resolve(command.signal);
+      await new Promise<void>((resolve) => {
+        if (!command.signal) {
+          setTimeout(resolve, 2_000);
+          return;
+        }
+        command.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      command.signal?.throwIfAborted();
+    }
+    return readWindow(command);
+  });
+  const response = await openSessionFileDownload(connection.client, download.url);
+  expect(response.status).toBe(200);
+  const reader = response.body!.getReader();
+  expect((await reader.read()).value!.length).toBeGreaterThan(0);
+  const signal = await pending.promise;
+  await reader.cancel();
+  // The device command waiting on the next window stops with the browser.
+  await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+});
