@@ -8,6 +8,7 @@ import {
 import type { ConnectParams } from "../../../packages/gateway-protocol/src/schema/frames.js";
 import { parseInboundMediaUri } from "../../media/media-reference.js";
 import { MEDIA_MAX_BYTES, readMediaBuffer } from "../../media/store.js";
+import { resolveChatAttachmentFrameBudgetBytes } from "../../shared/chat-attachment-frame-budget.js";
 import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
 
 const EDITOR_MEDIA_REF_LIMIT = 10;
@@ -42,8 +43,11 @@ export async function resolveEditorMediaAttachments(
       : client?.id === GATEWAY_CLIENT_IDS.ANDROID_APP
         ? ANDROID_EDITOR_FILE_MAX_BYTES
         : maxMediaBytes;
-  let remainingSendBytes =
-    client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI ? recipient.inlineVideoBytes : undefined;
+  const maxVideoBytes =
+    client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI
+      ? Math.min(recipient.inlineVideoBytes ?? 0, MAX_VIDEO_BYTES)
+      : 0;
+  let remainingSendBytes = resolveChatAttachmentFrameBudgetBytes(maxFrameBytes);
   let remainingWireBytes = maxFrameBytes - envelopeBytes + 1;
   const attachments: EditorAttachment[] = [];
   const metadataBytes = (attachment: Omit<EditorAttachment, "data">) =>
@@ -51,9 +55,10 @@ export async function resolveEditorMediaAttachments(
   let incomplete = false;
   for (const attachment of inline) {
     const cost = metadataBytes(attachment) + attachment.data.length;
+    const decodedBytes = estimateBase64DecodedBytes(attachment.data);
     if (
       cost > remainingWireBytes ||
-      estimateBase64DecodedBytes(attachment.data) > maxMediaBytes ||
+      decodedBytes > maxMediaBytes ||
       !isValidBase64(attachment.data)
     ) {
       incomplete = true;
@@ -61,9 +66,7 @@ export async function resolveEditorMediaAttachments(
     }
     attachments.push(attachment);
     remainingWireBytes -= cost;
-    if (remainingSendBytes !== undefined) {
-      remainingSendBytes -= estimateBase64DecodedBytes(attachment.data);
-    }
+    remainingSendBytes -= decodedBytes;
   }
   const files = [];
   const seen = new Set<string>();
@@ -87,24 +90,22 @@ export async function resolveEditorMediaAttachments(
       mimeType: ref.contentType,
       ...(ref.fileName ? { fileName: ref.fileName } : {}),
     };
-    files.push({ id, metadata });
+    files.push({
+      id,
+      metadata,
+      index: files.length,
+      video: maxVideoBytes > 0 && metadata.mimeType.startsWith("video/"),
+    });
   }
   const resolved: EditorAttachment[] = [];
-  // Preserve the existing document allowance. Only videos use the remaining send space.
-  const pending = files.map(({ id, metadata }, index) => ({
-    id,
-    metadata,
-    index,
-    video: remainingSendBytes !== undefined && metadata.mimeType.startsWith("video/"),
-  }));
-  for (const { id, metadata, index, video } of pending.sort(
+  for (const { id, metadata, index, video } of files.toSorted(
     (a, b) => Number(a.video) - Number(b.video),
   )) {
     const overhead = metadataBytes(metadata);
 
     const limit = Math.min(
       video
-        ? Math.min(MAX_VIDEO_BYTES, remainingSendBytes ?? 0)
+        ? Math.min(maxVideoBytes, remainingSendBytes)
         : mediaKindFromMime(metadata.mimeType) === "document"
           ? maxDocumentBytes
           : maxMediaBytes,
@@ -119,9 +120,7 @@ export async function resolveEditorMediaAttachments(
       const data = media.buffer.toString("base64");
       resolved[index] = { ...metadata, data };
       remainingWireBytes -= overhead + data.length;
-      if (remainingSendBytes !== undefined) {
-        remainingSendBytes -= media.buffer.length;
-      }
+      remainingSendBytes -= media.buffer.length;
     } catch {
       incomplete = true;
     }
