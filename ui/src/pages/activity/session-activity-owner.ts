@@ -456,7 +456,7 @@ export function createSessionActivity(notify: () => void) {
           readRevision,
         );
         void ensureSummaries();
-        if (!result.hasMore) {
+        if (!result.hasMore && reason === "refresh") {
           return;
         }
         notify();

@@ -31,9 +31,15 @@ it("bounds list reads across two viewers and three streaming sessions for three 
         "sessions.subscribe": () => ({ subscribed: true }),
         "agents.list": () => makeBootRoster(),
         "sessions.list": (params) => {
-          const query = params as { includeActivitySummary?: boolean; archived?: string };
+          const query = params as {
+            includeActivitySummary?: boolean;
+            archived?: string;
+            activeOnly?: boolean;
+          };
           const owner = query.includeActivitySummary
-            ? "activity"
+            ? query.activeOnly
+              ? "activity-running"
+              : "activity"
             : query.archived
               ? "roster"
               : "sidebar";
@@ -116,6 +122,7 @@ it("bounds list reads across two viewers and three streaming sessions for three 
       ]);
     }
     expect(reads["activity:patch"]).toBeLessThanOrEqual(12);
+    expect(reads["activity-running:patch"] ?? 0).toBe(0);
     for (const owner of ["sidebar", "roster", "activity"]) {
       expect(reads[`${owner}:stores`]).toBeLessThanOrEqual(12);
     }
@@ -131,6 +138,7 @@ it("bounds list reads across two viewers and three streaming sessions for three 
     await vi.advanceTimersByTimeAsync(delay);
     for (const { reads } of viewers) {
       expect(reads["activity:route-change"]).toBe(1);
+      expect(reads["activity-running:route-change"]).toBe(1);
     }
   }
 });

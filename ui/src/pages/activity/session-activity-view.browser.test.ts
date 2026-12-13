@@ -65,6 +65,12 @@ it.each([
     }
 
     const request = vi.fn().mockResolvedValue(props.result);
+    const reads = (activeOnly: boolean) =>
+      request.mock.calls.filter(
+        ([method, params]) =>
+          method === "sessions.list" &&
+          ((params as { activeOnly?: boolean } | undefined)?.activeOnly === true) === activeOnly,
+      ).length;
     const client = { request } as unknown as GatewayBrowserClient;
     let retryCompletion = Promise.resolve();
     const controller = createSessionActivity(() =>
@@ -90,8 +96,10 @@ it.each([
       )!;
       const retainedTop = retained.getBoundingClientRect().top;
       request.mockRejectedValueOnce(new Error("Refresh failed"));
+      expect(reads(true)).toBe(1);
       await controller.load(client, props.filters, "refresh");
       expect(controller.error).toBe("Refresh failed");
+      expect(reads(true)).toBe(1);
       expect(Math.abs(retained.getBoundingClientRect().top - retainedTop)).toBeLessThan(1);
       const retryButton = () =>
         container.querySelector<HTMLButtonElement>(".activity-feed__feedback button");
@@ -100,7 +108,7 @@ it.each([
       request.mockReturnValueOnce(pending.promise);
       retryButton()!.click();
       expect(controller.loading).toBe(true);
-      expect(request).toHaveBeenCalledTimes(3);
+      expect(reads(false)).toBe(3);
       expect(container.querySelector('[role="status"]')?.textContent).toContain("Refreshing");
       expect(retryButton()?.disabled).toBe(true);
       expect(Math.abs(retained.getBoundingClientRect().top - retainedTop)).toBeLessThan(1);
@@ -116,7 +124,7 @@ it.each([
       request.mockReturnValueOnce(recovered.promise);
       retryButton()!.click();
       expect(controller.retrying).toBe(true);
-      expect(request).toHaveBeenCalledTimes(4);
+      expect(reads(false)).toBe(4);
       expect(retryButton()?.disabled).toBe(true);
       recovered.resolve(props.result!);
       await retryCompletion;

@@ -511,16 +511,21 @@ it("reports a running list that the Gateway truncated", async () => {
   expect(controller.runningLimit).toEqual({ total: 101 });
 });
 
-it("reads running work separately only when the history window is cut off", async () => {
+it("reads running work on entry and explicit loads, and on event refreshes only when cut off", async () => {
   const filters = { personId: null, time: "7d" as const, query: "" };
-  const running = vi.fn(() => Promise.resolve(sessionActivityListing([])));
+  const older = { ...active, key: "agent:work:week-old-run", sessionId: "week-old", updatedAt: 1 };
+  const running = vi.fn(() => Promise.resolve(sessionActivityListing([older])));
   routeRunningReads(client, request, running);
-  request.mockResolvedValueOnce(sessionActivityListing([active], { hasMore: false }));
+  request.mockResolvedValueOnce(sessionActivityListing([], { hasMore: false }));
   await controller.load(client, filters);
-  expect(running).not.toHaveBeenCalled();
-  request.mockResolvedValueOnce(sessionActivityListing([active], { hasMore: true }));
-  await controller.load(client, filters, "retry");
   expect(running).toHaveBeenCalledTimes(1);
+  expect(controller.result?.sessions).toEqual([older]);
+  request.mockResolvedValueOnce(sessionActivityListing([], { hasMore: false }));
+  await controller.load(client, filters, "refresh");
+  expect(running).toHaveBeenCalledTimes(1);
+  request.mockResolvedValueOnce(sessionActivityListing([], { hasMore: true }));
+  await controller.load(client, filters, "refresh");
+  expect(running).toHaveBeenCalledTimes(2);
 });
 
 it("shows Recent while the running read is still pending and closes on a late denial", async () => {

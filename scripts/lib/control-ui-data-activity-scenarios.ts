@@ -188,7 +188,7 @@ function activitySearchScenario(roundTripMs: 0 | 100): InteractionScenario {
         (await gateway.getRequests("sessions.list", running)).length - runningBefore;
       if (
         requests !== 1 ||
-        runningReads !== 0 ||
+        runningReads !== 1 ||
         !isRecord(request.params) ||
         request.params.limit !== pageSize ||
         request.params.rowMode !== "compact" ||
