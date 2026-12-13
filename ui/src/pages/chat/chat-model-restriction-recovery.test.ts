@@ -80,7 +80,7 @@ function fixture(
     key: sessionKey,
     updatedAt: 1,
     sessionId: options.materializedSessionId ?? recovery.sessionId,
-    permissionMode: "guarded",
+    permissionMode: options.details?.recovery?.expectedPermissionMode ?? "guarded",
     ...(options.send ? { agentRuntime: { id: "opencode", source: "session-key" as const } } : {}),
   };
   const initialResult = options.unbound ? { ...result, count: 0, sessions: [] } : result;
@@ -405,10 +405,18 @@ it("does not open a late refusal on a replacement connection", async () => {
   expect(requestCalls(host.request, "sessions.patch")).toHaveLength(1);
 });
 
-it("requires confirmation before retrying a first turn, even with remembered consent", async () => {
-  const { host } = fixture({ send: true, remembered: true });
+it("asks for explicit session consent before retrying a tool-policy refusal on a stored Full/off session", async () => {
+  const { host } = fixture({
+    send: true,
+    remembered: true,
+    details: {
+      reason: "tool-policy",
+      recovery: { ...recovery, expectedPermissionMode: "full", expectedSandboxMode: "off" },
+    },
+  });
   const sending = handleSendChat(host);
   const modal = await dialog();
+  expect(modal.textContent).toContain("Only this session");
   expectRequestCounts(host.request, { "chat.send": 1, "sessions.patch": 0, "config.get": 0 });
   click(modal, "Continue for this session");
   await sending;
@@ -417,6 +425,8 @@ it("requires confirmation before retrying a first turn, even with remembered con
     permissionMode: "full",
     sandboxMode: "off",
     nativeRuntimeConsent: "opencode",
+    expectedPermissionMode: "full",
+    expectedSandboxMode: "off",
     expectedNativeRuntimeConsent: null,
   });
   expectNoPatchFields(host, "agentRuntime", "model");

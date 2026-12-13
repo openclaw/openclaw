@@ -118,51 +118,71 @@ function restricted(respond: ReturnType<typeof vi.fn<RespondFn>>, reason: string
 }
 
 it.each([false, true])("gates native input persistence (existing=%s)", (preseed) =>
-  withNative(async (config, client) => {
-    const target = {
-      agentId: "main",
-      sessionKey: "agent:main:dashboard:native-consent",
-      sessionId: "native-consent-session",
-    };
-    if (preseed) {
-      await upsertSessionEntry({
-        ...target,
-        entry: {
+  withNative(
+    async (config, client) => {
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:dashboard:native-consent",
+        sessionId: "native-consent-session",
+      };
+      if (preseed) {
+        await upsertSessionEntry({
+          ...target,
+          entry: {
+            sessionId: target.sessionId,
+            updatedAt: Date.now(),
+            providerOverride: "acp-opencode",
+            modelOverride: "selected",
+            modelOverrideSource: "user",
+            agentRuntimeOverride: "acp-opencode",
+            permissionMode: "full",
+            sandboxMode: "off",
+          },
+        });
+      }
+      const { respond, send } = sendNative(config, client, target.sessionKey, false);
+      await send();
+      restricted(respond, "tool-policy");
+      const persisted = expectDefined(
+        entries().find((row) => row.sessionKey === target.sessionKey)?.entry,
+        "real consent-bound session",
+      );
+      expect(respond.mock.calls[0]?.[2]?.details).toMatchObject({
+        recovery: {
+          action: "use-native-permissions",
+          sessionId: persisted.sessionId,
+          expectedNativeRuntimeConsent: null,
+          ...(preseed ? { expectedPermissionMode: "full", expectedSandboxMode: "off" } : {}),
+        },
+        runtimeId: "acp-opencode",
+      });
+      const transcript = { ...target, sessionId: persisted.sessionId };
+      expect(await readVisibleSessionTranscriptMessageEntries(transcript)).toEqual([]);
+      expect(persisted.nativeRuntimeConsent).toBeUndefined();
+      if (preseed) {
+        expect(persisted).toMatchObject({
           sessionId: target.sessionId,
-          updatedAt: Date.now(),
-          providerOverride: "acp-opencode",
-          modelOverride: "selected",
-          modelOverrideSource: "user",
-          agentRuntimeOverride: "acp-opencode",
           permissionMode: "full",
           sandboxMode: "off",
-        },
-      });
-    }
-    const { respond, send } = sendNative(config, client, target.sessionKey, false);
-    await send();
-    restricted(respond, "tool-policy");
-    const persisted = expectDefined(
-      entries().find((row) => row.sessionKey === target.sessionKey)?.entry,
-      "real consent-bound session",
-    );
-    expect(respond.mock.calls[0]?.[2]?.details).toMatchObject({
-      recovery: { sessionId: persisted.sessionId },
-      runtimeId: "acp-opencode",
-    });
-    const transcript = { ...target, sessionId: persisted.sessionId };
-    expect(await readVisibleSessionTranscriptMessageEntries(transcript)).toEqual([]);
-    expect(persisted.nativeRuntimeConsent).toBeUndefined();
-    if (!preseed) {
-      expect(persisted.lifecycleRevision).toBeTypeOf("string");
-      expect([
-        persisted.providerOverride,
-        persisted.modelOverride,
-        persisted.agentRuntimeOverride,
-      ]).toEqual([undefined, undefined, undefined]);
-    }
-    expect(rpcSourceTesting.size).toBe(0);
-  }),
+        });
+        expect(persisted).not.toHaveProperty("fullAccessConsentSessionId");
+      } else {
+        expect(persisted.lifecycleRevision).toBeTypeOf("string");
+        expect([
+          persisted.providerOverride,
+          persisted.modelOverride,
+          persisted.agentRuntimeOverride,
+        ]).toEqual([undefined, undefined, undefined]);
+      }
+      expect(rpcSourceTesting.size).toBe(0);
+    },
+    (config) => {
+      if (preseed) {
+        config.agents!.entries = { main: { nativeRuntimeConsent: ["acp-opencode"] } };
+      }
+      return nativeClient();
+    },
+  ),
 );
 
 it.each([

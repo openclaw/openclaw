@@ -291,6 +291,7 @@ export async function runAgentHarnessAttempt(
       harness,
       input,
       nativeHarnessPolicyRoute(input, config, consentModel),
+      params.permissionMode === "full" && input.permissionMode === "full",
     );
   const runPreparedAttempt = async (
     prepared: Parameters<typeof runAgentHarnessLifecycleAttempt>[1],

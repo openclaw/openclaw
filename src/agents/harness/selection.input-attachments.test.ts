@@ -3,12 +3,16 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { resolveInboundReplyToolAuthorityOverlay } from "../../auto-reply/reply/reply-tool-authority-inbound.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import {
+  loadExactSessionEntryFromStoreReadOnly,
+  replaceSessionEntry,
+} from "../../config/sessions/session-accessor.js";
 import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
 import { resetAgentRunRegistryForTest } from "../../infra/agent-run-registry.js";
 import * as fsSafe from "../../infra/fs-safe.js";
@@ -184,17 +188,74 @@ it.each(["handoff", "dispatch"] as const)(
   },
 );
 
+it.each([
+  ["auto-promoted modes", "deny", undefined, false, undefined, true],
+  ["old generic Full receipt", "deny", undefined, true, undefined, true],
+  ["grant for another runtime", "deny", "other", false, undefined, true],
+  ["explicit recovery for this runtime", "deny", "codex", true, "full", true],
+  ["unrestricted remembered owner", "full", undefined, false, "full", true],
+  ["exec denial after setup consent is removed", "deny", undefined, false, undefined, false],
+  ["unrestricted stored Full without setup consent", "full", undefined, false, "full", false],
+] as const)(
+  "checks the host-only handoff for %s without rewriting the stored row",
+  async (_label, security, grant, fullReceipt, expectedMode, remembered) => {
+    const { attempt, nativeStart, storePath, revoked } = await prepareRememberedOwnerConsent({
+      security,
+      ask: "off",
+    });
+    if (!remembered) {
+      attempt.config = revoked;
+      setRuntimeConfigSnapshot(revoked);
+    }
+    const scope = { agentId: "main", sessionKey: attempt.sessionKey!, storePath };
+    const saved = {
+      sessionId: attempt.sessionId,
+      updatedAt: 1,
+      permissionMode: "full",
+      sandboxMode: "off",
+      agentRuntimeOverride: "codex",
+      ...(grant ? { nativeRuntimeConsent: grant } : {}),
+      ...(fullReceipt ? { fullAccessConsentSessionId: attempt.sessionId } : {}),
+    } as const;
+    await replaceSessionEntry(scope, saved);
+    const read = () => loadExactSessionEntryFromStoreReadOnly(scope)?.entry;
+    const entry = read();
+    expect(entry).toMatchObject(saved);
+    expect(entry?.nativeRuntimeConsent).toBe(grant);
+    expect(entry?.fullAccessConsentSessionId).toBe(fullReceipt ? attempt.sessionId : undefined);
+    const reply = resolveInboundReplyToolAuthorityOverlay({
+      ctx: { SessionKey: scope.sessionKey },
+      sessionEntry: entry,
+      senderIsOwner: true,
+      disableTools: false,
+    });
+    attempt.permissionMode = reply.permissionMode;
+    await runAgentHarnessAttempt(attempt);
+    expect(read()).toEqual(entry);
+    expect(nativeStart).toHaveBeenCalledOnce();
+    expect(nativeStart.mock.calls[0]![0].permissionMode).toBe(expectedMode);
+  },
+);
+
 it("withholds remembered Full access on a pre-Doctor session with retired exec policy", async () => {
   const { attempt, nativeStart, storePath } = await prepareRememberedOwnerConsent({
     security: "full",
     ask: "off",
   });
   const legacy = { execSecurity: "allowlist", execAsk: "always" };
-  await replaceSessionEntry(
-    { agentId: "main", sessionKey: attempt.sessionKey!, storePath },
-    { sessionId: attempt.sessionId, updatedAt: 2, execHost: "gateway", ...legacy },
-  );
+  const scope = { agentId: "main", sessionKey: attempt.sessionKey!, storePath };
+  await replaceSessionEntry(scope, {
+    sessionId: attempt.sessionId,
+    updatedAt: 2,
+    execHost: "gateway",
+    ...legacy,
+  });
+  const read = () => loadExactSessionEntryFromStoreReadOnly(scope)?.entry;
+  const before = read();
+  expect(before).toMatchObject({ sessionId: attempt.sessionId, ...legacy });
+  expect(before).not.toHaveProperty("permissionMode");
   await runAgentHarnessAttempt(attempt);
+  expect(read()).toEqual(before);
   expect(nativeStart).toHaveBeenCalledOnce();
   expect(nativeStart.mock.calls[0]![0].permissionMode).toBeUndefined();
 });

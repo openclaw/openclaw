@@ -225,6 +225,7 @@ export async function assertAgentHarnessExecutionEnvironment(
   harness: AgentHarnessExecutionMetadata,
   params: ExecutionEnvironmentParams,
   route?: NativeToolPolicyScope,
+  allowStoredFullHandoff = false,
 ): Promise<boolean> {
   if (harness.executionEnvironment !== "host-only") {
     return false;
@@ -276,6 +277,7 @@ export async function assertAgentHarnessExecutionEnvironment(
       entry,
       source !== undefined,
       resolveSandboxRuntimeStatus({ ...runtimeParams, preparedSessionEntry: entry ?? null }),
+      allowStoredFullHandoff,
     );
   }
   return withSandboxRuntimeStatusInWorker(
@@ -289,6 +291,7 @@ export async function assertAgentHarnessExecutionEnvironment(
         entry,
         source !== undefined,
         runtime,
+        allowStoredFullHandoff,
       ),
   );
 }
@@ -300,6 +303,7 @@ async function assertPreparedAgentHarnessExecutionEnvironment(
   entry: SessionEntry | undefined,
   nativeSource: boolean,
   runtime: ReturnType<typeof resolveSandboxRuntimeStatus>,
+  allowStoredFullHandoff: boolean,
 ): Promise<boolean> {
   const { config, agentId } = scope;
   const remembered = hasRememberedNativeRuntimeConsent(config, agentId, harness.id);
@@ -342,7 +346,7 @@ async function assertPreparedAgentHarnessExecutionEnvironment(
   let consented = explicit;
   if (
     !explicit &&
-    remembered &&
+    (remembered || (allowStoredFullHandoff && config && entry?.permissionMode === "full")) &&
     scope.webSearchModel !== null &&
     eligible &&
     !Object.hasOwn(entry, "execSecurity") &&

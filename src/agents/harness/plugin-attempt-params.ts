@@ -60,15 +60,19 @@ export async function preparePluginHarnessParams<
   );
   const policyParams = {
     ...preparedParams,
+    permissionMode: nativePermissionsConsented
+      ? ("full" as const)
+      : harness.executionEnvironment === "host-only" && preparedParams.permissionMode === "full"
+        ? undefined
+        : preparedParams.permissionMode,
     preparedWebSearchPolicy: policies.webSearchPolicy,
     pluginHarnessToolPolicySafeDeniedTools:
       policies.safeDeniedToolNames.length > 0 ? policies.safeDeniedToolNames : undefined,
     pluginHarnessToolPolicyRestricted: restricted,
     pluginHarnessToolPolicyScope: hasRuntimePluginToolGrant ? "turn" : policies.toolPolicyScope,
   };
-  const effectiveParams = nativePermissionsConsented
-    ? { ...policyParams, permissionMode: "full" as const }
-    : hostToolOnly
+  const effectiveParams =
+    nativePermissionsConsented || hostToolOnly
       ? policyParams
       : applyPluginHarnessDenyAllToolPolicy(policyParams, policies);
   setToolPolicyScope?.(effectiveParams.pluginHarnessToolPolicyScope);
