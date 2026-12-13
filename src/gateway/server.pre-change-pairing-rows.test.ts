@@ -115,6 +115,7 @@ test("loads pairing rows written before personal ownership and keeps them workin
       url,
       deviceToken: operatorToken,
       role: "operator",
+      platform: operatorDevice.platform,
       scopes: operatorScopes,
       deviceIdentity: operator,
     });
