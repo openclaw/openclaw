@@ -624,7 +624,7 @@ export async function runWorkerEmbeddedTurn(
         const toolCountBeforeOutputLimit = attempt.toolMetas.length;
         let continuedOutputLimit = false;
         if (
-          isEmptyLengthStop(terminalAssistant, undefined, attempt) &&
+          isEmptyLengthStop(terminalAssistant, model.contextWindow, attempt) &&
           canContinueSettledTranscript(attempt, resolveSettledToolBatchEvidence(attempt)) &&
           (await needsReplyAfterFailedModelStep(attempt, undefined))
         ) {

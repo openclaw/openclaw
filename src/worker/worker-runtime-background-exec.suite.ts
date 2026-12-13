@@ -506,6 +506,7 @@ type WorkerManagedExecFixture<Gateway extends WorkerManagedExecGateway> = {
       | "background-tool"
       | "empty-terminal"
       | "empty-length"
+      | "overflow-length"
       | "length"
       | "media-text"
       | "voice-media-text"
@@ -715,6 +716,23 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
       expect(workerSessions()).toHaveLength(0);
     },
   );
+  it("does not resume a length stop that exhausted the context window", async () => {
+    const { gateway, launch } = await setup({
+      inferencePlans: ["background-tool", "overflow-length", "text"],
+    });
+    const { send, waitResults, close } = managedCommand();
+    try {
+      send(launch);
+      await waitResults(1);
+      expect(gateway.inferenceRequests).toHaveLength(3);
+      expect(JSON.stringify(gateway.inferenceRequests[2]?.context.messages)).not.toContain(
+        "max_output_tokens",
+      );
+      expect(gateway.inferenceRequests[2]?.context.tools ?? []).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
   it("reports the missing answer when the output-limit continuation is also empty", async () => {
     const { gateway, launch } = await setup({
       inferencePlans: ["background-tool", "empty-length", "empty-length", "text"],
