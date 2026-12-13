@@ -106,7 +106,6 @@ describe("exec command analysis", () => {
   ] satisfies Array<[string, string[]]>)("parses Windows argv: %s", expectWindowsArgv);
 
   it("builds enforced command for simple Windows command", async () => {
-    // A fixture PATH keeps quoting independent of host Python installation paths.
     const dir = makeExecApprovalsTempDir();
     const python3 = makeExecutable(dir, "python3");
     const analysis = await analyzeWindowsShellCommand({
