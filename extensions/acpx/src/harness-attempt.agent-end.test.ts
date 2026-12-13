@@ -2547,6 +2547,55 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     },
   );
 
+  it.each([
+    ["omitted", 700_000, []],
+    ["admitted", 4_000, ["earlier-shot"]],
+  ])(
+    "sends a fitting newest correction when an older screenshot is %s",
+    async (_case, imageSize, attached) => {
+      const fixed = await fixedPromptBytes();
+      const runtime = missed([
+        { role: "user", content: `OLDER ${"x".repeat(5_000)}`, timestamp: 10 },
+        { role: "user", content: "Use B", timestamp: 11 },
+      ]);
+      const input = makeInput();
+      input.hostCapabilities = {
+        ...input.hostCapabilities,
+        prepareContextMedia: async ({ message }) => ({
+          images:
+            typeof message.content === "string" && message.content.startsWith("OLDER")
+              ? [
+                  {
+                    type: "image" as const,
+                    mimeType: "image/png",
+                    data: imageSize > 10_000 ? "x".repeat(imageSize) : "earlier-shot",
+                  },
+                ]
+              : [],
+        }),
+      };
+      await runAttempt(input, runtime, ["fixture"], "fixture", fixed + 40);
+      const turn = streamMock.consume.mock.calls[0]?.[0]?.turn as {
+        text: string;
+        attachments?: Array<{ data: string }>;
+      };
+      expect(Buffer.byteLength(turn.text)).toBeLessThanOrEqual(fixed + 40);
+      expect(replayParts(turn.text)).toEqual(["[User]: Use B"]);
+      expect((turn.attachments ?? []).map((attachment) => attachment.data)).toEqual(attached);
+    },
+  );
+
+  it("skips fresh seed preparation when the fixed prompt exhausts the text limit", async () => {
+    const prompt = `${"Q".repeat(50_000)}END-OF-PROMPT`;
+    const input = makeInput({ prompt });
+    const seed = vi.fn(async () => [{ role: "user" as const, content: "seeded", timestamp: 1 }]);
+    input.hostCapabilities = { ...input.hostCapabilities, prepareBoundedSeed: seed };
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    await runAttempt(input, makeRuntime(), ["fixture"], "fixture", 40_000);
+    expect(seed).not.toHaveBeenCalled();
+    expect(sent().endsWith(`Current turn:\n${prompt}`)).toBe(true);
+  });
+
   it("skips restored history and media when the fixed prompt exhausts the text limit", async () => {
     const runtime = missed(largeMissedHistory);
     const prompt = `${"Q".repeat(50_000)}END-OF-PROMPT`;

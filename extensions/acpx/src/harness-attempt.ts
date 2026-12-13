@@ -759,9 +759,15 @@ export async function runAcpHarnessAttempt(params: {
       estimateTextTokens(`${CONTEXT_HEADER}${PART_SEPARATOR}${fixedText}`);
     const historyTokens = (occupiedTokens: number) =>
       Math.max(0, textAllowanceTokens(occupiedTokens) - noticeTokens);
+    const seedUnusable =
+      (textAllowanceBytes <= 0 || textAllowanceTokens(0) <= 0) &&
+      !input.continuation &&
+      !input.pluginRuntimeRefreshMessages?.length;
     const previous = (
       !lastRequestId && input.hostCapabilities.prepareBoundedSeed
-        ? await input.hostCapabilities.prepareBoundedSeed({ assertCurrent: assertActive, signal })
+        ? seedUnusable
+          ? []
+          : await input.hostCapabilities.prepareBoundedSeed({ assertCurrent: assertActive, signal })
         : buildReplayMessages(entries, previousIndex, admission?.entryId)
     ).filter(
       (message) =>
@@ -868,31 +874,35 @@ export async function runAcpHarnessAttempt(params: {
         promptParts.splice(historyIndex, 0, ...(mediaText ? [mediaText] : []));
         images.unshift(...admittedImages);
       }
-      if (
+      const noticeInserted =
         mediaOmitted &&
         remainingBytes + reservedWindowBytes >= noticeBytes &&
         textBytes + reservedTextBytes >= noticeBytes &&
-        remainingTokens + reservedTokens >= noticeTokens
-      ) {
+        remainingTokens + reservedTokens >= noticeTokens;
+      if (noticeInserted) {
         promptParts.splice(historyIndex, 0, mediaOmittedNotice);
-      }
-      const reclaimed =
-        serializedReplay &&
-        !mediaOmitted &&
-        images.length === inputImages.length &&
-        promptParts.length === historyIndex + 1
-          ? boundReplayContext(
-              serializedReplay,
-              Math.max(0, textAllowanceBytes),
-              Math.max(0, textAllowanceTokens(occupiedTokens)),
-            )
-          : replay;
-      if (reclaimed !== replay && reclaimed !== undefined) {
-        promptParts.splice(
-          replay === undefined ? historyIndex : historyIndex - 1,
-          replay === undefined ? 0 : 1,
-          `${CONTEXT_HEADER}${reclaimed}`,
+      } else if (serializedReplay) {
+        const replaySize = replay === undefined ? 0 : Buffer.byteLength(replay);
+        const frameBytes =
+          replay === undefined ? Buffer.byteLength(CONTEXT_HEADER) + separatorBytes : 0;
+        const reclaimed = boundReplayContext(
+          serializedReplay,
+          replaySize +
+            Math.min(
+              textBytes + reservedTextBytes,
+              remainingBytes + reservedWindowBytes - frameBytes,
+            ),
+          (replay === undefined ? 0 : estimateTextTokens(replay)) +
+            remainingTokens +
+            reservedTokens,
         );
+        if (reclaimed !== undefined && Buffer.byteLength(reclaimed) > replaySize) {
+          promptParts.splice(
+            replay === undefined ? historyIndex : historyIndex - 1,
+            replay === undefined ? 0 : 1,
+            `${CONTEXT_HEADER}${reclaimed}`,
+          );
+        }
       }
     }
     assertActive();
