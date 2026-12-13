@@ -1,11 +1,9 @@
-/** Tests compact tool metadata formatting for auto-reply progress output. */
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
 import { withEnv } from "../test-utils/env.js";
 import { formatToolAggregate } from "./tool-meta.js";
 
-// Use path.resolve so inputs match the resolved HOME on every platform.
 const home = path.resolve("/Users/test");
 
 function withHome<T>(run: () => T): T {
@@ -34,7 +32,7 @@ describe("tool meta formatting", () => {
       const right = spaces();
       return [`${left}${body}${right}`, `${left}${body}`, `${body}${right}`];
     });
-    inputs.push(spaces()); // All-space code must not gain preservation padding.
+    inputs.push(spaces());
 
     const prefix = "Read: ";
     for (const input of inputs) {

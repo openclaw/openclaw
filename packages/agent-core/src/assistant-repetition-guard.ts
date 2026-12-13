@@ -3,16 +3,7 @@ import { REPETITIVE_OUTPUT_ERROR_MESSAGE, REPETITIVE_OUTPUT_STOPPED_TEXT } from 
 import { RepetitionWatch } from "./repetition-guard.js";
 import type { AgentLoopConfig } from "./types.js";
 
-/**
- * Tracks each text/reasoning block once, including providers that only emit final snapshots.
- * A delta takes its offset from the stream and reads only the snapshot's length: a queued
- * event's snapshot can already hold later chunks, and reading the content of a growing string
- * flattens it, O(block) per delta. Events without a delta verify the snapshot once in full.
- */
 export class AssistantRepetitionGuard {
-  // `seen`: the block text the watch has seen. `deltaEnd`: block offset after the last delta.
-  // Length cannot tell a queued snapshot from one that is current, so a snapshot ahead of its
-  // deltas skews only the live watch; the full check at the next event without a delta re-feeds.
   private blocks = new Map<number, { watch: RepetitionWatch; seen: string; deltaEnd: number }>();
 
   private readonly mode: AgentLoopConfig["repetitionGuard"];
@@ -51,7 +42,6 @@ export class AssistantRepetitionGuard {
         }
       }
       if (!state || fresh === undefined) {
-        // New block, or the snapshot rewrote what the watch saw: watch the snapshot from the start.
         state = {
           watch: new RepetitionWatch(this.mode),
           seen: "",
@@ -63,7 +53,6 @@ export class AssistantRepetitionGuard {
       state.seen += fresh;
       const stopped = state.watch.feed(fresh);
       if (stopped) {
-        // A server-side checkpoint could replay the discarded block even with clean visible text.
         return {
           ...message,
           providerReplay: undefined,

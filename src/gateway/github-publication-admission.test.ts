@@ -1,4 +1,3 @@
-// Install the synthetic GitHub transport before loading the agent tool.
 // oxfmt-ignore
 import {
   SESSION_ID,

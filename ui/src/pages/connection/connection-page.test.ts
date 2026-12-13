@@ -31,7 +31,6 @@ import "../debug/debug-overlay.ts";
 const contains = (value: string) => expect.stringContaining(value);
 const excludes = (value: string) => expect.not.stringContaining(value);
 
-// Keep exact polling deadlines while waiting for Solid to commit async results.
 function waitForPage(assertion: () => void) {
   return waitForSolid(assertion, { interval: 0 });
 }

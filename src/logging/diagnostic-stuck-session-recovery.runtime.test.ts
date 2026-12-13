@@ -138,8 +138,6 @@ it("reports accepted model recovery without treating early diagnostics as stop a
   attempt.beginRequest({ deadlineAtMs: 45_000 });
   const request = { operation, ...session, ageMs: 75_000, allowActiveAbort: true };
 
-  // The release fixture reports a stall here, but diagnostics cannot shorten
-  // the controller-owned semantic horizon or interrupt the current attempt.
   vi.setSystemTime(request.ageMs);
   expect(await recoverStuckDiagnosticSession(request)).toMatchObject({
     status: "skipped",

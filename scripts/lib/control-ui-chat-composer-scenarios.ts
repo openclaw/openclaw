@@ -8,7 +8,6 @@ const pane = ".chat-pane-cache__pane--active";
 const composer = `${pane} .agent-chat__composer-combobox textarea`;
 const route = controlUiSessionPath("agent:main:interaction-a");
 
-/** Observe native events in-page: Playwright assertion latency is not input latency. */
 export async function installChatActionObservation(
   page: Page,
   collectAttribution = false,
@@ -120,7 +119,6 @@ export async function installChatActionObservation(
           data.removedRows += rows(record.removedNodes);
         }
       });
-      // Fork and split mount their destinations in other panes or cells.
       mutations.observe(observationRoot, {
         childList: true,
         subtree: true,
@@ -376,8 +374,6 @@ export function createChatComposerScenarios(): readonly EngineScenario[] {
         if (!uncancelled) {
           throw new Error("Plain-text paste was cancelled instead of remaining draft input");
         }
-        // Synthetic paste has no default action. Emulate the DOM edit and events;
-        // beforeinput supplies the composer's edit intent before input commits it.
         await input.evaluate((element: HTMLTextAreaElement, value) => {
           const event = { bubbles: true, inputType: "insertFromPaste", data: value };
           if (
@@ -414,14 +410,12 @@ export function createChatComposerScenarios(): readonly EngineScenario[] {
           await input.evaluate((element: HTMLTextAreaElement) => {
             element.setSelectionRange(element.value.length, element.value.length);
           });
-          // WebKit accepts clipboard-read only; evaluate supplies the write activation.
           const chromium = page.context().browser()!.browserType().name() === "chromium";
           await page
             .context()
             .grantPermissions(
               chromium ? ["clipboard-read", "clipboard-write"] : ["clipboard-read"],
             );
-          // Clipboard preparation and PNG encoding stay outside the measured action.
           await page.evaluate(async (selected) => {
             const text = "Synthetic pasted text.\n".repeat(12_000).slice(0, 256 * 1024);
             if (selected === "text") {
@@ -433,7 +427,6 @@ export function createChatComposerScenarios(): readonly EngineScenario[] {
             const context = canvas.getContext("2d")!;
             const pixels = context.createImageData(canvas.width, canvas.height);
             let seed = 0x12345678;
-            // Seeded 2×2 color blocks keep the PNG large but below the 5 MiB image limit.
             for (let y = 0; y < canvas.height; y += 2) {
               for (let x = 0; x < canvas.width; x += 2) {
                 seed ^= seed << 13;
@@ -528,7 +521,6 @@ export function createChatComposerScenarios(): readonly EngineScenario[] {
             },
             { selected: kind, prefix: draft },
           );
-          // The engine performs clipboard decoding/default editing; no event or DOM edit is injected.
           await page.keyboard.press(process.platform === "darwin" ? "Meta+V" : "Control+V");
           await page.waitForFunction((state) => state.result !== null, observation, {
             timeout: 15_000,
@@ -559,7 +551,6 @@ export function createChatComposerScenarios(): readonly EngineScenario[] {
         prepare: async (page: Page) => {
           await prepareChat(page);
           await page.locator(composer).fill("Review these attachments.");
-          // Image construction is setup; the measured handler still reads and prepares the file.
           await page.evaluate(() => {
             const canvas = document.createElement("canvas");
             canvas.width = 2048;
@@ -575,8 +566,6 @@ export function createChatComposerScenarios(): readonly EngineScenario[] {
           });
         },
         run: async (page: Page) => {
-          // The trusted targeting gesture supplies the recent-input semantics of a
-          // real paste/drop; the synthetic clipboard never reads the host clipboard.
           await page.locator(composer).click();
           await page.locator(composer).evaluate((element, selected) => {
             const transfer = new DataTransfer();
@@ -617,8 +606,6 @@ export function createChatComposerScenarios(): readonly EngineScenario[] {
   ];
 }
 
-/** Matched native/mention/skill workloads use the real composer and raw-value port.
- * Seeded recipient clipboard metadata is synthetic; measured typing is trusted input. */
 function createComposerReferenceQualificationScenarios(): readonly EngineScenario[] {
   const people = Array.from({ length: 10 }, (_, index) => ({
     profileId: "00000003-1111-4111-8111-" + String(index).padStart(12, "0"),
@@ -842,7 +829,6 @@ function createComposerReferenceQualificationScenarios(): readonly EngineScenari
                 .getByRole("listbox", { name: person ? "Mention a person" : "Skill references" })
                 .getByRole("option")
                 .first();
-              // Include the trigger and editor loading in first-use measurements.
               if (workload.action === "first-person" || workload.action === "first-skill") {
                 const query = person ? "@Casey" : "$skill_0199";
                 await input(page).pressSequentially(query);
@@ -854,8 +840,6 @@ function createComposerReferenceQualificationScenarios(): readonly EngineScenari
                 person ? /@Casey$/u : /\$skill_0199$/u,
                 person ? "@Casey 00 " : "$skill_0199 ",
               );
-              // Includes lazy fetch settlement equally in both variants; wall time is
-              // action-to-network-settled time, never claimed as input latency.
               await page.waitForLoadState("networkidle");
             } else if (workload.action === "undo") {
               await input(page).pressSequentially("x");
@@ -891,8 +875,6 @@ function createComposerReferenceQualificationScenarios(): readonly EngineScenari
             if ((await page.locator(raw).inputValue()) !== expected) {
               throw new Error("Composer qualification lost exact draft text");
             }
-            // Large paste scrolls the seed chips out of CodeMirror's viewport.
-            // Recipient metadata, not rendered-widget count, owns their survival.
             const persons = JSON.parse(
               (await page.locator(raw).getAttribute("data-composer-mentions")) ?? "[]",
             ).length;

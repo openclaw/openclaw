@@ -31,7 +31,6 @@ describe("What chip state", () => {
   });
 
   it("matches canonically equivalent Unicode in the workspace row", () => {
-    // Stored NFD path segment; user types NFC (precomposed é).
     const nfcQuery = "Caf\u00e9";
     const nfdWorkspace = "/workspace/Cafe\u0301";
     expect(pathDisplayName(nfdWorkspace)).not.toBe(nfcQuery);

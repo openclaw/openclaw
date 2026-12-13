@@ -22,7 +22,6 @@ export type PluginStatePinnedEntry = {
   release(): void;
 };
 
-/** One held native lease pins its committed row until settlement, independently of the read LRU. */
 export async function capturePluginStateNativeBindingFacts(
   store: NonNullable<ReturnType<typeof capturePluginStateNativeBindingStore>>,
   key: string,
@@ -80,7 +79,6 @@ export async function capturePluginStateNativeBindingFacts(
       assertActive: store.assertCurrent,
       sessionEntryCurrent: store.sessionEntryCurrent,
     });
-    // A concurrent receipt wins over the read that was already in flight.
     if (!loaded) {
       const observed = readCommittedPluginStateNamespace(identity(), scope);
       row = observed ? observed.get(toUSVString(key)) : observation.row;
@@ -92,7 +90,6 @@ export async function capturePluginStateNativeBindingFacts(
   };
   try {
     if (authority) {
-      // Re-validate committed truth after an indeterminate outcome instead of awaiting restart.
       if (isPluginStatePublicationUnavailable(identity())) {
         await reconcilePluginStatePublication(identity(), () =>
           confirmPluginStateCommittedInWorker(context, scope),

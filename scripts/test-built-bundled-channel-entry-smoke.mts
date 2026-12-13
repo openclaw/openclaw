@@ -7,7 +7,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createBuildSmokeEnv } from "./lib/build-smoke-env.mts";
 import { collectRootPackageExcludedExtensionDirs } from "./lib/bundled-plugin-build-entries.mjs";
 import { parsePackageRootArg } from "./lib/package-root-args.mts";
-// Keep this prepack smoke independent of workspace package links.
 import { isRecord } from "./lib/record-shared.mjs";
 import { installProcessWarningFilter } from "./process-warning-filter.mts";
 
@@ -84,8 +83,6 @@ function smokeInInstalledLayout() {
   }
 }
 
-// tsx's CJS hook would resolve the plugin loader's require(esm) graph (execa ->
-// npm-run-path -> unicorn-magic) with the require condition; probe on plain Node.
 function smokeInstalledPackageOnPlainNode(installedPackageRoot: string) {
   const result = spawnSync(
     process.execPath,
@@ -96,7 +93,6 @@ function smokeInstalledPackageOnPlainNode(installedPackageRoot: string) {
 }
 
 if (process.env[installedLayoutEnv] !== "1") {
-  // Let the layout owner's finally run before terminating this process.
   process.exit(
     packageRootLooksInstalled(packageRoot)
       ? smokeInstalledPackageOnPlainNode(packageRoot)

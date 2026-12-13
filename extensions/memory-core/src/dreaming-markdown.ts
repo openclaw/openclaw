@@ -113,7 +113,6 @@ async function writeDreamingReport(
         throw err;
       },
     );
-    // An existing empty file still owns its managed block; absence does not.
     if (!inlineError && (params.hasContent || original !== undefined)) {
       inlinePath = candidatePath;
       const updated = replaceManagedMarkdownBlock({

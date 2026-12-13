@@ -12,7 +12,6 @@ const LIGHT_DIARY_SNIPPET_SIMILARITY_THRESHOLD = 0.35;
 type DedupedEntry = ShortTermRecallEntry & { sourceEntryKeys: string[] };
 
 function mergeDuplicate(candidate: DedupedEntry, entry: ShortTermRecallEntry): void {
-  // Merged tags also become narrative input, so retain their source keys.
   candidate.sourceEntryKeys.push(entry.key);
   if (entry.recallCount > candidate.recallCount) {
     candidate.recallCount = entry.recallCount;
@@ -27,7 +26,6 @@ function mergeDuplicate(candidate: DedupedEntry, entry: ShortTermRecallEntry): v
 
 export function dedupeEntries(entries: ShortTermRecallEntry[], threshold: number): DedupedEntry[] {
   const deduped: DedupedEntry[] = [];
-  // Duplicates only match within one path, and each kept snippet is tokenized once.
   const candidatesByPath = new Map<
     string,
     Array<{ candidate: DedupedEntry; prepared: PreparedSimilarityText }>

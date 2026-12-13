@@ -88,7 +88,6 @@ function sanitizeReplayToolCallInputs(
   const priorToolCallIds = allowProviderOwnedThinkingReplay ? new Set<string>() : undefined;
   let pairing: ReturnType<typeof classifyToolUseResultPairing> | undefined;
   let completed: ReturnType<typeof createCompletedToolCallPredicate> | undefined;
-  // Completion only affects names that the current catalog would otherwise change or drop.
   const isCompleted = (block: RunnerToolCallBlock) =>
     Boolean(
       allowedToolNames?.size &&
@@ -164,7 +163,6 @@ function sanitizeReplayToolCallInputs(
       }
       if (resolvedName) {
         nextContent?.push(block.name === resolvedName ? block : { ...block, name: resolvedName });
-        // Only signed-thinking replay needs prior ids; validation already visited this call.
         if (typeof block.id === "string") {
           priorToolCallIds?.add(block.id);
         }
@@ -376,8 +374,6 @@ export function wrapStreamFnSanitizeMalformedToolCalls(
         });
       }
     }
-    // Merge after prompt replacement and projection, without rewriting stored rows
-    // or revalidating unchanged signed tools.
     if (transcriptPolicy?.validateAnthropicTurns && shouldMergeConsecutiveTurns(modelApi)) {
       nextMessages = mergeConsecutiveUserMessages(nextMessages, {
         preserveContextBoundaries: modelApi !== "bedrock-converse-stream",

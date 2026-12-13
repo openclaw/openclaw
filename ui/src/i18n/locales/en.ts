@@ -1,5 +1,3 @@
-// Control UI startup English. Lazy fragments retain empty namespace anchors here
-// so host-side composition preserves grouped translation-memory source order.
 import type { TranslationMap } from "../lib/types.ts";
 import * as agentEn from "./en-agents.ts";
 
@@ -205,7 +203,6 @@ type EnglishCatalog = TranslationMap & {
         >
       >;
   };
-  // Lazy en-devices.ts assigns into this namespace.
   devices: TranslationMap & { pairing: TranslationMap };
   desktop: TranslationMap &
     Record<"title" | "openWindow" | "unavailable" | "toggle" | "reconnect" | "connecting", string>;
@@ -642,7 +639,6 @@ const startupEnglish = {
   },
   devices: {
     readOnly: {},
-    // The trigger and load failure stay eager; dialog copy follows its lazy renderer.
     pairing: {
       button: "Connect a device",
       adminRequired: "You need admin access to create setup codes.",
@@ -651,7 +647,6 @@ const startupEnglish = {
     },
     binding: {},
     inventory: {},
-    // Lazy: en-devices.ts registers this subtree when the Devices page renders chips.
     capabilities: {},
     execApprovals: {},
   },
@@ -815,9 +810,6 @@ const startupEnglish = {
     defaultValue: "Default: {value}",
     sections: {},
   },
-  // Historical namespace from the pre-restructure "quick settings" page; its
-  // keys now serve Models, Privacy & Security, Appearance, and Profile.
-  // Renaming would force retranslation of every key, so the name stays.
   quickSettings: {
     appearance: {
       lobsterVisits: "Lobster visits",
@@ -1240,8 +1232,6 @@ const startupEnglish = {
     modelAccounts: {},
   },
   skillWorkshop: {},
-  // Chat swarm summaries render before the lazy Activity catalog loads.
-  // Keep their shared label in startup English; Activity replaces the full namespace on entry.
   activity: {
     status: {
       done: "Done",
@@ -1345,7 +1335,6 @@ const startupEnglish = {
     sessionOperationCompletedPreviousConnectionWithRefreshError:
       "Couldn’t refresh sessions. The operation completed on the previous connection. Try again. {error}",
     scopeUpgrade: {},
-    // Settings → Gateway copy lives in the lazy en-settings catalog; the anchor keeps its merge target.
     access: {},
     switchGateway: {},
     help: {
@@ -1358,7 +1347,6 @@ const startupEnglish = {
       copyCommandAria: "Copy command: {command}",
     },
   },
-  // The Notifications loader renders before its diagnostics catalog loads.
   attention: {
     issues: "Notifications",
   },
@@ -1369,7 +1357,6 @@ const startupEnglish = {
     placeholder: "Search or start a task…",
     modeLabel: "Command palette mode",
     modes: { search: "Search", compose: "Compose" },
-    // Footer key hint: "Tab compose" switches to the other mode.
     modeSwitch: { search: "search", compose: "compose" },
     searchPlaceholder: "Search…",
     composePlaceholder: "Ask me anything, or hand me something to do",
@@ -1385,7 +1372,6 @@ const startupEnglish = {
     },
     loading: {},
     metrics: {},
-    // Settings search uses these headings before the Usage route loads.
     heatmap: {
       title: "Token activity",
       subtitle: "Daily token intensity in this range, up to one year.",
@@ -1409,7 +1395,6 @@ const startupEnglish = {
       title: "Usage overview",
     },
     sessions: {},
-    // Sidebar collapse stays eager; Usage registers the remaining detail copy.
     details: {
       noUsageData: {},
       duration: {},
@@ -1445,7 +1430,6 @@ const startupEnglish = {
       loadedIntervalMessages: {},
     },
   },
-  // Login copy lives in the lazy en-login catalog; the anchor keeps its merge target.
   login: {},
   chat: {
     sessionAutomation: {},
@@ -1879,7 +1863,6 @@ const startupEnglish = {
   },
 
   languages: {},
-  // Navigation and in-chat secret requests render before the Secrets page loads.
   secretsStore: {
     allowedHosts: "Allowed hosts",
     allowedHostsPlaceholder: "api.example.com",

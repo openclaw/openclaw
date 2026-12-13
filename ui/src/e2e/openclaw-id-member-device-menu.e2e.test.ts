@@ -55,7 +55,6 @@ suite.define(() => {
           }),
         }),
       );
-      // Only the destination document is a fixture; the menu performs real browser navigation.
       await page.route("**/_loader/**", (route) =>
         route.fulfill({ contentType: "text/html", body: "<h1>Loader device management</h1>" }),
       );

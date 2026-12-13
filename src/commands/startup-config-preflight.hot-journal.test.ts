@@ -188,8 +188,6 @@ it.each(["heartbeat", "included diagnostics"] as const)(
           if (includeBefore !== undefined) {
             expect(fs.readFileSync(includePath, "utf8")).toBe(includeBefore);
           }
-          // Current guards deliberately leave the discovery snapshot. Inspect the
-          // actual native reader so a private copy cannot satisfy this source check.
           expect(
             withExistingOpenClawStateDatabaseReadOnly(
               ({ db }) => db.prepare("PRAGMA database_list").get()?.file,

@@ -1,19 +1,3 @@
-/**
- * Pending-user custody in actor append requests, using source-pinned admission/copy owners.
- * node --expose-gc scripts/perf/session-message-custody-payload-measure.mjs \
- *   --base-source <base-session-manager-message-admission.ts> [--iterations 3000]
- * Five counterbalanced AB/BA pairs, with untraced timing and separate sampled allocation.
- * Fixtures: a 32 KiB user body, either alone or collected from two 16 KiB source bodies;
- * assistant/tool-result messages have 1 KiB bodies. All identities and content are synthetic.
- * Measures exact captureSessionMessageAdmission, captureSessionPendingInputWorkerCustody,
- * and copySessionPendingInputWorkerFacts bodies plus V8 serialization of an actor append.
- * The capture's owner lookup is a fixed synthetic owner; authority callbacks are not invoked.
- * A serializer-only workload separates wire cost from admission/custody construction.
- * Excludes SQL, worker delivery, live authority, persistence, and Gateway traffic. This is
- * owner transport evidence, not production request frequency or a whole-Gateway census.
- * Acceptance: keyed-user payload stays equal, assistant/tool payload loses only unused
- * pendingInput, and bytes/CPU/allocation fall. Source hashes bind every extracted function.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

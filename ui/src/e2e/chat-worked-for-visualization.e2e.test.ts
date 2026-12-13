@@ -1,4 +1,3 @@
-// Control UI E2E covers completed-work expansion and persistent visual outcomes.
 import path from "node:path";
 import { beforeEach, expect, it } from "vitest";
 import { projectChatDisplayMessages } from "../../../src/gateway/chat-display-projection.ts";
@@ -183,8 +182,6 @@ suite.define(() => {
               },
             });
           }
-          // The saved case reloads the persisted fixture; the live case checks the
-          // event-to-history handoff without replacing the page or its transcript.
           for (const reloaded of source === "saved" ? [false, true] : [false]) {
             if (reloaded) {
               await page.reload();
@@ -503,7 +500,6 @@ suite.define(() => {
       await workedFor.waitFor();
       await waitForChatScrollIdle(page);
       await captureProof(page, "worked-for-geometry-collapsed");
-      // Completed work is one line: its label and a resting chevron, with no rule below.
       expect(
         await workedFor.evaluate((button) => {
           const chevron = button.querySelector(".chat-inline-disclosure__chevron");

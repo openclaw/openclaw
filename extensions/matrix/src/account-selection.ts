@@ -53,9 +53,6 @@ function hasUsableResolvedMatrixAuth(values: {
   userId: string;
   accessToken: string;
 }): boolean {
-  // Account discovery must keep homeserver+userId shapes because auth can still
-  // resolve through cached Matrix credentials even when no fresh token/password
-  // is present in config or env.
   return Boolean(values.homeserver && (values.accessToken || values.userId));
 }
 

@@ -362,7 +362,6 @@ it("creates one pending locked branch and reuses its source mapping", async () =
     disposition: "forked",
   });
   expect(second).toEqual({ sessionKey: first.sessionKey, disposition: "existing" });
-  // Baselines include the active turn; history import stops at the last terminal turn.
   expect(onContinued.mock.calls).toEqual([[baseline("turn-active")], [baseline("turn-active")]]);
   expect(f.createSessionEntry).toHaveBeenCalledOnce();
   expect(f.entries[0]?.entry).toMatchObject({

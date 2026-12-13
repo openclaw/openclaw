@@ -102,7 +102,6 @@ export async function rankShortTermPromotionCandidates(
   const candidates: PromotionCandidate[] = [];
 
   for (const entry of Object.values(store.entries)) {
-    // Apply rejects these origins too; exclude them before scoring and candidate limits.
     if (
       !isShortTermMemoryPath(entry.path) ||
       isPromotionOriginBlocked(entry) ||
@@ -121,8 +120,6 @@ export async function rankShortTermPromotionCandidates(
 
     const avgScore = clampScore(entry.totalScore / signalCount);
     const frequency = clampScore(Math.log1p(signalCount) / Math.log1p(10));
-    // Scheduler and grounded-backfill keys are synthetic. Only provenance-
-    // qualified interactive recalls can satisfy user-query diversity.
     const uniqueQueries = entry.userQueryHashes?.length ?? 0;
     if (uniqueQueries < minUniqueQueries) {
       continue;

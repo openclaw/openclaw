@@ -218,8 +218,6 @@ async function createSuggestedTaskSession(
   const cwd = params.cwd ?? params.suggestion.cwd;
   if (params.mode === "worktree") {
     try {
-      // Validate before persisting deferred setup: otherwise acceptance succeeds
-      // and the first turn fails before the agent can help select a repository.
       await resolveProjectCheckout(cwd);
     } catch {
       return restoreSuggestedTaskClaim({
@@ -233,7 +231,6 @@ async function createSuggestedTaskSession(
       });
     }
   }
-  // Starting a follow-up authorizes the task, not a change of workspace.
   const task =
     params.mode === "local"
       ? `Start by addressing this task in the current folder. If an isolated Git worktree is needed, explain why and ask the user before creating or switching to it.\n\n${params.suggestion.prompt}`
@@ -450,7 +447,6 @@ export const taskSuggestionsHandlers: GatewayRequestHandlers = {
         return;
       }
       const { suggestion } = created;
-      // Notify connected clients when pending suggestions leave the in-memory registry.
       for (const evicted of created.evictedPendingSuggestions) {
         broadcastResolvedTaskSuggestion(context, evicted, "expired");
       }
@@ -469,8 +465,6 @@ export const taskSuggestionsHandlers: GatewayRequestHandlers = {
           outcome.ok ? outcome.result : undefined,
           outcome.ok ? undefined : outcome.error,
         );
-      // Shipped RPC clients omit mode for an explicit worktree choice. Bundled
-      // clients always send local; retain this wire contract for those callers.
       const mode = params.mode ?? "worktree";
       if (params.cwd !== undefined && (mode !== "worktree" || !path.isAbsolute(params.cwd))) {
         respondError(

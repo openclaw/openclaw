@@ -1,4 +1,3 @@
-// Mcp Channels Seed script supports OpenClaw repository automation.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -58,7 +57,6 @@ async function main() {
     },
   });
 
-  // The installed candidate owns the transcript header and ordered parent links.
   await appendSessionTranscriptMessagesByIdentity({
     agentId: "main",
     sessionKey: "agent:main:main",

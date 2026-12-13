@@ -6,7 +6,9 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("preserves reader position until forced to follow, then cancels on disposal", () => {
+function mountStream(
+  options: Pick<Parameters<typeof useStreamAutoFollow>[0], "identity" | "enabled">,
+) {
   vi.useFakeTimers();
   const container = document.createElement("div");
   Object.defineProperties(container, {
@@ -14,15 +16,18 @@ it("preserves reader position until forced to follow, then cancels on disposal",
     clientHeight: { value: 100 },
   });
   document.body.append(container);
+  return createRoot((dispose) => ({
+    container,
+    dispose,
+    follow: useStreamAutoFollow({ ...options, container: () => container }),
+  }));
+}
+
+it("preserves reader position until forced to follow, then cancels on disposal", () => {
   let identity = "stream";
-  let follow!: ReturnType<typeof useStreamAutoFollow>;
-  const dispose = createRoot((stop) => {
-    follow = useStreamAutoFollow({
-      container: () => container,
-      enabled: () => true,
-      identity: () => identity,
-    });
-    return stop;
+  const { container, follow, dispose } = mountStream({
+    enabled: () => true,
+    identity: () => identity,
   });
   try {
     document.addEventListener("scroll", follow.handleScroll, true);
@@ -53,25 +58,13 @@ it("preserves reader position until forced to follow, then cancels on disposal",
 });
 
 it("keeps admitted following through an anchor scroll and rechecks the toggle", () => {
-  vi.useFakeTimers();
-  const container = document.createElement("div");
-  Object.defineProperties(container, {
-    scrollHeight: { value: 1_000 },
-    clientHeight: { value: 100 },
+  let enabled = false;
+  const { container, follow, dispose } = mountStream({
+    enabled: () => enabled,
+    identity: () => "stream",
   });
-  document.body.append(container);
   container.scrollTop = 900;
   const scroll = vi.spyOn(container, "scrollTop", "set");
-  let enabled = false;
-  let follow!: ReturnType<typeof useStreamAutoFollow>;
-  const dispose = createRoot((stop) => {
-    follow = useStreamAutoFollow({
-      container: () => container,
-      enabled: () => enabled,
-      identity: () => "stream",
-    });
-    return stop;
-  });
   try {
     container.addEventListener("scroll", follow.handleScroll);
     follow.schedule();
@@ -80,7 +73,6 @@ it("keeps admitted following through an anchor scroll and rechecks the toggle", 
     expect(scroll).not.toHaveBeenCalled();
     enabled = true;
     follow.schedule();
-    // An anchor scroll must not revoke following already admitted for this frame.
     container.scrollTop = 400;
     container.dispatchEvent(new Event("scroll"));
     scroll.mockClear();

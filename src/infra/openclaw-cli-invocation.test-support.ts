@@ -24,7 +24,6 @@ export async function createSourceCliFixture(root: string) {
     path.join(checkout, "tsconfig.json"),
     JSON.stringify({ extends: checkoutTsconfig }),
   );
-  // A caller's own project must not choose the CLI's workspace package mapping.
   await fs.writeFile(path.join(callerCwd, "tsconfig.json"), "{}");
   await fs.writeFile(
     entryPath,
@@ -60,7 +59,6 @@ export function runSourceCliProbe(
   });
 }
 
-/** Reconstruct commands from a real source-mode parent without leaving global argv changed. */
 export function withSourceCliParent<T>(
   fixture: { entryPath: string; execArgv: string[] },
   run: () => T,

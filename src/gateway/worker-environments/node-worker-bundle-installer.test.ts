@@ -188,7 +188,6 @@ describe("Gateway node worker bundle installer", () => {
       "worker runtime install started (refresh): node=node-1 bundle=aaaaaaaaaaaa size=4.0 MB",
     );
 
-    // First progress, throttled progress, timed publication, throttled progress, completion.
     for (const [elapsed, bytes, notices, logs] of [
       [500, 1_000_000, 2, 1],
       [1_500, 2_000_000, 2, 1],
@@ -278,7 +277,6 @@ describe("Gateway node worker bundle installer", () => {
     refreshProgress.mockClear();
     duplicate.fail(new Error("caller cancelled"));
     await expect(duplicate.pending).rejects.toThrow("caller cancelled");
-    // A settled caller stops hearing the shared transfer; a remaining caller still does.
     expect(provisionProgress).not.toHaveBeenCalled();
     expect(refreshProgress).toHaveBeenCalledOnce();
     expect(h.ensure.readInstallForEnvironment("environment-1")).toBeUndefined();

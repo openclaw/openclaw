@@ -43,7 +43,6 @@ type UpdatePreflightDiagnostic = {
   remedy: string;
 };
 
-/** The local report keeps paths; persisted/exported facts use the existing redaction bounds. */
 export function createUpdatePreflightDiagnostics(
   params: UpdatePreflightDiagnostic & { code: string; affectedKey?: string },
 ) {
@@ -129,7 +128,6 @@ export function createUpdateErrorFact(
     );
   }
   let leaseLoss: StateLeaseLoss | undefined;
-  // The formatter must never reach raw cause identities or stringify private object metadata.
   const errors = collectErrorGraphCandidates(error ?? String(error), (current) => [
     ...(readErrorMetadata(() => readErrorCauses(current)) ?? []),
     readErrorMetadata(() => current.cause),
@@ -179,7 +177,6 @@ export function createUpdateErrorFact(
       ?.replaceAll("\\", "/");
     const prefix = prefixes.find((candidate) => file?.startsWith(candidate));
     const local = prefix && file ? path.posix.normalize(file.slice(prefix.length)) : null;
-    // Private plugin and dependency directories are not public application locations.
     if (
       local &&
       !local.includes("/node_modules/") &&
@@ -202,7 +199,6 @@ export function createUpdateErrorFact(
   );
 }
 
-/** Package exceptions keep OS metadata in existing bounded diagnostic text, including two causes. */
 export function createPackageUpdateErrorFacts(
   check: string,
   error: unknown,
@@ -240,7 +236,6 @@ export function createPackageUpdateErrorFacts(
   return facts;
 }
 
-/** Capture diagnostics before output is reduced to a command tail. */
 export function createUpdateFailureFact(
   fact: UpdateFailureFact,
   env: NodeJS.ProcessEnv = process.env,
@@ -253,8 +248,6 @@ export function createUpdateFailureFact(
   const issueKind = configFact
     ? publicConfigIssueMessage({ path: fact.affectedKey ?? "", message: fact.message ?? "" })
     : undefined;
-  // Redact credentials and complete email addresses before replacing their host suffixes.
-  // Protocol-1 candidate refusals carry field facts in multiline text; retain them before truncation.
   const configDiagnostic =
     configFact && fact.message
       ? parsePublicConfigDiagnosticLines(fact.message)
@@ -263,7 +256,6 @@ export function createUpdateFailureFact(
       : undefined;
   const diagnostic =
     configDiagnostic ?? (fact.message ? line(fact.message, Number.MAX_SAFE_INTEGER) : undefined);
-  // Closed recovery facts contain generated basenames, not hostnames.
   const recoveryDiagnostic = diagnostic?.startsWith("Package recovery ")
     ? redactPublicSupportDiagnosticLine(diagnostic, context)
     : undefined;
@@ -294,8 +286,6 @@ export function createUpdateFailureFact(
   return {
     check: line(fact.check, 128),
     code: line(fact.code, 80),
-    // Closed issue kinds have no values to redact; scanning them as secret assignments
-    // would erase schema fields such as apiKey on a second normalization pass.
     ...(message
       ? { message: configDiagnostic ? truncateUtf16Safe(message, 200) : line(message, 200) }
       : {}),
@@ -329,7 +319,6 @@ export function normalizeUpdateFailureFacts(
   return facts.slice(0, 5).map((fact) => createUpdateFailureFact(fact, env));
 }
 
-/** Config validation issues are more specific than the CLI's failure envelope. */
 export function parseConfigFailureFacts(
   stdout: string,
   env: NodeJS.ProcessEnv,

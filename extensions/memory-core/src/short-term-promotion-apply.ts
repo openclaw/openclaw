@@ -76,23 +76,8 @@ type ApplyShortTermPromotionsOptions = PromotionThresholdOptions & {
   limit?: number;
   nowMs?: number;
   timezone?: string;
-  /**
-   * Maximum size of MEMORY.md on disk after a promotion write, in
-   * characters. When the post-write size would exceed this budget, the
-   * oldest auto-promotion sections may be compacted out, within
-   * `maxPriorEntryLossFraction`, so the file stays bounded and bootstrap
-   * injection keeps reaching new sessions. Pass `0` to disable compaction. Defaults to
-   * `DEFAULT_MEMORY_FILE_MAX_CHARS`.
-   */
   memoryFileMaxChars?: number;
-  /**
-   * Maximum visible size of each promoted short-term snippet in MEMORY.md, in
-   * estimated tokens. This keeps daily journal ranges from being copied
-   * wholesale into long-term memory while preserving the candidate's provenance
-   * metadata.
-   */
   maxPromotedSnippetTokens?: number;
-  /** Maximum fraction of prior entries a promotion write may remove. */
   maxPriorEntryLossFraction?: number;
   consolidation?: {
     subagent?: import("./dreaming-narrative.js").DreamingCompletion;
@@ -129,9 +114,6 @@ function buildPromotionSection(
       const source = `${candidate.path}:${candidate.startLine}-${candidate.endLine}`;
       const metadata = `[score=${candidate.score.toFixed(3)} signals=${candidate.signalCount} recalls=${candidate.recallCount} avg=${candidate.avgScore.toFixed(3)} source=${source}]`;
       lines.push(buildPromotionMarker(candidate.key));
-      // Cap only the visible MEMORY.md text. The recall store keeps the full
-      // rehydrated snippet so ranking, provenance, and dream narratives remain
-      // tied to the source entry instead of this presentation budget.
       lines.push(
         `- ${formatPromotedSnippetForMemory(candidate.snippet, maxPromotedSnippetTokens)} ${metadata} ${buildPromotionRecallAnnotations(candidate)}`,
       );
@@ -264,8 +246,6 @@ export async function applyShortTermPromotions(
           entry.provenance,
         )
       : candidate;
-    // Flush quarantine is sticky at the daily-file boundary. This deliberately
-    // sacrifices trusted lines in a mixed file so untrusted text cannot promote.
     return withDailyFileQuarantine(authoritative, dailyProvenanceByPath);
   });
   const rejections = new Map<string, { reason: string; category: PromotionRejectionCategory }>();
@@ -276,17 +256,12 @@ export async function applyShortTermPromotions(
   const describeRejection = (candidate: PromotionCandidate) => ({
     candidate,
     ...(rejections.get(candidate.key) ?? {
-      // Late revalidation has several causes; do not attribute a more specific gate.
       category: "candidate changed" as const,
       reason: "candidate changed during apply",
     }),
   });
   const eligible = currentCandidates.filter((candidate) => {
     const latest = store.entries[candidate.key];
-    // Explicit untrusted/system origins never promote on ANY path (append or
-    // consolidation): recall frequency must never launder externally-derived
-    // content into MEMORY.md. Workspace memory files index as 'agent', so
-    // legitimate daily-note candidates stay eligible.
     return isPromotionOriginBlocked(candidate)
       ? reject(candidate.key, "origin", `origin filter (${candidate.provenance?.originClass})`)
       : options.consolidation && (!latest || !isConsolidationCandidateEligible(candidate))
@@ -346,11 +321,6 @@ export async function applyShortTermPromotions(
             options.onInvalidUtf8,
             sourceReader,
           );
-    // Integrity is guarded by source-fingerprint stability during rehydration,
-    // successful rehydration (the snippet still exists in the live file), the
-    // contamination check, and the origin block above. Rehydration is meant to
-    // reshape the snippet (capping, heading context, moved lines), so we do not
-    // additionally require the rehydrated text to equal the stored recall.
     if (!rehydrated) {
       reject(candidate.key, "source rehydration", "source rehydration failed");
     } else if (
@@ -395,14 +365,12 @@ export async function applyShortTermPromotions(
       recallStoreEntryFingerprint(store.entries[candidate.key]),
     ]),
   );
-  // Local promotion owns the workspace entry; remote maintenance owns its paths.
   let memoryWritePath = await resolveMemoryWritePath(memoryPath, workspaceDir);
   let existingMemory = await readMemoryContent(memoryWritePath, workspaceDir);
   let existingMarkers = new Set(extractPromotionKeys(existingMemory));
   let alreadyWritten = rehydratedSelected.filter((candidate) => existingMarkers.has(candidate.key));
   let toAppend = rehydratedSelected.filter((candidate) => !existingMarkers.has(candidate.key));
   const consolidationBaseMemoryHash = hashMemoryContent(existingMemory);
-  // Provenance readers classify the physical target, so record there, not at the alias.
   const resolveMemoryProvenancePath = async () =>
     path
       .relative(await resolveMemoryWritePath(workspaceDir, workspaceDir), memoryWritePath)
@@ -469,7 +437,6 @@ export async function applyShortTermPromotions(
         const currentCandidate = entry
           ? withAuthoritativeProvenance(candidate, entry.provenance)
           : candidate;
-        // Direct append candidates need no store row; consolidation always does.
         if (
           options.consolidation &&
           (!entry || !isConsolidationCandidateEligible(currentCandidate))
@@ -533,8 +500,6 @@ export async function applyShortTermPromotions(
         }
       }
       if (consolidationResult && consolidationPlan) {
-        // Reserve lineage before publication; release new rows only when the
-        // file owner rules out a replacement or reconciles an unchanged target.
         const rollbackOrigins = await reserveMemoryEntryOrigins({
           agentIds: originAgentIds,
           previousMemory: existingMemory,
@@ -584,8 +549,6 @@ export async function applyShortTermPromotions(
           );
         }
         if (toAppend.length > 0) {
-          // Model absence or rejected output preserves the shipped append-only
-          // promotion contract, so a deep sweep never loses eligible memories.
           const appendPlan = buildBudgetedMemoryAppend({
             existingMemory,
             newSection: buildPromotionSection(
@@ -607,8 +570,6 @@ export async function applyShortTermPromotions(
               `memory-core: deferred ${toAppend.length} promotion candidate(s) because ${reason}.`,
             );
           } else {
-            // Append fallback keeps the historical read-modify-replace contract. Policy accepts
-            // its external-editor race because OpenClaw writers remain serialized by this sweep lock.
             await commitMemoryRewrite({
               workspaceDir,
               workspaceFileMode: options.workspaceFileMode,
@@ -669,8 +630,6 @@ export async function applyShortTermPromotions(
         });
       }
       committedCandidates = [...successfulCandidates.values()];
-      // Publish quotes before releasing the deletion boundary; otherwise a
-      // completed forget can be followed by a stale consolidation highlight.
       if (consolidationResult) {
         await appendConsolidationSummary({
           workspaceDir,

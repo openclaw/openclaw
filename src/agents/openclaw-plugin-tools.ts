@@ -157,8 +157,6 @@ function createPluginToolDelivery(params: {
   ) {
     return undefined;
   }
-  // Capabilities bind the source policy session, even when plugins execute in
-  // a shared or durable session. Keep validation separate from execution identity.
   const policySessionKey = params.options?.agentSessionKey ?? sessionKey;
   const turnIdentity = {
     token,
@@ -173,15 +171,11 @@ function createPluginToolDelivery(params: {
     return undefined;
   }
   if (bindingAuthorization.scheduled || bindingAuthorization.deliveryAttempt) {
-    // Cron capabilities are consumed by individual message actions. They do not
-    // delegate the source conversation's plugin delivery capability.
     return undefined;
   }
   const channelPlugin = activeRegistry.channels.find(
     (entry) => entry.plugin.id === deliveryContext.channel,
   )?.plugin;
-  // The turn capability and sender-scoped media reader are process-local.
-  // Gateway-owned delivery needs a server-verifiable authority contract first.
   if (channelPlugin?.outbound?.deliveryMode === "gateway") {
     return undefined;
   }
@@ -205,21 +199,29 @@ function createPluginToolDelivery(params: {
     }
     return authorization;
   };
-  const mediaAccess = resolveAgentScopedOutboundMediaAccess({
-    cfg: bindingConfig,
-    agentId,
-    workspaceDir: params.context.workspaceDir,
-    sessionKey,
-    accountId: bindingAuthorization.requesterAccountId ?? route.accountId,
-    requesterSenderId: bindingAuthorization.requesterSenderId,
-    requesterSenderName: bindingAuthorization.requesterSenderName,
-    requesterSenderUsername: bindingAuthorization.requesterSenderUsername,
-    requesterSenderE164: bindingAuthorization.requesterSenderE164,
-  });
+  const resolveMediaAccess = () => {
+    const caller = getGatewayToolCallerIdentity();
+    return resolveAgentScopedOutboundMediaAccess({
+      cfg: bindingConfig,
+      agentId,
+      workspaceDir: params.context.workspaceDir,
+      sessionKey,
+      requesterOrigin:
+        caller?.agentId === agentId && caller.sessionKey === sessionKey
+          ? caller.requesterOrigin
+          : undefined,
+      accountId: bindingAuthorization.requesterAccountId ?? route.accountId,
+      requesterSenderId: bindingAuthorization.requesterSenderId,
+      requesterSenderName: bindingAuthorization.requesterSenderName,
+      requesterSenderUsername: bindingAuthorization.requesterSenderUsername,
+      requesterSenderE164: bindingAuthorization.requesterSenderE164,
+    });
+  };
 
   return {
     send: async ({ text, mediaUrl }) => {
       resolveAuthorization();
+      const mediaAccess = resolveMediaAccess();
       const { runMessageAction } = await loadMessageActionRunner();
       const authorization = resolveAuthorization();
       const cfg = params.resolveConfig();
@@ -267,14 +269,6 @@ function createPluginToolDelivery(params: {
   };
 }
 
-/**
- * A run's personal-library grant also governs the agent's own skills, which plugins author
- * through their manifest `agentSkillsDir`. A personal-default grant (the turn is not an
- * administrator's, or its runtime authors only the personal library) never runs those plugins'
- * tools: a session that lists one tool set keeps them listed and refuses the call; a run without
- * one leaves them out. A workspace-default grant keeps them; only a grant that carries a
- * workspace gate checks it before each call.
- */
 function applySkillLibraryGrant(
   tools: AnyAgentTool[],
   options: ResolveOpenClawPluginToolsOptions | undefined,
@@ -353,8 +347,6 @@ function* resolveOpenClawPluginToolSteps(
 ): Generator<Promise<void>, AnyAgentTool[], void> {
   const inputConfig = params.resolvedConfig ?? params.options?.config;
   const availabilityConfig = selectLiveRuntimeConfig(inputConfig);
-  // Bind ownership before reload replaces the source snapshot. Explicit run
-  // overrides stay isolated; runtime-owned contexts follow later publications.
   const followsRuntimeConfig =
     inputConfig === undefined || availabilityConfig === getRuntimeConfigSnapshot();
   const resolveCurrentRuntimeConfig = () =>
@@ -379,8 +371,6 @@ function* resolveOpenClawPluginToolSteps(
         includePluginSyntheticAuth: false,
       })
     : undefined;
-  // A typed query sees only ordered stored profiles of that type, matching what
-  // resolveApiKeyForProvider would select for the same query.
   const listTypedToolProfileIds = (
     providerId: string,
     cfg: OpenClawConfig | undefined,
@@ -432,7 +422,6 @@ function* resolveOpenClawPluginToolSteps(
           }
           return undefined;
         }
-        // This preparation excludes plugin auth, including agent-profile substitutes.
         if (
           resolveProviderAuthScope({ provider: providerId, config: cfg, workspaceDir }) === "plugin"
         ) {
@@ -490,8 +479,6 @@ function* resolveOpenClawPluginToolSteps(
   const preparedModelRuntime = params.options?.preparedModelRuntime;
   const requestRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
   const runtimeRegistry = requestRegistry ?? getActivePluginRegistry() ?? undefined;
-  // A scoped registry can own prepared plugin facts without a model runtime (headless cron).
-  // Never borrow process-global load facts for an unrelated direct caller.
   const preparedRegistry = preparedModelRuntime
     ? preparedModelRuntime.pluginRegistry
     : requestRegistry;
@@ -629,8 +616,6 @@ function* resolveOpenClawPluginToolSteps(
       continue;
     }
     const mcpTool = descriptor.command === NODE_MCP_TOOLS_CALL_COMMAND ? descriptor.mcp : undefined;
-    // Decide ownership once after normalizing the ID. The reserved exception
-    // requires the core MCP shape; every policy projection consumes this trust.
     const isNodeMcp = pluginId === NODE_MCP_PLUGIN_ID && Boolean(mcpTool?.server && mcpTool.tool);
     const pluginIdTrusted = entry.registered || isNodeMcp;
     if (
@@ -704,7 +689,6 @@ function* resolveOpenClawPluginToolSteps(
       },
     };
     if (mcpTool && availabilityConfig?.mcp?.apps?.enabled) {
-      // A dedicated worker using the Gateway route must wait through the same user question.
       bindAgentToolExecutionLocation(tool, {
         kind: "gateway",
         timeout: { minimumMs: NODE_MCP_TOOL_CALL_GATEWAY_TIMEOUT_MS + MCP_ELICITATION_TIMEOUT_MS },
