@@ -22,6 +22,7 @@ import { readPositiveEnvInt } from "./lib/numeric-options.mjs";
 import { findRepoRoot } from "./lib/repo-root.mjs";
 import {
   getSparseTsgoGuardError,
+  isMetadataOnlyCommand,
   shouldSkipSparseTsgoGuardError,
 } from "./lib/tsgo-sparse-guard.mts";
 import { prepareProtocolValidators } from "./prepare-protocol-validators.mjs";
@@ -43,25 +44,14 @@ export function resolveTsgoTimeoutMs(env: NodeJS.ProcessEnv): number | undefined
 }
 
 /** Prepare one compiler invocation; the caller owns its process group and deadline. */
-export function prepareTsgoCommand(
+export async function prepareTsgoCommand(
   args: string[],
   baseEnv: NodeJS.ProcessEnv = process.env,
   cwd = process.cwd(),
 ) {
-  const hostResources = {
-    logicalCpuCount:
-      typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length,
-    totalMemoryBytes: os.totalmem(),
-  };
-  const { args: finalArgs, env } = applyLocalTsgoPolicy(
-    args,
-    resolveLocalCheckEnv(baseEnv),
-    hostResources,
-  );
-
-  const sparseGuardError = getSparseTsgoGuardError(finalArgs, { cwd });
+  const sparseGuardError = getSparseTsgoGuardError(args, { cwd });
   if (sparseGuardError) {
-    if (shouldSkipSparseTsgoGuardError(env)) {
+    if (shouldSkipSparseTsgoGuardError(baseEnv)) {
       console.error(sparseGuardError);
       console.error("[tsgo] skipping sparse-missing project because OPENCLAW_TSGO_SPARSE_SKIP=1");
       return null;
@@ -69,12 +59,32 @@ export function prepareTsgoCommand(
     throw new Error(sparseGuardError);
   }
 
+  const root = findRepoRoot(cwd) ?? cwd;
+  const project = readFlagValue(args, "-p") ?? readFlagValue(args, "--project");
+  const coreProject =
+    !isMetadataOnlyCommand(args) &&
+    project !== undefined &&
+    path.resolve(cwd, project) === path.join(root, "tsconfig.core.json");
+  const memoryCapacityBytes = coreProject
+    ? (await import("./lib/process-memory.mts")).readProcessMemoryCapacity({}).capacityBytes
+    : undefined;
+  const hostResources = {
+    logicalCpuCount:
+      typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length,
+    totalMemoryBytes: os.totalmem(),
+    memoryCapacityBytes,
+  };
+  const { args: finalArgs, env } = applyLocalTsgoPolicy(
+    args,
+    resolveLocalCheckEnv(baseEnv),
+    hostResources,
+    coreProject,
+  );
+
   // Subdirectories share checkout ownership, but another checkout's install never does.
   const compilerPath = resolveRepoToolBinPath(
     resolveTypeCheckTool(process.platform, process.arch, env, finalArgs),
-    {
-      cwd: findRepoRoot(cwd) ?? cwd,
-    },
+    { cwd: root },
   );
   let timeoutMs: number | undefined;
   try {
@@ -96,7 +106,7 @@ export function prepareTsgoCommand(
 
 /** The caller holds artifact ownership until this compiler and its output are joined. */
 export async function runPreparedTsgoCommand(
-  command: NonNullable<ReturnType<typeof prepareTsgoCommand>>,
+  command: NonNullable<Awaited<ReturnType<typeof prepareTsgoCommand>>>,
   evidence: { evidenceId?: string; onEvidence?: () => void } = {},
 ): Promise<number> {
   try {
@@ -194,9 +204,9 @@ export async function runPreparedTsgoCommand(
 }
 
 async function main(): Promise<void> {
-  let command: ReturnType<typeof prepareTsgoCommand>;
+  let command: Awaited<ReturnType<typeof prepareTsgoCommand>>;
   try {
-    command = prepareTsgoCommand(process.argv.slice(2));
+    command = await prepareTsgoCommand(process.argv.slice(2));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
