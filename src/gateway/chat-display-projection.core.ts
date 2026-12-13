@@ -1,5 +1,6 @@
 import { GATEWAY_ASSISTANT_ERROR_FALLBACK_TEXT } from "@openclaw/gateway-protocol/gateway-error-details";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { STREAM_ERROR_FALLBACK_TEXT } from "../../packages/ai/src/replay-turn-classification.js";
 import {
   renderAssistantRequestFailureCopy,
@@ -503,9 +504,9 @@ function projectRunFailureNotices(
         notice?.summary ??
         (typeof message.content === "string" ? message.content.trim() : undefined);
       const cause = notice?.cause ?? readRunFailureCause(details?.cause);
-      const desktopNotice = details?.desktopNotice;
       const desktopSummary =
-        typeof desktopNotice === "string" && desktopNotice.trim() ? desktopNotice : undefined;
+        readNonBlankString(details?.desktopNotice) ??
+        (notice && readNonBlankString(asOptionalRecord(message.openclawRunError)?.desktopSummary));
       const summaryAsTitle = notice?.summaryAsTitle || details?.summaryAsTitle === true;
       const recovery =
         summary === RUN_FAILURE_FALLBACK_SUMMARY &&

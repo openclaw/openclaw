@@ -719,9 +719,7 @@ describe("recoverable oversized workspace receipts", () => {
   ].join(" ");
   const clipped = truncateSessionRunError(full, 512);
   const project = (error: string, content = fallback, details: Record<string, unknown> = {}) =>
-    projectStable([
-      { ...terminal(), content, details: { runId: "run-a", error, ...details } },
-    ])[0];
+    projectStable([{ ...terminal(), content, details: { runId: "run-a", error, ...details } }])[0];
 
   it.each([
     ["unclipped", full],
