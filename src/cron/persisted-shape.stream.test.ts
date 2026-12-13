@@ -1,7 +1,3 @@
-// Regression: a persisted stream row with malformed batching values must be
-// quarantined by the shape validator. Otherwise cronStreamScheduleKey ->
-// resolveCronStreamBatching throws during the single-pass stream reconcile and
-// blocks every otherwise-valid stream source from starting.
 import { describe, expect, it } from "vitest";
 import { getInvalidPersistedCronJobReason } from "./persisted-shape.js";
 
@@ -35,8 +31,6 @@ describe("getInvalidPersistedCronJobReason stream", () => {
   });
 
   it("quarantines match-mode rows whose expression cannot fail closed", () => {
-    // compileSafeRegex rejects empty/blank patterns, so a hand-imported
-    // match: "" row is quarantined instead of matching every line.
     expect(getInvalidPersistedCronJobReason(streamCandidate({ mode: "match", match: "" }))).toBe(
       "invalid-schedule",
     );

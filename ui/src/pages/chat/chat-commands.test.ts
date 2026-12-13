@@ -41,21 +41,13 @@ function catalogFixture() {
 }
 
 function resetHost(confirm: () => Promise<boolean>) {
-  const reset = vi.fn();
-  const request = vi.fn();
-  return {
-    request,
-    client: { request } as unknown as GatewayBrowserClient,
-    connected: true,
-    hello: sessionMutationGatewayHello(),
-    connectionEpoch: 1,
+  const host = makeChatHost({
+    requestHandlers: {},
     sessionKey: "agent:main:current",
-    chatRunId: null as string | null,
     confirmConversationReset: vi.fn(confirm),
-    sessions: { reset },
-    lastError: null as string | null,
-    chatError: null as string | null,
-  };
+  });
+  vi.spyOn(host.sessions, "reset");
+  return host;
 }
 
 function remoteCommand(name: string, description: string) {
@@ -311,13 +303,9 @@ describe("conversation reset confirmation", () => {
     ["compact", "sessions.compact"],
   ] as const)("rejects /%s without its exact operator scope", async (command, method) => {
     const host = resetHost(async () => true);
-    host.hello = {
-      ...host.hello,
-      auth: { role: "operator", scopes: ["operator.read"] },
-      features: { methods: [method] },
-    };
+    host.hello = gatewayHelloForMethods([method], ["operator.read"]);
     host.chatRunId = command === "stop" ? "run-1" : null;
-    const result = await dispatchChatSlashCommand(host as never, command, "");
+    const result = await dispatchChatSlashCommand(host, command, "");
     expect(result).toBe("failed");
     expect(host.request).not.toHaveBeenCalled();
     expect(host.sessions.reset).not.toHaveBeenCalled();
@@ -325,17 +313,14 @@ describe("conversation reset confirmation", () => {
   });
 
   it("propagates cancelled /new session creation", async () => {
-    const result = await dispatchChatSlashCommand(
-      { createChatSession: vi.fn(async () => false) } as never,
-      "new",
-      "",
-    );
+    const host = makeChatHost({ createChatSession: async () => false });
+    const result = await dispatchChatSlashCommand(host, "new", "");
     expect(result).toBe("cancelled");
   });
 
   it("cancels /clear before resetting a board-bearing session", async () => {
     const host = resetHost(async () => false);
-    expect(await dispatchChatSlashCommand(host as never, "clear", "")).toBe("cancelled");
+    expect(await dispatchChatSlashCommand(host, "clear", "")).toBe("cancelled");
     expect(host.sessions.reset).not.toHaveBeenCalled();
   });
 
@@ -349,7 +334,7 @@ describe("conversation reset confirmation", () => {
       const { promise, resolve } = createDeferred<boolean>();
       const host = resetHost(() => promise);
       host.hello = gatewayHelloForMethods(["sessions.reset"]);
-      const pending = dispatchChatSlashCommand(host as never, "clear", "");
+      const pending = dispatchChatSlashCommand(host, "clear", "");
       await vi.waitFor(() => expect(host.confirmConversationReset).toHaveBeenCalledOnce());
       if (change === "run") {
         host.chatRunId = "new-run";

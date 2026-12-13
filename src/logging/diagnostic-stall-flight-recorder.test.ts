@@ -61,7 +61,6 @@ beforeEach(() => {
 });
 
 function profile(start: number, name: string, url = "node:timers", end = start + 1_500) {
-  // Match V8's field order; the parser repairs unescaped strings in this shape.
   return `{"startTime":${start * 1_000},"endTime":${end * 1_000},"nodes":[
     {"id":1,"callFrame":{"functionName":"(root)","lineNumber":-1,"columnNumber":-1,"scriptId":0,"url":""},"children":[2]},
     {"id":2,"callFrame":{"functionName":${JSON.stringify(name)},"lineNumber":9,"columnNumber":0,"scriptId":1,"url":${JSON.stringify(url)}}}
@@ -254,7 +253,6 @@ it("rotates without a sampling gap and reports only the recent stall's inclusive
 });
 
 function sampledProfile(start: number, end: number, samples: Array<{ at: number; name: string }>) {
-  // Native profile timestamps have a different origin from performance.now().
   const nativeOriginUs = 17_000_000;
   let previousAt = start;
   return JSON.stringify({
@@ -293,7 +291,6 @@ it.skipIf(typeof getBuiltinModule("v8").startCpuProfile !== "function")(
     const recorder = createStallFlightRecorder(warn);
     recorders.push(recorder);
     expect(native.start).toHaveBeenCalledOnce();
-    // A timer gives the block its real runtime stack without the test runner's ancestors.
     const result = await new Promise<string | undefined>((resolve) => {
       setTimeout(() => {
         const startedAt = performance.now();
@@ -395,7 +392,6 @@ it.each([
   "line\nbreak.js",
   'json-{"key":"value"}-file.js',
 ])("keeps trusted caller attribution when native script names contain %j", (filename) => {
-  // V8's native serializer writes these strings verbatim, without JSON escaping.
   const { result, warn, sampleAt } = capture(
     profile(0, "secretAccount")
       .replace('"functionName":"(root)"', '"functionName":"trustedCaller"')
@@ -517,7 +513,6 @@ it.skipIf(Boolean(process.versions.bun) || Number(process.versions.node.split(".
 it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
   "captures the main thread's live futex wait three times within the profile byte cap",
   async () => {
-    // Vitest runs in a worker; a subprocess exercises the real main-thread recorder.
     const { stdout } = await promisify(execFile)(
       process.execPath,
       [

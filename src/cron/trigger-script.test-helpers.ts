@@ -22,7 +22,6 @@ type ScriptFixture = Omit<
   occurrence?: ScheduledOccurrence;
 };
 
-/** Builds scheduler-owned jobs while keeping individual runtime cases focused on their inputs. */
 export function createCronScriptRuntimeFixture(deps: RuntimeDeps) {
   const runtime = createCronScriptRuntime(deps);
   const job = (params: ScriptFixture, payload: CronStoredJob["payload"]): CronStoredJob => ({

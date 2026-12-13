@@ -1,14 +1,12 @@
-// Named imports let the Control UI use these features without the full server catalog.
 export const BOARD_WIDGET_PUT_CANVAS_DOC = "board-widget-put-canvas-doc";
 export const GATEWAY_HTTP_AUTHORIZATION = "gateway-http-authorization-v1";
+export const SESSION_ABORT_KEEPS_QUEUE = "session-abort-keeps-queue";
 export const SESSION_APPROVAL_RECIPIENTS = "session-approval-recipients-v1";
 export const SYSTEM_AGENT_WIZARD_CANCEL = "openclaw-chat-wizard-cancel";
 
-/** Stable feature names advertised in Gateway hello responses. */
 export const GATEWAY_SERVER_CAPS = {
   AGENT_SESSION_ID_CREATE: "agent-session-id-create-v1",
   BOARD_WIDGET_PUT_CANVAS_DOC,
-  /** Queue modes and exact input receipts, not active-backend injection availability. */
   CHAT_INPUT_CUSTODY: "chat-input-custody-v1",
   CHAT_SEND_ROUTING_CONTRACT: "chat-send-routing-contract",
   CONTROL_UI_BROWSER_FOCUS: "control-ui-browser-focus",
@@ -28,6 +26,7 @@ export const GATEWAY_SERVER_CAPS = {
   WORKTREES_GC_OWNER: "worktrees-gc-owner-v1",
   WORKTREES_RECOVER_REMOVAL_OWNER: "worktrees-recover-removal-owner-v1",
   WORKTREES_RETIRE_SNAPSHOT_OWNER: "worktrees-retire-snapshot-owner-v1",
+  CHAT_CURSOR_SUBSCRIBE_PIPELINE: "chat-cursor-subscribe-pipeline-v1",
   MODEL_CATALOG_SNAPSHOT: "model-catalog-snapshot",
   NODE_PERMISSION_ERRORS: "node-permission-errors",
   NODE_WORKER_BUNDLE_PREFETCH: "node-worker-bundle-prefetch-v1",
@@ -52,6 +51,7 @@ export const GATEWAY_SERVER_CAPS = {
   PUBLISHED_MODEL_CATALOG: "published-model-catalog",
   PROFILE_BINDING: "profile-binding-v1",
   PROGRESS_CARD_AGENT_SCOPE: "progress-card-agent-scope-v1",
+  SESSION_ABORT_KEEPS_QUEUE,
   SESSION_APPROVAL_RECIPIENTS,
   SESSION_SCOPED_CHAT_METADATA: "session-scoped-chat-metadata",
   SESSION_SCOPED_MODEL_CATALOG: "session-scoped-model-catalog",

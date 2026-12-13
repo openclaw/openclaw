@@ -1,8 +1,3 @@
-/**
- * Sanitizes OpenAI Responses input for validation and transport. Invalid inline images
- * are replaced with text placeholders so the request remains valid and
- * auditable.
- */
 import { sanitizeInlineImageDataUrl as sanitizeSharedInlineImageDataUrl } from "@openclaw/media-core/inline-image-data-url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ResponseInputImage } from "openai/resources/responses/responses.js";
@@ -18,12 +13,10 @@ const sourceImages = new WeakMap<ImageSource, ImagePayload>();
 const inputImages = new WeakMap<object, { url: string; payload: ImagePayload }>();
 const sanitizedFrozenInputs = new WeakSet<object>();
 
-/** Sanitation has already established immutability for this unchanged publication. */
 export function isSanitizedFrozenResponsesInput(value: object): boolean {
   return sanitizedFrozenInputs.has(value);
 }
 
-/** Reuse scalar image work, never the mutable item exposed to payload hooks. */
 export function buildResponsesInputImage(source: ImageSource): ResponseInputImage {
   const { mimeType, data } = source;
   let payload = sourceImages.get(source);
@@ -43,7 +36,6 @@ function sanitizePreparedImage(payload: ImagePayload, url: string): string | und
     payload.sanitized = normalizedUrl
       ? {
           mimeType: normalizedUrl.slice(5, normalizedUrl.indexOf(";")),
-          // Canonical data must not retain a second base64 copy through the source cache.
           ...(normalizedUrl.slice(normalizedUrl.indexOf(",") + 1) === payload.data
             ? {}
             : { normalizedUrl }),
@@ -74,7 +66,6 @@ function sanitizeValue(value: unknown, immutableData?: AiTransportHost["immutabl
   ) {
     const url = value.image_url;
     const prepared = inputImages.get(value);
-    // Source edits replace the fact; hook edits must cross sanitation again.
     const imageUrl =
       prepared?.url === url
         ? sanitizePreparedImage(prepared.payload, url)
@@ -94,7 +85,6 @@ function sanitizeValue(value: unknown, immutableData?: AiTransportHost["immutabl
   if (Array.isArray(value)) {
     next = value.map(sanitizeChild);
   } else {
-    // Spread keeps non-wire symbol provenance (retained users, system prompt) on the copy.
     const object: Record<string, unknown> = { ...value };
     for (const [key, child] of Object.entries(value)) {
       object[key] = sanitizeChild(child);
@@ -102,7 +92,6 @@ function sanitizeValue(value: unknown, immutableData?: AiTransportHost["immutabl
     }
     next = object;
   }
-  // Never retain composed image URLs: only unchanged immutable subtrees can be reused.
   if (unchanged && immutableData?.isDeeplyFrozenPlainData(value)) {
     sanitizedFrozenInputs.add(value);
     return value;
@@ -110,7 +99,6 @@ function sanitizeValue(value: unknown, immutableData?: AiTransportHost["immutabl
   return next;
 }
 
-/** Sanitize inline image fields without resolving a transport host. */
 export function sanitizeResponsesImageInput(
   input: unknown[],
   immutableData?: AiTransportHost["immutableData"],

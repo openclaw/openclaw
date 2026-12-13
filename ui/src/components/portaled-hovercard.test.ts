@@ -9,6 +9,7 @@ afterEach(() => {
   document.body.replaceChildren();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function fixture(shadow = false) {
@@ -36,17 +37,7 @@ function keydown(target: EventTarget, key: string, cancelable = true) {
 
 it("allocates presentation observation only once a hovercard has an active trigger", async () => {
   vi.useFakeTimers();
-  const NativeMutationObserver = MutationObserver;
-  const created: MutationObserver[] = [];
-  vi.stubGlobal(
-    "MutationObserver",
-    class extends NativeMutationObserver {
-      constructor(callback: MutationCallback) {
-        super(callback);
-        created.push(this);
-      }
-    },
-  );
+  const created = vi.spyOn(globalThis, "MutationObserver").mock.instances;
   const controllers = Array.from({ length: 100 }, () => createPortaledHovercardOwner(vi.fn()));
   expect(created).toHaveLength(0);
   const trigger = document.body.appendChild(document.createElement("a"));

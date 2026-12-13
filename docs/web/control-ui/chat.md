@@ -84,6 +84,9 @@ presentation does not resume the run or recover an answer that was never saved.
 Archived sessions keep earlier messages and recorded failures readable in the
 transcript. Past run failures do not show a recovery banner above the archived
 composer; unarchive the session to continue the conversation.
+Archive waits for the session's remaining work, including the final save. If
+cleanup times out, the session stays unarchived. Try **Archive** again after
+cleanup finishes.
 Before you archive or delete a session with enabled linked automations, the
 confirmation shows their names and any available schedules in read-only cards.
 
@@ -95,6 +98,11 @@ or conversation. Consecutive eligible actions share a factual summary such as
 **Read files, ran commands**. Expand the group to inspect individual inputs,
 outputs, and outcomes. Narration and events with their own placement separate
 activity groups.
+
+Claude CLI activity can appear while a turn is running. If the turn finishes
+silently without delivering a reply, Control UI hides its activity. The saved
+transcript still contains the tool calls and results. Activity for delivered
+replies and errors stays visible.
 
 Recorded actions inside Code Mode follow the same presentation rules. Their
 execution title and source remain available in the call details. An execution
@@ -597,7 +605,11 @@ Unicode names and percent-encoded Markdown link destinations. Explicit Markdown
 file links also support spaces, emoji, and punctuation in filenames; for example,
 `[Read notes](notes/caf%C3%A9%20note.md)` opens the workspace file. Bare CSV
 filenames in authored links, such as `[Read inventory](inventory.csv)`, and code
-spans also open the file preview. Plain-text and inline-code file detection stays
+spans also open the file preview. Local `file:` and `sandbox:/` URLs, such as
+`[Open](file:///Users/me/workspace/hello.html)`, open the file they name; file URLs on
+another host stay plain text. When the attachment policy rejects a linked file's type,
+such as an HTML page the agent wrote in its workspace, the reply keeps the link instead
+of showing a failed attachment. Plain-text and inline-code file detection stays
 conservative to avoid turning prose into links. Unprefixed paths such as
 `src/index.ts` require a recognized file extension, so repository names such as
 `openclaw/openclaw.ai` remain text. For uncommon file extensions, use an explicit
@@ -1200,7 +1212,7 @@ When a reply fails and its thread notice is unavailable, the card above the comp
   </Accordion>
   <Accordion title="Stop and abort">
     - A signed-in person can stop work they started from another browser or device while they still have permission to control that conversation. Each accepted turn keeps its initiating person, including queued follow-ups. Owning or joining a conversation does not grant Stop over another person's work. Administrator access and existing device-bound, internal-tool, and legacy cancellation rules remain unchanged; work without a retained initiating-person identity uses those existing rules.
-    - Click **Stop**. Runs with an exact local run ID call `chat.abort`; when selected-session state reports active work but the Control UI has no local run ID, it calls `sessions.abort` instead. Participant display updates do not interrupt Stop while the request is being prepared. Stop ends the running turn only: follow-ups the Gateway already holds stay queued and run next, and other sessions keep running.
+    - **Stop** keeps your draft. On Gateways that guarantee queue preservation, it matches `/stop` for authorized sessions: both stop the turn and session sub-agents but keep accepted follow-ups. With a known run ID, **Stop** targets just that run on older Gateways, in child chats, or with Send invitation access. Older Gateways may clear the queue on `/stop` or when **Stop** targets the session because no run ID is known. An advertised queue-preserving session Stop that becomes unavailable is not silently replaced with a narrower request.
     - Stopping a run pauses the messages waiting in the composer queue, so the next one does not start on its own. A **Queue paused** row above the queue offers **Resume**, which sends the paused messages in order, and **Clear**, which removes them. Messages you send after stopping are not paused: they go out as usual, ahead of the paused ones. Retrying, steering, or saving an edit of a paused message sends it. The pause lasts until you resume or clear it or the paused messages are gone; reloading the page or opening the conversation in another tab does not keep it. Follow-ups the Gateway already holds follow its own Stop rules.
     - Exact-run Stop cancels that parent's associated sub-agents and Swarm collectors, including their descendants. Successful cancellation prevents selected queued children from starting while running siblings stop; it leaves unrelated parent turns and session-wide queues alone.
     - If Stop reports incomplete descendant cancellation, inspect the remaining native subagent runs with `/subagents list` and ask the agent to retry their cancellation with `subagents`. Do not treat the parent's stopped state as confirmation that every child stopped or that runtime cleanup was instantaneous. See [Sub-agent stopping](/tools/subagents#stopping) for scope details.
@@ -1210,8 +1222,8 @@ When a reply fails and its thread notice is unavailable, the card above the comp
     - Reorder the queue from the handle on the left of a queued message: drag it, or focus it and press the up and down arrow keys. The position is stored with the message, so it survives a reload and decides delivery order, not just what the list looks like. Rows already handed to a run — sending, steering, running a command, awaiting settings, or awaiting acknowledgment — hold their place and split the queue: a message moves only among the rows between two of them, so it can never reach the Gateway ahead of work already handed over.
     - Edit a queued message with the pencil on its row, or by double-clicking the row. The row becomes its own textarea and stays in place while the main composer remains independent, including any separate draft and attachments. Saving the edit keeps your place in the conversation. It replaces the row in the same slot and preserves its attachments and delivery choice, even when the composer currently defaults to Steer or Interrupt; Cancel or Escape discards the row-local draft and restores the queued message. A normal composer send remains a separate queued item even while a row edit is open. The queue behind an edited row waits rather than delivering a message you are still rewriting, so that row splits the queue for reordering the same way an in-flight row does. Queued slash commands keep the discard-and-retype flow.
     - **Settings → Appearance → Chat → Follow-ups while the agent is working** can override that server default for the current browser. The page marks an override explicitly and offers **Reset to server default**. `Steer into the active run` sends follow-ups immediately, while `Queue until the run ends` holds them until the run finishes.
-    - Type `/stop` to cancel a run. Plain text like `stop` or `please stop` is a normal message. Typed `/stop` stops the selected session through `sessions.abort`: it aborts the active run and keeps queued follow-ups, which run next. The **Stop** button keeps its exact-run scope. While offline, typed `/stop` queues the same exact-run stop as the button.
-    - `chat.abort` supports `{ sessionKey }` (no `runId`) to abort authorized active runs for that session, including runs admitted or queued without a Gateway chat controller before their runner starts (such as OpenAI-compatible HTTP requests), as well as active channel replies, and cancels the children of the runs it stops. Children that earlier, finished turns started keep running. The Control UI uses the broader `sessions.abort` path when it has no local run ID.
+    - Plain text like `stop` or `please stop` is a normal message. While offline, both controls can queue a stop only for a known run, so reconnecting cannot stop a newer turn.
+    - `chat.abort` supports `{ sessionKey }` (no `runId`) to abort authorized active runs for that session, including runs admitted or queued without a Gateway chat controller before their runner starts (such as OpenAI-compatible HTTP requests), as well as active channel replies, and cancels the children of the runs it stops. Children that earlier, finished turns started keep running.
 
   </Accordion>
   <Accordion title="Abort partial retention">

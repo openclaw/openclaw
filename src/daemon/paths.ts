@@ -5,7 +5,6 @@ import { resolveGatewayProfileSuffix } from "./constants.js";
 const windowsAbsolutePath = /^[a-zA-Z]:[\\/]/;
 const windowsUncPath = /^\\\\/;
 
-// Daemon unit files must not use infra/home-dir because runtime overrides cannot leak into services.
 export function resolveDaemonHomeDir(env: Record<string, string | undefined>): string {
   const home = normalizeOptionalString(env.HOME) || normalizeOptionalString(env.USERPROFILE);
   if (!home) {
@@ -27,8 +26,6 @@ function resolveUserPathWithHome(input: string, home?: string): string {
     return path.resolve(expanded);
   }
   if (windowsAbsolutePath.test(trimmed) || windowsUncPath.test(trimmed)) {
-    // Do not path.resolve Windows paths on POSIX hosts during cross-platform
-    // service rendering; it would corrupt drive and UNC prefixes.
     return trimmed;
   }
   return path.resolve(trimmed);
@@ -42,8 +39,6 @@ export function resolveGatewayStateDir(env: Record<string, string | undefined>):
   }
   const home = resolveDaemonHomeDir(env);
   const suffix = resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE);
-  // Profile suffixes isolate managed service files while preserving the default
-  // historical ~/.openclaw state path.
   return path.join(home, `.openclaw${suffix}`);
 }
 

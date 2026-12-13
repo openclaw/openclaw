@@ -26,10 +26,9 @@ without a captured source record a visible refusal and require a new message.
 
 During startup, the Gateway logs an outcome for each recovery candidate under
 `restart-resume`. The summary counts resumed, skipped, and parked sessions after
-the Gateway has processed their restart markers. A resumed outcome means the
-continuation input was accepted. A parked outcome identifies a surviving yield
-wake. Queued inputs from before the restart can still be replaying when the
-summary appears.
+the Gateway processes their restart markers and attempts to restore retained
+queued inputs. A resumed outcome means the continuation input was accepted. A
+parked outcome identifies a surviving yield wake.
 
 If the session store read fails during startup recovery, the Gateway retries
 with a short backoff. If it still cannot read the store, it logs the failure
@@ -304,9 +303,10 @@ consumes each eligible persisted run identity once; retrying a retained interval
 cannot resume that same run again.
 
 Startup opens external input after recovery discovery installs each session's
-admission wait. Recovery admission continues in the background: a fresh turn for
-a recovering session waits until its resume input and retained FIFO inputs own
-their ordinary queue slots. Other sessions in the same agent can proceed.
+admission wait. A fresh turn for a recovering session moves that session ahead
+of background recovery. It waits until its resume input and retained FIFO inputs
+own their ordinary queue slots. Sessions without retained inputs can proceed
+while recovery runs.
 Incoming session events wait before reserving their FIFO position, so they cannot
 block the recovery input that must precede them. A shutdown marker still resumes
 the interrupted work when shutdown left the session marked as killed, even when
@@ -354,6 +354,11 @@ cron finalizers that settle after their grace warning still proceed through data
 retirement; the warning does not permanently abandon the close operation. Resume
 markers do not replace pending transcript or cron outcome writes. Embedded hosts
 also join those resources before reusing the runtime.
+
+After ten seconds, the Gateway logs each pending maintenance child. It groups
+pending session effects by producer, awaited operation, and active callback count.
+The report includes totals for effects that are settling or have a release request
+and omits session keys and content.
 
 Plugin-origin finalizers retain shared-state admission through this drain so
 worktree run leases and subagent settle records can persist before SDK retirement.

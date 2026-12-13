@@ -98,7 +98,6 @@ export const streamOpenAIResponses: StreamFunction<"openai-responses", OpenAIRes
 
       const cacheRetention = resolveCacheRetention(options?.cacheRetention);
       const compat = resolveOpenAICompletionsCompat(model);
-      // The API supports 12h before the pinned SDK exposes that TTL. Keep other SDK fields strict.
       const params: Omit<ResponseCreateParamsStreaming, "prompt_cache_options"> &
         OpenAIResponsesRequestParams = {
         model: model.id,

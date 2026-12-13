@@ -5,19 +5,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const events: string[] = [];
 const transcribeFirstAudioMock = vi.fn();
 const maybeSendAckReactionMock = vi.fn();
-const processMessageMock = vi.fn();
+const processMessageMock = vi.fn<typeof import("./process-message.js").processMessage>();
 const createStatusReactionControllerMock = vi.fn();
 const updateLastRouteInBackgroundMock = vi.fn();
 const statusReactionController = {
   setQueued: vi.fn(async () => {
     events.push("status-queued");
   }),
-  setThinking: vi.fn(async () => undefined),
-  setTool: vi.fn(async () => undefined),
-  setCompacting: vi.fn(async () => undefined),
   cancelPending: vi.fn(),
-  setDone: vi.fn(async () => undefined),
-  setError: vi.fn(async () => undefined),
   clear: vi.fn(async () => undefined),
   restoreInitial: vi.fn(async () => undefined),
 };
@@ -36,8 +31,9 @@ vi.mock("./ack-reaction.js", () => ({
   maybeSendAckReaction: (...args: unknown[]) => maybeSendAckReactionMock(...args),
 }));
 
-vi.mock("./process-message.js", () => ({
-  processMessage: (...args: unknown[]) => processMessageMock(...args),
+vi.mock("./process-message.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./process-message.js")>()),
+  processMessage: (...args: Parameters<typeof processMessageMock>) => processMessageMock(...args),
 }));
 
 vi.mock("./status-reaction.js", () => ({
@@ -52,16 +48,6 @@ vi.mock("./group-activation.js", async (importOriginal) => ({
 
 vi.mock("./last-route.js", () => ({
   updateLastRouteInBackground: (...args: unknown[]) => updateLastRouteInBackgroundMock(...args),
-}));
-
-vi.mock("../config.runtime.js", () => ({
-  getRuntimeConfig: () => ({
-    channels: {
-      whatsapp: {
-        ackReaction: { enabled: true },
-      },
-    },
-  }),
 }));
 
 vi.mock("../../group-session-key.js", () => ({
@@ -87,11 +73,8 @@ vi.mock("openclaw/plugin-sdk/routing", async (importOriginal) => ({
 
 import { createTestWebAudioInboundMessage } from "../../inbound/test-message.test-helper.js";
 import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
+import { blockedAdmission, createMonitorContext } from "./monitor.test-support.js";
 import { createWebOnMessageHandler } from "./on-message.js";
-
-function makeAudioMsg(): AdmittedWebInboundMessage {
-  return createTestWebAudioInboundMessage();
-}
 
 function makeGroupAudioMsg(): AdmittedWebInboundMessage {
   return createTestWebAudioInboundMessage({
@@ -109,65 +92,16 @@ function makeGroupAudioMsg(): AdmittedWebInboundMessage {
   });
 }
 
-function makeBlockedDirectAudioMsg(): AdmittedWebInboundMessage {
-  return createTestWebAudioInboundMessage({
-    admission: {
-      ingress: {
-        admission: "drop",
-        decision: "block",
-        reasonCode: "dm_policy_not_allowlisted",
-      },
-      senderAccess: {
-        allowed: false,
-        decision: "block",
-        reasonCode: "dm_policy_not_allowlisted",
-      },
-      activationAccess: {
-        allowed: false,
-        shouldSkip: true,
-        reasonCode: "dm_policy_not_allowlisted",
-      },
-    },
-  });
-}
-
-function mockObjectArg(mockFn: ReturnType<typeof vi.fn>, label: string, callIndex = 0) {
-  const call = mockFn.mock.calls.at(callIndex);
-  if (!call) {
-    throw new Error(`Expected ${label} call ${callIndex}`);
-  }
-  const arg = call.at(0);
-  if (!arg || typeof arg !== "object") {
-    throw new Error(`Expected ${label} call ${callIndex} object argument`);
-  }
-  return arg as Record<string, unknown>;
-}
-
-function makeHandler(overrides: Partial<Parameters<typeof createWebOnMessageHandler>[0]> = {}) {
+function makeHandler(cfg: Parameters<typeof createWebOnMessageHandler>[0]["cfg"] = {}) {
   return createWebOnMessageHandler({
+    ...createMonitorContext(),
     buildContext: buildChannelInboundEventContext,
     cfg: {
-      channels: {
-        whatsapp: {
-          ackReaction: { enabled: true },
-        },
-      },
-    } as never,
-    verbose: false,
-    connectionId: "conn-1",
-    maxMediaBytes: 1024 * 1024,
+      channels: { whatsapp: {} },
+      ...cfg,
+      messages: { ackReaction: "👀", ackReactionScope: "all", ...cfg.messages },
+    },
     groupHistoryLimit: 20,
-    groupHistories: new Map(),
-    groupMemberNames: new Map(),
-    backgroundTasks: new Set(),
-    replyResolver: vi.fn() as never,
-    replyLogger: {
-      info: () => {},
-      warn: () => {},
-      debug: () => {},
-      error: () => {},
-    } as never,
-    ...overrides,
   });
 }
 
@@ -198,11 +132,11 @@ describe("createWebOnMessageHandler audio preflight", () => {
   it("sends ack reaction before audio preflight for voice notes", async () => {
     const handler = makeHandler();
 
-    await handler(makeAudioMsg());
+    await handler(createTestWebAudioInboundMessage());
 
     expect(events).toEqual(["ack", "stt"]);
     expect(processMessageMock).toHaveBeenCalledTimes(1);
-    const processParams = mockObjectArg(processMessageMock, "processMessage");
+    const processParams = processMessageMock.mock.calls[0]![0];
     expect(processParams.preflightAudioTranscript).toBe("transcribed voice note");
     expect(processParams.ackAlreadySent).toBe(true);
     expect(processParams.ackReaction).toBe(ackReactionHandle);
@@ -210,23 +144,16 @@ describe("createWebOnMessageHandler audio preflight", () => {
 
   it("sends queued status reaction before audio preflight when status reactions are enabled", async () => {
     const handler = makeHandler({
-      cfg: {
-        messages: { statusReactions: { enabled: true } },
-        channels: {
-          whatsapp: {
-            ackReaction: { enabled: true },
-          },
-        },
-      } as never,
+      messages: { statusReactions: { enabled: true } },
     });
 
-    await handler(makeAudioMsg());
+    await handler(createTestWebAudioInboundMessage());
 
     expect(events).toEqual(["status-queued", "stt"]);
     expect(maybeSendAckReactionMock).not.toHaveBeenCalled();
     expect(createStatusReactionControllerMock).toHaveBeenCalledTimes(1);
     expect(processMessageMock).toHaveBeenCalledTimes(1);
-    const processParams = mockObjectArg(processMessageMock, "processMessage");
+    const processParams = processMessageMock.mock.calls[0]![0];
     expect(processParams.preflightAudioTranscript).toBe("transcribed voice note");
     expect(processParams.statusReactionController).toBe(statusReactionController);
     expect(processParams.ackAlreadySent).toBeUndefined();
@@ -235,7 +162,7 @@ describe("createWebOnMessageHandler audio preflight", () => {
   it("drops blocked DM admission before ack, preflight, or dispatch", async () => {
     const handler = makeHandler();
 
-    await handler(makeBlockedDirectAudioMsg());
+    await handler(createTestWebAudioInboundMessage({ admission: blockedAdmission() }));
 
     expect(events).toStrictEqual([]);
     expect(transcribeFirstAudioMock).not.toHaveBeenCalled();
@@ -246,18 +173,9 @@ describe("createWebOnMessageHandler audio preflight", () => {
 
   it("clears preflight status reaction before group broadcast voice fan-out", async () => {
     const handler = makeHandler({
-      cfg: {
-        messages: { statusReactions: { enabled: true } },
-        broadcast: {
-          "1203630@g.us": ["main", "backup"],
-        },
-        agents: { entries: { main: {}, backup: {} } },
-        channels: {
-          whatsapp: {
-            ackReaction: { enabled: true },
-          },
-        },
-      } as never,
+      messages: { statusReactions: { enabled: true } },
+      broadcast: { "1203630@g.us": ["main", "backup"] },
+      agents: { entries: { main: {}, backup: {} } },
     });
 
     await handler(makeGroupAudioMsg());
@@ -269,11 +187,11 @@ describe("createWebOnMessageHandler audio preflight", () => {
     expect(statusReactionController.clear).toHaveBeenCalledTimes(1);
     expect(statusReactionController.restoreInitial).not.toHaveBeenCalled();
     expect(processMessageMock).toHaveBeenCalledTimes(2);
+    expect(statusReactionController.clear.mock.invocationCallOrder[0]).toBeLessThan(
+      processMessageMock.mock.invocationCallOrder[0] ?? 0,
+    );
     for (const [params] of processMessageMock.mock.calls) {
       expect(params.preflightAudioTranscript).toBe("transcribed voice note");
-      expect(statusReactionController.clear.mock.invocationCallOrder[0]).toBeLessThan(
-        processMessageMock.mock.invocationCallOrder[0] ?? 0,
-      );
     }
   });
 
@@ -290,21 +208,17 @@ describe("createWebOnMessageHandler audio preflight", () => {
   });
 
   it.each([
-    ["direct", makeAudioMsg, "+15550000002"],
+    ["direct", () => createTestWebAudioInboundMessage(), "+15550000002"],
     ["group", makeGroupAudioMsg, "1203630@g.us"],
   ] as const)(
     "passes %s echo routing and scope facts to preflight",
     async (kind, makeMsg, from) => {
-      let capturedCtx: unknown;
-      transcribeFirstAudioMock.mockImplementation(async ({ ctx }: { ctx: unknown }) => {
-        capturedCtx = ctx;
-        return "transcribed voice note";
-      });
       const handler = makeHandler();
 
       await handler(makeMsg());
 
-      expect(capturedCtx).toEqual({
+      expect(transcribeFirstAudioMock).toHaveBeenCalledTimes(1);
+      expect(transcribeFirstAudioMock.mock.calls[0]![0].ctx).toEqual({
         media: [
           {
             path: "/tmp/voice.ogg",

@@ -378,6 +378,13 @@ struct OpenClawQuestionCard: View {
         }
     }
 
+    static func optionAccessibilityLabel(_ option: QuestionOption) -> String {
+        guard let description = option.description?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !description.isEmpty
+        else { return option.label }
+        return "\(option.label), \(description)"
+    }
+
     #if os(iOS)
     private var pendingCard: some View {
         let status = self.model.status()
@@ -510,7 +517,7 @@ struct OpenClawQuestionCard: View {
         }
         .buttonStyle(.plain)
         .disabled(self.model.status() != .pending)
-        .accessibilityLabel(option.label)
+        .accessibilityLabel(Self.optionAccessibilityLabel(option))
         .accessibilityValue(selected ? "Selected" : "Not selected")
     }
 
@@ -676,7 +683,7 @@ struct OpenClawQuestionCard: View {
         }
         .buttonStyle(.plain)
         .disabled(self.model.status() != .pending)
-        .accessibilityLabel(option.label)
+        .accessibilityLabel(Self.optionAccessibilityLabel(option))
         .accessibilityValue(selected ? "Selected" : "Not selected")
     }
 
