@@ -61,7 +61,7 @@ export function bindLlmOperatorAuthority(
       const selected =
         !borrowed &&
         !caller &&
-        action &&
+        action?.active &&
         action.agentId === params.agentId &&
         action.pluginId === (hostCaller?.id ?? scope?.pluginId)
           ? action

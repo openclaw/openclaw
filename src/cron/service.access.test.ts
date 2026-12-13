@@ -91,11 +91,17 @@ it("round-trips Access changes beside an existing job without rewriting its sele
         toolsAllow: ["skills_read"],
         scribeReaders: { pluginId: "notes", skills: ["notes"] },
       };
+      await expect(cron.add({ ...input(), payload: restricted })).rejects.toThrow(/reader/i);
       const draft = await cron.add({
         ...input(),
         declarationKey: "knowledge:scribe:knowledge:p-notes",
         payload: restricted,
       });
+      await expect(
+        cron.update(draft.id, {
+          payload: { kind: "agentTurn", toolsAllow: ["skills_read", "read"] },
+        }),
+      ).rejects.toThrow(/reader/i);
       const { configJobs, store } = await loadCronJobsStoreWithConfigJobs(state.deps.storePath);
       expect(configJobs.find((row) => row.id === draft.id)?.payload).toMatchObject({
         kind: "readerAgentTurn",

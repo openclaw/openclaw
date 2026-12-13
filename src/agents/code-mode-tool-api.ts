@@ -22,8 +22,7 @@ export async function createCodeModeToolApiFile(
         schema: (entry.parameters ?? {}) as JsonSchemaValue,
         value: {},
       }).ok;
-    } catch {
-    }
+    } catch {}
   }
   const specialized = variants?.canNarrow
     ? createVariantDeclarations({

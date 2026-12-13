@@ -29,6 +29,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
+  withSessionActionModelTarget,
 } from "./gateway-request-scope.js";
 import { createRuntimeLlm } from "./runtime-llm.runtime.js";
 import type {
@@ -754,7 +755,7 @@ it("binds an authorized session action to its selected agent without enabling ov
     sessionKey: "agent:work:main",
     assertCurrent: vi.fn(),
   };
-  const run = (agentId: string, agents = ["work"]) =>
+  const run = (agentId: string, agents = ["work"], after?: Promise<void>) =>
     withPluginRuntimeGatewayRequestScope(
       {
         isWebchatConnect: () => true,
@@ -769,13 +770,24 @@ it("binds an authorized session action to its selected agent without enabling ov
           },
         },
         pluginId: "knowledge",
-        sessionActionModelTarget: target,
       },
-      () => llm.complete({ agentId, messages: [] }),
+      async () => {
+        let modelResult!: ReturnType<typeof llm.complete>;
+        await withSessionActionModelTarget(target, () => {
+          const start = () => llm.complete({ agentId, messages: [] });
+          modelResult = after ? after.then(start) : start();
+        });
+        return modelResult;
+      },
     );
   expect((await run("work")).agentId).toBe("work");
   expect(target.assertCurrent).toHaveBeenCalled();
   await expect(run("other")).rejects.toThrow(/cannot override/);
   await expectDenied(run("work", ["main"]));
+  const settled = Promise.withResolvers<void>();
+  const late = run("work", ["work"], settled.promise);
+  await Promise.resolve();
+  settled.resolve();
+  await expect(late).rejects.toThrow(/cannot override/);
   expect(mocks.acquire).toHaveBeenCalledTimes(1);
 });

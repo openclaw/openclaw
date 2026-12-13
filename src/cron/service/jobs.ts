@@ -5,7 +5,7 @@ import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
 import { resolveScheduledPrincipal } from "../execution-context.js";
-import { assertCronJobStateTimestamps } from "../persisted-shape.js";
+import { assertCronJobStateTimestamps, validScribeReaderGrant } from "../persisted-shape.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import { buildCronScriptSwitchPayload, normalizeCronScriptPayload } from "../script-payload.js";
 import { createCronSourceIdentity } from "../source-schedule.js";
@@ -170,6 +170,11 @@ function validateFullJob(
     validateCapabilities();
   }
   assertSupportedJobSpec(job);
+  if (!validScribeReaderGrant(job.declarationKey, job.payload)) {
+    throw new Error(
+      "Scribe readers require a Scribe automation with only its exact Knowledge and source tools.",
+    );
+  }
   assertPacingSupport(job);
   assertExecutionPolicy(job);
   if (context.kind !== "declarative") {

@@ -277,17 +277,27 @@ export function runOutsidePluginRuntimeRegistryScope<T>(run: () => T): T {
   return runWithPluginGatewayScope(scoped, run);
 }
 
-export function withSessionActionModelTarget<T>(
-  target: PluginRuntimeGatewayRequestScope["sessionActionModelTarget"],
+export async function withSessionActionModelTarget<T>(
+  target:
+    | Omit<NonNullable<PluginRuntimeGatewayRequestScope["sessionActionModelTarget"]>, "active">
+    | undefined,
   run: () => T,
-): T {
+): Promise<T> {
   const current = getPluginRuntimeGatewayRequestScope();
   if (!target && !current?.sessionActionModelTarget) {
     return run();
   }
   const scope = copyGatewayScope(current);
-  scope.sessionActionModelTarget = target;
-  return runWithPluginGatewayScope(scope, run);
+  const selected = target && { ...target, active: true };
+  scope.sessionActionModelTarget = selected;
+  try {
+    const result = runWithPluginGatewayScope(scope, run);
+    return result instanceof Promise ? await result : result;
+  } finally {
+    if (selected) {
+      selected.active = false;
+    }
+  }
 }
 
 export function getPluginRuntimeGatewayRequestScope():
