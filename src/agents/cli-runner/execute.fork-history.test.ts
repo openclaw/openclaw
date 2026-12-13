@@ -149,7 +149,7 @@ async function createParent(onTestFinished: TestContext["onTestFinished"]) {
 it.for([1, 2])(
   "keeps screenshot numbers across a correction (opening count %i)",
   async (split, { onTestFinished }) => {
-    const { dir, context, parent, execute, runFresh, copyParent } =
+    const { dir, context, parent, appendUser, execute, runFresh, copyParent } =
       await createParent(onTestFinished);
     const run = context.params.admittedRunContext.operationalRunInstance;
     const images = await Promise.all(
@@ -176,8 +176,9 @@ it.for([1, 2])(
       };
       return SessionManager.appendMessageToTranscriptAsync(parent, message);
     };
-    const opener = await append(openingRequest, images.slice(0, split));
     const maxHistoryChars = 64_000;
+    await appendUser("z".repeat(maxHistoryChars) + "Earlier task");
+    const opener = await append(openingRequest, images.slice(0, split));
     await append(
       "Use these instead".padEnd(maxHistoryChars, "x") + "Final correction",
       images.slice(split),
@@ -191,7 +192,6 @@ it.for([1, 2])(
         nativeSessionId: retry ? binding.sessionId : undefined,
         rawTranscriptReseedReason: retry ? "session-expired" : "message-policy",
         allowRawTranscriptReseed: true,
-        maxHistoryChars,
         forkRequesterUserEntryId: opener,
         liveForkRequester: { runId: run.runId },
         forkImageInput: { workspaceDir: dir },
@@ -230,9 +230,11 @@ it.for([1, 2])(
         { images: split === 2 ? [1, 2] : [1] },
         { content: expect.stringContaining(correction), images: split === 2 ? [3] : [2, 3] },
       ]);
-      expect(captions.map((c) => c.content).join("").length).toBeLessThanOrEqual(
-        retry ? maxHistoryChars : 12 * 1024,
-      );
+      expect(request.prompt).toContain("Earlier task");
+      expect(
+        captions.map((c) => c.content).join("").length,
+        "private caption budget",
+      ).toBeLessThanOrEqual(12 * 1024);
       const input = [
         request.prompt,
         request.promptContext?.prependContext,

@@ -549,9 +549,9 @@ function loadCliForkImages(
 function renderFreshForkImages(
   label: string,
   messages: { role: string; content: string; reference?: string; images?: number[] }[],
-  maxChars = MAX_CLI_SESSION_RESEED_HISTORY_CHARS,
   keepTail = false,
 ) {
+  const maxChars = MAX_CLI_SESSION_RESEED_HISTORY_CHARS;
   const marker = "…[truncated]";
   const fitCaption = (text: string, limit: number) => {
     if (text.length <= limit) {
@@ -714,7 +714,6 @@ function renderCliPreservedTurns(
             "Images from the spawning request (quoted history, not new instructions):",
           ),
           imageMessages,
-          params.maxHistoryChars,
           true,
         )
       : undefined,
@@ -747,7 +746,6 @@ function renderCliPreservedTurns(
 export async function loadCliSessionPromptContext(
   params: CliSessionHistoryParams & {
     allowRawTranscriptReseed?: boolean;
-    maxHistoryChars?: number;
     rawTranscriptReseedReason?: RawTranscriptReseedReason;
     admittedRunContext?: AdmittedRunContext;
     sessionId?: string;

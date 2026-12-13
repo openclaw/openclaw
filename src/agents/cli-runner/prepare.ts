@@ -1503,7 +1503,6 @@ async function prepareCliRunContextWithinReadFence(
       ? await loadCliSessionPromptContext({
           ...params,
           allowRawTranscriptReseed,
-          maxHistoryChars: autoReseedHistoryChars,
           rawTranscriptReseedReason,
           nativeSessionId: reusableCliSessionId,
           forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
