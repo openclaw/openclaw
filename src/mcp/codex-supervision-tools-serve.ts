@@ -1,9 +1,3 @@
-/**
- * Compatibility MCP server for the retired Codex Supervisor tool names.
- *
- * The tools are resolved from the bundled Codex plugin so MCP and agent calls
- * share one implementation and one app-server client pool.
- */
 import { pathToFileURL } from "node:url";
 import type { Server } from "@modelcontextprotocol/server";
 import type { AnyAgentTool } from "../agents/tools/common.js";

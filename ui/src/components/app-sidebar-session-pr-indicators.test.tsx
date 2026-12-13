@@ -208,7 +208,6 @@ it("keeps session-only viewers passive and shows only their own conversation's c
   await host.updateComplete;
   expect(summary(host, row)).toEqual({ numbers: [7], state: "open" });
   expect(host.indicators.count(row.key)).toBe(1);
-  // Another checkout row keeps its catalog summary hidden: no own read confirmed it.
   expect(summary(host, other, other.pullRequest)).toBeUndefined();
 
   harness.publish(row.key, { status: "unavailable", discardPrevious: true });

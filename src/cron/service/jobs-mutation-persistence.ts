@@ -57,7 +57,6 @@ export async function persistUpdatedJob(params: {
     ((previousJob.payload.kind === "script" || nextJob.payload.kind === "script") &&
       !isDeepStrictEqual(previousJob.payload, nextJob.payload));
   const ownerChanged = previousJob.ownerProfileId !== nextJob.ownerProfileId;
-  // A condition edit can replace the first check without changing the polling interval.
   const scheduleChanged =
     (previousJob.trigger?.once === true) !== (nextJob.trigger?.once === true) ||
     !cronSchedulingInputsEqual(previousJob, nextJob) ||
@@ -73,7 +72,6 @@ export async function persistUpdatedJob(params: {
         resolveCronAuthenticatedCallerOrigin(nextJob),
       ));
   if (!isJobEnabled(previousJob) && isJobEnabled(nextJob)) {
-    // Clear any notices left by an older Gateway before this job can receive new ones.
     await state.deps.discardDeferredSessionEvents?.(nextJob.id);
   }
   const previousRevision = resolveCronJobConfigRevision(previousJob);
@@ -119,8 +117,6 @@ export async function persistUpdatedJob(params: {
           patch.schedule.anchorMs === undefined &&
           patch.state === undefined &&
           previousJob.state.runningScheduleChangeId === undefined &&
-          // A browser save can attach the first source or reseal the same device for the new schedule.
-          // A replacement or removed source still belongs to the newer edit.
           (!oldSource ||
             isDeepStrictEqual(
               oldSource,

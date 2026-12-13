@@ -118,7 +118,6 @@ it.each([false, true])(
       } else {
         await controller.acquire(runId);
         expect(state.admittedSessionId).toBe("replacement");
-        // The committing owner installs its postimage before the next synchronous guard.
         state.entry = { sessionId: "committed", updatedAt: 3 };
         controller.assertAllowed();
         expect(state.admittedSessionId).toBe("committed");

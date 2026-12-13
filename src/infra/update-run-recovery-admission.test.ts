@@ -124,7 +124,6 @@ describe("current update ownership and physical restore admission", () => {
         version: "2026.10.9",
         buildId: "fixture",
       };
-      // Synthetic retained storage; the executor and worker admission remain real.
       const reservation = createRetainedUpdateRecovery(
         { runId, from: runtime, to: runtime },
         { env },

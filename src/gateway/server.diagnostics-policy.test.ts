@@ -74,7 +74,6 @@ it("owns diagnostic dispatch and heartbeat across initial disable, enable, disab
   expect(areDiagnosticsEnabledForProcess()).toBe(false);
   const readMemoryUsage = process.memoryUsage;
   const criticalRss = totalmem();
-  // Exercise the real scheduler's pressure publication without allocating memory.
   Object.assign(
     vi.spyOn(process, "memoryUsage").mockImplementation(() => ({
       ...readMemoryUsage(),
@@ -106,7 +105,6 @@ it("owns diagnostic dispatch and heartbeat across initial disable, enable, disab
   vi.spyOn(Date, "now").mockImplementation(clock.clock.now);
 
   kernel.configureDiagnostics({ diagnostics: { enabled: true } });
-  // Enabled diagnostics sample pressure in both the heartbeat and pressure job.
   await tick({ webhook: 1, heartbeat: 1, pressure: 4, worker: 1, messages: 1 });
 
   kernel.configureDiagnostics({ diagnostics: { enabled: false } });

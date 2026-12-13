@@ -60,8 +60,6 @@ function normalizeGoogleMeetCalendarUri(value: string | undefined): string | und
     ) {
       return undefined;
     }
-    // Calendar entry points may use HTTP. Upgrade before passing the URL to the
-    // stricter runtime boundary so browser and node-host navigation stay HTTPS-only.
     url.protocol = "https:";
     return normalizeMeetUrl(url.toString());
   } catch {
@@ -131,14 +129,12 @@ function createCalendarTimestampParser(timeZone?: string) {
     if (ms === undefined || value?.dateTime !== undefined || !timeZone || timeZone === "UTC") {
       return ms;
     }
-    // Start with the earlier offset so a repeated midnight uses its first occurrence.
     const first = ms - offsetAt(ms - 86_400_000);
     const offset = offsetAt(first);
     const midnight = ms - offset;
     if (midnight === first || offsetAt(midnight) === offset) {
       return midnight;
     }
-    // A forward jump skipped midnight. The date begins at the transition itself.
     let low = midnight;
     let high = first;
     while (high - low > 1) {

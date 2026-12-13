@@ -9,7 +9,6 @@ import {
   getPluginRuntimeGatewayRequestScope,
 } from "./runtime/gateway-request-scope.js";
 
-/** Exact context identity disambiguates package siblings; a unique root works for host callers. */
 export function resolvePluginRuntimeRecord(
   params: { pluginId?: string } & (
     | { pluginRoot: string; modulePath?: never }
@@ -37,7 +36,6 @@ export function resolvePluginRuntimeRecord(
     if (process.platform === "win32" || !path.isAbsolute(rootDir)) {
       inside = isPathInside(rootDir, modulePath);
     } else {
-      // Only lexical facts are reusable; registry and captured-source membership stay live.
       let prepared = roots.get(record);
       if (prepared?.rootDir !== rootDir) {
         const resolvedRootDir = path.resolve(rootDir);
@@ -52,8 +50,6 @@ export function resolvePluginRuntimeRecord(
     }
     return inside || getPluginInstance(record)?.hasModuleSource(modulePath) === true;
   };
-  // Exact identity selects the first matching source owner, even for duplicate ids.
-  // Keep membership live; an unmatched identity still needs the root ambiguity check.
   if (pluginId !== undefined) {
     const owner = records.find((record) => record.id === pluginId && matchesSource(record));
     if (owner) {
@@ -63,7 +59,6 @@ export function resolvePluginRuntimeRecord(
   let first: PluginRecord | undefined;
   let count = 0;
   for (const record of records) {
-    // The completed synchronous identity pass already rejected every same-id source.
     if ((pluginId !== undefined && record.id === pluginId) || !matchesSource(record)) {
       continue;
     }

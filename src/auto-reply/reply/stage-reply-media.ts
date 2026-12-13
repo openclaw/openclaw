@@ -4,7 +4,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RuntimeMsgContext, TemplateContext } from "../templating.js";
 import { stageSandboxMedia } from "./stage-sandbox-media.js";
 
-/** Turns and active-run steers stage against the same session workspace and private skills. */
 export async function stageReplyMedia(params: {
   ctx: RuntimeMsgContext;
   sessionCtx: TemplateContext;
@@ -25,13 +24,15 @@ export async function stageReplyMedia(params: {
     params.assertCurrent?.();
   };
   assertCurrent();
+  if (sessionEntry?.deviceFolder) {
+    return { staged: new Map<number, string>() };
+  }
   const stagingWorkspaceDir =
     resolveIngressWorkspaceOverrideForSessionRun({
       spawnedBy: sessionEntry?.spawnedBy,
       workspaceDir: sessionEntry?.spawnedWorkspaceDir,
       cwd: sessionEntry?.spawnedCwd,
     }) ?? workspaceDir;
-  // Private selections affect sandbox identity; a stale snapshot must not select another runtime.
   const selectedSkills =
     sessionEntry?.skillLibrarySelections ?? sessionEntry?.skillsSnapshot?.librarySelections;
   const skillsSnapshot = selectedSkills?.length

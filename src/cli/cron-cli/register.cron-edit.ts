@@ -68,8 +68,6 @@ async function readCronJobForEdit(opts: GatewayRpcOpts, id: string): Promise<Cro
     if (!isUnknownCronGetMethodError(error)) {
       throw error;
     }
-    // Protocol-v4 gateways shipped before cron.get; keep remote edits working
-    // without paying the paginated lookup cost on current gateways.
     const inventory = await listCronJobsFromGateway(
       opts,
       { includeDisabled: true },
@@ -219,8 +217,6 @@ export function registerCronEditCommand(cron: Command) {
           if (opts.clearTrigger && (triggerScriptPath || opts.triggerOnce)) {
             throw new CronCliError("Use --clear-trigger or trigger options, not both");
           }
-          // Local input errors must not depend on Gateway availability, even when
-          // another edit field needs the existing job.
           const triggerScript = triggerScriptPath
             ? await readCronTriggerScript(triggerScriptPath)
             : undefined;
@@ -367,7 +363,6 @@ export function registerCronEditCommand(cron: Command) {
               "Pass command payload either with --command or --command-argv, not both.",
             );
           }
-          // Raw flag presence owns the set/clear mutex even when normalization omits a blank value.
           const hasModel = typeof opts.model === "string";
           const model = normalizeOptionalString(opts.model);
           if (hasModel && opts.clearModel) {
@@ -430,7 +425,6 @@ export function registerCronEditCommand(cron: Command) {
             }
           }
 
-          // Unlike cwd, command stdin intentionally accepts empty and whitespace strings.
           const hasCommandInput = typeof opts.commandInput === "string";
           const hasCommandSpecificPayloadField =
             Boolean(commandShell) ||
@@ -475,7 +469,6 @@ export function registerCronEditCommand(cron: Command) {
             .map(([kind]) => kind);
           let payloadKind: CronJob["payload"]["kind"] | undefined = requestedPayloadKinds[0];
           if (requestedPayloadKinds.length === 0 && (hasTimeoutSeconds || hasToolsAllowPatch)) {
-            // Shared policy-only edits preserve the stored execution kind.
             const existingJob = await readExistingCronJob();
             payloadKind = existingJob.payload.kind;
             if (hasTimeoutSeconds) {
@@ -534,7 +527,6 @@ export function registerCronEditCommand(cron: Command) {
               outputMaxBytes,
             };
             if (commandEnv) {
-              // Diagnostics are best effort; an unavailable snapshot must not block a patch.
               const existing = (await readExistingCronJob().catch(() => undefined))?.payload;
               getAsyncWorkSignal()?.throwIfAborted();
               const stored = existing?.kind === "command" ? Object.keys(existing.env ?? {}) : [];
@@ -550,8 +542,6 @@ export function registerCronEditCommand(cron: Command) {
           }
           if (payload) {
             if (opts.clearTools) {
-              // Clearing a restriction means an explicit unrestricted grant. Persisting
-              // a wildcard avoids creating a new capless legacy job at the upgrade boundary.
               payload.toolsAllow = ["*"];
             } else if (toolsAllow) {
               payload.toolsAllow = toolsAllow;
@@ -568,7 +558,6 @@ export function registerCronEditCommand(cron: Command) {
                   ? "announce"
                   : "none";
             } else if (opts.bestEffortDeliver === true) {
-              // Back-compat: enabling best-effort historically implied announce mode.
               delivery.mode = "announce";
             }
             for (const { key, value, present, clear } of deliveryFields) {
@@ -593,8 +582,6 @@ export function registerCronEditCommand(cron: Command) {
             ) {
               const existing = await readExistingCronJob();
               if (deliveryPolicy.target === "owner") {
-                // Owner lookup must never inherit a group/topic or primary webhook URL.
-                // Preserve channel/account constraints and an explicitly disabled mode.
                 delivery.to = null;
                 delivery.threadId = null;
                 if (delivery.mode === undefined && existing.delivery?.mode === "webhook") {

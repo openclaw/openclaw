@@ -158,7 +158,6 @@ describe("CLI executable implementation identity", () => {
   it.runIf(process.platform === "win32")(
     "rejects mixed-case relative PATH entries and accepts mixed-case absolute entries",
     async () => {
-      // Keep the PATH fixture on cwd's drive, outside concurrent compiler input scans.
       const artifactRoot = path.join(process.cwd(), ".artifacts");
       fs.mkdirSync(artifactRoot, { recursive: true });
       const root = fs.realpathSync.native(
@@ -229,7 +228,6 @@ describe("CLI executable implementation identity", () => {
           ? path.join(fixture.root, "native", path.basename(entrypoint))
           : entrypoint;
       if (scenario.artifact === "native") {
-        // Borrow the installed image; cleanup must not delete a just-executed Windows binary.
         fs.symlinkSync(path.dirname(entrypoint), path.dirname(shimEntrypoint), "junction");
       } else {
         const hookRoot = fs.realpathSync.native(
@@ -237,7 +235,6 @@ describe("CLI executable implementation identity", () => {
         );
         const hook = path.join(hookRoot, "unbound-hook.cjs");
         fs.writeFileSync(hook, 'throw new Error("unbound-hook-loaded");\n');
-        // Windows invokes Node with the script path, so shebang flags must remain inert.
         fs.writeFileSync(
           entrypoint,
           `#!${scriptExecPath} --require=${hook}\nimport "../dist/main.js";\n`,
@@ -303,7 +300,6 @@ describe("CLI executable implementation identity", () => {
       const command = `openclaw-cli-missing-owner-${randomUUID()}.exe`;
       const executable = path.join(process.cwd(), command);
       fs.mkdirSync(emptyPath);
-      // Workers cannot chdir; this uniquely owned file exercises implicit cwd lookup.
       fs.copyFileSync(process.execPath, executable, fs.constants.COPYFILE_EXCL);
       try {
         await expect(
@@ -413,7 +409,6 @@ describe("CLI executable implementation identity", () => {
         resolvedPath: canonicalPath,
         invocation: { command: canonicalPath },
       });
-      // A backend may authorize either the invocation name or its canonical image.
       await expect(
         nativeIdentity(commandLink, path.basename(canonicalPath)),
       ).resolves.toMatchObject({

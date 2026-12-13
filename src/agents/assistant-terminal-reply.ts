@@ -10,12 +10,10 @@ import {
   type AssistantTextSource,
 } from "./embedded-agent-utils.js";
 
-/** Render native final-answer parts once for both terminal evidence and full completion text. */
 export function prepareTerminalAssistantReply(assistant: AssistantTextSource | undefined) {
   const rawText = resolveRawAssistantAnswerText(assistant);
   const reply = prepareAgentRunTerminalReply({ rawText });
   if (assistant && reply.terminalReply.disposition !== "silent") {
-    // Preserve native part boundaries for either edge selected by the reply owner.
     const prefixOnly = rawText.endsWith(reply.text);
     let remainingPrefix = prefixOnly ? rawText.length - reply.text.length : 0;
     let remainingLength = prefixOnly ? Infinity : reply.text.length;

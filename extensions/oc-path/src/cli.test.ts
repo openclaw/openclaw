@@ -1,9 +1,3 @@
-/**
- * Smoke tests for the `openclaw path` CLI handlers.
- *
- * Tests invoke each subcommand through the retained Commander registration.
- * Assertions inspect captured process output and the resulting exit code.
- */
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -217,8 +211,6 @@ describe("openclaw path CLI", () => {
     });
 
     it("CLI-R05 keeps reading a file whose undecodable byte is outside the resolved leaf", async () => {
-      // Strict admission is limited to the editing verb, so read-only inspection
-      // keeps its existing contract for files that are not valid UTF-8.
       const { workspaceDir, filePath } = fileFixture("gateway.jsonc");
       const before = Buffer.concat([
         Buffer.from('{ "version": "1.0", "note": "a'),
@@ -241,7 +233,6 @@ describe("openclaw path CLI", () => {
       const unboundedRead = vi
         .spyOn(fs, "readFile")
         .mockRejectedValue(new Error("unbounded file read"));
-      // The loader reads through a descriptor stream; count the bytes it pulls.
       const open = fs.open.bind(fs);
       let opens = 0;
       let bytesRead = 0;
@@ -779,7 +770,6 @@ describe("openclaw path CLI", () => {
 
     it("CLI-S09 refuses an undecodable file instead of rewriting untouchable bytes", async () => {
       const { workspaceDir, filePath } = fileFixture("gateway.jsonc");
-      // The invalid byte sits in a leaf the edit never touches.
       const before = Buffer.concat([
         Buffer.from('{ "version": "1.0", "note": "a'),
         Buffer.from([0xff]),
@@ -1023,10 +1013,6 @@ describe("openclaw path CLI", () => {
       expect(readFileSync(filePath, "utf-8")).toBe(before);
     });
 
-    // Root and DAC-override containers ignore the 0o444 mode, so the write would
-    // succeed there; skip those the way root-memory-files.test.ts does. Windows keeps
-    // the case: 0o444 becomes the read-only attribute and fs.writeFile fails at open,
-    // and fs.rmSync chmods read-only entries before retrying its own cleanup.
     const canDenyWrites = process.getuid?.() !== 0;
     it.runIf(canDenyWrites).each<[string, { json?: boolean; human?: boolean }]>([
       ["json", { json: true }],
@@ -1095,7 +1081,6 @@ describe("openclaw path CLI", () => {
 
     it("CLI-F03 file-slot wildcard rejected with clear error (no ENOENT)", async () => {
       const workspaceDir = tempDirs.make("oc-path-cli-");
-      // File-slot wildcards must fail clearly before filesystem access.
       const rt = createTestRuntime();
       await pathFindCommand("oc://*.jsonc/items", { cwd: workspaceDir, json: true }, rt);
       expect(rt.exitCode).toBe(2);
@@ -1107,7 +1092,6 @@ describe("openclaw path CLI", () => {
   describe("emit", () => {
     it.each(["human", "json"] as const)("refuses a lossy %s round-trip", async (mode) => {
       const { filePath } = fileFixture("notes.md");
-      // Windows PowerShell Out-File writes UTF-16LE with a BOM by default.
       const source = Buffer.from("\uFEFF# Meeting notes\r\n", "utf16le");
       writeFileSync(filePath, source);
       const rt = createTestRuntime();

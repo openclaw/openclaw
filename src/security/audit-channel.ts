@@ -146,9 +146,6 @@ export async function collectChannelSecurityFindingsCore(params: {
       };
     }
     const useSourceUnavailableAccount = Boolean(
-      // Secret resolution can replace a configured account with an unresolved
-      // placeholder. Use source config when needed so audits still explain the
-      // originally configured credential surface.
       sourceInspectedAccount &&
       hasConfiguredUnavailableCredentialStatus(sourceInspectedAccount) &&
       (!hasResolvedCredentialValue(resolvedAccount) ||
@@ -158,7 +155,6 @@ export async function collectChannelSecurityFindingsCore(params: {
     const selectedInspection = useSourceUnavailableAccount ? sourceInspection : resolvedInspection;
     const accountRecord = asNullableRecord(account);
     const accountFlags = { enabled: true, configured: true };
-    // Preserve synchronous enabled evaluation and await only the configured hook.
     for (const field of ["enabled", "configured"] as const) {
       const inspected = selectedInspection?.[field];
       if (typeof inspected === "boolean") {
@@ -199,8 +195,6 @@ export async function collectChannelSecurityFindingsCore(params: {
     normalizeEntry?: (raw: string) => string;
   }) => {
     const policyPath = input.policyPath ?? `${input.allowFromPath}policy`;
-    // DM allowlist audit may need channel-specific normalization and async
-    // account ownership checks before classifying open/multi-user exposure.
     const auditState = await resolveDmAllowAuditState({
       provider: input.provider,
       accountId: input.accountId,
@@ -313,7 +307,6 @@ export async function collectChannelSecurityFindingsCore(params: {
         .map(String)
         .filter((raw) => raw.trim() !== "*");
       const mutableEntries = configuredEntries.filter(
-        // Symbolic groups resolve membership separately; they are not identifier entries.
         (raw) =>
           parseAccessGroupAllowFromEntry(raw) === null &&
           dmPolicy?.classifyEntryAuthentication?.(raw) === "mutable",
@@ -367,8 +360,6 @@ export async function collectChannelSecurityFindingsCore(params: {
                 })
               : []),
           ]);
-          // Missing ownership is an audit finding, not an execution request. Keep
-          // checking bound principals and sibling accounts without inventing a route.
           for (const principalId of [
             ...admittedPrincipals,
             ...(auditState.hasWildcard ? [undefined] : []),
@@ -484,8 +475,6 @@ export async function collectChannelSecurityFindingsCore(params: {
           }
           findings.push({
             checkId: `channels.${plugin.id}.warning.${findings.length + 1}`,
-            // The legacy collectWarnings contract records warnings only. Producers that need
-            // critical or informational severity must return a structured audit finding.
             severity: "warn",
             title: `${plugin.meta.label ?? plugin.id} security warning`,
             detail: trimmed.replace(/^-\s*/, ""),

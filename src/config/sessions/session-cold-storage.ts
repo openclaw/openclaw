@@ -93,7 +93,10 @@ async function archiveSessionColdBatch(
 ): Promise<SessionColdBatchResult> {
   const storePath = resolveOpenClawAgentSqlitePath(options.databaseOptions);
   const source = { readIdentity: options.readIdentity, readCustody: options.readCustody };
-  const assertCurrent = () => options.assertCurrent?.();
+  const assertCurrent = () => {
+    options.signal?.throwIfAborted();
+    options.assertCurrent?.();
+  };
   return runQueuedStoreWrite({
     queues: operations,
     storePath,
@@ -131,7 +134,7 @@ async function archiveSessionColdBatch(
       const prepareBatch = () =>
         withSqliteMutationWorkerLifetime(
           input.databaseOptions,
-          async ({ assertCurrent: assertRequestCurrent, signal }) => {
+          async ({ assertCurrent: assertRequestCurrent, signal, commitGate }) => {
             const prepared = await prepareSqliteColdArchiveBatch(
               input,
               () => {
@@ -139,11 +142,13 @@ async function archiveSessionColdBatch(
                 assertCurrent();
               },
               signal,
+              commitGate,
             );
             assertRequestCurrent();
             assertCurrent();
             return prepared;
           },
+          options.signal,
         );
       let [batch] = await prepareBatch();
       if (batch?.needsReconcile) {
@@ -204,6 +209,7 @@ async function archiveSessionColdBatch(
               throw new Error("Transcript became active; cold archival was canceled");
             }
           },
+          options.signal,
         );
         result.archivedTranscripts += committed.archivedTranscripts;
         result.externalizedTranscripts += committed.externalizedTranscripts;
@@ -243,7 +249,6 @@ async function archiveSessionColdBatch(
             if (afterSeq !== undefined) {
               afterSeq = unit.afterSeq;
             }
-            // A row ceiling bounds each admission; feedback leaves headroom below 50 ms.
             maxRows = Math.max(
               1,
               Math.min(256, Math.floor((unit.rows * 20) / Math.max(1, unit.elapsedMs))),
@@ -264,7 +269,6 @@ async function archiveSessionColdBatch(
         );
       }
       assertCurrent();
-      // Advance only after cleanup succeeds. Restarting loses progress, never pending work.
       if (batch.cleanupCursor) {
         cleanupCursors.set(storePath, batch.cleanupCursor);
       } else {
@@ -322,7 +326,6 @@ export async function restoreSessionColdTranscript(
   if (memory) {
     memory.authority.assertCurrent();
     memory.binding?.actor.assertReadable();
-    // Memory sessions have no archive, including sessions that were never created or already closed.
     return;
   }
   assertCurrent?.();
@@ -349,7 +352,6 @@ export async function restoreSessionColdTranscript(
     const identity = await readDatabasePathIdentity(databasePath);
     assertPreparedCurrent();
     if (!identity.key.startsWith("file:")) {
-      // First writers may create this store; there is no cold transcript to restore yet.
       return;
     }
     return await withSessionHistoryWorkerDatabase(
@@ -460,7 +462,6 @@ export async function restoreSessionColdTranscript(
       }
       signal?.throwIfAborted();
       assertCurrent?.();
-      // Keep viewed history hot without changing canonical transcript timestamps or bytes.
       const now = Date.now();
       for (const [id, until] of restoredUntil) {
         if (until <= now) {
@@ -475,6 +476,7 @@ export async function restoreSessionColdTranscript(
 export async function runSessionColdStorageMaintenance(params: {
   config: OpenClawConfig;
   assertCurrent?: () => void;
+  signal?: AbortSignal;
   onProgress?: (progress: SessionColdMaintenanceResult) => void;
 }): Promise<SessionColdMaintenanceResult> {
   const result: SessionColdMaintenanceResult = {
@@ -533,6 +535,7 @@ export async function runSessionColdStorageMaintenance(params: {
       maxTranscripts: remainingTranscripts,
       maxBytes: remainingBytes,
       assertCurrent,
+      signal: params.signal,
     });
     assertCurrent();
     result.archivedTranscripts += batch.archivedTranscripts;

@@ -1,4 +1,3 @@
-// Shared one-shot tool-policy migration for the skill_library split, used by Doctor and config writes.
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeToolPolicyName } from "../agents/tool-policy-shared.js";
@@ -8,7 +7,6 @@ import {
 } from "../commands/doctor/shared/legacy-tool-name-migration.js";
 import { TOOL_POLICY_ROOTS } from "../commands/doctor/shared/legacy-tool-policy-scopes.js";
 
-// Personal actions of the pre-split skill_workshop library mode, frozen for this migration.
 const PRE_SPLIT_PERSONAL_ACTIONS = [
   "list",
   "read",
@@ -53,11 +51,6 @@ function withMarker<T extends Record<string, unknown>>(cfg: T, roots: Record<str
   };
 }
 
-/**
- * Pre-split, a personal-default library turn narrowed `skill_workshop` to the personal action
- * enum, so the deployment policy granted personal authoring exactly that intersection. A missing
- * or empty intersection granted nothing and gets nothing.
- */
 function grantGatewayPolicySkillLibrary(policy: unknown): boolean {
   if (!isRecord(policy) || !Array.isArray(policy.allow) || !isRecord(policy.actions)) {
     return false;
@@ -90,14 +83,6 @@ function grantGatewayPolicySkillLibrary(policy: unknown): boolean {
   return true;
 }
 
-/**
- * Personal-library authoring moved from `skill_workshop` to its own `skill_library` tool. An
- * unmarked config keeps its pre-split coverage once: tool-policy lists naming `skill_workshop`
- * gain `skill_library`, and a `tools.gatewayPolicy` allowing `skill_workshop` grants
- * `skill_library` the personal actions it permitted. Only policy that also exists unchanged in
- * `previousConfig` is pre-split; Doctor passes the config itself. The marker is always recorded,
- * and once present this never touches tool policy again.
- */
 export function materializeSkillLibraryToolSplit<T extends Record<string, unknown>>(
   cfg: T,
   previousConfig: unknown = cfg,
@@ -106,7 +91,6 @@ export function materializeSkillLibraryToolSplit<T extends Record<string, unknow
     return { config: cfg, changes: [], paths: [] };
   }
   if (hasSkillLibraryToolSplitMigrationMarker(previousConfig)) {
-    // Keep the record: a dropped marker would re-run this on post-split policy.
     return { config: withMarker(cfg, {}), changes: [], paths: [] };
   }
   const isPreSplit = (path: readonly string[]) =>

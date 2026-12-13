@@ -102,7 +102,6 @@ suite.define(() => {
       expect(page.url()).toBe(requestUrl);
       await page.locator("openclaw-sidebar-attention:visible .sidebar-issues-button").click();
       await expect.poll(() => row.count()).toBe(1);
-      // Later holds across reloads until another request arrives.
       expect(await prompt.count()).toBe(0);
     });
   });

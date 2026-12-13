@@ -20,7 +20,6 @@ type ActivePersonCard = {
 const active = new WeakMap<Document, ActivePersonCard>();
 let nextCardId = 0;
 
-/** Explicit transcript selections only. The directory remains Gateway-owned, not a UI name index. */
 function PersonReferenceContent(props: PersonReferenceProperties, host: HTMLElement) {
   host.style.display = "contents";
   const context = useOptionalApplication();
@@ -82,7 +81,6 @@ function PersonReferenceContent(props: PersonReferenceProperties, host: HTMLElem
       return;
     }
     active.get(trigger.ownerDocument)?.close();
-    // Closed mentions have no connection-bound work. Start from the live snapshot at admission.
     if (context) {
       connection.transition(context.gateway.snapshot);
       stopGateway = context.gateway.subscribe(syncConnection);
@@ -119,7 +117,6 @@ function PersonReferenceContent(props: PersonReferenceProperties, host: HTMLElem
       listen(document, "focusin", outside, true),
       listen(document, "keydown", portal.handleEscape, true),
     ];
-    // Navigation ends the portaled card before its retained transcript can render again.
     stopRoute = context?.router.subscribe(close);
     renderCard();
     const scope = connection.capture();

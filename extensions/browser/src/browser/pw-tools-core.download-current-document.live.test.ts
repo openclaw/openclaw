@@ -14,7 +14,6 @@ import { readTargetId } from "./pw-chromium.test-support.js";
 import { closePlaywrightBrowserConnection } from "./pw-session.js";
 import { downloadCurrentDocumentViaPlaywright } from "./pw-tools-core.downloads.js";
 
-// Opt-in, isolated Chromium; never attaches to the operator's browser or gateway.
 describe.skipIf(!isLiveTestEnabled())("current-document downloads (real Chromium)", () => {
   let context: BrowserContext;
   let page: Page;
@@ -198,7 +197,6 @@ describe.skipIf(!isLiveTestEnabled())("current-document downloads (real Chromium
     controller.abort(new Error("caller cancelled"));
     await rejected;
     await expect.poll(() => heldResponses.size).toBe(0);
-    // Abort fences later writer admission; an admitted writer still owns staging cleanup.
     if (write.mock.calls.length > 0) {
       await withinTest(writeSettled.promise, signal);
     }

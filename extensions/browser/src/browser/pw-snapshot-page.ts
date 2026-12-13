@@ -47,7 +47,6 @@ export async function prepareSnapshotPageViaPlaywright(opts: {
   cdpPolicy: SsrFPolicy;
   targetId?: string;
   ssrfPolicy?: SsrFPolicy;
-  /** The capture returns every frame's content, not only the main document's. */
   spansFrames?: boolean;
 }): Promise<Page> {
   const page = await getPageForTargetId(opts);
@@ -60,7 +59,6 @@ export async function prepareSnapshotPageViaPlaywright(opts: {
       targetId: opts.targetId,
     });
     if (opts.spansFrames) {
-      // The tab URL does not authorize the frames under it; each one is read too.
       await assertBrowserFramesAllowed({
         urls: page
           .frames()
@@ -75,7 +73,6 @@ export async function prepareSnapshotPageViaPlaywright(opts: {
 
 export async function withSnapshotFrameGuard<T>(opts: {
   page: Page;
-  /** Omit for page-wide AI snapshots, whose refs can include every frame. */
   frame?: Frame;
   signal?: AbortSignal;
   deadlineMs?: number;
