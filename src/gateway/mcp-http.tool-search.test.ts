@@ -51,6 +51,10 @@ resolveTools.mockImplementation(async () =>
       servedTool("show_widget", "Render an inline HTML or SVG widget in the chat."),
       servedTool("message", "Send a message to a channel."),
       servedTool("nodes", "Control paired nodes."),
+      {
+        ...servedTool("session_filter", "Filter sessions by a search string."),
+        parameters: Type.Object({ search: Type.String({ minLength: 1 }) }),
+      },
     ],
     "/tmp/mcp-tool-search",
   ),
@@ -183,6 +187,20 @@ it("keeps each grant's own authorization behind discovery and dispatch", async (
   expect(executed).toEqual([]);
 });
 
+it("refuses a dispatched call whose finalized arguments break the tool's schema", async () => {
+  const turn = await mintGrant({ sessionKey: "agent:main:main", toolsAllow: ["session_filter"] });
+  const invalid = await mcp.readOkMcpPayload(
+    await turn.call("dispatch_action", { id: "session_filter", args: { search: "" } }),
+  );
+  expect(invalid.result?.isError).toBe(true);
+  expect(executed).toEqual([]);
+  const valid = await mcp.readOkMcpPayload(
+    await turn.call("dispatch_action", { id: "session_filter", args: { search: "ops" } }),
+  );
+  expect(valid.result?.isError).not.toBe(true);
+  expect(executed).toEqual(["session_filter"]);
+});
+
 it("refuses dispatch once the turn's grant is revoked", async () => {
   const turn = await mintGrant({ sessionKey: "agent:main:main", toolsAllow: ["show_widget"] });
   await turn.list();
@@ -194,8 +212,16 @@ it("refuses dispatch once the turn's grant is revoked", async () => {
 
 it("keeps listing every tool for grants without a Tool Search presentation", async () => {
   const turn = await mintGrant(
-    { sessionKey: "agent:main:main", toolsAllow: ["show_widget", "message", "nodes"] },
+    {
+      sessionKey: "agent:main:main",
+      toolsAllow: ["show_widget", "message", "nodes", "session_filter"],
+    },
     { catalog: false },
   );
-  expect(listedNames(await turn.list()).toSorted()).toEqual(["message", "nodes", "show_widget"]);
+  expect(listedNames(await turn.list()).toSorted()).toEqual([
+    "message",
+    "nodes",
+    "session_filter",
+    "show_widget",
+  ]);
 });

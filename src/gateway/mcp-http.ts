@@ -6,6 +6,7 @@ import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/int
 import { resolveBundleMcpServerInstructions } from "../agents/agent-bundle-mcp-instructions.js";
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
 import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
+import { validateToolExecutionParams } from "../agents/agent-tools.execution-validation.js";
 import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { withAgentQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
@@ -517,6 +518,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                       onToolCallResult: captureHandle
                         ? (result) => recordMcpLoopbackToolCallResult({ captureHandle, ...result })
                         : undefined,
+                      validateFinalArgs: (args) => validateToolExecutionParams(toolCallId, args),
                       present: (result, isError) => ({ result, isError }),
                     });
                     if ("message" in execution) {

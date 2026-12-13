@@ -177,6 +177,8 @@ export async function executeMcpLoopbackToolCall<T>(params: {
     } & McpLoopbackToolCallOutcome,
   ) => void;
   onToolCallPrepared?: (call: { toolName: string; args: Record<string, unknown> }) => void;
+  /** Checks hook-finalized arguments before the tool runs, such as a catalog call's schema. */
+  validateFinalArgs?: (args: Record<string, unknown>) => Promise<void>;
   /** Projects a settled result; a projection failure is reported like an execution failure. */
   present: (result: McpLoopbackToolResult, isError: boolean) => T;
 }): Promise<{ value: T } | { message: string }> {
@@ -262,6 +264,9 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       params.onToolCallPrepared?.({ toolName, args: executedToolArgs });
     } catch {
       // Observability callbacks must never alter the tool result returned to the MCP client.
+    }
+    if (params.validateFinalArgs) {
+      await params.validateFinalArgs(executedToolArgs);
     }
     if (params.authorizeToolCall && !params.authorizeToolCall()) {
       reportToolCallResult(
