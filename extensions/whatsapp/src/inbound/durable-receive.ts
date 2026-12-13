@@ -122,6 +122,7 @@ export function createWhatsAppIngressMonitor(params: {
   onActivityChange?: (active: boolean) => void;
   pollIntervalMs: number;
 }) {
+  const refreshClaim = params.queue.refreshClaim?.bind(params.queue);
   return createChannelIngressMonitor<
     WhatsAppIngressAdmission,
     WhatsAppDurableInboundPayload,
@@ -171,7 +172,6 @@ export function createWhatsAppIngressMonitor(params: {
           replayPollMs: Math.max(1, params.pollIntervalMs),
           read: (sessionKey) => claim.metadata?.groupHistory?.[sessionKey],
           capture: (sessionKey, snapshot, ingressIds = [claim.id]) => {
-            const { refreshClaim } = params.queue;
             if (adopted || !refreshClaim) {
               return pending;
             }
@@ -192,7 +192,7 @@ export function createWhatsAppIngressMonitor(params: {
                 : { ...metadata, groupHistoryIngressIds: [ownerId] };
             metadata = next;
             pending = pending.then(async () => {
-              if (!(await refreshClaim.call(params.queue, claim, { metadata: next }))) {
+              if (!(await refreshClaim(claim, { metadata: next }))) {
                 throw new Error("WhatsApp group history lost its ingress claim");
               }
             });
