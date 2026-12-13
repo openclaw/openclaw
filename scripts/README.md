@@ -113,6 +113,11 @@ This counts one pack of reachable translation memories. Other refs, duplicate
 packs, indexes, and unreachable objects also affect disk usage. Check the
 shared object store with `git count-objects -vH` before planning maintenance.
 
+The locale finalizers use `filter: blob:none` to fetch history without the old
+file contents. For path comparisons, use `git diff --name-only --no-renames`.
+Rename detection can fetch old contents and hide the original path when a
+generator input moves.
+
 ## Exact memory search benchmark
 
 Use `scripts/bench-memory-search.mjs` against a disposable PostgreSQL database
