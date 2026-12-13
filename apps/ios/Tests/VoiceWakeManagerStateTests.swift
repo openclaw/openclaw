@@ -37,6 +37,24 @@ private actor VoiceWakeCommandBarrier {
     }
 }
 
+@MainActor private func receive(
+    _ manager: VoiceWakeManager,
+    _ transcript: String,
+    gap: TimeInterval? = nil,
+    generation: UInt64? = nil)
+{
+    manager._test_handleRecognitionCallback(
+        transcript: transcript,
+        segments: transcript.split(separator: " ").enumerated().map { index, word in
+            WakeWordSegment(
+                text: String(word),
+                start: gap.map { Double(index) * (0.2 + $0) } ?? 0,
+                duration: gap == nil ? 0 : 0.2)
+        },
+        errorText: nil,
+        recognitionGeneration: generation)
+}
+
 @Suite(.serialized) struct VoiceWakeManagerStateTests {
     @Test @MainActor func `audio engine stays unallocated until capture is admitted`() async {
         let manager = VoiceWakeManager()
@@ -152,21 +170,45 @@ private actor VoiceWakeCommandBarrier {
             deliveries.append(command)
             delivery.fulfill()
         }
-        func receive(_ transcript: String) {
-            manager._test_handleRecognitionCallback(
-                transcript: transcript,
-                segments: transcript.split(separator: " ").map {
-                    WakeWordSegment(text: String($0), start: 0, duration: 0)
-                },
-                errorText: nil)
-        }
 
-        receive("Claude what was said before the route change")
+        receive(manager, "Claude what was said before the route change")
         manager.discardCaptureForRouteChange()
-        receive("Claude how do I update OpenClaw")
+        receive(manager, "Claude how do I update OpenClaw")
 
         #expect(await XCTWaiter.fulfillment(of: [delivery], timeout: 5) == .completed)
         #expect(deliveries == ["how do I update OpenClaw"])
+    }
+
+    @Test @MainActor func `a pause command settles its utterance and re-arms before delivery`() async throws {
+        let manager = VoiceWakeManager._test_withoutRestartDelays()
+        defer { manager.stop() }
+        manager.triggerWords = ["claude"]
+        manager.isEnabled = true
+        manager.isListening = true
+        let barrier = VoiceWakeCommandBarrier()
+        var deliveries: [String] = []
+        manager.configure { command in
+            deliveries.append(command)
+            if deliveries.count == 1 { await barrier.suspend() }
+        }
+
+        receive(manager, "Claude turn off the lights", gap: 0.1)
+        try await Task.sleep(for: .milliseconds(200))
+        let spokenGeneration = manager._test_recognitionGeneration()
+        receive(manager, "Claude turn on the lights")
+        await barrier.waitUntilEntered()
+        receive(manager, "Claude turn on the lights please", gap: 0.8, generation: spokenGeneration)
+        #expect(manager._test_recognitionGeneration() > spokenGeneration)
+        receive(manager, "Claude play music")
+        manager.triggerWords = ["openclaw"]
+        try await Task.sleep(for: .milliseconds(200))
+        await barrier.release()
+        for _ in 0..<100 where manager.statusText != "Listening" {
+            await Task.yield()
+        }
+
+        #expect(deliveries == ["turn on the lights"])
+        #expect(manager.statusText == "Listening")
     }
 
     @Test @MainActor func `failed Voice Wake delivery replaces the triggered status`() async throws {
