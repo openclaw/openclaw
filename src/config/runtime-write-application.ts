@@ -14,7 +14,6 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 export type RuntimeConfigWriteApplicationStatus =
   | "applied"
   | "applied-restart-required"
-  // Restart admission accepted the saved config; the current runtime is not updated.
   | "restart-pending"
   | "superseded"
   | "failed"
@@ -27,8 +26,6 @@ export type RuntimeConfigWriteApplicationClaim = {
   isCarriedBy?: (config: OpenClawConfig) => boolean;
   prepare?: (assertCurrent: () => void) => Promise<void>;
   requireImmediateApplication?: boolean;
-  // Re-enter only the originating request root so channel drain excludes the RPC awaiting
-  // this receipt; unrelated watcher reloads retain their independent transaction root.
   runTransaction?: <T>(run: () => Promise<T>) => Promise<T>;
 };
 
@@ -41,7 +38,6 @@ type RuntimeConfigWriteApplication = {
 
 const runtimeConfigWriteApplications = new WeakMap<object, RuntimeConfigWriteApplication>();
 
-/** Creates a single-owner receipt for one persisted config write. */
 export function createRuntimeConfigWriteApplication(
   runTransaction?: <T>(run: () => Promise<T>) => Promise<T>,
   activation?: Pick<RuntimeConfigWriteApplicationClaim, "prepare" | "requireImmediateApplication">,
@@ -69,7 +65,6 @@ export function createRuntimeConfigWriteApplication(
       const claim: RuntimeConfigWriteApplicationClaim = {
         settle: (status) => {
           settled = true;
-          // Reply settlement releases the RPC root; retained watcher intent must reacquire admission.
           delete claim.runTransaction;
           result.resolve(status);
         },
@@ -82,7 +77,6 @@ export function createRuntimeConfigWriteApplication(
   };
 }
 
-/** Attaches a private application receipt without changing the config notification contract. */
 export function attachRuntimeConfigWriteApplication<T extends object>(
   target: T,
   application: RuntimeConfigWriteApplication | undefined,
@@ -93,7 +87,6 @@ export function attachRuntimeConfigWriteApplication<T extends object>(
   return target;
 }
 
-/** Copies a private application receipt when rebuilding an internal write carrier. */
 export function copyRuntimeConfigWriteApplication<T extends object>(
   source: object | undefined,
   target: T,
@@ -104,7 +97,6 @@ export function copyRuntimeConfigWriteApplication<T extends object>(
   );
 }
 
-/** Returns the private application receipt attached to a write or notification. */
 export function getRuntimeConfigWriteApplication(
   target: object,
 ): RuntimeConfigWriteApplication | undefined {

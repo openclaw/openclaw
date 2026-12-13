@@ -61,7 +61,6 @@ type ProfileAuthorityStore = {
   pending: Map<string, Set<Promise<void>>>;
 };
 
-// The native SDK module identity owns these publications across plugin callers.
 const changes = {
   version: 0,
   aliasRevision: 0,
@@ -73,7 +72,6 @@ const changes = {
   authorityLifecycleRegistered: false,
 };
 
-// Coordination survives first creation; authority still depends on the captured identity and lifetime.
 function isAuthorityStoreCurrent(store: ProfileAuthorityStore): boolean {
   if (
     store.admission.identity.key !== store.identityKey ||
@@ -119,7 +117,6 @@ function authorityStore(admission: OpenClawStateDatabaseReadAdmission): ProfileA
 function retireAuthorityStores(identityKey?: string): void {
   for (const [key, store] of changes.authorityStores) {
     if (!identityKey || store.admission.identity.key === identityKey) {
-      // A late service registration keeps this retired buffer, never a replacement generation.
       Atomics.store(store.generation, 0, 0);
       changes.authorityStores.delete(key);
     }
@@ -158,7 +155,6 @@ function authorityCell(store: ProfileAuthorityStore, kind: ProfileAuthorityKind,
 }
 
 function updateAuthorityStore(store: ProfileAuthorityStore, update: () => void): void {
-  // Retire rather than reuse a revision observed by another thread.
   if (Atomics.load(store.generation, 1) >= 0x7fff_fffc) {
     Atomics.store(store.generation, 0, 0);
     return;
@@ -213,12 +209,10 @@ function authorityBinding(
   );
 }
 
-/** Authority revisions belong to the profile writer, independently of display notifications. */
 export function publishUserProfileAuthorityChange(
   db: EngineConnection,
   ...profileIds: string[]
 ): void {
-  // Native and worker mutations retire recovery custody in their original transaction.
   const schema = profileIds.length ? getAdmittedSqlSchemaFacts(db) : undefined;
   if (profileIds.length && !schema) {
     throw new Error("Profile authority mutation requires admitted schema facts");
@@ -235,7 +229,6 @@ export function publishUserProfileAuthorityChange(
   publishAuthorityStoreChange(db, "profiles", profileIds);
 }
 
-/** Only changed merge pointers invalidate account selection; roles and login grants do not. */
 export function publishUserProfileIdentityChange(
   db: EngineConnection,
   ...profileIds: string[]
@@ -243,7 +236,6 @@ export function publishUserProfileIdentityChange(
   publishAuthorityStoreChange(db, "profileIdentities", profileIds);
 }
 
-/** Default-link changes do not revoke explicit selections or saved session account pins. */
 export function publishUserProfileModelAccountLinksChange(
   db: EngineConnection,
   ...profileIds: string[]
@@ -251,7 +243,6 @@ export function publishUserProfileModelAccountLinksChange(
   publishAuthorityStoreChange(db, "modelAccountLinks", profileIds);
 }
 
-/** A retained catalog assertion consumes only the canonical writer’s committed facts. */
 export function captureUserProfileModelAccountLinksAuthority(
   admission: OpenClawStateDatabaseReadAdmission,
   profileId: string,
@@ -267,7 +258,6 @@ export function captureUserProfileModelAccountLinksAuthority(
       [
         authorityCell(store, "modelAccountLinks", profileId),
         authorityCell(store, "profileIdentities", profileId),
-        // A merge may add default links without changing the target's identity.
         authorityCell(store, "profiles", profileId),
       ],
       true,
@@ -325,7 +315,6 @@ function fenceAuthorityEntries(
   };
 }
 
-/** Fence link readers until the original worker's native outcome is acknowledged. */
 export function fenceUserProfileModelAccountLinks(
   admission: OpenClawStateDatabaseReadAdmission,
   profileId: string,
@@ -346,7 +335,6 @@ export function fenceUserProfileModelAccountLinks(
         return;
       }
       settled = true;
-      // Retire reads prepared while COMMIT or its acknowledgement was pending.
       updateAuthorityStore(store, () => advanceAuthorityCell(store, cell));
       fence.settle(known);
     },
@@ -396,7 +384,6 @@ function publishAuthorityStoreChange(
   };
   if (
     !stageSqliteTransactionState(db, {
-      // Native callbacks keep their committed facts until the physical COMMIT attempt.
       prepareCommit: () => {
         fence ??= fenceAuthorityEntries(store, entries, false);
       },
@@ -409,7 +396,6 @@ function publishAuthorityStoreChange(
   }
 }
 
-/** Close affected preparation before granting COMMIT; settlement, not delivery, reopens it. */
 export function fenceUserProfileMutationAuthority(
   admission: OpenClawStateDatabaseReadAdmission,
   changed: UserProfileMutationChanges,
@@ -440,7 +426,6 @@ export function fenceUserProfileMutationAuthority(
   return fenceAuthorityEntries(store, entries, true);
 }
 
-/** A read is qualified once; retained assertions inspect only owner-held memory. */
 export async function captureUserProfileAuthorityRead(
   admission: OpenClawStateDatabaseReadAdmission,
   subject?: string,
@@ -495,10 +480,8 @@ export async function captureUserProfileAuthorityRead(
         ...subjectCell(boundSubject),
       ]);
     },
-    /** Current-fact readers tolerate settled changes, but never borrow an unknown mutation. */
     assertSettled(this: void, profileIds: string | readonly string[]): void {
       admission.assertCurrent();
-      // This module owns every cell write. Local synchronous checks need no transfer descriptor.
       let state = 0;
       if (typeof profileIds === "string") {
         state = settlementState(profileRevisions, profileIds);
@@ -552,7 +535,6 @@ export function onUserProfileEmailBindingChanged(
   return registerListener(changes.bindingListeners, listener);
 }
 
-/** Native writer facts become visible with the commit, before profile observers. */
 export function stageUserProfileEmailBindingChange(
   db: EngineConnection,
   email: string,
@@ -580,7 +562,6 @@ export function readUserProfileAliasRevision(): number {
   return changes.aliasRevision;
 }
 
-/** Publish only after a committed merge/unmerge; cosmetic profile updates preserve access. */
 export function publishUserProfileAliasChange(): void {
   changes.aliasRevision += 1;
 }
@@ -589,7 +570,6 @@ export function onUserProfilesChanged(listener: () => void): () => void {
   return registerListener(changes.listeners, listener);
 }
 
-/** No profile data crosses this notification; readers reapply their own visibility policy. */
 export function emitUserProfilesChanged(): void {
   changes.version += 1;
   notifyListeners(changes.listeners, undefined);

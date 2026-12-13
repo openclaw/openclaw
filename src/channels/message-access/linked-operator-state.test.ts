@@ -56,7 +56,6 @@ it.each(["empty", "nomodel"])(
       expect(
         prepareInternalGetReplyOptions(undefined, deniedTurn)?.operatorAuthority,
       ).toBeUndefined();
-      // Ambient room traffic from the same sender never runs and gets no refusal text.
       const ambient = ingressMessage(
         "discord",
         "agent:main:discord:channel:maintainers",
@@ -173,7 +172,6 @@ it.each(["discord", "slack"] as const)(
           });
           expect(capability?.callerScopedCreation).toBeUndefined();
           expect(capability?.managementEntitlement).toBeUndefined();
-          // No host binding: copying a sender’s ID, name or message is not ownership.
           expect(
             resolveReplyPersonalCronProfileId({ SenderId: sender, Provider: channel }, authority),
           ).toBeUndefined();

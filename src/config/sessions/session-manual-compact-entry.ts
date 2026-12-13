@@ -2,7 +2,6 @@ import { clearAllCliSessions } from "./cli-session-binding.js";
 import { COMPACTION_RUN_USAGE_CLEAR_PATCH } from "./session-entry-projection.js";
 import type { InternalSessionEntry } from "./types.js";
 
-/** Manual transcript trimming clears accounting and harness state for the replaced history. */
 export function projectManuallyCompactedSessionEntry(
   previous: InternalSessionEntry,
   nowMs?: number,

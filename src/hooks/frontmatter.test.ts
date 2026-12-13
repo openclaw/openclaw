@@ -1,4 +1,3 @@
-// Hook frontmatter tests cover hook metadata parsing from hook files.
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
 import { parseHookFrontmatter, resolveHookManifestMetadata } from "./frontmatter.js";
@@ -58,7 +57,6 @@ describe("resolveHookManifestMetadata", () => {
   });
 
   it("parses real session-memory HOOK.md format", () => {
-    // This is the actual format used in the bundled hooks
     const content = `---
 name: session-memory
 description: "Save session context to memory when a session is reset"

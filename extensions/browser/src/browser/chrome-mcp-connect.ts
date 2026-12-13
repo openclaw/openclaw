@@ -22,7 +22,6 @@ import { refreshChromeMcpCleanupProcess } from "./chrome-mcp-process.js";
 import { BrowserProfileUnavailableError } from "./errors.js";
 
 const log = createSubsystemLogger("browser").child("chrome-mcp");
-// Publish the handle synchronously; only the owned transport's handshake is asynchronous.
 export function createChromeMcpSession(
   owner: ChromeMcpSessionOwner,
   profileName: string,
@@ -41,7 +40,6 @@ export function createChromeMcpSession(
     },
     { versionNegotiation: { mode: "legacy" } },
   );
-  // Capture before connect starts the subprocess so failed handshakes retain stderr.
   const getStderr = drainStderr(transport);
   const startTransport = transport.start.bind(transport);
   let spawned = false;
@@ -54,19 +52,15 @@ export function createChromeMcpSession(
   };
   transport.start = async () => {
     await startTransport();
-    // Spawn success owns the stderr lifetime; close may already have cleared the PID.
     spawned = true;
     await refreshChromeMcpCleanupProcess(session);
   };
-  // SDK initialization and read-buffer failures can close before connect settles.
-  // Funnel both SDK entry points through the same owner before it clears the PID.
   client.close = transport.close = () => owner.close(session);
   const ready = (async () => {
     try {
       await waitForChromeMcpOperation(
         (async () => {
           await client.connect(transport);
-          // V1 reads one page; v2's listTools() would aggregate every cursor.
           const tools = await client.request({ method: "tools/list" });
           session.tools = tools.tools;
           if (!tools.tools.some((tool) => tool.name === "list_pages")) {
@@ -84,8 +78,6 @@ export function createChromeMcpSession(
     } catch (err) {
       try {
         await transport.close();
-        // The SDK's final SIGKILL can return before stdio closes. Tree cleanup
-        // must finish first, since descendants may still hold this pipe open.
         const stderr = transport.stderr;
         if (spawned && stderr instanceof Readable) {
           await finished(stderr, { readable: true, writable: false, cleanup: true });

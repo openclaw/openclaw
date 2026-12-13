@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import type { ExecAllowlistAnalysis } from "../infra/exec-approvals-allowlist.js";
+import { resolveKnownPackageManagerExecInvocation } from "../infra/package-manager-exec-wrapper.js";
 import { tail } from "./bash-process-registry.js";
 import { formatExecApprovalContinuationSourceOutput } from "./bash-tools.exec-approval-output.js";
 import type {
@@ -141,8 +142,17 @@ export function buildGatewayExecAllowlistDeniedMessage(evaluation: ExecAllowlist
         resolution !== null &&
         !resolution.execution.resolvedPath,
     );
-  return unresolved
-    ? "exec denied: executable could not be resolved; check command spelling and Gateway PATH or use an absolute executable path"
+  if (unresolved) {
+    return "exec denied: executable could not be resolved; check command spelling and Gateway PATH or use an absolute executable path";
+  }
+  const packageManagerMiss = evaluation.segments.some(
+    (segment, index) =>
+      evaluation.segmentSatisfiedBy[index] === null &&
+      resolveKnownPackageManagerExecInvocation(segment.resolution?.effectiveArgv ?? segment.argv)
+        .kind === "unwrapped",
+  );
+  return packageManagerMiss
+    ? "exec denied: allowlist miss; package-manager commands need their own approval. Ask the operator to approve this command or add an appropriate package-manager allowlist entry."
     : "exec denied: allowlist miss";
 }
 

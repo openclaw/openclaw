@@ -1171,6 +1171,7 @@ appendFileSync(process.env.TYPE_CALLS, [process.env.TYPE_ROW, process.env.OPENCL
           EXPECT_RELEASE_TOOLING_ENTRY: options.releaseToolingEntry ? "true" : "false",
           FROZEN_TARGET: options.frozenTarget ? "true" : "false",
           FORMAT_CHECK: "false",
+          GITHUB_EVENT_NAME: context.eventName,
           HISTORICAL_TARGET: options.frozenTarget ? "true" : "false",
           HOSTED_RUNNER_STRIPES: "true",
           CHECKOUT_BASE_SHA: options.checkoutBase ?? "",
@@ -7711,6 +7712,7 @@ describe("ci workflow guards", () => {
       "dup:check",
       "check:coercion-helpers",
       "deps:patches:check",
+      "check:database-first-legacy-stores --base ",
       "lint:webhook:no-low-level-body-read",
       "lint:auth:no-pairing-store-group",
       "lint:auth:pairing-account-scope",
@@ -11496,9 +11498,10 @@ describe("ci workflow guards", () => {
       const root = tempDirs.make("openclaw-production-artifact-command-");
       mkdirSync(path.join(root, "test/vitest"), { recursive: true });
       mkdirSync(path.join(root, "scripts"), { recursive: true });
+      const configPath = "test/vitest/vitest.ui-e2e.config.ts";
       writeFileSync(
-        path.join(root, "test/vitest/vitest.ui-e2e.config.ts"),
-        supported ? "// ui-e2e-production-artifact-contract-v1" : "export default {};",
+        path.join(root, configPath),
+        supported ? readFileSync(configPath) : "export default {};",
       );
       const receipt = path.join(root, "invocation.json");
       writeFileSync(

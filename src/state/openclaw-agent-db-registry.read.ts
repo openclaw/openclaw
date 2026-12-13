@@ -30,10 +30,8 @@ type OpenClawAgentRegistryDatabase = Pick<OpenClawStateKyselyDatabase, "agent_da
   sqlite_master: { name: string; type: string };
 };
 
-// Admission owns schema revisions; current writers cannot reintroduce legacy migration rows.
 const readableSchemas = new WeakSet<SqliteSchemaFacts>();
 
-/** Missing registry files are unavailable when companions or an unreadable ancestor remain. */
 export function hasUnavailableMissingSqlitePath(pathname: string): boolean {
   for (const candidate of resolveSqliteDatabaseFilePaths(pathname)) {
     try {
@@ -71,7 +69,6 @@ export function hasUnavailableMissingSqlitePath(pathname: string): boolean {
   }
 }
 
-/** Read durable registrations from an already opened live or captured database. */
 export function readOpenClawAgentDatabaseRegistryRows(
   database: EngineConnection,
   pathname: string,

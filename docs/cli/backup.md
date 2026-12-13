@@ -934,6 +934,10 @@ database coverage.
 SQLite headers identify regular database files even when they use `.db`,
 `.sqlite3`, or no extension. Existing `.sqlite` filename handling is unchanged.
 
+During discovery, backup progress shows the current stage and counts of
+directories visited, files seen, and SQLite header candidates checked. With
+`--json`, progress goes to standard error and the receipt goes to standard output.
+
 Database files under activated plugins' declared `backupResources` with
 `disposition: "include"` also receive managed snapshots. Workboard declares its
 existing store this way, so its PostgreSQL anchor selects a matched PostgreSQL

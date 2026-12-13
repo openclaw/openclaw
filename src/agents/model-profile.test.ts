@@ -151,7 +151,6 @@ describe("OpenClaw model profiles", () => {
         baseProfileId,
       );
     }
-    // The host wrapper accepts chat only; the portable resolver owns task applicability.
     const portable = prepareAgentProfileRegistryV2({
       schemaVersion: 2,
       profiles: [parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML), DEEPSEEK_V4_FLASH_MODEL_PROFILE],

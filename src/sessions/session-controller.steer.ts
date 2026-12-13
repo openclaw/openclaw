@@ -1,3 +1,4 @@
+import type { ChatSteerResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { bindWorkerToolPreparation } from "../agents/harness/host-private-capabilities.js";
 import {
   admitFollowupRunLifecycle,
@@ -20,6 +21,7 @@ import type {
 } from "./session-controller.contracts.js";
 import {
   beginSessionControllerSourceInjection,
+  notifySessionControllerInputSteering,
   retireSessionControllerInput,
 } from "./session-controller.mailbox-source.js";
 import { reserveSessionControllerSource } from "./session-controller.mailbox.js";
@@ -44,9 +46,7 @@ type SessionControllerSteerParams = {
 
 export type SessionControllerSteerResult =
   | { status: "accepted"; targetRunId?: string; result?: ReplyBackendQueueMessageResult }
-  /** Consumed without a confirmed commit; never replayable. */
   | { status: "indeterminate"; targetRunId?: string; errorMessage: string }
-  /** The input stays with the mailbox, or was retired by its own cancellation. */
   | {
       status: "rejected";
       reason:
@@ -59,9 +59,59 @@ export type SessionControllerSteerResult =
       errorMessage?: string;
     };
 
-/** Admits the input behind older reservations and injects it; custody settles on the native outcome. */
-export async function beginSessionControllerSteer(
+export function beginSessionControllerSteer(
   params: SessionControllerSteerParams,
+): Promise<ReplyMessageInjectionAttempt | undefined> {
+  return beginSessionControllerInputSteer(params, async (_attempt, outcome, finish) => {
+    await finish(outcome.status === "accepted" || outcome.status === "indeterminate");
+  });
+}
+
+export function beginSessionControllerQueuedSteer(
+  params: Omit<SessionControllerSteerParams, "retry" | "retryWithdrawnSteer">,
+): Promise<ReplyMessageInjectionAttempt | undefined> {
+  return beginSessionControllerInputSteer(
+    { ...params, retryWithdrawnSteer: true },
+    async (attempt, outcome, finish) => {
+      try {
+        await finalizeReplyMessageInjectionAttempt({
+          attempt,
+          target: params.target,
+          inboundAudio: params.options.inboundAudio,
+        });
+      } finally {
+        const input = params.input;
+        if (
+          outcome.status === "rejected" &&
+          !input.retirementRequested &&
+          !input.abortSignal.aborted
+        ) {
+          input.steerOutcome = { status: "queued", reason: queuedSteerRejectionReason(outcome) };
+        }
+        await finish(outcome.status === "accepted" || outcome.status === "indeterminate");
+        if (
+          outcome.status === "rejected" &&
+          input.phase === "waiting" &&
+          input.custody.enqueued &&
+          !input.injection &&
+          !input.claim &&
+          !input.retirementRequested &&
+          !input.abortSignal.aborted
+        ) {
+          notifySessionControllerInputSteering(input);
+        }
+      }
+    },
+  );
+}
+
+async function beginSessionControllerInputSteer(
+  params: SessionControllerSteerParams,
+  settle: (
+    attempt: ReplyMessageInjectionAttempt,
+    outcome: ReplyMessageInjectionOutcome,
+    finish: (consumed: boolean) => Promise<void>,
+  ) => Promise<void>,
 ): Promise<ReplyMessageInjectionAttempt | undefined> {
   const injection = beginSessionControllerSourceInjection(params.input, {
     retryWithdrawnSteer: params.retryWithdrawnSteer,
@@ -100,7 +150,6 @@ export async function beginSessionControllerSteer(
     attempt = await beginReplyMessageInjectionTarget(params.target, params.text, {
       ...params.options,
       queueIdentity,
-      // Deferred message preparation updates these facts on the caller's options.
       get toolAuthorityOverlay() {
         return params.options.toolAuthorityOverlay;
       },
@@ -121,7 +170,6 @@ export async function beginSessionControllerSteer(
     injection.finish(false);
     throw error;
   }
-  // Failed acknowledgement does not settle accepted native work.
   const acceptance = attempt.acceptance.then((accepted) => {
     injection.accepted(
       accepted,
@@ -150,12 +198,10 @@ export async function beginSessionControllerSteer(
       try {
         await acceptance;
       } catch (error) {
-        // The native outcome has now settled; an unknown ACK never permits replay.
         await finish(true);
         throw error;
       }
-      // The failure owner already retains ambiguous acceptance and releases proven withdrawal.
-      await finish(nativeOutcome.status === "accepted" || nativeOutcome.status === "indeterminate");
+      await settle(attempt, nativeOutcome, finish);
       if (nativeOutcome.status === "rejected" && nativeOutcome.errorMessage) {
         diagnosticLogger.warn("steering runtime rejected input", {
           sessionKey: params.input.mailbox.key,
@@ -168,13 +214,123 @@ export async function beginSessionControllerSteer(
       return nativeOutcome;
     },
     async (error: unknown) => {
-      // An exceptional result after handoff cannot prove that input was rejected.
       await finish(true);
       throw error;
     },
   );
   void outcome.catch(() => {});
   return { ...attempt, acceptance, outcome };
+}
+
+function queuedSteerRejectionReason(
+  outcome: Extract<ReplyMessageInjectionOutcome, { status: "rejected" }>,
+): NonNullable<SessionControllerInput["steerOutcome"]>["reason"] {
+  if (
+    outcome.reason === "no_active_run" ||
+    outcome.reason === "not_running" ||
+    outcome.reason === "stale_run" ||
+    outcome.runtimeReason === "session_ended" ||
+    outcome.runtimeReason === "session_handoff" ||
+    outcome.runtimeReason === "steering_closed"
+  ) {
+    return "target_ended";
+  }
+  switch (outcome.reason) {
+    case "tool_authority_mismatch":
+    case "requester_origin_mismatch":
+    case "collaborative_steering_disabled":
+    case "input_visibility_mismatch":
+    case "source_reply_delivery_mode_mismatch":
+    case "reply_expectation_mismatch":
+    case "task_suggestion_delivery_mode_mismatch":
+      return "incompatible";
+    default:
+      return "unavailable";
+  }
+}
+
+export async function sendSessionControllerSteer(
+  input: SessionControllerInput,
+  assertCurrent: () => void,
+): Promise<ChatSteerResult> {
+  assertCurrent();
+  if (input.abortSignal.aborted || input.retirementRequested || input.claim) {
+    return { status: "settled" };
+  }
+  const queued = (
+    reason: NonNullable<SessionControllerInput["steerOutcome"]>["reason"],
+  ): ChatSteerResult => {
+    if (input.abortSignal.aborted || input.retirementRequested || input.claim) {
+      return { status: "settled" };
+    }
+    const result = { status: "queued" as const, reason };
+    if (
+      input.phase === "waiting" &&
+      input.custody.enqueued &&
+      !input.injection &&
+      input.steerOutcome?.reason !== reason
+    ) {
+      input.steerOutcome = result;
+      notifySessionControllerInputSteering(input);
+    }
+    return result;
+  };
+  const steer = input.steer;
+  if (steer?.result) {
+    return steer.result;
+  }
+  if (input.injection) {
+    return input.injection.accepted ? { status: "accepted" } : queued("busy");
+  }
+  if (input.phase !== "waiting" || !input.custody.enqueued || input.withdrawalHolds) {
+    return queued("busy");
+  }
+  if (!steer) {
+    return queued("unavailable");
+  }
+  const active = input.mailbox.owner.active;
+  const target = captureReplyMessageInjectionTarget(active);
+  if (!target) {
+    return queued(active ? "unavailable" : "no_active_run");
+  }
+  input.steerOutcome = undefined;
+  let settlement: ReplyMessageInjectionAttempt["outcome"] | undefined;
+  let admitted = false;
+  steer.result = (async (): Promise<ChatSteerResult> => {
+    const attempt = await steer.retry(target, () => {
+      if (!admitted) {
+        assertCurrent();
+      }
+    });
+    if (!attempt) {
+      return queued("unavailable");
+    }
+    if ("status" in attempt) {
+      return queued(attempt.reason);
+    }
+    settlement = attempt.outcome;
+    if (await attempt.acceptance) {
+      admitted = true;
+      return { status: "accepted" };
+    }
+    const outcome = await settlement;
+    if (outcome.status === "failed") {
+      throw outcome.error;
+    }
+    return outcome.status === "rejected"
+      ? queued(queuedSteerRejectionReason(outcome))
+      : { status: "accepted" };
+  })().finally(() => {
+    const clearResult = () => {
+      steer.result = undefined;
+    };
+    if (settlement) {
+      void settlement.then(clearResult, clearResult);
+    } else {
+      clearResult();
+    }
+  });
+  return steer.result;
 }
 
 function resolvePendingSteerControl(input: SessionControllerInput) {
@@ -194,7 +350,6 @@ function resolvePendingSteerControl(input: SessionControllerInput) {
     : undefined;
 }
 
-/** Projects the captured execution's capability; never substitutes the session's next run. */
 export function readSessionControllerSteerNow(
   input: SessionControllerInput,
 ): ReplySteerNowState | undefined {
@@ -208,7 +363,6 @@ export function readSessionControllerSteerNow(
     : undefined;
 }
 
-/** Re-admit a withdrawn input before interruption; every caller retains current write authority. */
 export async function sendSessionControllerSteerNow(
   input: SessionControllerInput,
   assertCurrent: () => void = () => {},
@@ -264,11 +418,9 @@ export async function sendSessionControllerSteerNow(
   return interrupt();
 }
 
-/** Steers once into the exact target (default: the input owner's current turn); authority failures throw. */
 export async function submitSessionControllerSteer(
   params: Omit<SessionControllerSteerParams, "target"> & {
     target?: ReplyMessageInjectionTarget;
-    /** Status-only and completion inputs cannot abort the target when its commit is unconfirmed. */
     abortOnUnconfirmedTranscript?: false;
   },
 ): Promise<SessionControllerSteerResult> {
@@ -300,12 +452,6 @@ export async function submitSessionControllerSteer(
   return { status: "accepted", targetRunId, result: undefined };
 }
 
-/**
- * Steers in-process input into one exact operation through a steer input reserved on
- * that operation's own mailbox. Target capture and reservation happen synchronously,
- * before the first await. The reservation never outlives the call: a refused steer is
- * retired, never queued as a later turn.
- */
 export async function steerSessionControllerOperation(params: {
   operation: ReplyOperation | undefined;
   text: string;

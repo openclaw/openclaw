@@ -26,7 +26,6 @@ export {
   type ControlUiCatalogSharePathMatch,
 } from "./share.js";
 
-// Control UI session URL grammar shared by browser and plugin consumers.
 export type ControlUiSessionNamespace = "chat" | "dashboard";
 
 export const SESSION_UUID_SUFFIX_RE =
@@ -48,9 +47,6 @@ function encodePathSegment(segment: string): string {
   if (segment === "..") {
     return "~dotdot";
   }
-  // encodeURIComponent leaves "." alone, so a key segment like "release.js" would
-  // reach the server looking like a static asset request and never hit the SPA.
-  // pathForWorkboardBoard escapes dots for the same reason.
   const encoded = encodeURIComponent(segment).replaceAll(".", "%2E");
   return encoded.startsWith("~") ? `~${encoded}` : encoded;
 }
@@ -87,8 +83,6 @@ export function buildControlUiSessionPath(params: {
   if (segments.some((segment) => !segment)) {
     return null;
   }
-  // Incognito is excluded from discovery, so its URLs must retain the exact key.
-  // Qualified global keys are literal sessions, distinct from the unqualified home sentinel.
   if (params.exactKey || isIncognitoSessionKey(rawKey) || normalizedRest === "global") {
     const segment = segments[0] ?? "";
     return segments.length === 1 &&

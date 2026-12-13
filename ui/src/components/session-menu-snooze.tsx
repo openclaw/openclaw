@@ -48,12 +48,10 @@ export function useSessionSnoozeEntries(
     if (!popover?.overlay.open) {
       return false;
     }
-    // Let the browser visit native date/time segments; focus guards own only the dialog edges.
     if (event.key === "Tab") {
       event.stopPropagation();
       return true;
     }
-    // The nested popover, not the parent menu, owns Escape and form key input.
     popover.overlay.keydown(event);
     return true;
   };

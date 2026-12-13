@@ -22,7 +22,6 @@ afterEach(() => vi.restoreAllMocks());
 it.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
   "confirms process-group retirement completed before the deadline while the Node host was blocked",
   async ({ signal }) => {
-    // Native custody has no independent reaper to exercise while this host is blocked.
     mockProcessPlatform("darwin");
     const root = tempDirs.make("openclaw-retirement-dispatch-");
     const input = path.join(root, "observe.json");
@@ -110,7 +109,6 @@ it.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
             writeFileSync(`${input}.tmp`, JSON.stringify({ anchorPid, ackAt }));
             renameSync(`${input}.tmp`, input);
             delivered.push("ack-flushed");
-            // Stall only after kernel acceptance; the independent observer keeps running.
             Atomics.wait(
               new Int32Array(new SharedArrayBuffer(4)),
               0,

@@ -32,7 +32,6 @@ function inspectAuthPath(pathname: string): "present" | "missing" | "unreadable"
     }
   }
 
-  // Accept ENOENT only when no broken symlink or non-directory ancestor masks the source.
   let ancestor = path.dirname(pathname);
   while (true) {
     try {

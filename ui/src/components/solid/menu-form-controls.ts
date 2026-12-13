@@ -2,11 +2,9 @@ import { focusProgrammatically } from "../../lib/programmatic-focus.ts";
 import type { Overlay } from "../overlay-lifecycle.ts";
 import { containsComposed } from "../overlay-registry.ts";
 
-// Embedded menu triggers opt in explicitly; submenu items keep their native roving focus.
 export const MENU_FORM_CONTROL_SELECTOR =
   ':is(input, textarea, select, [data-form-control], button, a[href]):not([role^="menuitem"]):not([aria-haspopup="menu"]:not([data-form-control]))';
 
-/** A nested open surface handles its own input, including across a shadow root. */
 export function ownsMenuTarget(
   overlay: Overlay,
   target: HTMLElement,

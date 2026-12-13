@@ -194,7 +194,6 @@ describe("runSetupModelAuthStep", () => {
     await result.persistAuthProfiles();
     expect(utility.persistAuthProfiles).toHaveBeenCalledOnce();
     expect(agent.persistAuthProfiles).toHaveBeenCalledOnce();
-    // Live verification renames the selected credential before saving it.
     const verificationProfile = { ...agentProfile, profileId: "anthropic:setup-test" };
     await result.persistAuthProfiles([verificationProfile]);
     expect(agent.persistAuthProfiles).toHaveBeenLastCalledWith([verificationProfile]);

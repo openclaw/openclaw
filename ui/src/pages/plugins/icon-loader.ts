@@ -19,8 +19,6 @@ export type PluginIconFetchContext = Omit<FetchProxiedIconParams, "signal">;
 
 function cancelUnreadResponseBody(response: Response): void {
   if (!response.bodyUsed) {
-    // Cancellation is best-effort cleanup; a stalled stream must not block
-    // auth fallback or completion of the rejected icon request.
     void response.body?.cancel().catch(() => undefined);
   }
 }
@@ -49,8 +47,6 @@ export async function fetchProxiedIconBlobUrl(
       signal: params.signal,
     });
     if (!response.ok) {
-      // Retry and rejection paths never consume the stream. Release it without
-      // delaying the auth fallback or the rejected icon result.
       cancelUnreadResponseBody(response);
       if (response.status === 401 || response.status === 403) {
         continue;
@@ -114,7 +110,6 @@ export function fetchLinkFaviconBlobUrl(
 
 export type PluginThemeArtworkFetchParams = {
   url: string;
-  /** Canvas backgrounds are raster images; every other theme artwork kind is SVG. */
   background?: boolean;
 } & Partial<FetchProxiedIconParams>;
 

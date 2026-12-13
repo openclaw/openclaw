@@ -13,7 +13,6 @@ import type {
 
 const require = createRequire(import.meta.url);
 const sqlite: typeof NativeSqlite = require("node:sqlite");
-// Do not create SQLite's ESM facade before replacing its native export.
 const { DatabaseSync, StatementSync, constants } = sqlite;
 type DatabaseSync = NativeSqlite.DatabaseSync;
 type StatementSync = NativeSqlite.StatementSync;
@@ -46,11 +45,6 @@ export type SqliteMigrationObserver = {
   dispose(): void;
 };
 
-/** Install before opening production handles or registering logical authorizers.
- * Native SQLite has no getter for a previously installed authorizer.
- * Qualify native named exports before loading a real source chain.
- * Migration subprocess/worker creation is rejected except within owner integrity.
- */
 export function installSqliteMigrationObserver(): SqliteMigrationObserver {
   if (installed) {
     throw new Error("SQLite migration observer is already installed");
@@ -66,10 +60,8 @@ export function installSqliteMigrationObserver(): SqliteMigrationObserver {
   const failures = new WeakMap<object, SqliteMigrationObservation>();
   let disposed = false;
   let retained = 0;
-  // A bounded receipt must fail setup, never silently become partial evidence.
   const limit = 200_000;
   const nativePrepare = Reflect.get(DatabaseSync.prototype, "prepare") as DatabaseSync["prepare"];
-  // Catalog queries use the checked zero-binding overload, not the named-bind overload.
   const nativeAll: (this: StatementSync) => ReturnType<StatementSync["all"]> = Reflect.get(
     StatementSync.prototype,
     "all",
@@ -134,10 +126,7 @@ export function installSqliteMigrationObserver(): SqliteMigrationObserver {
     if (state.installed) {
       return;
     }
-    // Never use db.setAuthorizer: production's instance setter controls admission.
     nativeSetAuthorizer.call(state.db, (action, argument1, argument2, schema, triggerOrView) => {
-      // Recording cannot throw through SQLite's C callback. Logical callbacks keep
-      // their native return/throw semantics, including during our catalog reads.
       try {
         const frame = state.frames.at(-1);
         if (frame && !frame.instrumentation) {
@@ -195,7 +184,6 @@ export function installSqliteMigrationObserver(): SqliteMigrationObserver {
         const rows = (sql: string) => nativeAll.call(nativePrepare.call(state.db, sql));
         const databases = rows("PRAGMA database_list");
         const schemas = databases.map((row) => text(row.name));
-        // TEMP exists even before it appears in database_list.
         if (!schemas.includes("temp")) {
           schemas.push("temp");
         }
@@ -306,7 +294,6 @@ export function installSqliteMigrationObserver(): SqliteMigrationObserver {
     try {
       return withFrame(state, frame, run);
     } finally {
-      // Direct schema-cookie/catalog edits must not make stale facts look settled.
       const editsCatalog = (entry: SqliteAuthorization) =>
         (entry.action === constants.SQLITE_PRAGMA &&
           entry.argument2 !== null &&
@@ -323,8 +310,6 @@ export function installSqliteMigrationObserver(): SqliteMigrationObserver {
       if (record) {
         record.after = catalog(state);
       }
-      // A successful live reprepare becomes the next execution's provenance too.
-      // Keep the original intentions as well: failed recompiles cannot erase them.
       const additions = frame.authorizations.filter(
         (entry) =>
           !item.authorizations.some(
@@ -481,7 +466,6 @@ export function installSqliteMigrationObserver(): SqliteMigrationObserver {
         }
         const state = connection(this);
         if (!state.installed) {
-          // Preserve native validation before storing the logical callback.
           const result = nativeSetAuthorizer.call(this, callback);
           state.logical = callback;
           return result;
@@ -491,8 +475,6 @@ export function installSqliteMigrationObserver(): SqliteMigrationObserver {
         }
         const previous = state.logical;
         state.logical = callback;
-        // The composite remains nonnull on logical null; cache-expiry parity is
-        // intentionally not claimed for that transition.
         state.installed = false;
         try {
           arm(state);
@@ -519,9 +501,7 @@ export function installSqliteMigrationObserver(): SqliteMigrationObserver {
           let sql = args[0];
           try {
             sql = statement.sourceSQL;
-          } catch {
-            // Empty native statements defer their error until execution.
-          }
+          } catch {}
           prepared.set(statement, { connection: state, sql, authorizations: frame.authorizations });
         }
         checkFaults();
@@ -560,7 +540,6 @@ export function installSqliteMigrationObserver(): SqliteMigrationObserver {
             return Reflect.apply(original, this, args);
           }
           if (method === "iterate") {
-            // Binding is not execution; the shared iterator next wrapper steps it.
             const rows = Reflect.apply(original, this, args);
             iterators.set(rows, item);
             return rows;
@@ -569,8 +548,6 @@ export function installSqliteMigrationObserver(): SqliteMigrationObserver {
         },
       );
     }
-    // Discover native prototypes without depending on unexported constructors.
-    // These saved native calls occur before any observed chain.
     const scratch = new DatabaseSync(":memory:");
     try {
       const statement = nativePrepare.call(scratch, "SELECT 1");
@@ -618,7 +595,6 @@ export function installSqliteMigrationObserver(): SqliteMigrationObserver {
           unsupported("createTagStore");
         }
         const tags = createTags.apply(this, args);
-        // Native tag stores have per-store prototypes, unlike ordinary statements.
         guardMethods(Object.getPrototypeOf(tags), ["all", "get", "run", "iterate"]);
         return tags;
       },
@@ -644,7 +620,6 @@ export function installSqliteMigrationObserver(): SqliteMigrationObserver {
   }
   return {
     async qualifyNativeBindings() {
-      // Loading-boundary test: this must create the real facade, never a rewritten binding.
       const named = await import("node:sqlite");
       if (
         named.backup !== sqlite.backup ||
@@ -682,7 +657,6 @@ export function installSqliteMigrationObserver(): SqliteMigrationObserver {
           for (const fault of faults) {
             fail(fault);
           }
-          // Rethrow even undefined/null/false. Never turn a falsey rejection into success.
           if ((typeof error === "object" && error !== null) || typeof error === "function") {
             failures.set(error, observation);
           }
