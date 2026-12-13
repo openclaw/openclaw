@@ -166,5 +166,6 @@ export function preserveCollectedSubagentCompletions<T>(message: T): T {
     ...(completions.length ? { subagentCompletions: completions } : {}),
     ...(errors ? { subagentCollectionErrors: errors } : {}),
   };
+  // SAFETY: the record is the caller's message; adding facts keeps its shape.
   return preserved as T;
 }
