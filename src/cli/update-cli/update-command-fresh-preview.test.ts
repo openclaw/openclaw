@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { Command } from "commander";
@@ -9,6 +10,7 @@ import { createManagedHandoffLeaseStore } from "../../infra/update-managed-servi
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { markForwarding } from "../../update/attach-launcher.js";
+import * as installationIdentity from "../../update/installation-identity.js";
 import { resolvePrefix } from "../../update/store.js";
 import { waitForCliSignalExit } from "../signal-exit-barrier.js";
 import { invokeUpdateCli } from "../update-cli-invocation.test-support.js";
@@ -126,6 +128,28 @@ describe("update command admission with fresh state", () => {
     expectJson({ ...externalPreview, mode: "unknown", currentVersion: "2026.9.3" });
     expectFreshStatePreserved(fixture);
   });
+
+  it.each(["2026.12.9-beta.1", null] as const)(
+    "uses the serving Gateway version for supervised Git release-pin previews (%s)",
+    async (servingVersion) => {
+      execFileSync("git", ["init", "--quiet", "--initial-branch=main", fixture.root]);
+      vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
+        root: fixture.root,
+        version: servingVersion,
+      });
+      await runExternalDryRun({ tag: "v2026.12.7" });
+      expectJson({
+        ...externalPreview,
+        installKind: "git",
+        mode: "git",
+        switchToGit: false,
+        switchToPackage: false,
+        restart: false,
+        currentVersion: servingVersion,
+      });
+      expect(fs.existsSync(fixture.databasePath)).toBe(false);
+    },
+  );
 
   it("stops package-manager probes when an external preview is interrupted", async () => {
     writeStoredChannel("dev");

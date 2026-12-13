@@ -81,6 +81,7 @@ type UpdateDryRunFailure = {
 async function externalSupervisorPreview(
   prepared: Awaited<ReturnType<typeof prepareUpdateCommand>>,
   env: NodeJS.ProcessEnv,
+  opts: UpdateCommandOptions,
 ) {
   const { discoveredRoot: root, installKind, timeoutMs, nodeSecurityWarning } = prepared;
   const signal = resolveCommandProcessSignal();
@@ -106,7 +107,19 @@ async function externalSupervisorPreview(
   if (signal?.aborted) {
     return undefined;
   }
-  const currentVersion = await readPackageVersion(root);
+  const releaseTag =
+    installKind === "git"
+      ? (await import("../../update/target.js")).resolveGitReleaseTag(opts)
+      : undefined;
+  const serving = releaseTag ? await readGitPinInstallation(root, env) : null;
+  if (signal?.aborted) {
+    return undefined;
+  }
+  const currentVersion = releaseTag
+    ? serving
+      ? serving.version
+      : VERSION
+    : await readPackageVersion(root);
   if (signal?.aborted) {
     return undefined;
   }
@@ -135,7 +148,7 @@ async function externalSupervisorPreview(
       ...(nodeSecurityWarning ? [`SECURITY WARNING: ${nodeSecurityWarning}`] : []),
     ],
   };
-  return { preview, releaseTag: undefined, canReadHistory: false };
+  return { preview, releaseTag, canReadHistory: false };
 }
 
 async function plannedUpdatePreview(params: {
@@ -338,7 +351,7 @@ export async function renderUpdateDryRun(
   const result =
     "target" in params
       ? await plannedUpdatePreview(params)
-      : await externalSupervisorPreview(params.prepared, params.env);
+      : await externalSupervisorPreview(params.prepared, params.env, opts);
   if (result) {
     const { preview } = result;
     const planned = "runId" in preview;
