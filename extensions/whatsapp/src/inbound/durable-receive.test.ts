@@ -296,6 +296,7 @@ describe("WhatsApp durable receive", () => {
         ...createTestWebInboundMessage({
           event: { id: target ?? id, isEdit: Boolean(target), timestamp: timestamps.get(id) ?? 1 },
           payload: { body: id, channelStructuredContext: id === "revision" ? [ad] : undefined },
+          platform: { sender: { jid: "111@s.whatsapp.net" } },
           wasMentioned: !target,
           admission: { conversation: { kind: "group", id: JID } },
         }),
