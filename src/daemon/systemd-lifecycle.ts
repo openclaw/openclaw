@@ -193,7 +193,9 @@ export async function uninstallLegacySystemdUnits({
         }
       }
       await fs.unlink(`${unit.unitPath}.bak`).catch(ignoreMissingPath);
-      stdout.write(`${formatLine("Removed legacy systemd service backup", `${unit.unitPath}.bak`)}\n`);
+      stdout.write(
+        `${formatLine("Removed legacy systemd service backup", `${unit.unitPath}.bak`)}\n`,
+      );
       continue;
     }
     if (systemctlAvailable) {

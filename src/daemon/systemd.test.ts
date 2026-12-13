@@ -1926,24 +1926,27 @@ describe("isSystemUnitActiveAndEnabled", () => {
 });
 
 describe("uninstallLegacySystemdUnits", () => {
-  it.each([true, false])("preserves a same-name non-Gateway with definition present: %s", async (present) => {
-    const env = { HOME: tempDirs.make("openclaw-foreign-unit-") };
-    const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
-    const definition = "[Service]\nExecStart=/usr/bin/sleep infinity\n";
-    const backup = present ? legacyGatewayUnit("2026.6.35") : definition;
-    if (present) {
-      await writeUnit(unitPath, definition);
-    }
-    await writeUnit(`${unitPath}.bak`, backup);
-    execFileMock.mockResolvedValue(nativeExit("enabled"));
+  it.each([true, false])(
+    "preserves a same-name non-Gateway with definition present: %s",
+    async (present) => {
+      const env = { HOME: tempDirs.make("openclaw-foreign-unit-") };
+      const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+      const definition = "[Service]\nExecStart=/usr/bin/sleep infinity\n";
+      const backup = present ? legacyGatewayUnit("2026.6.35") : definition;
+      if (present) {
+        await writeUnit(unitPath, definition);
+      }
+      await writeUnit(`${unitPath}.bak`, backup);
+      execFileMock.mockResolvedValue(nativeExit("enabled"));
 
-    await expect(
-      uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
-    ).resolves.toEqual([]);
+      await expect(
+        uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+      ).resolves.toEqual([]);
 
-    await expectFiles({ [unitPath]: present ? definition : null, [`${unitPath}.bak`]: backup });
-    expect(execFileMock).not.toHaveBeenCalled();
-  });
+      await expectFiles({ [unitPath]: present ? definition : null, [`${unitPath}.bak`]: backup });
+      expect(execFileMock).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ["", "EACCES"],
