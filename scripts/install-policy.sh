@@ -404,6 +404,18 @@ probe_git_remote_ref() {
     done
 }
 
+select_git_install_revision() {
+    local repo_dir="$1" ref="$2" revision="$3"
+    if [[ -n "${4:-}" ]]; then
+        local commit
+        commit="$(git -C "$repo_dir" rev-parse --verify "${revision}^{commit}")" || return 1
+        update_running_git_gateway "$4" "$5" "$commit" || return 1
+    fi
+    if [[ "$ref" != main ]]; then
+        installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "$revision"
+    fi
+}
+
 checkout_git_openclaw_ref() {
     local repo_dir="$1" ref="$2"
     local original_head="" original_status="" branch_worktree=""
@@ -426,7 +438,7 @@ checkout_git_openclaw_ref() {
             installer_error "Requested git version is not a commit: ${ref}"
             return 1
         fi
-        installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "$ref"
+        select_git_install_revision "$repo_dir" "$ref" "$ref" "${3:-}" "${4:-}" || return 1
         GIT_REF_KIND="immutable"
         return 0
     fi
@@ -458,6 +470,7 @@ checkout_git_openclaw_ref() {
                 return 1
             fi
         fi
+        select_git_install_revision "$repo_dir" "$ref" HEAD "${3:-}" "${4:-}" || return 1
         GIT_REF_KIND="moving"
         return 0
     fi
@@ -474,7 +487,7 @@ checkout_git_openclaw_ref() {
         if remote_refs="$(probe_git_remote_ref "$repo_dir" "refs/${namespace}/${ref}")"; then
             if [[ "$namespace" == "heads" ]]; then
                 installer_step "Fetching requested version" git -C "$repo_dir" fetch --no-tags origin "refs/heads/${ref}:refs/remotes/origin/${ref}"
-                installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "refs/remotes/origin/$ref"
+                select_git_install_revision "$repo_dir" "$ref" "refs/remotes/origin/$ref" "${3:-}" "${4:-}" || return 1
                 GIT_REF_KIND="moving"
             else
                 local tag_depth="" tag_commit=""
@@ -490,7 +503,7 @@ checkout_git_openclaw_ref() {
                     installer_error "Requested git version is not a commit: ${ref}"
                     return 1
                 fi
-                installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "refs/tags/${ref}"
+                select_git_install_revision "$repo_dir" "$ref" "refs/tags/${ref}" "${3:-}" "${4:-}" || return 1
                 GIT_REF_KIND="immutable"
             fi
             return 0
@@ -539,9 +552,6 @@ activate_git_checkout_cli() {
     if ! OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 "$node_bin" "$repo_dir/dist/entry.js" --version >/dev/null 2>&1; then
         installer_error "Git replacement failed CLI verification"
         return 1
-    fi
-    if [[ -n "${3:-}" ]]; then
-        update_running_git_gateway "$node_bin" "$repo_dir" "$3" || return 1
     fi
     rm -f "$repo_dir/.openclaw-launcher" || return $?
     if [[ -d "$repo_dir/.git" ]]; then

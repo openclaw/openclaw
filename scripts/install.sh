@@ -3100,7 +3100,7 @@ publish_executable_wrapper() {
 }
 
 install_openclaw_from_git() {
-    local repo_dir="$1" wrapper_node="" wrapper_entry="" ref_bin="" launcher=""
+    local repo_dir="$1" wrapper_node="" wrapper_entry="" ref_bin="" service_node="" launcher=""
     local repo_url="https://github.com/openclaw/openclaw.git"
 
     mkdir -p "$(dirname "$repo_dir")"
@@ -3139,7 +3139,9 @@ install_openclaw_from_git() {
             ui_error "Could not safely update the running Gateway. Check openclaw update status before reinstalling."
             return 1
         elif [[ "${gateway_before_install:-}" == "running-release "* ]]; then
-            if ! launcher="$(resolve_running_git_launcher "$wrapper_node" "${gateway_before_install#running-release }" < "$gateway_status_before")"; then
+            if ! { IFS= read -r -d '' service_node && IFS= read -r -d '' launcher; } < <(
+                resolve_running_git_launcher "$wrapper_node" "${gateway_before_install#running-release }" < "$gateway_status_before"
+            ); then
                 ui_error "Could not verify how the running Gateway starts. Check openclaw gateway status --deep."
                 return 1
             fi
@@ -3153,7 +3155,7 @@ install_openclaw_from_git() {
     classify_git_install_checkout "$repo_dir" "$git_ref" || return 1
     if [[ -z "$GIT_REF_KIND" ]]; then
         ui_info "Using git ref: ${git_ref}"
-        checkout_git_openclaw_ref "$repo_dir" "$git_ref"
+        checkout_git_openclaw_ref "$repo_dir" "$git_ref" "$service_node" "$launcher"
     elif [[ "${gateway_before_install:-}" == running-release ]]; then
         ui_error "The checkout has local changes. Save them before reinstalling the running Gateway."
         return 1
@@ -3197,7 +3199,7 @@ install_openclaw_from_git() {
         ui_error "Node.js runtime not found after build"
         return 1
     fi
-    activate_git_checkout_cli "$node_bin" "$repo_dir" "$launcher" || return 1
+    activate_git_checkout_cli "$node_bin" "$repo_dir" || return 1
     printf -v node_bin_quoted "%q" "$node_bin"
     printf -v entry_path_quoted "%q" "${repo_dir}/dist/entry.js"
 
@@ -3214,21 +3216,22 @@ resolve_running_git_launcher() {
     cd "$2" || return 1
     "$1" --import tsx --input-type=module -e '
 import fs from "node:fs";
-import { resolveServiceEntrypointIndex } from "./src/daemon/service-layout.ts";
+import path from "node:path";
+import { resolveManagedServiceNodeRunner, resolveServiceEntrypointIndex } from "./src/daemon/service-layout.ts";
 import { isManagedReleaseLauncher } from "./src/update/launcher.ts";
 const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
+const runtime = resolveManagedServiceNodeRunner(service.command);
 const args = service.command.programArguments;
 const entry = args[resolveServiceEntrypointIndex(args)];
-if (!entry || !(await isManagedReleaseLauncher(entry, process.env))) process.exit(1);
-process.stdout.write(entry);
+if (!runtime || !path.isAbsolute(runtime) || !entry || !(await isManagedReleaseLauncher(entry, process.env))) process.exit(1);
+process.stdout.write(runtime + "\0" + entry + "\0");
 '
 }
 
 update_running_git_gateway() {
-    local node_bin="$1" repo_dir="$2" launcher="$3" commit
-    commit="$(git -C "$repo_dir" rev-parse HEAD)" || return 1
+    local node_bin="$1" launcher="$2" commit="$3"
     run_quiet_step "Updating the running Gateway" "$node_bin" "$launcher" update --sha "$commit" --yes || return 1
-    run_quiet_step "Checking the running Gateway" verify_gateway_release "$HOME/.local/bin/openclaw" "{\"commit\":\"$commit\"}"
+    run_quiet_step "Checking the running Gateway" verify_gateway_release "$HOME/.local/bin/openclaw" "{\"commit\":\"$commit\"}" "" "$node_bin"
 }
 
 
@@ -3562,7 +3565,7 @@ gateway_verification_profile_arg() {
 }
 
 verify_gateway_release() {
-    local runtime=node status
+    local runtime="${4:-node}" status
     if [[ "$INSTALL_RUNTIME" == bun ]]; then runtime="$BUN_PATH"; fi
     if ! status="$("$1" gateway status --deep --require-rpc --json)"; then
         [[ -z "$status" ]] || printf '%s\n' "$status" >&2

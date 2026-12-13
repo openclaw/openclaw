@@ -40,10 +40,10 @@ The next `openclaw update` reattaches the source checkout to that launcher befor
 publishing its trial, while preserving the selected release as the rollback target.
 
 On macOS, when the last successful update switched the running Gateway from
-this checkout to a Git release, `install.sh` asks the release updater to serve
-the exact commit it rebuilt. The previous release remains available for
-rollback. The installer checks the running build before replacing the terminal
-command. The update needs a Git upstream. If the last update switched between
+this checkout to a Git release, `install.sh` uses the service's Node runtime
+to update the Gateway to the requested commit. The previous release remains
+available for rollback. The installer checks the running build before rebuilding
+the terminal CLI. The update needs a Git upstream. If the last update switched between
 two releases, the installer cannot verify which checkout owns the Gateway.
 It leaves the service alone. Run `openclaw update status` from the active
 installation and use `openclaw update` there.

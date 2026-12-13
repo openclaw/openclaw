@@ -3316,7 +3316,7 @@ esac
     expect(existsSync(`${openclawBin}.diagnostic-only`)).toBe(false);
   });
 
-  it("updates a running Git release to the rebuilt commit and checks the serving build", () => {
+  it("updates a running Git release before replacing the CLI and checks the serving build", () => {
     const result = runInstallShell(`
       source "${SCRIPT_PATH}"
       export OPENCLAW_STATE_DIR="$(cd "$HOME" && pwd -P)/state"
@@ -3329,6 +3329,7 @@ esac
       git -C "$repo" worktree add -q --detach "$release"
       git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit --allow-empty -qm target
       OPENCLAW_VERSION="$(git -C "$repo" rev-parse HEAD)"
+      git -C "$repo" checkout -q --detach HEAD^
       ln -s "$release" "$prefix/openclaw"
       trial() { printf '{"v":2,"phase":"committed","target":"releases/selected/openclaw","previous":"%s"}' "$1" > "$prefix/releases/.trial"; }
       trial "$repo"
@@ -3339,13 +3340,17 @@ esac
 const root = process.env.release, fs = require("node:fs");
 const [command, flag, commit] = process.argv.slice(2);
 if (command === "update" && flag === "--sha") {
+  if (process.argv0 !== process.env.serviceNode) throw Error("Wrong service runtime");
+  if (process.env.refuse) process.exit(1);
   fs.writeFileSync(root + "/dist/build-info.json", JSON.stringify({commit, buildId:"selected"}));
 } else {
   const service = {loaded:true, runtime:{status:"running"}, layout:{packageRootReal:root},
-    command:{programArguments:[process.execPath, process.env.OPENCLAW_STATE_DIR+"/git-install/openclaw-launcher.mjs", "gateway"]}};
+    command:{programArguments:[process.env.serviceNode, process.env.OPENCLAW_STATE_DIR+"/git-install/openclaw-launcher.mjs", "gateway"]}};
   console.log(JSON.stringify({service, rpc:{ok:true,server:{buildId:process.env.serving || "selected"}}}));
 }
 JS
+      export serviceNode="$HOME/node"
+      ln -s "$(type -P node)" "$serviceNode"
       ln -s "$(type -P node)" "$HOME/pinned node"
       printf '#!/usr/bin/env bash\\nset -euo pipefail\\nexec %q %q "$@"\\n' "$HOME/pinned node" "$launcher" > "$HOME/.local/bin/openclaw"
       chmod +x "$HOME/.local/bin/openclaw"
@@ -3360,6 +3365,11 @@ JS
         (OPENCLAW_VERSION=latest install_openclaw_from_git "$repo") && exit 1
         exit 0
       )
+      set +e
+      (set -e; export refuse=1; install_openclaw_from_git "$repo")
+      rejected=$?
+      set -e
+      [[ "$rejected" != 0 && ! -d "$repo/dist" && "$(git -C "$repo" rev-parse HEAD)" != "$OPENCLAW_VERSION" ]] || { echo "Rejected update replaced the CLI"; exit 1; }
       install_openclaw_from_git "$repo"
       grep -F "$OPENCLAW_VERSION" "$release/dist/build-info.json" || { echo "Still serving the old revision"; exit 1; }
       serving=old verify_gateway_release "$launcher" "{\\"commit\\":\\"$OPENCLAW_VERSION\\"}" && exit 1
