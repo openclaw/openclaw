@@ -417,7 +417,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
           );
         }
         if (tools.length === 0) {
-          expect(listed.map((tool) => tool.name)).toEqual([alias]);
+          expect(listed.map((item) => item.name)).toEqual([alias]);
         }
         await assertCalls(
           listed,
