@@ -285,21 +285,21 @@ describe("cron store", () => {
     expect(retained()).toEqual(before);
   });
 
+  function runtimeUpdate(includeLastRun: boolean) {
+    const first = makeStore("job-1", true);
+    const second = structuredClone(first);
+    const job = second.jobs[0];
+    job.updatedAtMs += 60_000;
+    job.state.nextRunAtMs = job.createdAtMs + 60_000;
+    if (includeLastRun) {
+      job.state.lastRunAtMs = job.createdAtMs + 30_000;
+    }
+    return { first, second };
+  }
+
   it("persists runtime-only state churn in SQLite", async () => {
     const store = await makeStorePath();
-    const first = makeStore("job-1", true);
-    const second: CronStoreFile = {
-      ...first,
-      jobs: first.jobs.map((job) => ({
-        ...job,
-        updatedAtMs: job.updatedAtMs + 60_000,
-        state: {
-          ...job.state,
-          nextRunAtMs: job.createdAtMs + 60_000,
-          lastRunAtMs: job.createdAtMs + 30_000,
-        },
-      })),
-    };
+    const { first, second } = runtimeUpdate(true);
 
     await saveCronStore(store.storePath, first);
     await saveCronStore(store.storePath, second);
@@ -606,18 +606,7 @@ describe("cron store", () => {
   it("keeps custom store paths separated by SQLite store key", async () => {
     const store = await makeStorePath();
     const storePath = store.storePath.replace(/\.json$/, "");
-    const first = makeStore("job-1", true);
-    const second: CronStoreFile = {
-      ...first,
-      jobs: first.jobs.map((job) => ({
-        ...job,
-        updatedAtMs: job.updatedAtMs + 60_000,
-        state: {
-          ...job.state,
-          nextRunAtMs: job.createdAtMs + 60_000,
-        },
-      })),
-    };
+    const { first, second } = runtimeUpdate(false);
 
     await saveCronStore(storePath, first);
     await saveCronStore(storePath, second);
