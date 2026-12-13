@@ -7,7 +7,6 @@ import { immutableSubagentRun } from "./subagent-registry-memory.js";
 import { isCanonicalSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
-/** Restore publishes only after the streamed snapshot and its reader have settled. */
 export async function readAllSubagentRunsInWorker(
   context: OpenClawStateWorkerContext,
 ): Promise<Map<string, SubagentRunRecord>> {
@@ -42,10 +41,8 @@ export async function readAllSubagentRunsInWorker(
   if (reply && (!reply.ok || reply.type !== "subagents.restore" || reply.count !== runs.size)) {
     throw new Error("Subagent restore did not settle its complete registry snapshot");
   }
-  // Preserve SQLite's created_at/run_id order without sorting retained bodies in SQLite.
   order.sort((a, b) => a[1] - b[1] || Buffer.compare(Buffer.from(a[0]), Buffer.from(b[0])));
   const restored = new Map(order.map(([runId]) => [runId, runs.get(runId)!]));
-  // Publication rechecks its revision after this preparation and installs rows atomically.
   await yieldToEventLoop();
   return restored;
 }

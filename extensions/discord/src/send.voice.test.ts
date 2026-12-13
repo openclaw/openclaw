@@ -1,4 +1,3 @@
-// Discord tests cover send.voice plugin behavior.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";

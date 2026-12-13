@@ -261,7 +261,6 @@ describe("subagent completion rejection ownership", () => {
       h.completeSubagentRun
         .mockImplementationOnce(async (request) => {
           expect(request.settleYielded).toBe(true);
-          // The controller reports its immutable postimage before running terminal effects.
           published = {
             ...h.entry,
             pauseReason: undefined,
@@ -304,7 +303,6 @@ describe("subagent completion rejection ownership", () => {
       } else if (change === "killed") {
         current.killIntent = { requestedAt: 2, reason: "stop" };
       } else if (change === "new-terminal") {
-        // Retain outcome and runtime owner: the execution boundary itself changed.
         current.execution = { ...published.execution, startedAt: 2, endedAt: 3 };
       } else if (change === "replacement") {
         h.runs.set(h.entry.runId, { ...published });

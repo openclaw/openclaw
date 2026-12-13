@@ -61,7 +61,6 @@ function isNostrProfile(value: unknown): value is NostrProfile {
   );
 }
 
-/** Form identity settles synchronously; rendering consumes this plugin-owned state. */
 export function createProfileController(
   context: ControlUiChannelSettingsContext,
   notify: () => void,
@@ -83,7 +82,6 @@ export function createProfileController(
     form = createNostrProfileFormState(primary.profile);
     return form;
   }
-  // A route is intent to reveal once, not a persistent override of Cancel or Hide advanced.
   let revealedSetting: string | undefined;
   function revealLinkedField() {
     const id = snapshot.linkedSettingId;
@@ -231,7 +229,6 @@ export function createProfileController(
         await context.refresh(true);
       }
     } catch (error) {
-      // A retired request cannot replace the current form's notice.
       if (!isCurrent()) {
         return;
       }

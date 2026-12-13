@@ -27,7 +27,6 @@ extensions/browser/src/browser/chrome-mcp-tabs.ts	1
 extensions/browser/src/browser/engines/lightpanda-cdp.ts	4
 extensions/browser/src/browser/extension-install-registration.ts	1
 extensions/browser/src/browser/extension-relay/owner-auth-client.ts	2
-extensions/browser/src/browser/extension-relay/relay-auth.ts	1
 extensions/browser/src/browser/extension-relay/relay-bridge.ts	8
 extensions/browser/src/browser/extension-relay/relay-session-owner.ts	4
 extensions/browser/src/browser/extension-setup.ts	1
@@ -745,7 +744,6 @@ src/gateway/config-reload.ts	1
 src/gateway/control-ui-assistant-media-http.ts	2
 src/gateway/control-ui-plugin-assets.ts	3
 src/gateway/control-ui-plugin-auth-cookie.ts	2
-src/gateway/control-ui-public-session-admission.ts	1
 src/gateway/control-ui-public-session-read.ts	2
 src/gateway/control-ui-session-path-resolve.ts	2
 src/gateway/control-ui-session-pr-read.ts	8
@@ -762,7 +760,6 @@ src/gateway/desktop/computer-service.ts	2
 src/gateway/event-web-push.ts	2
 src/gateway/exec-approval-manager.ts	2
 src/gateway/exec-approval-participation.ts	1
-src/gateway/gateway-codex-harness.command-evidence.live-helpers.ts	1
 src/gateway/github-oauth-lifecycle.ts	1
 src/gateway/github-personal-publication-status.ts	4
 src/gateway/github-personal-publication.ts	8
@@ -811,7 +808,7 @@ src/gateway/operator-approval-session-events.ts	4
 src/gateway/operator-approval-store.receipts.ts	1
 src/gateway/operator-approval-store.rows.ts	3
 src/gateway/operator-run-cancellation.ts	1
-src/gateway/plugin-command-scheduled-run.ts	9
+src/gateway/plugin-command-scheduled-run.ts	8
 src/gateway/question-manager.ts	3
 src/gateway/question-session-access.ts	4
 src/gateway/queued-chat-input-admission.ts	2
@@ -1188,7 +1185,6 @@ src/infra/device-pairing-token-policy.ts	2
 src/infra/directory-durability.ts	1
 src/infra/doctor-capture-retention.ts	2
 src/infra/doctor-capture-reuse.ts	2
-src/infra/exec-approval-text-sanitize.ts	1
 src/infra/exec-approvals-authorization.kernel.ts	10
 src/infra/exec-approvals-cron-policy.ts	1
 src/infra/exec-request-context.ts	24

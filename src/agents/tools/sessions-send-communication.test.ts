@@ -688,7 +688,6 @@ describe("sessions_send communication boundary", () => {
     const input = operation(source, target);
     using gate = await openGate(input);
     expect(gate.ownedTask).toBe(true);
-    // An exec wake, yield or follow-up moves the task to a new run.
     state.task = { ...task, runId: "woken-run", generation: (task.generation ?? 0) + 1 };
     const request = bindInProcessSubagentResume(
       agentRequest(input, { idempotencyKey: "successor", expectedExistingSessionId: "stale" }),

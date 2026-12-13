@@ -313,7 +313,6 @@ it("names the users messages mention, sharing lookups with authors and keeping u
     has_more: false,
   });
   const result = await readSlackMessages("C1", { client, includeUserProfiles: true });
-  // U1 writes and is mentioned: one lookup. U2's lookup fails, so it keeps only its ID.
   expect(info.mock.calls.map(([args]) => args.user).toSorted()).toEqual([
     "U1",
     "U2",
@@ -323,7 +322,6 @@ it("names the users messages mention, sharing lookups with authors and keeping u
   ]);
   const named = (id: string) => ({ display_name: `Name ${id}`, name: `handle-${id}` });
   expect(result.userProfiles).toEqual({ U1: named("U1"), U3: named("U3"), U4: named("U4") });
-  // Message text stays as Slack sent it.
   expect(result.messages[0]).toEqual({ ts: "1", user: "U1", text, user_profile: named("U1") });
 });
 

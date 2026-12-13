@@ -253,13 +253,10 @@ it("keeps live alias changes authoritative", async () => {
     value: "replacement",
   });
   memory.clear();
-  // The live replacement disappeared; this read never hydrated its durable payload.
   expect(current.consume((selected) => selected.get("collector")?.runId)).toEqual({
     ready: false,
   });
   const durable = await api.prepareSubagentRunsByRunIds(["collector"]);
-  // A live move into the selection keeps the persisted row's original order.
-  // Appending all live selections would incorrectly make `promoted` win.
   memory.set(promoted.runId, { ...promoted, swarmRunId: "collector" });
   expect(durable.consume((selected) => selected.get("collector")?.runId)).toEqual({
     ready: true,

@@ -4,7 +4,6 @@ import { requestSqliteWorkerOperationAdmission } from "./sqlite-worker-operation
 
 const admission = new AsyncLocalStorage<DevicePairingAdmissionFacts[]>();
 
-/** Recheck live host custody while the authoritative SQLite rows remain locked. */
 export function requestDevicePairingMutationAdmission(facts: DevicePairingAdmissionFacts): void {
   const requests = admission.getStore();
   if (!requests) {

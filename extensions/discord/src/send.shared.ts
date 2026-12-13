@@ -167,9 +167,7 @@ async function buildDiscordSendError(
     const current = new Set(permissions.permissions);
     const required = resolveRequiredDiscordSendPermissions(probedChannelType, ctx.hasMedia);
     missing = required.filter((permission) => !current.has(permission));
-  } catch {
-    /* ignore permission probe errors */
-  }
+  } catch {}
 
   const status = err.status;
   const apiDetails = `code=${code} status=${status}`;
@@ -288,7 +286,6 @@ async function sendDiscordChunks(
   let primary: { id: string; channel_id: string } | undefined;
   for (const [index, chunk] of chunks.entries()) {
     const isFirst = index === 0;
-    // Media tails have always skipped blank chunks; empty text-only sends still reject.
     if (upload && !isFirst && !chunk.trim()) {
       continue;
     }
@@ -325,7 +322,6 @@ async function sendDiscordChunks(
         { safety: "nonce-protected-create" },
       );
     } catch (error) {
-      // Only a rejected first multipart create can fall back; later sends and ACK callbacks cannot replay it.
       if (files && upload) {
         return upload.onRejected(error);
       }
@@ -335,7 +331,6 @@ async function sendDiscordChunks(
     if (result.id) {
       platformMessageIds.push(result.id);
     }
-    // Preserve the public result identity: first attachment versus last text message.
     primary = upload ? (primary ?? result) : result;
   }
   if (!primary) {
@@ -369,7 +364,6 @@ async function sendDiscordMedia(params: DiscordMediaSendParams) {
       if (!isDiscordUploadTooLargeError(error)) {
         throw error;
       }
-      // The multipart request is all-or-nothing. Attachment-coupled presentation must not accompany text fallback.
       return sendDiscordChunks({
         ...params,
         text: buildDiscordUploadTooLargeFallbackText(params.text),

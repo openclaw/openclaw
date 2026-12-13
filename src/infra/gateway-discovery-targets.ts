@@ -3,8 +3,6 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveGatewayDiscoveryEndpoint, type GatewayBonjourBeacon } from "./bonjour-discovery.js";
 import { formatHostForUrl } from "./net/hostname.js";
 
-// Gateway discovery targets turn Bonjour beacons into display, websocket, and
-// SSH connection hints without assuming every beacon has all fields.
 export function buildGatewayDiscoveryTarget(
   beacon: GatewayBonjourBeacon,
   opts?: { sshUser?: string | null },
