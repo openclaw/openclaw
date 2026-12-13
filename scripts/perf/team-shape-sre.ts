@@ -37,7 +37,7 @@ export type RefusedCallStormOptions = {
 };
 
 /** Measured shapes. Each preset names the evidence its numbers come from. */
-export const REFUSED_CALL_STORM_PRESETS: Record<
+const REFUSED_CALL_STORM_PRESETS: Record<
   string,
   Omit<RefusedCallStormOptions, "preset" | "multiplier" | "connections"> & { source: string }
 > = {
@@ -167,7 +167,7 @@ async function timedRequest(client: WsClient, method: string, params: unknown, t
     const error = isRecord(response.error) ? response.error : undefined;
     return {
       durationMs: performance.now() - started,
-      code: response.ok ? "OK" : String(error?.code ?? "ERROR"),
+      code: response.ok ? "OK" : typeof error?.code === "string" ? error.code : "ERROR",
       message: typeof error?.message === "string" ? error.message : undefined,
       payload: response.payload,
     };

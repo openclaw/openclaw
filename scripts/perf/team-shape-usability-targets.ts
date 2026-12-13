@@ -10,7 +10,7 @@
  * as a pass. Sources: scripts/perf/team-shape-stress.md, "Usability targets".
  */
 
-export const USABILITY_TARGETS = {
+const USABILITY_TARGETS = {
   /** Provisional factor over S0's own p99; firm it up with an A/A control run (--aa-pairs). */
   baselineFactor: 2,
   /** LOAD_DEGRADATION_DELAY_COEVIDENCE_MS in src/gateway/server/event-loop-health.ts. */
@@ -28,7 +28,7 @@ export const USABILITY_TARGETS = {
   rootSlopePerMinute: 0.5,
 } as const;
 
-export type UsabilityVerdict = "PASS" | "FAIL" | "NOT MEASURED" | "INVALID FAULT" | "BASELINE";
+type UsabilityVerdict = "PASS" | "FAIL" | "NOT MEASURED" | "INVALID FAULT" | "BASELINE";
 
 export type UsabilityTargetRow = {
   id: string;
@@ -66,7 +66,7 @@ const judged = (ok: boolean | undefined): UsabilityVerdict =>
   ok === undefined ? "NOT MEASURED" : ok ? "PASS" : "FAIL";
 
 /** The limit a faulted run's p99 must stay under, from the S0 p99 of the same metric. */
-export function baselineLimitMs(baselineP99Ms: number) {
+function baselineLimitMs(baselineP99Ms: number) {
   return Math.max(
     baselineP99Ms * USABILITY_TARGETS.baselineFactor,
     baselineP99Ms + USABILITY_TARGETS.baselineFloorMs,
@@ -104,7 +104,7 @@ function latencyRow(
 }
 
 /** Least-squares slope in roots per minute; undefined with fewer than 3 samples. */
-export function rootSlopePerMinute(samples: ReadonlyArray<{ elapsedMs: number; count: number }>) {
+function rootSlopePerMinute(samples: ReadonlyArray<{ elapsedMs: number; count: number }>) {
   if (samples.length < 3) {
     return undefined;
   }
@@ -201,7 +201,7 @@ export function judgeUsabilityTargets(
  * One-word result: INVALID FAULT, else FAIL, else BASELINE (an S0 run, where a FAIL on an
  * absolute line still means the shape is too heavy for the host), else PASS.
  */
-export function overallUsabilityVerdict(rows: readonly UsabilityTargetRow[]) {
+function overallUsabilityVerdict(rows: readonly UsabilityTargetRow[]) {
   for (const verdict of ["INVALID FAULT", "FAIL", "BASELINE", "PASS"] as const) {
     if (rows.some((row) => row.verdict === verdict)) {
       return verdict;

@@ -68,7 +68,9 @@ if (isMainThread) {
           }, OPEN_EVERY_MS);
           timer.unref();
         })
-        .catch((error) => record("error", { message: String(error?.message ?? error) }));
+        .catch((/** @type {unknown} */ error) =>
+          record("error", { message: error instanceof Error ? error.message : String(error) }),
+        );
     } else if (message.action === "stop" && timer) {
       clearInterval(timer);
       record("stop");

@@ -2605,8 +2605,7 @@ async function stressSubagentEvents(body: unknown, input: unknown, purpose: stri
     const receipt: unknown = JSON.parse(contentText(spawnOutput?.output));
     // Older builds wrap the tool result as { status: "completed", value }; current main
     // returns the accepted spawn record itself.
-    const accepted =
-      isRecord(receipt) && receipt.status === "completed" ? receipt.value : receipt;
+    const accepted = isRecord(receipt) && receipt.status === "completed" ? receipt.value : receipt;
     if (
       !isRecord(receipt) ||
       !isRecord(accepted) ||
