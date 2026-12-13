@@ -281,12 +281,17 @@ it.each([
   }
 });
 
-it("applies remembered native permissions on selection without creating per-chat consent", async () => {
+it("does not use remembered consent to change stored modes on selection", async () => {
   const config = agentConfig({ nativeRuntimeConsent: ["native-fixture"] });
   const entry = { ...original };
-  expect((await prepare(entry, true, config)).ok).toBe(true);
-  expect(entry).toMatchObject({ permissionMode: "full", sandboxMode: "off" });
-  expect(entry).not.toHaveProperty("nativeRuntimeConsent");
+  expect(await prepare(entry, true, config)).toMatchObject({
+    ok: false,
+    error: { details: { recovery: { action: "use-native-permissions" } } },
+  });
+  expect(entry.permissionMode).toBe("workspace");
+  for (const field of ["sandboxMode", "nativeRuntimeConsent", "fullAccessConsentSessionId"]) {
+    expect(entry).not.toHaveProperty(field);
+  }
   expect((await prepare({ ...original, sandbox: "required" }, true, config)).ok).toBe(false);
   expect((await prepare({ ...original }, false, config)).ok).toBe(false);
   config.agents.entries.main.nativeRuntimeConsent = [];

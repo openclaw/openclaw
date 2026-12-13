@@ -8,7 +8,6 @@ import {
 import type { MsgContext } from "../../auto-reply/templating.js";
 
 const MAX_ROUTE_CONTEXT_ID_LENGTH = 512;
-// Discord currently caps server roles below this; keep persisted authorization input bounded.
 const MAX_ROUTE_CONTEXT_ROLE_IDS = 256;
 const MAX_STORED_ROUTE_CONTEXT_LENGTH = 140_000;
 
@@ -48,7 +47,6 @@ function normalizeRoleIds(value: unknown): { valid: boolean; value?: string[] } 
   return unique.length > 0 ? { valid: true, value: unique } : { valid: true };
 }
 
-/** Parses the closed, bounded route facts used to replay configured routing precedence. */
 export function parseConversationRouteContext(
   value: unknown,
 ): ConversationRouteContext | undefined {
@@ -75,7 +73,6 @@ export function parseConversationRouteContext(
   return Object.keys(context).length > 0 ? context : undefined;
 }
 
-/** Captures only authoritative inbound facts needed to replay configured route precedence. */
 export function conversationRouteContextFromMsgContext(
   ctx: MsgContext,
 ): ConversationRouteContext | undefined {
@@ -95,8 +92,6 @@ export function conversationRouteContextFromMsgContext(
 
 type StoredConversationRouteContext = {
   version: 1;
-  // Current writers rotate this on every association update. Older writers preserve it,
-  // allowing the SQLite trigger to invalidate route facts even when activity time is unchanged.
   writeId: string;
   observedAt: number;
   context: ConversationRouteContext | null;

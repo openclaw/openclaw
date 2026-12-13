@@ -8,7 +8,6 @@ export const AGENT_MODEL_FIELD_LABELS: Record<string, string> = {
   "agents.entries.*.models.*.codeMode": "Code Mode",
   "agents.entries.*.agentRuntime": "Legacy Agent Runtime",
   "agents.entries.*.agentRuntime.id": "Legacy Agent Runtime ID",
-  "agents.defaults.nativeRuntimeConsent": "Default native runtime permissions",
   "agents.defaults.models": "Models",
   "agents.defaults.modelSelectionScope": "Model Selection Scope",
   "agents.defaults.modelPolicy": "Model Policy",

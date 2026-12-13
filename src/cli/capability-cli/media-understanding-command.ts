@@ -111,10 +111,8 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
             () => probeAudioContainerMime(filePath, fileMime),
             signal,
           );
-          // A best-effort probe returns no MIME hint even when its child was canceled.
           signal?.throwIfAborted();
         }
-        // Video registers no --language/--prompt, so these stay undefined there.
         const input = {
           filePath,
           mime,

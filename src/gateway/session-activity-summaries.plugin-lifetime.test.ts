@@ -198,11 +198,9 @@ it("recaps a run that ended inside a plugin inventory a reload retired", async (
         }),
       );
       await messages(2, 2);
-      // A plugin reload replaces the inventory while the run is in flight.
       current = { ...cfg, messages: { responsePrefix: "replacement" } };
       await publish(current);
       const retirement = pluginCaches.retirePluginCache(previousCache);
-      // The run-end event arrives inside the run's lease and plugin generation, before retirement.
       await connectionWork.track(() =>
         turn.run(() => withPluginRuntimeGenerationScope(turn.snapshot, () => terminal(service))),
       );

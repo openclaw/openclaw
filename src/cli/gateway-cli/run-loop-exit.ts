@@ -16,7 +16,6 @@ export async function waitForLaunchdRestartHandoff(handoffSpawned?: Promise<bool
   const spawned = handoffSpawned
     ? await Promise.race([handoffSpawned, delay.then(() => true)])
     : false;
-  // Preserve the crash-loop throttle window even when spawn settles early.
   await delay;
   return spawned;
 }
@@ -34,8 +33,6 @@ export async function flushGatewayLogsBeforeExit(
   );
   if (!flushed) {
     logger.warn(`log flush did not settle within ${timeoutMs}ms; waiting for accepted writes`);
-    // A file append already accepted by the transport cannot be replayed by an
-    // exit hook. The reporting grace does not release its physical custody.
     await completion;
   }
 }

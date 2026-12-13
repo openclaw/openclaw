@@ -22,7 +22,6 @@ export type SessionEntrySnapshot = {
 
 export type { SessionEntrySnapshotRow } from "./session-entry-storage.types.js";
 
-/** One statement owns hot and cold facts; JSON remains opaque to SQLite's depth limit. */
 export function sessionEntrySnapshotColumnsForKeys(
   keys?: readonly string[],
   projection: SessionEntryProjection = "full",
@@ -79,8 +78,6 @@ export function splitSessionEntrySnapshots(
   for (const [field, alias] of snapshotsChanged ? snapshotColumns : []) {
     const valueJson = JSON.stringify(values[field]);
     if (valueJson !== undefined) {
-      // Publication and removals need every field. The database only needs bytes
-      // that differ from this transaction’s canonical side-table row.
       const stored = previous?.previousRow?.[alias];
       const snapshot = { field, valueJson };
       snapshots.push(snapshot);
@@ -121,7 +118,6 @@ export function buildSessionEntrySnapshotUpsert(
     );
 }
 
-/** The entry writer owns this synchronous transaction and publishes its committed facts. */
 export function writeSessionEntrySnapshots(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionKey: string,

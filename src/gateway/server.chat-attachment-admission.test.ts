@@ -189,8 +189,6 @@ test("chat.send discards prepared inbound media when a hook blocks the turn", as
     const context = createDirectChatContext();
     const inboundDir = path.join(getMediaDir(), "inbound");
     const inboundBaseline = new Set(await fs.readdir(inboundDir).catch(() => []));
-    // A before_agent_run block persists only the redacted reason — no media
-    // markers — so dispatch must discard the prepared refs on settle.
     dispatchInboundMessageMock.mockImplementationOnce(async ({ replyOptions }) => {
       replyOptions?.userTurnTranscriptRecorder?.markBlocked();
     });

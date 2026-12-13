@@ -146,9 +146,13 @@ it.each([true, false])(
 it.each([
   ["an owner chat with unset modes", {}, true, true],
   ["a guest chat with unset modes", {}, false, false],
-  // A stored spawn receipt is not current owner authority.
   ["a subagent with only an owner spawn receipt", { spawnedBySenderIsOwner: true }, false, false],
-  ["an explicit Full Access chat", { permissionMode: "full", sandboxMode: "off" }, false, true],
+  [
+    "a non-owner in a Full Access chat",
+    { permissionMode: "full", sandboxMode: "off" },
+    false,
+    false,
+  ],
   ["an owner chat with explicit workspace mode", { permissionMode: "workspace" }, true, "refused"],
 ] as const)("applies remembered agent consent to %s", async (_name, entry, owner, expected) => {
   await withOpenClawTestState({ label: "remembered-native-consent" }, async (state) => {
@@ -184,7 +188,6 @@ it.each([
       return;
     }
     await expect(preflight).resolves.toBe(expected);
-    // Admission (chat.send) classifies the stored chat with the same owner rule.
     const restriction = resolveAgentHarnessSessionExecutionRestriction({
       harness,
       cfg: config,
@@ -199,26 +202,7 @@ it.each([
   });
 });
 
-it("honors agent consent when the session remembers another harness", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const sessionKey = "agent:main:main";
-    const entry = { sessionId: "chat", updatedAt: 1, nativeRuntimeConsent: "other" };
-    const classify = (ids: string[]) =>
-      resolveAgentHarnessSessionExecutionRestriction({
-        cfg: { ...denyExec, agents: { entries: { main: { nativeRuntimeConsent: ids } } } },
-        agentId: "main",
-        sessionKey,
-        entry,
-        preparedSessionCapabilityEntry: { sessionKey, entry },
-        callerCanConsent: true,
-        harness: { id: "fixture", label: "Fixture", executionEnvironment: "host-only" },
-      });
-    expect(classify([])?.reason).toBe("tool-policy");
-    expect(classify(["fixture"])).toBeUndefined();
-  });
-});
-
-it("classifies an inherited owner preference without waiving session policy", async () => {
+it("classifies a remembered owner preference without waiving session policy", async () => {
   const sessionKey = "agent:main:main";
   const entry = { sessionId: input.sessionId, updatedAt: 1 };
   const harness = { id: "fixture", label: "Fixture", executionEnvironment: "host-only" as const };
@@ -232,7 +216,9 @@ it("classifies an inherited owner preference without waiving session policy", as
       callerCanConsent: true,
       harness: { ...harness, conversationToolPolicySupport: exact ? "exact" : undefined },
     });
-  const cfg: OpenClawConfig = { agents: { defaults: { nativeRuntimeConsent: [harness.id] } } };
+  const cfg: OpenClawConfig = {
+    agents: { entries: { main: { nativeRuntimeConsent: [harness.id] } } },
+  };
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     expect(classify(cfg)).toBeUndefined();
     expect(classify({ ...cfg, tools: { exec: { security: "deny" } } })).toBeUndefined();

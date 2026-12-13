@@ -19,7 +19,6 @@ import type { GatewayClient } from "./types.js";
 
 vi.mock("../../agents/model-runtime-choice.js", async (importOriginal) => ({
   ...(await importOriginal<typeof ModelRuntimeChoice>()),
-  // Catalog publication can precede loading the native harness implementation.
   preparePublishedModelRuntimeChoice: async () => ({
     kind: "ready",
     runtimeId: "acp-opencode",
@@ -35,7 +34,7 @@ it.each([
   { admin: true, profiled: false, tool: false },
   { admin: true, profiled: true, tool: true },
 ])(
-  "only promotes a direct admin's remembered native runtime at creation (admin=$admin, profiled=$profiled, tool=$tool)",
+  "never promotes remembered native permissions at creation (admin=$admin, profiled=$profiled, tool=$tool)",
   ({ admin, profiled, tool }) =>
     withOpenClawTestState({ label: "create-native-consent" }, async (state) => {
       const config: OpenClawConfig = {
@@ -86,7 +85,6 @@ it.each([
       try {
         const respond = await withPluginRuntimeGenerationScope(
           {
-            // Runtime registration and selection use the same prepared plugin inventory.
             metadataSnapshot: createPluginMetadataSnapshotFixture({
               plugins: [
                 {
@@ -114,9 +112,15 @@ it.each([
         );
         expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls[0]?.[2])).toBe(true);
         const entry = loadSessionEntry({ agentId: "main", sessionKey: key });
-        expect([entry?.nativeRuntimeConsent, entry?.permissionMode, entry?.sandboxMode]).toEqual(
-          admin && !tool ? [undefined, "full", "off"] : [undefined, undefined, undefined],
-        );
+        expect(entry).toBeDefined();
+        for (const field of [
+          "nativeRuntimeConsent",
+          "permissionMode",
+          "sandboxMode",
+          "fullAccessConsentSessionId",
+        ]) {
+          expect(entry).not.toHaveProperty(field);
+        }
       } finally {
         await native.service.stop?.(native.context);
       }

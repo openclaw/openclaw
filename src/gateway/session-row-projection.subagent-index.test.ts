@@ -83,7 +83,6 @@ it("settles a registry revision after persisting an already absent run", async (
       createDrain({
         ...owner,
         refresh: () => {
-          // A regressed microtask loop would starve Vitest's own timeout.
           if (remainingRefreshes !== undefined && remainingRefreshes-- === 0) {
             throw new Error("Session projection did not settle the registry revision");
           }
@@ -344,7 +343,6 @@ it.each([
             : { requesterSessionKey: nextParent, swarmRequesterSessionKey: nextParent }),
         };
         subagentRuns.set(run.runId, replacement);
-        // Control reflects the current executor immediately; navigation waits for publication.
         expect(snapshot()?.controlOwnerSessionKey).toBe(archived ? undefined : owner);
         if (publication === "broad-ownership") {
           publishSubagentRunChanges();

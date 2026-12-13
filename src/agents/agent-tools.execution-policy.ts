@@ -15,6 +15,7 @@ import {
   resolvePreparedExecDefaultsAsync,
   type ResolveExecDefaultsParams,
 } from "./exec-defaults.js";
+import { isUnrestrictedGatewayExecPolicy } from "./execution-authority.js";
 import { isGatewayToolAllowedWithoutAction } from "./gateway-tool-policy.js";
 import { resolveExecToolConfig, resolveModelExecCeilings } from "./lazy-exec-tool.js";
 import {
@@ -64,10 +65,9 @@ export function projectAgentToolsExecPolicy(params: {
   };
 }
 
-export async function canInheritUnrestrictedHostExec(
+export async function canUseUnrestrictedHostExec(
   params: ResolveExecDefaultsParams & {
     model: { provider?: string; id?: string };
-    scheduledToolPolicy?: InternalCodingToolsOptions["scheduledToolPolicy"];
   },
   sandbox: ReturnType<typeof resolveSandboxRuntimeStatus>,
 ): Promise<boolean> {
@@ -75,7 +75,6 @@ export async function canInheritUnrestrictedHostExec(
     options: {
       config: params.cfg,
       exec: params.execOverrides,
-      scheduledToolPolicy: params.scheduledToolPolicy,
     },
     agentId: params.agentId,
     model: params.model,
@@ -94,9 +93,7 @@ export async function canInheritUnrestrictedHostExec(
     ),
     loadExecApprovalsReadOnlyAsync,
   );
-  return (
-    resolved.effectiveHost === "gateway" && resolved.security === "full" && resolved.ask === "off"
-  );
+  return isUnrestrictedGatewayExecPolicy(resolved);
 }
 
 type BrowserLoopbackParams = {

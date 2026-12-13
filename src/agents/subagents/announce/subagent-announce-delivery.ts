@@ -127,8 +127,6 @@ async function deliverSubagentAnnouncementBound(
         params.preparedRequester?.entry ??
         (await loadRequesterSessionEntry(params.targetRequesterSessionKey, params.requesterAgentId))
           .entry;
-      // No external route exists for an internal-only handoff. Let the normal
-      // agent final enter the owning transcript instead of requiring a message tool target.
       const sourceReplyDeliveryMode =
         queuedRoute.route.channel === INTERNAL_MESSAGE_CHANNEL
           ? "automatic"
@@ -188,8 +186,6 @@ async function deliverSubagentAnnouncementBound(
           "generated media session handoff was already dead-lettered",
         );
       }
-      // The queue owns produced files only. After its receipt, this live caller
-      // admits the ordinary completion input; startup delivery never starts inference.
       if (queued.status !== "completed") {
         durableQueue = { id: queued.id, claimed: queued.claimed, context: queueContext };
       } else {
@@ -198,7 +194,6 @@ async function deliverSubagentAnnouncementBound(
         );
         internalEvents = params.internalEvents?.map((event) => ({
           ...event,
-          // Delivered files must not seed the completion run's pending tool media.
           mediaUrls: undefined,
           attachments: undefined,
           replyInstruction: `${event.replyInstruction}\n\n${deliveredMediaContext}`,
@@ -256,7 +251,6 @@ async function deliverSubagentAnnouncementBound(
       sourceChannel: INTERNAL_PROVENANCE_SOURCE_CHANNEL,
       sourceTool: sourceTool ?? "subagent_announce",
     };
-    // The recorder guards the exact requester session the completion steers into.
     createCompletionUserTurnTranscriptRecorder = (sessionId) => {
       const receivingOperation = hasNetworkChildResult(params.controllerInput)
         ? params.controllerInput?.mailbox.owner.active
@@ -330,7 +324,6 @@ async function deliverSubagentAnnouncementBound(
   }
   return {
     ...delivery,
-    // Phase names describe the dispatch stage, even when direct delivery steers internally.
     phases: [
       {
         phase: "direct-primary",

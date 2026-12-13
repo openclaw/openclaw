@@ -511,7 +511,6 @@ it.each(["replaced", "removed", "expired", "malformed"] as const)(
       allow();
     });
     const postMessage = grant.port.postMessage.bind(grant.port);
-    // The canonical operation and its private-port owner share this test thread.
     const dispatch = vi
       .spyOn(grant.port, "postMessage")
       .mockImplementation((message, transfers) => {
@@ -533,7 +532,6 @@ it.each(["replaced", "removed", "expired", "malformed"] as const)(
               throw new Error("Conversation bindings retain their custom admission");
             },
             stateOptions: () => {
-              // This existing context callback runs after prefetch and before BEGIN.
               expect(database.db.isTransaction).toBe(false);
               if (change === "malformed") {
                 foreign
@@ -669,7 +667,6 @@ it("retires binding coverage after unknown native settlement", async () => {
       const settled = owner.settlement;
       if (settled?.committed && settled.kind === "completed") {
         nativeOutcomes.push(settled.kind);
-        // Preserve the real commit receipt while simulating an uncertain terminal observation.
         vi.spyOn(owner, "settlement", "get").mockReturnValue({ ...settled, kind: "unknown" });
       }
     });
@@ -682,7 +679,6 @@ it("retires binding coverage after unknown native settlement", async () => {
 });
 
 it("commits oversized expiry batches and retires binding coverage before replying", async () => {
-  // Short record IDs keep only the real conversation keys responsible for receipt overflow.
   const suffix = "x".repeat(SQLITE_WORKER_MAX_MESSAGE_BYTES / 16);
   for (let index = 0; index < 17; index++) {
     seed(record(`${index}:${suffix}`, "default", { bindingId: `expired-${index}`, expiresAt: 1 }));

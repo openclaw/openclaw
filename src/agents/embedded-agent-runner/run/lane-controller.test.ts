@@ -329,7 +329,6 @@ describe("controller-owned execution guard", () => {
       const order: string[] = [];
       const firstHandle = createEmbeddedRunHandle({ runId: "native-sessionless-first" });
       const predecessor = first.controller.enqueueSession(async () => {
-        // Native registration keeps its keyless public identity while borrowing host admission.
         attachActiveEmbeddedRun(
           sessionId,
           firstHandle,
@@ -580,7 +579,6 @@ describe("controller-owned execution guard", () => {
       await tickAt(1_025, first, second);
       expect(first.controller.abortSignal.aborted).toBe(true);
       expect(second.controller.abortSignal.aborted).toBe(false);
-      // A deadline requests cancellation; raw settlement still owns global capacity.
       expect(getCommandLaneSnapshot(globalLane)).toMatchObject({ activeCount: 1, queuedCount: 1 });
       await tickAt(3_600_000, second);
       expect(second.controller.abortSignal.aborted).toBe(false);

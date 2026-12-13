@@ -8,9 +8,16 @@ public enum OpenClawChatHistoryPresentation {
     private static let previewItemLimit = 5
 
     private struct MessageEntry {
-        var message: OpenClawChatMessage
-        var text: String
-        var isMessageToolMirror: Bool
+        let message: OpenClawChatMessage
+        let text: String
+        let isMessageToolMirror: Bool
+
+        init(_ message: OpenClawChatMessage, source: OpenClawKit.AnyCodable) {
+            self.message = message
+            self.text = ChatMessageVisibleText.visibleText(in: message)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            self.isMessageToolMirror = source.dictionaryValue?["openclawMessageToolMirror"]?.dictionaryValue != nil
+        }
     }
 
     /// Only callers retaining the submitted text and time may match legacy user rows.
@@ -22,14 +29,13 @@ public enum OpenClawChatHistoryPresentation {
         submittedAtMs: Int64? = nil,
         inputConsumptions: [OpenClawChatHistoryPayload.InputConsumption]? = nil) -> String?
     {
-        let entries = rawMessages.flatMap(Self.decodeMessages)
-        return Self.replyEntry(
-            from: entries,
+        self.replyEntry(
+            from: rawMessages,
             runID: runID,
             submittedText: submittedText,
             submittedAtMs: submittedAtMs,
             inputConsumptions: inputConsumptions,
-            isTerminal: Self.isTerminalAssistant)?.text
+            isTerminal: self.isTerminalAssistant)?.text
     }
 
     public nonisolated static func completedReply(
@@ -38,69 +44,69 @@ public enum OpenClawChatHistoryPresentation {
         inputConsumptions: [OpenClawChatHistoryPayload.InputConsumption]?) -> OpenClawChatMessage?
     {
         self.replyEntry(
-            from: rawMessages.flatMap(self.decodeMessages),
+            from: rawMessages,
             runID: runID,
             inputConsumptions: inputConsumptions,
             isTerminal: { $0.message.isCompletedReply && !$0.text.isEmpty })?.message
     }
 
     private nonisolated static func replyEntry(
-        from entries: [MessageEntry],
+        from rawMessages: [OpenClawKit.AnyCodable],
         runID: String,
         submittedText: String? = nil,
         submittedAtMs: Int64? = nil,
         inputConsumptions: [OpenClawChatHistoryPayload.InputConsumption]?,
         isTerminal: (MessageEntry) -> Bool) -> MessageEntry?
     {
-        if let directReply = entries.last(where: {
-            isTerminal($0) &&
-                ($0.message.transcriptRunID ?? $0.message.idempotencyKey ?? $0.message.streamFallback?.runId) == runID
-        }) {
-            return directReply
-        }
-
         let consumedEventID = inputConsumptions?.first { $0.runId == runID }?.consumedByEventId
-        let userIdempotencyKey = "\(runID):user"
-        var userIndex = entries.lastIndex(where: { entry in
-            guard entry.message.role.lowercased() == "user" else { return false }
-            if let consumedEventID {
-                return entry.message.transcriptMessageID == consumedEventID
+        let userKey = "\(runID):user"
+        var followingReply: MessageEntry?
+        var fallback: MessageEntry?
+        var foundUser = false
+        var legacyMatches = 0
+
+        for raw in rawMessages.reversed() {
+            guard let source = self.decodeMessage(raw) else { continue }
+            for message in source.ingestedMessages.reversed() {
+                let direct = (message.transcriptRunID ?? message.idempotencyKey ?? message.streamFallback?.runId) ==
+                    runID
+                guard !foundUser || direct else { continue }
+                if message.role.lowercased() == "user" {
+                    guard !foundUser else { continue }
+                    let matched = consumedEventID.map { message.transcriptMessageID == $0 }
+                        ?? (message.idempotencyKey == userKey)
+                    if matched {
+                        foundUser = true
+                        fallback = followingReply
+                    } else if inputConsumptions == nil,
+                              let submittedText, !submittedText.isEmpty, let submittedAtMs,
+                              let timestamp = self.timestampMs(message.timestamp), timestamp >= submittedAtMs,
+                              MessageEntry(message, source: raw).text.contains(submittedText)
+                    {
+                        legacyMatches += 1
+                        fallback = followingReply
+                    }
+                    followingReply = nil
+                } else if consumedEventID == nil, let candidate = message.transcriptRunID, candidate != runID {
+                    followingReply = nil
+                } else {
+                    let entry = MessageEntry(message, source: raw)
+                    guard isTerminal(entry) else { continue }
+                    if direct { return entry }
+                    followingReply = entry
+                }
             }
-            return entry.message.idempotencyKey == userIdempotencyKey
-        })
-        if userIndex == nil, consumedEventID == nil, inputConsumptions == nil,
-           let submittedText, !submittedText.isEmpty, let submittedAtMs
-        {
-            // Older gateways lack receipts; repeated prompts must not become guessed ownership.
-            let candidates = entries.indices.filter { index in
-                let entry = entries[index]
-                guard entry.message.role.lowercased() == "user",
-                      let timestampMs = Self.timestampMs(entry.message.timestamp),
-                      timestampMs >= submittedAtMs
-                else { return false }
-                return entry.text.contains(submittedText)
-            }
-            guard candidates.count == 1 else { return nil }
-            userIndex = candidates.first
         }
-        guard let userIndex else { return nil }
-        for entry in entries.dropFirst(userIndex + 1) {
-            // Attachment-only user rows still bound the turn even when previews hide them.
-            guard entry.message.role.lowercased() != "user" else { return nil }
-            // A collected input may execute under a fresh run ID; only its receipt permits that.
-            if consumedEventID == nil, let candidateRunID = entry.message.transcriptRunID, candidateRunID != runID {
-                return nil
-            }
-            if isTerminal(entry) { return entry }
-        }
-        return nil
+        return foundUser || legacyMatches == 1 ? fallback : nil
     }
 
     public nonisolated static func makeWatchItems(
         from rawMessages: [OpenClawKit.AnyCodable]) -> [OpenClawWatchChatItem]
     {
         var occurrences: [String: Int] = [:]
-        let identified = rawMessages.compactMap(Self.decodeMessage).filter { !$0.text.isEmpty }.map { entry in
+        let identified = rawMessages.compactMap { raw in
+            self.decodeMessage(raw).map { MessageEntry($0, source: raw) }
+        }.filter { !$0.text.isEmpty }.map { entry in
             let baseID = entry.message.transcriptMessageID.map { "\(entry.message.role)-\($0)" }
                 ?? Self.fallbackKey(entry)
             occurrences[baseID, default: 0] += 1
@@ -123,27 +129,8 @@ public enum OpenClawChatHistoryPresentation {
         return stopReason != "tooluse" && stopReason != "tool_use" && stopReason != "tool_calls"
     }
 
-    private nonisolated static func decodeMessages(_ raw: OpenClawKit.AnyCodable) -> [MessageEntry] {
-        guard let entry = decodeMessage(raw) else { return [] }
-        return entry.message.ingestedMessages.map { message in
-            MessageEntry(
-                message: message,
-                text: ChatMessageVisibleText.visibleText(in: message)
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                isMessageToolMirror: entry.isMessageToolMirror)
-        }
-    }
-
-    private nonisolated static func decodeMessage(_ raw: OpenClawKit.AnyCodable) -> MessageEntry? {
-        guard let message = try? GatewayPayloadDecoding.decode(raw, as: OpenClawChatMessage.self)
-        else { return nil }
-        let text = ChatMessageVisibleText.visibleText(in: message)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let fields = raw.dictionaryValue
-        return MessageEntry(
-            message: message,
-            text: text,
-            isMessageToolMirror: fields?["openclawMessageToolMirror"]?.dictionaryValue != nil)
+    private nonisolated static func decodeMessage(_ raw: OpenClawKit.AnyCodable) -> OpenClawChatMessage? {
+        try? GatewayPayloadDecoding.decode(raw, as: OpenClawChatMessage.self)
     }
 
     private nonisolated static func fallbackKey(_ entry: MessageEntry) -> String {

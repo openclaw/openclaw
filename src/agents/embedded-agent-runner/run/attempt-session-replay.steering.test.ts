@@ -78,7 +78,6 @@ it("saves the answer to steering that arrives while a compacted turn is resent i
   await withInterruptedTurn(
     true,
     async (fixture) => {
-      // The compaction retry resends the persisted turn, as the runner prepares it.
       fixture.attempt.replayCurrentTranscript = true;
       fixture.attempt.suppressNextUserMessagePersistence = true;
       const followUp = createUserTurnTranscriptRecorder({
@@ -106,7 +105,6 @@ it("saves the answer to steering that arrives while a compacted turn is resent i
             })
             .mockImplementation((model) => {
               const answer = holdAssistantResponse(() => createAssistant(model, "EDGE-ALIVE-PINE"));
-              // The follow-up's ingress commits its row while the run answers it.
               fixtureOperations.push(
                 Promise.allSettled([
                   followUp

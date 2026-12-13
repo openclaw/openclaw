@@ -35,7 +35,6 @@ it.each(["live", "closing"] as const)(
       const timing = vi
         .spyOn(f.options, "resolveSubagentSessionStartedAt")
         .mockImplementation(async () => {
-          // cleanupHandled is runtime-only; queue recovery behind an actual durable change.
           predecessor = f.change((draft) => {
             draft.label = "queued before recovery";
           });

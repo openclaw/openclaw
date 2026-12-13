@@ -71,7 +71,6 @@ export function readAgentDatabaseRequestPreparation(): {
   };
 }
 
-/** Cancellation belongs to Gateway startup, never the first caller of shared preparation. */
 export function agentDatabaseStartupInspectionSignal(cancellation: Int32Array): AbortSignal {
   const controller = new AbortController();
   const abort = () =>
@@ -84,7 +83,6 @@ export function agentDatabaseStartupInspectionSignal(cancellation: Int32Array): 
   return controller.signal;
 }
 
-/** Physical preparation outlives individual waits; registry notifications retain caller context. */
 export function createSharedAgentDatabasePreparation(assertCurrent: () => void) {
   const pending = new Set<Promise<void>>();
   let pendingNativeOpen: Promise<void> | undefined;
@@ -186,7 +184,6 @@ export function createSharedAgentDatabasePreparation(assertCurrent: () => void) 
   };
 }
 
-/** Native generations retain the logical owner's observer, never a request context. */
 export function captureAgentDatabasePreparedIntegrity(
   scope: Pick<AgentDatabasePreparedIntegrity, "agentId" | "path" | "env">,
 ) {
@@ -207,7 +204,6 @@ export function captureAgentDatabasePreparedIntegrity(
   );
 }
 
-/** Decode the native lease only after its captured shared-file publication is admitted. */
 export function receiveAgentDatabaseSharedOwnerReceipt(
   facts: Record<string, unknown>,
   admission: OpenClawStateDatabaseReadAdmission,
@@ -240,7 +236,6 @@ export function receiveAgentDatabaseSharedOwnerReceipt(
   };
 }
 
-/** The shared-owner exchange owns its temporary physical fence and transferred port. */
 export function prepareAgentDatabaseSharedOwner(
   sharedDatabase: OpenClawStateDatabase,
   lease: {
@@ -277,7 +272,6 @@ export function prepareAgentDatabaseSharedOwner(
       },
       [port2],
     );
-    // The host posts before granting admission; shared revocation remains live after transfer.
     // SAFETY: this private port receives only the host's typed validation receipt.
     const preparation = receiveMessageOnPort(port1)?.message as {
       validation?: OpenClawAgentDatabaseValidation;

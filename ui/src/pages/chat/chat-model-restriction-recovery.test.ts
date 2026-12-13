@@ -283,20 +283,18 @@ it.each([
   { sessionKey: "agent:selected-agent:chat", rememberedAgentId: "selected-agent" },
   { sessionKey: "agent:other-agent:chat", rememberedAgentId: "other-agent" },
 ])(
-  "uses the owning agent's remembered permissions for $sessionKey without prompting",
+  "requires confirmation even when the owning agent remembers the runtime ($sessionKey)",
   async ({ sessionKey, rememberedAgentId }) => {
-    const { host, select } = fixture({ remembered: true, sessionKey, rememberedAgentId });
-    await expect(select()).resolves.toBe(true);
-    expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
-    const patches = requestCalls(host.request, "sessions.patch");
-    expect(patches[1]?.[1]).toMatchObject({
-      key: sessionKey,
-      agentRuntime: "opencode",
-      permissionMode: "full",
-      sandboxMode: "off",
+    const { host, selection, modal } = await selecting({
+      remembered: true,
+      sessionKey,
+      rememberedAgentId,
     });
-    expect(patches[1]?.[1]).not.toHaveProperty("nativeRuntimeConsent");
-    expect(requestCalls(host.request, "config.patch")).toHaveLength(0);
+    expectRequestCounts(host.request, { "sessions.patch": 1, "config.get": 0 });
+    click(modal, "Cancel");
+    await expect(selection).resolves.toBe(false);
+    expectRequestCounts(host.request, { "sessions.patch": 1, "config.patch": 0 });
+    expectNoPatchFields(host, "permissionMode", "sandboxMode", "nativeRuntimeConsent");
   },
 );
 
@@ -407,14 +405,21 @@ it("does not open a late refusal on a replacement connection", async () => {
   expect(requestCalls(host.request, "sessions.patch")).toHaveLength(1);
 });
 
-it("retries a first turn using remembered consent without repinning its model", async () => {
+it("requires confirmation before retrying a first turn, even with remembered consent", async () => {
   const { host } = fixture({ send: true, remembered: true });
-  await handleSendChat(host);
-  expect(requestCalls(host.request, "chat.send")).toHaveLength(2);
-  const patches = requestCalls(host.request, "sessions.patch");
-  expect(patches).toHaveLength(1);
-  expect(patches[0]?.[1]).toMatchObject({ permissionMode: "full", sandboxMode: "off" });
-  expectNoPatchFields(host, "agentRuntime", "model", "nativeRuntimeConsent");
+  const sending = handleSendChat(host);
+  const modal = await dialog();
+  expectRequestCounts(host.request, { "chat.send": 1, "sessions.patch": 0, "config.get": 0 });
+  click(modal, "Continue for this session");
+  await sending;
+  expectRequestCounts(host.request, { "chat.send": 2, "sessions.patch": 1 });
+  expect(requestCalls(host.request, "sessions.patch")[0]?.[1]).toMatchObject({
+    permissionMode: "full",
+    sandboxMode: "off",
+    nativeRuntimeConsent: "opencode",
+    expectedNativeRuntimeConsent: null,
+  });
+  expectNoPatchFields(host, "agentRuntime", "model");
 });
 
 it.each(["repeated refusal", "newer draft", "unbound session"] as const)(

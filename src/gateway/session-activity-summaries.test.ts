@@ -459,7 +459,6 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       const writeEntered = createDeferred();
       const releaseWrite = createDeferred();
       let terminalWrite: Promise<void> | undefined;
-      // Hold the worker's staged write before SQLite COMMIT, after generation has finished.
       const createAdmission = workerAdmission.createSqliteWorkerOperationAdmission;
       const heldWrite = vi
         .spyOn(workerAdmission, "createSqliteWorkerOperationAdmission")
@@ -651,7 +650,6 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       owner: { type: "agent", id: "main" },
       assignedBy: { type: "human", id: profile.id },
     });
-    // A nonhuman assignee cannot erase the creator's operator model restriction.
     expect(read(operatorSession.scope)?.owner?.actor.type).toBe("agent");
     const serviceSession = makeConversation("agent:main:service-recap", "service-recap-session");
     await seedConversation(serviceSession.scope, "Completed scheduled maintenance.", {
@@ -1175,7 +1173,6 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       expect(complete).not.toHaveBeenCalled();
     } finally {
       const disposal = service.dispose();
-      // A source read already in flight can still reach a mock during disposal.
       firstPreparations.resolve(prepared);
       nextPreparation.resolve(prepared);
       try {

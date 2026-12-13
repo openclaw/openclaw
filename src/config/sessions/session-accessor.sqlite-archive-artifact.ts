@@ -1,4 +1,3 @@
-// Archive artifact bytes and publication; no session lifecycle or database orchestration.
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -18,11 +17,8 @@ import {
 
 export const MAX_MATERIALIZED_ARCHIVE_BATCH_BYTES = 256 * 1024 * 1024;
 
-// Leave room under the 255-byte component limit for timestamps, generations,
-// compression suffixes, and staging UUIDs. Raising this can break publication.
 const MAX_REGISTERED_ARCHIVE_SESSION_ID_BYTES = 96;
 
-/** The parent retains temporary-file custody if native termination skips finally blocks. */
 export function trackSqliteArchiveTemporaryFile(filePath: string, retained: boolean): void {
   if (workerData?.type === "sqlite-transcript-archive-v2") {
     parentPort?.postMessage({ type: "archive-temporary-file", filePath, retained }, []);
@@ -114,7 +110,6 @@ function findMatchingSqliteTranscriptArchive(
   return null;
 }
 
-/** Writes or reuses a transcript archive and returns its durable path. */
 export function writeTranscriptArchive(params: {
   archiveDirectory: string;
   content: string;
@@ -126,8 +121,6 @@ export function writeTranscriptArchive(params: {
   if (existing) {
     return existing;
   }
-  // Publication verification has the original byte count, so even highly
-  // compressed transcripts retain bounded readback without losing compression.
   const encoded = encodeSessionArchiveContent(params.content);
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const archivePath = `${resolveSqliteTranscriptArchivePath({
@@ -145,9 +138,6 @@ export function writeTranscriptArchive(params: {
       writeDurableFileExclusive(tempPath, encoded.bytes);
       fs.renameSync(tempPath, archivePath);
       syncDirectoryBestEffortSync(params.archiveDirectory);
-      // Full readback is bounded by the same single-generation content held by
-      // this Worker (Node string limits cap both); a partial
-      // or corrupt archive must fail here, before any rows are reclaimed.
       if (readSessionArchiveContentSync(archivePath, expectedBytes) !== params.content) {
         fs.rmSync(archivePath, { force: true });
         throw new Error(`SQLite transcript archive verification failed for ${params.sessionId}`);
@@ -164,8 +154,6 @@ export function writeTranscriptArchive(params: {
   throw new Error(`Could not create SQLite transcript archive for ${params.sessionId}`);
 }
 
-// Windows rejects fsync on read-only handles, so keep the exclusive writable
-// descriptor open through both the write and durability boundary.
 function writeDurableFileExclusive(filePath: string, content: Buffer): void {
   const fd = fs.openSync(filePath, "wx", 0o600);
   try {
@@ -185,7 +173,6 @@ export function hashSessionArchiveBytes(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/** Publishes one exact canonical archive without directory scans or replacement. */
 export function publishEncodedSessionTranscriptArchive(params: {
   archiveDirectory: string;
   archiveName: string;

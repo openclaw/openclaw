@@ -266,8 +266,6 @@ describe("model route compatibility", () => {
     expect(clampThinkingLevel(resolved.model!, testCase.requestedLevel)).toBe(
       testCase.requestedLevel,
     );
-    // Exercise the real outbound request path with a local transport response.
-    // Retain only allowlisted request settings; never persist prompt or auth data.
     const requests: Array<{ model?: string; reasoning?: { effort?: string; enabled?: boolean } }> =
       [];
     const host = getAiTransportHost();
@@ -336,7 +334,6 @@ describe("model route compatibility", () => {
         const source = providerConfig(route, [
           { ...configuredModel, ...(authored ? { compat: authored } : {}) },
         ]);
-        // Both config-file loads and callers with already normalized inline rows use this resolver.
         for (const config of configVariants(source, fixture)) {
           const resolved = await resolveModelAsync(provider, catalogModel.id, undefined, config, {
             ...createResolutionOptions(config, fixture),

@@ -1,5 +1,4 @@
 import { expectDefined } from "@openclaw/normalization-core";
-/** Handles /allowlist commands across config and pairing-store targets. */
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -133,7 +132,6 @@ function formatEntryList(entries: string[], resolved?: Map<string, string>): str
     .join(", ");
 }
 
-/** Command handler for listing, adding, and removing allowlist entries. */
 export const handleAllowlistCommand: CommandHandler = async (params, allowTextCommands) => {
   if (!allowTextCommands) {
     return null;
@@ -295,8 +293,6 @@ export const handleAllowlistCommand: CommandHandler = async (params, allowTextCo
     );
   }
 
-  // Pairing stores authorize DMs only. Group edits must stay config-scoped or a
-  // group-only sender could gain or lose unrelated direct-message access.
   const shouldTouchStore =
     parsed.scope !== "group" && parsed.target !== "config" && Boolean(plugin?.pairing);
   const resolveWriteDeniedText = (

@@ -74,7 +74,6 @@ it("keeps collaborative native spawn under the incumbent and refuses an ended pa
     operatorAuthority,
   );
   const admittedRunContext = await admission.admit("plugin-harness", "codex");
-  // Production creates the host before the prepared turn scope publishes participants.
   const host = createAgentHarnessHostCapabilities({
     attempt: {
       admittedRunContext,

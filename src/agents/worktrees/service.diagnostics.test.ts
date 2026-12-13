@@ -76,7 +76,6 @@ describe("ManagedWorktreeService diagnostics", () => {
     repo = await initializeRepository(root);
     service = new ManagedWorktreeService({
       env: { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") },
-      // Inject failures into the requested checkout rather than a source template.
       getConfig: () => ({ worktreeAcceleration: false }),
     });
   });
@@ -109,8 +108,6 @@ describe("ManagedWorktreeService diagnostics", () => {
         cleanupPath = args.at(-1);
         const removed = await realRunCommand(argv, options);
         expect(removed.code).toBe(0);
-        // A child can fail after applying its filesystem effects. Later branch
-        // deletion output must not mask this removal failure.
         return removeFails ? emptyFailure : { ...removed, stdout: "worktree removal complete" };
       }
       if (args[0] === "branch" && args[1] === "-D") {
@@ -159,7 +156,6 @@ describe("ManagedWorktreeService diagnostics", () => {
     vi.spyOn(commandExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
       const args = gitCommandArgs(argv);
       if (args[0] === "worktree" && args[1] === "remove") {
-        // Hold Git unregistration after the checkout's files have been renamed away.
         const partial = await realRunCommand(
           [
             process.execPath,
@@ -191,7 +187,6 @@ describe("ManagedWorktreeService diagnostics", () => {
     );
     let pid: number | undefined;
     try {
-      // Snapshot preparation and child startup share no fixed readiness deadline.
       pid = await Promise.race([
         childReady.promise,
         pending.then((message) => {
@@ -237,7 +232,6 @@ describe("ManagedWorktreeService diagnostics", () => {
     vi.spyOn(commandExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
       const result = await realRunCommand(argv, options);
       const args = gitCommandArgs(argv);
-      // Target the requested branch after any acceleration-template setup.
       if (!checkoutFailed && args[0] === "worktree" && args[1] === "add" && args.includes(branch)) {
         checkoutFailed = true;
         allocatedPath = args.at(-2);
@@ -336,7 +330,6 @@ describe("ManagedWorktreeService diagnostics", () => {
       let callbackResult: unknown;
       const acquire = stateLease.withOpenClawStateLeaseAsync;
       vi.spyOn(stateLease, "withOpenClawStateLeaseAsync").mockImplementation(async (...args) => {
-        // Nested reconciliation settles inside the removal body.
         if (args[0].scope !== WORKTREE_MUTATION_LEASE_SCOPE) {
           return await acquire(...args);
         }

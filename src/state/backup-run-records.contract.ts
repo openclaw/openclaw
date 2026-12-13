@@ -13,7 +13,6 @@ export type {
   BackupRunLocation,
   BackupRunRetention,
 } from "../../packages/gateway-protocol/src/schema/backup.js";
-// Producers must fit multi-part diagnostics before persistence so later parts survive.
 export const BACKUP_RUN_ERROR_MAX_LENGTH = 1_200;
 export const BACKUP_RUN_WINDOW = 200;
 export type BackupRunManifest = Omit<
@@ -22,7 +21,6 @@ export type BackupRunManifest = Omit<
 >;
 
 export function resolveBackupRunTarget(run: BackupRunRecord): string | undefined {
-  // Git's historical target is a commit, while archivePath names its repository.
   return run.kind === "git" ? run.archivePath : run.target;
 }
 
@@ -69,7 +67,6 @@ function parseRetention(value: unknown): BackupRunRetention | undefined {
     : undefined;
 }
 
-/** One codec for the additive manifest fields; legacy rows need no migration. */
 export function parseBackupRun(
   row: OpenClawStateDatabase["backup_runs"],
 ): BackupRunRecord | undefined {

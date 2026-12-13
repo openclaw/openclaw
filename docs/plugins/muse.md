@@ -166,12 +166,9 @@ and does not access the macOS Keychain. Verification and chat use that same
 credential directory when its credential file exists.
 
 Before the first sign-in for an agent, OpenClaw asks you to accept Muse Code's
-native permissions. Continuing remembers this choice for that agent, so future
-Muse chats do not ask again, including your own channel chats. Other senders
-still need a chat set to Full access. Muse runs on the Gateway host with its own tools;
-OpenClaw's optional native tool and sandbox restrictions do not apply to it.
-OpenClaw-hosted tools retain their policy checks. Revoke consent by removing
-`muse` from the agent's **Remembered native runtime permissions** setting.
+native permissions. Continuing remembers this choice for unrestricted turns from
+that agent's live owner. It does not waive restrictions or change a chat’s saved
+settings. Revoke it under **Remembered native runtime permissions**.
 
 Alternatively, run `muse login` on the Gateway host and approve the browser
 code, or store an API key with `muse auth set`. When no Gateway-managed credential
@@ -258,23 +255,17 @@ The harness also refuses an attempt when OpenClaw requires an OpenClaw sandbox
 or workspace-only file access. Muse runs on the Gateway host and cannot enforce
 those boundaries. Select the `openclaw` runtime for those agents or sessions.
 
-A conversation tool policy (for example `tools.deny`) does not block Muse once
-you accept the native-runtime prompt. Muse does not receive OpenClaw's agent
-tools, so the policy has nothing to filter, and its own tools follow the
-approval mode above. Without that consent, OpenClaw refuses the turn.
+**Provider Access** and **AI Setup** ask for permission to run Muse on the Gateway
+host. Accepting remembers the choice for the selected agent. It does not change
+a chat’s permissions or sandbox. Remembered consent supplies Full access only
+on an unrestricted turn from a live owner; it never overrides a conversation’s
+tool policy or exec approvals. Muse cannot run when it cannot enforce the
+required boundaries.
 
-**Provider Access** and **AI Setup** ask for this permission once, after browser
-sign-in and before verification. Successful setup remembers your choice for the
-selected OpenClaw agent, including when you connect Muse without changing the
-active model. New chats using Muse then start with **Full access** and optional
-sandboxing off, without repeating the prompt.
-
-If you set up Muse through the CLI or manual configuration instead, the Control
-UI may still offer **Continue for this session** when consent is needed. Setup
-outside these flows does not grant permission automatically. That fallback
-changes only the current chat. Remove `muse` from
-`agents.entries.<agentId>.nativeRuntimeConsent` to revoke the remembered choice.
-Required sandbox and workspace boundaries still apply.
+For recoverable restrictions, an authorized administrator can explicitly choose
+**Continue for this session** in the Control UI. That choice changes only the
+current chat. Remove `muse` from `agents.entries.<agentId>.nativeRuntimeConsent`
+to revoke the agent’s remembered choice.
 
 A refused attempt fails before any `muse` process starts, with an error that
 names the setting.

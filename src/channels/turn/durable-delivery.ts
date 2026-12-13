@@ -69,12 +69,7 @@ type DurableInboundReplyDeliveryResult =
   | {
       status: "failed";
       error: unknown;
-      /** False requires affirmative no-dispatch proof; omission preserves ambiguity. */
       sentBeforeError?: boolean;
-      /**
-       * The delivery queue still holds this proven-unsent reply, so recovery may replay it.
-       * Custody is not a delivery guarantee: replays are bounded and can still fail.
-       */
       retainedForRecovery?: true;
     };
 
@@ -84,7 +79,6 @@ function resolveDurableInboundReplyToId(
   if (isReplyPayloadTargetSuppressed(params.payload)) {
     return null;
   }
-  // Explicit null means "do not reply to a source message"; do not fall back to context ids.
   if (params.replyToId === null || params.payload.replyToId === null) {
     return null;
   }
@@ -132,7 +126,6 @@ export async function deliverInboundReplyWithMessageSendContextCore(
   return await deliverInboundReplyWithMessageSendContext(params, sendDurableMessageBatchCore);
 }
 
-/** Delivers a prepared final reply through the same durable owner without parsing its text. */
 export async function deliverStructuredInboundReplyWithMessageSendContextCore(
   params: StructuredDurableInboundReplyDeliveryParams,
 ): Promise<DurableInboundReplyDeliveryResult> {
@@ -153,7 +146,6 @@ async function deliverInboundReplyWithMessageSendContext(
   }
 
   try {
-    // Final delivery is a new operation of the admitting Gateway, not of the completed model turn.
     const deliver = (cfg: OpenClawConfig, assertCurrent?: () => void) =>
       deliverAdmittedInboundReply({ ...input, cfg }, sendBatch, assertCurrent);
     const registry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
@@ -248,7 +240,6 @@ async function deliverAdmittedInboundReply(
     to,
     accountId: params.accountId,
     payloads: [params.payload],
-    // Only finals reach here; queue admission decides whether the payload is ordinary text.
     retryAmbiguousFinalText: true,
     ...((params.runId ?? params.executionIdentityToken?.runId)
       ? { runId: params.runId ?? params.executionIdentityToken?.runId }

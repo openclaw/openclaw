@@ -27,9 +27,17 @@ export function hasUnrestrictedGatewayExecution(params: {
     params.execAuthority === "gateway-host" &&
     params.sandboxed !== true &&
     params.workspaceOnly !== true &&
-    params.execPolicy.effectiveHost === "gateway" &&
-    params.execPolicy.security === "full" &&
-    params.execPolicy.ask === "off" &&
+    isUnrestrictedGatewayExecPolicy(params.execPolicy)
+  );
+}
+
+export function isUnrestrictedGatewayExecPolicy(
+  policy: Pick<ResolvedExecDefaults, "effectiveHost" | "security" | "ask">,
+): boolean {
+  return (
+    policy.effectiveHost === "gateway" &&
+    policy.security === "full" &&
+    policy.ask === "off" &&
     !hasGatewayExecPolicyGate()
   );
 }

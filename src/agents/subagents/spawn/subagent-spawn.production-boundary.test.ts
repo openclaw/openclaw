@@ -1,5 +1,3 @@
-/** Recursive spawn authority must survive the real Gateway and agent-command admission path. */
-// Load the fixture mocks before their consumers.
 // oxfmt-ignore
 import { installSpawnBoundaryFixture } from "./subagent-spawn.production-boundary.fixture.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -101,7 +99,7 @@ describe("recursive spawn production boundary", () => {
     ["owner", "456", true],
     ["guest", "789", false],
   ] as const)(
-    "fences remembered native consent for a child spawned by a channel %s",
+    "withholds remembered consent from a hidden child spawned by a channel %s",
     async (_sender, senderId, owner) => {
       const runtimeConfig = boundSpawnFixture.config();
       await boundSpawnFixture.configure(
@@ -140,17 +138,15 @@ describe("recursive spawn production boundary", () => {
           admittedRunContext: params.admittedRunContext,
           preparedRunAdmission: params.preparedRunAdmission,
         });
-        // The harness host captures this assertion and checks it right before native dispatch.
         const active = expectDefined(resolveAdmittedRunActiveAssertion(admitted), "active child");
         active();
       });
       let childRunId: string | undefined;
       const failures: unknown[] = [];
       try {
-        // The model-facing owner receipt is not authority; only the live sender is.
         const result = await createBoundSpawnInvocation(
           bound,
-          { context: "isolated" },
+          { context: "isolated", visible: false },
           undefined,
           true,
         )();
@@ -158,7 +154,7 @@ describe("recursive spawn production boundary", () => {
         childRunId = details.runId;
         await waitForEmbeddedRun(bound, details.runId, modelRun.started);
         expect(runEmbeddedAgent.mock.calls[0]?.[0]).toMatchObject({ senderIsOwner: owner });
-        expect(consented).toBe(owner);
+        expect(consented).toBe(false);
       } catch (error) {
         failures.push(error);
       } finally {
@@ -238,7 +234,6 @@ describe("recursive spawn production boundary", () => {
     let childRunId: string | undefined;
     const failures: unknown[] = [];
     try {
-      // Model-facing owner fields cannot clear the trusted host identity.
       const request = {
         context: "isolated" as const,
         thinking: "low",
@@ -302,7 +297,6 @@ describe("recursive spawn production boundary", () => {
         modelOverrideFallbackOriginProvider: "custom",
         modelOverrideFallbackOriginModel: "child-model",
       });
-      // The receipt's parent id stays out of navigation fields that sessions.list projects.
       expect(admittedChild.parentSessionId).toBeUndefined();
       expect(admittedChild.groupId).toBeUndefined();
       expect(subagentRuns.get(details.runId)).toMatchObject({
@@ -431,7 +425,6 @@ describe("recursive spawn production boundary", () => {
           const queued = expectDefined(holdQueuedSwarmRun(childRunId), "queued collector");
           expectDefined(source, "operator source").revoke();
           try {
-            // Revocation removes the reservation synchronously; release joins its physical cleanup.
             await queued.release();
             const collector = subagentRuns.get(childRunId);
             if (collector) {

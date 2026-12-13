@@ -225,7 +225,7 @@ export function registerSessionNativeRuntimeConsentTests(support: {
     { kind: "create", phase: "active" },
     { kind: "explicit", phase: "run-started" },
     { kind: "explicit", phase: "admin-revoked" },
-  ])("rejects native promotion: $kind/$phase", async ({ kind, phase }) => {
+  ])("preserves session permissions: $kind/$phase", async ({ kind, phase }) => {
     const late = phase !== "active";
     const fullAccess = { permissionMode: "full", sandboxMode: "off" } as const;
     const fixture = await prepareConsent(late ? fullAccess : {});
@@ -266,18 +266,38 @@ export function registerSessionNativeRuntimeConsentTests(support: {
               ["operator.admin"],
               requestClient,
             );
-      expect(Array.isArray(response) ? response[0] : response.ok).toBe(false);
-      if (!late) {
-        const error = Array.isArray(response)
-          ? response[2]
-          : response.ok
-            ? undefined
-            : response.error;
-        expect(error).toMatchObject({
-          message: "Stop the active run before changing this session's execution permissions.",
-        });
+      const success = Array.isArray(response) ? response[0] : response.ok;
+      if (kind === "create") {
+        expect(success).toBe(true);
+        const stored = fixture.read();
+        expect(stored?.sessionId).toBe(fixture.before?.sessionId);
+        expect(stored?.permissionMode).toBe("workspace");
+        for (const key of [
+          "sandboxMode",
+          "nativeRuntimeConsent",
+          "fullAccessConsentSessionId",
+        ] as const) {
+          expect(stored?.[key]).toBe(fixture.before?.[key]);
+        }
+      } else {
+        expect(success).toBe(false);
+        if (!late) {
+          const error = Array.isArray(response)
+            ? response[2]
+            : response.ok
+              ? undefined
+              : response.error;
+          expect(error).toMatchObject(
+            kind === "model-only"
+              ? { details: { code: "AGENT_RUNTIME_RESTRICTED" } }
+              : {
+                  message:
+                    "Stop the active run before changing this session's execution permissions.",
+                },
+          );
+        }
+        expect(fixture.read()).toEqual(fixture.before);
       }
-      expect(fixture.read()).toEqual(fixture.before);
     } finally {
       if (claim) {
         releaseAgentRunContext(runId, claim);
@@ -340,7 +360,7 @@ export function registerSessionNativeRuntimeConsentTests(support: {
   });
 
   it.each([false, true])(
-    "applies remembered native permissions only for a direct administrator (tool=%s)",
+    "keeps stored permission settings when selecting a remembered runtime (tool=%s)",
     async (tool) => {
       const sessionKey = `agent:main:remembered-native-patch-${tool}`;
       const { seed, read } = sessionMutationFixture(sessionKey);
@@ -357,15 +377,20 @@ export function registerSessionNativeRuntimeConsentTests(support: {
         nativeContext(),
         requestClient,
       );
-      expect(response[0], JSON.stringify(response[2])).toBe(!tool);
+      expect(response[0], JSON.stringify(response[2])).toBe(false);
+      expect(response[2]?.details).toMatchObject({ code: "AGENT_RUNTIME_RESTRICTED" });
       if (tool) {
-        expect(response[2]?.details).toMatchObject({ code: "AGENT_RUNTIME_RESTRICTED" });
         expect(response[2]?.details).not.toHaveProperty("recovery");
+      } else {
+        expect(response[2]?.details).toMatchObject({
+          recovery: { action: "use-native-permissions" },
+        });
       }
       const stored = read();
-      expect([stored?.permissionMode, stored?.sandboxMode]).toEqual(
-        tool ? ["read-only", undefined] : ["full", "off"],
-      );
+      expect(stored?.permissionMode).toBe("read-only");
+      for (const field of ["sandboxMode", "nativeRuntimeConsent", "fullAccessConsentSessionId"]) {
+        expect(stored).not.toHaveProperty(field);
+      }
     },
   );
 }

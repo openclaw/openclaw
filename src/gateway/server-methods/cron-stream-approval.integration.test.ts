@@ -114,7 +114,6 @@ describe("agent stream approval through the automation tool", () => {
               jobId: original.id,
             });
             if (changed) {
-              // Native commit checks reject a definition changed after it was captured.
               await expect(removal).rejects.toMatchObject({
                 code: "INVALID_REQUEST",
                 details: { code: "CRON_JOB_CHANGED" },
@@ -291,7 +290,6 @@ describe("agent stream approval through the automation tool", () => {
         });
         const listed = await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "list" });
         expect(JSON.stringify(listed)).toContain(stored.id);
-        // An owner's turn manages every automation, whichever client the owner used.
         expect(JSON.stringify(listed)).toContain(operatorJob.id);
         const disabled = await updateJob(stored.id, {
           name: "Renamed log watcher",
@@ -780,7 +778,6 @@ describe("agent stream approval through the automation tool", () => {
               },
             );
           }
-          // Config revocation can close the question before the operator resolver consumes it.
           await Promise.allSettled([decide(request.id, "allow-once")]);
           const settled = await outcome;
           if (change === "unrelated config") {
