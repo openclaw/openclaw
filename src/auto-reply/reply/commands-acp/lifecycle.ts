@@ -410,6 +410,10 @@ export async function handleAcpSteerAction(
             agentId,
             sessionKey,
             inputProvenance: ctx.InputProvenance,
+            // Like chat grants, the sender's owner decision applies only to this chat's own session.
+            ...(parsed.value.sessionToken === undefined
+              ? { resolveChannelSenderIsOwner: async () => params.command.senderIsOwner }
+              : {}),
             requester: {
               channel: ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider,
               accountId: normalizeOptionalString(ctx.AccountId),
