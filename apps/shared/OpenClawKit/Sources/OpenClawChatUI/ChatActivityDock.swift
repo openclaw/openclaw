@@ -103,7 +103,7 @@ struct ChatActivityDock: View {
             knownStates: self.knownPullRequestStates)
         let hasPills = !pills.isEmpty || self.viewModel.replyTarget != nil
         let sharesRow = hasPills && self.panels?.panel != .effort
-        let status = self.viewModel.statusStrip.current
+        let status = self.viewModel.composerStatus
         ChatStatusStripView(
             viewModel: self.viewModel,
             spaceBelow: hasPills

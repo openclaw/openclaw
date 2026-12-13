@@ -1,5 +1,20 @@
 import Foundation
 
+#if os(iOS)
+extension OpenClawChatViewModel {
+    var composerStatus: OpenClawChatStatus? {
+        self.statusStrip.current ?? self.composerNotice.map {
+            OpenClawChatStatus(
+                id: "chat-composer-restored-notice",
+                priority: 0,
+                text: $0,
+                tone: .info,
+                systemImage: "arrow.uturn.backward")
+        }
+    }
+}
+#endif
+
 /// A chat setting change that failed. It is the outcome of something the person just did, so it answers
 /// in the app's toast, never in the status strip.
 extension OpenClawChatViewModel {

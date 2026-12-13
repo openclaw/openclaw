@@ -22,8 +22,9 @@ struct ChatStatusStripView: View {
     @State private var lastShown: OpenClawChatStatus?
 
     var body: some View {
-        let current = self.strip.current ?? self.lastShown
-        let status = self.showsCompactStatus || current?.isWide == true ? current : nil
+        let current = self.viewModel.composerStatus
+        let visible = current ?? self.lastShown
+        let status = self.showsCompactStatus || visible?.isWide == true ? visible : nil
         let failure = self.viewModel.replyFailure
         let authRun = self.viewModel.healthOK && failure?.needsSignIn == true ? failure?.latest.runID : nil
         let recovery = self.recovery(for: failure)
@@ -45,7 +46,7 @@ struct ChatStatusStripView: View {
                     .transition(self.reduceMotion ? ChatStatusStripFace.swap : .opacity)
             }
         }
-        .opacity(self.strip.current == nil ? 0 : 1)
+        .opacity(current == nil ? 0 : 1)
         .frame(maxWidth: .infinity)
         // The effort bar floats between the strip and the composer while it is open.
         .offset(y: self.panels?.panel == .effort && status != nil
@@ -75,10 +76,10 @@ struct ChatStatusStripView: View {
         .sheet(isPresented: self.$showsDetails) {
             if let failure { ChatRunFailureDetails(failure: failure) }
         }
-        .onChange(of: self.strip.current.map(Announcement.init)) { _, announcement in
+        .onChange(of: current.map(Announcement.init)) { _, announcement in
             announcement?.post()
         }
-        .onChange(of: self.strip.current, initial: true) { _, current in
+        .onChange(of: current, initial: true) { _, current in
             guard current == nil else {
                 self.lastShown = current
                 return
@@ -88,7 +89,7 @@ struct ChatStatusStripView: View {
             // inside the fade made the transcript above jump up and settle back.
             Task {
                 try? await Task.sleep(for: ChatStatusStripMetrics.fadeOut)
-                guard self.strip.current == nil else { return }
+                guard self.viewModel.composerStatus == nil else { return }
                 withTransaction(Transaction(animation: nil)) { self.lastShown = nil }
             }
         }
