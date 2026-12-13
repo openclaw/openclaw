@@ -248,7 +248,6 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             isRecord(message.params) && typeof message.params.name === "string"
               ? message.params.name
               : "";
-          // A catalog control is not itself an effect; each dispatched target is captured.
           if (
             auth.boundClientGrant?.context.toolSurfacePresentation &&
             TOOL_SEARCH_CONTROL_TOOL_NAMES.has(admittedToolName)
@@ -525,7 +524,6 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                       throw new Error(execution.message);
                     }
                     const { result, isError } = execution.value;
-                    // A gate refusal has no failure status of its own; keep the call an error.
                     if (isError && !resolveToolResultFailureKind(result)) {
                       throw new Error(
                         readToolExecutionRefusal(result)?.reason ??

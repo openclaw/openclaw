@@ -95,9 +95,7 @@ export type HarnessToolLoopbackOptions = Readonly<{
 export type HarnessToolLoopback = Readonly<{
   url: string;
   headers: Readonly<Record<string, string>>;
-  /** Names the agent can call on this server, including Tool Search controls. */
   toolNames: readonly string[];
-  /** Concrete authorized tools behind Tool Search controls; absent when tools are listed directly. */
   targetToolNames?: readonly string[];
   finalSourceReplySignal?: AbortSignal;
   close: () => Promise<HarnessToolLoopbackFacts>;
@@ -460,7 +458,6 @@ export async function openHarnessToolLoopback(params: {
   }
 }
 
-/** The Gateway's served names and, behind Tool Search, the authorized tools they reach. */
 function listLoopbackToolNames(params: {
   tools: Parameters<typeof buildMcpToolSchema>[0];
   config: OpenClawConfig;

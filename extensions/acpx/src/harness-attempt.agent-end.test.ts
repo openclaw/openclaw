@@ -568,9 +568,9 @@ it.each(["claude", "codex", "gemini"])(
     const silent = Object.assign(makeRuntime(), { close: vi.fn(async () => {}) });
     expect((await runAttempt(withTools(), silent, [agent], agent)).terminal.kind).toBe("ok");
     expect(toolsMock.open).not.toHaveBeenCalled();
-    expect(silent.ensureSession.mock.calls.at(-1)?.[0]?.bridgeSession?.mcpServers ?? []).toEqual(
-      [],
-    );
+    expect(silent.ensureSession.mock.calls.at(-1)?.[0]).not.toMatchObject({
+      bridgeSession: { mcpServers: [expect.anything()] },
+    });
 
     toolsMock.open.mockResolvedValueOnce(loopback(agent));
     const advertising = toolsRuntime();
@@ -1519,7 +1519,7 @@ describe("runAcpHarnessAttempt contained turns", () => {
     ["accepts a matching", ["read", "message"], "ok"],
     ["refuses a narrower", ["read"], "failed"],
   ])(
-    "%s prompt-hook restriction by the authorized tools behind the catalog controls",
+    "%s prompt-hook restriction by the callable tools behind the catalog controls, not an unavailable widget",
     async (_label, toolsAllow, kind) => {
       initializeGlobalHookRunner(
         createMockPluginRegistry([

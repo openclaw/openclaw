@@ -158,10 +158,6 @@ export async function handleMcpJsonRpc(params: {
 
 type McpLoopbackToolResult = Awaited<ReturnType<McpLoopbackTool["execute"]>>;
 
-/**
- * Runs one served loopback tool through the MCP execution gate: argument preparation,
- * before/after hooks, grant liveness, Gateway policy and outcome reporting.
- */
 export async function executeMcpLoopbackToolCall<T>(params: {
   tool: McpLoopbackTool;
   toolName: string;
@@ -177,9 +173,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
     } & McpLoopbackToolCallOutcome,
   ) => void;
   onToolCallPrepared?: (call: { toolName: string; args: Record<string, unknown> }) => void;
-  /** Checks hook-finalized arguments before the tool runs, such as a catalog call's schema. */
   validateFinalArgs?: (args: Record<string, unknown>) => Promise<void>;
-  /** Projects a settled result; a projection failure is reported like an execution failure. */
   present: (result: McpLoopbackToolResult, isError: boolean) => T;
 }): Promise<{ value: T } | { message: string }> {
   const { tool, toolName, toolArgs, toolCallId } = params;

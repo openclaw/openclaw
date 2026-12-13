@@ -6,13 +6,16 @@ import { gateToolsByClientCaps } from "../agents/openclaw-tools.client-caps.js";
 import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { prepareAgentToolSurfacePresentation } from "../agents/tool-surface-model-plan.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   mintMcpLoopbackClientGrant,
   revokeMintedMcpLoopbackClientGrant,
   type McpLoopbackRequestContext,
 } from "./mcp-grant-store.js";
 import { beginMcpLoopbackToolCallCapture } from "./mcp-http.loopback-runtime.js";
+import { buildMcpToolSchema } from "./mcp-http.schema.js";
 import * as mcp from "./mcp-http.test-support.js";
+import { createMcpLoopbackToolSearchSurface } from "./mcp-http.tool-search.js";
 import type { resolveGatewayScopedTools } from "./tool-resolution.js";
 
 const resolveTools = vi.hoisted(() => vi.fn<typeof resolveGatewayScopedTools>());
@@ -68,6 +71,7 @@ resolveTools.mockImplementation(async () =>
           }),
         },
         servedTool("nodes", "Control paired nodes."),
+        servedTool("web_search", "Search the web."),
         {
           ...servedTool("process", "Poll a background command."),
           execute: async () => {
@@ -91,7 +95,7 @@ resolveTools.mockImplementation(async () =>
 
 async function mintGrant(
   context: Partial<McpLoopbackRequestContext> & { sessionKey: string },
-  options: { catalog?: boolean } = {},
+  options: { catalog?: boolean; toolPolicyConfig?: OpenClawConfig } = {},
 ) {
   const runId = `run-tool-search-${closers.length}`;
   const admission = prepareAgentRunAdmission({
@@ -119,7 +123,7 @@ async function mintGrant(
           }),
       ...context,
     },
-    toolPolicyConfig: { session: { mainKey: "main" } },
+    toolPolicyConfig: options.toolPolicyConfig ?? { session: { mainKey: "main" } },
     runtimeOwnerToken: runtime().ownerToken,
     admittedRunContext: await admission.admit("gateway", `gateway-${runId}`),
   });
@@ -258,7 +262,7 @@ it("keeps listing every tool for grants without a Tool Search presentation", asy
   const turn = await mintGrant(
     {
       sessionKey: "agent:main:main",
-      toolsAllow: ["show_widget", "message", "nodes", "process", "session_filter"],
+      toolsAllow: ["show_widget", "message", "nodes", "process", "session_filter", "web_search"],
     },
     { catalog: false },
   );
@@ -268,6 +272,7 @@ it("keeps listing every tool for grants without a Tool Search presentation", asy
     "process",
     "session_filter",
     "show_widget",
+    "web_search",
   ]);
 });
 
@@ -318,7 +323,7 @@ it("discovers no more than the direct list and refuses what the grant omits, eve
   );
   const directNames = listedNames(await direct.list());
   const ids = (text: string) =>
-    [...text.matchAll(/openclaw:core:([a-z_]+)/g)].map(([, name]) => name);
+    [...text.matchAll(/openclaw:core:([a-z_]+)/g)].flatMap(([, name]) => (name ? [name] : []));
   const discovered = new Set<string>();
   for (const query of ["widget", "message", "nodes", "process", "session", "computer"]) {
     const found = await mcp.readOkMcpPayload(await narrow.call("tool_search", { query }));
@@ -361,4 +366,52 @@ it("keeps interleaved turns in different chats on their own grant and capture", 
   expect(messageChat.capturedCalls.filter((call) => call.outcome === "completed")).toEqual([
     { toolName: "message", args, outcome: "completed" },
   ]);
+});
+
+it("keeps web_search direct only while the operator leaves Tool Search unset", async () => {
+  const automatic = await mintGrant({
+    sessionKey: "agent:main:main",
+    toolsAllow: ["web_search", "nodes"],
+  });
+  const automaticNames = listedNames(await automatic.list());
+  expect(automaticNames).toContain("web_search");
+  expect(automaticNames).not.toContain("nodes");
+
+  const explicit = await mintGrant(
+    { sessionKey: "agent:main:main", toolsAllow: ["web_search", "nodes"] },
+    { toolPolicyConfig: { session: { mainKey: "main" }, tools: { toolSearch: true } } },
+  );
+  expect(listedNames(await explicit.list())).not.toContain("web_search");
+});
+
+it("names only callable targets behind the controls while refusals stay discoverable", () => {
+  const surfaceFor = (tools: AnyAgentTool[], toolExecutionAllow?: string[]) => {
+    const surface = createMcpLoopbackToolSearchSurface({
+      presentation: prepareAgentToolSurfacePresentation({
+        forceDirectMessageTool: false,
+        toolsEnabled: true,
+        isRawModelRun: false,
+      }),
+      tools,
+      toolSchema: buildMcpToolSchema(tools),
+      config: { session: { mainKey: "main" } },
+      context: { agentId: "main", sessionKey: "agent:main:main", toolExecutionAllow },
+      signal: new AbortController().signal,
+      execute: () => Promise.reject(new Error("not run")),
+    });
+    surface.cleanup();
+    return surface;
+  };
+  const widget = {
+    ...servedTool("show_widget", "Render an inline widget."),
+    requiredClientCaps: ["inline-widgets"],
+  };
+  const tools = [widget, servedTool("message", "Send a message."), servedTool("read", "Read.")];
+
+  const withoutCaps = surfaceFor(gateToolsByClientCaps(tools, undefined));
+  expect(withoutCaps.targetToolNames.toSorted()).toEqual(["message", "read"]);
+  expect(withoutCaps.targetToolNames).not.toContain("tool_search");
+
+  const gated = surfaceFor(gateToolsByClientCaps(tools, ["inline-widgets"]), ["message"]);
+  expect(gated.targetToolNames).toEqual(["message"]);
 });

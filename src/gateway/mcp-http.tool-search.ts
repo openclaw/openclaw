@@ -1,6 +1,7 @@
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { createPreparedAgentHarnessToolSurfaceRuntime } from "../agents/harness/tool-surface-runtime.js";
+import { isToolExecutionAllowed } from "../agents/tool-policy-shared.js";
 import { TOOL_CALL_RAW_TOOL_NAME } from "../agents/tool-search-protocol.js";
 import type { ToolSearchCatalogToolExecutor } from "../agents/tool-search.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
@@ -15,11 +16,6 @@ import {
 
 type CatalogInvocation = Parameters<ToolSearchCatalogToolExecutor>[0];
 
-/**
- * Serves a grant's tools through the turn's Tool Search controls. MCP clients can call
- * only listed names, so the catalog uses tools mode; each dispatched call runs the served
- * tool through the caller's loopback execution gate under the tool's own name.
- */
 export function createMcpLoopbackToolSearchSurface(params: {
   presentation: AgentToolSurfacePresentation;
   tools: readonly McpLoopbackTool[];
@@ -42,7 +38,6 @@ export function createMcpLoopbackToolSearchSurface(params: {
       return name && listed.has(name) ? [[name, tool] as const] : [];
     }),
   );
-  // Dispatch builds its own result; the target's private settlement state rides along.
   const targetResults = new Map<string, object>();
   const runtime = createPreparedAgentHarnessToolSurfaceRuntime({
     presentation: params.presentation,
@@ -73,6 +68,7 @@ export function createMcpLoopbackToolSearchSurface(params: {
         },
       })
       .promptToolPolicy.apply();
+    const callable = new Set(projected.callableToolNames);
     for (const tool of projected.tools) {
       if (tool.name !== TOOL_CALL_RAW_TOOL_NAME) {
         continue;
@@ -91,7 +87,12 @@ export function createMcpLoopbackToolSearchSurface(params: {
     return {
       tools: projected.tools,
       toolSchema: buildMcpToolSchema(projected.tools),
-      targetToolNames: [...served.keys()],
+      targetToolNames: [...served.keys()].filter(
+        (name) =>
+          callable.has(name) &&
+          (!params.context.toolExecutionAllow ||
+            isToolExecutionAllowed(params.context.toolExecutionAllow, name)),
+      ),
       instructions: projected.toolSchemaDirectoryPrompt,
       cleanup: runtime.cleanup,
     };

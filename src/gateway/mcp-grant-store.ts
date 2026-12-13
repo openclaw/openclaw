@@ -113,10 +113,6 @@ export type McpLoopbackRequestContext = {
   /** Host-minted search exclusion; independent of coding-tool authority in toolsAllow. */
   webSearchDisabled?: true;
   excludedToolNames?: string[];
-  /**
-   * Host-minted for clients that call only listed tools: the loopback lists the turn's
-   * Tool Search controls and dispatches catalog tools through the same execution gate.
-   */
   toolSurfacePresentation?: AgentToolSurfacePresentation;
   /** Host-bound tool scope, such as a phone consult's active call; never read from headers. */
   toolBindings?: Readonly<Record<string, unknown>>;
