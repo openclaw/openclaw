@@ -1,4 +1,3 @@
-// Initialize the context-free root before a task can lazily import maintenance owners.
 import "../shared/detached-async-context.js";
 import { MessagePort, type Transferable } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -35,7 +34,6 @@ import { WORKER_TASK_PORT_MESSAGE, type WorkerTaskContext } from "./worker-task-
 
 export type { WorkerTaskChannel } from "@openclaw/worker-runtime/worker";
 
-/** Pool dispatch is serial per worker; handlers finish cleanup before returning their result. */
 export function serveWorkerTasks<Output, Input = unknown>(
   handler: WorkerTaskHandler<Output, Input> | SynchronousWorkerTaskHandler<Output, Input>,
   options: {
@@ -52,26 +50,12 @@ type OwnedWorkerTaskServerOptions<Output> = {
   transferList?: (value: Output) => Transferable[];
   closeResource?: (key?: string) => void | Promise<void>;
   encodeResourceError?: (error: unknown) => unknown;
-  /** Unknown native state cannot publish a reusable task failure before isolate exit. */
   retireOnError?: boolean;
-  /** Guest runtimes own their heap budget and lifetime across task boundaries. */
   idleGc?: false;
-  /** Cheap owner-held counts and size estimates; never contents, keys, or identities. */
   retainedData?: () => readonly DiagnosticWorkerRetainedData[];
-  /**
-   * Release every native resource this module retains between tasks. A shared-host endpoint
-   * runs it before a logical stop, which otherwise would not release what isolate exit does.
-   */
   releaseRetainedResources?: () => void | Promise<void>;
 };
 
-/**
- * Every served worker closes its agent database readers by path, between tasks except for
- * deleted-agent closes and revives; owners may add more.
- *
- * A standalone isolate serves its parent port at import. In the shared worker host, the
- * import serves nothing; the host calls the returned start once per logical endpoint.
- */
 export function serveOwnedWorkerTasks<Output, Input = unknown>(
   handler: WorkerTaskHandler<Output, Input> | SynchronousWorkerTaskHandler<Output, Input>,
   options: OwnedWorkerTaskServerOptions<Output> = {},
@@ -89,7 +73,6 @@ function serve<Output, Input>(
   endpoint?: HostedWorkerEndpoint,
 ): void {
   let memoryPort: MessagePort;
-  // A ready-acknowledged hosted endpoint already owns its task port.
   let taskPort: MessagePort | undefined = endpoint?.ready ? endpoint.port : undefined;
   let databaseAdmissionPort: MessagePort | undefined;
   let databaseAdmissionDeadlineAtMs: number | undefined;
@@ -124,7 +107,6 @@ function serve<Output, Input>(
         active = false;
       }
     };
-    // Offline ports reuse workers across engines; cleanup retains the last task's selection.
     return databaseEngineSelection
       ? withDatabaseEngineSelection(databaseEngineSelection, run)
       : run();
@@ -132,7 +114,6 @@ function serve<Output, Input>(
   const trackEndpointWork = <T>(run: () => T): T =>
     endpoint?.trackActiveWork ? endpoint.trackActiveWork(run) : run();
   if (endpoint) {
-    // The host stops only an idle endpoint, after it releases what isolate exit would have.
     endpoint.close = async () => {
       try {
         await runInEndpoint(() => options.releaseRetainedResources?.());
@@ -159,8 +140,6 @@ function serve<Output, Input>(
                 () =>
                   runWithTaskContext(async () => {
                     const result = await handler(input, channel, control);
-                    // Some handlers encode database failures as results; their dead endpoints
-                    // still require the same retirement as a thrown transport failure.
                     const failure = postgresPoolWorkerFailure();
                     if (failure) {
                       throw failure;
@@ -175,10 +154,6 @@ function serve<Output, Input>(
       get retireOnError() {
         return options.retireOnError || postgresPoolWorkerFailure() !== undefined;
       },
-      // The deletion fence is set before these closers run and matches only the deleted agent's
-      // paths. A running read of that agent (an auth-profile or catalog read, for example) then
-      // fails visibly instead of holding agents.delete behind it; the usual running task is
-      // another agent's catalog build, which can take up to 180 s.
       closesBesideExecution: (key) => {
         const request = decodeAgentDatabaseReaderRequest(key);
         return request?.kind === "revive" || (request?.kind === "close" && request.deleted);
@@ -217,7 +192,6 @@ function serve<Output, Input>(
         return taskPort;
       },
       initialize(port) {
-        // Results use the host port; worker-local diagnostics must keep JSON stdout clean.
         loggingState.forceConsoleToStderr = true;
         memoryPort = port;
       },
@@ -225,14 +199,12 @@ function serve<Output, Input>(
         taskPort?.postMessage({ status: "ready" }, []);
       },
       onMessage(sampleMemory) {
-        // The host samples its one physical heap; endpoints never claim isolate memory.
         if (sampleMemory && !memorySamples && !endpoint) {
           memorySamples = serveWorkerMemorySamples(memoryPort, options.retainedData);
         }
         cancelWorkerIdleGc();
       },
       installTaskContext(context) {
-        // Carry demand on the task itself so even its first synchronous work is observed.
         memorySamples?.setTaskMetrics(context.collectWorkerMetrics === true);
         databaseAdmissionDeadlineAtMs = context.databaseAdmissionDeadlineAtMs;
         databaseEngineSelection = context.databaseEngineSelection;
@@ -246,7 +218,6 @@ function serve<Output, Input>(
         databaseAdmissionPort ??= context.databaseAdmissionPort;
       },
       onIdle() {
-        // Later tasks can load additional modules; an empty native flush does no I/O.
         scheduleOpenClawCompileCacheFlush();
         if (options.idleGc !== false) {
           scheduleWorkerIdleGc();
@@ -258,7 +229,6 @@ function serve<Output, Input>(
         try {
           memorySamples?.close();
         } finally {
-          // Exchanges are synchronous; the runtime already joined task cleanup and resource receipts.
           databaseAdmissionPort?.close();
         }
       },
