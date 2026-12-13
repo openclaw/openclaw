@@ -1,5 +1,12 @@
 import type { App } from "@slack/bolt";
-import type { Block, KnownBlock, WebClient } from "@slack/web-api";
+import {
+  WebAPIHTTPError,
+  WebAPIPlatformError,
+  WebAPIRateLimitedError,
+  type Block,
+  type KnownBlock,
+  type WebClient,
+} from "@slack/web-api";
 import {
   createChannelApprovalNativeRuntimeAdapterAsync,
   type ChannelApprovalCapabilityHandlerContext,
@@ -10,8 +17,15 @@ import {
 import { buildChannelApprovalNativeTargetKey } from "openclaw/plugin-sdk/approval-native-runtime";
 import { buildApprovalPresentationFromActionDescriptors } from "openclaw/plugin-sdk/approval-reply-runtime";
 import { formatChannelApprovalResolvedLabel } from "openclaw/plugin-sdk/approval-runtime";
+import {
+  collectErrorGraphCandidates,
+  extractErrorCode,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { logError } from "openclaw/plugin-sdk/logging-core";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { inspectTlsCertificateError } from "openclaw/plugin-sdk/provider-http";
+import { classifyTransientNetworkErrorCode } from "openclaw/plugin-sdk/retry-runtime";
+import { asBoolean, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { SLACK_APPROVAL_HEADER_BLOCK_ID } from "./approval-actions.js";
 import { runSlackApprovalMessageUpdate } from "./approval-message-updates.js";
 import {
@@ -26,6 +40,29 @@ import { sendMessageSlack } from "./send.js";
 import { setSlackSessionStatus } from "./session-status.js";
 import { parseSlackTarget } from "./target-parsing.js";
 import { truncateSlackText, truncateSlackTextByUtf8Bytes } from "./truncate.js";
+
+function isDefinitelyRejectedApprovalSend(error: unknown): boolean {
+  return collectErrorGraphCandidates(error, (entry) => [entry.cause, entry.original]).some(
+    (entry) => {
+      const code = extractErrorCode(entry);
+      return (
+        entry instanceof PlatformMessageNotDispatchedError ||
+        entry instanceof WebAPIRateLimitedError ||
+        (entry instanceof WebAPIPlatformError &&
+          asBoolean(entry.data.ok) === false &&
+          !["internal_error", "fatal_error"].includes(entry.data.error)) ||
+        (entry instanceof WebAPIHTTPError &&
+          entry.statusCode >= 400 &&
+          entry.statusCode < 500 &&
+          entry.statusCode !== 408) ||
+        classifyTransientNetworkErrorCode(code) === "pre-connect" ||
+        code === "EHOSTUNREACH" ||
+        code === "UND_ERR_DNS_RESOLVE_FAILED" ||
+        Boolean(inspectTlsCertificateError(entry)?.code)
+      );
+    },
+  );
+}
 
 type SlackBlock = Block | KnownBlock;
 type SlackPendingApproval = {
@@ -237,7 +274,14 @@ export const slackApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdap
         },
       };
     },
-    deliverPending: async ({ cfg, accountId, context, preparedTarget, pendingPayload }) => {
+    deliverPending: async ({
+      cfg,
+      accountId,
+      context,
+      preparedTarget,
+      pendingPayload,
+      onDeliveryUncertain,
+    }) => {
       const resolved = resolveHandlerContext({ cfg, accountId, context });
       if (!resolved) {
         return null;
@@ -255,13 +299,21 @@ export const slackApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdap
             }),
           }
         : undefined;
+      let dispatched = false;
       const message = await sendMessageSlack(to, pendingPayload.text, {
         cfg,
         accountId: resolved.accountId,
         threadTs: preparedTarget.threadTs,
         blocks: pendingPayload.blocks,
-        client,
         eventScope,
+        onPlatformSendDispatch: async () => {
+          dispatched = true;
+        },
+      }).catch((error: unknown) => {
+        if (dispatched && !isDefinitelyRejectedApprovalSend(error)) {
+          onDeliveryUncertain?.();
+        }
+        throw error;
       });
       await setSlackSessionStatus({
         client,

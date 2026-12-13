@@ -1,6 +1,6 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 import { toErrorObject } from "../../infra/errors.js";
+import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { withSqliteReadOnlyWorkerScope } from "../../infra/sqlite-readonly-worker.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
@@ -42,7 +42,6 @@ export function mergeOAuthRefreshPeerClaims(
       candidate.databaseIdentity.key,
       candidate.databaseIdentity.birthtime,
     ]);
-  // Rediscovery can fence a replacement file at a path whose old claim still needs settlement.
   const claims = new Map(existing.map((claim) => [keyOf(claim), claim]));
   for (const claim of discovered) {
     const key = keyOf(claim);
@@ -148,13 +147,12 @@ async function listPeerCandidates(params: {
   cfg: OpenClawConfig;
   ownerDatabasePath: string;
 }): Promise<CandidateAuthProfileStore[]> {
-  const ownerDatabasePath = resolvePathViaExistingAncestorSync(params.ownerDatabasePath);
+  const ownerDatabasePath = await resolveIdentityPathViaExistingAncestor(params.ownerDatabasePath);
   return (await listCandidateAuthProfileStores(params)).filter(
     (candidate) => candidate.databasePath !== ownerDatabasePath,
   );
 }
 
-/** All peer transitions compare the captured generation inside the candidate's write lock. */
 function updateOAuthRefreshPeer(
   candidate: CandidateAuthProfileStore,
   profileId: string,
@@ -178,11 +176,6 @@ function updateOAuthRefreshPeer(
   });
 }
 
-/**
- * Replace every provable historical peer generation with the owner's exact
- * pending fence. Reads and writes are sequential, so no two databases share a
- * transaction.
- */
 export async function fenceOAuthRefreshPeers(params: {
   cfg: OpenClawConfig;
   ownerDatabasePath: string;
@@ -190,7 +183,6 @@ export async function fenceOAuthRefreshPeers(params: {
   generation: OAuthCredential;
   fence: OAuthCredential;
   rollbackOnFailure?: boolean;
-  /** Register the transaction's exact claim before its fence can commit. */
 }): Promise<OAuthRefreshPeerClaim[]> {
   const claims: OAuthRefreshPeerClaim[] = [];
   try {
@@ -222,7 +214,6 @@ export async function fenceOAuthRefreshPeers(params: {
           ) {
             return false;
           }
-          // Retain provisional custody if COMMIT succeeds but its reply is lost.
           claims.push({ candidate, original: { ...credential } });
           store.profiles[params.profileId] = continueAuthProfileAuthorization(credential, {
             ...params.fence,
@@ -254,7 +245,6 @@ export async function fenceOAuthRefreshPeers(params: {
   }
 }
 
-/** Restore pre-I/O peer claims; a retained fence becomes terminal on restore failure. */
 export async function rollbackOAuthRefreshPeerClaims(
   params: OAuthRefreshPeerTransition,
 ): Promise<void> {
@@ -311,11 +301,6 @@ export async function rollbackOAuthRefreshPeerClaims(
   }
 }
 
-/**
- * Retire exact peer fences only when their original credential can safely
- * inherit the authoritative shared credential. Otherwise leave a terminal
- * marker so merged resolution cannot expose another account.
- */
 export async function settleOAuthRefreshPeerClaims(
   params: OAuthRefreshPeerTransition & {
     authoritativeSharedCredential?: OAuthCredential;
@@ -362,7 +347,6 @@ export async function settleOAuthRefreshPeerClaims(
   }
 }
 
-/** Convert every exact peer fence into a terminal no-replay marker. */
 export async function failOAuthRefreshPeerClaims(
   params: OAuthRefreshPeerTransition,
 ): Promise<void> {
@@ -389,7 +373,6 @@ export type OAuthRefreshGenerationPeer = {
   generation: OAuthCredential;
 };
 
-/** Capture exact historical peers before removal updates their config references. */
 export async function listOAuthRefreshGenerationPeers(params: {
   cfg: OpenClawConfig;
   ownerDatabasePath: string;
@@ -424,7 +407,6 @@ export async function listOAuthRefreshGenerationPeers(params: {
   });
 }
 
-/** Remove only captured generations; a reconnect during config cleanup survives. */
 export async function removeOAuthRefreshGenerationPeers(
   peers: readonly OAuthRefreshGenerationPeer[],
 ): Promise<void> {

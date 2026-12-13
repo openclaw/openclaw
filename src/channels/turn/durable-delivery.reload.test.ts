@@ -90,7 +90,6 @@ async function replacementFixture(options?: {
       id: "telegram",
       durableFinal: {
         capabilities: { text: true, media: true, payload: true, messageSendingHooks: true },
-        replayAmbiguousFinalText: true,
       },
       send: {
         text: sendText,
@@ -108,10 +107,8 @@ async function replacementFixture(options?: {
   const owner = { current: () => publication.current };
   bindPluginRegistryGatewayOwner(old, owner);
   bindPluginRegistryGatewayOwner(current, owner);
-  // Agent-only registries inherit ingress identity even when they expose no channels.
   const turn = createTestRegistry([]);
   bindPluginRegistryGatewayOwner(turn, owner, options?.sameGeneration ? current : old);
-  // A different process-root Gateway must never become the delivery owner.
   setActivePluginRegistry(createTestRegistry([]));
   await retired.dispose();
   const request: DurableInboundReplyDeliveryParams = {
@@ -121,7 +118,6 @@ async function replacementFixture(options?: {
     agentId: "main",
     payload: { text: "Saved final answer" },
     info: { kind: "final" },
-    retryAmbiguousFinalText: true,
     ctxPayload: {
       CommandAuthorized: true,
       CommandTurn: { kind: "normal", source: "message", authorized: false },
@@ -503,7 +499,6 @@ describe("Telegram final sender after registry replacement", () => {
               }
               setActivePluginRegistry(next);
               expectDefined(owner, "publication owner").publish(next);
-              // Another Gateway's process projection is never our delivery owner.
               setActivePluginRegistry(createTestRegistry([]));
             },
             {

@@ -5,10 +5,11 @@ import {
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { hasAnyNonEmptyString as hasNonEmptyStringArray } from "../agents/delivery-evidence-values.js";
 import { stripMixedSilentReplyTokens } from "../auto-reply/reply/mixed-silent-reply-tokens.js";
-import { isSilentReplyText } from "../auto-reply/tokens.js";
+import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
+import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { hasPersistedMedia } from "../sessions/user-turn-media.js";
+import { projectAssistantDisplayContent } from "./assistant-display-content.js";
 
-/** Returns inline string content or the first array text block without scanning later blocks. */
 export function extractFirstTextBlock(message: unknown): string | undefined {
   const content = asOptionalObjectRecord(message)?.content;
   const inline = readStringValue(content);
@@ -27,8 +28,6 @@ type AssistantTextBlock = AssistantTextSignatureBlock &
 type AssistantTextSignature = { id?: string; phase?: AssistantPhase } | null;
 type AssistantTextSignatureBlock = { textSignature?: unknown };
 
-// Provider partials mutate blocks in place. Pair the stable block identity with
-// its current signature text so a replacement can never reuse a stale parse.
 const assistantTextSignatureCache = new WeakMap<
   object,
   { text: unknown; result: AssistantTextSignature }
@@ -38,12 +37,10 @@ export function isAssistantTextContentBlockType(value: unknown): boolean {
   return value === "text" || value === "input_text" || value === "output_text";
 }
 
-/** Narrows unknown phase metadata to assistant text phases that affect visibility. */
 export function normalizeAssistantPhase(value: unknown): AssistantPhase | undefined {
   return value === "commentary" || value === "final_answer" ? value : undefined;
 }
 
-/** Parses assistant text block signatures, preserving legacy raw ids when not JSON encoded. */
 export function parseAssistantTextSignature(
   block: AssistantTextSignatureBlock,
 ): AssistantTextSignature {
@@ -76,7 +73,6 @@ export function parseAssistantTextSignature(
   return result;
 }
 
-/** Resolves a message phase only when the top-level phase or all explicit blocks agree. */
 export function resolveAssistantMessagePhase(message: unknown): AssistantPhase | undefined {
   const entry = asOptionalObjectRecord(message);
   if (!entry) {
@@ -106,7 +102,6 @@ export function resolveAssistantMessagePhase(message: unknown): AssistantPhase |
   return explicitPhase;
 }
 
-/** Finds assistant phase metadata on event payloads that may wrap message-like records. */
 export function resolveAssistantEventPhase(data: unknown): AssistantPhase | undefined {
   const record = asOptionalObjectRecord(data);
   if (!record) {
@@ -121,7 +116,6 @@ export function resolveAssistantEventPhase(data: unknown): AssistantPhase | unde
   );
 }
 
-/** Selects original text blocks with the same explicit-phase precedence used for delivery. */
 export function readAssistantTextBlocksForPhase(
   message: unknown,
   phase?: AssistantPhase,
@@ -153,7 +147,6 @@ export function readAssistantTextBlocksForPhase(
   });
 }
 
-/** Extracts assistant text for a requested phase without mixing legacy and explicitly phased text. */
 export function extractAssistantTextForPhase(
   message: unknown,
   options?: { phase?: AssistantPhase },
@@ -179,7 +172,6 @@ export function extractAssistantTextForPhase(
   return parts.length ? parts.join("\n") : undefined;
 }
 
-/** Returns user-visible assistant text, preferring final answers over legacy unphased text. */
 export function extractAssistantPhaseText(message: unknown): string | undefined {
   return (
     extractAssistantTextForPhase(message, { phase: "final_answer" }) ??
@@ -187,10 +179,11 @@ export function extractAssistantPhaseText(message: unknown): string | undefined 
   );
 }
 
-/** Captures authored display sources without making commentary a final reply. */
 export function extractAssistantTranscriptSourceText(message: unknown): string | undefined {
-  const commentary = extractAssistantTextForPhase(message, { phase: "commentary" });
-  const reply = extractAssistantPhaseText(message);
+  const record = asOptionalObjectRecord(message);
+  const displayed = record ? projectAssistantDisplayContent(record) : message;
+  const commentary = extractAssistantTextForPhase(displayed, { phase: "commentary" });
+  const reply = extractAssistantPhaseText(displayed);
   return commentary && reply ? `${commentary}\n${reply}` : (commentary ?? reply);
 }
 
@@ -210,8 +203,38 @@ export function readTerminalSourceReplyDeliveryMirror(
   return { sourceTurnId, ...(toolCallId ? { toolCallId } : {}) };
 }
 
-/** Classifies raw assistant rows after their persisted visibility facts. */
-export function isSilentAssistantTranscriptMessage(message: unknown): boolean {
+type AssistantSilenceBlockFact = {
+  ignored: boolean;
+  text?: string | null;
+  phase?: AssistantPhase;
+  explicitPhase: boolean;
+};
+
+function collectAssistantSilenceBlockFact(value: unknown): AssistantSilenceBlockFact {
+  const block = asOptionalRecord(value);
+  const textType = isAssistantTextContentBlockType(block?.type);
+  const phase = textType && block ? parseAssistantTextSignature(block)?.phase : undefined;
+  const raw = textType && typeof block?.text === "string" ? block.text : undefined;
+  const tagged = raw === undefined ? undefined : readTaggedReplyControl(raw);
+  const text = tagged && tagged.text === undefined ? SILENT_REPLY_TOKEN : raw;
+  const trimmed = text?.trim().toUpperCase();
+  return {
+    ignored:
+      block?.type === "thinking" ||
+      block?.type === "reasoning" ||
+      block?.type === "redacted_thinking",
+    text:
+      text === undefined
+        ? undefined
+        : !SILENT_REPLY_TOKEN.includes(trimmed!)
+          ? null
+          : `${text.trimStart() === text ? "" : " "}${trimmed}${text.trimEnd() === text ? "" : " "}`,
+    phase,
+    explicitPhase: Boolean(phase),
+  };
+}
+
+function assistantSilenceOverride(message: unknown): boolean | undefined {
   const record = asOptionalObjectRecord(message);
   if (record?.role !== "assistant") {
     return false;
@@ -227,38 +250,52 @@ export function isSilentAssistantTranscriptMessage(message: unknown): boolean {
   ) {
     return false;
   }
-  const inlineText = typeof record.text === "string" ? record.text : record.content;
-  if (typeof inlineText === "string") {
-    return isSilentReplyText(inlineText);
+  const inline = typeof record.text === "string" ? record.text : record.content;
+  if (typeof inline !== "string") {
+    return undefined;
   }
-  if (!Array.isArray(record.content)) {
+  const tagged = readTaggedReplyControl(inline);
+  return tagged ? tagged.text === undefined : isSilentReplyText(inline);
+}
+
+function isSilentAssistantFromFacts(
+  override: boolean | undefined,
+  blocks: readonly AssistantSilenceBlockFact[] | undefined,
+  phase?: AssistantPhase,
+): boolean {
+  if (override !== undefined) {
+    return override;
+  }
+  if (!blocks) {
     return false;
   }
-  const text: string[] = [];
-  for (const block of record.content) {
-    const part = asOptionalRecord(block);
-    if (
-      part?.type === "thinking" ||
-      part?.type === "reasoning" ||
-      part?.type === "redacted_thinking"
-    ) {
-      continue;
-    }
-    if (
-      !["text", "input_text", "output_text"].includes(String(part?.type)) ||
-      typeof part?.text !== "string"
-    ) {
-      return false;
-    }
-    text.push(part.text);
+  if (blocks.some((block) => !block.ignored && block.text === undefined)) {
+    return false;
   }
-  const finalBlocks = readAssistantTextBlocksForPhase(message, "final_answer");
-  return isSilentReplyText(
-    finalBlocks.length ? finalBlocks.map((block) => block.text).join("") : text.join(""),
+  const explicit = blocks.some((block) => block.explicitPhase);
+  const final = blocks.filter(
+    (block) =>
+      block.text !== undefined &&
+      (block.phase ?? (explicit ? undefined : phase)) === "final_answer",
+  );
+  const selected = final.length > 0 ? final : blocks.filter((block) => !block.ignored);
+  return (
+    !selected.some((block) => block.text === null) &&
+    isSilentReplyText(selected.map((block) => block.text).join(""))
   );
 }
 
-/** Applies raw stored-row visibility before preparing one leading silence line. */
+export function isSilentAssistantTranscriptMessage(message: unknown): boolean {
+  const record = asOptionalObjectRecord(message);
+  return isSilentAssistantFromFacts(
+    assistantSilenceOverride(message),
+    Array.isArray(record?.content)
+      ? record.content.map(collectAssistantSilenceBlockFact)
+      : undefined,
+    normalizeAssistantPhase(record?.phase),
+  );
+}
+
 export function prepareAssistantTranscriptText(
   message: unknown,
   text: string | undefined,
@@ -273,6 +310,6 @@ export function prepareAssistantTranscriptText(
   return record.display !== true &&
     !readTerminalSourceReplyDeliveryMirror(message) &&
     text !== undefined
-    ? (stripMixedSilentReplyTokens(text) ?? text)
+    ? (readTaggedReplyControl(text)?.text ?? stripMixedSilentReplyTokens(text) ?? text)
     : text;
 }

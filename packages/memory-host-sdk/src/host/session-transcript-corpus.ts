@@ -1,4 +1,3 @@
-// Accessor-backed transcript corpus discovery for memory session indexing.
 import type { BigIntStats, Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -96,7 +95,6 @@ async function readSessionTranscriptCorpusArtifacts(
   }
   const artifacts: SessionTranscriptCorpusArtifact[] = [];
   const seen = new Set<string>();
-  // Keep filesystem preparation sequential; none of it may block Gateway callbacks.
   for (const dir of artifactDirs.values()) {
     let entries: Dirent[];
     try {
@@ -129,13 +127,6 @@ async function readSessionTranscriptCorpusArtifacts(
   return artifacts;
 }
 
-/**
- * Lists transcript corpus entries for memory indexing.
- *
- * Active sessions come from the session accessor seam; retained reset/delete
- * transcript artifacts remain explicit file artifacts until core owns archive
- * artifact enumeration.
- */
 export async function listSessionTranscriptCorpusEntriesForAgent(
   agentId: string,
   options: SessionTranscriptCorpusOptions = {},

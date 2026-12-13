@@ -24,6 +24,7 @@ import { runProviderPluginAuthMethodUnpersisted } from "../plugins/provider-auth
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
 import { resolveProviderInstallCatalogEntry } from "../plugins/provider-install-catalog.js";
 import type { ProviderAuthResult, ProviderPlugin } from "../plugins/types.js";
+import { WizardCancelledError } from "../wizard/prompts.js";
 import { createQuickstartNotePrompter } from "./setup-apply.js";
 import {
   findSetupCredentialChoice,
@@ -53,6 +54,13 @@ import {
   withSetupProviderAuthMethod,
   type SetupProviderAuthMethod,
 } from "./setup-provider-method.js";
+
+// CLI setup stays off the Gateway runtime graph; only Gateway setup loads node access.
+async function loadGatewayProviderAuthNodes(surface: "cli" | "gateway") {
+  return surface === "gateway"
+    ? (await import("../gateway/server-plugins.js")).createProviderAuthNodes()
+    : undefined;
+}
 
 function assertUtilitySeparation(ctx: StageContext, modelTarget: "utility" | undefined): void {
   if (modelTarget !== "utility") {
@@ -408,13 +416,19 @@ export async function stageProviderAutoCandidate(
       if (!guidedSetup || !modelRef) {
         return { error: "The detected provider model is missing. Run detection again." };
       }
-      const prepared = await guidedSetup.prepare({
-        config: loaded.config,
-        env: process.env,
-        workspaceDir: ctx.workspace,
-        modelRef,
-        ...(ctx.params.signal ? { signal: ctx.params.signal } : {}),
-      });
+      let prepared: ProviderAuthResult | null;
+      try {
+        prepared = await guidedSetup.prepare({
+          config: loaded.config,
+          env: process.env,
+          workspaceDir: ctx.workspace,
+          modelRef,
+          ...(ctx.params.signal ? { signal: ctx.params.signal } : {}),
+        });
+      } catch (error) {
+        throwIfSetupInferenceCancelled(ctx.params);
+        return { error: formatErrorMessage(error) };
+      }
       if (!prepared || normalizeAgentModelRefForConfig(prepared.defaultModel ?? "") !== modelRef) {
         return {
           error: `${choice.choiceLabel} could not prepare the detected model. Run detection again.`,
@@ -530,6 +544,7 @@ export async function stageProviderAuthCandidate(
         signal: params.signal,
         assertCurrent: () => throwIfSetupInferenceCancelled(params),
         isRemote: params.isRemoteProviderAuth ?? params.surface === "gateway",
+        nodes: await loadGatewayProviderAuthNodes(params.surface),
         beforePersistentEffect: ctx.beforePersistentEffect,
       },
       async (prepared, provider) => {
@@ -604,6 +619,7 @@ export async function stageProviderAuthCandidate(
             signal: params.signal,
             assertCurrent: () => throwIfSetupInferenceCancelled(params),
             isRemote: params.isRemoteProviderAuth ?? params.surface === "gateway",
+            nodes: await loadGatewayProviderAuthNodes(params.surface),
             ...(!interactive
               ? {
                   secretInputMode: "plaintext" as const,
@@ -680,6 +696,9 @@ export async function stageProviderAuthCandidate(
           pendingPluginInstalls: config.plugins?.installs,
         });
       } catch (error) {
+        if (error instanceof WizardCancelledError) {
+          throw error;
+        }
         if (error instanceof SetupInferenceCancelledError || params.signal?.aborted) {
           return { error: "Provider login was cancelled." };
         }

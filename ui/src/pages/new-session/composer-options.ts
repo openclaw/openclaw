@@ -17,7 +17,6 @@ export type NewSessionComposerOptions = {
   draftSource?: ComposerDraftSource;
   context: ApplicationContext | undefined;
   draftOwnerKey: string;
-  /** Registered project whose skills the Gateway may preview before the session exists. */
   commandProjectId?: string;
   isCatalogTarget: boolean;
   canSubmit: boolean;
@@ -33,6 +32,7 @@ export type NewSessionComposerOptions = {
   dictationActive?: boolean;
   dictationPreview?: string;
   dictationStatus?: JSX.Element;
+  dictationError?: string | null;
   nativeTerminal?: boolean;
   onUnsupportedAttachment?: () => void;
   submitting: boolean;
@@ -46,5 +46,6 @@ export type NewSessionComposerOptions = {
   onOpenImage?: (item: ImageLightboxItem) => void;
   onOpenSidebar?: (content: SidebarContent) => void;
   onSubmit: () => void;
+  onStartTalk?: () => void;
   onBackgroundSubmit?: () => void;
 };

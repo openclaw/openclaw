@@ -43,14 +43,17 @@ it("cached evidence failures release their inspector and invalidate when the fil
     assert.throws(() => next.inspect(citation), /Evidence hash or size does not match/);
     writeFileSync(root + "/artifacts/proof.txt", "replacement evidence");
     assert.equal(new EvidenceInspector(root, verified).inspect(citation).sha256, citation.sha256);
+    const passage = (maxBytes) => new EvidenceInspector(root, verified).passageDigest(citation, maxBytes);
+    assert.equal(passage(128), citation.sha256);
+    assert.equal(passage(1), undefined);
+    writeFileSync(root + "/artifacts/proof.txt", "new evidence");
+    assert.throws(() => passage(128), /Evidence hash or size does not match/);
   `),
     ],
     { timeout: 20000 },
   );
 });
 
-// The shared inspector replaces per-citation streaming reads, so it must return
-// the same result or the same error as inspectEvidence for every citation shape.
 it("EvidenceInspector matches inspectEvidence for every citation shape", async () => {
   const root = tempDirs.make("knowledge-inspector-");
   await mkdir(path.join(root, "artifacts"));
@@ -93,7 +96,6 @@ it("EvidenceInspector matches inspectEvidence for every citation shape", async (
     try {
       return { value: run() };
     } catch (error) {
-      // Both inspectors throw Error instances.
       return { error: (error as Error).message };
     }
   };

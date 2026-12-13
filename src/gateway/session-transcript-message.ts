@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { TranscriptDisplayPosition } from "../chat/transcript-display-position.js";
+import type { PendingTurnBoundary } from "../config/sessions/session-history-types.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { isPendingAssistantError } from "./chat-display-projection.core.js";
 import {
@@ -17,7 +18,7 @@ import type { SubagentCoordinationDisplayResolver } from "./session-transcript-r
 
 export type SessionMessageProjectionState = {
   assistantErrorPending: boolean;
-  turnBoundaryPending: boolean;
+  turnBoundaryPending: PendingTurnBoundary;
 };
 
 function readTranscriptMessageSenderIsOwner(message: unknown): boolean | undefined {
@@ -26,7 +27,6 @@ function readTranscriptMessageSenderIsOwner(message: unknown): boolean | undefin
   return typeof value === "boolean" ? value : undefined;
 }
 
-/** Project one transcript message into the exact payload emitted as session.message. */
 export function projectSessionMessagePayload(params: {
   agentId?: string;
   historyDelta?: boolean;
@@ -55,7 +55,6 @@ export function projectSessionMessagePayload(params: {
   const messageRunId = readSessionTranscriptRunId(params.message) ?? params.runId;
   const rawMessage = attachOpenClawTranscriptMeta(params.message, {
     ...(messageRunId ? { runId: messageRunId } : {}),
-    // Placement comes from the selected reader snapshot, never persisted/imported metadata.
     transcriptPosition: params.transcriptPosition,
     ...(params.messageId ? { id: params.messageId } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
@@ -79,8 +78,6 @@ export function projectSessionMessagePayload(params: {
       (message) => asOptionalRecord(message.openclawStreamFallback)?.source === "segment",
     )
   ) {
-    // A single-message envelope cannot carry a commentary/tool split; let full history
-    // reconcile both rows.
     return {
       projectionState: {
         assistantErrorPending: historyProjection.assistantErrorPending,
@@ -89,8 +86,6 @@ export function projectSessionMessagePayload(params: {
       requiresHistoryReset: true,
     };
   }
-  // A fallback can consume a pending turn boundary before final sanitation removes it.
-  // Reproject those rows from the incoming state, even when no segment remains visible.
   const projected =
     historyProjection && !historyProjection.commentaryFallbacksObserved
       ? historyProjection
@@ -128,7 +123,6 @@ export function projectSessionMessagePayload(params: {
     };
   }
   if (readChatHistoryReplyMessageId(message)) {
-    // The page owner resolves quoted originals once, with visibility and payload bounds.
     return { projectionState, requiresHistoryReset: true };
   }
   const projectCurrentUserProfile =

@@ -8,7 +8,6 @@ import { UsageValuePicker, type UsageValueOption } from "./view-value-picker.tsx
 
 export type UsageQueryFilterKey = "channel" | "provider" | "model" | "tool";
 
-/** The selected `key:value` tokens of one field, as written in the query draft. */
 export function usageQueryFieldValues(
   terms: ReturnType<typeof extractQueryTerms>,
   filterKey: string,
@@ -20,7 +19,6 @@ export function usageQueryFieldValues(
     .filter(Boolean);
 }
 
-/** A field's values with their session counts, plus selected values the range no longer has. */
 export function usageQueryFieldOptions(
   options: readonly string[],
   counts: Readonly<Record<string, number>> | undefined,
@@ -39,7 +37,6 @@ export function usageQueryFieldOptions(
   ];
 }
 
-/** Toggles one value of a field in the query draft; the query applies with Filter or Enter. */
 export function toggleUsageQueryValue(
   queryDraft: string,
   filterKey: string,
@@ -63,7 +60,7 @@ export function usageQueryFilterSearchLabel(filterKey: UsageQueryFilterKey): str
 export function UsageQueryFilter(props: {
   filterKey: UsageQueryFilterKey;
   label: string;
-  options: string[];
+  options: string[] | undefined;
   counts?: Readonly<Record<string, number>>;
   queryDraft: string;
   queryTerms: ReturnType<typeof extractQueryTerms>;
@@ -74,8 +71,9 @@ export function UsageQueryFilter(props: {
   const selectedSet = createMemo(
     () => new Set(selected().map((value) => normalizeLowercaseStringOrEmpty(value))),
   );
-  const options = createMemo(() => usageQueryFieldOptions(props.options, props.counts, selected()));
-  // The pill renders before its options load so the filter row keeps its height.
+  const options = createMemo(() =>
+    usageQueryFieldOptions(props.options ?? [], props.counts, selected()),
+  );
   return (
     <UsageValuePicker
       id={props.filterKey}
@@ -85,6 +83,7 @@ export function UsageQueryFilter(props: {
       placement={props.placement ?? "bottom-start"}
       multiple
       options={options}
+      optionsReady={() => props.options !== undefined}
       isSelected={(value) => selectedSet().has(normalizeLowercaseStringOrEmpty(value))}
       searchLabel={() => usageQueryFilterSearchLabel(props.filterKey)}
       onToggle={(value) =>

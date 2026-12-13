@@ -12,6 +12,7 @@ import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/se
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { drainPendingSessionDelivery } from "../infra/session-delivery-queue-recovery.js";
 import * as queue from "../infra/session-delivery-queue-storage.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
@@ -66,7 +67,6 @@ async function createMediaFixture(
       identities: [scope.sessionKey, "original-requester"],
       assertAllowed: () => {},
     });
-  // The tool runs inside the turn that requested it.
   const originatingTurn = options.originatingTurn ? await acquire() : undefined;
   const lifecycle = background.createMediaGenerationTaskLifecycle("image");
   const handle = await lifecycle.createTaskRun({
@@ -212,12 +212,10 @@ describe("original requester media handoff", () => {
         await drain(entry.id);
         expect(await queue.loadPendingSessionDeliveries(queueContext)).toEqual([]);
         if (change === "current") {
-          // Outbound custody carries the requester so a replay cannot outlive it.
-          expect(send.mock.calls[0]?.[3]).toEqual(fixture.binding);
+          expect(send.mock.calls[0]?.[3]).toEqual(chatRef(fixture.binding));
         }
       }
       const deliveryCount = change === "current" ? 1 : 0;
-      // A retired requester never receives the media.
       expect(send).toHaveBeenCalledTimes(deliveryCount);
       expect(systemWake).not.toHaveBeenCalled();
       expect(await loadTranscriptEvents({ ...scope, sessionId: "replacement-requester" })).toEqual(

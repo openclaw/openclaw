@@ -843,7 +843,6 @@ describe("handleSendChat", () => {
     expect(host.sessionsResult?.sessions[0]).toEqual(previous);
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
 
-    // The send ACK is independent of the optional roster start notification.
     handlePageGatewayEvent(asChatPageHost(host), {
       type: "event",
       event: "chat",
@@ -1373,7 +1372,6 @@ describe("handleSendChat", () => {
       chatRunId: null,
       chatHasAutoScrolled: true,
       chatFollowLocked: true,
-      chatUserNearBottom: false,
       chatScrollElement: () => container,
       chatScrollToEnd: scrollToEnd,
       pendingSettingsPatches: { "agent:main": settings.promise },
@@ -1744,9 +1742,6 @@ describe("handleSendChat", () => {
   });
 
   it("skips the full-history reconcile for a never-attempted head behind a known active run", async () => {
-    // Every transcript event re-runs the outbox resume; without the session-row
-    // gate each wakeup issued a 1000-message chat.history only to learn the run
-    // is still active.
     const host = makeChatHost({
       requestHandlers: {
         "chat.history": () => {
@@ -1775,7 +1770,6 @@ describe("handleSendChat", () => {
       text: "wait for the active run",
     });
 
-    // Once the row goes idle the same head reconciles through history again.
     const idleRow = row("agent:main", { hasActiveRun: false, status: "done", updatedAt: 11 });
     host.sessions.reconcile(idleRow);
     host.sessionsResult = createSessionsResult([idleRow]);
@@ -1866,8 +1860,6 @@ describe("handleSendChat", () => {
     const item = queuedMessage("edited-across-panes", "the text being rewritten", {
       sessionKey: "agent:main",
     });
-    // Two panes on one session: the composer holding the edit is pane-local, but
-    // the outbox and the drain lane are shared, and either pane can own the lane.
     const editing = makeChatHost({ client, chatQueue: [item] });
     const peer = makeChatHost({ client, chatQueue: [] });
     const stopEditing = chatOutboxOwner(editing).subscribe(editing);
@@ -1879,7 +1871,6 @@ describe("handleSendChat", () => {
       const recovery = vi
         .spyOn(client, "recoveryScope", "get")
         .mockReturnValue("replacement-recovery-scope");
-      // The peer wakes first; the editing pane has not handled its reconnect yet.
       await resumeStoredChatOutboxes(peer);
 
       expect(requestCalls(request, "chat.send")).toHaveLength(0);
@@ -2617,20 +2608,20 @@ describe("handleSendChat", () => {
   });
 
   it.each([
-    { caller: "wrong queue", reason: "missing" },
-    { caller: "wrong source tab", reason: "missing" },
-    { caller: "wrong reference recovery scope", reason: "missing" },
-    { caller: "Incognito", reason: "unavailable" },
-    { caller: "unobserved owner", reason: "unavailable" },
-    { caller: "incomplete attachment metadata", reason: "missing" },
-    { caller: "wrong attachment MIME type", reason: "missing" },
-    { caller: "wrong attachment filename", reason: "missing" },
-    { caller: "wrong attachment size", reason: "missing" },
-    { caller: "matching owner", reason: null },
-    { caller: "remembered offline owner", reason: null },
+    ["wrong queue", "missing", { id: "other-queue" }],
+    ["wrong source tab", "missing", { tabId: "other-source-tab" }],
+    ["wrong reference recovery scope", "missing", { recoveryScope: "other-reference-owner" }],
+    ["Incognito", "unavailable", { incognito: true }],
+    ["unobserved owner", "unavailable", { offline: "new" }],
+    ["incomplete attachment metadata", "missing", { count: 1 }],
+    ["wrong attachment MIME type", "missing", { metadata: { mimeType: "text/plain" } }],
+    ["wrong attachment filename", "missing", { metadata: { fileName: "other-file.png" } }],
+    ["wrong attachment size", "missing", { metadata: { sizeBytes: 1 } }],
+    ["matching owner", null, {}],
+    ["remembered offline owner", null, { offline: "remembered" }],
   ] as const)(
-    "validates a concurrent payload caller independently ($caller)",
-    async ({ caller, reason }) => {
+    "validates a concurrent payload caller independently (%s)",
+    async (_caller, reason, change) => {
       const { attachments, dataUrls } = createDeliveryAttachmentBatch();
       const request = makeRequestMock();
       const client = clientWithRequest(request);
@@ -2649,51 +2640,21 @@ describe("handleSendChat", () => {
       const reference = expectDefined(original.attachmentPayload, "shared input reference");
       const [payloadOwner] = expectDefined(write.mock.calls[0], "actual shared payload owner");
       const other = makeChatHost({ client, connected: false });
-      const candidate: ChatQueueItem = {
-        ...original,
-        attachmentPayload: { ...reference },
-        attachments: original.attachments?.map((attachment) => ({ ...attachment })),
-      };
-      switch (caller) {
-        case "wrong queue":
-          candidate.id = `${original.id}-other`;
-          break;
-        case "wrong source tab":
-          candidate.attachmentPayload = { ...reference, tabId: "other-source-tab" };
-          break;
-        case "wrong reference recovery scope":
-          candidate.attachmentPayload = { ...reference, recoveryScope: "other-reference-owner" };
-          break;
-        case "Incognito":
-          other.selectedChatSessionIncognito = true;
-          break;
-        case "unobserved owner":
-          other.client = clientWithRequest(request);
-          vi.spyOn(other.client, "recoveryScopeReady", "get").mockReturnValue(false);
-          break;
-        case "incomplete attachment metadata":
-          candidate.attachments = candidate.attachments?.slice(0, 1);
-          break;
-        case "wrong attachment MIME type":
-          Object.assign(expectDefined(candidate.attachments?.[0], "first attachment metadata"), {
-            mimeType: "text/plain",
-          });
-          break;
-        case "wrong attachment filename":
-          Object.assign(expectDefined(candidate.attachments?.[0], "first attachment metadata"), {
-            fileName: "other-file.png",
-          });
-          break;
-        case "wrong attachment size":
-          Object.assign(expectDefined(candidate.attachments?.[0], "first attachment metadata"), {
-            sizeBytes: 1,
-          });
-          break;
-        case "remembered offline owner":
-          vi.spyOn(client, "recoveryScopeReady", "get").mockReturnValue(false);
-          break;
-        case "matching owner":
-          break;
+      const candidate = structuredClone(original);
+      if ("id" in change) {
+        candidate.id = change.id;
+      } else if ("tabId" in change || "recoveryScope" in change) {
+        candidate.attachmentPayload = { ...reference, ...change };
+      } else if ("count" in change) {
+        candidate.attachments = candidate.attachments?.slice(0, change.count);
+      } else if ("metadata" in change) {
+        const first = expectDefined(candidate.attachments?.[0], "first attachment metadata");
+        Object.assign(first, change.metadata);
+      } else if ("incognito" in change) {
+        other.selectedChatSessionIncognito = change.incognito;
+      } else if ("offline" in change) {
+        other.client = change.offline === "new" ? clientWithRequest(request) : client;
+        vi.spyOn(other.client, "recoveryScopeReady", "get").mockReturnValue(false);
       }
       const expected = reason ? { status: "failed", reason } : { status: "ready" };
       expect(await prepareOutboxPayload(other, candidate)).toMatchObject(expected);
@@ -2856,7 +2817,6 @@ describe("handleSendChat", () => {
           ],
         });
         if (outcome === "interrupted") {
-          // Another completed adoption must not turn a lost ACK into a tight retry.
           const copy = await outboxPayloadStore.writeOutboxPayload(
             {
               ...sourceOwner,
@@ -3238,7 +3198,7 @@ describe("handleSendChat", () => {
         expect(host.chatAttachments).toStrictEqual(attachments);
         expect(host.lastError).toBe(
           kind === "cold file"
-            ? "Browser attachment storage is unavailable. Allow browser storage and close older dashboard tabs before reconnecting and retrying. No new message was sent."
+            ? "Browser attachment storage is unavailable. Allow browser storage and close older OpenClaw tabs before reconnecting and retrying. No new message was sent."
             : storageError,
         );
       }
@@ -3354,8 +3314,6 @@ describe("handleSendChat", () => {
           const payload = requireRecord(params, "queued foreground send payload");
           sends.push(payload);
           if (sends.length === 1) {
-            // A fast predecessor can finish before its ACK reaches the browser;
-            // the same drain then retains the foreground submit's leaf binding.
             handleChatGatewayEvent(host, {
               state: "final",
               runId: String(payload.idempotencyKey),
@@ -3430,7 +3388,7 @@ describe("handleSendChat", () => {
         "chat.history",
         {
           sessionKey: "agent:main",
-          ...historyBudget,
+          ...historyBudget(80),
           knownState: {},
           inputRunIds: [
             findRequestPayload(host.request, "chat.send", "rejected send").idempotencyKey,
@@ -3515,7 +3473,7 @@ describe("handleSendChat", () => {
       if (agentId) {
         expect(host.request).toHaveBeenCalledWith(
           "chat.history",
-          { ...target, ...historyBudget, knownState: {} },
+          { ...target, ...historyBudget(8), knownState: {} },
           { timeoutMs: 30_000, signal: expect.any(AbortSignal) },
         );
         expect(host.chatMessagesBySession?.has(resolveChatSnapshotKey(host, target))).toBe(false);
@@ -3565,7 +3523,7 @@ describe("handleSendChat", () => {
         "chat.history",
         {
           sessionKey: sourceSessionKey,
-          ...historyBudget,
+          ...historyBudget(8),
           knownState: {},
         },
         { timeoutMs: 30_000, signal: expect.any(AbortSignal) },
@@ -3775,8 +3733,6 @@ describe("handleSendChat", () => {
     const item = createQueuedLocalCommand("route-switched-command", "/think", {
       sessionKey: "agent:main:first",
     });
-    // The dispatcher reports failure after the operator navigated away, so its
-    // stale-scope guard withholds the inline error.
     executeSlashCommandMock.mockImplementation(async () => {
       host.sessionKey = "agent:main:second";
       return { failed: true, content: "think mode rejected" };
@@ -3839,11 +3795,8 @@ describe("handleSendChat", () => {
     await toastHost.updateComplete;
     await vi.dynamicImportSettled();
     await waitForSolid(() => expect(document.body.textContent).toContain("gateway auth failed"));
-    // Global rows share one key; the toast must borrow the failed agent's label.
     expect(document.body.textContent).toContain("Writer global chat");
     expect(document.body.textContent).not.toContain("Main global chat");
     document.body.replaceChildren();
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

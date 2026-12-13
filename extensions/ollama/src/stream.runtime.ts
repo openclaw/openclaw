@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
+import { shouldUseEnvHttpProxyForUrl } from "openclaw/plugin-sdk/fetch-runtime";
 import type {
   AssistantMessage,
   ModelRequestHeaders,
@@ -11,10 +13,10 @@ import type {
   Usage,
 } from "openclaw/plugin-sdk/llm";
 import { createAssistantMessageEventStream, transformMessages } from "openclaw/plugin-sdk/llm";
+import type { ImageDescriptionRequest } from "openclaw/plugin-sdk/media-understanding";
 import { asNonNegativeFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { isNonSecretApiKeyMarker } from "openclaw/plugin-sdk/provider-auth-markers";
-import { readProviderResponseErrorText } from "openclaw/plugin-sdk/provider-http";
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import {
   applyProviderPayloadHook,
@@ -31,7 +33,7 @@ import {
   recordSuppressedReasoning,
   sortPromptCacheToolsByName,
 } from "openclaw/plugin-sdk/provider-stream-shared";
-import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   isRecord,
   normalizeOptionalString,
@@ -43,6 +45,7 @@ import {
   OLLAMA_CLOUD_PROVIDER_ID,
   OLLAMA_DEFAULT_BASE_URL,
 } from "./defaults.js";
+import { isLocalOllamaBaseUrl, OLLAMA_PROVIDER_ID } from "./discovery-shared.js";
 import { normalizeOllamaWireModelId } from "./model-id.js";
 import { applyOllamaThinkingFloor } from "./model-reasoning.js";
 import { resolveOllamaBaseUrlForRun, resolveOllamaChatUrl } from "./provider-base-url.js";
@@ -52,11 +55,11 @@ import {
   isLikelyGarbledVisibleText,
   sanitizeOllamaFinalVisibleContent,
 } from "./sanitizers/visible-content.js";
+import { openOllamaChatResponse } from "./stream-chat-http.js";
 import {
   type OllamaThinkValue,
   resolveOllamaConfiguredNumCtx,
-  resolveOllamaConfiguredThink,
-  supportsNativeOllamaMax,
+  resolveOllamaThink,
 } from "./stream-compat.js";
 import { OLLAMA_INCOMPLETE_STREAM_ERROR, resolveOllamaStopReason } from "./stream-contract.js";
 import {
@@ -71,14 +74,13 @@ import {
   createOllamaStreamCooperativeScheduler,
   throwIfOllamaStreamAborted,
 } from "./stream-scheduler.js";
+import { applyOllamaTerminalTiming } from "./stream-timing.js";
 import { normalizeOllamaToolCallName, wrapOllamaToolNames } from "./tool-name-aliases.js";
 import { normalizeOllamaToolSchema } from "./tool-schema.runtime.js";
 
 export { createConfiguredOllamaCompatStreamWrapper } from "./stream-compat.js";
 
 export const OLLAMA_NATIVE_BASE_URL = OLLAMA_DEFAULT_BASE_URL;
-
-const OLLAMA_STREAM_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
 
 export { resolveOllamaBaseUrlForRun } from "./provider-base-url.js";
 
@@ -103,19 +105,8 @@ const OLLAMA_OPTION_PARAM_KEYS = new Set([
   "num_thread",
 ]);
 
-const OLLAMA_TOP_LEVEL_PARAM_KEYS = new Set(["format", "keep_alive", "truncate", "shift"]);
+const OLLAMA_TOP_LEVEL_PARAM_KEYS = new Set(["keep_alive", "truncate", "shift"]);
 
-/**
- * Resolves num_ctx for native /api/chat requests:
- *  1. explicit `params.num_ctx` set on the model wins,
- *  2. the effective `contextTokens` runtime cap is forwarded when present,
- *  3. otherwise Ollama's model, OLLAMA_CONTEXT_LENGTH, VRAM, or Modelfile policy decides.
- *
- * This intentionally differs from the OpenAI-compat resolver by not falling back
- * to a default context size: that fallback is a sane wrapper-side guess for
- * the OpenAI-compat path, but native `/api/chat` should not force the full
- * advertised `contextWindow`; only an explicit runtime cap or operator override is forwarded.
- */
 function resolveOllamaNativeNumCtx(model: ProviderRuntimeModel): number | undefined {
   const configured = resolveOllamaConfiguredNumCtx(model);
   if (configured !== undefined) {
@@ -156,8 +147,6 @@ function normalizeOllamaGreedySamplingOptions(options: Record<string, unknown>):
 }
 
 function resolveStreamingTextDelta(previousText: string, nextText: string): string {
-  // Sanitizers may rewrite previously accumulated content. Fall back to
-  // re-emitting the latest complete text so downstream partial state converges.
   return nextText.startsWith(previousText) ? nextText.slice(previousText.length) : nextText;
 }
 
@@ -171,7 +160,7 @@ export function buildOllamaChatRequest(params: {
   stream?: boolean;
 }): OllamaChatRequest {
   return {
-    model: normalizeOllamaWireModelId(params.modelId, params.providerId),
+    model: normalizeOllamaWireModelId(params.modelId, params.providerId, "active"),
     messages: params.messages,
     stream: params.stream ?? true,
     ...(params.tools && params.tools.length > 0 ? { tools: params.tools } : {}),
@@ -281,6 +270,7 @@ function resolveUsageFallback(fallback: OllamaUsageFallback["input"]): number {
 
 type OllamaAssistantMessageBuildOptions = OllamaToolCallNameOptions & {
   sanitizeVisibleContent?: boolean;
+  localGeneration?: boolean;
 };
 
 function buildOllamaToolNameSet(tools: Tool[] | undefined): ReadonlySet<string> | undefined {
@@ -319,6 +309,7 @@ export function buildAssistantMessage(
       ? rawText
       : sanitizeOllamaFinalVisibleContent({
           modelId: modelInfo.id,
+          provider: modelInfo.provider,
           text: rawText,
         });
   if (text) {
@@ -339,18 +330,15 @@ export function buildAssistantMessage(
 
   const reportedPromptTokens = asNonNegativeFiniteNumber(response.prompt_eval_count);
   const reportedOutputTokens = asNonNegativeFiniteNumber(response.eval_count);
-  // Provider counters, including zero, avoid scanning and serializing history for estimates.
   const promptTokens = reportedPromptTokens ?? resolveUsageFallback(usageFallback?.input);
   const outputTokens = reportedOutputTokens ?? resolveUsageFallback(usageFallback?.output);
   const reportedCacheRead = asNonNegativeFiniteNumber(response.prompt_eval_cached_count);
-  // Ollama includes cached tokens in prompt_eval_count; OpenClaw records input as uncached.
   const cacheRead =
     reportedCacheRead === undefined ? undefined : Math.min(reportedCacheRead, promptTokens);
-  // Estimated fallbacks are not provider measurements and cannot anchor context.
-  const contextUsage: Usage["contextUsage"] =
+  const contextUsage: NonNullable<Usage["contextUsage"]> =
     reportedPromptTokens !== undefined && reportedOutputTokens !== undefined
       ? { state: "available", promptTokens, totalTokens: promptTokens + outputTokens }
-      : undefined;
+      : { state: "unavailable" };
 
   const message = buildStreamAssistantMessage({
     model: modelInfo,
@@ -362,23 +350,12 @@ export function buildAssistantMessage(
       output: outputTokens,
       cacheRead: cacheRead ?? 0,
       cacheTelemetry: { state: cacheRead === undefined ? "unavailable" : "available" },
-      usageReport: { state: contextUsage ? "available" : "unavailable" },
+      usageReport: { state: contextUsage.state },
       totalTokens: promptTokens + outputTokens,
-      ...(contextUsage ? { contextUsage } : {}),
+      contextUsage,
     },
   });
-  const promptNs = asNonNegativeFiniteNumber(response.prompt_eval_duration);
-  const evalNs = asNonNegativeFiniteNumber(response.eval_duration);
-  const processingMs =
-    promptNs !== undefined && evalNs !== undefined
-      ? asNonNegativeFiniteNumber((promptNs + evalNs) / 1e6)
-      : undefined;
-  if (response.done && processingMs !== undefined) {
-    message.diagnostics = [
-      ...(message.diagnostics ?? []),
-      { type: "provider_timing", timestamp: Date.now(), details: { processingMs } },
-    ];
-  }
+  applyOllamaTerminalTiming(message, response, reportedOutputTokens, options.localGeneration);
   return message;
 }
 
@@ -394,21 +371,52 @@ function resolveOllamaRequestTimeoutMs(
 }
 
 type OllamaStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
+  requestEndpoint?: ImageDescriptionRequest["requestEndpoint"];
   topP?: number;
   frequencyPenalty?: number;
   presencePenalty?: number;
   seed?: number;
 };
 
-function createRawOllamaStreamFn(
-  baseUrl: string,
-  defaultHeaders?: ModelRequestHeaders,
-  localService?: OllamaLocalService,
-): StreamFn {
-  const chatUrl = resolveOllamaChatUrl(baseUrl);
-  const ssrfPolicy = buildOllamaBaseUrlSsrFPolicy(chatUrl);
+function refusedConfiguredSocket(error: unknown, url: string): boolean {
+  const endpoint = URL.parse(url);
+  if (!endpoint || !isLoopbackHost(endpoint.hostname)) {
+    return false;
+  }
+  if (process.env["OPENCLAW_PROXY_ACTIVE"] === "1" && shouldUseEnvHttpProxyForUrl(url)) {
+    return false;
+  }
+  const host = endpoint.hostname.replace(/^\[|\]$/gu, "");
+  const port = Number(endpoint.port || (endpoint.protocol === "https:" ? 443 : 80));
+  const cause = error instanceof TypeError ? error.cause : error;
+  const sockets = cause instanceof AggregateError ? cause.errors : [cause];
+  return (
+    sockets.length > 0 &&
+    sockets.every(
+      (socket: unknown) =>
+        isRecord(socket) &&
+        socket.code === "ECONNREFUSED" &&
+        socket.syscall === "connect" &&
+        socket.port === port &&
+        typeof socket.address === "string" &&
+        (isIP(host) ? socket.address === host : isLoopbackHost(socket.address)),
+    )
+  );
+}
 
+function createRawOllamaStreamFn(
+  providerBaseUrl: string,
+  defaultHeaders?: ModelRequestHeaders,
+  providerService?: OllamaLocalService,
+  allowCloudProviderHint = true,
+): StreamFn {
+  const providerChatUrl = resolveOllamaChatUrl(providerBaseUrl);
   return (model, context, options?: OllamaStreamOptions) => {
+    const endpoint = options?.requestEndpoint;
+    const baseUrl = endpoint?.baseUrl ?? providerBaseUrl;
+    const chatUrl = endpoint ? resolveOllamaChatUrl(baseUrl) : providerChatUrl;
+    const providerOwnsEndpoint = chatUrl === providerChatUrl;
+    const localService = providerOwnsEndpoint ? providerService : undefined;
     const stream = createAssistantMessageEventStream();
     const localModel =
       model.provider !== OLLAMA_CLOUD_PROVIDER_ID &&
@@ -418,6 +426,7 @@ function createRawOllamaStreamFn(
 
     const run = async () => {
       let suppressedThinkingChars = 0;
+      let finishPartialContent: (() => AssistantMessage["content"]) | undefined;
       try {
         const availableToolNames = buildOllamaToolNameSet(context.tools);
         const toolCallNameOptions: OllamaToolCallNameOptions = availableToolNames
@@ -448,22 +457,20 @@ function createRawOllamaStreamFn(
         }
         normalizeOllamaGreedySamplingOptions(ollamaOptions);
 
-        // Structured-output grammars constrain the same token stream as tool
-        // calls. Keep tool-enabled turns capable by letting tools win.
         const responseFormat =
           ollamaTools.length > 0
             ? undefined
-            : resolveOllamaResponseFormat(options?.responseFormat, {
+            : (resolveOllamaResponseFormat(options?.responseFormat, {
                 baseUrl,
                 modelId: model.id,
-              });
-        // Direct completions skip the agent wrapper; configured thinking still wins over off.
-        const think =
-          resolveOllamaConfiguredThink(model, supportsNativeOllamaMax(model, baseUrl)) ??
-          (options?.reasoning === "off" ? false : undefined);
+              }) ?? model.params?.format);
+        const think = resolveOllamaThink(
+          model,
+          baseUrl,
+          options?.reasoning,
+          allowCloudProviderHint ? model.provider : undefined,
+        );
         const requestParams = {
-          // OpenClaw owns history compaction. Ask local servers to reject overflow
-          // instead of silently discarding messages or shifting the context window.
           ...(localModel ? { truncate: false, shift: false } : {}),
           ...pickOllamaParams(model.params, OLLAMA_TOP_LEVEL_PARAM_KEYS),
           ...(think !== undefined ? { think } : {}),
@@ -479,17 +486,24 @@ function createRawOllamaStreamFn(
           options: ollamaOptions,
           requestParams,
         });
+        const exactModel = body.model;
         const requestBody = await applyProviderPayloadHook(options, body, model);
         const headers =
           omitNullRequestHeaders(
             mergeTransportHeaders(
               { "Content-Type": "application/json" },
-              defaultHeaders,
-              options?.headers,
+              providerOwnsEndpoint ? defaultHeaders : undefined,
+              providerOwnsEndpoint ? options?.headers : undefined,
+              endpoint?.headers,
             ),
           ) ?? {};
+        const endpointHasAuthorization =
+          endpoint?.headers &&
+          Object.keys(endpoint.headers).some((name) => name.toLowerCase() === "authorization");
         if (
+          providerOwnsEndpoint &&
           options?.apiKey &&
+          !endpointHasAuthorization &&
           (!headers.Authorization || !isNonSecretApiKeyMarker(options.apiKey))
         ) {
           headers.Authorization = `Bearer ${options.apiKey}`;
@@ -498,11 +512,8 @@ function createRawOllamaStreamFn(
           model,
           options as { requestTimeoutMs?: unknown; timeoutMs?: unknown } | undefined,
         );
-        // Applied after payload hooks, so a `false` from any writer gets the model's floor.
         const serializedBody = JSON.stringify(applyOllamaThinkingFloor(requestBody, model));
 
-        // Acquire after request composition and release after guarded cleanup;
-        // reversing either boundary can leak the lease or stop inference mid-stream.
         const acquisitionDeadline = localService
           ? buildTimeoutAbortSignal({
               timeoutMs: requestTimeoutMs,
@@ -517,36 +528,50 @@ function createRawOllamaStreamFn(
           )
           .finally(acquisitionDeadline?.cleanup);
         wait.start();
-        const guardedFetch = await fetchWithSsrFGuard({
-          url: chatUrl,
-          init: {
-            method: "POST",
-            headers,
-            body: serializedBody,
+        let receivedHeaders = false;
+        const { response, release, refreshTimeout } = await openOllamaChatResponse({
+          request: {
+            url: chatUrl,
+            init: { method: "POST", headers },
+            capture: {
+              sensitiveRequestHeaderNames: Object.keys(headers).filter(
+                (name) =>
+                  name.toLowerCase() !== "content-type" || headers[name] !== "application/json",
+              ),
+            },
+            policy: buildOllamaBaseUrlSsrFPolicy(chatUrl),
+            ...(options?.signal ? { signal: options.signal } : {}),
+            timeoutMs: requestTimeoutMs,
+            onResponse: () => {
+              receivedHeaders = true;
+            },
+            auditContext: "ollama-stream.chat",
           },
-          policy: ssrfPolicy,
-          ...(options?.signal ? { signal: options.signal } : {}),
-          timeoutMs: requestTimeoutMs,
-          auditContext: "ollama-stream.chat",
+          body: serializedBody,
+          exactModel,
+          shortcutModel: normalizeOllamaWireModelId(model.id, model.provider),
+          onResponse: (received) =>
+            notifyProviderHttpResponse({ options, response: received, model }),
         }).catch((error: unknown) => {
           localServiceLease?.release();
-          throw error;
-        });
-        const { response, release, refreshTimeout } = guardedFetch;
-
-        try {
-          await notifyProviderHttpResponse({ options, response, model });
-          if (!response.ok) {
-            const errorText = await readProviderResponseErrorText(
-              response,
-              OLLAMA_STREAM_ERROR_BODY_LIMIT_BYTES,
-              headers,
-            ).catch(() => "unknown error");
-            throw Object.assign(new Error(`${response.status} ${errorText}`), {
-              status: response.status,
-              body: errorText,
+          if (
+            !receivedHeaders &&
+            !options?.signal?.aborted &&
+            !localServiceLease &&
+            localModel &&
+            !model.remote &&
+            model.provider === OLLAMA_PROVIDER_ID &&
+            refusedConfiguredSocket(error, chatUrl)
+          ) {
+            throw Object.assign(new Error("connect ECONNREFUSED", { cause: error }), {
+              type: "local_daemon_connection_refused",
+              code: "ECONNREFUSED",
             });
           }
+          throw error;
+        });
+
+        try {
           if (!response.body) {
             throw new Error("Ollama API returned empty response body");
           }
@@ -566,7 +591,10 @@ function createRawOllamaStreamFn(
             reasoning: model.reasoning,
           };
           const shouldEmitThinking = model.reasoning;
-          const visibleContentSanitizer = createOllamaVisibleContentSanitizer(model.id);
+          const visibleContentSanitizer = createOllamaVisibleContentSanitizer(
+            model.id,
+            model.provider,
+          );
           const cooperativeScheduler = createOllamaStreamCooperativeScheduler(options?.signal);
           let streamStarted = false;
           let thinkingStarted = false;
@@ -631,6 +659,16 @@ function createRawOllamaStreamFn(
             });
           };
 
+          let discardPartialContent = false;
+          finishPartialContent = () => {
+            closeThinkingBlock();
+            if (discardPartialContent) {
+              return [];
+            }
+            closeTextBlock();
+            return buildCurrentContent().filter((part) => part.type !== "toolCall");
+          };
+
           const flushVisibleText = (
             nextVisibleContent: string | undefined,
             knownDelta?: string,
@@ -674,15 +712,13 @@ function createRawOllamaStreamFn(
               : accumulatedRawContent;
           };
 
-          for await (const chunk of parseNdjsonStream(reader)) {
+          for await (const chunk of parseNdjsonStream(reader, headers)) {
             wait.stop();
             throwIfOllamaStreamAborted(options?.signal);
             notifyLlmRequestActivity(options?.signal);
             if (finalResponse) {
               throw new Error(MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE);
             }
-            // Keep guarded timeouts tied to inference progress. Once done arrives,
-            // trailing validation stays on the existing bounded request deadline.
             refreshTimeout?.();
             const thinkingDelta = chunk.message?.thinking || chunk.message?.reasoning;
             if (thinkingDelta && shouldEmitThinking) {
@@ -712,14 +748,10 @@ function createRawOllamaStreamFn(
               );
             }
             if (chunk.message?.tool_calls?.length) {
-              // Kimi holds short visible prefixes until a terminal boundary;
-              // settle them now so later tool indices cannot overwrite text.
               flushVisibleText(resolveVisibleContent(true));
               closeThinkingBlock();
               closeTextBlock();
               for (const rawToolCall of chunk.message.tool_calls) {
-                // Ollama can report a length stop in a later chunk, so no call
-                // becomes executable until its authoritative terminal arrives.
                 const id = normalizeOptionalString(rawToolCall.id) ?? `ollama_call_${randomUUID()}`;
                 accumulatedToolCalls.push({ ...rawToolCall, id });
               }
@@ -742,6 +774,7 @@ function createRawOllamaStreamFn(
               modelId: model.id,
             })
           ) {
+            discardPartialContent = true;
             throw new Error(
               `Ollama returned non-linguistic garbled visible text for ${model.id}; retry or switch models`,
             );
@@ -754,8 +787,6 @@ function createRawOllamaStreamFn(
             finalResponse.message.thinking = accumulatedThinking;
           }
           if (finalResponse.done_reason === "length") {
-            // All consumers inspect terminal content, not only lifecycle events;
-            // a token-limit stop must never retain an executable-looking call.
             delete finalResponse.message.tool_calls;
           } else if (accumulatedToolCalls.length > 0) {
             finalResponse.message.tool_calls = accumulatedToolCalls;
@@ -771,6 +802,7 @@ function createRawOllamaStreamFn(
           const assistantMessage = buildAssistantMessage(finalResponse, modelInfo, usageFallback, {
             ...toolCallNameOptions,
             sanitizeVisibleContent: false,
+            localGeneration: localModel && !model.remote && isLocalOllamaBaseUrl(baseUrl),
           });
           closeThinkingBlock();
           closeTextBlock();
@@ -799,8 +831,6 @@ function createRawOllamaStreamFn(
               streamedToolCalls.push(placeholder);
               const contentIndex = buildCurrentContent().length - 1;
               stream.push({ type: "toolcall_start", contentIndex, partial: buildPartial() });
-              // Replace the placeholder instead of mutating it: queued start
-              // snapshots must not see arguments before their delta arrives.
               const partialJson = JSON.stringify(completedToolCall.arguments);
               const streamingCall = { ...completedToolCall, partialJson };
               streamedToolCalls[streamedToolCalls.length - 1] = streamingCall;
@@ -833,10 +863,11 @@ function createRawOllamaStreamFn(
           }
         }
       } catch (err) {
+        const content = finishPartialContent?.() ?? [];
         const stopReason = options?.signal?.aborted ? "aborted" : "error";
         const output = buildStreamAssistantMessage({
           model,
-          content: [],
+          content,
           stopReason,
           usage: { ...createEmptyTransportUsage(), cacheTelemetry: { state: "unavailable" } },
         });
@@ -873,6 +904,7 @@ export function createConfiguredOllamaStreamFn(params: {
   model: Pick<Partial<ProviderRuntimeModel>, "baseUrl" | "headers">;
   localService?: OllamaLocalService;
   providerBaseUrl?: string;
+  allowCloudProviderHint?: boolean;
 }): StreamFn {
   const modelBaseUrl = readStringValue(params.model.baseUrl)?.trim();
   const baseUrl = resolveOllamaBaseUrlForRun({
@@ -885,8 +917,8 @@ export function createConfiguredOllamaStreamFn(params: {
         baseUrl,
         params.model.headers,
         params.providerBaseUrl?.trim() || !modelBaseUrl ? params.localService : undefined,
+        params.allowCloudProviderHint,
       ),
     ),
   );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

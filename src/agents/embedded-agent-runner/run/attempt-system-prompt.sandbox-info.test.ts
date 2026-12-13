@@ -1,4 +1,3 @@
-// Caller coverage for optional elevation reporting with real session and approval readers.
 import { expect, it } from "vitest";
 import { withDiagnosticsTimelineObserver } from "../../../infra/diagnostics-timeline.js";
 import {
@@ -102,7 +101,9 @@ it.each(["abort", "close"] as const)(
       if (action === "abort") {
         await expect(refresh).rejects.toBe(reason);
       } else {
-        await expect(refresh).rejects.toThrow("admitted run authority is no longer active");
+        await expect(refresh).rejects.toThrow(
+          "This agent run is no longer active. Start a new turn to retry.",
+        );
       }
     });
   },

@@ -18,7 +18,7 @@ import {
   wrapToolWithBeforeToolCallHook,
 } from "./agent-tools.before-tool-call.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
-import type { ExtensionContext } from "./sessions/index.js";
+import type { ExtensionContext } from "./sessions/extensions/types.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
@@ -95,7 +95,7 @@ it.each(["wrapped", "adapted"] as const)(
     const execute = vi.fn().mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
     const selectedTool = { name: "diffs", execute } as unknown as AnyAgentTool;
     setPluginToolMeta(selectedTool, { pluginId: "diffs", optional: false });
-    const context = { agentId: "main", sessionKey: "main", loopDetection: { enabled: false } };
+    const context = { agentId: "main", sessionKey: "main" };
     if (path === "wrapped") {
       await wrapToolWithBeforeToolCallHook(selectedTool, context).execute("call-diffs", {});
     } else {

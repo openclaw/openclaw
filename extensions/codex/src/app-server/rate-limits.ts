@@ -21,7 +21,6 @@ import {
 } from "./rate-limit-time.js";
 
 const CODEX_LIMIT_ID = "codex";
-// Codex exposes Reserve as a distinct backend-authorized route, not ordinary Luna usage.
 const CODEX_RESERVE_ROUTE = "gpt-reserve";
 const CODEX_RESERVE_USAGE_NOTICE =
   "Luna Reserve is a separate, backend-authorized route. Ordinary Luna does not use this reserve, even with Fast off. An unused reserve does not establish eligibility or per-request billing. Ordinary usage may consume credits after included limits are reached.";
@@ -30,12 +29,10 @@ const ONE_DAY_MS = 24 * 60 * 60_000;
 const DAY_WINDOW_MINUTES = 24 * 60;
 const WEEKLY_WINDOW_MINUTES = 7 * DAY_WINDOW_MINUTES;
 const WEEKLY_RESET_GAP_MS = 3 * ONE_DAY_MS;
-const CODEX_USAGE_LIMIT_MESSAGE_PREFIX = "You've reached your Codex subscription usage limit.";
+const CODEX_USAGE_LIMIT_MESSAGE_PREFIX = "Codex reported a usage or quota limit.";
 const CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE =
   "Codex rejected the request with a usage-limit error, but its current account usage does not report an exhausted limit.";
 
-// Sparse updates may omit fields; an invalid optional value must not discard
-// the other window or account metadata.
 const optionalNumber = z.number().optional().catch(undefined);
 const optionalBoolean = z.boolean().optional().catch(undefined);
 const rateLimitWindowSchema = z
@@ -122,6 +119,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
   ) {
     return [
       CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE,
+      ...(message ? [message] : []),
       "Retry the request, use another Codex account if available, or switch to another configured model/provider.",
     ].join(" ");
   }
@@ -133,8 +131,8 @@ export function formatCodexUsageLimitErrorMessage(params: {
     (ordinaryUsageAllowed === undefined && !usageSummary?.blocked
       ? selectRateLimitWindowEntry(allSnapshots.flatMap(readWindowEntries), nowMs, "next")?.window
       : undefined);
-  const parts = [CODEX_USAGE_LIMIT_MESSAGE_PREFIX];
-  let recoveryAction = "Wait until Codex becomes available";
+  const parts = [CODEX_USAGE_LIMIT_MESSAGE_PREFIX, ...(message ? [message] : [])];
+  let recoveryAction = "Check the active account's usage and billing details";
   if (nextReset) {
     parts.push(
       `Next reset in ${formatRelativeDuration(nextReset.resetsAtMs - nowMs)}, ${formatCalendarResetTime(nextReset.resetsAtMs, nowMs)}.`,
@@ -162,8 +160,6 @@ export function shouldRefreshCodexRateLimitsForUsageLimitMessage(
   message: string | null | undefined,
 ): boolean {
   const text = normalizeOptionalString(message);
-  // Only our formatted prefix is a refresh contract. Provider prose alone is
-  // not structural evidence of a Codex usage-limit failure.
   return Boolean(
     text?.startsWith(CODEX_USAGE_LIMIT_MESSAGE_PREFIX) && !text.includes("Next reset "),
   );
@@ -223,6 +219,13 @@ export function resolveCodexUsageLimitResetAtMs(
   return blockingSnapshot
     ? selectSnapshotBlockingReset(blockingSnapshot, nowMs)?.resetsAtMs
     : undefined;
+}
+
+export function readCodexRateLimitReachedType(value: JsonValue | undefined): string | undefined {
+  const types = collectCodexRateLimitSnapshots(value).flatMap((snapshot) =>
+    snapshot.rateLimitReachedType ? [snapshot.rateLimitReachedType] : [],
+  );
+  return types.find((type) => type !== "rate_limit_reached") ?? types[0];
 }
 
 export function summarizeCodexAccountUsage(

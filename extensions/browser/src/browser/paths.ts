@@ -173,14 +173,16 @@ async function resolveUploadPaths({
       strict,
     });
     if (!inboundPathsResult.ok) {
-      return inboundPathsResult;
+      return {
+        ok: false,
+        error: `${inboundPathsResult.error}. Uploads must be placed in the uploads directory (${DEFAULT_UPLOAD_DIR}) or reference a direct inbound media file`,
+      };
     }
     paths.push(inboundPathsResult.paths[0] ?? requestedPath);
   }
   return { ok: true, paths };
 }
 
-/** Resolve upload paths and managed media references into existing file paths. */
 export async function resolveExistingUploadPaths(
   options: UploadPathResolutionOptions,
 ): Promise<ExistingPathsResult> {

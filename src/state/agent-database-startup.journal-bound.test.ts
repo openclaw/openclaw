@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { SqliteWorkerError, wrapSqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { expectCollected } from "../test-utils/retention.js";
 import {
   AgentDatabaseSchemaAdmissionChangedError as ChangedAdmission,
   AgentDatabaseSchemaAdmissionInvalidError as InvalidAdmission,
@@ -17,6 +18,7 @@ import {
   readAgentDatabaseAdmissionRefusal,
 } from "./agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
+import type { AgentDatabaseStartupActivation } from "./agent-database-startup.types.js";
 import { readAgentDeletionJournalStatusInWorker } from "./agent-deletion-journal.read.js";
 import type { OpenClawDatabaseSchemaPreflight } from "./openclaw-database-preflight.types.js";
 
@@ -42,7 +44,6 @@ vi.mock("./agent-database-admission.js", async (importOriginal) => {
       (refusal, cause, options) => {
         const previous = actual.listAgentDatabaseAdmissionRefusals(options);
         actual.failPendingAgentDatabase(refusal, cause, options);
-        // Observe recorded verdicts; repeating an already-recorded refusal is idempotent.
         if (
           actual
             .listAgentDatabaseAdmissionRefusals(options)
@@ -85,9 +86,10 @@ async function prepareAgents(
   options: {
     isCurrent?: () => boolean;
     openAgent?: () => Promise<AsyncDisposable | void>;
-    migrateAgent?: () => Promise<void>;
-    publishAgent?: () => Promise<void>;
+    migrateAgent?: AgentDatabaseStartupActivation["migrateAgent"];
+    publishAgent?: AgentDatabaseStartupActivation["publishAgent"];
     afterActivation?: () => Promise<void>;
+    afterPreparation?: () => Promise<void>;
     inspection?: OpenClawDatabaseSchemaPreflight;
   } = {},
 ) {
@@ -115,9 +117,9 @@ async function prepareAgents(
         publishAgent: options.publishAgent ?? (async () => {}),
       });
       await options.afterActivation?.();
-      // Four attempts, including jitter, finish before the progress interval fires.
       await vi.advanceTimersByTimeAsync(10_000);
       await admission.pendingPreparation;
+      await options.afterPreparation?.();
       for (const agentId of admissionState.prepared) {
         expect(readAgentDatabaseAdmissionRefusal(agentId, { env })).toBeUndefined();
       }
@@ -127,6 +129,41 @@ async function prepareAgents(
   });
   return agentIds;
 }
+
+it.each([false, true])(
+  "releases completed restart inputs while published admission stays alive (failure: %s)",
+  async (failure) => {
+    const retainedAdmissions: Array<() => void> = [];
+    const payloads: WeakRef<object>[] = [];
+    let recovered = 0;
+    await prepareAgents(1, {
+      migrateAgent: async () => {
+        const payload = { entries: ["prepared restart session"] };
+        payloads.push(new WeakRef(payload));
+        return {
+          recoverInputs: {
+            sessions: new Map(),
+            run: async () => {
+              recovered += payload.entries.length;
+              if (failure) {
+                throw new Error("restart recovery fixture failure");
+              }
+            },
+          },
+        };
+      },
+      publishAgent: async ({ assertCurrent }) => {
+        retainedAdmissions.push(assertCurrent);
+      },
+      afterPreparation: async () => {
+        expect(recovered).toBe(1);
+        await expectCollected(...payloads);
+        expect(retainedAdmissions).toHaveLength(1);
+        expect(retainedAdmissions[0]).toBeTypeOf("function");
+      },
+    });
+  },
+);
 
 it.each([undefined, "migration", "publication"] as const)(
   "retains the prepared resource until startup settles (%s)",
@@ -169,7 +206,6 @@ it("prepares more than 128 agents without overflowing state-read admission", asy
     active += 1;
     maxActive = Math.max(maxActive, active);
     try {
-      // Every read in one admission burst overlaps until the next microtask.
       await Promise.resolve();
       return "absent";
     } finally {

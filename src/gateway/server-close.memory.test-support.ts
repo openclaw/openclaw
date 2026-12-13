@@ -1,4 +1,3 @@
-// Real Memory Core manager and embedding close contract shared by Gateway close tests.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { vi } from "vitest";
@@ -19,7 +18,6 @@ import {
 } from "../test-utils/bundled-plugin-public-surface.js";
 import { deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 
-// Load the real plugin fixture during collection, outside individual test deadlines.
 const { createMemoryRuntime, configureMemoryCoreDreamingState } = await vi.importActual<{
   createMemoryRuntime: (host: {
     runInBackgroundContext: <T>(run: () => T) => T;
@@ -36,12 +34,10 @@ const { createMemoryRuntime, configureMemoryCoreDreamingState } = await vi.impor
 );
 
 export function createGatewayMemoryCloseRegistryFactory(config: OpenClawConfig) {
-  // Workers must use the same source artifacts as the imported real Memory fixture.
   const workerApi = resolveBundledPluginPublicModulePath({
     pluginId: "memory-core",
     artifactBasename: "worker-api.js",
   });
-  // The enclosing Gateway/state fixture owns restoration of these selectors.
   deleteTestEnvValue("OPENCLAW_DISABLE_BUNDLED_PLUGINS");
   setTestEnvValue("OPENCLAW_BUNDLED_PLUGINS_DIR", path.dirname(path.dirname(workerApi)));
   const env = { ...process.env };
@@ -63,8 +59,6 @@ export function createGatewayMemoryCloseRegistryFactory(config: OpenClawConfig) 
     builder.registry.plugins.push(memory);
     const api = builder.createApi(memory, { config });
     assert(api.lifecycle.runInBackgroundContext);
-    // Dreaming state is instance-owned (#167724): configure it where the memory
-    // registration runs, as Memory Core's own register() does.
     api.lifecycle.runInBackgroundContext(() =>
       configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) =>
         createPluginStateKeyedStore<T>("memory-core", { ...options, env }),

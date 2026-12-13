@@ -15,14 +15,12 @@ import type { ResourceLoader } from "./resource-loader.js";
 import type { SessionManager } from "./session-manager.js";
 import type { SettingsManager } from "./settings-manager.js";
 
-/** The embedded request boundary owns threshold checks while this flag is set. */
-export const agentSessionDeferThresholdCompaction: unique symbol = Symbol(
-  "openclaw.agent-session.defer-threshold-compaction",
+export const agentSessionRunWarmCompaction: unique symbol = Symbol(
+  "openclaw.agent-session.run-warm-compaction",
 );
 
-/** Runs provider checkpoint work without aborting or restarting the current tool loop. */
-export const agentSessionRunProviderCompaction: unique symbol = Symbol(
-  "openclaw.agent-session.run-provider-compaction",
+export const agentSessionRecoverPreparedCompaction: unique symbol = Symbol(
+  "openclaw.agent-session.recover-prepared-compaction",
 );
 
 type AgentSessionCompactionOutcome =
@@ -74,30 +72,21 @@ export type AgentSessionWriteSettlementRunner = <T>(run: () => Promise<T> | T) =
 
 export interface AgentSessionConfig {
   agent: Agent;
-  /** Exact system prompt prepared by the runtime owner. */
   systemPrompt: string;
   sessionManager: SessionManager;
   settingsManager: SettingsManager;
   cwd: string;
   resourceLoader: ResourceLoader;
-  /** SDK custom tools registered outside extensions. */
   customTools?: ToolDefinition[];
   modelRegistry: ModelRegistry;
-  /** Runtime-owned tool allowlist, also used for initial activation. */
   allowedToolNames: string[];
-  /** Mutable reference used by Agent to access the current extension runner. */
+  callableToolNames?: ReadonlySet<string>;
   extensionRunnerRef?: { current?: ExtensionRunner };
-  /** Settlement boundary for session writes and write-capable hooks. */
   withSessionWriteSettlement?: AgentSessionWriteSettlementRunner;
-  /** Owner of reactive context-overflow recovery. Defaults to the session. */
-  contextOverflowRecoveryOwner?: "session" | "caller";
-  /** Resolve the admitted compaction policy from the active model, including provider defaults. */
+  preserveSignedThinkingBeforeCompaction?: boolean;
   resolveCompactionThinkingLevel?: (
     model: Model & { compactionThinkingDefault?: ThinkLevel },
-    inheritedLevel: ThinkingLevel,
   ) => ThinkingLevel;
-  /** Whether disposing this object ends the durable provider session. Defaults to true. */
-  cleanupProviderSessionResourcesOnDispose?: boolean;
 }
 
 export interface ExtensionBindings {
@@ -109,15 +98,10 @@ export interface ExtensionBindings {
 }
 
 export interface PromptOptions {
-  /** Expand file-based prompt templates. Defaults to true. */
   expandPromptTemplates?: boolean;
   images?: ImageContent[];
-  /** Queue behavior when an agent is already streaming. */
   streamingBehavior?: "steer" | "followUp";
-  /** Source of input for extension input handlers. Defaults to interactive. */
   source?: InputSource;
-  /** Internal RPC hook for prompt preflight acceptance or rejection. */
   preflightResult?: (success: boolean) => void;
-  /** Internal identity for a current user turn that is already durable. */
   persistedUserIdempotencyKey?: string;
 }

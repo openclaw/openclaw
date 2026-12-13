@@ -75,7 +75,7 @@ it(
     const root = tempDirs.make("openclaw-canonical-display-");
     const state = path.join(root, "state");
     const workspace = path.join(root, "workspace");
-    await Promise.all([state, workspace].map((directory) => fs.mkdir(directory)));
+    await Promise.all([state, workspace].map((directory) => fs.mkdir(directory, { mode: 0o700 })));
     const attachment = Buffer.from("canonical publication attachment\n");
     const media = path.join(workspace, "proof.txt");
     await fs.writeFile(media, attachment);
@@ -135,7 +135,6 @@ it(
               filename: "proof.txt",
               contentType: "text/plain",
               ...(selected.name === "dry-run" ? { dryRun: true } : {}),
-              // Keep a follow-up request open so cancellation happens after delivery.
               ...(selected.name === "cancel" ? { final: false } : {}),
             }),
           };
@@ -179,7 +178,6 @@ it(
               },
             },
           },
-          // This provider scripts direct message calls to prove publication, not discovery.
           tools: { profile: "messaging", toolSearch: false },
           plugins: {
             allow: ["openai"],

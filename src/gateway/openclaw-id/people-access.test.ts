@@ -1,8 +1,3 @@
-// Who may read people (OCF-318): openclawId.status is the same small summary for
-// every client, and openclawId.people answers only the direct-loopback operator
-// and a tunnel client whose device key is an active owner device right now.
-// Members (viewer or operator), expired owners and LAN clients are refused even
-// though they reach the method.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   formatEd25519PublicKey,
@@ -13,6 +8,10 @@ import {
   signStatement,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { resolveCoreOperatorGatewayMethodScope } from "../methods/core-method-policy.js";
+import {
+  authorizationClient,
+  sendAuthorizationRequest,
+} from "../server-methods.authorization.test-support.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 import { linkedClaw, nowSeconds, serviceFor, type LinkedClaw } from "./openclaw-id.test-support.js";
@@ -24,15 +23,12 @@ type Response = {
   error?: { details?: { code?: string } };
 };
 
-// A client as the connection handshake records it: direct loopback, relayed by
-// the tunnel with its device key, or anything else (LAN, proxied).
 const loopback = { internal: { isLocalClient: true } };
 const tunnel = (peerKey: string) => ({
-  internal: { isLocalClient: true, openclawIdPeerKey: peerKey },
+  internal: { isLocalClient: true as const, openclawIdPeerKey: peerKey },
 });
 const lan = { internal: {} };
 
-// Calls an openclawId.* handler as `client`.
 async function call(
   service: OpenClawIdService,
   method: "openclawId.status" | "openclawId.people",
@@ -50,7 +46,6 @@ async function call(
   return response!;
 }
 
-// Adds a member with one tunnel key, as an approved invite would.
 async function addMember(claw: LinkedClaw, accountId: string, role: "operator" | "viewer") {
   const peerKey = formatIrohEndpointKey(randomBytes(32));
   const add = await claw.sign({
@@ -64,7 +59,6 @@ async function addMember(claw: LinkedClaw, accountId: string, role: "operator" |
   return peerKey;
 }
 
-// Enrolls a second owner device whose certificate expires in `seconds`.
 async function addExpiringOwner(claw: LinkedClaw, seconds: number) {
   const device = await generateEd25519Signer();
   const peerKey = formatIrohEndpointKey(randomBytes(32));
@@ -99,6 +93,64 @@ describe("OpenClaw ID people access", () => {
     expect(resolveCoreOperatorGatewayMethodScope("openclawId.status")).toBe("operator.read");
   });
 
+  it("admits a verified viewer status read through the dispatcher without granting owner methods", async () => {
+    const claw = await linkedClaw();
+    const peerKey = await addMember(claw, "acct-viewer", "viewer");
+    await addMember(claw, "acct-other", "operator");
+    const { service } = serviceFor(claw.authority);
+    const client = authorizationClient("viewer", ["operator.sessions.read"], {
+      ...tunnel(peerKey),
+      authenticatedUserProfile: {
+        profileId: "viewer-profile",
+        displayName: null,
+        hasAvatar: false,
+        updatedAt: 1,
+      },
+    });
+    const context = { openclawIdService: service };
+    const status = await sendAuthorizationRequest("openclawId.status", {}, { client, context });
+    expect(status).toHaveBeenCalledWith(
+      true,
+      expect.objectContaining({
+        owner: false,
+        channel: "tunnel",
+        connection: expect.objectContaining({ kind: "member", accountId: "acct-viewer" }),
+      }),
+    );
+    const payload = status.mock.calls[0]?.[1];
+    expect(Object.keys(payload.link).toSorted()).toEqual(SUMMARY_KEYS);
+    expect(payload).not.toHaveProperty("ownerDeviceCount");
+    expect(payload).not.toHaveProperty("publication");
+    expect(JSON.stringify(payload)).not.toMatch(
+      /acct-other|ownerDevices|sessionKey|runId|lastSeenAt/,
+    );
+    for (const method of ["openclawId.people", "openclawId.authority"]) {
+      const response = await sendAuthorizationRequest(method, {}, { client, context });
+      expect(response).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ message: "missing scope: operator.admin" }),
+      );
+    }
+    const unverified = authorizationClient(
+      "unverified",
+      ["operator.sessions.read"],
+      tunnel(peerKey),
+    );
+    const denied = await sendAuthorizationRequest(
+      "openclawId.status",
+      {},
+      { client: unverified, context },
+    );
+    expect(denied).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({
+        message: "Session-scoped access requires a verified user profile.",
+      }),
+    );
+  });
+
   it("gives a viewer and an operator member only the summary and refuses them people", async () => {
     const claw = await linkedClaw();
     const viewer = await addMember(claw, "acct-viewer", "viewer");
@@ -113,7 +165,6 @@ describe("OpenClaw ID people access", () => {
       expect(status.payload?.owner).toBe(false);
       expect(status.payload).not.toHaveProperty("ownerDeviceCount");
       expect(Object.keys(status.payload!.link!).toSorted()).toEqual(SUMMARY_KEYS);
-      // Its own account is who it is (the account menu); nobody else's appears.
       expect(status.payload?.connection).toMatchObject({ kind: "member", accountId: self });
       expect(JSON.stringify(status.payload)).not.toMatch(
         new RegExp(`${other}|sessionKey|runId|lastSeenAt`),

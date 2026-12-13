@@ -1,6 +1,5 @@
 import { normalizeOptionalLowercaseString, normalizeOptionalString } from "./string-coerce.js";
 
-/** Counts matching leading UTF-16 code units without normalizing either string. */
 export function commonPrefixLength(left: string, right: string): number {
   const limit = Math.min(left.length, right.length);
   let index = 0;
@@ -10,7 +9,6 @@ export function commonPrefixLength(left: string, right: string): number {
   return index;
 }
 
-/** Detects C0 and DEL without rejecting C1 or other Unicode text. */
 export function containsAsciiControlCharacter(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
@@ -21,55 +19,46 @@ export function containsAsciiControlCharacter(value: string): boolean {
   return false;
 }
 
-/** Retains runtime string entries from arrays without normalizing their contents. */
 export function filterStringEntries(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((entry): entry is string => typeof entry === "string")
     : [];
 }
 
-/** Coerces entries to strings, trims them, and drops empty results. */
 export function normalizeStringEntries(list?: ReadonlyArray<unknown>) {
   return (list ?? []).map((entry) => String(entry).trim()).filter(Boolean);
 }
 
-/** Normalizes string entries and lowercases each retained value. */
 export function normalizeStringEntriesLower(list?: ReadonlyArray<unknown>) {
   return normalizeStringEntries(list).map((entry) => entry.toLowerCase());
 }
 
-/** Returns first-seen unique values while preserving insertion order. */
 export function uniqueValues<T>(values: Iterable<T>): T[] {
   return [...new Set(values)];
 }
 
-/** Returns first-seen unique strings while preserving insertion order. */
 export function uniqueStrings(values: Iterable<string>): string[] {
   return uniqueValues(values);
 }
 
-/** Returns a fresh array of unique strings in UTF-16 code-unit order. */
 export function sortUniqueStrings(values: Iterable<string>): string[] {
   // oxlint-disable-next-line unicorn/no-array-sort -- uniqueStrings creates a private array.
   return uniqueStrings(values).sort();
 }
 
-/** Normalizes entries, removes duplicates, and preserves first-seen order. */
 export function normalizeUniqueStringEntries(values?: Iterable<unknown>): string[] {
   return uniqueStrings(normalizeStringEntries(values ? [...values] : undefined));
 }
 
-/** Lowercases normalized entries, removes empties/duplicates, and preserves first-seen order. */
 export function normalizeUniqueStringEntriesLower(values?: Iterable<unknown>): string[] {
   return uniqueStrings(normalizeStringEntriesLower(values ? [...values] : undefined));
 }
 
-/** Normalizes entries, removes duplicates, and returns sorted output. */
 export function normalizeSortedUniqueStringEntries(values?: Iterable<unknown>): string[] {
-  return sortUniqueStrings(normalizeStringEntries(values ? [...values] : undefined));
+  const normalized = values ? normalizeStringEntries([...values]) : [];
+  return normalized.length < 2 ? normalized : sortUniqueStrings(normalized);
 }
 
-/** Normalizes array-backed string lists and rejects non-array input as empty. */
 export function normalizeTrimmedStringList(value: unknown): string[] {
   if (!Array.isArray(value)) {
     return [];
@@ -80,23 +69,19 @@ export function normalizeTrimmedStringList(value: unknown): string[] {
   });
 }
 
-/** Normalizes an array-backed string list and removes duplicates. */
 export function normalizeUniqueTrimmedStringList(value: unknown): string[] {
   return uniqueStrings(normalizeTrimmedStringList(value));
 }
 
-/** Normalizes an array-backed string list, removes duplicates, and sorts it. */
 export function normalizeSortedUniqueTrimmedStringList(value: unknown): string[] {
   return sortUniqueStrings(normalizeTrimmedStringList(value));
 }
 
-/** Returns undefined instead of an empty normalized array-backed string list. */
 export function normalizeOptionalTrimmedStringList(value: unknown): string[] | undefined {
   const normalized = normalizeTrimmedStringList(value);
   return normalized.length > 0 ? normalized : undefined;
 }
 
-/** Returns undefined for non-arrays but preserves an empty array for explicit arrays. */
 export function normalizeArrayBackedTrimmedStringList(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) {
     return undefined;
@@ -104,7 +89,6 @@ export function normalizeArrayBackedTrimmedStringList(value: unknown): string[] 
   return normalizeTrimmedStringList(value);
 }
 
-/** Normalizes either a single string-like value or an array-backed string list. */
 export function normalizeSingleOrTrimmedStringList(value: unknown): string[] {
   if (Array.isArray(value)) {
     return normalizeTrimmedStringList(value);
@@ -113,12 +97,10 @@ export function normalizeSingleOrTrimmedStringList(value: unknown): string[] {
   return normalized ? [normalized] : [];
 }
 
-/** Normalizes single-or-array string input and removes duplicates. */
 export function normalizeUniqueSingleOrTrimmedStringList(value: unknown): string[] {
   return uniqueStrings(normalizeSingleOrTrimmedStringList(value));
 }
 
-/** Parses either array entries or comma-separated string entries into trimmed values. */
 export function normalizeCsvOrLooseStringList(value: unknown): string[] {
   if (Array.isArray(value)) {
     return normalizeStringEntries(value);
@@ -130,12 +112,9 @@ export function normalizeCsvOrLooseStringList(value: unknown): string[] {
 }
 
 function normalizeSlugInput(raw?: string | null) {
-  // NFC keeps visually identical composed/decomposed Unicode labels matching the
-  // same slug while preserving non-Latin channel and room names.
   return (normalizeOptionalLowercaseString(raw) ?? "").normalize("NFC");
 }
 
-/** Normalizes user-facing names into permissive lowercase slugs that may keep #/@/._+. */
 export function normalizeHyphenSlug(raw?: string | null) {
   const trimmed = normalizeSlugInput(raw);
   const dashed = trimmed.replace(/\s+/g, "-");
@@ -143,7 +122,6 @@ export function normalizeHyphenSlug(raw?: string | null) {
   return cleaned.replace(/-{2,}/g, "-").replace(/^[-.]+|[-.]+$/g, "");
 }
 
-/** Normalizes @/#-prefixed channel names into strict lowercase hyphen slugs without the prefix. */
 export function normalizeAtHashSlug(raw?: string | null) {
   const trimmed = normalizeSlugInput(raw);
   const withoutPrefix = trimmed.replace(/^[@#]+/, "");

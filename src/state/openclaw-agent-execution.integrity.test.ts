@@ -7,6 +7,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { waitForFile } from "../../test/helpers/process-wait.js";
 import { withinTest } from "../../test/helpers/promise.js";
+import { withWorkerPreload } from "../../test/helpers/runtime-preload.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createChannelIngressQueue } from "../channels/message/ingress-queue.js";
@@ -16,6 +17,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { createDirectChatContext } from "../gateway/server-chat.agent-events.test-helpers.js";
+import { resolveSessionSearchScope } from "../gateway/server-methods/sessions-search-scope.js";
 import { createTestProjection } from "../gateway/session-row-projection.read-fixture.test-support.js";
 import { resolveSessionMutationAuthorizationAsync } from "../gateway/session-sharing-authorization-async.js";
 import { sharingPolicyClient } from "../gateway/session-sharing.test-utils.js";
@@ -122,19 +124,13 @@ vi.mock("../infra/worker-cpu.js", async (importOriginal) => {
       filename: string | URL,
       options: ConstructorParameters<typeof Worker>[1],
     ) {
-      const worker = actual.createCpuTrackedWorker(filename, {
-        ...options,
-        execArgv: [
-          ...(options?.execArgv ?? []),
-          "--import",
-          `data:text/javascript,${encodeURIComponent(preload)}`,
-        ],
-        workerData: {
-          ...options?.workerData,
+      const worker = actual.createCpuTrackedWorker(
+        filename,
+        withWorkerPreload(options, preload, {
           testIntegrityPath: counter.path,
           testIntegrityChecks: counter.checks,
-        },
-      });
+        }),
+      );
       if (String(filename).includes("sqlite-store.worker")) {
         counter.workers.add(worker);
         worker.once("exit", () => counter.workers.delete(worker));
@@ -230,7 +226,7 @@ it.for(["valid", "invalid-row", "missing-index", "failed", "stopped", "supersede
         db.exec("DROP INDEX idx_agent_session_nodes_active");
       }
     }
-    invalidateValidation(pathname);
+    invalidateValidation(pathname, "a maintenance write");
     revokeSqliteDatabaseAdmissionsForPath(pathname);
     const integrity = holdIntegrity(pathname);
     Object.assign(env, integrity.env);
@@ -254,7 +250,6 @@ it.for(["valid", "invalid-row", "missing-index", "failed", "stopped", "supersede
           preparationReady: Promise.resolve(),
           captureReadAdmission: ({ assertCurrent }) => assertCurrent,
           openAgent: ({ assertCurrent, signal: openingSignal }) => {
-            // Read snapshots are admitted; missing uniqueness still requires full writer admission.
             using pendingSchema = openNodeSqliteDatabase(pathname);
             pendingSchema.exec("DROP INDEX idx_agent_conversations_identity");
             phases.push("open");
@@ -266,7 +261,11 @@ it.for(["valid", "invalid-row", "missing-index", "failed", "stopped", "supersede
               throw new Error("synthetic preparation failure");
             }
           },
-          publishAgent: async () => {
+          publishAgent: async ({ ifMissing }) => {
+            if (ifMissing) {
+              phases.push("publication-check");
+              return;
+            }
             if (contents !== "missing-index") {
               expect(readAgentDatabaseReadAdmissionRefusal("main", { env })).toBeUndefined();
               expect(assertWrite).toThrow("startup inspection");
@@ -315,6 +314,10 @@ it.for(["valid", "invalid-row", "missing-index", "failed", "stopped", "supersede
           }
         }
         if (contents === "valid" || contents === "missing-index") {
+          for (const sessionKeys of [[scope.sessionKey], undefined]) {
+            const search = resolveSessionSearchScope(config, { query: "retained", sessionKeys });
+            expect(search.ok).toBe(contents === "valid");
+          }
           for (const method of ["sessions.resolve", "chat.metadata", "test.plugin.read"]) {
             const result = await withinTest(
               resolveSessionMutationAuthorizationAsync({
@@ -341,7 +344,6 @@ it.for(["valid", "invalid-row", "missing-index", "failed", "stopped", "supersede
           await expect(
             admission.waitForAgentPreparation("main", { env, forWrite: true }),
           ).rejects.toThrow("Agent database verification and preparation in progress");
-          // The caller's retryable response must not cancel or replace the original writer.
           expect(writeSettled).not.toHaveBeenCalled();
           expect(phases).not.toContain("migration");
         }
@@ -370,10 +372,11 @@ it.for(["valid", "invalid-row", "missing-index", "failed", "stopped", "supersede
             ? ["open", "migration", "publication"]
             : ["stopped", "superseded"].includes(contents)
               ? ["publication", "open"]
-              : ["publication", "open", "migration"],
+              : contents === "failed"
+                ? ["publication", "open", "migration"]
+                : ["publication", "open", "migration", "publication-check"],
         );
         if (stopping) {
-          // Admission stops observing cleanup; the execution owner still joins native retirement.
           await closeOpenClawAgentDatabasesAsync();
         }
         expect(counter.workers.size).toBe(plugins.length);
@@ -396,10 +399,9 @@ it.for(["before-promotion", "revoked", "aborted"] as const)(
     openOpenClawStateDatabase({ env })
       .db.prepare("UPDATE agent_database_leases SET owner_start_time = -1 WHERE lease_id = ?")
       .run(stale);
-    // A noncanonical unique index, rather than owner death, still requires full admission.
     database.db.exec("DROP INDEX idx_agent_conversations_identity");
     closeAgent(database.path);
-    invalidateValidation(database.path);
+    invalidateValidation(database.path, "a maintenance write");
     revokeSqliteDatabaseAdmissionsForPath(database.path);
     expect(readSqliteDatabaseCleanClose(database.path)).toBe(false);
 
@@ -441,7 +443,6 @@ it.for(["before-promotion", "revoked", "aborted"] as const)(
       controller.abort(refused);
       if (cancellation === "aborted") {
         await expect(initiating).rejects.toBe(refused);
-        // Discovery still joins physical preparation after its only waiter leaves.
         expect(getPendingOpenClawAgentDatabasePreparation(database.path)).toBeDefined();
       }
       peers = borrowers.slice(1).map((borrower, index) => {
@@ -505,7 +506,7 @@ it.for(["warm", "cold", "peer"] as const)(
     const databases = ["slow", "ready", "next"].map((agentId) => openAgent({ agentId, env }));
     const integrity = holdIntegrity(databases[0]!.path);
     databases[0]!.db.exec("DROP INDEX idx_agent_conversations_identity");
-    invalidateValidation(databases[0]!.path);
+    invalidateValidation(databases[0]!.path, "a maintenance write");
     const executions = databases.map((database) =>
       capture({ agentId: database.agentId, path: database.path, env }),
     );
@@ -630,7 +631,6 @@ it.each(["cleanup", "protocol"] as const)(
           }
           admit(request, grant);
           if (request.stage === "open" && domainOpenRequests === 1) {
-            // Factory entry is granted, but the native open must still admit its physical owner.
             nativeCurrent = false;
             throw cleanupError;
           }
@@ -753,15 +753,14 @@ it.each([
         return;
       }
       if (proof === "revoked-before-grant" && request.facts.kind === "shared-owner") {
-        // Revoke the already-sent proof while the native opener still awaits its grant.
-        invalidateValidation(database.path);
+        invalidateValidation(database.path, "a maintenance write");
         revokedBeforeGrant = true;
       }
       if (
         proof === "revoked-after-verification-admission" &&
         request.facts.kind === "agent-validation-start"
       ) {
-        invalidateValidation(database.path);
+        invalidateValidation(database.path, "a maintenance write");
         revokedAfterVerificationAdmission = true;
       }
     });
@@ -776,14 +775,14 @@ it.each([
       proof === "closed-host-revoked" ||
       proof === "revoked-after-verification-admission"
     ) {
-      invalidateValidation(database.path);
+      invalidateValidation(database.path, "a maintenance write");
     } else if (proof === "closed-host-replaced") {
       fs.copyFileSync(database.path, `${database.path}.replacement`);
       fs.renameSync(`${database.path}.replacement`, database.path);
     } else if (proof === "failed") {
       recordOpenClawAgentDatabaseOpenFailure(database.path, new Error("Synthetic host failure"));
     } else if (proof === "missing-metadata") {
-      invalidateValidation(database.path);
+      invalidateValidation(database.path, "a maintenance write");
       revokeSqliteDatabaseAdmissionsForPath(database.path);
     }
     const operation = vi.fn(async () => "opened");
@@ -886,7 +885,6 @@ it("recovers killed owners without scans and leaves corruption verification to e
     if (agentId === "corrupt-page") {
       const file = fs.openSync(pathname, "r+");
       try {
-        // This checkpointed table has no newer WAL image to hide the invalid btree page.
         fs.writeSync(file, Buffer.from([0]), 0, 1, fixture.corruptionOffset);
       } finally {
         fs.closeSync(file);
@@ -952,7 +950,6 @@ it("settles peer native leases when close revokes a shared worker's opening exec
   const source = sourceFor(() => {});
   const peers = options.map((target) => capture(target));
   const execution = peers.pop()!;
-  // Retained agents share broker workers with the next native opener.
   for (const peer of peers) {
     await peer.prepare(source);
   }

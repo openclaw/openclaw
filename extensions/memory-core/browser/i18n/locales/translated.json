@@ -25,7 +25,8 @@
           "keywordSearch": "关键词搜索 (无嵌入向量)",
           "openSettings": "打开设置",
           "retry": "重试",
-          "refresh": "刷新状态"
+          "refresh": "刷新状态",
+          "unavailable": "记忆功能不可用"
         },
         "schedule": {
           "title": "睡眠计划",
@@ -105,7 +106,11 @@
         "fileLoading": "正在加载完整的记忆文件…",
         "fileError": "无法加载此记忆文件: {message}",
         "fileUnsupported": "此记忆文件无法以文本形式显示。",
-        "resultOne": "{count} 条结果"
+        "resultOne": "{count} 条结果",
+        "searchFailed": "无法搜索记忆。",
+        "fileOpenFailed": "无法打开此记忆文件。",
+        "fileNotFound": "此记忆文件已不可用。",
+        "fileTooLarge": "此记忆文件过大，无法预览。"
       }
     }
   },
@@ -135,7 +140,8 @@
           "keywordSearch": "關鍵字搜尋 (無嵌入向量)",
           "openSettings": "開啟設定",
           "retry": "重試",
-          "refresh": "重新整理狀態"
+          "refresh": "重新整理狀態",
+          "unavailable": "記憶功能無法使用"
         },
         "schedule": {
           "title": "睡眠排程",
@@ -215,7 +221,11 @@
         "fileLoading": "正在載入完整記憶檔案…",
         "fileError": "無法載入此記憶檔案: {message}",
         "fileUnsupported": "此記憶檔案無法以文字顯示。",
-        "resultOne": "{count} 筆結果"
+        "resultOne": "{count} 筆結果",
+        "searchFailed": "無法搜尋記憶。",
+        "fileOpenFailed": "無法開啟此記憶檔案。",
+        "fileNotFound": "此記憶檔案已無法使用。",
+        "fileTooLarge": "此記憶檔案過大，無法預覽。"
       }
     }
   },
@@ -245,7 +255,8 @@
           "keywordSearch": "busca por palavras-chave (sem embeddings)",
           "openSettings": "Abrir Configurações",
           "retry": "Tentar novamente",
-          "refresh": "Atualizar status"
+          "refresh": "Atualizar status",
+          "unavailable": "A memória está indisponível"
         },
         "schedule": {
           "title": "Programação de sono",
@@ -325,7 +336,11 @@
         "fileLoading": "Carregando o arquivo de memória completo…",
         "fileError": "Não foi possível carregar este arquivo de memória: {message}",
         "fileUnsupported": "Este arquivo de memória não pode ser exibido como texto.",
-        "resultOne": "{count} resultado"
+        "resultOne": "{count} resultado",
+        "searchFailed": "Não foi possível pesquisar nas memórias.",
+        "fileOpenFailed": "Não foi possível abrir este arquivo de memória.",
+        "fileNotFound": "Este arquivo de memória não está mais disponível.",
+        "fileTooLarge": "Este arquivo de memória é grande demais para ser pré-visualizado."
       }
     }
   },
@@ -355,7 +370,8 @@
           "keywordSearch": "Stichwortsuche (ohne Einbettungen)",
           "openSettings": "Einstellungen öffnen",
           "retry": "Erneut versuchen",
-          "refresh": "Status aktualisieren"
+          "refresh": "Status aktualisieren",
+          "unavailable": "Erinnerungen sind nicht verfügbar"
         },
         "schedule": {
           "title": "Schlafplan",
@@ -435,7 +451,11 @@
         "fileLoading": "Vollständige Gedächtnisdatei wird geladen…",
         "fileError": "Diese Gedächtnisdatei konnte nicht geladen werden: {message}",
         "fileUnsupported": "Diese Gedächtnisdatei kann nicht als Text angezeigt werden.",
-        "resultOne": "{count} Ergebnis"
+        "resultOne": "{count} Ergebnis",
+        "searchFailed": "Erinnerungen konnten nicht durchsucht werden.",
+        "fileOpenFailed": "Diese Erinnerungsdatei konnte nicht geöffnet werden.",
+        "fileNotFound": "Diese Erinnerungsdatei ist nicht mehr verfügbar.",
+        "fileTooLarge": "Diese Erinnerungsdatei ist zu groß für eine Vorschau."
       }
     }
   },
@@ -465,7 +485,8 @@
           "keywordSearch": "búsqueda por palabras clave (sin representaciones vectoriales)",
           "openSettings": "Abrir Configuración",
           "retry": "Reintentar",
-          "refresh": "Actualizar estado"
+          "refresh": "Actualizar estado",
+          "unavailable": "La memoria no está disponible"
         },
         "schedule": {
           "title": "Horario de sueño",
@@ -545,7 +566,11 @@
         "fileLoading": "Cargando el archivo de memoria completo…",
         "fileError": "No se pudo cargar este archivo de memoria: {message}",
         "fileUnsupported": "Este archivo de memoria no se puede mostrar como texto.",
-        "resultOne": "{count} resultado"
+        "resultOne": "{count} resultado",
+        "searchFailed": "No se pudieron buscar los recuerdos.",
+        "fileOpenFailed": "No se pudo abrir este archivo de recuerdos.",
+        "fileNotFound": "Este archivo de recuerdos ya no está disponible.",
+        "fileTooLarge": "Este archivo de recuerdos es demasiado grande para mostrar una vista previa."
       }
     }
   },
@@ -575,7 +600,8 @@
           "keywordSearch": "キーワード検索 (埋め込みなし)",
           "openSettings": "設定を開く",
           "retry": "再試行",
-          "refresh": "状態を更新"
+          "refresh": "状態を更新",
+          "unavailable": "メモリは利用できません"
         },
         "schedule": {
           "title": "スリープスケジュール",
@@ -655,7 +681,11 @@
         "fileLoading": "メモリファイル全体を読み込み中…",
         "fileError": "このメモリファイルを読み込めませんでした: {message}",
         "fileUnsupported": "このメモリファイルはテキストとして表示できません。",
-        "resultOne": "{count}件の結果"
+        "resultOne": "{count}件の結果",
+        "searchFailed": "メモリを検索できませんでした。",
+        "fileOpenFailed": "このメモリファイルを開けませんでした。",
+        "fileNotFound": "このメモリファイルは現在利用できません。",
+        "fileTooLarge": "このメモリファイルはサイズが大きすぎるため、プレビューできません。"
       }
     }
   },
@@ -685,7 +715,8 @@
           "keywordSearch": "키워드 검색 (임베딩 없음)",
           "openSettings": "설정 열기",
           "retry": "다시 시도",
-          "refresh": "상태 새로고침"
+          "refresh": "상태 새로고침",
+          "unavailable": "메모리를 사용할 수 없습니다"
         },
         "schedule": {
           "title": "수면 일정",
@@ -765,7 +796,11 @@
         "fileLoading": "전체 메모리 파일을 불러오는 중…",
         "fileError": "이 메모리 파일을 불러올 수 없습니다: {message}",
         "fileUnsupported": "이 메모리 파일은 텍스트로 표시할 수 없습니다.",
-        "resultOne": "결과 {count}개"
+        "resultOne": "결과 {count}개",
+        "searchFailed": "메모리를 검색하지 못했습니다.",
+        "fileOpenFailed": "이 메모리 파일을 열지 못했습니다.",
+        "fileNotFound": "이 메모리 파일은 더 이상 사용할 수 없습니다.",
+        "fileTooLarge": "이 메모리 파일은 너무 커서 미리 볼 수 없습니다."
       }
     }
   },
@@ -795,7 +830,8 @@
           "keywordSearch": "recherche par mots-clés (sans plongements vectoriels)",
           "openSettings": "Ouvrir les Paramètres",
           "retry": "Réessayer",
-          "refresh": "Actualiser l’état"
+          "refresh": "Actualiser l’état",
+          "unavailable": "La mémoire n’est pas disponible"
         },
         "schedule": {
           "title": "Horaires de sommeil",
@@ -875,7 +911,11 @@
         "fileLoading": "Chargement du fichier mémoire complet…",
         "fileError": "Impossible de charger ce fichier mémoire : {message}",
         "fileUnsupported": "Ce fichier mémoire ne peut pas être affiché sous forme de texte.",
-        "resultOne": "{count} résultat"
+        "resultOne": "{count} résultat",
+        "searchFailed": "Impossible de rechercher dans les souvenirs.",
+        "fileOpenFailed": "Impossible d’ouvrir ce fichier de souvenirs.",
+        "fileNotFound": "Ce fichier de souvenirs n’est plus disponible.",
+        "fileTooLarge": "Ce fichier de souvenirs est trop volumineux pour être prévisualisé."
       }
     }
   },
@@ -905,7 +945,8 @@
           "keywordSearch": "कीवर्ड खोज (एम्बेडिंग के बिना)",
           "openSettings": "सेटिंग्स खोलें",
           "retry": "फिर से प्रयास करें",
-          "refresh": "स्थिति रीफ़्रेश करें"
+          "refresh": "स्थिति रीफ़्रेश करें",
+          "unavailable": "मेमोरी उपलब्ध नहीं है"
         },
         "schedule": {
           "title": "नींद की समय-सारणी",
@@ -985,7 +1026,11 @@
         "fileLoading": "पूरी मेमोरी फ़ाइल लोड हो रही है…",
         "fileError": "यह मेमोरी फ़ाइल लोड नहीं हो सकी: {message}",
         "fileUnsupported": "यह मेमोरी फ़ाइल टेक्स्ट के रूप में नहीं दिखाई जा सकती.",
-        "resultOne": "{count} परिणाम"
+        "resultOne": "{count} परिणाम",
+        "searchFailed": "मेमोरी खोजी नहीं जा सकीं।",
+        "fileOpenFailed": "यह मेमोरी फ़ाइल खोली नहीं जा सकी।",
+        "fileNotFound": "यह मेमोरी फ़ाइल अब उपलब्ध नहीं है।",
+        "fileTooLarge": "यह मेमोरी फ़ाइल इतनी बड़ी है कि इसका पूर्वावलोकन नहीं दिखाया जा सकता।"
       }
     }
   },
@@ -1015,7 +1060,8 @@
           "keywordSearch": "بحث بالكلمات المفتاحية (بدون تضمينات)",
           "openSettings": "فتح الإعدادات",
           "retry": "إعادة المحاولة",
-          "refresh": "تحديث الحالة"
+          "refresh": "تحديث الحالة",
+          "unavailable": "الذاكرة غير متاحة"
         },
         "schedule": {
           "title": "جدول النوم",
@@ -1095,7 +1141,11 @@
         "fileLoading": "جارٍ تحميل ملف الذاكرة بالكامل…",
         "fileError": "تعذّر تحميل ملف الذاكرة هذا: {message}",
         "fileUnsupported": "لا يمكن عرض ملف الذاكرة هذا كنص.",
-        "resultOne": "{count} نتيجة"
+        "resultOne": "{count} نتيجة",
+        "searchFailed": "تعذّر البحث في الذكريات.",
+        "fileOpenFailed": "تعذّر فتح ملف الذاكرة هذا.",
+        "fileNotFound": "لم يعد ملف الذاكرة هذا متاحًا.",
+        "fileTooLarge": "ملف الذاكرة هذا كبير جدًا ولا يمكن معاينته."
       }
     }
   },
@@ -1125,7 +1175,8 @@
           "keywordSearch": "ricerca per parole chiave (senza embedding)",
           "openSettings": "Apri Impostazioni",
           "retry": "Riprova",
-          "refresh": "Aggiorna stato"
+          "refresh": "Aggiorna stato",
+          "unavailable": "La memoria non è disponibile"
         },
         "schedule": {
           "title": "Orario del sonno",
@@ -1205,7 +1256,11 @@
         "fileLoading": "Caricamento del file di memoria completo…",
         "fileError": "Impossibile caricare questo file di memoria: {message}",
         "fileUnsupported": "Questo file di memoria non può essere visualizzato come testo.",
-        "resultOne": "{count} risultato"
+        "resultOne": "{count} risultato",
+        "searchFailed": "Impossibile cercare nelle memorie.",
+        "fileOpenFailed": "Impossibile aprire questo file di memoria.",
+        "fileNotFound": "Questo file di memoria non è più disponibile.",
+        "fileTooLarge": "Questo file di memoria è troppo grande per visualizzarne l’anteprima."
       }
     }
   },
@@ -1235,7 +1290,8 @@
           "keywordSearch": "anahtar kelime araması (vektör gömmeleri yok)",
           "openSettings": "Ayarlar'ı aç",
           "retry": "Yeniden dene",
-          "refresh": "Durumu yenile"
+          "refresh": "Durumu yenile",
+          "unavailable": "Bellek kullanılamıyor"
         },
         "schedule": {
           "title": "Uyku programı",
@@ -1315,7 +1371,11 @@
         "fileLoading": "Bellek dosyasının tamamı yükleniyor…",
         "fileError": "Bu bellek dosyası yüklenemedi: {message}",
         "fileUnsupported": "Bu bellek dosyası metin olarak gösterilemiyor.",
-        "resultOne": "{count} sonuç"
+        "resultOne": "{count} sonuç",
+        "searchFailed": "Anılarda arama yapılamadı.",
+        "fileOpenFailed": "Bu anı dosyası açılamadı.",
+        "fileNotFound": "Bu anı dosyası artık mevcut değil.",
+        "fileTooLarge": "Bu anı dosyası önizleme için çok büyük."
       }
     }
   },
@@ -1345,7 +1405,8 @@
           "keywordSearch": "пошук за ключовими словами (без ембедингів)",
           "openSettings": "Відкрити налаштування",
           "retry": "Повторити спробу",
-          "refresh": "Оновити стан"
+          "refresh": "Оновити стан",
+          "unavailable": "Пам’ять недоступна"
         },
         "schedule": {
           "title": "Розклад сну",
@@ -1425,7 +1486,11 @@
         "fileLoading": "Завантаження повного файлу пам’яті…",
         "fileError": "Не вдалося завантажити цей файл пам’яті: {message}",
         "fileUnsupported": "Цей файл пам’яті неможливо відобразити як текст.",
-        "resultOne": "{count} результат"
+        "resultOne": "{count} результат",
+        "searchFailed": "Не вдалося виконати пошук у пам’яті.",
+        "fileOpenFailed": "Не вдалося відкрити цей файл пам’яті.",
+        "fileNotFound": "Цей файл пам’яті більше недоступний.",
+        "fileTooLarge": "Цей файл пам’яті завеликий для попереднього перегляду."
       }
     }
   },
@@ -1455,7 +1520,8 @@
           "keywordSearch": "pencarian kata kunci (tanpa penyematan)",
           "openSettings": "Buka Pengaturan",
           "retry": "Coba lagi",
-          "refresh": "Segarkan status"
+          "refresh": "Segarkan status",
+          "unavailable": "Memori tidak tersedia"
         },
         "schedule": {
           "title": "Jadwal tidur",
@@ -1535,7 +1601,11 @@
         "fileLoading": "Memuat seluruh file memori…",
         "fileError": "Tidak dapat memuat file memori ini: {message}",
         "fileUnsupported": "File memori ini tidak dapat ditampilkan sebagai teks.",
-        "resultOne": "{count} hasil"
+        "resultOne": "{count} hasil",
+        "searchFailed": "Tidak dapat mencari memori.",
+        "fileOpenFailed": "Tidak dapat membuka file memori ini.",
+        "fileNotFound": "File memori ini tidak lagi tersedia.",
+        "fileTooLarge": "File memori ini terlalu besar untuk dipratinjau."
       }
     }
   },
@@ -1565,7 +1635,8 @@
           "keywordSearch": "wyszukiwanie według słów kluczowych (bez osadzeń wektorowych)",
           "openSettings": "Otwórz Ustawienia",
           "retry": "Ponów próbę",
-          "refresh": "Odśwież stan"
+          "refresh": "Odśwież stan",
+          "unavailable": "Pamięć jest niedostępna"
         },
         "schedule": {
           "title": "Harmonogram snu",
@@ -1645,7 +1716,11 @@
         "fileLoading": "Ładowanie pełnego pliku pamięci…",
         "fileError": "Nie udało się załadować tego pliku pamięci: {message}",
         "fileUnsupported": "Tego pliku pamięci nie można wyświetlić jako tekstu.",
-        "resultOne": "{count} wynik"
+        "resultOne": "{count} wynik",
+        "searchFailed": "Nie udało się przeszukać wspomnień.",
+        "fileOpenFailed": "Nie udało się otworzyć tego pliku wspomnień.",
+        "fileNotFound": "Ten plik wspomnień nie jest już dostępny.",
+        "fileTooLarge": "Ten plik wspomnień jest zbyt duży, aby wyświetlić jego podgląd."
       }
     }
   },
@@ -1675,7 +1750,8 @@
           "keywordSearch": "การค้นหาด้วยคำสำคัญ (ไม่มีเวกเตอร์ฝังตัว)",
           "openSettings": "เปิดการตั้งค่า",
           "retry": "ลองอีกครั้ง",
-          "refresh": "รีเฟรชสถานะ"
+          "refresh": "รีเฟรชสถานะ",
+          "unavailable": "ไม่สามารถใช้งานหน่วยความจำได้"
         },
         "schedule": {
           "title": "ตารางเวลานอน",
@@ -1755,7 +1831,11 @@
         "fileLoading": "กำลังโหลดไฟล์ความจำฉบับเต็ม…",
         "fileError": "ไม่สามารถโหลดไฟล์ความจำนี้ได้: {message}",
         "fileUnsupported": "ไม่สามารถแสดงไฟล์ความจำนี้เป็นข้อความได้",
-        "resultOne": "{count} ผลลัพธ์"
+        "resultOne": "{count} ผลลัพธ์",
+        "searchFailed": "ไม่สามารถค้นหาความทรงจำได้",
+        "fileOpenFailed": "ไม่สามารถเปิดไฟล์ความทรงจำนี้ได้",
+        "fileNotFound": "ไฟล์ความทรงจำนี้ไม่พร้อมใช้งานอีกต่อไป",
+        "fileTooLarge": "ไฟล์ความทรงจำนี้มีขนาดใหญ่เกินกว่าจะแสดงตัวอย่างได้"
       }
     }
   },
@@ -1785,7 +1865,8 @@
           "keywordSearch": "tìm kiếm theo từ khóa (không có vectơ nhúng)",
           "openSettings": "Mở Cài đặt",
           "retry": "Thử lại",
-          "refresh": "Làm mới trạng thái"
+          "refresh": "Làm mới trạng thái",
+          "unavailable": "Bộ nhớ không khả dụng"
         },
         "schedule": {
           "title": "Lịch ngủ",
@@ -1865,7 +1946,11 @@
         "fileLoading": "Đang tải toàn bộ tệp bộ nhớ…",
         "fileError": "Không thể tải tệp bộ nhớ này: {message}",
         "fileUnsupported": "Không thể hiển thị tệp bộ nhớ này dưới dạng văn bản.",
-        "resultOne": "{count} kết quả"
+        "resultOne": "{count} kết quả",
+        "searchFailed": "Không thể tìm kiếm các mục ghi nhớ.",
+        "fileOpenFailed": "Không thể mở tệp ghi nhớ này.",
+        "fileNotFound": "Tệp ghi nhớ này không còn khả dụng.",
+        "fileTooLarge": "Tệp ghi nhớ này quá lớn để xem trước."
       }
     }
   },
@@ -1895,7 +1980,8 @@
           "keywordSearch": "zoeken op trefwoorden (zonder embeddings)",
           "openSettings": "Instellingen openen",
           "retry": "Opnieuw proberen",
-          "refresh": "Status vernieuwen"
+          "refresh": "Status vernieuwen",
+          "unavailable": "Geheugen is niet beschikbaar"
         },
         "schedule": {
           "title": "Slaapschema",
@@ -1975,7 +2061,11 @@
         "fileLoading": "Het volledige geheugenbestand wordt geladen…",
         "fileError": "Dit geheugenbestand kon niet worden geladen: {message}",
         "fileUnsupported": "Dit geheugenbestand kan niet als tekst worden weergegeven.",
-        "resultOne": "{count} resultaat"
+        "resultOne": "{count} resultaat",
+        "searchFailed": "Herinneringen konden niet worden doorzocht.",
+        "fileOpenFailed": "Dit herinneringsbestand kon niet worden geopend.",
+        "fileNotFound": "Dit herinneringsbestand is niet meer beschikbaar.",
+        "fileTooLarge": "Dit herinneringsbestand is te groot voor een voorbeeldweergave."
       }
     }
   },
@@ -2005,7 +2095,8 @@
           "keywordSearch": "جستجوی کلیدواژه‌ای (بدون بردارهای تعبیه)",
           "openSettings": "باز کردن تنظیمات",
           "retry": "تلاش مجدد",
-          "refresh": "تازه‌سازی وضعیت"
+          "refresh": "تازه‌سازی وضعیت",
+          "unavailable": "حافظه در دسترس نیست"
         },
         "schedule": {
           "title": "برنامهٔ خواب",
@@ -2085,7 +2176,11 @@
         "fileLoading": "در حال بارگذاری فایل کامل حافظه…",
         "fileError": "بارگذاری این فایل حافظه ممکن نشد: {message}",
         "fileUnsupported": "این فایل حافظه را نمی‌توان به‌صورت متن نمایش داد.",
-        "resultOne": "{count} نتیجه"
+        "resultOne": "{count} نتیجه",
+        "searchFailed": "جستجو در حافظه‌ها امکان‌پذیر نشد.",
+        "fileOpenFailed": "باز کردن این فایل حافظه امکان‌پذیر نشد.",
+        "fileNotFound": "این فایل حافظه دیگر در دسترس نیست.",
+        "fileTooLarge": "این فایل حافظه برای پیش‌نمایش بیش از حد بزرگ است."
       }
     }
   },
@@ -2115,7 +2210,8 @@
           "keywordSearch": "поиск по ключевым словам (без эмбеддингов)",
           "openSettings": "Открыть настройки",
           "retry": "Повторить",
-          "refresh": "Обновить статус"
+          "refresh": "Обновить статус",
+          "unavailable": "Память недоступна"
         },
         "schedule": {
           "title": "Расписание сна",
@@ -2195,7 +2291,11 @@
         "fileLoading": "Загрузка полного файла памяти…",
         "fileError": "Не удалось загрузить этот файл памяти: {message}",
         "fileUnsupported": "Этот файл памяти нельзя отобразить как текст.",
-        "resultOne": "{count} результат"
+        "resultOne": "{count} результат",
+        "searchFailed": "Не удалось выполнить поиск по воспоминаниям.",
+        "fileOpenFailed": "Не удалось открыть этот файл воспоминаний.",
+        "fileNotFound": "Этот файл воспоминаний больше недоступен.",
+        "fileTooLarge": "Этот файл воспоминаний слишком велик для предварительного просмотра."
       }
     }
   },
@@ -2228,7 +2328,11 @@
         "fileLoading": "Läser in hela minnesfilen…",
         "fileError": "Kunde inte läsa in den här minnesfilen: {message}",
         "fileUnsupported": "Den här minnesfilen kan inte visas som text.",
-        "resultOne": "{count} resultat"
+        "resultOne": "{count} resultat",
+        "searchFailed": "Det gick inte att söka bland minnen.",
+        "fileOpenFailed": "Det gick inte att öppna den här minnesfilen.",
+        "fileNotFound": "Den här minnesfilen är inte längre tillgänglig.",
+        "fileTooLarge": "Den här minnesfilen är för stor för att förhandsvisas."
       },
       "overview": {
         "hero": {
@@ -2247,7 +2351,8 @@
           "keywordSearch": "nyckelordssökning (utan inbäddningar)",
           "openSettings": "Öppna inställningar",
           "retry": "Försök igen",
-          "refresh": "Uppdatera status"
+          "refresh": "Uppdatera status",
+          "unavailable": "Minnet är inte tillgängligt"
         },
         "schedule": {
           "title": "Sömnschema",
@@ -2338,7 +2443,11 @@
         "fileLoading": "S'està carregant el fitxer de memòria complet…",
         "fileError": "No s'ha pogut carregar aquest fitxer de memòria: {message}",
         "fileUnsupported": "Aquest fitxer de memòria no es pot mostrar com a text.",
-        "resultOne": "{count} resultat"
+        "resultOne": "{count} resultat",
+        "searchFailed": "No s'han pogut cercar els records.",
+        "fileOpenFailed": "No s'ha pogut obrir aquest fitxer de memòria.",
+        "fileNotFound": "Aquest fitxer de memòria ja no està disponible.",
+        "fileTooLarge": "Aquest fitxer de memòria és massa gran per previsualitzar-lo."
       },
       "overview": {
         "hero": {
@@ -2357,7 +2466,8 @@
           "keywordSearch": "cerca per paraules clau (sense incrustacions vectorials)",
           "openSettings": "Obre Configuració",
           "retry": "Torna-ho a provar",
-          "refresh": "Actualitza l'estat"
+          "refresh": "Actualitza l'estat",
+          "unavailable": "La memòria no està disponible"
         },
         "schedule": {
           "title": "Programació del son",

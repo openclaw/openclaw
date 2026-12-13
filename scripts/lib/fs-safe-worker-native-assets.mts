@@ -1,9 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { parse } from "yaml";
 import { WORKER_BUNDLE_DARWIN_NATIVE_ARTIFACTS } from "../../src/shared/worker-bundle-hash.ts";
 import { pnpmLockfileDocuments } from "./pnpm-lockfile-documents.mjs";
@@ -15,26 +13,54 @@ const nativeLoad =
   "const loaded = runNativeInitialization(() => require(nativePackageForTarget(target)));";
 
 /** Use the dependency's existing exact pins; no package installation or host-native lookup. */
-async function resolveWorkerNativePins(rootDir: string, manifestPath: string) {
-  const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8")) as {
-    optionalDependencies: Record<string, string>;
-  };
+async function resolveWorkerNativePins(rootDir: string, manifestPath: string, optional = false) {
   const lockPath = path.join(rootDir, "pnpm-lock.yaml");
-  const lock = parse(pnpmLockfileDocuments(await fs.readFile(lockPath, "utf8")).dependencies) as {
-    packages: Record<string, { resolution: { integrity: string } }>;
-  };
-  return Object.entries(WORKER_BUNDLE_DARWIN_NATIVE_ARTIFACTS).map(([target, fileName]) => {
-    const name = `@openclaw/fs-safe-${target}`;
-    const version = manifest.optionalDependencies[name];
-    const integrity = lock.packages[`${name}@${version}`]?.resolution.integrity;
-    if (!/^\d+\.\d+\.\d+$/u.test(version ?? "") || !integrity) {
-      throw new Error(
-        `Worker native asset is not pinned in the installed manifest and lock: ${name}`,
-      );
+  let manifestSource: string;
+  let lockSource: string;
+  try {
+    [manifestSource, lockSource] = await Promise.all([
+      fs.readFile(manifestPath, "utf8"),
+      fs.readFile(lockPath, "utf8"),
+    ]);
+  } catch (error) {
+    if (optional && error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return [];
     }
-    const digest = createHash("sha256").update(integrity).digest("hex");
-    return { fileName, name, version, integrity, cachedName: `${target}-${version}-${digest}.tgz` };
-  });
+    throw error;
+  }
+  try {
+    const manifest = JSON.parse(manifestSource) as {
+      optionalDependencies: Record<string, string>;
+    };
+    const lock = parse(pnpmLockfileDocuments(lockSource).dependencies) as {
+      packages: Record<string, { resolution: { integrity: string } }>;
+    };
+    return Object.entries(WORKER_BUNDLE_DARWIN_NATIVE_ARTIFACTS).map(([target, fileName]) => {
+      const name = `@openclaw/fs-safe-${target}`;
+      const version = manifest.optionalDependencies[name];
+      const integrity = lock.packages[`${name}@${version}`]?.resolution.integrity;
+      if (!/^\d+\.\d+\.\d+$/u.test(version ?? "") || !integrity) {
+        throw new Error(
+          `Worker native asset is not pinned in the installed manifest and lock: ${name}`,
+        );
+      }
+      const digest = createHash("sha256").update(integrity).digest("hex");
+      return {
+        fileName,
+        name,
+        version,
+        integrity,
+        cachedName: `${target}-${version}-${digest}.tgz`,
+      };
+    });
+  } catch (error) {
+    // Historical metadata may not describe this cache. Its actual build still owns
+    // qualification; skipping an optional seed must not accept mismatched bytes.
+    if (optional) {
+      return [];
+    }
+    throw error;
+  }
 }
 
 function verifyWorkerNativeArchive(bytes: Buffer, integrity: string, name: string) {
@@ -48,8 +74,12 @@ export async function copyWorkerNativeArchiveCache(
   rootDir: string,
   snapshot: string,
   manifestPath: string,
+  options: { optional?: boolean } = {},
 ) {
-  const pins = await resolveWorkerNativePins(snapshot, manifestPath);
+  const pins = await resolveWorkerNativePins(snapshot, manifestPath, options.optional);
+  if (pins.length === 0) {
+    return [];
+  }
   const archives = await Promise.all(
     pins.map(async (pin) => {
       const file = path.join(rootDir, ".artifacts", "worker-native-assets", pin.cachedName);
@@ -61,6 +91,14 @@ export async function copyWorkerNativeArchiveCache(
         }
         bytes = await fs.readFile(file);
       } catch (cause) {
+        if (
+          options.optional &&
+          cause instanceof Error &&
+          "code" in cause &&
+          cause.code === "ENOENT"
+        ) {
+          return undefined;
+        }
         throw new Error(
           `Offline worker native archive unavailable: ${pin.name}@${pin.version}. Prepare the pinned build assets before isolation.`,
           { cause },
@@ -70,17 +108,22 @@ export async function copyWorkerNativeArchiveCache(
       return { pin, bytes };
     }),
   );
+  // Check every present archive even when another is absent. Never copy a partial set.
+  const admitted = archives.filter((archive) => archive !== undefined);
+  if (admitted.length !== pins.length) {
+    return [];
+  }
   const cache = path.join(snapshot, ".artifacts", "worker-native-assets");
   // Source admission excludes .artifacts; never adopt preexisting snapshot state.
   await fs.mkdir(path.dirname(cache), { mode: 0o700 });
   await fs.mkdir(cache, { mode: 0o700 });
-  for (const archive of archives) {
+  for (const archive of admitted) {
     await fs.writeFile(path.join(cache, archive.pin.cachedName), archive.bytes, {
       flag: "wx",
       mode: 0o600,
     });
   }
-  return archives.map(({ pin: { name, version, integrity }, bytes }) => ({
+  return admitted.map(({ pin: { name, version, integrity }, bytes }) => ({
     name,
     version,
     integrity,
@@ -143,23 +186,23 @@ export async function prepareWorkerDarwinNativeAssets(rootDir: string, manifestP
         const chunks: Buffer[] = [];
         let entries = 0;
         let invalid = false;
-        await pipeline(
-          Readable.from([bytes]),
-          tar.list({
-            strict: true,
-            onReadEntry(entry) {
-              if (entry.path !== "package/fs-safe-native.node") {
-                return;
-              }
-              entries++;
-              if (entry.type !== "File" || entry.size > 32 * 1024 * 1024) {
-                invalid = true;
-                return;
-              }
-              entry.on("data", (chunk: Buffer) => chunks.push(chunk));
-            },
-          }),
-        );
+        await tar.list({
+          input: bytes,
+          strict: true,
+          async onEntry(entry) {
+            if (entry.path !== "package/fs-safe-native.node") {
+              return;
+            }
+            entries++;
+            if (entry.type !== "File" || entry.size > 32 * 1024 * 1024) {
+              invalid = true;
+              return;
+            }
+            for await (const chunk of entry.body) {
+              chunks.push(Buffer.from(chunk));
+            }
+          },
+        });
         const source = Buffer.concat(chunks);
         if (invalid || entries !== 1 || source.length === 0) {
           throw new Error(`Worker native package is missing its unique addon: ${name}`);

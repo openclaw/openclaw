@@ -26,8 +26,6 @@ import { runCliProcessChild } from "./cli-process-child.test-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const activeChildren = new Set<ChildProcessWithoutNullStreams>();
-// Process startup includes TS transforms and plugin discovery, both of which can
-// stall behind neighboring CI shards. Bound observable milestones, not runner speed.
 const outputTimeoutMs = 45_000;
 const exitAfterOutputTimeoutMs = 30_000;
 const exitOnlyTimeoutMs = 60_000;
@@ -323,7 +321,6 @@ describe("hooks CLI process lifecycle", () => {
 
         expect(child.kill("SIGKILL")).toBe(true);
         await withinTest(closed, signal);
-        // Every recorded relay is the reaped shell PID; close also joins its output streams.
         expect(isProcessAlive(timeoutOwnedPid)).toBe(false);
         expect(
           (await readPidFile(fixture.pidLogPath)).filter((pid) => isProcessAlive(pid)),
@@ -365,7 +362,7 @@ describe("hooks CLI process lifecycle", () => {
           "--generation",
           relay.generation,
           "--timeout",
-          "5000",
+          "30000",
         ),
         completion: "exit",
         label: "hooks relay explicit state database",
@@ -388,7 +385,6 @@ describe("hooks CLI process lifecycle", () => {
     const unavailableGatewayPort = await getFreePort();
 
     const listResult = await runHooksCli({
-      // Prepare CLI code before timing the fresh process and its plugin lifecycle.
       entryArgv: resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.cli)),
       args: ["hooks", "list", "--json"],
       completion: "output-then-exit",

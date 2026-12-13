@@ -4,6 +4,7 @@ read_when:
   - The bot does not reply in a Telegram group
   - Commands are missing or the token is rejected at startup
   - Long polling stalls or Telegram API calls fail
+  - Group replies arrive slowly or logs show Telegram flood control
 title: "Telegram troubleshooting"
 sidebarTitle: "Troubleshooting"
 ---
@@ -62,13 +63,14 @@ Symptom-first checks for a Telegram bot that is not behaving.
 
   </Accordion>
 
-  <Accordion title="A final reply fails during a network interruption">
+  <Accordion title="A final reply fails during a network interruption or restart">
 
-    OpenClaw retries an ordinary text or rich-text final reply once after an
-    ambiguous network failure. This covers replies to your messages and routed
-    replies such as background exec completions. Recovery sends the saved reply;
-    it does not run the model or repeat completed tools. A delivery notice
-    appears only if recovery also fails.
+    OpenClaw resends an ordinary text or rich-text final reply once after an
+    ambiguous network failure, or after the Gateway stopped while the send was
+    in flight. This covers replies to your messages and routed replies such as
+    background exec completions. Recovery sends the saved reply; it does not run
+    the model or repeat completed tools. A delivery notice appears only if the
+    resend also fails or is interrupted.
 
     Telegram does not provide an idempotency key or chat-history lookup for
     these sends. If the original reply arrived but its acknowledgment was lost,
@@ -79,6 +81,15 @@ Symptom-first checks for a Telegram bot that is not behaving.
     Gateway logs include available transport error codes and system calls.
     A generic `Network request ... failed` message alone does not show whether
     Telegram received the request.
+
+  </Accordion>
+
+  <Accordion title="Group replies arrive slowly or logs show flood control">
+
+    Telegram lets a bot send about 20 new messages per minute in each group. All topics in a forum share that limit. OpenClaw paces each group to 20 new messages and 20 edits or other calls in any rolling minute. Calls over the limit wait their turn, and stream previews are skipped rather than queued.
+
+    - `Telegram flood control on <method>: all calls for this bot wait Ns` means Telegram returned 429. OpenClaw pauses every call for that bot until the wait ends, then retries final replies.
+    - With `/verbose on`, each tool summary is a separate message, so a tool-heavy turn can use the whole group limit and later replies wait. Use `/verbose off` to keep tool progress in the edited progress message.
 
   </Accordion>
 

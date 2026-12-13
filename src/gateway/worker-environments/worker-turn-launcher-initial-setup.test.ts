@@ -40,7 +40,6 @@ import {
 
 afterAll(closeStateDatabaseForTest);
 
-// Pause the real placement store/coordinator at the producer's published setup state.
 async function setup(
   executionMode: "worker-turn" | "remote-exec",
   onActivated?: () => Promise<void>,
@@ -103,7 +102,6 @@ async function setup(
   };
 }
 
-// Exercise real remote-exec admission and settlement; only the remote transport is synthetic.
 function readyEnvironment() {
   return remoteExecEnvironment(
     async (command) =>
@@ -323,7 +321,7 @@ describe("initial worker setup admission", () => {
       authority.revoke();
       fixture.finish.resolve();
       await fixture.operation;
-      await expect(run).rejects.toThrow(/authority/);
+      await expect(run).rejects.toThrow(/authority revoked|no longer active/);
       expectUncalled(resolveWorkspace, environments.startTunnel, runLocal);
       expect(placements.get(SESSION_ID)?.turnClaim).toBeNull();
     },

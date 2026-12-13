@@ -213,6 +213,138 @@ it("preserves the group message budget while sending topic actions", async () =>
   expect(sent.filter(({ method }) => method === "sendMessage")).toHaveLength(22);
 });
 
+const sendsIn = (calls: SentCall[], method: string) =>
+  calls.filter((call) => call.method === method).map(({ at }) => at);
+const busiestMinute = (times: number[]) =>
+  Math.max(
+    ...times.map((start) => times.filter((at) => at >= start && at < start + 60_000).length),
+  );
+
+it("keeps group messages within a rolling minute across the old refill boundary", async () => {
+  vi.useFakeTimers();
+  const { api, sent } = floodApi("rolling-budget", () => undefined);
+  const first = api.sendMessage(-100123, "turn started", { message_thread_id: 7 });
+  await tick(45_000);
+  await first;
+  const burst = Array.from({ length: 30 }, (_, i) =>
+    api.sendMessage(-100123, `tool ${i}`, { message_thread_id: 7 }),
+  );
+  finishClock(120_000, () => Promise.all(burst));
+  await tick(30_000);
+  expect(sendsIn(sent, "sendMessage")).toHaveLength(21);
+  await tick(90_000);
+  await Promise.all(burst);
+  const times = sendsIn(sent, "sendMessage");
+  expect(times).toHaveLength(31);
+  expect(busiestMinute(times)).toBe(20);
+});
+
+it("spends group edits and new messages from separate rolling budgets", async () => {
+  vi.useFakeTimers();
+  const { api, sent } = floodApi("split-budget", ({ method }) =>
+    method === "editMessageText" ? response(success) : undefined,
+  );
+  const work = Array.from({ length: 20 }, (_, i) => [
+    api.sendMessage(-100123, `tool ${i}`, { message_thread_id: 7 }),
+    api.editMessageText(-100123, 1, `progress ${i}`),
+  ]).flat();
+  const extraEdit = api.editMessageText(-100123, 1, "progress 20");
+  finishClock(120_000, () => Promise.all([...work, extraEdit]));
+  await tick(41_000);
+  await Promise.all(work);
+  expect(sendsIn(sent, "sendMessage")).toHaveLength(20);
+  expect(sendsIn(sent, "editMessageText")).toHaveLength(20);
+  await tick(15_000);
+  expect(sendsIn(sent, "editMessageText")).toHaveLength(20);
+  await tick(6_000);
+  await extraEdit;
+  const edits = sendsIn(sent, "editMessageText");
+  expect(edits[20]! - edits[0]!).toBeGreaterThanOrEqual(60_000);
+});
+
+it("sends a reply while another lane waits for the group edit budget", async () => {
+  vi.useFakeTimers();
+  const { api, sent } = floodApi("cross-budget", ({ method }) =>
+    method === "sendMessage" ? undefined : response(success),
+  );
+  const edits = Array.from({ length: 20 }, (_, i) =>
+    api.editMessageText(-100123, 1, `progress ${i}`),
+  );
+  await tick(21_000);
+  await Promise.all(edits);
+  const cleanup = api.deleteMessage(-100123, 5);
+  finishClock(60_000, () => cleanup);
+  await tick(100);
+  const reply = api.sendMessage(-100123, "final answer", { message_thread_id: 9 });
+  await tick(1_000);
+  await expect(reply).resolves.toMatchObject({ text: "final answer" });
+  expect(sent.map(({ method }) => method).slice(20)).toEqual(["sendMessage"]);
+  await tick(40_000);
+  await cleanup;
+  expect(sent.at(-1)).toMatchObject({ method: "deleteMessage" });
+  expect(sent.at(-1)!.at).toBeGreaterThanOrEqual(60_000);
+});
+
+it("ages a slow group send out of the budget a minute after it settles", async () => {
+  vi.useFakeTimers();
+  const { api, sent } = floodApi("slow-budget", (_call, count) =>
+    count === 1
+      ? new Promise<Response>((resolve) => {
+          setTimeout(() => resolve(messageResponse("upload")), 30_000);
+        })
+      : undefined,
+  );
+  const sends = Array.from({ length: 21 }, (_, i) => api.sendMessage(-100123, `m ${i}`));
+  finishClock(120_000, () => Promise.all(sends));
+  await tick(85_000);
+  expect(sent).toHaveLength(20);
+  await tick(6_000);
+  await Promise.all(sends);
+  expect(sent[20]!.at).toBeGreaterThanOrEqual(90_000);
+});
+
+it("skips a replaceable preview instead of waiting for the group edit budget", async () => {
+  vi.useFakeTimers();
+  const { api, sent } = floodApi("budget-preview", () => response(success));
+  const edits = Array.from({ length: 20 }, (_, i) =>
+    api.editMessageText(-100123, 1, `progress ${i}`),
+  );
+  finishClock(120_000, () => Promise.all(edits));
+  await tick(21_000);
+  await Promise.all(edits);
+  const preview = runReplaceableTelegramRequest(() =>
+    api.editMessageText(-100123, 2, "preview", { message_thread_id: 9 } as never),
+  );
+  await expect(preview).rejects.toMatchObject({
+    error_code: 429,
+    description: expect.stringMatching(/group budget wait; replaceable update not sent\)$/),
+  });
+  expect(sent).toHaveLength(20);
+  const reply = api.sendMessage(-100123, "final answer", { message_thread_id: 9 });
+  await tick(1_000);
+  await expect(reply).resolves.toBe(true);
+  expect(sent.at(-1)).toMatchObject({ method: "sendMessage", text: "final answer" });
+});
+
+it("rejects a group send waiting for the rolling budget when the token retires", async () => {
+  vi.useFakeTimers();
+  const { api, sent } = floodApi("budget-retire", () => undefined);
+  const burst = Array.from({ length: 20 }, (_, i) => api.sendMessage(-100123, `tool ${i}`));
+  await tick(21_000);
+  await Promise.all(burst);
+  finishClock(1_000);
+  const waiting = api.sendMessage(-100123, "over budget");
+  const rejected = expect(waiting).rejects.toThrow(/released/i);
+  await tick(5_000);
+  const releasing = releaseAccountThrottler("budget-retire");
+  await tick(0);
+  await rejected;
+  await tick(1_000);
+  await expect(releasing).resolves.toBe(true);
+  await tick(60_000);
+  expect(sent).toHaveLength(20);
+});
+
 it("shares suspension and recovery across clients for the same token", async () => {
   vi.useFakeTimers();
   const {
@@ -425,7 +557,6 @@ it("marks typing held back at the gate or in its queue as unsent, unlike Telegra
   finishClock(60_000);
   const failure = (request: Promise<unknown>) => request.then(String, (error: unknown) => error);
   await typing(api, 1);
-  // Passes the open gate, then waits a second for the chat's next action slot.
   const queued = failure(typing(api, 2));
   const telegramFlood = failure(
     runReplaceableTelegramRequest(() => api.editMessageText(-100222, 9, "preview")),
@@ -482,7 +613,6 @@ it("stops retrying a final reply five minutes after it started, counting slow 42
   });
   finishClock(30 * 60_000, () => final);
   await tick(10 * 60_000);
-  // Each attempt spends 28s waiting on Telegram plus an 8s flood pause.
   expect(failure).toMatchObject({ error_code: 429 });
   expect(sent).toHaveLength(9);
   expect(sent.at(-1)!.at).toBeLessThan(5 * 60_000);

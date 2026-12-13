@@ -20,7 +20,6 @@ export const catalogOperations = resolveGlobalSingleton<{
   "plugin-registry",
 );
 
-// The isolated host owns esbuild's async service and joins it before closing IPC.
 const browserCompilerHost = `
 const {once}=require('node:events');
 const children=[];

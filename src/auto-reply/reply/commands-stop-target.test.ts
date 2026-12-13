@@ -1,4 +1,3 @@
-// Tests stop command target resolution across active sessions and channel routes.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
@@ -52,13 +51,13 @@ vi.mock(import("./abort-operation.js"), async (importOriginal) => {
   };
 });
 
-vi.mock("./abort-trigger-text.js", () => ({ isAbortTrigger: vi.fn(() => false) }));
-
 // mock-isolation: Do not mutate the process-global abort-memory registry.
 vi.mock("./abort-primitives.js", () => ({ setAbortMemory: vi.fn() }));
 
-// mock-isolation: Reply formatting is fixed so the test isolates target selection and effects.
-vi.mock("./abort.js", () => ({ formatAbortReplyText: formatReply }));
+vi.mock(import("./abort.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  formatAbortReplyText: formatReply,
+}));
 
 // mock-isolation: Observe persistence calls without reading or writing operator session state.
 vi.mock("./commands-session-store.js", () => ({
@@ -211,10 +210,11 @@ describe("handleStopCommand target fallback", () => {
     formatReply.mockReturnValueOnce(text);
     expectStoppedReply(await handleStopCommand(buildStopParams(), true), text);
     expect(formatReply).toHaveBeenCalledWith(
-      0,
-      failed ? undefined : "finalizing",
-      failed,
-      undefined,
+      expect.objectContaining(
+        failed
+          ? { stoppedSubagents: 0, failedSubagents: failed }
+          : { rejectionReason: "finalizing", stoppedSubagents: 0 },
+      ),
     );
     if (!failed) {
       expect(persistAbort).not.toHaveBeenCalled();

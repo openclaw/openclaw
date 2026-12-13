@@ -42,7 +42,6 @@ function normalizeFailureCounts(raw: unknown): ProfileUsageStats["failureCounts"
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
-/** Normalizes one credential owner's persisted cooldown and usage record. */
 export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undefined {
   if (!isRecord(raw)) {
     return undefined;
@@ -74,6 +73,13 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
       : undefined,
   );
   setStat("cooldownModel", normalizeOptionalString(raw.cooldownModel));
+  if (stats.cooldownUntil && isRecord(raw.rateLimitReset)) {
+    const at = asFiniteNumber(raw.rateLimitReset.at);
+    const model = normalizeOptionalString(raw.rateLimitReset.model);
+    if (at !== undefined && at > 0 && (raw.rateLimitReset.model === undefined || model)) {
+      setStat("rateLimitReset", { at, model });
+    }
+  }
   setStat("disabledUntil", asFiniteNumber(raw.disabledUntil));
   setStat("disabledReason", normalizeEnumValue(raw.disabledReason, AUTH_PROFILE_FAILURE_REASONS));
   setStat("errorCount", asFiniteNumber(raw.errorCount));
@@ -85,12 +91,6 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
   return Object.keys(stats).length > 0 ? stats : undefined;
 }
 
-/**
- * Releases state written by the retired local rate-limit backoff. Only that writer
- * persisted `failureCounts.rate_limit`, so its rate-limit window has no provider
- * basis; the next provider-timed failure records a fresh one. The count survives
- * only as the session-recovery fact it also served.
- */
 function releaseRetiredRateLimitBackoff(stats: ProfileUsageStats, rawCounts: unknown): void {
   const legacyCount = isRecord(rawCounts) ? asFiniteNumber(rawCounts.rate_limit) : undefined;
   if (legacyCount === undefined || legacyCount <= 0) {
@@ -102,6 +102,7 @@ function releaseRetiredRateLimitBackoff(stats: ProfileUsageStats, rawCounts: unk
     delete stats.cooldownReason;
     delete stats.cooldownClassification;
     delete stats.cooldownModel;
+    delete stats.rateLimitReset;
     delete stats.errorCount;
   }
 }

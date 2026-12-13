@@ -12,10 +12,10 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createProgressiveList } from "../../lib/reactive/progressive-list.ts";
-import { PluginArtTile } from "./consent-dialog.tsx";
 import { renderPluginCompatibilityNotices } from "./overview.tsx";
 import { renderPluginStateWord } from "./plugin-card.tsx";
 import { pluginRowKey, renderPluginRowMessage } from "./plugin-row-message.tsx";
+import { PluginArtTile } from "./presentation.tsx";
 import { PluginRetryError } from "./settings-retry-error.tsx";
 import type { InventoryProps } from "./settings-view.tsx";
 
@@ -90,6 +90,7 @@ function InstalledRows(
             return (
               <article
                 class="settings-row settings-row--nav plugins-settings-row oc-settings-row"
+                id={`plugins.entries.${plugin().id}`}
                 data-plugin-id={plugin().id}
                 onClick={(event: Event) => {
                   const target = event.target;

@@ -7,8 +7,10 @@ import { captureSessionTarget } from "../../../sessions/session-controller.lifec
 import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc-sources.js";
 import type { BoundedSerialQueue } from "../../../shared/bounded-serial-queue.js";
 import type { RealtimeVoiceAgentControlResult } from "../../../talk/agent-run-control.js";
-import type { ClientVoiceSessionSource } from "../../../talk/client-voice-session-source.js";
-import type { ClientVoiceSessionWriter } from "../../../talk/client-voice-session-write.js";
+import type {
+  ClientVoiceSessionSource,
+  ClientVoiceSessionWriter,
+} from "../../../talk/client-voice-session-source.js";
 import type { createClientVoiceTranscriptReadiness } from "../../../talk/client-voice-transcript-readiness.js";
 import type { InternalRealtimeVoiceProviderCapabilities } from "../../../talk/provider-internal.js";
 import type {
@@ -109,7 +111,7 @@ export class TalkRealtimeRelayOutputOwnership {
     private readonly activeTurnId: () => string | undefined,
     private readonly ensureTurn: () => string,
     private readonly fail: (message: string) => void,
-    private readonly continuousOutput: () => boolean,
+    private readonly outputStartsResponse: () => boolean,
   ) {}
 
   get discarding(): boolean {
@@ -158,11 +160,9 @@ export class TalkRealtimeRelayOutputOwnership {
     if (this.discarding) {
       return undefined;
     }
-    // Continuous transports never send response.created, so output that arrives
-    // before client input starts its own turn, as an ID-less response does.
     const activeTurnId =
       this.activeTurnId() ??
-      (claim && this.phase === "unowned" && this.continuousOutput()
+      (claim && this.phase === "unowned" && this.outputStartsResponse()
         ? this.ensureTurn()
         : undefined);
     if (activeTurnId && this.mode === "turn-bound" && claim && this.phase === "unowned") {
@@ -191,7 +191,6 @@ export class TalkRealtimeRelayOutputOwnership {
     return cancelled ? "cancelled" : "completed";
   }
 
-  /** Resume input without releasing the unconfirmed provider response's output ownership. */
   completeCancellationLocally(): number | undefined {
     if (this.phase !== "cancelling") {
       return undefined;
@@ -210,7 +209,7 @@ export class TalkRealtimeRelayOutputOwnership {
 
   bind(
     provider: RealtimeVoiceProviderPlugin,
-    runAgentConsult: RealtimeVoiceAgentConsultRunner,
+    runAgentConsult: RealtimeVoiceAgentConsultRunner | undefined,
   ): RealtimeVoiceProviderPlugin {
     return {
       ...provider,
@@ -239,11 +238,8 @@ export class TalkRealtimeRelayOutputOwnership {
             request.onEvent?.(event);
           },
           onResponseDone: (outcome) => {
-            // The Talk turn is already cancelled. Settle its provider owner before the
-            // harness rejects that terminal or mistakes it for a successor input turn.
             if (this.suppressingOutput) {
               if (this.finish(outcome.responseId) !== "ignore") {
-                // Typed providers may emit a diagnostic legacy twin in the same dispatch.
                 this.cancelledTerminal = { responseId: outcome.responseId };
               }
               return;
@@ -266,6 +262,7 @@ export type RelayAgentRun = {
 
 export type RelayAgentRunRegistration = {
   run: RelayAgentRun;
+  onSessionIdChanged?: (sessionId: string) => void;
   isCurrent: (phase?: "active" | "completion") => boolean;
   release: () => void;
   abortIfCurrent: () => void;
@@ -276,7 +273,9 @@ export type RelaySession = {
   getToolAuthorityOverlay?: (
     authority?: TalkAgentConsultAuthority,
     source?: "reply" | "attempt",
-  ) => import("../../../sessions/session-controller.contracts.js").ReplyToolAuthorityOverlay;
+  ) => Promise<
+    import("../../../sessions/session-controller.contracts.js").ReplyToolAuthorityOverlay
+  >;
   id: string;
   connId: string;
   context: GatewayRequestContext;
@@ -288,7 +287,6 @@ export type RelaySession = {
   expiresAtMs: number;
   cleanupTimer: ReturnType<typeof setTimeout>;
   activeAgentRuns: Map<string, RelayAgentRun>;
-  /** Keep completed consult answers until the transport can no longer speak them. */
   unspokenAnswers?: Map<string, (writer: ClientVoiceSessionWriter) => Promise<void>>;
   provider: string;
   activeAgentToolCalls: Map<string, RelayAgentRunRegistration>;
@@ -297,13 +295,8 @@ export type RelaySession = {
   relayToolCallIdsByProviderId: Map<string, string>;
   pendingFinalToolResults: Map<string, Promise<void>>;
   pendingProviderToolResults: Map<string, Promise<void>>;
-  // A final result must wait until the provider accepts its continuation result;
-  // otherwise async bridges can observe final-before-working ordering.
   pendingWorkingToolResults: Map<string, Promise<void>>;
-  // Keep a forced terminal result open while late matching native ids join it.
-  // Delivery/cancellation closes the state only after every current id accepts.
   forcedTerminalProviderResults: Map<string, ForcedTerminalProviderResult>;
-  // Turn cancellation invalidates async acceptance callbacks from the prior turn.
   toolResultEpoch: number;
   voiceConfig?: OpenClawConfig;
   voiceSessionSource?: ClientVoiceSessionSource;
@@ -330,7 +323,7 @@ export type CreateTalkRealtimeRelaySessionParams = {
   runAuthority?: TalkClientRunAuthority;
   provider: RealtimeVoiceProviderPlugin;
   providerConfig: RealtimeVoiceProviderConfig;
-  controlSource: "delegation" | "transcript";
+  controlSource: "delegation" | "transcript" | "none";
   capabilities?: InternalRealtimeVoiceProviderCapabilities;
   clientCapabilities?: readonly "voice-selection"[];
   voiceChangeId?: string;
@@ -354,8 +347,6 @@ export type TalkRealtimeRelaySessionResult = Omit<
 };
 
 export const relaySessions = new Map<string, RelaySession>();
-// Closing relays reject new work but retain bounded final transcripts until
-// provider finalization and durable close settle. Session limits count both sets.
 export const drainingRelaySessions = new Set<RelaySession>();
 
 export function adoptRelayProviderToolCallId(
@@ -372,8 +363,6 @@ export function adoptRelayProviderToolCallId(
   const relayCallId = session.toolCalls.isAgentCompleted(providerCallId)
     ? `relay-${randomUUID()}`
     : providerCallId;
-  // Realtime protocols define no replay window. Retain every admitted identity
-  // for the session and fail closed at the hard cap instead of evicting dedupe state.
   if (!session.toolCalls.tryAdmit([providerCallId, relayCallId])) {
     return undefined;
   }
@@ -397,8 +386,6 @@ export function broadcastToOwner(
     ...event,
     ...(talkEvent ? { talkEvent: session.harness.talk.emit(talkEvent) } : {}),
   };
-  // Classify the materialized Talk event so final results cannot be mistaken
-  // for transient tool progress by individual provider callback paths.
   const dropIfSlow =
     event.type === "audio" ||
     event.type === "inputAudio" ||
@@ -442,7 +429,6 @@ export function ensureRelayTurn(session: RelaySession): string {
   return turn.turnId;
 }
 
-/** The two existing indexes own one run with independent provider-call registrations. */
 export function hasRelayAgentRunRegistrations(
   session: RelaySession,
   run: RelayAgentRun,
@@ -465,7 +451,6 @@ export function pruneInactiveRelayAgentRuns(session: RelaySession): number {
   let active = 0;
   for (const [runId, run] of session.activeAgentRuns) {
     if (!getRpcSourceForGateway(runId, session.context.resolveGatewayContext, target)) {
-      // Final delivery can outlive the controller turn, but cannot control another turn.
       const completionCurrent =
         run.standalone?.isCurrent("completion") ||
         [...session.activeAgentToolCalls.values()].some(
@@ -488,7 +473,6 @@ export function pruneInactiveRelayAgentRuns(session: RelaySession): number {
   return active;
 }
 
-/** Omitting the abort reason releases relay correlation while accepted work continues. */
 export function retireRelayAgentRuns(session: RelaySession, reason?: string): void {
   if (reason === undefined) {
     for (const run of session.activeAgentRuns.values()) {
@@ -511,9 +495,9 @@ export function retireRelayAgentRuns(session: RelaySession, reason?: string): vo
       if (source) {
         abortChatRunById(session.context, {
           runId,
-          sessionKey: run.sessionKey,
           expectedEntry: source,
           stopReason: reason,
+          diagnosticReason: "talk",
         });
       }
     }
@@ -522,7 +506,6 @@ export function retireRelayAgentRuns(session: RelaySession, reason?: string): vo
   session.activeAgentToolCalls.clear();
 }
 
-/** Drops one provider generation without sending cancellation into its replacement. */
 export function resetTalkRealtimeRelayContinuity(
   session: RelaySession,
   reason = "session.continuity.reset",
@@ -556,7 +539,7 @@ export function resetTalkRealtimeRelayContinuity(
   session.pendingWorkingToolResults.clear();
   session.forcedTerminalProviderResults.clear();
   session.harness.forcedConsults.clear();
-  retireRelayAgentRuns(session, reason);
+  retireRelayAgentRuns(session);
   const turnId = session.harness.talk.activeTurnId;
   session.harness.flushOutput(noFallbackRelayOutputFlush);
   session.harness.finishOutputAudio(reason);

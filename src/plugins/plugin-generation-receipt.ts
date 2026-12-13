@@ -1,9 +1,11 @@
 import { createHash, type Hash } from "node:crypto";
+import { StringDecoder } from "node:string_decoder";
 import {
   createRootFileOpenBatchSync,
   type RootFileOpenBatchSync,
 } from "@openclaw/fs-safe/advanced";
 import { getPluginGenerationMetrics } from "./plugin-generation-metrics.js";
+import { drainPluginGenerationSteps } from "./plugin-generation-steps.js";
 import { hashPluginSourceFile } from "./plugin-source-file.js";
 import type { PluginCapturedSourceFact as PluginSourceContent } from "./plugin-source-verification.js";
 
@@ -14,10 +16,10 @@ type PluginReceiptFile = {
   sizeBytes: number;
   native: boolean;
   onContent: (fact: PluginSourceContent) => void;
+  onSource?: (source: string) => void;
   content?: PluginSourceContent;
 };
 
-/** Reuse the initial raw-byte receipt only when its complete ordered inputs still match. */
 export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt) {
   const events: Array<string | PluginReceiptFile> = [];
   let finished: PluginGenerationReceipt | undefined;
@@ -38,12 +40,19 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
     expected = file.content,
     openFile?: RootFileOpenBatchSync["openFile"],
   ) => {
+    const decoder = file.onSource ? new StringDecoder("utf8") : undefined;
+    let source = "";
     const content = hashPluginSourceFile(
       file.target,
       file.boundary,
       receipt,
       file.native ? file.content : undefined,
       openFile,
+      decoder
+        ? (chunk) => {
+            source += decoder.write(chunk);
+          }
+        : undefined,
     );
     if (!file.native && expected && content.contentHash !== expected.contentHash) {
       throw new Error(
@@ -56,6 +65,9 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
       metrics.receiptReadBytes += content.sizeBytes;
     }
     publishContent(file, content);
+    if (decoder) {
+      file.onSource!(source + decoder.end());
+    }
   };
   const inputSignature = () => {
     if (events.some((event) => typeof event !== "string" && !event.content)) {
@@ -99,6 +111,9 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
       }
     },
     finish(): PluginGenerationReceipt {
+      return drainPluginGenerationSteps(this.finishSteps());
+    },
+    *finishSteps(): Generator<void, PluginGenerationReceipt, void> {
       if (finished) {
         return finished;
       }
@@ -111,16 +126,19 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
         signature !== undefined && prepared?.signature === signature
           ? undefined
           : createHash("sha256");
-      using opened = createRootFileOpenBatchSync();
-      const openFile = opened.openFile.bind(opened);
-      for (const event of events) {
-        if (typeof event === "string") {
-          receipt?.update(event);
-        } else if (receipt || !event.content || !event.native) {
-          // Copied descriptors supply bytes, not pathname admission. Recheck ordinary
-          // destinations even on a receipt hit; misses also replay native raw bytes.
-          readContent(event, receipt, event.content, openFile);
+      for (let offset = 0; offset < events.length; offset += 32) {
+        {
+          using opened = createRootFileOpenBatchSync();
+          const openFile = opened.openFile.bind(opened);
+          for (const event of events.slice(offset, offset + 32)) {
+            if (typeof event === "string") {
+              receipt?.update(event);
+            } else if (receipt || !event.content || !event.native) {
+              readContent(event, receipt, event.content, openFile);
+            }
+          }
         }
+        yield;
       }
       finished = {
         signature: signature ?? inputSignature()!,

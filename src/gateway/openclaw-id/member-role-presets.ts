@@ -3,21 +3,36 @@ import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.j
 import type { OpenClawConfig } from "../../config/types.js";
 import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import {
+  ADMIN_SCOPE,
   APPROVALS_SCOPE,
   QUESTIONS_SCOPE,
   READ_SCOPE,
   SESSION_READ_SCOPE,
+  SESSION_WRITE_SCOPE,
   TALK_SCOPE,
   WRITE_SCOPE,
 } from "../operator-scopes.js";
 import type { OpenClawIdStatus } from "./service-status.js";
 
-/** Ordinary editable definitions installed when OpenClaw ID is activated. */
-const MEMBER_ROLE_PRESETS: Record<"operator" | "viewer", GatewayOperatorRoleDefinition> = {
+const MEMBER_ROLE_PRESETS: Record<
+  "admin" | "operator" | "viewer" | "guest",
+  GatewayOperatorRoleDefinition
+> = {
+  admin: {
+    sessions: { others: "write" },
+    agents: "*",
+    scopes: [ADMIN_SCOPE],
+  },
   operator: {
     sessions: { others: "write" },
     agents: "*",
     scopes: [READ_SCOPE, WRITE_SCOPE, APPROVALS_SCOPE, QUESTIONS_SCOPE, TALK_SCOPE],
+  },
+  guest: {
+    sessions: { others: "invited", maxInvitedAccess: "send" },
+    agents: "*",
+    scopes: [SESSION_READ_SCOPE, SESSION_WRITE_SCOPE],
+    sandbox: "required",
   },
   viewer: {
     sessions: { others: "view" },
@@ -26,13 +41,42 @@ const MEMBER_ROLE_PRESETS: Record<"operator" | "viewer", GatewayOperatorRoleDefi
   },
 };
 
-/** Seeds once per activation, never on ordinary definition edits or deletions. */
+function missingMemberRolePresets(config: OpenClawConfig) {
+  return Object.entries(MEMBER_ROLE_PRESETS).filter(
+    ([name]) => !Object.hasOwn(config.gateway?.roles?.definitions ?? {}, name),
+  );
+}
+
+export function listMissingMemberRolePresets(config: OpenClawConfig): string[] {
+  return missingMemberRolePresets(config).map(([name]) => name);
+}
+
+export function withMissingMemberRolePresets(config: OpenClawConfig): OpenClawConfig {
+  if (!isOpenClawIdEnabled(config.gateway?.openclawId)) {
+    return config;
+  }
+  const roles = config.gateway?.roles;
+  const missing = missingMemberRolePresets(config);
+  if (!missing.length) {
+    return config;
+  }
+  return {
+    ...config,
+    gateway: {
+      ...config.gateway,
+      roles: {
+        ...roles,
+        definitions: { ...roles?.definitions, ...structuredClone(Object.fromEntries(missing)) },
+      },
+    },
+  };
+}
+
 export function createMemberRolePresetActivation(log: { warn: (message: string) => void }) {
   let active = false;
   let failure: string | undefined;
   let activationRequiresRestart = false;
   return {
-    /** Observe saved-but-unapplied activation through the existing config owner. */
     observeConfigApplication(this: void, config: OpenClawConfig, runtimeApplied: boolean): void {
       const liveConfig = getRuntimeConfigSnapshot();
       const liveDefinitions = liveConfig?.gateway?.roles?.definitions;
@@ -69,33 +113,12 @@ export function createMemberRolePresetActivation(log: { warn: (message: string) 
         const { replaceConfigFile, withConfigMutationExclusive } =
           await import("../../config/mutate.js");
         return await withConfigMutationExclusive(async (config) => {
-          // Read the latest authored config under its normal writer lock.
-          if (!isOpenClawIdEnabled(config.gateway?.openclawId)) {
-            return false;
-          }
-          const roles = config.gateway?.roles;
-          const missing = Object.entries(MEMBER_ROLE_PRESETS).filter(
-            ([name]) => !Object.hasOwn(roles?.definitions ?? {}, name),
-          );
-          if (!missing.length) {
+          const sourceConfig = withMissingMemberRolePresets(config);
+          if (sourceConfig === config) {
             return false;
           }
           await replaceConfigFile({
-            sourceConfig: {
-              ...config,
-              gateway: {
-                ...config.gateway,
-                roles: {
-                  ...roles,
-                  definitions: {
-                    ...roles?.definitions,
-                    ...structuredClone(Object.fromEntries(missing)),
-                  },
-                },
-              },
-            },
-            // Reconcile can run inside a managed reload. Publish the write but
-            // never wait for the recursive runtime-application receipt here.
+            sourceConfig,
             afterWrite: { mode: "auto" },
           });
           return true;

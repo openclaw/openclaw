@@ -41,7 +41,6 @@ const REQUEST_STAGES = new Map<string, readonly PauseKind[]>([
   ["Fetch.takeResponseBodyAsStream", ["response"]],
 ]);
 
-/** One physical Fetch domain; exact logical-session objects own its exclusive lease. */
 export class RelayFetch {
   private readonly instanceId = randomUUID();
   private nextLease = 0;
@@ -51,8 +50,6 @@ export class RelayFetch {
   private readonly closedOwners = new WeakSet<object>();
   private retirement?: Promise<{ errors: unknown[] }>;
 
-  // Integration must bind this sender to the exact physical attachment generation,
-  // reject stale dispatch, and reject outstanding work when that generation ends.
   constructor(private readonly send: PhysicalSender) {}
 
   command(
@@ -102,7 +99,6 @@ export class RelayFetch {
             return result;
           })
           .catch((error: unknown) => {
-            // A relay error may follow a native read that already advanced the cursor.
             stream.readable = false;
             throw error;
           })
@@ -213,8 +209,6 @@ export class RelayFetch {
             lease.pauses.delete(pause.nativeId);
           }
         }
-        // Only native success proves body acquisition is quiescent. A rejected
-        // relay promise leaves this pause pending until physical retirement.
         pause.pending = undefined;
         if (this.closedOwners.has(lease.owner) || this.state.kind === "retiring") {
           throw new Error("Fetch session closed during command");
@@ -284,10 +278,6 @@ export class RelayFetch {
     }
   }
 
-  /**
-   * Stop admission and run bounded best-effort cleanup before the physical owner detaches.
-   * Existing hung commands are skipped; transport loss cannot guarantee fail-closed cancellation.
-   */
   prepareRetirement(timeoutMs: number): Promise<{ errors: unknown[] }> {
     if (this.retirement) {
       return this.retirement;
@@ -334,7 +324,6 @@ export class RelayFetch {
     return this.retirement;
   }
 
-  /** Physical loss cannot be canceled through a successor transport. */
   dispose(): void {
     const state = this.state;
     const lease = "lease" in state ? state.lease : undefined;
@@ -385,13 +374,11 @@ export class RelayFetch {
       return result;
     } catch (error) {
       if (pause && isRetiredFetchInterceptionError(error)) {
-        // Chromium already ended this request; retire only its pause.
         if (lease.pauses.get(pause.nativeId) === pause) {
           lease.pauses.delete(pause.nativeId);
         }
         throw error;
       }
-      // A protocol error can follow a partial native mutation or post-command access check.
       this.fence(lease, error);
       throw error;
     }
@@ -430,7 +417,6 @@ export class RelayFetch {
         const pauses = [...lease.pauses.values()];
         const streams = [...this.streams].filter(([, stream]) => stream.owner === lease.owner);
         lease.pauses.clear();
-        // Events racing this bounded snapshot are consumed and dropped. Native disable may resume them.
         const settled = await Promise.allSettled([
           ...pauses.map((pause) => this.sendPauseCleanup(pause)),
           ...streams.map(([handle, stream]) => this.closeStream(handle, stream)),
@@ -460,7 +446,6 @@ export class RelayFetch {
             authChallengeResponse: { response: "CancelAuth" },
           })
         : this.send("Fetch.failRequest", { requestId: pause.nativeId, errorReason: "Aborted" });
-    // A request Chromium already ended needs no cancellation.
     return cleanup.catch((error: unknown) => {
       if (!isRetiredFetchInterceptionError(error)) {
         throw error;
@@ -469,8 +454,6 @@ export class RelayFetch {
   }
 
   private closeStream(handle: string, stream: OwnedStream): Promise<unknown> {
-    // Native IO.close removes the handle from its IO context. Only confirmed
-    // success releases the raw-handle claim; uncertain closes stay fenced until detach.
     stream.readable = false;
     return (stream.closing ??= this.send("IO.close", { handle: stream.nativeHandle }).then(
       (result) => {

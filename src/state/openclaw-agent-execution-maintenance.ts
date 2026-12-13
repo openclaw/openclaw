@@ -8,8 +8,11 @@ import type {
 import type { SessionEntry } from "../config/sessions/types.js";
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { captureSqliteNativeRuntimeAdmission } from "../infra/node-sqlite.js";
+import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { repairDoctorSqliteIndexCorruption } from "../infra/sqlite-index-recovery.js";
 import { SqliteIntegrityError, type SqliteIntegrityCheck } from "../infra/sqlite-integrity.js";
+import { refreshSqlitePlannerStatistics } from "../infra/sqlite-planner-statistics.js";
+import type { SqliteWalPeriodicRequest } from "../infra/sqlite-wal-write-admission.js";
 import {
   deferSqliteWorkerCommitReceipt,
   requestSqliteWorkerOperationAdmission,
@@ -18,6 +21,7 @@ import type { OpenClawAgentDatabase } from "./openclaw-agent-db-contract.js";
 import { readActiveOpenClawAgentDatabaseLeasesInDatabase } from "./openclaw-agent-db-lease-inspection.js";
 import { mayShareAgentDatabaseFile } from "./openclaw-agent-db-lease-provenance.js";
 import type { OpenClawAgentDatabaseWorkerLeaseReceipt } from "./openclaw-agent-db-lease.js";
+import { runOpenClawAgentWriteTransaction } from "./openclaw-agent-db.js";
 import { AGENT_FTS_SCHEMAS } from "./openclaw-agent-fts-schema.js";
 import { runOpenClawStateWriteTransaction } from "./openclaw-state-db.js";
 
@@ -32,11 +36,10 @@ type MetadataInput =
       protection: SessionMaintenanceLiveProtection;
     };
 
-/** Metadata preparation and commit share the canonical actor's retained snapshots. */
 export function createAgentDatabaseMaintenanceOwner(context: {
   databaseOptions: ReclamationDatabaseOptions;
   openWriter(): OpenClawAgentDatabase;
-  admit(stage: "transaction" | "commit", publication?: unknown): void;
+  admit: (stage: "transaction" | "commit", publication?: unknown) => void;
 }) {
   let preparation:
     | {
@@ -61,8 +64,6 @@ export function createAgentDatabaseMaintenanceOwner(context: {
   const operations = {
     "session.maintenance.prepare": (input: PreparationInput) => {
       const kernel = expectDefined(maintenance, "Session maintenance kernel");
-      // Automatic maintenance coalesces per store. A stopped pass may leave
-      // its bounded snapshot here until the next preparation or ordinary close.
       releasePreparation();
       const prepared = kernel.prepareSessionMaintenanceInWorker({
         kind: "maintenance-plan",
@@ -154,6 +155,23 @@ export function createAgentDatabaseMaintenanceOwner(context: {
   };
   return {
     operations,
+    maintainPeriodic(input: SqliteWalPeriodicRequest) {
+      return (
+        context.openWriter().walMaintenance.maintainPeriodic?.(input, context.admit, () =>
+          runOpenClawAgentWriteTransaction(
+            ({ db }) => {
+              context.admit("transaction");
+              if (!isPostgresSqlConnection(db)) {
+                refreshSqlitePlannerStatistics(db);
+              }
+              context.admit("commit");
+            },
+            context.databaseOptions,
+            { busyTimeoutMs: 0, operationLabel: "agent.planner-statistics" },
+          ),
+        ) ?? { reclaimedPages: 0 }
+      );
+    },
     repairStartupIntegrity(
       receipt: OpenClawAgentDatabaseWorkerLeaseReceipt,
       check: SqliteIntegrityCheck,
@@ -172,7 +190,6 @@ export function createAgentDatabaseMaintenanceOwner(context: {
         facts: { kind: "agent-startup-fts" },
       });
       const state = { env: context.databaseOptions.env, path: receipt.sharedStatePath };
-      // The shared write fence excludes new leases through Doctor's backed-up repair.
       const changes = runOpenClawStateWriteTransaction((database) => {
         assertCurrent();
         const owners = readActiveOpenClawAgentDatabaseLeasesInDatabase(database.db).filter(

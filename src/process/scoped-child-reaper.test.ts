@@ -10,16 +10,23 @@ const proc = vi.hoisted(() => ({
   supported: vi.fn<() => boolean>(),
   inspect: vi.fn<(pid: number) => ChildWaitState>(),
   wait: vi.fn<(pid: number) => ChildExit | null>(),
-  alive: vi.fn<() => boolean>(),
 }));
 
-// Count synchronous filesystem work too, so restoring the old scan cannot evade the budget.
 vi.mock("node:fs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs")>()),
   readdirSync: proc.entries,
   readFileSync: proc.stat,
 }));
-vi.mock("node:fs/promises", () => ({ readdir: proc.entries, readFile: proc.stat }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const readFile = async (pathname: string) => proc.stat(pathname);
+  return {
+    ...actual,
+    readdir: proc.entries,
+    readFile,
+    default: { ...actual, readdir: proc.entries, readFile },
+  };
+});
 vi.mock("@openclaw/proc-safe/reaper", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@openclaw/proc-safe/reaper")>()),
   isSupported: proc.supported,
@@ -32,7 +39,6 @@ vi.mock("../infra/windows-install-roots.js", () => ({
   },
 }));
 vi.mock("../shared/pid-alive.js", () => ({ getFileLockProcessStartTime: () => null }));
-vi.mock("./child-process-tree.js", () => ({ isChildProcessTreeAlive: proc.alive }));
 vi.mock("./kill-tree.js", () => ({ killProcessTree: vi.fn() }));
 vi.mock("./exec-spawn.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./exec-spawn.js")>()),
@@ -99,7 +105,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   Object.defineProperty(process, "platform", { value: "linux" });
   proc.supported.mockReturnValue(true);
-  proc.alive.mockImplementation(() => processRows.some((row) => row.pgid === ROOT));
   proc.inspect.mockImplementation((pid) => ({ kind: "exited", pid }));
   proc.wait.mockImplementation((pid) => {
     setProcesses(processRows.filter((row) => row.pid !== pid));
@@ -127,7 +132,6 @@ afterEach(async () => {
 });
 
 it("bounds discovery for 50 retained groups and coalesces exit notifications", async () => {
-  // An earlier file's reaper can finish after the next module generation starts.
   const onExit = () => {};
   process.on("SIGCHLD", onExit);
   initialSigchldListeners = process.listeners("SIGCHLD");

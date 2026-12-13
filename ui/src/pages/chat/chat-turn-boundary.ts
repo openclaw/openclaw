@@ -45,7 +45,6 @@ function assistantGroupIsForwardedBoundary(group: MessageGroup): boolean {
   return group.messages.some(({ message }) => messageIsForwardedBoundary(message));
 }
 
-// Background result publication owns this identity independently of the foreground run.
 export function assistantMessageIsAutomationResult(message: unknown): boolean {
   const record = asRecord(message);
   const automation = asRecord(record?.openclawAutomation);
@@ -71,6 +70,13 @@ export function isInterSessionMessage(message: unknown): boolean {
   return provenance?.kind === "inter_session";
 }
 
+export function readInterSessionSummary(message: unknown): string | undefined {
+  const provenance = asRecord(asRecord(message)?.provenance);
+  return provenance?.kind === "inter_session" && typeof provenance.sourceSummary === "string"
+    ? provenance.sourceSummary
+    : undefined;
+}
+
 export function isSessionActivityGroup(group: MessageGroup): boolean {
   return (
     group.role === "assistant" &&
@@ -82,17 +88,30 @@ export function isSessionActivityGroup(group: MessageGroup): boolean {
   );
 }
 
-// Display attribution also accepts projected source metadata; turn ownership
-// above requires the original forwarded-input provenance.
 export function hasForwardedSource(group: MessageGroup): boolean {
   return Boolean(group.senderSession) || assistantGroupIsForwardedBoundary(group);
 }
 
-function messageStartsProjectedTurnBoundary(message: unknown): boolean {
-  return asRecord(asRecord(message)?.["__openclaw"])?.turnBoundary === true;
+export type ProjectedContinuationSource = "exec" | "restart" | "subagent";
+
+export function projectedContinuationBoundary(key: string, timestamp: number): ChatItem {
+  return { kind: "notice", key: `resume:${key}`, handoffBoundary: true, text: "", timestamp };
 }
 
-/** Canonical user-turn boundary shared by insertion, outcome, and collapse projections. */
+export function readProjectedContinuation(
+  message: unknown,
+): ProjectedContinuationSource | undefined {
+  const source = asRecord(asRecord(asRecord(message)?.["__openclaw"])?.continuation)?.source;
+  return source === "exec" || source === "restart" || source === "subagent" ? source : undefined;
+}
+
+export function messageStartsProjectedTurnBoundary(message: unknown): boolean {
+  return (
+    asRecord(asRecord(message)?.["__openclaw"])?.turnBoundary === true &&
+    !readProjectedContinuation(message)
+  );
+}
+
 export function chatItemStartsUserTurn(item: ChatItem | MessageGroup): boolean {
   if (item.kind === "notice") {
     return item.startsTurn === true;
@@ -119,7 +138,6 @@ export function chatItemStartsUserTurn(item: ChatItem | MessageGroup): boolean {
   );
 }
 
-/** Display segments also separate projected sources, without claiming execution ownership. */
 export function chatItemStartsDisplayTurn(item: ChatItem | MessageGroup): boolean {
   if (chatItemStartsUserTurn(item)) {
     return true;

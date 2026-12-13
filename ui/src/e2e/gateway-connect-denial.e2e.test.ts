@@ -31,7 +31,7 @@ suite.define(() => {
         await page.clock.runFor(29_000);
         expect(await gateway.getRequests("connect")).toHaveLength(attempts);
         if (transient) {
-          await page.getByText("Reconnecting…", { exact: true }).first().waitFor();
+          await page.getByText("Reconnecting", { exact: true }).first().waitFor();
           await page.clock.runFor(7_000);
         } else {
           const gate = page.locator(".login-gate");
@@ -66,7 +66,6 @@ suite.define(() => {
               input instanceof Request ? input.url : String(input),
               location.href,
             );
-            // Keep continuously live health out of real HTTP while retries use the virtual clock.
             return url.origin === location.origin && url.pathname === "/healthz"
               ? Promise.resolve(Response.json({ ok: true, status: "live" }))
               : fetch(input, init);
@@ -89,7 +88,6 @@ suite.define(() => {
         await page.goto(suite.server.baseUrl);
         const gate = page.locator(".login-gate");
         const recovery = denied ? gate : page.locator(".gateway-connection-view");
-        // Request receipt precedes the queued response and recovery-surface rendering.
         await expect
           .poll(async () => {
             await page.clock.runFor(1);
@@ -103,7 +101,6 @@ suite.define(() => {
         for (let second = 0; second < 60; second++) {
           const attemptsBeforeTick = (await gateway.getRequests("connect")).length;
           await page.clock.runFor(1_000);
-          // WebCrypto and fetch use real threads; settle the handshake before advancing again.
           await expect
             .poll(async () => {
               const handshake = await page.evaluate((previousAttempts) => {
@@ -119,7 +116,6 @@ suite.define(() => {
                   settled: sockets.every((socket) => socket.readyState === WebSocket.CLOSED),
                 };
               }, attemptsBeforeTick);
-              // Closed attempts may never send; only pump an unsettled handshake after signing.
               if (!handshake.preparing && !handshake.settled) {
                 await page.clock.runFor(1);
               }
@@ -142,7 +138,6 @@ suite.define(() => {
           expect(await gate.getByRole("button", { name: "Connect", exact: true }).isEnabled()).toBe(
             true,
           );
-          // Returning to the tab or regaining network connectivity is not new authorization.
           await page.evaluate(() => {
             window.dispatchEvent(new Event("online"));
             window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));

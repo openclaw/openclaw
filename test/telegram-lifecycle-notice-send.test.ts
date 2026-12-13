@@ -6,10 +6,11 @@ import { expect, it } from "vitest";
 import { telegramOutbound, telegramPlugin } from "../extensions/telegram/api.js";
 import { getOrCreateAccountThrottler } from "../extensions/telegram/test-api.js";
 import type { ChannelHeartbeatAdapter } from "../src/channels/plugins/types.adapters.js";
-import { loadSessionEntry, replaceSessionEntry } from "../src/config/sessions/session-accessor.js";
+import { replaceSessionEntry } from "../src/config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import { createGatewayInstanceRuntime } from "../src/gateway/server-instance-runtime.js";
 import type { GatewayLifecycleRuntime } from "../src/gateway/server-instance-runtime.types.js";
+import { registerGatewayLifecycleRuntime } from "../src/gateway/server-lifecycle-runtime-context.js";
 import { createContext } from "../src/gateway/server-plugin-in-process-dispatch.test-support.js";
 import { deliverOutboundPayloads } from "../src/infra/outbound/deliver.js";
 import { drainPendingDeliveriesCore } from "../src/infra/outbound/delivery-queue-recovery.js";
@@ -106,7 +107,12 @@ function createLifecycle(kind: "notice" | "typing", cfg: OpenClawConfig, plugin 
     },
     isDispatchAvailable: () => true,
   });
-  const restore = () => restoreActivePluginRegistrySnapshot(snapshot);
+  // This fixture stands in for the listening Gateway, which owns the process lifecycle runtime.
+  const releaseLifecycleRuntime = registerGatewayLifecycleRuntime(runtime.lifecycle);
+  const restore = () => {
+    releaseLifecycleRuntime();
+    restoreActivePluginRegistrySnapshot(snapshot);
+  };
   return { deliveryContext, runtime, settings, restore };
 }
 
@@ -295,9 +301,9 @@ it.each([
   });
 });
 
-// A lost Bot API response must not replay the answer; recovery still owes the chat a notice.
+// A lost Bot API response must not replay the answer or add a separate warning message.
 it.each([false, true])(
-  "delivers the owed notice when recovery stops a final (proven unsent: %s)",
+  "sends nothing more when recovery stops a final (proven unsent: %s)",
   async (provenUnsent) => {
     await withOpenClawTestState({ prefix: "telegram-recovery-notice-" }, async (state) => {
       const answer = "Completed answer whose delivery cannot be confirmed";
@@ -395,14 +401,9 @@ it.each([false, true])(
         await recover();
         expect(answerAttempts).toBe(1);
         expect(await loadUnfinishedDeliveries(state.stateDir)).toEqual([]);
-        expect(visible).toEqual([
-          expect.stringContaining("I couldn’t confirm whether my previous reply"),
-        ]);
-        expect(loadSessionEntry({ sessionKey, storePath })?.pendingDeliveryNotice?.state).toBe(
-          "acknowledged",
-        );
+        expect(visible).toEqual([]);
         await recover();
-        expect(visible).toHaveLength(1);
+        expect(visible).toEqual([]);
         expect(answerAttempts).toBe(1);
       } finally {
         runtime.close();

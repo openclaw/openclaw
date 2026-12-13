@@ -77,6 +77,28 @@ describe("standalone original-source graph", () => {
     expect(capture("/external/other/helper.ts")).not.toEqual(capture("/external/shared/helper.ts"));
   });
 
+  it("leaves imports only native compilation can see to the runtime loader", () => {
+    const fixtureRoot = fixture();
+    const { sourceRoot, write } = fixtureRoot;
+    write(sourceRoot, "src/index.ts", "export {};\n");
+    const sourceEntries = createStandaloneSourceEntries({
+      sourceRoot,
+      configs: [{ entry: { entry: "src/index.ts" } }],
+    });
+    const graph = createStandaloneSourceGraph({ ...fixtureRoot, sourceEntries, embeddedPaths: {} });
+    const importer = requireFilename(graph.addEntry("dist/entry.mjs"));
+    const edge = (specifier: string, kind = "dynamic-import") => ({
+      importer,
+      path: specifier,
+      kind,
+    });
+    expect(graph.isRuntimeImport(edge("./lazy.js"), { native: false })).toBe(false);
+    expect(graph.isRuntimeImport(edge("./lazy.js"), { native: true })).toBe(false);
+    expect(graph.isRuntimeImport(edge("vite"), { native: true })).toBe(true);
+    // A static import discovery missed is a build error, never a runtime lookup.
+    expect(graph.isRuntimeImport(edge("vite", "import-statement"), { native: true })).toBe(false);
+  });
+
   it("shares the application package across synthetic contexts and preserves real child packages", () => {
     const fixtureRoot = fixture();
     const { sourceRoot, runtimeRoot, write } = fixtureRoot;
@@ -235,6 +257,8 @@ describe("standalone original-source graph", () => {
     const ambientDeclaration = "interface AmbientContract { value: number }\n";
     write(sourceRoot, "extensions/tsconfig.json", extensionConfig);
     write(sourceRoot, "test/types/ambient.d.ts", ambientDeclaration);
+    const nativeDeclaration = "export interface Endpoint { id: string }\n";
+    write(sourceRoot, "crates/native/index.d.ts", nativeDeclaration);
     const gatewayConfig = '{"extends":"../../config/tsconfig/source.json"}\n';
     const inheritedConfig =
       '{"extends":"../../tsconfig.json","compilerOptions":{"useDefineForClassFields":false}}\n';
@@ -275,6 +299,9 @@ describe("standalone original-source graph", () => {
       JSON.parse(fs.readFileSync(stagedExtensionConfig, "utf8")).files[0],
     );
     expect(fs.readFileSync(ambientPath, "utf8")).toBe(ambientDeclaration);
+    expect(fs.readFileSync(path.join(stagedRoot, "crates/native/index.d.ts"), "utf8")).toBe(
+      nativeDeclaration,
+    );
     const sdkRoot = path.join(stagedRoot, "packages/plugin-sdk/dist");
     expect(fs.readFileSync(path.join(sdkRoot, "src/plugin-sdk/index.d.ts"), "utf8")).toBe(
       declaration,

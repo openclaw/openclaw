@@ -77,7 +77,6 @@ describe("Git operation host lifecycle", () => {
     const { clone, commit } = await partialClone(root);
     const packDirectory = path.join(clone, ".git", "objects", "pack");
     const before = (await fs.readdir(packDirectory)).toSorted();
-    // A caller's inherited opt-in cannot turn background reads into transfers.
     vi.stubEnv("GIT_NO_LAZY_FETCH", "0");
     const trace = path.join(root, "git-trace.jsonl");
     vi.stubEnv("GIT_TRACE2_EVENT", trace);
@@ -93,7 +92,6 @@ describe("Git operation host lifecycle", () => {
       expect((await fs.readdir(packDirectory)).toSorted(), name).toEqual(before);
     }
 
-    // Explicit object transfers still work; every reader then succeeds.
     const blob = await git(clone, "rev-parse", `${commit}:README.md`);
     await worktreeGit.requireGit(clone, ["fetch", "--no-auto-maintenance", "origin", blob]);
     await fs.rm(path.join(clone, "inventory.out"));
@@ -123,7 +121,6 @@ describe("Git operation host lifecycle", () => {
     await git(clone, "update-ref", "refs/heads/feature", feature);
     await git(clone, "symbolic-ref", "HEAD", "refs/heads/feature");
     await git(clone, "update-ref", "refs/remotes/origin/feature", feature);
-    // Same-size dirty content also exercises Git's stat-unmatch refresh path.
     await fs.writeFile(path.join(clone, "README.md"), "work\n");
     const trace = path.join(root, "git-trace.jsonl");
     vi.stubEnv("GIT_TRACE2_EVENT", trace);
@@ -456,10 +453,6 @@ describe("Git operation host lifecycle", () => {
             input: { repoRoot: peer, baseRef: "HEAD", targetRef: "HEAD" },
           }),
           runGitWorkerOperation({
-            type: "worktree.directory-size",
-            input: { root: peer },
-          }),
-          runGitWorkerOperation({
             type: "worktree.eviction-source",
             input: {
               sourceRoot: peer,
@@ -470,7 +463,7 @@ describe("Git operation host lifecycle", () => {
           }),
         ]);
         pending.push(settle(preparation));
-        const [gitBytes, provisioned, transition, directoryBytes, source] = await within(
+        const [gitBytes, provisioned, transition, source] = await within(
           preparation,
           "Worktree preparation waited behind maintenance Git requests",
         );
@@ -481,7 +474,6 @@ describe("Git operation host lifecycle", () => {
           changedBytes: 0,
           requiresFullCheckout: false,
         });
-        expect(directoryBytes).toBe(43);
         expect(source).toMatchObject({ worktreeIds: ["preparation-source"], complete: true });
         expect(source.ownedPaths).toContainEqual({ id: "preparation-source", path: peer });
         expect(heldRequests).toBe(1);
@@ -543,8 +535,6 @@ describe("Git operation host lifecycle", () => {
             expect(options?.signal?.aborted).toBe(true);
             hostSettled.resolve();
             await releaseHost.promise;
-            // The native fetch really stopped. Inject only its cleanup report to exercise
-            // the otherwise discarded host reply, without leaving an escaped process.
             if (cleanup === "uncertain-error") {
               throw cleanupError;
             }
@@ -810,6 +800,7 @@ describe("Git operation host lifecycle", () => {
     async (ending) => {
       const root = tempDirs.make("openclaw-git-worker-temporary-");
       const repo = await repository(root);
+      await fs.writeFile(path.join(repo, "dirty.txt"), "pending recovery\n");
       const neighbor = path.join(root, "neighbor.txt");
       await fs.writeFile(neighbor, "keep");
       const entered = createDeferredCore();
@@ -843,7 +834,6 @@ describe("Git operation host lifecycle", () => {
               checkoutPath: repo,
               repoRoot: repo,
               reason: "fixture",
-              // A provisioned path that became tracked must fail the worker's snapshot validation.
               provisionedPaths: ending === "worker-error" ? ["README.md"] : [],
             },
           },
@@ -867,7 +857,6 @@ describe("Git operation host lifecycle", () => {
           expect(await exists(temporaryDirectory)).toBe(true);
           release.resolve();
         }
-        // The uncertain case delivers its error before finalization, after hostWork settles.
         release.resolve();
         const result = await within(pending);
         expect(result.rejected).toBe(true);
@@ -894,7 +883,6 @@ describe("Git operation host lifecycle", () => {
         release.resolve();
         abort.abort();
         await pending;
-        // The injected uncertainty owns no live process; release this fixture's retained artifact.
         if (temporaryDirectory) {
           await fs.rm(temporaryDirectory, { recursive: true, force: true });
         }

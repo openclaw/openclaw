@@ -1,9 +1,9 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
-import { createAbortError } from "../infra/abort-signal.js";
 import {
   createWatchdogAssessment,
   type WatchdogAssessmentBackend,
 } from "./session-controller.watchdog-assessment.js";
+import { SessionWatchdogError } from "./session-controller.watchdog-error.js";
 import {
   decideSessionWatchdog,
   SESSION_WATCHDOG_ABORT_FLOOR_MS,
@@ -23,6 +23,7 @@ import type {
   SessionWatchdogEffectResult,
   SessionWatchdogProgress,
   SessionWatchdogWait,
+  TrackedWatchdogTool,
 } from "./session-controller.watchdog.types.js";
 
 export type {
@@ -45,7 +46,6 @@ function live(assertion: () => boolean): boolean {
   }
 }
 
-/** State and timer belong to one exact operation; there is no recovery registry. */
 export function createSessionControllerWatchdog(params: {
   startedAtMs: number;
   isCurrent: () => boolean;
@@ -57,7 +57,7 @@ export function createSessionControllerWatchdog(params: {
   expireCleanup: (
     effect: SessionWatchdogEffect,
   ) => SessionWatchdogEffectResult | Promise<SessionWatchdogEffectResult>;
-  onWarning?: (decision: SessionWatchdogDecision) => void;
+  onRecovery?: (decision: SessionWatchdogDecision) => void;
 }): SessionControllerWatchdog {
   const now = Date.now;
   const abortMs = Math.max(SESSION_WATCHDOG_ABORT_FLOOR_MS, 3 * SESSION_WATCHDOG_WARNING_MS);
@@ -66,22 +66,8 @@ export function createSessionControllerWatchdog(params: {
   let transportAt = params.startedAtMs;
   let reason: string | undefined;
   let semanticSequence = 0;
-  let stagnation:
-    | { startedAtMs: number; observedAtMs: number; semanticSequence: number }
-    | undefined;
-  const stagnationCurrent = (at: number) =>
-    stagnation &&
-    !(semanticSequence > stagnation.semanticSequence && at - stagnation.observedAtMs >= 60_000);
-  // While an opted-in runtime-owned wait is live, the native runtime owns liveness, so
-  // that interval is never semantically stale. Its release (a native turn that just
-  // completed) starts the semantic horizon; it must not make the masked interval
-  // retroactively expire and stop a run that is finalizing. Other waits keep their
-  // retroactive horizon and publish progress themselves when they end.
   let runtimeOwnedThroughAt: number | undefined;
-  const progressOrigin = (at: number) =>
-    stagnationCurrent(at)
-      ? stagnation!.startedAtMs
-      : Math.max(semanticAt, runtimeOwnedThroughAt ?? semanticAt);
+  const progressOrigin = () => Math.max(semanticAt, runtimeOwnedThroughAt ?? semanticAt);
   let retryAllowanceAt: number | undefined;
   let requestRecoveryAt: number | undefined;
   let cleanupAt: number | undefined;
@@ -90,24 +76,31 @@ export function createSessionControllerWatchdog(params: {
   let attemptReleases: Set<() => void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let started = false;
-  let warningAt: number | undefined;
-  let blockedWarning = false;
+  let blockedReported = false;
   let recovery: SessionWatchdogSnapshot["recovery"];
+  let recoveryPendingTools: SessionWatchdogError["pendingTools"] | undefined;
   let recoveryAction: "stop" | "expire_cleanup" | undefined;
   let pendingTick:
     | { decision: SessionWatchdogDecision; resolve: (decision: SessionWatchdogDecision) => void }
     | undefined;
   const requests = new Set<{ requestTimeoutMs?: number; deadlineAtMs?: number }>();
   const waits = new Set<OwnedWait>();
-  const tools = new Set<SessionWatchdogSnapshot["tools"][number] & { touch(): void }>();
+  const tools = new Set<TrackedWatchdogTool>();
   const executions = new Set<OwnedExecution>();
+  const maintenance = new Set<OwnedExecution>();
   const finalizationWork = new Set<{ deadlineAtMs: number }>();
   const current = () => !closed && live(params.isCurrent);
-  const semanticDeadline = (at = now()) =>
+  const releaseMaintenance = (work: OwnedExecution) => {
+    if (maintenance.delete(work) && work.deadlineAtMs !== undefined && current() && !recovery) {
+      runtimeOwnedThroughAt = Math.max(runtimeOwnedThroughAt ?? 0, now());
+    }
+  };
+  const semanticDeadline = () =>
     Math.max(
-      progressOrigin(at) + abortMs,
+      progressOrigin() + abortMs,
       requestRecoveryAt ?? 0,
       ...[...requests].map((request) => request.deadlineAtMs ?? 0),
+      ...[...maintenance].map((work) => work.deadlineAtMs ?? 0),
     );
 
   const assessment = createWatchdogAssessment(
@@ -126,7 +119,6 @@ export function createSessionControllerWatchdog(params: {
     if (!valid()) {
       return inertWait;
     }
-    // An approval deadline is supplied by the real approval owner, never invented here.
     if (
       (input.kind === "approval" || input.kind === "retry" || input.kind === "backend") &&
       !Number.isFinite(input.deadlineAtMs)
@@ -161,11 +153,8 @@ export function createSessionControllerWatchdog(params: {
       semanticAt = transportAt;
       semanticSequence += 1;
       assessment.clear();
-      if (!stagnationCurrent(transportAt)) {
-        retryAllowanceAt = undefined;
-      }
+      retryAllowanceAt = undefined;
       reason = nextReason;
-      warningAt = undefined;
     } else if (kind === "finalization" && cleanupAt !== undefined) {
       cleanupAt = transportAt + SESSION_WATCHDOG_CLEANUP_MS;
       reason = nextReason;
@@ -187,10 +176,9 @@ export function createSessionControllerWatchdog(params: {
     const liveWaits = currentWaits.map<SessionWatchdogSnapshot["waits"][number]>((wait) => ({
       kind: wait.kind,
       admission: wait.admission,
-      // Mechanical traffic/retry rearming never moves the logical semantic horizon.
       deadlineAtMs:
         wait.kind === "backend"
-          ? Math.min(wait.deadlineAtMs!, semanticDeadline(at))
+          ? Math.min(wait.deadlineAtMs!, semanticDeadline())
           : wait.kind === "retry"
             ? Math.min(wait.deadlineAtMs!, retryAllowanceAt!)
             : wait.deadlineAtMs,
@@ -203,10 +191,9 @@ export function createSessionControllerWatchdog(params: {
       current: isCurrent && current(),
       phase: closed ? "settled" : params.readPhase(),
       hasActiveAttempt: attempt?.isCurrent() === true,
-      semanticProgressAtMs: progressOrigin(at),
-      lastProgressReason: stagnationCurrent(at) ? "tool_loop:argument_churn" : reason,
-      warningMs: SESSION_WATCHDOG_WARNING_MS,
-      semanticDeadlineAtMs: semanticDeadline(at),
+      semanticProgressAtMs: progressOrigin(),
+      lastProgressReason: reason,
+      semanticDeadlineAtMs: semanticDeadline(),
       executionDeadlineAtMs: [executionAt, ...[...executions].map(executionDeadline)]
         .filter((deadline): deadline is number => deadline !== undefined)
         .reduce<number | undefined>(
@@ -238,6 +225,23 @@ export function createSessionControllerWatchdog(params: {
     };
   };
   const decide = (at = now()) => decideSessionWatchdog(snapshot(at), at);
+  const readPendingTools = () => {
+    const stoppedAtMs = now();
+    return [...tools]
+      .slice(0, 5)
+      .map(({ toolName, toolCallId, startedAtMs, explicitDeadlineAtMs, awaiting }) => {
+        const pending: SessionWatchdogError["pendingTools"][number] = {
+          toolName,
+          toolCallId,
+          elapsedMs: Math.max(0, stoppedAtMs - startedAtMs),
+          explicitDeadline: explicitDeadlineAtMs !== undefined,
+        };
+        if (awaiting?.length) {
+          pending.awaiting = awaiting;
+        }
+        return pending;
+      });
+  };
   const tick = async (at = now()): Promise<SessionWatchdogDecision> => {
     assessment.check(at);
     const cleanupDeadlineAtMs = snapshot(at).cleanupDeadlineAtMs;
@@ -250,20 +254,18 @@ export function createSessionControllerWatchdog(params: {
       at >= cleanupDeadlineAtMs
     ) {
       recovery = undefined;
+      recoveryPendingTools = undefined;
       recoveryAction = undefined;
-      blockedWarning = false;
+      blockedReported = false;
     }
     const decision = decide(at);
-    if (decision.action === "warn" || decision.action === "blocked") {
-      if (warningAt !== semanticAt || (decision.action === "blocked" && !blockedWarning)) {
-        warningAt = semanticAt;
-        if (decision.action === "blocked" && recovery) {
-          blockedWarning = true;
-          recovery.status = "blocked";
-          pendingTick?.resolve(decision);
-          pendingTick = undefined;
-        }
-        params.onWarning?.(decision);
+    if (decision.action === "blocked") {
+      if (!blockedReported && recovery) {
+        blockedReported = true;
+        recovery.status = "blocked";
+        pendingTick?.resolve(decision);
+        pendingTick = undefined;
+        params.onRecovery?.(decision);
       }
       return decision;
     }
@@ -288,7 +290,6 @@ export function createSessionControllerWatchdog(params: {
             (execution) => executionDeadline(execution) === decision.deadlineAtMs,
           )
         : [];
-    // A lane mirrors its deadline onto the attempt; retain its recovery owner on ties.
     const targetExecution =
       matchingExecutions.find((execution) => execution.recoverDeadline) ?? matchingExecutions[0];
     const targetsAttemptExecution =
@@ -332,13 +333,14 @@ export function createSessionControllerWatchdog(params: {
     if (!effect.isCurrent()) {
       return { action: "observe", reason: "retired" };
     }
-    // Install before invoking an effect: cancellation can synchronously reenter tick.
     const ownedRecovery: NonNullable<SessionWatchdogSnapshot["recovery"]> = {
       status: "pending",
       startedAtMs: at,
     };
     recovery = ownedRecovery;
+    recoveryPendingTools = readPendingTools();
     recoveryAction = decision.action;
+    params.onRecovery?.(decision);
     let ownedPendingTick: typeof pendingTick;
     const deadlineResult = new Promise<SessionWatchdogDecision>((resolve) => {
       ownedPendingTick = { decision, resolve };
@@ -352,13 +354,14 @@ export function createSessionControllerWatchdog(params: {
         if (result === "resumed" || result === "model_recovery") {
           if (recovery === ownedRecovery && current()) {
             recovery = undefined;
+            recoveryPendingTools = undefined;
             recoveryAction = undefined;
             if (!effect.isCurrent()) {
               assessment.clear();
             } else {
               assessment.check(now());
             }
-            blockedWarning = false;
+            blockedReported = false;
             const resumedPhase = params.readPhase();
             if (resumedPhase === "finishing" || resumedPhase === "terminal") {
               cleanupAt = now() + SESSION_WATCHDOG_CLEANUP_MS;
@@ -370,7 +373,6 @@ export function createSessionControllerWatchdog(params: {
           }
           return { action: "observe", reason: "retired" };
         }
-        // A committed Stop may close its attempt; recovery still belongs to this owner.
         if (
           recovery === ownedRecovery &&
           recovery.status !== "settled" &&
@@ -392,7 +394,6 @@ export function createSessionControllerWatchdog(params: {
         ? { action: "blocked", reason: "cleanup_pending" }
         : decision;
     })();
-    // The owner timer reports a hung cleanup as blocked; custody stays until real settlement.
     return Promise.race([effectResult, deadlineResult]);
   };
   const schedule = () => {
@@ -401,7 +402,6 @@ export function createSessionControllerWatchdog(params: {
     }
     timer = setTimeout(() => {
       timer = undefined;
-      // Schedule independently of pending cleanup; a hung effect becomes visibly blocked.
       void tick().catch(() => {});
       schedule();
     }, 1_000);
@@ -429,6 +429,7 @@ export function createSessionControllerWatchdog(params: {
       closed = true;
       assessment.clear();
       recoveryAction = undefined;
+      recoveryPendingTools = undefined;
       started = false;
       clearTimeout(timer);
       timer = undefined;
@@ -437,6 +438,7 @@ export function createSessionControllerWatchdog(params: {
       requests.clear();
       finalizationWork.clear();
       executions.clear();
+      maintenance.clear();
       attempt = undefined;
       attemptReleases = undefined;
     },
@@ -446,25 +448,23 @@ export function createSessionControllerWatchdog(params: {
     progress,
     beginWait: (input) => beginWait(input),
     describeStop() {
-      // A stop during a rate-limit backoff reports the limit, not a stall.
       const rateLimitMessage = [...waits].find(
         (wait) =>
           wait.kind === "retry" && wait.rateLimitStopMessage !== undefined && live(wait.isCurrent),
       )?.rateLimitStopMessage;
       const result = assessment.result();
+      const staleReason = rateLimitMessage === undefined ? "no_activity" : "rate_limited";
+      const pendingTools = recoveryPendingTools ?? readPendingTools();
       return {
-        staleReason: rateLimitMessage === undefined ? "no_activity" : "rate_limited",
-        error: Object.assign(
-          createAbortError(
-            rateLimitMessage ??
-              (result?.state === "closed"
-                ? "Reply backend closed before completing"
-                : "Reply operation stalled"),
-          ),
-          {
-            code: "OPENCLAW_SESSION_WATCHDOG",
-            ...(result ? { assessment: result } : {}),
-          },
+        staleReason,
+        error: new SessionWatchdogError(
+          rateLimitMessage ??
+            (result?.state === "closed"
+              ? "Reply backend closed before completing"
+              : "Reply operation stalled"),
+          staleReason,
+          pendingTools,
+          result,
         ),
       };
     },
@@ -524,10 +524,10 @@ export function createSessionControllerWatchdog(params: {
       } else {
         previousAttempt?.close();
       }
-      // Maintenance owns its deadline and resources, not the enclosing run's binding.
       const maintenanceExecution: OwnedExecution | undefined = parent ? {} : undefined;
       if (maintenanceExecution) {
         executions.add(maintenanceExecution);
+        maintenance.add(maintenanceExecution);
       }
       let attemptClosed = false;
       const ownedReleases = new Set<() => void>();
@@ -549,6 +549,7 @@ export function createSessionControllerWatchdog(params: {
         parentReleases?.delete(closeAttempt);
         if (maintenanceExecution) {
           executions.delete(maintenanceExecution);
+          releaseMaintenance(maintenanceExecution);
         }
         for (const release of ownedReleases) {
           release();
@@ -579,18 +580,6 @@ export function createSessionControllerWatchdog(params: {
           }
           return false;
         },
-        observeStagnation(observation) {
-          if (!valid() || (observation.existingOnly && !stagnation)) {
-            return;
-          }
-          if (!observation.active) {
-            stagnation = undefined;
-            return;
-          }
-          const at = now();
-          const startedAtMs = stagnationCurrent(at) ? stagnation!.startedAtMs : at;
-          stagnation = { startedAtMs, observedAtMs: at, semanticSequence };
-        },
         beginWait(input) {
           const wait = beginWait(input, valid);
           const close = () => {
@@ -610,6 +599,9 @@ export function createSessionControllerWatchdog(params: {
             toolName: tool.toolName,
             toolCallId: tool.toolCallId,
             startedAtMs,
+            get awaiting() {
+              return tool.awaiting;
+            },
             touch() {
               lastProgressAtMs = now();
             },
@@ -650,7 +642,6 @@ export function createSessionControllerWatchdog(params: {
           if (!valid()) {
             return noop;
           }
-          // Keep the request owner's live deadline rather than a start-time copy.
           requests.add(request);
           const close = (recoveryDeadlineAtMs?: number) => {
             if (!requests.delete(request)) {

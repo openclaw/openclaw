@@ -90,7 +90,7 @@ async function mount(
   const { page } = mounted;
   await waitForSolid(() =>
     expect(page.textContent).toContain(
-      options.failStatus ? "Capture health is unknown" : "Not active",
+      options.failStatus ? "Couldn’t read capture health from the Gateway." : "Not active",
     ),
   );
   return { ...mounted, request, respond, original };
@@ -296,7 +296,7 @@ describe("curated meeting capture", () => {
     await waitForSolid(() => expect(inputControl(page, "guildId").required).toBe(true));
     request.mockRejectedValueOnce(new Error("Archive unavailable"));
     click(page, "Refresh");
-    await waitText(page, "Capture health is unknown");
+    await waitText(page, "Couldn’t read capture health from the Gateway.");
     const locators = {
       accountId: "team",
       guildId: "guild",
@@ -310,7 +310,9 @@ describe("curated meeting capture", () => {
     expect(page.querySelector("form")!.checkValidity()).toBe(true);
     click(page, "Edit source 1");
     click(page, "Save source");
-    expect(page.querySelector('form [role="alert"]')?.textContent).toContain("Channel ID");
+    expect(page.querySelector('form [role="alert"]')?.textContent).toContain(
+      "Enter a value for Channel ID. Spaces alone don’t count.",
+    );
     expect(inputControl(page, "title").value).toBe("Unsaved title");
     input(page, "channelId", locators.channelId);
     click(page, "Save source");
@@ -335,7 +337,7 @@ describe("curated meeting capture", () => {
       try {
         if (health === "error") {
           pending.reject(new Error("Archive unavailable"));
-          await waitText(page, "Capture health is unknown");
+          await waitText(page, "Couldn’t read capture health from the Gateway.");
         }
         submit(page);
         expectSources(runtimeConfig, [original]);
@@ -378,6 +380,28 @@ describe("curated meeting capture", () => {
     await expectSaved(runtimeConfig, request, [{ ...source, title: "Future occupied room" }]);
   });
 
+  it("returns focus to the exact source action after closing the editor", async () => {
+    const { page, runtimeConfig, original } = await mount();
+    const second = { ...original, meetingUrl: "https://example.test/second-meeting" };
+    runtimeConfig.patchForm(["transcripts", "autoStart"], [original, second]);
+    flush();
+
+    const firstEdit = click(page, "Edit source 1");
+    const secondEdit = click(page, "Edit source 2");
+    expect(inputControl(page, "meetingUrl").value).toBe(second.meetingUrl);
+    settingsButton(page, "Cancel").focus();
+    click(page, "Cancel");
+    expect(page.querySelector("form")).toBeNull();
+    expect(document.activeElement).toBe(secondEdit);
+
+    click(page, "Edit source 1");
+    settingsButton(page, "Save source").focus();
+    click(page, "Save source");
+    expect(page.querySelector("form")).toBeNull();
+    expect(document.activeElement).toBe(firstEdit);
+    expectSources(runtimeConfig, [original, second]);
+  });
+
   it("does not save another entry's dirty locator when switching directly between equal sources", async () => {
     const { page, runtimeConfig, original } = await mount();
     const second = { ...original, title: "Second source" };
@@ -388,12 +412,6 @@ describe("curated meeting capture", () => {
     click(page, "Edit source 2");
     submit(page);
     expectSources(runtimeConfig, [original, second]);
-  });
-
-  it("opens the transcript library", async () => {
-    const { page, navigate } = await mount();
-    click(page, "Transcript library");
-    expect(navigate).toHaveBeenCalledWith("meetings");
   });
 
   it.each([" test-voice ", " unknown "])(
@@ -616,7 +634,7 @@ describe("curated meeting capture", () => {
     const add = settingsButton(page, "Add source");
     expect(add.disabled).toBe(true);
     click(page, "Edit source 1");
-    expect(page.textContent).toContain("Auto-start setup is unavailable");
+    expect(page.textContent).toContain("Auto-start setup isn’t available");
     input(page, "title", "Still editable");
     submit(page, true);
     expectSources(runtimeConfig, [{ ...original, title: "Still editable" }]);
@@ -637,6 +655,17 @@ describe("curated meeting capture", () => {
     expect(runtimeConfig.state.configFormDirty).toBe(false);
   });
 
+  it("does not prescribe provider setup after the first health read fails", async () => {
+    const { page, request } = await mount({ failStatus: true });
+    click(page, "Edit source 1");
+    expect(page.textContent).not.toContain("Auto-start setup isn’t available");
+    const { pending, refresh } = await beginRefresh(page, request);
+    expect(page.textContent).not.toContain("Auto-start setup isn’t available");
+    pending.resolve(meetingStatus);
+    await waitForSolid(() => expect(refresh.disabled).toBe(false));
+    expect(page.textContent).not.toContain("Auto-start setup isn’t available");
+  });
+
   it("keeps the draft and Refresh control through a rejected health read and retry", async () => {
     const { page, request, respond } = await mount();
     click(page, "Edit source 1");
@@ -647,8 +676,11 @@ describe("curated meeting capture", () => {
     const refresh = settingsButton(page, "Refresh");
     title.focus();
     click(page, "Refresh");
+    await waitForSolid(() => expect(refresh.disabled).toBe(true));
+    expect(page.textContent).not.toContain("Auto-start setup isn’t available");
     failure.reject(new Error("Health read unavailable"));
     await waitText(page, "Health read unavailable");
+    expect(page.textContent).not.toContain("Auto-start setup isn’t available");
     expect(title.value).toBe("Unsaved meeting title");
     expect(refresh.isConnected).toBe(true);
     expect(document.activeElement).toBe(title);

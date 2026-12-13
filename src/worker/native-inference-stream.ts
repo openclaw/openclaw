@@ -1,5 +1,6 @@
 import { appendTextDeltaToAssistantMessage } from "@openclaw/llm-core";
 import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
+import type { WorkerModelObserver } from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import { makeZeroUsageSnapshot } from "../agents/usage.js";
 import type {
   AssistantMessage,
@@ -7,6 +8,7 @@ import type {
   AssistantMessageEventStreamLike,
 } from "../llm/types.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
+import { createNativeModelObservation } from "./native-model-observation.js";
 import type { NativeRuntimeResolved } from "./native-runtime.js";
 
 function stringParts(value: unknown, includeKeys: boolean, strings: string[]): string {
@@ -79,14 +81,18 @@ function generatedOutput(message: AssistantMessage) {
 }
 
 /** Guard provider output before the shared loop can publish it or execute generated tools. */
-export function createNativeInferenceStreamGuard(native: NativeRuntimeResolved) {
+export function createNativeInferenceStreamGuard(
+  native: NativeRuntimeResolved,
+  observe?: WorkerModelObserver,
+) {
   let completedText = "";
   return (
     start: () => AssistantMessageEventStreamLike | Promise<AssistantMessageEventStreamLike>,
     signal?: AbortSignal,
   ): AssistantMessageEventStreamLike => {
     const output = createAssistantMessageEventStream();
-    void (async () => {
+    const observation = observe ? createNativeModelObservation(native.model, observe) : undefined;
+    const consume = async () => {
       let pending: AssistantMessageEvent[] = [];
       let bytes = 0;
       let toolArgumentBytes = 0;
@@ -240,9 +246,17 @@ export function createNativeInferenceStreamGuard(native: NativeRuntimeResolved) 
             ? { type: "error", reason: final.stopReason, error: final }
             : { type: "done", reason: final.stopReason, message: final },
         );
+        observation?.finish(
+          final.stopReason === "aborted"
+            ? "cancelled"
+            : final.stopReason === "error"
+              ? "failed"
+              : "succeeded",
+        );
       } catch {
         // Provider exceptions can contain headers/keys. Keep failures fixed and credential-free.
         const aborted = signal?.aborted === true;
+        observation?.finish(aborted ? "cancelled" : "failed");
         output.push({
           type: "error",
           reason: aborted ? "aborted" : "error",
@@ -263,7 +277,8 @@ export function createNativeInferenceStreamGuard(native: NativeRuntimeResolved) 
       } finally {
         output.end();
       }
-    })();
+    };
+    void (observation ? observation.run(consume) : consume());
     return output;
   };
 }

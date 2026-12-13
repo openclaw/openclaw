@@ -71,8 +71,6 @@ function completedResult(transcriptLeafId = "leaf-1") {
 
 function evictWorkerCredentialsOnRegistration() {
   const { registerSecretValueForRedaction } = secretRegistry;
-  // Both launch paths register before sending a turn. Evict every registration so a
-  // later launch cannot restore the global secret and hide a missing worker scrubber.
   return vi.spyOn(secretRegistry, "registerSecretValueForRedaction").mockImplementation((value) => {
     registerSecretValueForRedaction(value);
     for (let index = 0; index < 600; index += 1) {
@@ -121,7 +119,6 @@ describe("node worker supervisor", () => {
     if (!adapter) {
       throw new Error("missing worker adapter");
     }
-    // Turn completion precedes the anchor's durable lineage-settled fact.
     await (adapter.waitForExtinction?.() ?? adapter.wait());
     const completed = await f.terminal(input.launchId);
     expect(completed).toMatchObject({ state: "completed", errorText: null });
@@ -173,7 +170,6 @@ describe("node worker supervisor", () => {
       });
 
       await supervisor.cancel(testNodeWorkerLaunchIdentity(first));
-      // Turn cancellation can settle before physical cleanup releases the next slot.
       await Promise.race([thirdAdmission, fourthAdmission]);
       await vi.waitFor(async () => {
         const receipts = await Promise.all(
@@ -250,7 +246,9 @@ describe("node worker supervisor", () => {
       NODE_USE_SYSTEM_CA: "1",
       OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: "1",
     };
+    const nodeExecution = { toolData: { catalog: "node-selected" } };
     const suppliedEnv: NodeJS.ProcessEnv = {
+      OPENCLAW_NODE_WORKER_EXECUTION: JSON.stringify({ toolData: { catalog: "ambient" } }),
       ...env,
       ...allowedEnv,
       NODE_COMPILE_CACHE: path.join(root, "host-compile-cache"),
@@ -275,10 +273,15 @@ describe("node worker supervisor", () => {
       async () => {
         const expectedWorkerEnv: NodeJS.ProcessEnv = {
           ...allowedEnv,
+          OPENCLAW_NODE_WORKER_EXECUTION: JSON.stringify(nodeExecution),
           NODE_COMPILE_CACHE: expect.stringContaining("node-worker-compile-cache"),
           OPENCLAW_NO_RESPAWN: "1",
         };
-        const supervisor = createNodeWorkerSupervisor({ bundleRoot, env: suppliedEnv });
+        const supervisor = createNodeWorkerSupervisor({
+          bundleRoot,
+          env: suppliedEnv,
+          executionContext: nodeExecution,
+        });
         suppliedEnv.HOME = path.join(root, "mutated-home");
         suppliedEnv.LANG = "mutated-locale";
         const input = launchInput(workspaceDir, "env-launch", "env");
@@ -434,7 +437,6 @@ describe("node worker supervisor", () => {
       const stdin = adapter.stdin;
       const signalOwner = vi.spyOn(adapter, "kill");
       const signalSibling = vi.spyOn(siblingAdapter, "kill");
-      // Model a pipe that cannot drain: neither frame delivery nor write completion occurs.
       const writeEntered = createDeferred();
       const write = vi.spyOn(stdin, "write").mockImplementation((data, callback) => {
         heldWrite = { data, callback };
@@ -461,8 +463,6 @@ describe("node worker supervisor", () => {
       ).toEqual(["live", "live"]);
       expect(capacities.at(-1)).toEqual({ total: 2, available: 0 });
 
-      // Fire only the blocked-write deadline. Restore real timers before its
-      // rejection continuation schedules process termination and escalation.
       vi.advanceTimersByTime(1);
       vi.useRealTimers();
       await vi.waitFor(
@@ -485,7 +485,6 @@ describe("node worker supervisor", () => {
       vi.useRealTimers();
       captureAdapter.mockRestore();
       restoreWrite?.();
-      // Release the injected write even on the pre-fix failure, so cleanup cannot inherit its hang.
       heldWrite?.callback?.(new Error("released blocked test stdin"));
       await cancellation?.catch(() => undefined);
       await supervisor.close();

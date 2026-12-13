@@ -74,6 +74,7 @@ async function createSweep(
     narrativeGate?: Promise<void>;
     timeoutSeconds?: number | null;
     managedBackground?: boolean;
+    remLookbackDays?: number;
   } = {},
 ) {
   const workspaceDir = await createTempWorkspace("sweep-narrative-");
@@ -91,7 +92,6 @@ async function createSweep(
   }
   if (options.failDeepReport || options.failRemReport) {
     await fs.mkdir(path.join(workspaceDir, "memory", "dreaming"), { recursive: true });
-    // Fail a real report writer after its preceding phase has prepared inputs.
     const phase = options.failRemReport ? "rem" : "deep";
     await fs.writeFile(path.join(workspaceDir, "memory", "dreaming", phase), "not a directory");
   }
@@ -122,7 +122,7 @@ async function createSweep(
                 rem: {
                   ...execution("xai/grok-4.1-fast"),
                   enabled: true,
-                  lookbackDays: 2,
+                  lookbackDays: options.remLookbackDays ?? 2,
                   minPatternStrength: 0,
                 },
                 deep: {
@@ -143,7 +143,6 @@ async function createSweep(
   const consolidations: CompletionInput[] = [];
   const complete = vi.fn(async (input: CompletionInput) => {
     if (!input.extraSystemPrompt?.includes("You are keeping a dream diary")) {
-      // Deliberately use the real append-only promotion fallback, not a fabricated plan.
       consolidations.push(input);
       return { text: "" };
     }
@@ -152,7 +151,6 @@ async function createSweep(
     if (options.narrativeError) {
       throw options.narrativeError;
     }
-    // Different replies make duplicate publications observable even without exact-text dedupe.
     return { text: `The archive glowed softly, entry ${narratives.length}.` };
   });
 
@@ -355,7 +353,9 @@ describe("dreaming sweep diary publication", () => {
   it("publishes prepared Light material when REM report publication fails", async () => {
     const sweep = await createSweep({ failRemReport: true });
     await sweep.run();
-    expect(logText(sweep.logger.error)).toContain("rem dreaming failed");
+    const error = logText(sweep.logger.error);
+    expect(error).toContain("rem dreaming failed");
+    expect(error).toContain("(while writing the phase report)");
     expect(logText(sweep.logger.warn)).toContain("failed=1, degraded=0, narrativesPending=0");
     expectNarrative(sweep, "anthropic/claude-haiku-4-5");
     expect(diaryEntryCount(await sweep.readDreams())).toBe(1);
@@ -364,7 +364,6 @@ describe("dreaming sweep diary publication", () => {
   it.each([false, true])("settles the detached diary with Forget=%s", async (forget) => {
     const publish = createDeferred<void>();
     const sweep = await createSweep({ narrativeGate: publish.promise, managedBackground: true });
-    // Cron management is optional; starting without it admits no timers or fake scheduler work.
     await sweep.service.start(sweep.serviceContext);
     let stopped = false;
     let stopping: Promise<void> | undefined;
@@ -423,6 +422,45 @@ describe("dreaming sweep diary publication", () => {
       expect(dreams).toContain("The archive glowed softly, entry 1.");
     }
     expect(sweep.narratives).toHaveLength(1);
+  });
+
+  it("publishes the entry when REM ingestion fills a full recall store", async () => {
+    const sweep = await createSweep({ remLookbackDays: 20 });
+    const recalledAt = new Date(NOW_MS - 60 * 60_000).toISOString();
+    const recalls = Array.from({ length: 512 }, (_, index) => ({
+      key: `memory:recall:${String(index).padStart(3, "0")}`,
+      path: `memory/${DAY}.md`,
+      startLine: 1,
+      endLine: 1,
+      source: "memory",
+      snippet: `Stored observation ${index}.`,
+      recallCount: index < 10 ? 2 : 1,
+      dailyCount: index < 10 ? 0 : 5,
+      groundedCount: 0,
+      totalScore: 0.9,
+      maxScore: 0.9,
+      firstRecalledAt: recalledAt,
+      lastRecalledAt: recalledAt,
+      queryHashes: [],
+      recallDays: [DAY],
+      conceptTags: [],
+    }));
+    await shortTermTestState.writeRawRecallStore(sweep.workspaceDir, {
+      version: 1,
+      updatedAt: new Date(NOW_MS).toISOString(),
+      entries: Object.fromEntries(recalls.map((entry) => [entry.key, entry])),
+    });
+    await fs.writeFile(
+      path.join(sweep.workspaceDir, "memory", "2026-03-19.md"),
+      Array.from(
+        { length: 12 },
+        (_, index) => `- Archived ledger item ${index + 1} has enough detail to create a chunk.\n`,
+      ).join("\n"),
+    );
+
+    expectHandled(await sweep.run());
+    expectNarrative(sweep);
+    expect(diaryEntryCount(await sweep.readDreams())).toBe(1);
   });
 
   it("does not invent a diary entry for an empty sweep", async () => {

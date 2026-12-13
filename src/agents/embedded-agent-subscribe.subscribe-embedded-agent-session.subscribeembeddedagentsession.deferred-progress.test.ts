@@ -87,7 +87,6 @@ it("preserves an empty authoritative final after a late block end", async () => 
   expect([...latestByMessage.values()]).toEqual(["Before tool.", ""]);
 });
 
-// Arrays are streamed chunks; strings are authoritative message-end text.
 type FlushStep = [
   input: string[] | string | undefined,
   expected: string[],

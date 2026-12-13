@@ -4,12 +4,12 @@ import type {
   DiscordVoiceAudioReceipt,
   DiscordVoiceTranscriptCapture,
 } from "./recording-types.js";
+import { publishRecordingUtterance, type RecordingSource } from "./recording-utterance.js";
 
 type Capture = DiscordVoiceTranscriptCapture | undefined;
 const MAX_REALTIME_RECORDING_BYTES = 1024 * 1024;
 const MAX_REALTIME_RECORDING_FINALS = 1_000;
 
-/** One native input owns its submitted receipts and every batch job before it seals. */
 export class DiscordRealtimeRecordingInput {
   initialReceipt: DiscordVoiceAudioReceipt | undefined;
   capture: Capture;
@@ -77,7 +77,6 @@ export class DiscordRealtimeRecordingInput {
   }
 }
 
-/** Realtime text is usable only when the whole provider generation has one recording owner. */
 export class DiscordRealtimeRecording {
   private readonly inputs = new Set<DiscordRealtimeRecordingInput>();
   private capture: Capture;
@@ -93,7 +92,7 @@ export class DiscordRealtimeRecording {
 
   constructor(
     private readonly params: {
-      entry: { guildId: string; channelId: string; voiceSessionKey: string };
+      entry: RecordingSource;
       isCurrent: () => boolean;
       warn: (message: string) => void;
     },
@@ -164,7 +163,6 @@ export class DiscordRealtimeRecording {
     if (this.finishCompletion) {
       return this.finishCompletion.promise;
     }
-    // Only an active publication has passed the whole-generation recording eligibility gate.
     if (!this.publishing) {
       this.close();
       return;
@@ -201,21 +199,7 @@ export class DiscordRealtimeRecording {
         }
         const final = this.finals.shift()!;
         try {
-          await capture.onUtterance({
-            sessionId: capture.sessionId,
-            ...(final.startedAt !== undefined
-              ? { startedAt: new Date(final.startedAt).toISOString() }
-              : {}),
-            final: true,
-            speaker,
-            text: final.text,
-            metadata: {
-              channel: "discord",
-              guildId: this.params.entry.guildId,
-              channelId: this.params.entry.channelId,
-              voiceSessionKey: this.params.entry.voiceSessionKey,
-            },
-          });
+          await publishRecordingUtterance(capture, this.params.entry, speaker, final);
         } catch {
           this.params.warn(
             "discord voice: realtime recording publication failed; check transcript storage.",

@@ -52,6 +52,7 @@ export type CopilotModelProviderInput = {
   api?: string;
   id: string;
   provider: string;
+  params?: Record<string, unknown>;
   baseUrl?: string;
   azureApiVersion?: string;
   headers?: Record<string, string | null | undefined>;
@@ -72,11 +73,6 @@ export type ResolvedCopilotProvider = {
   authProfileVersion?: string;
 };
 
-/**
- * Maps OpenClaw's prepared model facts into the Copilot SDK's session-level
- * provider contract. The SDK owns the wire request; OpenClaw only supplies
- * the already-resolved endpoint, model, headers, and credential.
- */
 export function resolveCopilotProvider(params: {
   model: CopilotModelProviderInput;
   resolvedApiKey?: string;

@@ -112,7 +112,6 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ manager: null, error: "unavailable" });
   getActiveMemoryProviderMock.mockReset();
-  // Memory Core owns the slot unless a test selects a native provider.
   isActiveMemoryProviderNativeMock.mockReset().mockResolvedValue(false);
   loadMemorySearchSessionStoreMock
     .mockReset()

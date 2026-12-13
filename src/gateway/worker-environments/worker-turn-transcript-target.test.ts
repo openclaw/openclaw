@@ -249,7 +249,11 @@ it("retains a logical-store worker transcript and refuses writer changes without
           workerGuard: { source },
         }),
       );
-      source();
+      {
+        using clone = vi.spyOn(globalThis, "structuredClone");
+        source();
+        expect(clone).not.toHaveBeenCalled();
+      }
       await duringPublication("type", "participant", source, async () => {
         expect(
           await recordSessionParticipantInWorker(target, {

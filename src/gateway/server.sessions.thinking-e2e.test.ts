@@ -91,6 +91,30 @@ test("active Codex sessions patch and list catalog-advertised Ultra", async () =
   });
 });
 
+test("switches a routed Claude model on OpenClaw without inheriting the direct model's CLI pin", async () => {
+  await createSessionStoreDir();
+  const provider = "clawrouter";
+  const id = "anthropic/claude-opus-5-5";
+  testState.agentConfig = {
+    model: { primary: "clawrouter/google/gemini-4-neon" },
+    models: { [id]: { agentRuntime: { id: "claude-cli" } }, [`${provider}/${id}`]: {} },
+  };
+  await writeSessionStore({ entries: { main: sessionStoreEntry("sess-main") } });
+  const context = { loadGatewayModelCatalog: async () => [reasoningModel(provider, id, ["high"])] };
+  const result = await directSessionReq(
+    "sessions.patch",
+    { key: "main", model: `${provider}/${id}`, thinkingLevel: "high" },
+    { context },
+  );
+  expect(result.ok, result.error?.message).toBe(true);
+  expect(await listMainSession({ context })).toMatchObject({
+    modelProvider: provider,
+    model: id,
+    thinkingLevel: "high",
+    agentRuntime: { id: "openclaw" },
+  });
+});
+
 test("generic models retain stored Ultra as a native harness mode", async () => {
   const session = await listMainSessionWithThinking(
     "test-generic/reasoner",

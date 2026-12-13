@@ -2,14 +2,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { chromium, firefox, webkit, type Browser, type Page } from "playwright";
-import { selectControlUiRoutePreloads } from "../src/gateway/control-ui-route-preloads.ts";
 import { APP_ROUTE_IDS, type RouteId } from "../ui/src/app-route-paths.ts";
 import type { MockGatewayWindow } from "../ui/src/test-helpers/control-ui-e2e-contract.ts";
 import {
@@ -18,14 +17,13 @@ import {
 } from "../ui/src/test-helpers/control-ui-e2e-renderer-stall.ts";
 import {
   controlUiSessionPath,
-  createControlUiMockBootstrapConfig,
   defaultControlUiFeatureMethods,
   resolvePlaywrightChromiumExecutablePath,
-  startBuiltControlUiE2eServer,
   type ControlUiMockGatewayScenario,
 } from "../ui/src/test-helpers/control-ui-e2e.ts";
 import { installNativePluginMockGateway } from "../ui/src/test-helpers/control-ui-plugin-e2e.ts";
 import { createTeamScaleSidebarListOwner } from "../ui/src/test-helpers/control-ui-sidebar-list-fixture.ts";
+import { startControlUiBenchGatewayServer } from "./lib/control-ui-bench-gateway-server.ts";
 import {
   createEnginePageScenarios,
   enginePageCoverage,
@@ -170,6 +168,7 @@ type Observation = {
   gatewayPhase: string | null;
   rosterReady: boolean;
   routeReady: boolean;
+  fixtureReady: boolean;
   composerPresent: boolean;
   composerEditable: boolean;
   text: string;
@@ -279,6 +278,14 @@ function installProbe() {
       rosterReady: snapshot?.rosterReady === true,
       routeReady: ready,
       composerPresent: Boolean(composer),
+      fixtureReady:
+        routeId === "access"
+          ? [...document.querySelectorAll<HTMLElement>(".ocid-access__row--member")].some(
+              (row) => visible(row) && row.textContent.includes("Benchmark Member"),
+            )
+          : routeId === "portals" &&
+            text.includes("Census portal 0") &&
+            text.includes("Write access required"),
       composerEditable: states.composer,
       text: text.slice(0, 2200),
       skeletons: [...document.querySelectorAll('[class*="skeleton"], [aria-busy="true"]')].filter(
@@ -351,7 +358,7 @@ function installProbe() {
   requestAnimationFrame(tick);
 }
 
-async function makeServer(directory: string, label: string) {
+async function makeServer(directory: string) {
   const resolved = path.resolve(directory);
   const html = await readFile(path.join(resolved, "index.html"), "utf8");
   const identity = html.match(
@@ -393,28 +400,7 @@ async function makeServer(directory: string, label: string) {
       },
     },
   } satisfies ControlUiMockGatewayScenario;
-  const serving = path.join(output, `serve-${label}`);
-  await mkdir(serving);
-  await writeFile(
-    path.join(serving, "index.html"),
-    selectControlUiRoutePreloads(html, "chat")
-      .replaceAll('src="./assets/', 'src="/assets/')
-      .replaceAll('href="./assets/', 'href="/assets/'),
-  );
-  for (const entry of await readdir(resolved, { withFileTypes: true })) {
-    if (entry.name.startsWith("index.html")) {
-      continue;
-    }
-    await symlink(
-      path.join(resolved, entry.name),
-      path.join(serving, entry.name),
-      entry.isDirectory() ? "dir" : "file",
-    );
-  }
-  const server = await startBuiltControlUiE2eServer(
-    serving,
-    createControlUiMockBootstrapConfig(fixture),
-  );
+  const server = await startControlUiBenchGatewayServer(resolved);
   return { server, fixture, directory: resolved, build, workboardSource };
 }
 type Server = Awaited<ReturnType<typeof makeServer>>;
@@ -516,6 +502,12 @@ async function sample(
   if (values.diagnose) {
     await installControlUiE2eRendererStallProbe(page);
   }
+  let documents = 0;
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+      documents++;
+    }
+  });
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.stack ?? error.message));
   const loadStart = loadavg();
@@ -529,10 +521,41 @@ async function sample(
       )
     : definition
       ? createScenarioFixture(slot.build.buildId, slot.build.version, definition)
-      : slot.fixture;
+      : { ...slot.fixture };
+  if (flow === "access") {
+    const identity = { linked: true, clawId: "12".repeat(16), hostname: "synthetic.claw.example" };
+    const member = {
+      accountId: "bench-member",
+      displayName: "Benchmark Member",
+      role: "viewer",
+      peerKeys: [],
+      devices: [],
+      recoveryKit: false,
+    };
+    Object.assign(fixture, {
+      openclawIdEnabled: true,
+      presenceUsers: [{ self: true, id: "owner-synthetic", name: "Synthetic Owner" }],
+      featureMethods: [...defaultControlUiFeatureMethods, "openclawId.status", "openclawId.people"],
+      operatorScopes: ["operator.admin", "operator.read", "operator.write"],
+      methodResponses: {
+        ...fixture.methodResponses,
+        "openclawId.status": {
+          status: { state: "on" },
+          owner: true,
+          channel: "local_operator",
+          link: identity,
+          services: { issuerUrl: null, discoveryUrl: null, loaderDomain: null },
+        },
+        "openclawId.people": {
+          link: { ...identity, seq: 8, ownerDevices: [], members: [member], invites: [] },
+        },
+      },
+    } satisfies ControlUiMockGatewayScenario);
+  }
   const coverage = enginePageCoverage.find((entry) => entry.id === flow);
   const destination = new URL(coverage?.path ?? bootPath, slot.server.baseUrl);
   const routeId: RouteId = bootFlows.has(flow) ? "chat" : (flow as RouteId);
+  const expectedRoute = routeId === "model-setup" ? "model-providers" : routeId;
   const requestedDestination: Destination = {
     routeId,
     pathname:
@@ -543,7 +566,7 @@ async function sample(
           : flow === "dashboard"
             ? controlUiSessionPath(sessionKeys[0]!, "", "dashboard")
             : destination.pathname,
-    search: destination.search,
+    search: flow === "portals" ? "?portal=census-portal-0" : destination.search,
     sessionKey:
       routeId === "chat" ? sessionKeys[flow === "cold" || flow === "warm" ? 0 : 1]! : null,
   };
@@ -566,6 +589,7 @@ async function sample(
           }
         : {},
   };
+  slot.server.setTerminalEnabled(scenario.terminalEnabled ?? false);
   const sessions = createTeamScaleSidebarListOwner({
     rows: fixture.sessions ?? [],
     viewerProfileId: "interaction-viewer",
@@ -616,12 +640,8 @@ async function sample(
           } else {
             await applyDelays(page, method, delay, methodNames);
             await page.evaluate(
-              ({ requested, redirected }) => {
-                window.rpcHostageProbe.reset(
-                  requested.routeId,
-                  requested.sessionKey ?? undefined,
-                  redirected,
-                );
+              ({ requested, redirected, expectedRoute: target }) => {
+                window.rpcHostageProbe.reset(target, requested.sessionKey ?? undefined, redirected);
                 window.openclawControlUi!.navigate(requested.routeId, {
                   pathname: requested.pathname,
                   search: requested.search,
@@ -629,6 +649,7 @@ async function sample(
               },
               {
                 requested: requestedDestination,
+                expectedRoute,
                 redirected: coverage?.status === "redirect",
               },
             );
@@ -655,11 +676,19 @@ async function sample(
         }
         const finalInput = await editProbe(page, flow);
         const measured = checkpoints.at(-1)!;
+        assert.equal(documents, flow === "warm" ? 2 : 1, "Unexpected document navigation");
+        if (!method && (flow === "access" || flow === "portals")) {
+          assert(measured.fixtureReady, `Missing ${flow} fixture content`);
+        }
         const expectedDestination: Destination | null =
           baselineDestination ??
           (measured.routeReady &&
           measured.routeId &&
-          (measured.routeId === requestedDestination.routeId || coverage?.status === "redirect")
+          (flow === "model-setup"
+            ? measured.routeId === expectedRoute &&
+              measured.pathname === "/settings/model-providers" &&
+              measured.search === "?firstRun=1"
+            : measured.routeId === requestedDestination.routeId || coverage?.status === "redirect")
             ? {
                 routeId: measured.routeId as RouteId,
                 pathname: measured.pathname,
@@ -715,6 +744,13 @@ async function sample(
             .locator('.sidebar-rail .sidebar-new-session[href], a[href="/new"], a[href^="/new?"]')
             .filter({ visible: true })
             .first();
+          if (!(await newSession.count())) {
+            await page
+              .locator('.sidebar-rail button[data-navigation-view="sessions"]')
+              .filter({ visible: true })
+              .first()
+              .click({ timeout: 1500 });
+          }
           await newSession.click({ timeout: 1500 });
           await page.waitForFunction(
             () => {
@@ -761,6 +797,9 @@ async function sample(
                         : true)
                   );
                 }
+                if (state.routeId === "access" || state.routeId === "portals") {
+                  return state.fixtureReady;
+                }
                 if (state.routeId === "systems") {
                   return state.readiness.inventory;
                 }
@@ -793,6 +832,7 @@ async function sample(
           method,
           delay,
           rpcRttMs,
+          methodObserved: method ? Boolean(measured.methods[method]) : null,
           requestedDestination,
           expectedDestination,
           measured,
@@ -911,7 +951,7 @@ async function checkpoint() {
   await writeFile(path.join(output, "report.md"), `${lines.join("\n")}\n`);
 }
 try {
-  slots.push(await makeServer(values["bundle-dir"], "base"));
+  slots.push(await makeServer(values["bundle-dir"]));
   for (const engine of engines) {
     const browserType = { chromium, webkit, firefox }[engine];
     const browser = await browserType.launch({
@@ -991,11 +1031,7 @@ try {
           await checkpoint();
           continue;
         }
-        const expectedRoute = ["cold", "warm", "session-switch"].includes(flow) ? "chat" : flow;
-        if (
-          !baseline.expectedDestination ||
-          (baseline.measured.routeId !== expectedRoute && coverage?.status !== "redirect")
-        ) {
+        if (!baseline.expectedDestination) {
           failures.push({
             engine,
             flow,
@@ -1003,7 +1039,7 @@ try {
             delay: 0,
             label: "discover",
             pair: 0,
-            error: `Flow did not settle: expected ${expectedRoute}, got ${baseline.measured.routeId} (ready=${baseline.measured.routeReady})`,
+            error: `Flow did not settle: requested ${baseline.requestedDestination.routeId}, got ${baseline.measured.routeId} (ready=${baseline.measured.routeReady})`,
           });
           await checkpoint();
           continue;

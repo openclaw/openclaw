@@ -118,7 +118,6 @@ function resolveObservedTarget(params: {
       : threadId
         ? "thread"
         : "channel";
-  // Auto excludes top-level channels; excluded activity must not consume the bounded target map.
   if (mode === "auto" && autoEligibleKind === "channel") {
     return null;
   }
@@ -200,7 +199,6 @@ export function createSlackPresenceMonitor(params: {
 
   const observe = (prepared: PreparedSlackMessage) => {
     const now = nowMs();
-    // Expire old eligibility before adding a fresh target so a returning user gets a new baseline.
     pruneTargets(now);
     const observed = resolveObservedTarget({
       prepared,

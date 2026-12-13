@@ -1,4 +1,3 @@
-// Memory Core source filtering shared by the manager and subprocess request validation tests.
 import type { MemorySource } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 
 export type MemorySourceFilter = {
@@ -21,7 +20,6 @@ export function buildMemorySourceFilter(
   };
 }
 
-/** Exclude internal transcripts before candidate limits, without consuming one bind per path. */
 export function buildSqliteMemorySourceFilter(
   filter: MemorySourceFilter,
   alias?: string,

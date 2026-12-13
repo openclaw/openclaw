@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
+import {
+  getPreparedRuntimeAuthProfileStoreSnapshot,
+  type AuthProfileStore,
+} from "../../agents/auth-profiles.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
 import { getPendingPreparedModelRuntimeReplacement } from "../../agents/prepared-model-catalog.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
@@ -28,11 +32,16 @@ import {
   assertPreparedAgentCurrent,
   authStoresCurrent,
   captureGenerationFacts,
+  ChatMetadataOwnerRetiredError,
   ChatMetadataSnapshotUnavailableError,
+  ChatMetadataStartingError,
   generationFactsMatch,
   type PreparedGenerationFacts,
 } from "./chat-metadata-facts.js";
-import { createChatMetadataModelList } from "./chat-metadata-model-list.js";
+import {
+  createChatMetadataModelList,
+  retainPublishedModelsList,
+} from "./chat-metadata-model-list.js";
 import {
   hasSessionCatalogContext,
   prepareChatMetadataModelProjection,
@@ -76,6 +85,7 @@ type PreparedMetadataGeneration = {
 type ChatMetadataRefreshOptions = { notifyIfUnchanged?: boolean };
 
 const CHAT_METADATA_CACHE_MAX_ENTRIES = 64;
+const EMPTY_AUTH_STORE: AuthProfileStore = { version: 1, profiles: {} };
 
 export function createGatewayChatMetadataRuntime(params: {
   getConfig: () => OpenClawConfig;
@@ -96,12 +106,16 @@ export function createGatewayChatMetadataRuntime(params: {
   refresh: (options?: ChatMetadataRefreshOptions) => Promise<void>;
   stop: () => Promise<void>;
   read: (params: ChatMetadataReadParams) => Promise<ChatMetadataResult>;
-  readModelsList: (params: PreparedModelsListRequest) => Promise<ModelsListResult | undefined>;
+  readModelsList: (
+    params: PreparedModelsListRequest,
+    options?: { retainedOnly?: boolean },
+  ) => Promise<ModelsListResult | undefined>;
   readStartup: (
     params: ChatStartupProjectionReadParams,
   ) => Promise<ChatStartupProjectionResult | undefined>;
 } {
   let current: PreparedMetadataGeneration | undefined;
+  let hasPublished = false;
   let lastError: Error | undefined;
   let replacement: Deferred | undefined;
   let failed = false;
@@ -123,7 +137,6 @@ export function createGatewayChatMetadataRuntime(params: {
     for (const agentId of new Set([...previousAgents.keys(), ...currentAgents.keys()])) {
       const before = previousAgents.get(agentId);
       const after = currentAgents.get(agentId);
-      // Cooldown views still refresh, but they do not announce a changed model inventory.
       const modelCatalogChanged = !agentFactsMatch(before, after, "catalog-notification");
       const authChanged = !agentFactsMatch(before, after, "auth");
       const commandsChanged = !agentFactsMatch(before, after, "commands");
@@ -137,7 +150,6 @@ export function createGatewayChatMetadataRuntime(params: {
       }
     }
     if (catalogStatusChanged) {
-      // Coalesced discovery settlements have no agent scope; only pending receipts need them.
       params.onChanged?.({
         modelCatalogChanged: false,
         modelCatalogStatusChanged: true,
@@ -179,8 +191,6 @@ export function createGatewayChatMetadataRuntime(params: {
     assertPreparedAgentCurrent(agent);
     const profiles = resolveSessionCatalogProfiles(sessionEntry, agent.owner.config, agent.agentId);
     const neutral = !hasSessionCatalogContext(profiles);
-    // The profile owner invalidates cached links when an account connects or disconnects.
-    // Viewers without personal defaults reuse the already-published neutral projection.
     const defaultProfileId =
       useRequesterDefaults &&
       !profiles.preferredProfileId &&
@@ -188,8 +198,6 @@ export function createGatewayChatMetadataRuntime(params: {
       (await listUserProfileAuthLinksAsync(requesterProfileId)).length > 0
         ? requesterProfileId
         : undefined;
-    // Personal selections and credentials can change without publishing a shared auth
-    // generation. Keep those projections request-local, including linked session pins.
     const requestScoped =
       (!profiles.preferredProfileId && defaultProfileId) ||
       isUserModelAuthProfileId(profiles.preferredProfileId ?? "");
@@ -216,7 +224,6 @@ export function createGatewayChatMetadataRuntime(params: {
     })
       .then((prepared) =>
         withCurrentReadAuthority(authority, () => {
-          // Shared catalogs retain agent facts, never the caller's entry or authority closure.
           const preparedProjection: PreparedChatMetadataProjection = {
             ...prepared,
             agent,
@@ -232,7 +239,6 @@ export function createGatewayChatMetadataRuntime(params: {
       });
     void trackWork(projection);
     projections.set(key, { state: "pending", promise: projection });
-    // Cold history reads omit evicted projections; canonical reads prepare them on demand.
     pruneMapToMaxSize(projections, CHAT_METADATA_CACHE_MAX_ENTRIES);
     return projection;
   };
@@ -291,7 +297,6 @@ export function createGatewayChatMetadataRuntime(params: {
   };
 
   const runRefresh = async (options: ChatMetadataRefreshOptions) => {
-    // Superseded gates resolve so readers can join the successor's publication.
     for (
       let ownerReplacement = getPendingPreparedModelRuntimeReplacement();
       ownerReplacement;
@@ -303,7 +308,6 @@ export function createGatewayChatMetadataRuntime(params: {
     assertOpen();
     const facts = captureGenerationFacts(params.getConfig());
     if (!current || !generationFactsMatch(current.facts, facts)) {
-      // Commands and session-specific projections stay on demand within the published owner facts.
       const generation: PreparedMetadataGeneration = {
         facts,
         modelLists:
@@ -319,8 +323,8 @@ export function createGatewayChatMetadataRuntime(params: {
         sessionProjectionByKey: new Map(),
       };
       assertOpen();
-      // Mid-refresh config changes are best effort; the next publication refreshes these facts.
       current = generation;
+      hasPublished ||= facts.agents.length > 0;
       notifyChanged(facts, options.notifyIfUnchanged);
     } else if (options.notifyIfUnchanged) {
       notifyChanged(facts, true);
@@ -331,7 +335,6 @@ export function createGatewayChatMetadataRuntime(params: {
     replacement = undefined;
   };
 
-  // Publication callbacks can carry a temporary startup admission borrow.
   const refresh = AsyncLocalStorage.bind((options: ChatMetadataRefreshOptions = {}) => {
     if (stoppedError) {
       return Promise.reject(stoppedError);
@@ -369,11 +372,13 @@ export function createGatewayChatMetadataRuntime(params: {
     project: (generation: PreparedMetadataGeneration) => Promise<PreparedProjection<Result>>,
   ): Promise<Result> => {
     assertOpen();
+    if (!hasPublished && !lastError) {
+      throw new ChatMetadataStartingError("Chat metadata is starting; retry shortly.");
+    }
     await pending;
     if (!current && replacement) {
       await replacement.promise;
     }
-    // A missing owner may have published since the previous request.
     if (
       (!current && lastError instanceof ChatMetadataSnapshotUnavailableError) ||
       (current && !authStoresCurrent(current.facts))
@@ -384,7 +389,19 @@ export function createGatewayChatMetadataRuntime(params: {
     if (!generation) {
       throw lastError ?? new ChatMetadataSnapshotUnavailableError();
     }
-    const readProjection = await project(generation);
+    const readProjection = await project(generation).catch((error: unknown) => {
+      if (error instanceof ChatMetadataOwnerRetiredError && current) {
+        const id = normalizeAgentId(agentId);
+        const ownerForAgent = (facts: PreparedGenerationFacts) =>
+          facts.agents.find((agent) => agent.agentId === id)?.owner;
+        const retired = ownerForAgent(generation.facts);
+        const successor = ownerForAgent(current.facts);
+        if (successor && successor.isCurrent !== retired?.isCurrent) {
+          return project(current);
+        }
+      }
+      throw error;
+    });
     assertOpen();
     if (!readProjection.isCurrent()) {
       throw new ChatMetadataSnapshotUnavailableError();
@@ -393,15 +410,19 @@ export function createGatewayChatMetadataRuntime(params: {
     return readProjection.read();
   };
 
-  // Catalog changes during a rebuild are best effort; serve the last rendered list until publication.
-  const publishedModelLists = new Map<string, ModelsListResult>();
+  const publishedModelLists = new Map<
+    string,
+    {
+      result: ModelsListResult;
+      source: Parameters<typeof retainPublishedModelsList>[1];
+      readAuthStore: () => AuthProfileStore;
+    }
+  >();
   const retainedModelsList = async (key: string, request: PreparedModelsListRequest) => {
     const published = publishedModelLists.get(key);
     if (!published) {
       return undefined;
     }
-    // A requester's personal accounts select a private projection; only a requester still
-    // without account links may reuse the shared list.
     if (
       request.requesterProfileId &&
       request.params.view !== "provider-config" &&
@@ -410,10 +431,15 @@ export function createGatewayChatMetadataRuntime(params: {
       return undefined;
     }
     assertAgentDatabaseReadAdmitted(request.agentId);
-    return published;
+    return retainPublishedModelsList(published.result, published.source, {
+      config: params.getConfig(),
+      agentId: published.source.agentId,
+      authStore: published.readAuthStore(),
+    });
   };
   const readModelsList = async (
     request: PreparedModelsListRequest,
+    options?: { retainedOnly?: boolean },
   ): Promise<ModelsListResult | undefined> => {
     assertAgentDatabaseReadAdmitted(request.agentId);
     const agentId = normalizeAgentId(request.agentId);
@@ -432,17 +458,25 @@ export function createGatewayChatMetadataRuntime(params: {
       !authStoresCurrent(current.facts) ||
       current.facts.agents.some((agent) => !agent.owner.isCurrent());
     const retained = rebuilding ? await retainedModelsList(key, request) : undefined;
-    if (retained) {
+    if (retained || options?.retainedOnly) {
       return retained;
     }
+    let generation: PreparedMetadataGeneration | undefined;
     let result: ModelsListResult | undefined;
-    try {
-      result = await readCurrent(request.agentId, async (read) => {
+    const readPrepared = () =>
+      readCurrent(request.agentId, async (read) => {
+        generation = read;
         const prepared = await read.modelLists.read(request);
         return prepared ?? { isCurrent: () => true, read: () => undefined };
       });
+    try {
+      result = await readPrepared().catch((error: unknown) => {
+        if (error instanceof ChatMetadataSnapshotUnavailableError) {
+          return readPrepared();
+        }
+        throw error;
+      });
     } catch (error) {
-      // A publication that retires the read's owner mid-flight is not a user-visible failure.
       const fallback =
         (error instanceof PreparedModelRuntimePublicationSupersededError ||
           error instanceof ChatMetadataSnapshotUnavailableError) &&
@@ -452,8 +486,21 @@ export function createGatewayChatMetadataRuntime(params: {
       }
       throw error;
     }
-    if (result) {
-      publishedModelLists.set(key, result);
+    const agent = generation?.facts.agents.find((candidate) => candidate.agentId === agentId);
+    if (result && generation && agent) {
+      const { agentDir, inheritedAuthDir, metadataSnapshot } = agent.owner;
+      publishedModelLists.set(key, {
+        result,
+        source: {
+          config: generation.facts.config,
+          agentId,
+          authStore: agent.authStore,
+          providerPlugins: metadataSnapshot.owners.providers,
+        },
+        readAuthStore: () =>
+          getPreparedRuntimeAuthProfileStoreSnapshot(agentDir, inheritedAuthDir) ??
+          EMPTY_AUTH_STORE,
+      });
       pruneMapToMaxSize(publishedModelLists, CHAT_METADATA_CACHE_MAX_ENTRIES);
     }
     return result;
@@ -514,7 +561,6 @@ export function createGatewayChatMetadataRuntime(params: {
           sessionEntry,
           draft?.owner ?? readParams.requesterProfileId,
           authority,
-          // Existing sessions use their saved selection, never a viewer's newer default.
           !readParams.sessionKey && !readParams.sessionEntry,
         ),
       );
@@ -569,11 +615,9 @@ export function createGatewayChatMetadataRuntime(params: {
       agent: PreparedAgentMetadata,
       catalogs?: Pick<ChatStartupProjectionResult, "sessionModelCatalog" | "defaultModelCatalog">,
     ): ChatStartupProjectionResult => ({
-      // The pane's model picker reads models.list; startup carries commands and worker policy.
       ...(readParams.readPolicy === "ready"
         ? {}
         : {
-            // Command receipts must not give session worker policy a catalog lifetime.
             commandsRevision: agent.revision,
             metadata: {
               commands: agent.commands,
@@ -587,7 +631,6 @@ export function createGatewayChatMetadataRuntime(params: {
       ...catalogs,
     });
     const generation = current;
-    // Catalogs decorate an available transcript; startup never waits for their replacement.
     if (!generation || replacement || pending || !authStoresCurrent(generation.facts)) {
       return undefined;
     }
@@ -633,13 +676,11 @@ export function createGatewayChatMetadataRuntime(params: {
     if (stoppedError) {
       return;
     }
-    // External owner replacement can change materializations without changing snapshot identity.
     lastNotifiedFacts = undefined;
     current = undefined;
     lastError = undefined;
     if (!replacement) {
       replacement = createDeferredCore();
-      // Failure can precede the first reader; readers still observe the original promise.
       void replacement.promise.catch(() => {});
     }
   };
@@ -651,7 +692,6 @@ export function createGatewayChatMetadataRuntime(params: {
     const failedReplacement = replacement;
     replacement = undefined;
     failedReplacement?.reject(replacementError);
-    // Failed reads retry capture without repeating the unavailable notification.
     if (!stoppedError && !failed) {
       failed = true;
       notifyChanged();
@@ -665,8 +705,6 @@ export function createGatewayChatMetadataRuntime(params: {
       );
       fail(stoppedError);
     }
-    // Retain preparation and readers through shutdown, including evicted projections
-    // and superseded refreshes no longer reachable from the current generation.
     while (activeWork.size > 0) {
       await Promise.allSettled(activeWork);
     }
@@ -676,7 +714,7 @@ export function createGatewayChatMetadataRuntime(params: {
     fail,
     invalidate,
     read: (readParams) => trackWork(read(readParams)),
-    readModelsList: (request) => trackWork(readModelsList(request)),
+    readModelsList: (request, options) => trackWork(readModelsList(request, options)),
     readStartup: (startupParams) => trackWork(readStartup(startupParams)),
     refresh: (options) => trackWork(refresh(options)),
     stop,

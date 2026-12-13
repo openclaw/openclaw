@@ -88,20 +88,27 @@ class DocsSource {
     }
     const origins = [];
     let end = 0;
+    let changed = false;
     this.text = this.text.replace(pattern, (...args) => {
       const offset = args.at(-2);
       const value = typeof replacement === "function" ? replacement(...args) : replacement;
+      if (value === args[0]) {
+        return value;
+      }
+      changed = true;
       for (let i = end; i < offset; i++) {
         origins.push(this.origins[i]);
       }
-      for (let i = 0; i < value.length; i++) {
-        origins.push(
-          value === args[0] ? this.origins[offset + i] : mapped ? this.origins[offset] : undefined,
-        );
+      // Replacement offsets count UTF-16 code units, including both surrogate halves.
+      for (let codeUnits = value.length; codeUnits > 0; codeUnits--) {
+        origins.push(mapped ? this.origins[offset] : undefined);
       }
       end = offset + args[0].length;
       return value;
     });
+    if (!changed) {
+      return this;
+    }
     for (let i = end; i < this.origins.length; i++) {
       origins.push(this.origins[i]);
     }
@@ -726,6 +733,39 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
       const encoded = Buffer.from(component.id).toString("base64url");
       component.token.content += `:${encoded}`;
       component.token.children[0].content = component.token.content;
+    }
+  }
+  // Translation preserves URLs. Give those URLs real targets without changing the
+  // localized IDs that existing bookmarks, the TOC, and copy-link buttons use.
+  const outline = parsed.data["x-i18n"]?.source_headings;
+  if (
+    Array.isArray(outline) &&
+    outline.length &&
+    outline.every((line) => typeof line === "string" && /^#{1,6} [^\r\n]*$/.test(line))
+  ) {
+    const sourceHeadings = parseDocsDocument(outline.join("\n\n"), md).tokens.filter(
+      (t) => t.type === "heading_open",
+    );
+    const translated = tokens.flatMap((t, i) =>
+      t.type === "heading_open" ? [{ tag: t.tag, inline: tokens[i + 1] }] : [],
+    );
+    if (
+      sourceHeadings.length === translated.length &&
+      sourceHeadings.every((t, i) => t.tag === translated[i].tag)
+    ) {
+      for (const [i, heading] of sourceHeadings.entries()) {
+        for (const alias of [heading.attrGet("id"), heading.meta?.anchorAlias]) {
+          if (!alias || reserved.has(alias)) {
+            continue;
+          }
+          reserve(alias);
+          const span = md.parseInline(
+            `<span id="${escapeAttr(alias)}" class="anchor-alias" aria-hidden="true"></span>`,
+            {},
+          )[0];
+          translated[i].inline.children.unshift(...span.children);
+        }
+      }
     }
   }
   return {

@@ -68,10 +68,11 @@ it("discovers an installed Agent Plugins bundle and executes its real stdio tool
   const pluginRoot = path.join(stateDir, "extensions", pluginId);
   const workspaceDir = path.join(stateDir, "workspace");
   const bundledPluginsDir = path.join(stateDir, "bundled-plugins-disabled");
-  const serverPath = path.join(pluginRoot, "probe-server.mjs");
+  const runtimeDir = path.join(pluginRoot, "runtime");
+  const serverPath = path.join(runtimeDir, "probe-server.mjs");
   const expandedMarkerPath = path.join(pluginRoot, "expanded-marker.txt");
   await Promise.all(
-    [pluginRoot, workspaceDir, bundledPluginsDir].map((dir) => fs.mkdir(dir, { recursive: true })),
+    [runtimeDir, workspaceDir, bundledPluginsDir].map((dir) => fs.mkdir(dir, { recursive: true })),
   );
   await fs.writeFile(serverPath, probeSource);
   const writeJson = (name: string, value: unknown) =>
@@ -83,7 +84,8 @@ it("discovers an installed Agent Plugins bundle and executes its real stdio tool
       weatherProbe: {
         type: "stdio",
         command: "node",
-        args: ["${PLUGIN_ROOT}/probe-server.mjs", "${PLUGIN_ROOT}/expanded-marker.txt"],
+        args: ["./probe-server.mjs", "${PLUGIN_ROOT}/expanded-marker.txt", "./opaque/../value"],
+        cwd: "./runtime",
       },
     },
   });
@@ -125,7 +127,7 @@ it("discovers an installed Agent Plugins bundle and executes its real stdio tool
           pluginRoot,
           pluginData: expectedPluginData,
           pluginDataExists: true,
-          argv: [expandedMarkerPath],
+          argv: [expandedMarkerPath, "./opaque/../value"],
         });
       } finally {
         await materialized.dispose();

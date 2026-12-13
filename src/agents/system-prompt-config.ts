@@ -1,9 +1,3 @@
-/**
- * Config-aware system prompt builder.
- *
- * This module gathers agent/config knobs before rendering the canonical system
- * prompt so callers do not duplicate owner, TTS, alias, memory, or FS policy.
- */
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { shouldHandleTextCommands } from "../auto-reply/commands-text-routing.js";
 import { isRestartEnabled } from "../config/commands.flags.js";
@@ -21,6 +15,7 @@ import { resolveEffectiveToolFsWorkspaceOnly } from "./tool-fs-policy.js";
 type ConfiguredAgentSystemPromptParams = Parameters<typeof buildAgentSystemPrompt>[0] & {
   config?: OpenClawConfig;
   agentId?: string;
+  prepareSessionProjectGuidance?: () => Promise<string | undefined>;
   preparedTtsPreferences?: PreparedTtsPreferences;
   tools?: { name: string; parameters: unknown }[];
   preparedModelRuntime?: Pick<PreparedModelRuntimeSnapshot, "configuredModelAliases">;
@@ -35,7 +30,6 @@ function buildModelAliasLines(owner: ConfiguredAgentSystemPromptParams["prepared
     .map(({ alias, provider, model }) => `- ${alias}: ${provider}/${model}`);
 }
 
-/** Builds the agent system prompt after applying config-derived prompt fields. */
 export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSystemPromptParams) {
   const {
     config,
@@ -43,17 +37,13 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
     agentId: explicitAgentId,
     preparedModelRuntime,
     preparedTtsPreferences,
+    prepareSessionProjectGuidance,
     ...renderParams
   } = params;
   const agentId = explicitAgentId ?? (tools ? params.runtimeInfo?.agentId : undefined);
   if (tools) {
     renderParams.toolNames = tools.map((tool) => tool.name);
     renderParams.messageTool = tools.find((tool) => tool.name.trim().toLowerCase() === "message");
-    /**
-     * Server-level MCP guidance for the servers that still back at least one tool in this
-     * prompt. Deriving it from the effective tool set keeps servers whose tools were all
-     * filtered out, denied, or catalog-hidden from contributing guidance.
-     */
     const byServer = new Map<string, string>();
     for (const tool of tools) {
       const mcp = classifyAgentToolSource(tool).mcp;
@@ -75,6 +65,12 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
   const channel = normalizeOptionalLowercaseString(renderParams.runtimeInfo?.channel) ?? "";
   const includeFullSections =
     renderParams.promptMode !== "minimal" && renderParams.promptMode !== "none";
+  if (
+    renderParams.toolNames?.includes("session_project") ||
+    renderParams.capabilityToolNames?.includes("session_project")
+  ) {
+    renderParams.sessionProjectGuidance = await prepareSessionProjectGuidance?.();
+  }
   return buildAgentSystemPrompt({
     ...renderParams,
     openClawSetupIssue: describeSystemAgentConfigConflict(config),

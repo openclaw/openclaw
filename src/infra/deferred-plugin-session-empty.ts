@@ -14,7 +14,6 @@ import {
 } from "./session-sqlite-migration-readers.js";
 import { verifyCanonicalSessionTranscriptSources } from "./session-sqlite-transcript-verification.js";
 
-/** An empty retained original carries no history; its backups and canonical owner must prove it. */
 export async function recoverEmptyRetainedTranscript(params: {
   source: { path: string; originalPath: string };
   target: { agentId: string; storePath: string; sqlitePath: string };

@@ -17,6 +17,7 @@ import {
 import type { DefaultModelSelection, DefaultsDraft, ModelBehaviorConfig } from "./data.ts";
 
 export type ModelDefaultsSaveField = "thinking" | "fastMode" | "defaults";
+export type ModelRuntimePick = { id: string; base: string };
 
 function replaceFirstFallback(fallbacks: string[], model: string | null): string[] {
   return model ? [model, ...fallbacks.slice(1).filter((fallback) => fallback !== model)] : [];
@@ -24,20 +25,37 @@ function replaceFirstFallback(fallbacks: string[], model: string | null): string
 
 export function modelDefaultsActions(
   getDefaults: () => DefaultModelSelection,
-  stageDefaults: (
-    patch: Partial<DefaultModelSelection & ModelBehaviorConfig>,
-    field?: ModelDefaultsSaveField,
-  ) => void,
+  stageDefaults: (patch: Partial<DefaultsDraft>, field?: ModelDefaultsSaveField) => void,
 ) {
+  function runtimePatch(model: string, pick?: ModelRuntimePick): Partial<DefaultsDraft> {
+    if (!pick) {
+      return {};
+    }
+    const runtimes = getDefaults().runtimes;
+    const prior = runtimes?.[model];
+    const previous = prior?.id ?? pick.base;
+    const choices = prior?.pickerRuntimes;
+    const pickerRuntimes =
+      previous !== pick.id && choices?.includes(pick.id) && !choices.includes(previous)
+        ? choices.map((id) => (id === pick.id ? previous : id))
+        : undefined;
+    const changed = { id: pick.id, ...(pickerRuntimes ? { pickerRuntimes } : {}) };
+    return {
+      runtimes: { ...runtimes, [model]: { ...prior, ...changed } },
+      runtimeEdit: { model, ...changed },
+    };
+  }
   return {
-    onPrimaryChange: (model: string) => {
+    onPrimaryChange: (model: string, runtime?: ModelRuntimePick) => {
       stageDefaults({
+        ...runtimePatch(model, runtime),
         primary: model,
         fallbacks: getDefaults().fallbacks.filter((fallback) => fallback !== model),
       });
     },
-    onFallbackChange: (model: string | null) => {
+    onFallbackChange: (model: string | null, runtime?: ModelRuntimePick) => {
       stageDefaults({
+        ...(model ? runtimePatch(model, runtime) : {}),
         fallbacks: replaceFirstFallback(getDefaults().fallbacks, model),
       });
     },
@@ -54,6 +72,15 @@ export function modelDefaultsActions(
       });
     },
     onDecisionChange: (model: string | null) => stageDefaults({ decisionModel: model }),
+    onSubagentChange: (model: string | null) => {
+      const current = getDefaults().subagentModel;
+      const fallbacks = typeof current === "object" ? current?.fallbacks : undefined;
+      stageDefaults({
+        subagentModel: fallbacks
+          ? { ...(model !== null ? { primary: model } : {}), fallbacks }
+          : model,
+      });
+    },
     onThinkingChange: (level: string) =>
       stageDefaults({ thinkingLevel: level, thinkingOverridden: true }, "thinking"),
     onThinkingReset: () =>
@@ -81,11 +108,6 @@ export function readModelBehaviorConfig(
   };
 }
 
-/**
- * Removing or reordering fallbacks shrinks a config array; the gateway's
- * destructive-array guard rejects such merge patches unless the exact path is
- * confirmed via replacePaths.
- */
 const DEFAULT_MODELS_REPLACE_PATHS = [
   "agents.defaults.model.fallbacks",
   "agents.defaults.utilityModel.fallbacks",
@@ -125,9 +147,10 @@ export function mergeProbeResults(cardId: string, results: ModelsProbeResult[]):
 }
 
 export type ModelProviderRowMessage = {
-  kind: "success" | "warning" | "error";
+  kind: "success" | "info" | "warning" | "error";
   text: string;
   warning?: string;
+  help?: { url: string; label: string };
 };
 
 export function modelProviderConfigBusy(context: ApplicationContext): boolean {
@@ -165,7 +188,6 @@ export function runModelProviderDefaultsMutation(
   },
 ): Promise<boolean | null> {
   const scope = gateway.capture();
-  // Global defaults remain editable when the configured roster is empty.
   if (
     !scope ||
     owner.busy ||
@@ -187,6 +209,18 @@ export function runModelProviderDefaultsMutation(
       raw: {
         agents: {
           defaults: {
+            ...(params.runtimeEdit
+              ? {
+                  models: {
+                    [params.runtimeEdit.model]: {
+                      agentRuntime: { id: params.runtimeEdit.id },
+                      ...(params.runtimeEdit.pickerRuntimes
+                        ? { pickerRuntimes: params.runtimeEdit.pickerRuntimes }
+                        : {}),
+                    },
+                  },
+                }
+              : {}),
             ...(params.primary
               ? {
                   model:
@@ -197,6 +231,9 @@ export function runModelProviderDefaultsMutation(
               : {}),
             utilityModel: modelSettingPatch(params.utilityModel),
             ...(params.decisionModel !== undefined ? { decisionModel: params.decisionModel } : {}),
+            ...(params.subagentModel !== undefined
+              ? { subagents: { model: modelSettingPatch(params.subagentModel) } }
+              : {}),
             thinkingDefault:
               params.thinkingOverridden && params.thinkingLevel ? params.thinkingLevel : null,
             fastModeDefault:
@@ -205,7 +242,12 @@ export function runModelProviderDefaultsMutation(
         },
       },
       note: t("modelProviders.notes.defaultModel"),
-      replacePaths: DEFAULT_MODELS_REPLACE_PATHS,
+      replacePaths: params.runtimeEdit?.pickerRuntimes
+        ? [
+            ...DEFAULT_MODELS_REPLACE_PATHS,
+            `agents.defaults.models.${params.runtimeEdit.model}.pickerRuntimes`,
+          ]
+        : DEFAULT_MODELS_REPLACE_PATHS,
     },
   );
 }
@@ -260,11 +302,6 @@ export async function modelProviderMutationWarnings(
   return warnings.length ? warnings.join(" ") : null;
 }
 
-/**
- * The config owner adopts the committed snapshot and reconciles application.
- * Saving ends at its acknowledgement, not at a second read or provider discovery.
- * Null keeps an undispatched or superseded draft; false reports a settled failure.
- */
 export async function runModelProviderConfigMutation(
   owner: ModelProviderConfigMutationOwner,
   params: ModelProviderConfigMutation,
@@ -285,7 +322,6 @@ export async function runModelProviderConfigMutation(
     if (!owner.isCurrentClient()) {
       return null;
     }
-    // No dispatched write or recorded failure leaves the caller's draft intact.
     if (!patched && !runtimeConfig.state.lastError) {
       return null;
     }
@@ -311,11 +347,6 @@ export async function runModelProviderConfigMutation(
   }
 }
 
-/**
- * Credential writes share config serialization and retain acknowledged success during refresh.
- * A saved key is then checked against its provider while the form stays busy, so the message
- * the user sees is the check's outcome rather than a save receipt for a key that doesn't work.
- */
 export async function runModelProviderApiKeyMutation(
   owner: ModelProviderConfigMutationOwner & {
     canMutate: () => boolean;
@@ -340,10 +371,11 @@ export async function runModelProviderApiKeyMutation(
           throw new Error(t("modelProviders.requestFailed"));
         }
         const target = { provider: params.provider, agentId: params.agentId };
-        const receipt = await client.request<{ warning?: string; profileId?: string }>(
-          "models.authSetApiKey",
-          { ...target, apiKey: params.apiKey },
-        );
+        const receipt = await client.request<{
+          warning?: string;
+          billingRouteWarnings?: string[];
+          profileId?: string;
+        }>("models.authSetApiKey", { ...target, apiKey: params.apiKey });
         invalidateModelAuthStatusRequests(client);
         return receipt;
       },
@@ -365,7 +397,8 @@ export async function runModelProviderApiKeyMutation(
       return { ok: false };
     }
     const message = checked ?? { kind: "success" as const, text: params.success };
-    const warnings = [message.warning, warning].filter(Boolean).join(" ");
+    const billing = result.value.billingRouteWarnings ?? [];
+    const warnings = [message.warning, warning, ...billing].filter(Boolean).join(" ");
     owner.setMessage({ ...message, ...(warnings ? { warning: warnings } : {}) });
     return { ok: true, warning, rejected: message.kind === "error" };
   } finally {

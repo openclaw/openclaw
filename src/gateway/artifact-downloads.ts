@@ -25,7 +25,6 @@ import {
 } from "./managed-image-thumbnail-cache.js";
 import type { GatewayClient } from "./server-methods/types.js";
 
-/** The RPC chooses and authorizes the resource; HTTP never accepts a replacement query. */
 export async function handleArtifactDownloadHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -84,22 +83,20 @@ export async function handleArtifactDownloadHttpRequest(
     });
     assertCurrent();
     if (thumbnail) {
-      // Lazy streams own their resources when opened. A preview must never open
-      // one as an implicit original-image fallback or buffer it without a bound.
       if (!prepared?.body || prepared.stream) {
         throw new Error("Artifact image preview bytes are unavailable");
       }
       const source = prepared.body;
       const width = normalizeChatImageRenditionWidth(url.searchParams.get("width"));
       const cacheKey = `${createHash("sha256").update(source).digest("hex")}\0${width}`;
-      // Preview failures are unavailable, never an implicit full-image download.
-      const bytes = new Uint8Array(
-        await resolveManagedImageThumbnail(cacheKey, () => encodeImageThumbnail(source, width)),
+      const image = await resolveManagedImageThumbnail(cacheKey, () =>
+        encodeImageThumbnail(source, width),
       );
+      const bytes = new Uint8Array(image.data);
       prepared.artifact = {
         ...prepared.artifact,
-        mimeType: "image/webp",
-        title: `${prepared.artifact.title}-preview.webp`,
+        mimeType: image.mimeType,
+        title: `${prepared.artifact.title}-preview${image.extension}`,
       };
       const response = resolveByteResponse({
         file: { size: bytes.byteLength },
@@ -140,7 +137,6 @@ export async function handleArtifactDownloadHttpRequest(
       ? mime
       : "application/octet-stream";
   res.setHeader("content-type", contentType);
-  // Transcript content can contain active HTML or SVG. Never grant it the Gateway origin.
   res.setHeader("content-disposition", buildAssistantMediaContentDisposition(artifact.title));
   res.setHeader("content-security-policy", "default-src 'none'; sandbox");
   res.setHeader("x-content-type-options", "nosniff");
@@ -155,7 +151,6 @@ export async function handleArtifactDownloadHttpRequest(
       assertGrantCurrent = retained.assertCurrent;
       await pipeline(
         async function* (options) {
-          // pipeline supplies its cancellation signal to function sources.
           const signal = options!.signal!;
           for await (const chunk of stream(signal)) {
             signal.throwIfAborted();
@@ -167,8 +162,6 @@ export async function handleArtifactDownloadHttpRequest(
         { signal: client.connectionSignal },
       );
     } catch {
-      // Headers may already be delivered. A truncated transfer must fail, not
-      // acquire a successful end marker or a second HTTP response.
       res.destroy();
     } finally {
       retained?.release();

@@ -11,11 +11,10 @@ import type { SlackMonitorContext } from "../context.js";
 import type { SlackEventScope } from "../event-scope.js";
 
 export type SlackMessageSourceOptions = {
-  source: "message" | "app_mention";
+  source: "message" | "app_mention" | "block_action";
   wasMentioned?: boolean;
   relayIdentity?: SlackSendIdentity;
   senderAuthentication?: "verified" | "asserted";
-  /** Non-serializable listener scope for a validated enterprise event. */
   eventScope?: SlackEventScope;
 };
 

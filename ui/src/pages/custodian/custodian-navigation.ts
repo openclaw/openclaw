@@ -18,18 +18,12 @@ export function navigateFromCustodianSetup(
   inferenceState: CustodianConfiguredInferenceState,
 ): void {
   if (destination === "chat" && inferenceState === "utility") {
-    context?.navigate("model-setup", { search: "?firstRun=1" });
+    context?.navigate("model-providers", { search: "?firstRun=1" });
   } else {
     context?.navigate(destination);
   }
 }
 
-/**
- * Route an `open-agent` reply to the destination agent chat. Resolves the
- * target session (refreshing the roster for an explicit agent), navigates to
- * it, focuses its composer, and closes the Ask OpenClaw dock when present.
- * Returns "stale" when the store's request context moved on mid-refresh.
- */
 export async function performCustodianAgentHandoff(params: {
   context: ApplicationContext;
   agentId?: string;

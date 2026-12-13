@@ -84,7 +84,6 @@ it.each([false, true])(
           markdown: "First",
           plan: [{ step: "Persist", status: "in_progress" }],
         });
-        // First-use DDL may invalidate receipts; warm card-only mutations must not.
         const sessionToken = () =>
           readSqliteDatabaseScopedWriteToken(db, [sessionKey, "agent:main:unrelated"]);
         const before = sessionToken();
@@ -143,14 +142,12 @@ it("settles card discovery cleanup while history waits for the same database wri
     const statusRequested = createDeferredCore();
     const releaseOnFailure = createDeferredCore<boolean>();
     let status: Promise<boolean> | undefined;
-    // Start outside the card's write admission so the host publication must queue behind it.
     const history = (async () => {
       await committed.promise;
       return withSessionHistoryWorkerDatabase(mainTarget, (owner) =>
         owner.searchTranscripts({ agentId: "main", query: "concurrent" }, () => {
           status = readSessionTranscriptIndexStatus(mainTarget, owner.assertCurrent);
           statusRequested.resolve();
-          // Test cancellation releases the reader before joining the actual admitted write.
           return Promise.race([status, releaseOnFailure.promise]);
         }),
       );
@@ -236,5 +233,31 @@ it("never replays a lost committed reply", async () => {
       revision: 2,
       markdown: "Committed once",
     });
+  });
+});
+
+it("checks caller authority once per progress-card owner assertion", async () => {
+  await withCardSession(false, async () => {
+    const current = vi.fn();
+    const open = publications.openOpenClawAgentSqliteWorkerStore;
+    let observed = false;
+    vi.spyOn(publications, "openOpenClawAgentSqliteWorkerStore").mockImplementation(
+      async (...args) => {
+        const worker = await open(...args);
+        const execute = worker.execute.bind(worker);
+        worker.execute = (command, assertCurrent, options) => {
+          const before = current.mock.calls.length;
+          assertCurrent();
+          expect(current.mock.calls.length - before).toBe(1);
+          observed = true;
+          return execute(command, assertCurrent, options);
+        };
+        return worker;
+      },
+    );
+    expect(await put({ markdown: "Once", assertCurrent: current })).toMatchObject({
+      card: { revision: 1, markdown: "Once" },
+    });
+    expect(observed).toBe(true);
   });
 });

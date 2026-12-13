@@ -416,8 +416,6 @@ describe("runDoctorLintCli", () => {
       ],
     });
     expect(payload.findings[0].message).toContain("Codex plugin is disabled by config");
-    // Explicit plugins.entries.codex.enabled=false blocks auto-repair, so the
-    // hint names the manual action instead of promising doctor --fix.
     expect(payload.findings[0].fixHint).toContain("Enable plugins.entries.codex");
   });
 
@@ -448,7 +446,7 @@ describe("runDoctorLintCli", () => {
   });
 
   it.each([false, true])(
-    "runs post-plugin readiness against an isolated state snapshot (inline inspections: %s)",
+    "runs post-plugin readiness on an isolated snapshot without plugin gates (inline inspections: %s)",
     async (includeOptionalInspections) => {
       const config = {
         ...semanticConfig,
@@ -505,18 +503,9 @@ describe("runDoctorLintCli", () => {
           severityMin: "error",
           includeAllChecks: includeOptionalInspections,
         }),
-      ).resolves.toBe(1);
+      ).resolves.toBe(0);
       const report = outputReport();
-      expect(report).toMatchObject({
-        ok: false,
-        findings: [
-          {
-            checkId: MEMORY_CHECK_ID,
-            severity: "error",
-            requirement: "managed-llama-cpp-setup",
-          },
-        ],
-      });
+      expect(report).toMatchObject({ ok: true, findings: [] });
       expect(inspectOptionalDiagnostic).toHaveBeenCalledTimes(includeOptionalInspections ? 1 : 0);
       const inspectionWarnings = (report.warnings ?? []).filter(
         (finding: { checkId: string }) => finding.checkId === "core/doctor/deferred-inspection",

@@ -162,7 +162,6 @@ describe("plugin read_only policy", () => {
     f.setNativeTools({ search: { approval_mode: "prompt" } });
     f.setRuntime({
       "documents_01234567.search": runtimeTool("search", true, "search"),
-      // Codex falls back to title when the raw name has no entry.
       "documents.trash": runtimeTool("trash", false, "documents_01234567.search"),
       "documents.new_tool": runtimeTool("new_tool", true, "search"),
     });
@@ -201,7 +200,6 @@ describe("plugin read_only policy", () => {
       f.setTools([tool("browse", true, { title: "Browse" })]);
       f.setNativeTools(native);
       const result = await f.build();
-      // Exercise serialized binding storage, not only an in-memory clone.
       const serialized = JSON.stringify(result.policyContext);
       const restored = readPluginAppPolicyContext(JSON.parse(serialized));
       for (const patch of [

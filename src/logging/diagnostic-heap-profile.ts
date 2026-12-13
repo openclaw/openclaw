@@ -5,15 +5,20 @@ import type { DiagnosticsHeapProfileParams } from "../../packages/gateway-protoc
 import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { observeRuntimeProfileCapability } from "../infra/runtime-capabilities.js";
 import {
+  reserveDiagnosticProfileFile,
+  settleDiagnosticProfileFile,
+  writeDiagnosticProfileParts,
+} from "./diagnostic-profile-file.js";
+import {
   captureDiagnosticProfile,
   createInspectorProfileCapture,
   DIAGNOSTIC_PROFILE_MAX_BYTES,
+  ProfileFailure,
   sanitizeDiagnosticProfileFrame,
 } from "./diagnostic-profile.js";
 
 const SUMMARY_STACK_DEPTH = 32;
 
-// Node's inspector declarations omit these fields from the current V8 protocol.
 type SamplingNode = Omit<HeapProfiler.SamplingHeapProfileNode, "children"> & {
   id: number;
   children: SamplingNode[];
@@ -49,7 +54,35 @@ type HeapProfileResult = Metadata & {
   unattributedSampleCount: number;
   unattributedSampleBytes: number;
   truncated: boolean;
-} & ({ profile: SamplingProfile } | { summary: AllocationSummary[] });
+} & (
+    | { profile: SamplingProfile }
+    | { summary: AllocationSummary[]; path?: string; sizeBytes?: number }
+  );
+
+function* heapProfileParts(profile: SamplingProfile): Generator<string> {
+  yield '{"head":';
+  const pending: (SamplingNode | string)[] = [profile.head];
+  while (pending.length) {
+    const entry = pending.pop()!;
+    if (typeof entry === "string") {
+      yield entry;
+      continue;
+    }
+    yield `{"id":${entry.id},"callFrame":${JSON.stringify(entry.callFrame)},"selfSize":${entry.selfSize},"children":[`;
+    pending.push("]}");
+    for (let index = entry.children.length - 1; index >= 0; index--) {
+      pending.push(entry.children[index]!);
+      if (index > 0) {
+        pending.push(",");
+      }
+    }
+  }
+  yield ',"samples":[';
+  for (let index = 0; index < profile.samples.length; index += 1024) {
+    yield `${index ? "," : ""}${JSON.stringify(profile.samples.slice(index, index + 1024)).slice(1, -1)}`;
+  }
+  yield "]}";
+}
 
 async function sortAllocationSummaries(groups: Iterable<AllocationSummary>) {
   const compare = (a: AllocationSummary, b: AllocationSummary) =>
@@ -67,7 +100,6 @@ async function sortAllocationSummaries(groups: Iterable<AllocationSummary>) {
   if (batch.length) {
     runs.push(batch.toSorted(compare));
   }
-  // Stable merges preserve the original insertion order for equal-sized stacks.
   while (runs.length > 1) {
     const mergedRuns: AllocationSummary[][] = [];
     for (let index = 0; index < runs.length; index += 2) {
@@ -101,6 +133,7 @@ export async function sanitizeDiagnosticHeapProfile(
   profile: SamplingProfile,
   packageRoot: string | null,
   metadata: Metadata,
+  persistOverflow?: (profile: SamplingProfile) => Promise<{ path: string; sizeBytes: number }>,
 ): Promise<HeapProfileResult> {
   const samples = profile.samples;
   type Row = {
@@ -116,7 +149,6 @@ export async function sanitizeDiagnosticHeapProfile(
   const rows = new Map<number, Row>();
   const pending: Array<{ source: SamplingNode; parent?: Row }> = [{ source: profile.head }];
   let redactedNodeCount = 0;
-  // Bound uninterrupted work without cloning the raw profile into another isolate.
   let work = 0;
   for (const { source, parent } of pending) {
     if (++work % 1024 === 0) {
@@ -156,8 +188,6 @@ export async function sanitizeDiagnosticHeapProfile(
     }
     const row = rows.get(sample.nodeId);
     if (!row) {
-      // V8 can sample profile construction after a call site was translated.
-      // Preserve native tree sizes and report the missing attribution separately.
       unattributedSampleCount++;
       unattributedSampleBytes += sample.size;
       continue;
@@ -190,9 +220,8 @@ export async function sanitizeDiagnosticHeapProfile(
   if (boundedJsonUtf8Bytes(raw, DIAGNOSTIC_PROFILE_MAX_BYTES).complete) {
     return raw;
   }
+  const artifact = await persistOverflow?.(raw.profile);
 
-  // Collapse repeated leaf-first call stacks, retaining bounded owner context per entry.
-  // Intern exact sanitized frames so each stack key need not repeat their JSON.
   const frameIds = new Map<string, number>();
   const groups = new Map<string, AllocationSummary>();
   const stackIds: (string | number)[] = [];
@@ -216,7 +245,6 @@ export async function sanitizeDiagnosticHeapProfile(
     const selfBytes = row.node.selfSize;
     row.app = row.node.callFrame.url.startsWith("openclaw:") ? row : row.parent?.app;
     row.owner = row.parent?.owner ?? row.app;
-    // Reuse the preceding cycle's endpoint instead of rescanning recursive ancestors.
     let previous = row.parent;
     for (
       let width = 1;
@@ -266,7 +294,6 @@ export async function sanitizeDiagnosticHeapProfile(
       cursor = next;
     }
     if (cursor) {
-      // Reserve two slots for the closest omitted app frame and its outer owner.
       const nearest = stackRows[SUMMARY_STACK_DEPTH - 3]!.app;
       const tail = nearest ? (nearest === row.owner ? [nearest] : [nearest, row.owner!]) : [];
       stackRows.length = repetitions.length = stackIds.length = SUMMARY_STACK_DEPTH - 3;
@@ -304,7 +331,7 @@ export async function sanitizeDiagnosticHeapProfile(
   frameIds.clear();
   stackRows.length = 0;
   ordered.length = 0;
-  const result: HeapProfileResult = { ...common, truncated: true, summary: [] };
+  const result: HeapProfileResult = { ...common, ...artifact, truncated: true, summary: [] };
   let bytes = Buffer.byteLength(JSON.stringify(result));
   for (const row of await sortAllocationSummaries(groups.values())) {
     if (++work % 1024 === 0) {
@@ -320,8 +347,7 @@ export async function sanitizeDiagnosticHeapProfile(
   return result;
 }
 
-/** Samples allocations in the main isolate without a snapshot or disk output. */
-export function captureDiagnosticHeapProfile(
+export async function captureDiagnosticHeapProfile(
   options: DiagnosticsHeapProfileParams & {
     signal: AbortSignal;
     hasAuthority: () => boolean;
@@ -338,10 +364,29 @@ export function captureDiagnosticHeapProfile(
     collectionOptions.includeObjectsCollectedByMajorGC ||
     collectionOptions.includeObjectsCollectedByMinorGC
       ? 30_000
-      : 900_000;
+      : 7_200_000;
   const requestedDurationMs = options.durationMs ?? 5_000;
   const durationMs = Math.min(maxDurationMs, Math.max(1, requestedDurationMs));
-  return observeRuntimeProfileCapability(
+  let artifact: Awaited<ReturnType<typeof reserveDiagnosticProfileFile>> | undefined;
+  const assertActive = () => {
+    if (options.signal.aborted || !options.hasAuthority()) {
+      throw new ProfileFailure("cancelled");
+    }
+  };
+  const persistOverflow = async (profile: SamplingProfile) => {
+    try {
+      artifact = await reserveDiagnosticProfileFile("heap-profile", assertActive);
+      const sizeBytes = await writeDiagnosticProfileParts(
+        artifact,
+        heapProfileParts(profile),
+        assertActive,
+      );
+      return { path: artifact.path, sizeBytes };
+    } catch (error) {
+      throw error instanceof ProfileFailure ? error : new ProfileFailure("capture-failed");
+    }
+  };
+  const outcome = await observeRuntimeProfileCapability(
     "heapSampling",
     captureDiagnosticProfile({
       signal: options.signal,
@@ -359,27 +404,33 @@ export function captureDiagnosticHeapProfile(
           disable: (session) => session.post("HeapProfiler.disable"),
         }),
       sanitize: (profile, packageRoot, measurement) =>
-        // SAFETY: The native protocol includes IDs and samples omitted by Node's declarations.
-        sanitizeDiagnosticHeapProfile(profile as SamplingProfile, packageRoot, {
-          durationMs: measurement.durationMs,
-          requestedDurationMs,
-          effectiveDurationMs: durationMs,
-          actualDurationMs: measurement.durationMs,
-          durationLimitReason:
-            requestedDurationMs <= maxDurationMs
-              ? null
-              : maxDurationMs === 30_000
-                ? "collected-samples"
-                : "maximum-duration",
-          samplingIntervalBytes,
-          ...collectionOptions,
-          heapUsedBefore: measurement.before.heapUsed,
-          heapUsedAfter: measurement.after.heapUsed,
-          heapSpacesBefore: measurement.before.heapSpaces,
-          heapSpacesAfter: measurement.after.heapSpaces,
-          rssBefore: measurement.before.rss,
-          rssAfter: measurement.after.rss,
-        }),
+        sanitizeDiagnosticHeapProfile(
+          // SAFETY: The native protocol includes IDs and samples omitted by Node's declarations.
+          profile as SamplingProfile,
+          packageRoot,
+          {
+            durationMs: measurement.durationMs,
+            requestedDurationMs,
+            effectiveDurationMs: durationMs,
+            actualDurationMs: measurement.durationMs,
+            durationLimitReason:
+              requestedDurationMs <= maxDurationMs
+                ? null
+                : maxDurationMs === 30_000
+                  ? "collected-samples"
+                  : "maximum-duration",
+            samplingIntervalBytes,
+            ...collectionOptions,
+            heapUsedBefore: measurement.before.heapUsed,
+            heapUsedAfter: measurement.after.heapUsed,
+            heapSpacesBefore: measurement.before.heapSpaces,
+            heapSpacesAfter: measurement.after.heapSpaces,
+            rssBefore: measurement.before.rss,
+            rssAfter: measurement.after.rss,
+          },
+          persistOverflow,
+        ),
     }),
   );
+  return settleDiagnosticProfileFile(artifact, outcome);
 }

@@ -188,7 +188,7 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
             ...config.agents,
             defaults: {
               ...config.agents?.defaults,
-              compaction: { mode: "default", memoryFlush: { enabled: false } },
+              compaction: { memoryFlush: { enabled: false } },
             },
           },
         };

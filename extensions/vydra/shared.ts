@@ -128,6 +128,7 @@ export async function downloadVydraAsset(params: {
   url: string;
   kind: VydraMediaKind;
   timeoutMs?: ProviderOperationTimeoutMs;
+  signal?: AbortSignal;
   maxBytes: number;
   requestPolicy: VydraRequestPolicy;
 }): Promise<{ buffer: Buffer; mimeType: string; fileName: string }> {
@@ -143,7 +144,6 @@ export async function downloadVydraAsset(params: {
     defaultTimeoutMs: timeoutMs,
   });
   const policy = params.requestPolicy;
-  // Never send provider credentials to cross-origin result URLs.
   const headers =
     URL.parse(params.url)?.origin === policy.headerOrigin ? policy.headers : undefined;
   const ssrfPolicy = policy.allowPrivateNetwork
@@ -153,6 +153,7 @@ export async function downloadVydraAsset(params: {
     params.url,
     {
       method: "GET",
+      signal: params.signal,
       ...(headers ? { headers } : {}),
     },
     resolveTimeoutMs(),
@@ -191,7 +192,6 @@ export async function downloadVydraAsset(params: {
       fileName: `${params.kind}-1.${extension}`,
     };
   } catch (error) {
-    // The request timer can fire before wall-clock time reaches the operation deadline.
     if (error instanceof Error && error.name === "TimeoutError") {
       throw createProviderOperationTimeoutError(deadline);
     }
@@ -210,6 +210,7 @@ export async function runVydraGeneration(params: {
   kind: Extract<VydraMediaKind, "image" | "video">;
   model: string;
   ssrfPolicy?: SsrFPolicy;
+  signal?: AbortSignal;
   timeoutMs?: number;
 }): Promise<{
   asset: { buffer: Buffer; mimeType: string; fileName: string };
@@ -251,6 +252,7 @@ export async function runVydraGeneration(params: {
     url: `${baseUrl}/models/${params.model}`,
     headers: requestPolicy.headers,
     body: params.body,
+    signal: params.signal,
     timeoutMs,
     fetchFn,
     allowPrivateNetwork: requestPolicy.allowPrivateNetwork,
@@ -272,6 +274,7 @@ export async function runVydraGeneration(params: {
     }
     completedPayload = await pollProviderOperationJson<unknown>({
       url: `${baseUrl}/jobs/${jobId}`,
+      signal: params.signal,
       headers: requestPolicy.headers,
       deadline:
         deadline ??
@@ -304,6 +307,7 @@ export async function runVydraGeneration(params: {
   }
   const asset = await downloadVydraAsset({
     url: resultUrl,
+    signal: params.signal,
     kind: params.kind,
     timeoutMs: deadline
       ? createProviderOperationTimeoutResolver({

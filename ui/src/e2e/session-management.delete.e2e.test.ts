@@ -41,7 +41,6 @@ suite.define(() => {
       const row = page.locator(`.sidebar-recent-session[data-session-key="${plain.key}"]`);
       await toggle.waitFor();
       const toggleBox = (await toggle.boundingBox())!;
-      // Rows without children use the disclosure's edge slot instead of reserving it empty.
       const titleBox = (await row.locator(".sidebar-recent-session__text").boundingBox())!;
       expect.soft(titleBox.x + titleBox.width).toBeGreaterThan(toggleBox.x);
       await row.hover();
@@ -251,7 +250,6 @@ suite.define(() => {
               if (receipt && receipt.status !== "not-found") {
                 throw new Error("confirmed deletion did not leave a durable retirement fence");
               }
-              // New edits must advance the retirement fence even when it leads the wall clock.
               const revision = postConfirmed
                 ? Math.max(Date.now(), (receipt?.revision ?? 0) + 1)
                 : Date.now();
@@ -341,7 +339,6 @@ suite.define(() => {
     suite.withPage(desktopOptions, async ({ page }) => {
       const key = "agent:main:research";
       const nativeDialogs: string[] = [];
-      // Native dialogs must not be required by bridge-less WebViews.
       page.on("dialog", (dialog) => {
         nativeDialogs.push(dialog.message());
         void dialog.dismiss();
@@ -365,6 +362,7 @@ suite.define(() => {
       await ui.menuItem(page, "Advanced").click();
       await ui.menuItem(page.locator("openclaw-session-menu"), "Delete…", false).click();
       const confirmation = await support.waitForConfirmModal(page);
+      await support.captureUiProof(suite, page, "delete-confirmation.png", confirmation);
       await gateway.deferNext("sessions.delete");
       await ui.button(confirmation, "Delete").evaluate((control) => {
         if (!(control instanceof HTMLButtonElement)) {
@@ -387,5 +385,39 @@ suite.define(() => {
       expect(await error.textContent()).not.toContain("GatewayRequestError");
       await ui.visible(row);
       expect(nativeDialogs).toEqual([]);
+      if (support.captureUiProofEnabled) {
+        const modules = await page.evaluateHandle<{
+          dialog: typeof import("../components/confirm-dialog.ts");
+          copy: typeof import("../lib/sessions/session-delete-confirmation.ts");
+          i18n: typeof import("../i18n/index.ts");
+        }>(
+          '(async () => ({ dialog: await import("/src/components/confirm-dialog.ts"), copy: await import("/src/lib/sessions/session-delete-confirmation.ts"), i18n: await import("/src/i18n/index.ts") }))()',
+        );
+        for (const incognitoOnly of [true, false]) {
+          await modules.evaluate(({ dialog, copy, i18n }, only) => {
+            const sessions = [{ key: "agent:main:dashboard:incognito-private", incognito: true }];
+            if (!only) {
+              sessions.push({ key: "agent:main:research", incognito: false });
+            }
+            void dialog.showConfirmDialog({
+              title: only
+                ? i18n.t("sessionsView.deleteSessionTitle", { session: "Private notes" })
+                : i18n.t("sessionsView.deleteSessionsTitle", { count: "2" }),
+              message: copy.sessionDeleteConfirmationMessage(sessions),
+              confirmLabel: i18n.t("common.delete"),
+              danger: true,
+            });
+          }, incognitoOnly);
+          const modal = await support.waitForConfirmModal(page);
+          await support.captureUiProof(
+            suite,
+            page,
+            incognitoOnly ? "incognito-confirmation.png" : "mixed-confirmation.png",
+            modal,
+          );
+          await ui.button(modal, "Cancel").click();
+        }
+        await modules.dispose();
+      }
     }));
 });

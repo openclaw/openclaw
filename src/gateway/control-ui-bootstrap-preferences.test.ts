@@ -25,7 +25,6 @@ it("includes only the viewer's presentation data and redacts MCP credentials", a
   using jsonSchema = vi.spyOn(OpenClawSchema, "toJSONSchema");
   const config: OpenClawConfig = {
     ui: { prefs: { locale: "de" } },
-    gateway: { controlUi: { experimental: { templates: true } } },
     tts: {
       provider: "openai",
       maxTextLength: 1234,
@@ -43,7 +42,7 @@ it("includes only the viewer's presentation data and redacts MCP credentials", a
     mcp: {
       servers: {
         fixture: {
-          url: "https://example.test/mcp?api_key=synthetic-mcp-secret",
+          url: "https://example.test/synthetic-path-secret/mcp",
           headers: { Authorization: "synthetic-header-secret" },
           env: { TOKEN: "synthetic-env-secret" },
         },
@@ -63,20 +62,19 @@ it("includes only the viewer's presentation data and redacts MCP credentials", a
       ui: { prefs: { locale: "de" } },
       gateway: { controlUi: { experimental: { templates: true } } },
       tts: { maxTextLength: 1234 },
+      mcp: { servers: { fixture: { url: "https://example.test" } } },
     },
     entries: {
       "ui.themeMode": "light",
-      "ui.personalSessionGroups": [
-        { id: "focus", label: "Focus", sessionKeys: ["agent:main:work"] },
-      ],
     },
   });
+  expect(bootstrap?.entries).not.toHaveProperty(["ui.personalSessionGroups"]);
   expect(getCanonicalUserPreferences).toHaveBeenCalledWith(
     "synthetic-viewer",
     expect.arrayContaining(["ui.themeMode", "ui.railShortcuts"]),
   );
   expect(JSON.stringify(bootstrap)).not.toMatch(
-    /synthetic-(provider|mcp|header|env|speech)-secret/,
+    /synthetic-(provider|path|header|env|speech)-secret/,
   );
   expect(jsonSchema).not.toHaveBeenCalled();
   const reader = await prepareControlUiBootstrapPreferences(config, {

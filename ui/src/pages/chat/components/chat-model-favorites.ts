@@ -15,7 +15,6 @@ registerEnglishCatalog(registerModelFavoritesEnglish);
 type FavoriteSnapshot = { keys: readonly string[]; raw: unknown; ready: boolean; error?: string };
 const empty: FavoriteSnapshot = { keys: [], raw: null, ready: false };
 
-/** Membership lives in users.prefs; this picker only presents its scoped read and write outcome. */
 export function createChatModelFavoritesScope(sessionKey: () => string) {
   const context = useOptionalApplication();
   const gateway = context && projectGateway(context.gateway);
@@ -80,8 +79,6 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
         if (raw !== null && (!Array.isArray(raw) || !raw.every((key) => typeof key === "string"))) {
           return { ...empty, error: unavailable };
         }
-        // Older preferences included the runtime. Preserve raw for compare-and-set;
-        // reading only projects membership and never migrates storage on its own.
         const keys = [
           ...new Set(
             (raw ?? []).map((entry: string) => {
@@ -90,9 +87,7 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
                 if (Array.isArray(parsed) && typeof parsed[0] === "string") {
                   return parsed[0];
                 }
-              } catch {
-                // Plain model refs are already the canonical identity.
-              }
+              } catch {}
               return entry;
             }),
           ),
@@ -116,17 +111,20 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
     },
     { loadingValue: undefined },
   );
-  async function toggle(key: string) {
-    const target = scope();
+  async function saveOrder(
+    target: ReturnType<typeof scope>,
+    update: (keys: readonly string[]) => readonly string[],
+  ) {
     const observed = snapshot();
     if (!target || !current(target) || !observed.ready || inFlight === target) {
       return;
     }
+    const nextKeys = update(observed.keys);
+    if (nextKeys === observed.keys) {
+      return;
+    }
     inFlight = target;
     setPendingScope(target);
-    const nextKeys = observed.keys.includes(key)
-      ? observed.keys.filter((entry) => entry !== key)
-      : [...observed.keys, key];
     try {
       const result = await saveUserPreferences(target.client, {
         entries: { [target.key]: nextKeys.length ? nextKeys : null },
@@ -150,6 +148,12 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
       }
     }
   }
+  function change(update: (keys: readonly string[]) => readonly string[]) {
+    const target = scope();
+    const result = saveOrder(target, update);
+    void result.catch(() => {});
+    setAttempt({ scope: target, result });
+  }
   onSettled(() => {
     const stop = context?.gateway.subscribeEvents((event) => {
       if (event.event !== "users.prefs.changed") {
@@ -157,7 +161,6 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
       }
       const payload = asOptionalRecord(event.payload);
       const target = scope();
-      // Delivery is already scoped to the authenticated profile and its aliases.
       if (target && Array.isArray(payload?.keys) && payload.keys.includes(target.key)) {
         invalidateUserPreferences(target.client);
         void refresh(snapshot);
@@ -176,10 +179,26 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
     available: () => Boolean(scope()),
     disabled: () => saving() || !snapshot().ready || !scope() || !current(scope()!),
     toggle(key: string) {
-      const target = scope();
-      const result = toggle(key);
-      void result.catch(() => {});
-      setAttempt({ scope: target, result });
+      change((keys) =>
+        keys.includes(key) ? keys.filter((entry) => entry !== key) : [...keys, key],
+      );
+    },
+    move(key: string, destination: string, side: "before" | "after") {
+      change((keys) => {
+        const from = keys.indexOf(key);
+        const to = keys.indexOf(destination);
+        if (from < 0 || to < 0 || from === to) {
+          return keys;
+        }
+        const index = to - Number(from < to) + Number(side === "after");
+        if (index === from) {
+          return keys;
+        }
+        const next = [...keys];
+        next.splice(from, 1);
+        next.splice(index, 0, key);
+        return next;
+      });
     },
     retry() {
       const target = scope();
@@ -191,7 +210,6 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
   };
 }
 
-/** Presentation order and the remembered tab are fixed until dismissal; membership and save outcomes stay live. */
 export function createChatModelFavoritesOpening(
   favorites: ReturnType<typeof createChatModelFavorites>,
   readScope: ReturnType<typeof createChatModelFavoritesScope>["scope"],

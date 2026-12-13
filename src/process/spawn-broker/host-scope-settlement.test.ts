@@ -94,6 +94,10 @@ function brokerFixture(ready = true) {
     },
   );
   Object.defineProperties(worker, {
+    stdin: { value: null },
+    stdout: { value: null },
+    stderr: { value: null },
+    stdio: { value: [null, null, null, null] },
     pid: { value: 41001 },
     connected: { get: () => connected },
     exitCode: { get: () => (exited ? 0 : null) },
@@ -199,12 +203,10 @@ describe("broker host scope settlement", () => {
       }
       if (failure.disconnect) {
         fixture.worker.emit("disconnect");
-        // Cancel the restart timer; native cleanup is mocked.
         await fixture.host.close();
       } else {
         const refusal = new SpawnBrokerError("Spawn broker request capacity exceeded");
         if (failure.result) {
-          // Failed admission sends a result before the error, without ownership.
           fixture.receive({
             type: "execa-result",
             id,

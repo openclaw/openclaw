@@ -13,6 +13,7 @@ import {
 } from "../agents/agent-scope.js";
 import { resolveConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
 import { isConversationToolAllowed } from "../agents/conversation-tool-policy-pipeline.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { resolveRunEntryCliRuntime } from "../agents/embedded-agent-runner/run-entry-runtime.js";
 import { resolveExecDefaults } from "../agents/exec-defaults.js";
 import { hasUnrestrictedGatewayExecution } from "../agents/execution-authority.js";
@@ -80,12 +81,6 @@ import {
 import type { GatewayAgentRow, SessionListModelCatalog } from "./session-utils.types.js";
 import { projectWorkerPlacementAgentRuntime } from "./worker-environments/placement-session-runtime.js";
 
-/**
- * Returns the owning agent id if the session key belongs to an agent that is no
- * longer present in config (deleted). Returns null for non-agent legacy/global
- * keys, confirmed ACP runtime session keys, or when the owning agent still
- * exists (#65524).
- */
 export function resolveDeletedAgentIdFromSessionKey(
   cfg: OpenClawConfig,
   sessionKey: string,
@@ -100,9 +95,6 @@ export function resolveDeletedAgentIdFromSessionKey(
     return null;
   }
   if (isAcpSessionKey(sessionKey) && !parsed.rest.startsWith("acp:binding:")) {
-    // Free ACP runtime keys use agent:<harnessId>:acp:<uuid>, but key shape is
-    // not proof: ACP bridge sessions can use ACP-shaped keys without SessionAcpMeta.
-    // Configured acp:binding keys stay owner-scoped even when ACP metadata exists.
     if (acpMeta) {
       return null;
     }
@@ -129,8 +121,6 @@ export function prepareDeletedAgentSessionCheck(params: {
     normalizeOptionalString(params.acpMetadataSessionKey) ?? params.sessionKey,
     params.sessionKey,
   ]);
-  // The reader captures physical shared-state identity before yielding and binds
-  // both canonical and legacy keys to the selected session lifecycle.
   params.assertCurrent?.();
   return readAcpSessionMetaForEntries({
     cfg: params.cfg,
@@ -206,7 +196,6 @@ export async function loadGatewaySessionEntryReadOnlyAsync(
   return loadGatewaySessionEntryReadOnlyInWorker({ cfg, key: sessionKey, ...opts, readOnly: true });
 }
 
-/** Consume exact row facts synchronously while their physical worker owners remain retained. */
 export async function withGatewaySessionEntry<T>(
   sessionKey: string,
   opts:
@@ -271,7 +260,6 @@ export async function withQualifiedGatewaySessionEntry<T>(params: {
     },
     consume: (target, membership, assertSourceCurrent) => {
       const canonicalMatch = findCanonicalStoreMatch(target.store, target.storeKeys);
-      // Qualification retains the selected store key even before its row exists.
       const storeKey = canonicalMatch?.key ?? params.target.storeKey;
       const assertCurrent = () => {
         assertSourceCurrent();
@@ -345,9 +333,7 @@ function resolveGatewayAgentModel(
   agentId: string,
   resolvedModel: ReturnType<typeof resolveDefaultModelForAgent>,
 ): NonNullable<GatewayAgentRow["model"]> {
-  // Agent rows expose model identity to clients; credential-profile binding stays in
-  // canonical config and is consumed only by execution-time model selection.
-  const primary = `${resolvedModel.provider}/${resolvedModel.model}`;
+  const primary = resolvedModel && `${resolvedModel.provider}/${resolvedModel.model}`;
   const utilityOnly =
     !resolveConfiguredPrimaryModelForAgent({ cfg, agentId }) &&
     readUtilityModelSetting(cfg, agentId).kind === "explicit";
@@ -360,7 +346,7 @@ function resolveGatewayAgentModel(
     normalizeLowercaseStringOrEmpty,
   );
   return {
-    ...(utilityOnly ? {} : { primary }),
+    ...(utilityOnly || !primary ? {} : { primary }),
     ...(fallbacks.length > 0 ? { fallbacks } : {}),
   };
 }
@@ -370,8 +356,6 @@ function resolvedPermissionLabel(
 ): GatewayAgentRow["defaultPermissionMode"] {
   const { mode } = policy;
   const canonical = resolveExecPolicyForMode(mode);
-  // Display resolved posture, never authorization. Allowlist has no matching
-  // session mode; lossy security/ask pairs must also remain unlabeled.
   return mode !== "allowlist" &&
     policy.security === canonical.security &&
     policy.ask === canonical.ask
@@ -382,7 +366,7 @@ function resolvedPermissionLabel(
 function resolveAgentDefaultPermissionLabel(params: {
   cfg: OpenClawConfig;
   agentId: string;
-  model: ReturnType<typeof resolveDefaultModelForAgent>;
+  model: NonNullable<ReturnType<typeof resolveDefaultModelForAgent>>;
   execApprovals: ExecApprovalsFile;
 }): GatewayAgentRow["defaultPermissionMode"] {
   const { cfg, agentId, model } = params;
@@ -428,17 +412,12 @@ function resolveAgentDefaultPermissionLabel(params: {
       provider: model.provider,
       modelId: model.model,
     });
-    // Plugin and CLI execution can replace Gateway tools with native behavior.
-    // Selection alone cannot prove their effective unrestricted command policy.
     if (!runtime.builtIn || runtime.selectedReason === "cli_runtime_passthrough_openclaw") {
       return undefined;
     }
   } catch {
-    // An unavailable or unsupported runtime cannot establish a default grant.
     return undefined;
   }
-  // Agent defaults have no session lineage. The runtime separately binds the
-  // actual callable surface and current authority for the requesting turn.
   const capabilityProfile = resolveConversationCapabilityProfile({
     config: cfg,
     agentId,
@@ -464,7 +443,6 @@ export async function listAgentsForGateway(
     modelCatalogByAgentId?: SessionListModelCatalog;
     includeSystem?: boolean;
     httpAvatarBasePath?: string;
-    /** Limit enrichment while retaining the Gateway's canonical routing metadata. */
     agentIds?: ReadonlySet<string>;
   },
 ): Promise<{
@@ -521,95 +499,116 @@ export async function listAgentsForGateway(
   const provenanceById = new Map(
     provenanceRecords.map((record) => [record.agentId, record] as const),
   );
-  const agents = roster.map((entry) => {
-    const { id } = entry;
-    const agentConfig = resolveAgentConfig(cfg, id);
-    const newSessionPermissionMode = agentConfig?.newSessionPermissionMode;
-    const resolvedModel = resolveDefaultModelForAgent({ cfg, agentId: id });
-    // This label must never overstate permissiveness. When sandbox policy can vary
-    // by session, the effective policy is unknowable at agent scope: omit the label.
-    const defaultPermissionMode =
-      resolveSandboxRuntimeSettings(cfg.agents?.defaults?.sandbox, agentConfig?.sandbox).mode ===
-      "off"
-        ? resolveAgentDefaultPermissionLabel({
-            cfg,
-            agentId: id,
-            model: resolvedModel,
-            execApprovals,
-          })
-        : undefined;
-    const model = resolveGatewayAgentModel(cfg, id, resolvedModel);
-    const utilitySetting = readUtilityModelSetting(cfg, id);
-    const selectionParams = { cfg, agentId: id, defaultProvider: resolvedModel.provider };
-    const utility =
-      utilitySetting.kind === "explicit"
-        ? resolveModelRefFromString({
-            ...selectionParams,
-            raw: utilitySetting.modelRef,
-            aliasIndex: buildModelAliasIndex(selectionParams),
-          })?.ref
-        : undefined;
-    const sessionKey = resolveAgentMainSessionKey({ cfg, agentId: id });
-    const agentRuntime = projectWorkerPlacementAgentRuntime(
-      resolveModelAgentRuntimeMetadata({
+  const agents = await Promise.all(
+    roster.map(async (entry) => {
+      const { id } = entry;
+      const agentConfig = resolveAgentConfig(cfg, id);
+      const description = agentConfig?.description?.trim();
+      const newSessionPermissionMode = agentConfig?.newSessionPermissionMode;
+      const resolvedModel = resolveDefaultModelForAgent({ cfg, agentId: id });
+      const defaultPermissionMode =
+        resolvedModel &&
+        resolveSandboxRuntimeSettings(cfg.agents?.defaults?.sandbox, agentConfig?.sandbox).mode ===
+          "off"
+          ? resolveAgentDefaultPermissionLabel({
+              cfg,
+              agentId: id,
+              model: resolvedModel,
+              execApprovals,
+            })
+          : undefined;
+      const model = resolveGatewayAgentModel(cfg, id, resolvedModel);
+      const utilitySetting = readUtilityModelSetting(cfg, id);
+      const selectionParams = {
         cfg,
         agentId: id,
-        provider: resolvedModel.provider,
-        model: resolvedModel.model,
-        sessionKey,
-        acpRuntime: false,
-      }),
-    );
-    const hasAgentCatalog = options?.modelCatalogByAgentId?.has(id);
-    // Unconfigured system rows inherit the default catalog; keep its provider
-    // policy attached. A configured owner with no catalog must not inherit it.
-    const preparedCatalog = options?.modelCatalogByAgentId?.get(
-      hasAgentCatalog ? id : basic.defaultId,
-    );
-    const thinkingProfile = resolveGatewayModelThinkingProfile({
-      cfg,
-      agentId: id,
-      provider: resolvedModel.provider,
-      model: resolvedModel.model,
-      modelCatalog: preparedCatalog?.entries,
-      sessionKey,
-      providerPolicySource: preparedCatalog?.pluginRegistry,
-    });
-    const workspace = resolveAgentWorkspaceDir(cfg, id);
-    // Must mirror the sessions.create worktree preflight: subdirectory workspaces inside a
-    // repo are worktree-capable, so the UI toggle and the create path cannot diverge.
-    const workspaceGit = hasWorkspaceGitCheckout(workspace);
-    const agent = Object.assign(
-      {
-        id,
-        ...(entry.admissionRefusal
-          ? { status: entry.status, admissionRefusal: entry.admissionRefusal }
-          : {}),
-        ...(options?.includeSystem ? { kind: entry.kind } : {}),
-        name: entry.name,
-        identity: identityById.get(id),
-        workspace,
-        workspaceGit,
-        agentRuntime,
-        // Preserve the established serialized projection order for byte-stable responses.
-        thinkingLevels: thinkingProfile.thinkingLevels,
-        thinkingOptions: thinkingProfile.thinkingLevels.map((level) => level.label),
-        thinkingDefault: thinkingProfile.thinkingDefault,
-      },
-      { model },
-      utility ? { utilityModel: `${utility.provider}/${utility.model}` } : {},
-      defaultPermissionMode ? { defaultPermissionMode } : {},
-      newSessionPermissionMode ? { newSessionPermissionMode } : {},
-    );
-    const provenance = provenanceById.get(id);
-    return provenance
-      ? Object.assign(agent, {
-          createdVia: provenance.createdVia,
-          creatorAgentId: provenance.creatorAgentId,
-          createdAt: provenance.createdAtMs,
-        })
-      : agent;
-  });
+        defaultProvider: resolvedModel?.provider ?? DEFAULT_PROVIDER,
+      };
+      const utility =
+        utilitySetting.kind === "explicit"
+          ? resolveModelRefFromString({
+              ...selectionParams,
+              raw: utilitySetting.modelRef,
+              aliasIndex: buildModelAliasIndex(selectionParams),
+            })?.ref
+          : undefined;
+      const sessionKey = resolveAgentMainSessionKey({ cfg, agentId: id });
+      const hasAgentCatalog = options?.modelCatalogByAgentId?.has(id);
+      const preparedCatalog = options?.modelCatalogByAgentId?.get(
+        hasAgentCatalog ? id : basic.defaultId,
+      );
+      const modelFacts = resolvedModel && {
+        agentRuntime: projectWorkerPlacementAgentRuntime(
+          resolveModelAgentRuntimeMetadata({
+            cfg,
+            agentId: id,
+            provider: resolvedModel.provider,
+            model: resolvedModel.model,
+            sessionKey,
+            acpRuntime: false,
+          }),
+        ),
+        thinkingParams: {
+          cfg,
+          agentId: id,
+          provider: resolvedModel.provider,
+          model: resolvedModel.model,
+          modelCatalog: preparedCatalog?.entries,
+          sessionKey,
+          providerPolicySource: preparedCatalog?.pluginRegistry,
+        },
+      };
+      const thinkingProfile =
+        modelFacts && resolveGatewayModelThinkingProfile(modelFacts.thinkingParams);
+      const thinkingInheritedDefault =
+        modelFacts && agentConfig?.thinkingDefault
+          ? resolveGatewayModelThinkingProfile({
+              ...modelFacts.thinkingParams,
+              withoutAgentThinkingDefault: true,
+            }).thinkingDefault
+          : undefined;
+      const workspace = resolveAgentWorkspaceDir(cfg, id);
+      const workspaceGit = await hasWorkspaceGitCheckout(workspace);
+      const agent = Object.assign(
+        {
+          id,
+          ...(entry.admissionRefusal
+            ? { status: entry.status, admissionRefusal: entry.admissionRefusal }
+            : {}),
+          ...(options?.includeSystem ? { kind: entry.kind } : {}),
+          name: entry.name,
+          ...(description ? { description } : {}),
+          ...(agentConfig?.recommendedPrompts?.length
+            ? { recommendedPrompts: agentConfig.recommendedPrompts }
+            : {}),
+          identity: identityById.get(id),
+          workspace,
+          workspaceGit,
+          ...(modelFacts && thinkingProfile
+            ? {
+                agentRuntime: modelFacts.agentRuntime,
+                thinkingLevels: thinkingProfile.thinkingLevels,
+                thinkingOptions: thinkingProfile.thinkingLevels.map((level) => level.label),
+                thinkingDefault: thinkingProfile.thinkingDefault,
+              }
+            : {}),
+          ...(thinkingInheritedDefault ? { thinkingInheritedDefault } : {}),
+        },
+        { model },
+        utility ? { utilityModel: `${utility.provider}/${utility.model}` } : {},
+        defaultPermissionMode ? { defaultPermissionMode } : {},
+        newSessionPermissionMode ? { newSessionPermissionMode } : {},
+      );
+      const provenance = provenanceById.get(id);
+      return provenance
+        ? Object.assign(agent, {
+            createdVia: provenance.createdVia,
+            creatorAgentId: provenance.creatorAgentId,
+            createdAt: provenance.createdAtMs,
+          })
+        : agent;
+    }),
+  );
   return {
     defaultId: basic.defaultId,
     ownership: basic.ownership,

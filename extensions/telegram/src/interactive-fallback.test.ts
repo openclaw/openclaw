@@ -1,8 +1,62 @@
 import { describe, expect, it } from "vitest";
 import { canonicalizeTelegramPresentationPayload } from "./interactive-fallback.js";
 import { parseTelegramQuestionCallbackData } from "./question-callback-data.js";
+import { planTelegramTextDeliveryPages } from "./telegram-text-delivery.js";
 
 describe("canonicalizeTelegramPresentationPayload", () => {
+  it("sends a linked title and a fenced command literally", () => {
+    const payload = canonicalizeTelegramPresentationPayload(
+      {
+        text: "unused",
+        presentationTextMode: "fallback",
+        presentation: {
+          title: "Fix [login](https://other.example) <b>",
+          titleUrl: "https://claw.example/chat/main/test",
+          blocks: [{ type: "text", text: "Command:\n```\necho `date` *.log\n```" }],
+        },
+      },
+      { richTables: true },
+    );
+    const [page] = planTelegramTextDeliveryPages({
+      text: payload.text ?? "",
+      maxChars: 4000,
+      richMessages: true,
+    });
+    expect(page?.richMessage?.blocks).toEqual([
+      {
+        type: "paragraph",
+        text: {
+          type: "bold",
+          text: {
+            type: "url",
+            text: "Fix [login](https://other.example) <b>",
+            url: "https://claw.example/chat/main/test",
+          },
+        },
+      },
+      { type: "paragraph", text: ["\n", "Command:"] },
+      { type: "pre", text: "echo `date` *.log" },
+    ]);
+  });
+
+  it("keeps agent ownership for sends queued by v2026.11.5", () => {
+    const result = canonicalizeTelegramPresentationPayload({
+      text: "Pick one",
+      presentation: {
+        blocks: [
+          {
+            type: "buttons",
+            buttons: [{ label: "A", action: { type: "callback", value: "pick:a" } }],
+          },
+        ],
+      },
+      channelData: { telegram: { typedCallbackOwner: "agent" } },
+    });
+
+    const telegram = result.channelData?.telegram as { buttons?: unknown } | undefined;
+    expect(telegram?.buttons).toEqual([[{ text: "A", callback_data: "::pick:a" }]]);
+  });
+
   it("preserves mixed presentation order while moving controls to Telegram buttons", () => {
     const result = canonicalizeTelegramPresentationPayload({
       text: "Top-level summary",

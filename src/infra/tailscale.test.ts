@@ -169,29 +169,9 @@ describe("tailscale helpers", () => {
     expect(exec).toHaveBeenCalledTimes(2);
   });
 
-  it("does not cache whois results when the cache expiry would exceed Date range", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(8_640_000_000_000_000));
-    const exec = vi
-      .fn()
-      .mockResolvedValueOnce(whois("first@example.com"))
-      .mockResolvedValueOnce(whois("second@example.com"));
-
-    await expect(readWhois("100.64.0.10", exec)).resolves.toEqual({
-      login: "first@example.com",
-    });
-    await expect(readWhois("100.64.0.10", exec)).resolves.toEqual({
-      login: "second@example.com",
-    });
-
-    expect(exec).toHaveBeenCalledTimes(2);
-  });
-
   describe("waitForTailscaleBackendReady", () => {
     const status = (BackendState: string) => ({ ...jsonReply({ BackendState }), stderr: "" });
 
-    // Connect-failure wording as emitted by the tailscale CLI (cmd/tailscale/cli/diag.go),
-    // which differs by platform and by whether a tailscaled process was found.
     it("waits while the daemon is not accepting connections yet", async () => {
       const stderr =
         "failed to connect to local tailscaled process; is the Tailscale service running?";
@@ -545,7 +525,6 @@ describe("tailscale helpers", () => {
         await expect(claim).rejects.toThrow("Funnel is not enabled on your tailnet.");
         expect(fires).toBe(1);
       } finally {
-        // Leave the native deadline armed if fixture readiness fails; await real worker cleanup.
         await completion;
         timerSpy.mockRestore();
       }

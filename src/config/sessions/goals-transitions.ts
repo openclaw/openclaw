@@ -34,8 +34,6 @@ export function accountSessionGoalUsage(
   }
   const totalTokens = resolveEntryFreshTotalTokens(entry);
   const hasFreshStart = goal.tokenStartFresh !== false;
-  // Old entries may have a stale token baseline; display-only reads can hold it, while persisted
-  // reads adopt the fresh total so future budget checks use current accounting.
   const shouldHoldStaleStart = !hasFreshStart && options?.adoptFreshBaseline === false;
   const shouldAdoptFreshStart =
     !shouldHoldStaleStart && totalTokens !== undefined && !hasFreshStart;
@@ -73,7 +71,7 @@ export function buildCreatedSessionGoal(
   if (!objective.trim()) {
     throw new SessionGoalTransitionError("objective required");
   }
-  if (entry.goal) {
+  if (entry.goal && entry.goal.status !== "complete") {
     throw new SessionGoalTransitionError("goal already exists");
   }
   const tokenBudget = normalizeTokenBudget(options.tokenBudget);
@@ -117,7 +115,6 @@ export function buildUpdatedSessionGoalStatus(
     (accounted.status === "budget_limited" ||
       accounted.status === "usage_limited" ||
       (accounted.tokenBudget !== undefined && accounted.tokensUsed >= accounted.tokenBudget));
-  // Resuming from a limited state starts a new budget window at the current fresh token count.
   const freshTokenStart = resetsBudgetWindow ? resolveEntryFreshTotalTokens(entry) : undefined;
   const next: SessionGoal = {
     ...accounted,
@@ -129,7 +126,6 @@ export function buildUpdatedSessionGoalStatus(
     ...(options.status === "complete" ? { completedAt: accounted.completedAt ?? now } : {}),
   };
   if (accounted.status === "complete" && options.status === "active") {
-    // Completion belongs to the finished pursuit; a later completion needs its own timestamp.
     delete next.completedAt;
   }
   if (resetsBudgetWindow) {
@@ -165,6 +161,5 @@ export function buildUpdatedSessionGoalObjective(
   if (accounted.status === "complete") {
     throw new SessionGoalTransitionError(`goal is already ${accounted.status}`);
   }
-  // Rewording keeps status and token accounting; only the target moves.
   return { ...accounted, objective, updatedAt: now };
 }

@@ -1,7 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { resolveServiceManagerEnv } from "../../daemon/service-process-env.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { resolveUpdateInstallRoot } from "../../infra/update-install-root.js";
+import {
+  resolveUpdateInstallRoot,
+  updateInstallRootsMatch,
+} from "../../infra/update-install-root.js";
 import { captureManagedUpdateLeaseDatabaseIdentity } from "../../infra/update-managed-service-handoff-database.js";
 import { prepareManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
 import { childLineageDigest } from "./update-command-executor-children.js";
@@ -27,9 +30,6 @@ export async function resolveUpdateCommandChildBinding(
   const childName = grant.childKey.slice(
     grant.childKey.lastIndexOf("/.openclaw-update-child-") + "/.openclaw-update-child-".length,
   );
-  // v2026.9.4 sent this exact private-stdin format. Pin its existing database
-  // before reading/admitting the live parent and registered receiver. Modern
-  // names cannot downgrade by stripping their lineage or supplied physical pin.
   const legacyGrant =
     !slot &&
     !retainedFields &&
@@ -65,9 +65,6 @@ export async function resolveUpdateCommandChildBinding(
       "Candidate executor lineage is missing or invalid.",
     );
   }
-  // Lineage authenticates the original bytes before legacy pins are normalized.
-  // Bound descendants differ from self-owned, bare-UUID legacy bridges; only
-  // the initial hop from an older original or its bridge can need rounding.
   databaseIdentity = captureManagedUpdateLeaseDatabaseIdentity(
     databasePath,
     databaseIdentity,
@@ -87,13 +84,16 @@ export async function resolveUpdateCommandChildBinding(
     existingIdentity: databaseIdentity,
     onProcessIdentityWarning,
   });
+  const installKey = updateInstallRootsMatch(grant.root, root)
+    ? grant.root
+    : resolveUpdateInstallRoot(root);
   const parent =
-    grant.parent.version === 1 && grant.parent.key === resolveUpdateInstallRoot(root)
+    grant.parent.version === 1 && grant.parent.key === installKey
       ? {
           kind: "current" as const,
           lease: store.readLegacyParent(grant.parent.key, grant.parent.executor),
         }
-      : store.read(resolveUpdateInstallRoot(root));
+      : store.read(installKey);
   const originalChild = store.read(grant.originalChildKey ?? grant.childKey);
   const child = store.read(grant.childKey);
   const slotChild = slot ? store.read(slot.childKey) : undefined;
@@ -153,7 +153,7 @@ export async function resolveUpdateCommandChildBinding(
         !childIsCurrent(retainedChild, spawner.executor))) ||
     (!legacyGrant && databasePath !== grant.databasePath) ||
     grant.runId !== runId ||
-    grant.root !== resolveUpdateInstallRoot(root) ||
+    grant.root !== installKey ||
     parent.kind !== "current" ||
     !parent.lease ||
     !isDeepStrictEqual(parent.lease, grant.parent) ||

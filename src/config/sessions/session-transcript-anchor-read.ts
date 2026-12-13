@@ -19,7 +19,7 @@ import {
   withSessionTranscriptReadSource,
   type SessionTranscriptWorkerReadSource,
 } from "./session-transcript-read-source.js";
-import { targetDiscoveryLane } from "./session-transcript-worker-resources.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import {
   getOwnedSessionTranscriptReader,
@@ -29,12 +29,10 @@ import {
 
 type AnchorScope = SessionTranscriptReadScope & { sessionKey: string };
 
-/** Capture the physical source before discovery or history admission can yield. */
 export async function readSessionTranscriptAnchorsAsync(
   scope: AnchorScope,
   selection: SessionTranscriptAnchorSelection,
   signal?: AbortSignal,
-  /** Consume only a current snapshot, while its original writer FIFO and reader remain retained. */
   onRead?: (facts: SessionTranscriptAnchorFacts) => void,
 ): Promise<SessionTranscriptAnchorFacts> {
   const consume = (facts: SessionTranscriptAnchorFacts) => {
@@ -49,11 +47,9 @@ export async function readSessionTranscriptAnchorsAsync(
     const facts = memory.missing
       ? {
           anchors: [],
-          // Like the SQLite reader, an absent transcript has only the empty root on its path.
           ...(selection.activePathEntryId !== undefined
             ? {
-                activePathRelation:
-                  selection.activePathEntryId === null ? ("exact" as const) : ("off-path" as const),
+                onActivePath: selection.activePathEntryId === null,
               }
             : {}),
           ...(selection.includeMetadata
@@ -152,12 +148,10 @@ export async function readSessionTranscriptAnchorsAsync(
       );
     },
     signal,
-    // Callback acceptance retains writer admission through reader failure and cleanup.
-    onRead ? targetDiscoveryLane : undefined,
+    onRead ? sessionStoreLane : undefined,
   );
 }
 
-/** Reuse a retained physical reader; final consumption keeps its writer FIFO and native witness. */
 export async function readSessionTranscriptAnchorsFromSource(
   source: SessionTranscriptWorkerReadSource & { scope: AnchorScope },
   selection: SessionTranscriptAnchorSelection,
@@ -194,8 +188,6 @@ export async function readSessionTranscriptAnchorsFromSource(
       signal,
     );
     assertCurrent();
-    // Legacy synchronous writers cannot await the FIFO. Its existing native
-    // mutation witness also catches unpublished writes through that handle.
     if (
       onRead &&
       getOpenClawAgentDatabaseIfOpen(options) === native &&

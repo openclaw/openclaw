@@ -37,7 +37,6 @@ import { withSessionHistoryWorkerReadCandidates } from "./session-transcript-wor
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
-/** Revalidate retained bytes and unique run membership before disclosing a prepared page. */
 export async function verifySessionTranscriptArchivePageBindingReadOnly(
   scope: SessionAccessScope,
   runId: string,
@@ -97,7 +96,6 @@ export async function readSessionTaskArchivePageReadOnly(
   });
 }
 
-/** Reads committed archive content before its optional filesystem export is published. */
 export async function findSessionTranscriptArchiveEventReadOnly(
   scope: Pick<SessionAccessScope, "agentId" | "env" | "storePath"> & {
     sessionId?: string;
@@ -174,7 +172,6 @@ export async function findSessionTranscriptArchiveEventReadOnly(
       };
       assertCurrent();
       return withSessionHistoryWorkerDatabase(options, async (reader) => {
-        // Empty lookups never start the archive reader or retain its completion roots.
         const registered = await reader.readArchivePresence({
           ...target,
           env: captured.env,

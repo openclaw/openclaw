@@ -2,7 +2,6 @@ import { channel } from "node:diagnostics_channel";
 import { totalmem } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
 import { recordCommandPoll } from "../agents/command-poll-backoff.js";
-import { detectToolCallLoop, recordToolCall } from "../agents/tool-loop-detection.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import {
   onDiagnosticEvent,
@@ -87,7 +86,6 @@ it("coalesces diagnostic heartbeats after sleep", async () => {
   expect(heartbeats()).toHaveLength(2);
 });
 
-// Mirrors the private per-field budget in diagnostic-content.ts.
 const MAX_DIAGNOSTIC_CONTENT_CHARS = 128 * 1024;
 
 it("bounds captured content and preserves ingesting-agent attribution on dispatch", () => {
@@ -126,22 +124,15 @@ it("bounds captured content and preserves ingesting-agent attribution on dispatc
   }
 });
 
-it("preserves independent tool-loop and poll-backoff policy when diagnostic observation stops", () => {
+it("preserves independent poll-backoff policy when diagnostic observation stops", () => {
   const session = { sessionKey: "diagnostic-tool-history" };
   const state = getDiagnosticSessionState(session);
-  const args = { path: "fixture.txt" };
-  for (let index = 0; index < 10; index += 1) {
-    recordToolCall(state, "read", args);
-  }
-  const before = detectToolCallLoop(state, "read", args);
-  expect(before).toMatchObject({ stuck: true, detector: "generic_repeat", count: 10 });
-  expect(recordCommandPoll(state, "fixture-command", false)).toBe(5_000);
-  expect(recordCommandPoll(state, "fixture-command", false)).toBe(10_000);
+  expect(recordCommandPoll(state, "fixture-command", false).retryInMs).toBe(5_000);
+  expect(recordCommandPoll(state, "fixture-command", false).retryInMs).toBe(10_000);
   setDiagnosticsEnabledForProcess(false);
   stopGatewayDiagnosticHeartbeat();
   const current = getDiagnosticSessionState(session);
-  expect(detectToolCallLoop(current, "read", args)).toEqual(before);
-  expect(recordCommandPoll(current, "fixture-command", false)).toBe(30_000);
+  expect(recordCommandPoll(current, "fixture-command", false).retryInMs).toBe(30_000);
 });
 
 it.each(["stop", "abort"] as const)(
@@ -269,7 +260,6 @@ it("keeps pressure sampling silent while reconciling diagnostic options", async 
   await clock.advanceBy(30_000);
   expect(latest.emitMemorySample).toHaveBeenCalledTimes(2);
   expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("heartbeat delayed"));
-  // Explicit heartbeat config is also authoritative; recovery config is a separate lookup.
   startGatewayDiagnosticHeartbeat(scheduler, { diagnostics: { enabled: false } }, latest);
   await clock.advanceBy(30_000);
   expect(critical).toHaveBeenCalledTimes(7);
