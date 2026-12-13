@@ -458,6 +458,38 @@ describe("prepareDelegatedSystemAgentApproval", () => {
     expect(session.pendingApproval).toBeUndefined();
   });
 
+  it("refuses the wire write when the signed run authority lapses after the decision", async () => {
+    const resolve = vi.fn().mockResolvedValue({ text: "Applied", action: "none", applied: true });
+    const proposal = { operation: { kind: "gateway-restart" as const }, hash: "e".repeat(64) };
+    const session = approvalSession(proposal, resolve);
+    const operationalRunInstance = createOperationalRunInstanceRef("wire-lapsed-run");
+    const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
+    const sessions = new Map([["delegate-wire", session]]);
+    let active = true;
+    // The signed wire identity carries no live abort signal, so cancellation is the
+    // run authority's own liveness check rather than the in-process signal list.
+    const resolveProposal = await prepareDelegatedSystemAgentApproval({
+      context: {
+        validateAgentRuntimeApprovalAuthority: () => active,
+      } as unknown as GatewayRequestContext,
+      sessions,
+      session,
+      sessionId: "delegate-wire",
+      delegation: { agentId: "main", sessionKey: "agent:main:main" },
+      proposal,
+      trustedAgentRuntime: wireIdentity({
+        operationalRunInstance,
+        delegatedAuthority: { kind: "local", ...authority },
+        fullPermission: true,
+        assertion: () => {},
+      }),
+    });
+    active = false;
+    await expect(resolveProposal(proposal)).rejects.toThrow(/cancelled/i);
+    // Retirement resolves the proposal as cancelled; it never permits the write.
+    expect(resolve.mock.calls.map(([decision]) => decision)).not.toContain("allow-once");
+  });
+
   it("falls back to a human decision when the wire policy assertion refuses automatic apply", async (testContext) => {
     const resolve = vi.fn().mockResolvedValue({ text: "Applied", action: "none", applied: true });
     const proposal = { operation: { kind: "gateway-restart" as const }, hash: "c".repeat(64) };

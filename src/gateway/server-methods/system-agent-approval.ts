@@ -195,6 +195,13 @@ export async function prepareDelegatedSystemAgentApproval(params: {
               delegatedAuthority: runtimeApprovalAuthority,
             }) === true);
   };
+  // A wire caller's signed runtime identity is a static claim, so it cannot carry a
+  // live abort signal; for it, cancellation is the same liveness check the run
+  // authority already goes through. In-process callers keep their own signals.
+  const isApprovalCancelled = (): boolean =>
+    callerIdentity !== undefined
+      ? callerIdentity.approvalSignals?.some((signal) => signal.aborted) === true
+      : !isAuthorityActive();
   const assertApprovalCurrent = (cancelled = false) => {
     if (cancelled || params.sessions.get(params.sessionId) !== params.session) {
       throw new Error(
@@ -241,7 +248,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       }
     };
     return await withProposalFailureCleanup(async (): ReturnType<DelegatedProposalResolver> => {
-      assertApprovalCurrent(callerIdentity?.approvalSignals?.some((signal) => signal.aborted));
+      assertApprovalCurrent(isApprovalCancelled());
       if (params.session.pendingApproval) {
         const pending = await reconcileSystemAgentApproval(
           params.session,
@@ -261,10 +268,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
           params.session.engine.resolveOperatorApproval(
             decision,
             proposal.hash,
-            () =>
-              assertApprovalCurrent(
-                callerIdentity?.approvalSignals?.some((signal) => signal.aborted),
-              ),
+            () => assertApprovalCurrent(isApprovalCancelled()),
             terminalStatus,
           ),
         );
