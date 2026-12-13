@@ -55,8 +55,6 @@ let env: KillSweepChildEnv;
 beforeEach(async () => {
   vi.clearAllMocks();
   ({ root, childGuardEnv: env } = fixtures.setup());
-  // A killed updater seals its build's recovery helper, and this process resumes
-  // only what its own build sealed: resolve the built helper, not an inert one.
   vi.mocked(runtimeWorker.resolveRuntimeWorkerUrl).mockRestore();
   state = await createOpenClawTestState({
     label: "publication-kill",
@@ -70,7 +68,6 @@ beforeEach(async () => {
   vi.spyOn(shared, "resolveGlobalManager").mockResolvedValue("npm");
   vi.spyOn(updateCheck, "resolveUpdateInstallKind").mockResolvedValue("package");
   vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(createMockGatewayService());
-  // Repair's maintenance starts with the admission that the next update repeats.
   mocks.finalize.mockImplementation(async () => {
     assertNoPendingPackageActivation(await mocks.root());
   });
@@ -87,7 +84,6 @@ const displaced = `rename lib/node_modules/openclaw -> ${anchored("previous")}`;
 const read = (slot: string) =>
   openPackageActivationJournal(resolvePackageActivationAnchor(slot), { readOnly: true }).read();
 
-/** The start of the next `openclaw update` here: the settlement it tries, then admission. */
 function nextUpdate(slot: string, dryRun?: true) {
   mocks.root.mockResolvedValue(slot);
   vi.spyOn(updateGlobal, "resolveGlobalInstallTarget").mockResolvedValue(
@@ -96,15 +92,12 @@ function nextUpdate(slot: string, dryRun?: true) {
   return prepareUpdateCommand({ json: true, dryRun });
 }
 
-/** What the next update leaves, and the warning step it hands its run for what it settled. */
 async function settleByNextUpdate(killed: Killed) {
   const [step, ...more] = (await nextUpdate(killed.slot)).packageActivationSteps ?? [];
   expect(more).toEqual([]);
-  // A second update finds nothing left to settle or to refuse.
   expect((await nextUpdate(killed.slot)).packageActivationSteps).toBeUndefined();
   expect(() => assertNoPendingPackageActivation(killed.slot)).not.toThrow();
   expect(fs.existsSync(resolvePackageActivationAnchor(killed.slot))).toBe(false);
-  // The launcher still starts the package the path serves.
   expect(fs.realpathSync(path.join(killed.prefix, "bin", "openclaw"))).toBe(
     path.join(killed.slot, "openclaw.mjs"),
   );
@@ -116,9 +109,7 @@ async function settleByNextUpdate(killed: Killed) {
   };
 }
 
-// One build numbers its boundaries the same way in every run: count them once.
 const completed = new Map<KillSweepTools, string[]>();
-/** Runs killed right after the boundaries that `pick` selects from a completed run's labels. */
 async function killAfter(tools: KillSweepTools, pick: (labels: string[]) => number[]) {
   let labels = completed.get(tools);
   if (!labels) {
@@ -132,14 +123,11 @@ async function killAfter(tools: KillSweepTools, pick: (labels: string[]) => numb
   }
   return killed;
 }
-/** What a package manager does to the launcher: a new link with the same target. */
 function relinkLauncher(killed: Killed) {
   const launcher = path.join(killed.prefix, "bin", "openclaw");
-  // The old link stays under another name: a freed inode can be reused at once.
   fs.renameSync(launcher, `${launcher}.old`);
   fs.symlinkSync(fs.readlinkSync(`${launcher}.old`), launcher);
 }
-/** A run killed with its candidate waiting under `previous` beside the untouched package. */
 async function killWithWaitingCandidate() {
   const [killed] = await killAfter(undefined, (labels) => [labels.indexOf(waiting)]);
   expect(read(killed!.slot)).toMatchObject({ phase: "publishing", intent: { kind: "publish" } });
@@ -151,7 +139,6 @@ const settledCandidate = "publication-settled-external-change";
 describe.skipIf(process.platform === "win32")("next update after a killed publication", () => {
   it.runIf(expectedPathExchangeRoute)(
     "at every boundary: settles the leftover publication itself and proceeds",
-    // About forty updaters run one at a time: they share one lease database.
     { timeout: 300_000 },
     () =>
       fixtures.lifetime.run(async () => {
@@ -160,8 +147,6 @@ describe.skipIf(process.platform === "win32")("next update after a killed public
         for (const run of killed) {
           outcomes.push(await settleByNextUpdate(run.state));
         }
-        // Before the exchange the previous package stays and the publication ends
-        // unstarted; after it the installed candidate is verified and kept.
         const journaled = labels.findIndex((label) => label.startsWith("renameSync "));
         const exchanged = labels.findIndex((label) => label.startsWith("end "));
         expect(outcomes.map(({ serves, settled }) => ({ serves, settled }))).toEqual(
@@ -173,14 +158,12 @@ describe.skipIf(process.platform === "win32")("next update after a killed public
                 : { serves: "2026.12.1", settled: settledCandidate },
           ),
         );
-        // The waiting candidate is not untouched preparation: resuming it aborts it.
         expect(outcomes[labels.indexOf(waiting)]).toEqual(aborted);
       }),
   );
 
   it("without an exchange tool: publishes the candidate into a missing installation", () =>
     fixtures.lifetime.run(async () => {
-      // The displacement intent, the displaced package, and the publish intent that follows.
       const killed = await killAfter("missing", (labels) => {
         const index = labels.indexOf(displaced);
         return [index - 1, index, index + 1];
@@ -210,7 +193,6 @@ describe.skipIf(process.platform === "win32")("next update after a killed public
         await repair();
         await repair();
 
-        // Both repairs reached their maintenance, which admission no longer refuses.
         expect(defaultRuntime.exit).not.toHaveBeenCalled();
         expect(mocks.finalize).toHaveBeenCalledTimes(2);
         expect(packageVersion(killed.slot)).toBe("2026.11.3");
@@ -251,7 +233,6 @@ describe.skipIf(process.platform === "win32")("next update after a killed public
     (loss) =>
       fixtures.lifetime.run(async () => {
         const killed = await killWithWaitingCandidate();
-        // A reboot cleared the temporary directory: nothing proves the updater gone.
         const { databasePath } = read(killed.slot).descriptor.authority;
         fs.renameSync(databasePath, `${databasePath}.lost`);
         if (loss === "replaced") {
@@ -264,7 +245,6 @@ describe.skipIf(process.platform === "win32")("next update after a killed public
         expect(packageVersion(killed.slot)).toBe("2026.11.3");
         expect(() => assertNoPendingPackageActivation(killed.slot)).toThrow();
 
-        // A package manager installs a new package directory and relinks its launcher.
         fs.renameSync(killed.slot, `${killed.slot}.replaced`);
         fs.cpSync(`${killed.slot}.replaced`, killed.slot, { recursive: true });
         relinkLauncher(killed);
@@ -280,7 +260,6 @@ describe.skipIf(process.platform === "win32")("next update after a killed public
     () =>
       fixtures.lifetime.run(async () => {
         const killed = await killWithWaitingCandidate();
-        // Repair's reclaimed claim is not known to be in the recorded lease store.
         await withUpdateCommandExecutor(randomUUID(), async (executor) => {
           const owner = (await executor.enter(killed.slot)).assertCurrent;
           await expect(
@@ -291,7 +270,6 @@ describe.skipIf(process.platform === "win32")("next update after a killed public
       }),
   );
 
-  // Each control gives the same killed publication one reason not to be resumed.
   const then =
     (change: (killed: Killed) => unknown) => async (killed: Killed, refuses: () => unknown) => {
       await change(killed);
@@ -346,7 +324,6 @@ describe.skipIf(process.platform === "win32")("next update after a killed public
       await control(killed, async () => {
         await expect(nextUpdate(killed.slot)).rejects.toThrow(refusal);
       });
-      // The refusal leaves the installed package serving and the operation open.
       expect(packageVersion(killed.slot)).toBe("2026.11.3");
       expect(() => assertNoPendingPackageActivation(killed.slot)).toThrow();
     }),

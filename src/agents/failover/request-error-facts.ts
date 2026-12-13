@@ -4,8 +4,9 @@ import {
   extractErrorHttpStatus,
   formatTransportErrorCopy,
 } from "../../shared/assistant-error-format.js";
-import { describeFailoverError } from "../failover-error.js";
+import { describeFailoverError, isFailoverError } from "../failover-error.js";
 import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
+import { MODEL_FALLBACK_SKIPPED_CODE } from "../model-fallback.types.js";
 import {
   renderAssistantRequestFailureCopy,
   renderAssistantFormatFailureCopy,
@@ -20,8 +21,19 @@ export function resolveReplyFailoverFacts(
   message: string,
   config?: OpenClawConfig,
 ) {
-  const described = describeFailoverError(error);
-  const rawError = described.rawError ?? message;
+  const failover = isFailoverError(error) ? error : undefined;
+  const requested = failover?.requested;
+  const route = requested
+    ? failover?.attempts?.findLast(
+        (attempt) => attempt.provider === requested.provider && attempt.model === requested.model,
+      )
+    : undefined;
+  const summary = describeFailoverError(error);
+  const described = route ?? summary;
+  const rawError =
+    (route?.code === MODEL_FALLBACK_SKIPPED_CODE ? undefined : route?.error) ??
+    summary.rawError ??
+    message;
   const status = extractErrorHttpStatus(rawError)?.code ?? described.status;
   const reason =
     described.reason ?? classifyFailoverReason(rawError, { provider: described.provider });
@@ -33,8 +45,9 @@ export function resolveReplyFailoverFacts(
   const storageCopy = renderAssistantRequestFailureCopy({
     storageFailure: classifyGatewayStorageFailure(error),
   });
+  const providerDeadline = reason === "rate_limit" || reason === "overloaded";
   const retryAfterMs =
-    reason === "rate_limit" && described.rateLimitResetAt === undefined
+    providerDeadline && described.rateLimitResetAt === undefined
       ? resolveRetryAfterMs(rawError, Date.now(), error)
       : undefined;
   const rateLimitResetAt =
@@ -48,12 +61,14 @@ export function resolveReplyFailoverFacts(
     model: described.model,
     status,
     authMode: described.authMode,
+    rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
     requestFailureText:
       storageCopy ??
-      (reason === "rate_limit"
+      (providerDeadline
         ? renderRateLimitResetCopy({
             ...described,
             rateLimitResetAt,
+            overloaded: reason === "overloaded",
             locale: config?.ui?.prefs?.locale,
             timeZone: config?.agents?.defaults?.userTimezone,
           })

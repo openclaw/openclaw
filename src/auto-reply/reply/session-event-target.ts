@@ -1,11 +1,11 @@
-/** Captured destination identity and live generation facts for ordinary session events. */
-
 import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
+import type { TurnGrant } from "../../agents/admitted-run-operator-authority.types.js";
 import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import type { ModelRef } from "../../agents/model-ref-shared.js";
 import {
   resolveRequesterPrincipalKey,
   requesterCreatorProfileId,
@@ -13,6 +13,8 @@ import {
 import { createRuntimeToolMatcher } from "../../agents/tool-policy-match.js";
 import {
   attachToolAllowlistIntersection,
+  expandToolGroups,
+  normalizeToolPolicyName,
   readToolAllowlistIntersection,
 } from "../../agents/tool-policy-shared.js";
 import {
@@ -27,8 +29,8 @@ import {
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { sessionToolOverridesEqual } from "../../config/sessions/session-tool-overrides.js";
-import { checkRequesterOwner } from "../../cron/execution-context-admission.js";
 import type { ScheduledRequesterRef } from "../../cron/execution-context.js";
+import { admitScheduledRequesterGrant } from "../../gateway/operator-admission.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import {
   restoreScheduledAutomationOperator,
@@ -36,7 +38,9 @@ import {
 } from "../../gateway/operator-run-recovery.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
+import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import {
   bindGatewayContextResolver,
@@ -55,10 +59,10 @@ import { deliveryContextFromSession } from "../../utils/delivery-context.read.js
 import {
   prepareCommandOwnerAuthority,
   type PreparedCommandOwnerAuthority,
-} from "../command-auth.js";
+} from "../command-owner-facts.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import type { SessionEventTarget } from "./session-event-contract.js";
-import { narrowSessionEventSettings } from "./session-event-policy.js";
+import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
 
 const targetScopes = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionEvents.targetScopes"),
@@ -69,15 +73,15 @@ const targetScopes = resolveGlobalSingleton(
         env?: NodeJS.ProcessEnv;
         operatorAuthority?: AdmittedRunOperatorAuthority;
         operatorSource?: RestartRecoveryOperatorSource;
-        ownerContinuation?: true;
         hasOriginatingCaller?: true;
-        /** The captured requester keys the authority, whose source label is shared by owners. */
+        scheduledOrigin?: true;
+        producingRunModel?: ModelRef;
+        runtimePolicySessionKey?: string;
         commandOwner?: {
           authority: PreparedCommandOwnerAuthority;
           requester: CommandOwnerRequester;
         };
-        /** A scheduled job's recorded requester; see `requesterOwner` on capture. */
-        requesterOwner?: SessionEventRequesterOwner;
+        scheduledRequester?: SessionEventScheduledRequester;
         deletion?: { agentId: string; isBlocked: () => boolean };
       }
     >(),
@@ -110,34 +114,21 @@ export function resolveSessionEventKey(agentId: string, sessionKey: string) {
   });
 }
 
-/** Capture at the producer's admission, before asynchronous work can outlive its session. */
 export async function captureSessionEventTargetForHost(
   requestedAgentId: string,
   requestedSessionKey: string,
   options: {
     env?: NodeJS.ProcessEnv;
+    runtimePolicySessionKey?: string;
     assertCurrent?: () => void;
-    /** Submitting invocation authority ends after capture/acceptance, not event settlement. */
     assertCaptureCurrent?: () => void;
-    /** Prepared host policy survives adapters that translate or clear the original tool cap. */
+    requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
     producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings">>;
-    /** Original host-issued source; the producer owns its lifetime until enqueue. */
     operatorAuthority?: AdmittedRunOperatorAuthority;
-    /** Deferred requester reference, admitted by the event's start owner. */
     operatorSource?: RestartRecoveryOperatorSource;
-    /** The producing turn held command-owner authority under `operatorAuthority`. */
-    ownerContinuation?: true;
-    /**
-     * Continue the producing turn's requester as command owner while they remain one.
-     * The identity comes from the host-owned caller, never from the producer.
-     */
     retainRequesterOwner?: true;
-    /**
-     * The host names the work's originating requester from its own record (a scheduled
-     * job's requester). The turn holds owner tools only while `assertCurrent` passes; a
-     * requester without it is a known non-owner caller, so no session-principal fallback.
-     */
-    requesterOwner?: SessionEventRequesterOwner;
+    retainScheduledOrigin?: true;
+    scheduledRequester?: SessionEventScheduledRequester["requester"];
   } = {},
 ): Promise<SessionEventTarget> {
   const operatorAuthority = options.operatorAuthority;
@@ -154,18 +145,23 @@ export async function captureSessionEventTargetForHost(
   const generation = getAgentEventLifecycleGeneration();
   const caller = getGatewayToolCallerIdentity();
   const callerAgentMatches = caller?.agentId === agentId;
+  const callerRunId = callerAgentMatches ? caller.operationalRunInstance?.runId : undefined;
+  const callerRun = callerRunId ? getAgentRunContext(callerRunId) : undefined;
   if (callerAgentMatches) {
-    // Validate producer ownership even when routing selects another session of this agent.
     resolveSessionEventKey(agentId, caller.sessionKey);
   }
-  // Routing can remap a completion without widening its originating delivery policy.
   const deliver =
     callerAgentMatches &&
-    (caller.sessionEventDelivery === false ||
-      (caller.operationalRunInstance &&
-        getAgentRunContext(caller.operationalRunInstance.runId)?.sessionEventDelivery === false))
+    (caller.sessionEventDelivery === false || callerRun?.sessionEventDelivery === false)
       ? false
       : undefined;
+  const scheduledOrigin =
+    options.retainScheduledOrigin &&
+    ((callerRun?.agentId === agentId && callerRun.sessionEventScheduledOrigin === true) ||
+      lookupCronRunExecSource(callerRunId)?.agentId === agentId)
+      ? true
+      : undefined;
+  const producingRunModel = callerAgentMatches ? caller.sessionEventModel : undefined;
   const preparedCaller =
     callerAgentMatches && caller?.operationalRunInstance
       ? await prepareGatewayToolCallerAssertion()
@@ -204,14 +200,14 @@ export async function captureSessionEventTargetForHost(
     let toolsAllow: string[] | undefined;
     if (caller && callerAgentMatches) {
       assertCaptureCurrent();
-      // A session-scoped surface is this session's own policy, so its follow-ups need no ceiling.
       const sessionScopedSurface =
         caller.sessionEventToolsAllowSessionScoped === true &&
         resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey;
       if (caller.sessionEventToolsAllow && !sessionScopedSurface) {
         if (
-          caller.sessionEventToolsAllow.length > 512 ||
-          caller.sessionEventToolsAllow.some((name) => name.length > 256)
+          !caller.sessionEventToolsAllowHostPrepared &&
+          (caller.sessionEventToolsAllow.length > 512 ||
+            caller.sessionEventToolsAllow.some((name) => name.length > 256))
         ) {
           throw new Error("Session event producer tool surface exceeds the supported bound");
         }
@@ -231,9 +227,7 @@ export async function captureSessionEventTargetForHost(
       options.retainRequesterOwner && callerAgentMatches ? caller?.requesterOrigin : undefined;
     const commandOwner =
       requester?.messageProvider && requester.senderId
-        ? await (
-            await import("../command-auth.js")
-          ).prepareCommandOwnerAuthority(
+        ? await prepareCommandOwnerAuthority(
             cfg,
             {
               channel: requester.messageProvider,
@@ -244,15 +238,24 @@ export async function captureSessionEventTargetForHost(
             { env },
           )
         : undefined;
+    const { isSubagentEnvelopeSession, isVisibleSpawnedSession } =
+      await import("../../agents/subagents/spawn/subagent-capabilities.js");
+    const hiddenSubagent =
+      deliver === undefined &&
+      isSubagentEnvelopeSession(sessionKey, { cfg, entry }) &&
+      !isVisibleSpawnedSession(sessionKey, { cfg, entry }) &&
+      !(await listSessionBindingsBySessionAsync(sessionKey)).some(
+        (binding) => binding.status === "active",
+      );
     assertCaptureCurrent();
     const target: SessionEventTarget = {
       agentId,
       sessionKey,
       storePath,
       toolsAllow,
-      deliver,
+      deliver: hiddenSubagent ? false : deliver,
       assertCurrent: options.assertCurrent,
-      // Empty identity pins absence until normal admission creates the first session.
+      requiredQueuedStartScope: options.requiredQueuedStartScope,
       sessionId: entry?.sessionId ?? "",
       lifecycleRevision: entry?.lifecycleRevision,
       generation,
@@ -267,16 +270,18 @@ export async function captureSessionEventTargetForHost(
       env,
       operatorAuthority,
       operatorSource: options.operatorSource,
-      ...(options.requesterOwner ||
+      scheduledOrigin,
+      producingRunModel,
+      runtimePolicySessionKey: options.runtimePolicySessionKey,
+      ...(options.scheduledRequester ||
       options.operatorSource ||
       (callerAgentMatches &&
         (resolveRequesterPrincipalKey(caller) ||
           requesterCreatorProfileId(caller?.requesterOrigin)))
         ? { hasOriginatingCaller: true as const }
         : {}),
-      ...(options.requesterOwner ? { requesterOwner: options.requesterOwner } : {}),
-      ...((operatorAuthority || options.operatorSource) && options.ownerContinuation
-        ? { ownerContinuation: true }
+      ...(options.scheduledRequester
+        ? { scheduledRequester: { requester: options.scheduledRequester } }
         : {}),
       ...(requester?.messageProvider &&
       requester.senderId &&
@@ -302,7 +307,6 @@ export async function captureSessionEventTargetForHost(
   }
 }
 
-/** Validate the original destination; callers still own the live execution/delivery claim. */
 export function assertSessionEventTargetCurrent(target: SessionEventTarget): void {
   target.assertCurrent?.();
   if (!target.agentId || !target.sessionKey) {
@@ -324,7 +328,6 @@ export function assertSessionEventTargetCurrent(target: SessionEventTarget): voi
   }
 }
 
-/** Deferred producers retain snapshots; only admitted consumption holds live generation facts. */
 export async function prepareSessionEventTargetForHost(
   target: SessionEventTarget,
   options: { createIfMissing?: true; assertAcceptanceCurrent?: () => void } = {},
@@ -384,7 +387,6 @@ export async function prepareSessionEventTargetForHost(
     }
     assertAcceptance();
     lease.assertCurrent();
-    // The lease follows the key; later admission pins the chat's current transcript.
     const current = lease.readSessionSettings();
     if (current) {
       target.sessionId = current.sessionId;
@@ -395,22 +397,26 @@ export async function prepareSessionEventTargetForHost(
       if (!context) {
         throw new GatewayOperatorAccessUnavailableError();
       }
-      // Only cron supplies a deferred operator source: the event is a scheduled automation start.
       restored = await restoreScheduledAutomationOperator({
         agentId: target.agentId,
         source: { kind: "gateway", snapshot: scope.operatorSource.snapshot },
-        operatorSource: scope.operatorSource,
         context,
         assertCurrent: assertAcceptance,
       });
       scope.operatorAuthority = restored.authority;
     }
-    if (scope?.requesterOwner) {
-      const admitted = await checkRequesterOwner(
-        getSessionEventRuntimeConfig(),
-        scope.requesterOwner.requester,
-      );
-      scope.requesterOwner = { ...scope.requesterOwner, ...admitted };
+    if (scope?.scheduledRequester) {
+      scope.scheduledRequester = {
+        requester: scope.scheduledRequester.requester,
+        grant: await admitScheduledRequesterGrant(
+          getSessionEventRuntimeConfig(),
+          target.agentId,
+          scope.scheduledRequester.requester,
+        ).then(
+          (admission) => admission?.grant,
+          () => undefined,
+        ),
+      };
     }
     if (scope?.commandOwner) {
       const { requester, authority } = scope.commandOwner;
@@ -464,7 +470,6 @@ export async function prepareSessionEventTargetForHost(
       ): SessionSourceAssertion => {
         assertTargetCurrent();
         const assertCreationCurrent = retained.bindCreation(operation, (binding) => {
-          // Retain the committed origin even if this attempt stops before model start.
           target.sessionId = binding.sessionId;
           target.lifecycleRevision = binding.lifecycleRevision;
         });
@@ -504,30 +509,49 @@ export function readSessionEventTargetOperatorAuthority(
   return targetScopes.get(target)?.operatorAuthority;
 }
 
-/** A host-recorded requester, admitted once by the event's start owner. */
-export type SessionEventRequesterOwner = Readonly<{
-  requester: Exclude<ScheduledRequesterRef, { kind: "operator-source" }>;
-  owner?: boolean;
-  recoveryReference?: PreparedCommandOwnerAuthority["recoveryReference"];
-}>;
-
-export function readSessionEventTargetRequesterOwner(
+export function readSessionEventTargetScheduledRequesterRef(
   target: SessionEventTarget,
-): SessionEventRequesterOwner | undefined {
-  return targetScopes.get(target)?.requesterOwner;
+): Exclude<ScheduledRequesterRef, { kind: "unknown" }> | undefined {
+  const scope = targetScopes.get(target);
+  return scope?.operatorSource
+    ? { kind: "operator-source", source: scope.operatorSource }
+    : scope?.scheduledRequester?.requester;
 }
 
-/** A captured channel guest still has a caller even without a profile grant. */
+export function readSessionEventTargetScheduledOrigin(
+  target: SessionEventTarget,
+): true | undefined {
+  return targetScopes.get(target)?.scheduledOrigin;
+}
+
+export function readSessionEventTargetProducingRunModel(
+  target: SessionEventTarget,
+): ModelRef | undefined {
+  return targetScopes.get(target)?.producingRunModel;
+}
+
+export function readSessionEventTargetRuntimePolicySessionKey(
+  target: SessionEventTarget,
+): string | undefined {
+  return targetScopes.get(target)?.runtimePolicySessionKey;
+}
+
+export type SessionEventScheduledRequester = Readonly<{
+  requester: Extract<ScheduledRequesterRef, { kind: "channel" | "profile" }>;
+  grant?: TurnGrant;
+}>;
+
+export function readSessionEventTargetScheduledRequester(
+  target: SessionEventTarget,
+): SessionEventScheduledRequester | undefined {
+  return targetScopes.get(target)?.scheduledRequester;
+}
+
 export function hasSessionEventOriginatingCaller(target: SessionEventTarget): boolean {
   return Boolean(
     targetScopes.get(target)?.hasOriginatingCaller ||
     readSessionEventTargetOperatorAuthority(target),
   );
-}
-
-/** Whether the producing turn was an owner under the target's captured operator source. */
-export function readSessionEventTargetOwnerContinuation(target: SessionEventTarget): boolean {
-  return targetScopes.get(target)?.ownerContinuation === true;
 }
 
 export type CommandOwnerRequester = Readonly<{
@@ -537,7 +561,6 @@ export type CommandOwnerRequester = Readonly<{
   senderE164?: string;
 }>;
 
-/** The retained owner authority and the host-captured requester it belongs to. */
 export function readSessionEventTargetCommandOwner(
   target: SessionEventTarget,
 ): { authority: PreparedCommandOwnerAuthority; requester: CommandOwnerRequester } | undefined {
@@ -556,7 +579,6 @@ function commandOwnerRequesterKey(target: SessionEventTarget): string | undefine
     : undefined;
 }
 
-/** Coalesced work retains every producer's original destination and permission bound. */
 export function combineSessionEventTargetsForHost(
   targets: readonly SessionEventTarget[],
 ): SessionEventTarget {
@@ -577,12 +599,14 @@ export function combineSessionEventTargetsForHost(
       targetScopes.get(target)?.operatorSource !== targetScopes.get(first)?.operatorSource ||
       readSessionEventTargetOperatorAuthority(target) !==
         readSessionEventTargetOperatorAuthority(first) ||
-      readSessionEventTargetOwnerContinuation(target) !==
-        readSessionEventTargetOwnerContinuation(first) ||
       hasSessionEventOriginatingCaller(target) !== hasSessionEventOriginatingCaller(first) ||
+      readSessionEventTargetScheduledOrigin(target) !==
+        readSessionEventTargetScheduledOrigin(first) ||
+      readSessionEventTargetRuntimePolicySessionKey(target) !==
+        readSessionEventTargetRuntimePolicySessionKey(first) ||
       commandOwnerRequesterKey(target) !== commandOwnerRequesterKey(first) ||
-      readSessionEventTargetRequesterOwner(target) !==
-        readSessionEventTargetRequesterOwner(first) ||
+      readSessionEventTargetScheduledRequester(target) !==
+        readSessionEventTargetScheduledRequester(first) ||
       channelRouteDedupeKey(target.deliveryContext) !== route
     ) {
       throw new Error(
@@ -612,7 +636,6 @@ export function combineSessionEventTargetsForHost(
   return combined;
 }
 
-/** Retain each canonical cap independently; overlapping globs cannot be flattened safely. */
 export function intersectSessionEventToolsAllow(
   ...allowlists: Array<readonly string[] | undefined>
 ): string[] | undefined {
@@ -625,13 +648,18 @@ export function intersectSessionEventToolsAllow(
     return undefined;
   }
   const matchers = restrictions.map((restriction) => createRuntimeToolMatcher(restriction));
-  const candidates = [...new Set(restrictions.flat())].filter((name) =>
-    matchers.every((matches) => matches(name)),
-  );
+  const candidates = [
+    ...new Set(
+      restrictions
+        .flat()
+        .flatMap((entry) =>
+          normalizeToolPolicyName(entry).startsWith("group:") ? expandToolGroups([entry]) : [entry],
+        ),
+    ),
+  ].filter((name) => matchers.every((matches) => matches(name)));
   return attachToolAllowlistIntersection(candidates, restrictions);
 }
 
-/** Frozen tools may continue only while the current session still covers their admitted policy. */
 export function assertSessionEventSettingsCurrent(
   admitted: SessionEventTarget["settings"],
   current: SessionEventTarget["settings"],

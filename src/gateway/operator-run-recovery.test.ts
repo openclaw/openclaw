@@ -18,7 +18,6 @@ import * as pairingStore from "../infra/device-pairing-store-readonly.js";
 import { ensureDeviceToken, rotateDeviceToken } from "../infra/device-pairing-tokens.js";
 import { getPairedDevice, updatePairedDeviceMetadata } from "../infra/device-pairing.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
-import { GatewayOperatorRecoveryAuthorizationError } from "../infra/restart-recovery-errors.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -41,6 +40,7 @@ import {
   setOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
+import { OperatorRefusalError } from "./operator-refusal.js";
 import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import {
@@ -129,8 +129,8 @@ describe("scheduled authenticated operator source", () => {
             assertCurrent() {},
           }),
         ).rejects.toMatchObject({
-          constructor: Error,
-          message: "Queued operator authority cannot be recovered; submit a new request.",
+          constructor: OperatorRefusalError,
+          refusal: "requester-source-unavailable",
         });
         const queued = await restoreGatewayQueuedOperatorRecovery({
           source: persisted,
@@ -152,7 +152,6 @@ describe("scheduled authenticated operator source", () => {
           queued.release();
           continuation?.release();
         }
-        expect(captured.authority.assertCurrent).not.toThrow();
       });
     }
   });
@@ -168,8 +167,8 @@ describe("scheduled authenticated operator source", () => {
           assertCurrent() {},
         }),
       ).rejects.toMatchObject({
-        constructor: Error,
-        message: "Queued operator authority cannot be recovered; submit a new request.",
+        constructor: OperatorRefusalError,
+        refusal: "requester-source-unavailable",
       });
     }));
 
@@ -231,7 +230,6 @@ describe("scheduled authenticated operator source", () => {
           agents: ["main"],
           sessionAccessCap: "view",
         });
-        restored.authority.assertCurrent();
       } finally {
         setOpenClawIdTunnelPrincipalLookup(undefined);
         setOpenClawIdMemberAccountLookup(undefined);
@@ -375,7 +373,6 @@ describe("scheduled authenticated operator source", () => {
           expect(allows("permitted")).toBe(true);
           expect(allows(`blocked-${count - 1}/test`)).toBe(false);
           const captured = captureQueuedOperatorRecoverySource(bounded);
-          expect(bounded.assertCurrent).not.toThrow();
           const serialized = JSON.stringify(captured);
           const persisted: unknown = JSON.parse(serialized);
           if (count === 256) {
@@ -406,9 +403,10 @@ describe("scheduled authenticated operator source", () => {
                 context: gateway,
                 assertCurrent: () => {},
               }),
-            ).rejects.toThrow(
-              "Queued operator authority cannot be recovered; submit a new request.",
-            );
+            ).rejects.toMatchObject({
+              constructor: OperatorRefusalError,
+              refusal: "requester-source-unavailable",
+            });
             await changeCanonicalUserChannelIdentity("unlink", admin.profile.id, admin.identity);
             expect(() => captureQueuedOperatorRecoverySource(bounded)).not.toThrow();
             await changeCanonicalUserChannelIdentity("link", admin.profile.id, admin.identity);
@@ -427,7 +425,6 @@ describe("scheduled authenticated operator source", () => {
         const serializedSource = JSON.stringify(source);
         const persisted: unknown = JSON.parse(serializedSource);
         retire();
-        expect(original.assertCurrent).not.toThrow();
         await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(state.env));
         const restore = () =>
           restoreGatewayQueuedOperatorRecovery({
@@ -437,12 +434,11 @@ describe("scheduled authenticated operator source", () => {
           });
         const restored = await restore();
         try {
-          expect(restored.authority.assertCurrent).not.toThrow();
           expect(restored.authority.profileId).toBe(admin.profile.id);
           await changeCanonicalUserChannelIdentity("unlink", admin.profile.id, admin.identity);
           await changeCanonicalUserChannelIdentity("link", admin.profile.id, admin.identity);
           expectCurrent(restored.authority);
-          await expect(restore()).rejects.toThrow(GatewayOperatorRecoveryAuthorizationError);
+          await expect(restore()).rejects.toThrow(OperatorRefusalError);
         } finally {
           restored.release();
         }
@@ -469,14 +465,12 @@ describe("scheduled authenticated operator source", () => {
       );
       expectCurrent(restored.authority);
 
-      // A message edit or compaction successor gives the same chat a new transcript id.
       await replaceSessionEntry(fixture.target, {
         ...fixture.entry,
         sessionId: "edited-session",
       });
       expectCurrent(restored.authority);
 
-      // A reset rotates the lifecycle revision of the same chat.
       await replaceSessionEntry(fixture.target, {
         ...fixture.entry,
         sessionId: "edited-session",
@@ -528,8 +522,6 @@ describe("scheduled authenticated operator source", () => {
   it("preserves a tokenless shared-token source without capture-time pairing I/O", () =>
     withRecovery(
       async (fixture) => {
-        // The connect producer returns null for an attested tokenless handshake;
-        // undefined instead means missing capture evidence, as covered above.
         fixture.client.internal!.operatorDeviceTokenIdentity = null;
         fixture.context.sharedGatewaySessionGenerationState =
           new SharedGatewaySessionGenerationState({
@@ -688,9 +680,7 @@ describe("scheduled authenticated operator source", () => {
         if (restored) {
           expectCurrent(restored.authority);
         } else {
-          await expect(fixture.restore()).rejects.toThrow(
-            GatewayOperatorRecoveryAuthorizationError,
-          );
+          await expect(fixture.restore()).rejects.toThrow(OperatorRefusalError);
         }
       }),
   );
@@ -700,7 +690,6 @@ describe("scheduled authenticated operator source", () => {
       const caller = acceptedCaller(fixture);
       const accepted = expectDefined(await caller.capture(), "accepted paired operator");
       try {
-        // A sibling owner changes the revision before a partial lookup publishes it.
         const unrelated = { ...pairedOperator(), deviceId: "unrelated-device" };
         persistDevices(stateDir, [device, unrelated], "paired");
         expect((await getPairedDevice(unrelated.deviceId))?.deviceId).toBe(unrelated.deviceId);
@@ -731,7 +720,7 @@ describe("scheduled authenticated operator source", () => {
         device: pairedOperator(),
         scopes: ["operator.write"],
       });
-      expect(fixture.sourceAuthority.assertCurrent).toThrow("Operator execution ended.");
+      expect(fixture.sourceAuthority.retain).toThrow("Operator execution ended.");
       expect(fixture.snapshot).toMatchObject({
         controlUiAdmin: false,
         sourceIngress: "control-ui",
@@ -754,7 +743,6 @@ describe("scheduled authenticated operator source", () => {
         scopes: ["operator.write"],
         profileId: profile.id,
       });
-      expect(restored.authority.assertCurrent).not.toThrow();
     }));
 
   it.each(["profile merge", "role changed", "token rotated", "approval scopes narrowed"] as const)(
@@ -824,18 +812,15 @@ describe("scheduled authenticated operator source", () => {
         using restored = await restoreFixture(fixture);
 
         expect(restored.authority.scopes).toEqual(["operator.write"]);
-        restored.authority.assertCurrent();
         const widened = structuredClone(cfg);
         fixture.setConfig(widened);
         publish();
         expectCurrent(restored.authority);
-        // A later publication applies to the next restoration, even with the same config object.
         widened.gateway!.roles!.definitions.operator!.scopes = ["operator.read"];
         publish();
-        expect(restored.authority.signal?.aborted).toBe(false);
+        expect(restored.authority.signal?.aborted).not.toBe(true);
         expectCurrent(restored.authority);
-        // Admission narrows to read; a read-only requester starts no new chat-like work.
-        await expect(fixture.restore()).rejects.toThrow(GatewayOperatorRecoveryAuthorizationError);
+        await expect(fixture.restore()).rejects.toThrow(OperatorRefusalError);
         fixture.setConfig(cfg);
         publish();
         expectCurrent(restored.authority);
@@ -902,7 +887,6 @@ it.each(["connection", "stop", "revocation"] as const)(
       const restored = await restoreGatewayOperatorSource({
         snapshot: fixture.snapshot,
         context: fixture.context,
-        // The new start owns cancellation; the old socket is not its authority.
         assertCurrent: () => stop.signal.throwIfAborted(),
       });
       using _ = { [Symbol.dispose]: restored.release };

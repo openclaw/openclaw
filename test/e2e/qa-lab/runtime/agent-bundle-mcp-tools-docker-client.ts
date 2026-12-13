@@ -172,7 +172,7 @@ async function main() {
     });
     assert(denied.tools.length === 0, "expected tools.deny bundle-mcp to filter MCP tools");
 
-    // The disputed boundary on #76063 is what reaches the SDK as `customTools`,
+    // Check what reaches the SDK as `customTools`,
     // since that is the exact value serialized to the outbound provider request.
     // Prove the live stdio probe survives materialization, policy, and session adaptation.
     const codingCustom = toToolDefinitions(coding.tools, undefined, undefined);

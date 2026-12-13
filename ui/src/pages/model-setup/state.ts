@@ -9,7 +9,6 @@ import type {
 import { formatUiExternalText } from "../../lib/format-error.ts";
 
 export const MODEL_SETUP_DETECT_TIMEOUT_MS = 40_000;
-// Match native setup: the Gateway's 90-second inference probe also needs startup allowance.
 export const MODEL_SETUP_VERIFY_TIMEOUT_MS = 150_000;
 const MODEL_SETUP_ACTIVATE_TIMEOUT_MS = 480_000;
 export const MODEL_SETUP_AUTH_START_TIMEOUT_MS = 30_000;
@@ -24,7 +23,6 @@ export function preparedModelPageState(
   result: SystemAgentSetupDetectResult,
   modelTarget?: "utility",
 ): ModelSetupPageState {
-  // Preparation may persist an unverified model; hide only the prepared role.
   return {
     phase: "ready",
     result:
@@ -59,6 +57,14 @@ export type ModelSetupVerifyState =
   | { phase: "ok"; modelRef: string; modelTarget?: "utility"; latencyMs?: number }
   | { phase: "failed"; status: ModelSetupVerifyFailure["status"]; error: string };
 
+export type ModelSetupWizardStartMethod =
+  | "mcp.authLogin"
+  | "models.authLogin"
+  | "openclaw.setup.auth.start"
+  | "openclaw.setup.prepare.start"
+  | "openclaw.setup.activate.start"
+  | "openclaw.setup.runtime.start";
+
 export type ModelSetupWizardResult =
   | WizardNextResult
   | { done: true; status: "not-admitted"; error: string };
@@ -85,7 +91,6 @@ type ModelSetupWizardPhase =
   | { phase: "cancelled"; message: string }
   | { phase: "error"; message: string; reason?: string };
 
-// authBrandId is the Gateway-supplied brand of the selected sign-in, not its choice id.
 export type ModelSetupWizardState = ModelSetupWizardPhase & {
   authLabel?: string;
   authBrandId?: string;
@@ -142,7 +147,6 @@ export function updateModelSetupWizardDraft(
 }
 
 export function activationTimeoutForKind(kind: string): number {
-  // Match the Gateway-owned provider-auth wizard lifetime, including user sign-in.
   if (kind === "provider-auth" || kind === "provider-login") {
     return 25 * 60 * 1000;
   }
@@ -214,7 +218,6 @@ export function wizardStateFromResult(
     return { phase: "done" };
   }
   const cancelled = result.status === "cancelled";
-  // The Gateway ends its own wizard sessions with the bare word "cancelled"; show our sentence instead.
   const error = cancelled && result.error?.trim().toLowerCase() === "cancelled" ? "" : result.error;
   const message = formatUiExternalText(error, fallbackError);
   return cancelled

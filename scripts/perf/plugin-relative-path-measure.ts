@@ -1,18 +1,10 @@
-/**
- * Plugin source relative-path owner benchmark, 40 synthetic plugin roots.
- * Run base/candidate owners alternately, with timing and allocation in separate passes:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-relative-path-measure.ts
- *   --owner src/plugins/path-safety.ts --iterations 10000 [--allocations]
- * A supplied owner must retain its original relative import resolution.
- * Warmup/forced GC are excluded. Reports main-thread CPU and sampled bytes per call;
- * this is not a whole-Gateway latency or production-frequency measurement.
- */
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -44,12 +36,7 @@ run(2000);
 global.gc();
 const inspector = new Session();
 if (values.allocations) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
 }
 const hostLoad = loadavg();
 const cpuStart = process.threadCpuUsage();

@@ -131,6 +131,8 @@ export type SkillsDiscoveryResult = {
   key: string;
   sources: WorkspaceSkillSources;
   fingerprint: string;
+  syncedContentDigest?: string;
+  syncedContentStamp?: string;
   watchDirectories: string[];
   plan?: WorkspaceSkillSourcePlan;
 };

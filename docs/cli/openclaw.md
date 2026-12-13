@@ -25,7 +25,7 @@ Running `openclaw` with no subcommand routes based on config state:
   without onboarding or OpenClaw. Use `/openclaw` inside the TUI, or run
   `openclaw setup` directly, to reach OpenClaw later.
 
-Running `openclaw setup` first live-tests the configured default model. A passing turn starts OpenClaw. An interactive failure opens guided inference setup and hands off to OpenClaw after a candidate passes. One-shot, JSON, and other noninteractive requests fail with instructions to run [`openclaw onboard`](/cli/onboard) when inference is unavailable. `openclaw --help` and `openclaw --version` keep their normal fast paths.
+Running `openclaw setup` first live-tests the configured default model. A passing turn starts OpenClaw. An interactive failure opens guided inference setup and hands off to OpenClaw after a candidate passes. Except for [local error explanations](#explain-an-error-without-a-model), one-shot, JSON, and other noninteractive requests fail with instructions to run [`openclaw onboard`](/cli/onboard) when inference is unavailable. `openclaw --help` and `openclaw --version` keep their normal fast paths.
 
 If inference plugin loading or owner verification fails, the error includes the underlying cause after applying OpenClaw's error redaction. One-shot text and JSON output retain that detail alongside onboarding guidance.
 
@@ -47,6 +47,21 @@ It does not dump secrets or load plugin CLI commands just to start.
 Use `status` for the detailed inventory: config path, docs/source paths, local CLI checks, key/token presence, agents, model, and Gateway details.
 
 OpenClaw uses the same reference discovery as regular agents: in a Git checkout it points at local `docs/` and the source tree; in an npm install it uses bundled docs and links to [https://github.com/openclaw/openclaw](https://github.com/openclaw/openclaw), with guidance to check source when docs are not enough.
+
+## Explain an error without a model
+
+In the OpenClaw TUI, type `explain error:` followed by the error message. If you
+can't start the TUI, pass the redacted error directly to the offline flag:
+
+```bash
+openclaw setup --explain-error 'OpenClaw config is invalid'
+```
+
+OpenClaw recognizes a small set of error messages. It gives a likely cause and
+one safe next step, or asks for more precise error details. It does not run the
+suggested step, contact a model, or inspect your installation. Remove tokens,
+keys, and private values before pasting; your terminal or chat client may still
+show or retain what you entered.
 
 ## Examples
 
@@ -123,7 +138,7 @@ Inferred and explicit Full Access apply permitted proposals automatically by
 default. Inference accounts for effective tool access and policy; settings for a
 disabled `exec` tool cannot grant authority. Configure
 [`tools.openclaw.autoApproveChanges`](/gateway/config-tools/built-in-tools#tools.openclaw)
-globally or per agent: `false` requires human approval even in Full Access;
+globally or per agent: `false` requires human approval unless the operator selects Full access for this session;
 `true` grants standing delegated administration. That grant, or an explicit Full
 Access selection, can authorize changes that enable host code execution even when
 direct execution or editing tools are denied. Broadening the grant requires
@@ -204,11 +219,15 @@ only once nothing uses it. For environment storage, use
 Plugin installation accepts ClawHub, npm, bundled/official, and remote `git:`
 sources. A regular agent can complete the request from Telegram or another
 messaging channel without enabling `/plugins` or opening a terminal. Non-ClawHub
-sources require explicit source acknowledgement in the requesting chat. If the
-plugin needs capability consent, OpenClaw presents the declared capabilities
-as a separate exact approval before installing and applying the runtime. Source
-approval does not accept capabilities. Approving capabilities grants conversation
-access only when the plugin declares `contracts.conversationAccess`; otherwise it
+sources require explicit source acknowledgement. Selecting Full access supplies
+advance consent for the session's source and capability decisions; the host records
+automatic decisions and completes the installation without approval cards.
+Otherwise OpenClaw presents source and declared capabilities as separate exact
+approvals before installing and applying the runtime. Source approval alone does
+not accept capabilities. Explicit Full access can accept the exact declared
+capability grant within the operator's administrative authority, including declared
+conversation access. Accepting capabilities grants conversation access only when
+the plugin declares `contracts.conversationAccess`; otherwise it
 remains a separate `plugins.entries.<id>.hooks.allowConversationAccess` config
 change. Local files and marketplace sources are not accepted by
 `plugin_install`; task-authored archives use `plugin_activate_artifact`.
@@ -392,8 +411,8 @@ contract.
 
 Gemini CLI remains available as an explicitly configured runtime for normal
 agents, but Gemini CLI and Antigravity are not inference-gate setup routes.
-Use AI Studio API-key or Vertex AI for the inference gate. The optional Gemini
-CLI runtime specifically requires an AI Studio API-key profile.
+Use a Gemini API key or Vertex AI for the inference gate. The optional Gemini
+CLI runtime specifically requires a Gemini API key profile.
 
 ## Switching to an agent
 

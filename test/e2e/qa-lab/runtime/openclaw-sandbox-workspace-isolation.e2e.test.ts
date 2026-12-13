@@ -4,13 +4,23 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { resolveSandboxContext } from "../../../../src/agents/sandbox/context.js";
+import { createMessageTool } from "../../../../src/agents/tools/message-tool-execution.js";
+import { registerMessageChannel } from "../../../../src/agents/tools/message-tool-execution.test-support.js";
+import type { ChannelPlugin } from "../../../../src/channels/plugins/types.public.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../../../src/config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
+import * as gateway from "../../../../src/infra/outbound/message.gateway.runtime.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+} from "../../../../src/plugins/runtime.js";
+import { readObjectPath } from "../../../../src/shared/dot-path.js";
+import { loadBundledPluginFacade } from "../../../../src/test-utils/bundled-plugin-public-surface.js";
 import { captureEnv, setTestEnvValue } from "../../../../src/test-utils/env.js";
 
 afterEach(clearRuntimeConfigSnapshot);
@@ -181,6 +191,66 @@ test("Docker enforces none, read-only, and read-write workspace isolation", asyn
     }
   } finally {
     await fixture.close();
+  }
+}, 120_000);
+
+test("LINE stages the private sandbox preview for both dotted aliases", async () => {
+  const fixture = await createFixture("line-preview", "oc-line-qa-");
+  const registry = captureActivePluginRegistrySnapshot();
+  const dispatch = vi.spyOn(gateway, "callGatewayLeastPrivilege").mockResolvedValue({ ok: true });
+  try {
+    const config = fixture.config("none");
+    config.channels = { line: { channelAccessToken: "test-token", channelSecret: "test-secret" } };
+    setRuntimeConfigSnapshot(config);
+    const { linePlugin } = await loadBundledPluginFacade<{ linePlugin: ChannelPlugin }>({
+      pluginId: "line",
+      artifactBasename: "api.js",
+    });
+    registerMessageChannel(linePlugin);
+    const workspace = path.join(fixture.root, "agent");
+    await fs.mkdir(workspace);
+    const sandbox = await fixture.resolve(config, `agent:main:qa-${randomUUID()}`, workspace);
+    const preview = "/workspace/preview.png";
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV8sAAAAASUVORK5CYII=";
+    await expectOk(sandbox, 'printf %s "$1" | base64 -d > "$2"', [png, preview]);
+    const tool = createMessageTool({
+      config,
+      sandboxRoot: sandbox.workspaceDir,
+      sandboxContainerWorkdir: sandbox.containerWorkdir,
+      sandboxFsBridge: sandbox.fsBridge,
+      sandboxWorkspaceMediaReadAllowed: true,
+    });
+    const outbound = path.join(fixture.root, "state", "media", "outbound");
+    for (const alias of [
+      "channelData.line.previewImageUrl",
+      "channel_data.line.preview_image_url",
+    ]) {
+      dispatch.mockClear();
+      await tool.execute(alias, {
+        action: "send",
+        channel: "line",
+        target: "U11111111111111111111111111111111",
+        media: "https://example.com/video.mp4",
+        channelData: { line: { mediaKind: "video", previewImageUrl: preview } },
+        [alias]: "https://example.com/alternate.png",
+      });
+      const forwarded = readObjectPath(dispatch.mock.lastCall?.[0].params, [
+        "params",
+        "channelData",
+        "line",
+        "previewImageUrl",
+      ]);
+      const received =
+        typeof forwarded === "string" && path.dirname(forwarded) === outbound
+          ? await fs.readFile(forwarded)
+          : forwarded;
+      expect.soft(received, alias).toEqual(Buffer.from(png, "base64"));
+    }
+  } finally {
+    dispatch.mockRestore();
+    restoreActivePluginRegistrySnapshot(registry);
+    await fixture.close(true);
   }
 }, 120_000);
 

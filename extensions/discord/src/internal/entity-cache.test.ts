@@ -34,8 +34,6 @@ it("sweeps expired late responses before evicting fresh entries at capacity", as
   const delayed = createDeferred<{ id: string }>();
   get.mockImplementationOnce(() => delayed.promise);
   const slowFetch = client.fetchUser("delayed-expired");
-  // A slow response inserts its already-expired entry after the fresh ones.
-  // Sweeping must reclaim it before the capacity cap evicts a fresh survivor.
   vi.advanceTimersByTime(20_000);
   for (let index = 0; index < 4_999; index += 1) {
     await client.fetchUser(`fresh-${index}`);

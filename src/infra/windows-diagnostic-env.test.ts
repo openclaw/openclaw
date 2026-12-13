@@ -99,7 +99,6 @@ it.each(["supplied", "exhausted", "partial"] as const)(
       expect.soft(mocks.exec).toHaveBeenCalledOnce();
       expect.soft(mocks.spawn).toHaveBeenCalledTimes(registryBudget === "exhausted" ? 0 : 1);
 
-      // A short observation must not cache its unverified environment fallback.
       mocks.exec.mockReturnValue(registryRoot);
       mocks.spawn.mockReturnValue({ status: 0, stdout: "node fixture-server" });
       expect(readWindowsProcessArgsSync(424242)).toEqual(["node", "fixture-server"]);
@@ -123,8 +122,6 @@ async function withWindowsDiagnostics(fallback: boolean, run: () => Promise<void
   await withSyntheticDiagnosticEnv(routing, async () => {
     const parent = { ...process.env };
     const reports: Array<[string, unknown]> = [];
-    // Windows command output is mocked on POSIX. Each selected child env also reaches a real
-    // Node subprocess, proving inheritance independently of the synthetic utility output.
     const capture = (file: string, env?: NodeJS.ProcessEnv) => {
       const stdout = native.execFileSync(
         process.execPath,
@@ -164,6 +161,8 @@ async function withWindowsDiagnostics(fallback: boolean, run: () => Promise<void
         status = 1;
       } else if (script.includes("Get-NetTCPConnection")) {
         stdout = "424242";
+      } else if (script.includes("ParentProcessId")) {
+        stdout = JSON.stringify({ commandLine, ppid: 42 });
       } else if (script.includes("CreationDate") || script.includes(".StartTime")) {
         stdout =
           command === "wmic.exe"
@@ -205,7 +204,6 @@ describe("Windows diagnostic child environments (mocked utilities)", () => {
     const start = await import("./windows-process-start.js");
     await withWindowsDiagnostics(fallback, async () => {
       if (api === "process") {
-        // Exercise utility forwarding without native inspection of the fixture PID.
         vi.stubGlobal("SEALED_RUNTIME_BUILD", true);
         expect(pids.readWindowsListeningPidsOnPortSync(43123)).toEqual([424242]);
         expect(pids.readWindowsProcessArgsResultSync(424242)).toEqual({

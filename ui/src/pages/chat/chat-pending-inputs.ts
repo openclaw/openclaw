@@ -6,8 +6,12 @@ import type {
   ChatInputReceipts,
   ChatPendingInputsPage,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { t } from "../../i18n/index.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import type {
@@ -51,8 +55,6 @@ export function reconcileQueuedInputs(
       current.delete(input.id);
     }
   }
-  // Ordinary consumption deletes custody. An exact queried absence retires its
-  // queue projection even when the transcript has advanced beyond that message.
   return [...current.values()].filter((input) => {
     const receipt = input.runId ? observed.get(input.runId) : undefined;
     return receipt
@@ -103,7 +105,6 @@ export function rotateInputReceipts(
   queriedRunIds: readonly string[] = [],
 ): void {
   const observed = new Set(queriedRunIds);
-  // Rotate across server, transcript, and browser custody without starving any source.
   view.receiptRunIds = collectChatInputRunIds(state).toSorted(
     (left, right) => Number(observed.has(left)) - Number(observed.has(right)),
   );
@@ -124,7 +125,6 @@ export function reconcilePendingInputPage(
       .map((receipt) => receipt.runId),
     ...displayPage.items.filter((input) => input.state === "cancelled").map((input) => input.runId),
   ]);
-  // Any positive custody receipt transfers retry ownership to the Gateway.
   for (const item of state.chatQueue) {
     const canonical = findChatSubmissionMessage(state.chatMessages, item.sendRunId, true);
     if (
@@ -161,6 +161,11 @@ export function applyChatPendingInputs(
 ): void {
   const displayPage = reconcilePendingInputPage(state, page, options.receipts);
   let view = getChatPendingInputs(state);
+  if (view?.ownOnly) {
+    view.ownOnly = undefined;
+    view.request = undefined;
+    view.before = undefined;
+  }
   const queuedInputs = reconcileQueuedInputs(
     view?.queuedInputs ?? [],
     displayPage,
@@ -193,7 +198,6 @@ export function applyChatPendingInputs(
       view.page = displayPage;
       view.error = undefined;
     }
-    // Latest custody updates ownership immediately, but cannot take over browsing.
     if (view.before !== undefined && !view.request) {
       void requestPendingInputPage(state, view.before, "refresh");
     }
@@ -266,14 +270,17 @@ export async function mutateChatPendingInput(
   }
   const connectionIsCurrent = captureChatConnectionOwner(state, false);
   const current = () => connectionIsCurrent() && getChatPendingInputs(state) === view;
-  // Keep dismissal immediate while its mutation implementation loads on demand.
   if (action.kind === "dismiss") {
     (view.dismissing ??= new Map()).set(action.inputId, current);
     view.error = undefined;
     chatRunPresentation(state).publish();
   }
+  let actionLoaded = false;
   try {
-    const { executePendingInputAction } = await import("./chat-pending-inputs.runtime.ts");
+    const { executePendingInputAction } = await retryControlUiImport(
+      () => import("./chat-pending-inputs.runtime.ts"),
+    );
+    actionLoaded = true;
     if (current()) {
       await executePendingInputAction(
         { state, view, client, sessionId, current, connectionIsCurrent },
@@ -285,11 +292,12 @@ export async function mutateChatPendingInput(
       return;
     }
     if (action.kind === "steer") {
-      // A refused Send now is not a user-facing error: the steer stays queued and
-      // still reaches the next model turn. Refresh so its row shows current state.
       void requestPendingInputPage(state, view.before, "refresh");
     } else {
-      view.error = formatUiError(error);
+      view.error =
+        !actionLoaded && action.kind === "steer-queued"
+          ? t("chat.pendingInputs.steerLoadFailed")
+          : formatUiError(error);
     }
   } finally {
     if (getChatPendingInputs(state) === view) {
@@ -299,4 +307,36 @@ export async function mutateChatPendingInput(
       chatRunPresentation(state).publish();
     }
   }
+}
+
+export function mayRestoreOwnCancelledInputs(state: ChatState): boolean {
+  return (
+    !hasOperatorAdminAccess(state.hello?.auth ?? null) &&
+    isGatewayMethodAdvertised(state, "chat.pendingInputs.own") === true
+  );
+}
+
+export async function loadOwnCancelledInputs(
+  state: ChatState,
+  ownsRequest = () => true,
+): Promise<void> {
+  if (!state.client || !state.connected) {
+    return;
+  }
+  const connectionIsCurrent = captureChatConnectionOwner(state);
+  const sessionKey = state.sessionKey;
+  const sessionId = state.currentSessionId;
+  const agentId = resolveUiSelectedSessionAgentId(state);
+  const current = () =>
+    ownsRequest() &&
+    connectionIsCurrent() &&
+    state.sessionKey === sessionKey &&
+    state.currentSessionId === sessionId &&
+    resolveUiSelectedSessionAgentId(state) === agentId;
+  try {
+    const { restoreOwnCancelledInputs } = await import("./chat-pending-inputs.runtime.ts");
+    if (current()) {
+      await restoreOwnCancelledInputs(state, current);
+    }
+  } catch {}
 }

@@ -15,7 +15,6 @@ export const CONTROL_UI_PLUGIN_MAX_ASSETS = 128;
 
 export type PluginControlUiAsset = { body: Buffer; contentType: string };
 
-/** Identity of the complete immutable browser generation produced by the CLI. */
 export function pluginControlUiGenerationHash(
   files: readonly { name: string; contents: Uint8Array }[],
 ): string {
@@ -26,15 +25,15 @@ export function pluginControlUiGenerationHash(
   return digest.digest("hex");
 }
 
-/** Shared by the live catalog and the packaged UI inventory; keep this byte contract stable. */
 export function pluginControlUiRevision(
   declaration: PluginManifestControlUi,
   uiCapabilities: readonly PluginUiCapability[] | undefined,
   assets: ReadonlyMap<string, PluginControlUiAsset>,
   panelIcon?: string,
+  navigationIcon?: string,
 ): string {
   const digest = createHash("sha256").update(
-    JSON.stringify({ declaration, uiCapabilities, panelIcon }),
+    JSON.stringify({ declaration, uiCapabilities, panelIcon, navigationIcon }),
   );
   for (const [name, asset] of [...assets].toSorted(([left], [right]) =>
     left.localeCompare(right),
@@ -44,14 +43,10 @@ export function pluginControlUiRevision(
   return digest.digest("hex");
 }
 
-/** Files admitted from a plugin's dedicated browser build directory. */
 export function isPluginControlUiAssetPath(relativePath: string): boolean {
   return /^(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.(?:m?js|css)$/u.test(relativePath);
 }
 
-// Serving and packing must capture the same bounded browser directory, including
-// dependent chunks, without exposing package sources or unrelated files.
-// CLI packing stays strict; Gateway callers supply the owning plugin's hardlink policy.
 export async function readPluginControlUiAssets(
   rootDir: string,
   declaration: PluginManifestControlUi,
@@ -92,22 +87,22 @@ export async function readPluginControlUiAssets(
   if (![entryName, ...styles].every((name) => assets.has(name))) {
     throw new Error("declared browser assets are missing");
   }
-  let panelIcon: { path: string; body: Buffer; dataUrl: string } | undefined;
-  if (declaration.panelIcon) {
+  const readIcon = async (iconPath: string | undefined) => {
+    if (!iconPath) {
+      return undefined;
+    }
     try {
-      const body = await pluginRoot.readBytes(declaration.panelIcon, {
-        maxBytes: SESSION_ICON_SVG_MAX_BYTES,
-      });
+      const body = await pluginRoot.readBytes(iconPath, { maxBytes: SESSION_ICON_SVG_MAX_BYTES });
       const source = body.toString("utf8").trim();
       const dataUrl = source.startsWith("<") ? normalizeSessionIconValue(source) : null;
       if (dataUrl) {
-        panelIcon = { path: declaration.panelIcon, body, dataUrl };
         bytes += body.length;
+        return { path: iconPath, body, dataUrl };
       }
-    } catch {
-      // Optional artwork never disables a healthy browser module. The root owner
-      // rejects symlinks, escaping paths, disallowed hardlinks, and oversized files.
-    }
-  }
-  return { directory, entryName, styles, assets, bytes, panelIcon };
+    } catch {}
+    return undefined;
+  };
+  const panelIcon = await readIcon(declaration.panelIcon);
+  const navigationIcon = await readIcon(declaration.navigationIcon);
+  return { directory, entryName, styles, assets, bytes, panelIcon, navigationIcon };
 }

@@ -50,8 +50,6 @@ describe("buildOutboundSessionContext", () => {
   });
 
   it("never derives the audit conversation kind from session-key parsing", () => {
-    // A policy key can name an acted-on session that is not the delivery
-    // destination; conversationKind must stay unset without declared facts.
     expect(
       buildContext({
         sessionKey: "agent:main:discord:dm:U123",

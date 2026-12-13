@@ -14,16 +14,17 @@ import type {
   TranscriptInsertRow,
 } from "./session-accessor.sqlite-transcript-append.types.js";
 import {
-  readTranscriptAppendIdentities,
   createTranscriptIdentityInserter,
   readIdempotencyKeyOwner,
   readTranscriptEventIdentity,
 } from "./session-accessor.sqlite-transcript-identity.js";
+import { readTranscriptAppendIdentities } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import {
   touchTranscriptMutationInTransaction,
   touchTranscriptWindowRecency,
 } from "./session-accessor.sqlite-transcript-state.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
+import { publishIndeterminateTranscriptAppend } from "./session-transcript-authority.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import type { TranscriptMutationAdvance } from "./session-transcript-mutation-projection.js";
 import { scheduleTranscriptProjectionReconcile } from "./session-transcript-reconcile.js";
@@ -40,8 +41,6 @@ export function createTranscriptAppendBatch(
   events: Iterable<TranscriptEvent, unknown, boolean>,
   options: Omit<TranscriptAppendOptions, "onProjectionReconcileNeeded">,
 ) {
-  // Prepared arrays and the import spool cannot mutate the destination between
-  // rows. Sequence and projection facts belong only to this synchronous batch.
   const batch: NonNullable<TranscriptAppendCursor["batch"]> = {
     events: [],
     identities: new Map(),
@@ -78,7 +77,6 @@ export function createTranscriptAppendBatch(
       [scope.sessionKey, sqliteSessionIdWriteScope(scope.sessionId)],
       () =>
         preserveSessionEntryCacheAcrossWrite(database, () => {
-          // PG uses the payload CTE's accepted sequences; SQLite keeps its two writes.
           const identities = [...batch.identities.values()];
           if (cursor.insertEvent?.batchWithIdentities) {
             cursor.insertEvent.batchWithIdentities(batch.events, identities);
@@ -112,8 +110,6 @@ export function createTranscriptAppendBatch(
       logicalAdvance?: TranscriptMutationAdvance,
     ) {
       let version: SessionTranscriptContextVersion | undefined;
-      // A caller may catch an iterator error and commit the accepted prefix.
-      // Settle its index and attempt recency without advancing the mutation fence.
       preserveSessionEntryCacheAcrossWrite(database, () => {
         flushRows(false);
         const index = cursor.appendToIndex;
@@ -148,6 +144,7 @@ export function createTranscriptAppendBatch(
               windowUpdatedAt: cursor.windowUpdatedAt,
               rowTranscript: projectionNeedsRebuild ? undefined : cursor.rowTranscript,
               projectionReady: !projectionNeedsRebuild,
+              forwardSearchAppend: postimage?.state.indexedSeq === rawSeq,
               writeActorMutation: flushProjectionWithMutation,
               ...(fold
                 ? {
@@ -172,8 +169,13 @@ export function createTranscriptAppendBatch(
             },
             logicalAdvance,
           );
-        } else if (cursor.windowUpdatedAt !== undefined) {
-          touchTranscriptWindowRecency(database, scope.sessionId, cursor.windowUpdatedAt, cursor);
+        } else {
+          if (appended > 0 && projectionNeedsRebuild) {
+            publishIndeterminateTranscriptAppend(database, scope.sessionKey);
+          }
+          if (cursor.windowUpdatedAt !== undefined) {
+            touchTranscriptWindowRecency(database, scope.sessionId, cursor.windowUpdatedAt, cursor);
+          }
         }
         if (fold && !flushedWithWindow) {
           index?.flush();
@@ -192,7 +194,6 @@ export function createTranscriptAppendBatch(
   };
 }
 
-/** Inserts exact transcript rows without mutating the forward-only projection. */
 export function insertTranscriptRowsWithoutProjectionInTransaction(
   database: OpenClawAgentDatabase,
   sessionId: string,

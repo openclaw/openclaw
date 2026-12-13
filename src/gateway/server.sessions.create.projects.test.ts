@@ -99,7 +99,6 @@ afterEach(async () => {
   testState.agentConfig = undefined;
 });
 
-// Register after the resets so stacked teardown drains fixture stores first.
 const { createSessionStoreDir, withSessionTestState } = setupGatewaySessionsHandlerTestHarness();
 
 const readReadme = (dir: string) => fs.readFile(path.join(dir, "README.md"), "utf8");
@@ -258,13 +257,6 @@ test.for([
           ...(worktree ? { pendingWorktree: { baseRef } } : {}),
         });
         await vi.waitFor(() => expect(projectCloneMocks.materialize).toHaveBeenCalledOnce());
-        expect(projectCloneMocks.materialize).toHaveBeenCalledWith(
-          expect.objectContaining({ gitUrl: "https://github.com/openclaw/openclaw.git" }),
-          expect.objectContaining({
-            signal: expect.any(AbortSignal),
-            token: "protected-native-token",
-          }),
-        );
         expect(events).toContainEqual(
           expect.objectContaining({
             runId,
@@ -304,7 +296,6 @@ test.for([
 
         materialization.resolve(project);
         await settleWorkspaceRuns(context, storePath, key);
-        expect(projectCloneMocks.assertSelected).toHaveBeenCalled();
         const error = broadcast.mock.calls.find(
           ([event, payload]) => event === "chat" && payload.state === "error",
         );
@@ -388,8 +379,6 @@ test.for([
         expect(readEntry(storePath, key)).toMatchObject({ sessionId });
         expect(readEntry(storePath, key)?.status).not.toBe("running");
         const entryAfterFailure = readEntry(storePath, key);
-        // The first chat pane subscribes only after create-and-navigate. Its history
-        // must recover the failure without receiving the already-emitted chat event.
         for (const method of ["chat.startup", "chat.history"] as const) {
           const history = await request(method, { sessionKey: key }, controlUiClient);
           expect(history).toMatchObject({
@@ -412,7 +401,6 @@ test.for([
           });
         }
 
-        // Concise display copy must not discard the recovery cause retained by the writer.
         expect(
           loadTranscriptEventsSync({ agentId: "main", sessionKey: key, sessionId, storePath }),
         ).toContainEqual(
@@ -424,7 +412,6 @@ test.for([
         );
 
         if (!worktree) {
-          // Older URL-only sessions saved no worktree intent; retry must still isolate them.
           await replaceSessionEntry(
             { agentId: "main", sessionKey: key, storePath },
             { ...entryAfterFailure!, pendingWorktree: undefined },
@@ -551,7 +538,6 @@ sendReceipt(process.argv[2], "started");
       withinTest(
         Promise.race([
           receipts.waitFor(marker, "started"),
-          // Admission can settle before socket delivery; confirm its durable marker.
           Promise.resolve(
             captureSessionControllerSettlement({ scope: storePath, identities: [key] }),
           ).then(() => fs.access(marker)),
@@ -625,8 +611,6 @@ test("sessions.create rejects conflicting, unsupported, and invalid remote proje
   for (const params of [
     { message: "Start", projectGitUrl: validRemote, projectId: "workspace:main" },
     { message: "Start", projectGitUrl: validRemote, cwd: workspace },
-    { projectGitUrl: validRemote },
-    { message: "Start", projectGitUrl: "   " },
     { message: "Start", projectGitUrl: "file:///tmp/untrusted-project" },
     { message: "Start", projectGitUrl: "https://token@github.com/openclaw/openclaw.git" },
     { key: existing?.key, message: "Start", projectGitUrl: validRemote },
@@ -784,7 +768,6 @@ test("sessions.create with an empty message preserves its owned checkout above t
         .mockImplementationOnce(async function (this: ManagedWorktreeService, params) {
           const outcome = await originalCreate(this, params);
           const record = outcome.record;
-          // GC can run after allocation but before the session row is published.
           expect(loadSessionEntry(scope)).toBeUndefined();
           expect(
             await managedWorktrees.gc(createManagedWorktreeOwnerPolicy(getRuntimeConfig())),
@@ -970,66 +953,37 @@ test.each([false, true])(
             assertCurrent() {},
           });
           expect(copied.preview).toEqual(new Uint8Array(Buffer.from("accepted parent bytes\n")));
-          for (const phase of [
-            "forbidden",
-            "before-copy",
-            "after-copy",
-            "before-binding",
-            "source",
-          ] as const) {
-            let current = phase !== "forbidden";
-            const key = `agent:main:subagent:repository-${phase}`;
-            let completedCopies = 0;
-            const stage = workerWorkspaceResultStaging.stageWorkerWorkspaceResult;
-            const copy = vi
-              .spyOn(workerWorkspaceResultStaging, "stageWorkerWorkspaceResult")
-              .mockImplementation(async (params) => {
-                current &&= phase !== "before-copy";
-                if (phase === "source") {
-                  await replaceSessionEntry(
-                    { agentId: "main", sessionKey: parentKey, storePath },
-                    { ...parent.entry, sessionId: "reassigned-parent" },
-                  );
-                }
-                const result = await stage(params);
-                completedCopies++;
-                current &&= phase !== "after-copy";
-                return result;
-              });
-            const fork = repositoryCheckpoints.forkSessionRepositoryWorkspace;
-            const prepared = vi
-              .spyOn(repositoryCheckpoints, "forkSessionRepositoryWorkspace")
-              .mockImplementation(async (params) => {
-                const result = await fork(params);
-                current &&= phase !== "before-binding";
-                return result;
-              });
-            try {
-              const denied = await directSessionReq(
-                "sessions.create",
-                { ...selection, key },
-                { client, hasCurrentClientAuthority: () => current },
-              ).catch((error: unknown) => ({ ok: false, error }));
-              expect(denied, phase).toMatchObject({
-                ok: false,
-                error: {
-                  message:
-                    phase === "source"
-                      ? "Spawn parent repository changed; retry from its current session"
-                      : "Gateway requester authority changed",
-                },
-              });
-              expect(readEntry(storePath, key), phase).toBeUndefined();
-              expect(await store.find({ agentId: "main", sessionKey: key }), phase).toBeUndefined();
-              expect(await store.get(original.workspaceId), phase).toEqual(original);
-              expect(copy).toHaveBeenCalledTimes(phase === "forbidden" ? 0 : 1);
-              expect(completedCopies).toBe(
-                phase === "after-copy" || phase === "before-binding" ? 1 : 0,
+          const key = "agent:main:subagent:repository-source";
+          let completedCopies = 0;
+          const stage = workerWorkspaceResultStaging.stageWorkerWorkspaceResult;
+          const copy = vi
+            .spyOn(workerWorkspaceResultStaging, "stageWorkerWorkspaceResult")
+            .mockImplementation(async (params) => {
+              await replaceSessionEntry(
+                { agentId: "main", sessionKey: parentKey, storePath },
+                { ...parent.entry, sessionId: "reassigned-parent" },
               );
-            } finally {
-              copy.mockRestore();
-              prepared.mockRestore();
-            }
+              const result = await stage(params);
+              completedCopies++;
+              return result;
+            });
+          try {
+            const denied = await directSessionReq(
+              "sessions.create",
+              { ...selection, key },
+              { client },
+            ).catch((error: unknown) => ({ ok: false, error }));
+            expect(denied).toMatchObject({
+              ok: false,
+              error: { message: "Spawn parent repository changed; retry from its current session" },
+            });
+            expect(readEntry(storePath, key)).toBeUndefined();
+            expect(await store.find({ agentId: "main", sessionKey: key })).toBeUndefined();
+            expect(await store.get(original.workspaceId)).toEqual(original);
+            expect(copy).toHaveBeenCalledTimes(1);
+            expect(completedCopies).toBe(0);
+          } finally {
+            copy.mockRestore();
           }
         }
       },

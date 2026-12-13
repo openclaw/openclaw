@@ -1,36 +1,35 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ConfigPatchAck } from "./config-draft-model.ts";
 import {
   CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS,
-  createConfigCapabilityHarness,
   createConfigServerMock,
   createDeferredSetServerMock,
 } from "./config-test-harness.ts";
+import { loadHarness } from "./config-write.test-support.ts";
+
+async function pendingPatch(noop?: ConfigPatchAck) {
+  vi.useFakeTimers();
+  const store = createConfigServerMock();
+  const started = deferred();
+  const release = deferred();
+  const harness = await loadHarness(async (method, params) => {
+    if (method !== "config.patch") {
+      return store.request(method, params);
+    }
+    started.resolve();
+    await release.promise;
+    return (
+      noop ?? store.request("config.set", { raw: '{"count":1,"enabled":true}', baseHash: "hash-1" })
+    );
+  });
+  return { ...harness, store, started, release };
+}
 
 describe("acknowledged config revision", () => {
   it("an independent write cannot flush a reconnect-paused draft during disposal", async () => {
-    vi.useFakeTimers();
-    const store = createConfigServerMock();
-    const started = deferred();
-    const release = deferred();
-    const request = vi.fn(async (method: string, params?: unknown) => {
-      if (method === "config.patch") {
-        started.resolve();
-        await release.promise;
-        return store.request("config.set", {
-          raw: '{"count":1,"enabled":true}',
-          baseHash: "hash-1",
-        });
-      }
-      return store.request(method, params);
-    });
-    const { runtimeConfig, publish } = createConfigCapabilityHarness(
-      request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
+    const { store, started, release, runtimeConfig, publish } = await pendingPatch();
     runtimeConfig.patchForm(["count"], 2);
     publish(false);
     publish(true);
@@ -95,10 +94,7 @@ describe("acknowledged config revision", () => {
         }
         return {};
       });
-      const { runtimeConfig } = createConfigCapabilityHarness(
-        request as GatewayBrowserClient["request"],
-      );
-      await runtimeConfig.ensureLoaded();
+      const { runtimeConfig } = await loadHarness(request);
       runtimeConfig.setRaw('{"count":2,"enabled":true}');
       const result = await runtimeConfig.runExternalMutation(
         (client) => client.request<ConfigPatchAck>("config.patch", { raw: '{"enabled":true}' }),
@@ -122,27 +118,7 @@ describe("acknowledged config revision", () => {
   );
 
   it("an independent write retains its changes and the shared form edit", async () => {
-    vi.useFakeTimers();
-    const store = createConfigServerMock();
-    const started = deferred();
-    const release = deferred();
-    let independentWrite = true;
-    const request = vi.fn(async (requestMethod: string, params?: unknown) => {
-      if (requestMethod === "config.patch" && independentWrite) {
-        independentWrite = false;
-        started.resolve();
-        await release.promise;
-        return store.request("config.set", {
-          raw: '{"count":1,"enabled":true}',
-          baseHash: "hash-1",
-        });
-      }
-      return store.request(requestMethod, params);
-    });
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
+    const { store, started, release, runtimeConfig } = await pendingPatch();
     const mutation = runtimeConfig.runExternalMutation(
       (client) =>
         client.request<ConfigPatchAck>("config.patch", {
@@ -167,22 +143,10 @@ describe("acknowledged config revision", () => {
   });
 
   it("a CAS patch no-op keeps the authored document and excludes runtime defaults from the next save", async () => {
-    vi.useFakeTimers();
-    const store = createConfigServerMock();
-    const started = deferred();
-    const release = deferred();
-    const request = vi.fn(async (method: string, params?: unknown) => {
-      if (method === "config.patch") {
-        started.resolve();
-        await release.promise;
-        return { noop: true, config: { count: 1, runtimeDefault: "resolved" } };
-      }
-      return store.request(method, params);
+    const { store, started, release, runtimeConfig } = await pendingPatch({
+      noop: true,
+      config: { count: 1, runtimeDefault: "resolved" },
     });
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
     const originalRaw = runtimeConfig.state.configRaw;
     const patch = runtimeConfig.patch({ raw: { count: 1 }, note: "Keep fixture count" });
     await started.promise;
@@ -200,12 +164,7 @@ describe("acknowledged config revision", () => {
   it("config.set adopts its revision after a raw keystroke during manual save", async () => {
     vi.useFakeTimers();
     const { request, submissions, firstSet } = createDeferredSetServerMock();
-    const { runtimeConfig } = createConfigCapabilityHarness(((method, params) =>
-      request(
-        method === "config.apply" ? "config.set" : method,
-        params,
-      )) as GatewayBrowserClient["request"]);
-    await runtimeConfig.ensureLoaded();
+    const { runtimeConfig } = await loadHarness(request);
     runtimeConfig.setRaw('{"count":2}');
     const saving = runtimeConfig.save();
     await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
@@ -226,25 +185,7 @@ describe("acknowledged config revision", () => {
   });
 
   it("config.patch adopts its revision and preserves an in-flight form edit", async () => {
-    vi.useFakeTimers();
-    const store = createConfigServerMock();
-    const started = deferred();
-    const release = deferred();
-    const request = vi.fn(async (method: string, params?: unknown) => {
-      if (method === "config.patch") {
-        started.resolve();
-        await release.promise;
-        return store.request("config.set", {
-          raw: '{"count":1,"enabled":true}',
-          baseHash: "hash-1",
-        });
-      }
-      return store.request(method, params);
-    });
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
+    const { store, started, release, runtimeConfig } = await pendingPatch();
     const patch = runtimeConfig.patch({ raw: { enabled: true }, note: "Enable fixture" });
     await started.promise;
     runtimeConfig.patchForm(["count"], 2);
@@ -285,10 +226,7 @@ describe("acknowledged config revision", () => {
   ])("config.set checks acknowledged content: $name", async ({ canonical, raw, form, saved }) => {
     vi.useFakeTimers();
     const { request, submissions, firstSet } = createDeferredSetServerMock(canonical);
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
+    const { runtimeConfig } = await loadHarness(request);
     runtimeConfig.patchForm(["count"], 2);
     if ("secret" in raw) {
       runtimeConfig.patchForm(

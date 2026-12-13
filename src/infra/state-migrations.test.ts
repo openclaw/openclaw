@@ -1,4 +1,3 @@
-// Covers legacy state migration detection and repair behavior.
 import { createHash } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
@@ -32,8 +31,6 @@ type CoreMigrationParams<T> = Omit<T, "legacySessionSurfaces"> & {
   legacySessionSurfaces?: DetectLegacyStateParams["legacySessionSurfaces"];
 };
 
-// This broad core suite intentionally exercises migration mechanics without plugin-owned keys.
-// Package-shaped coverage owns configured plugin resolution and setup-sidecar loading.
 function detectLegacyStateMigrations(params: CoreMigrationParams<DetectLegacyStateParams>) {
   return native.detectLegacyStateMigrationsWithSurfaces({
     legacySessionSurfaces: native.EMPTY_LEGACY_SESSION_SURFACES,
@@ -68,7 +65,6 @@ function runDoctorMigrations(
   });
 }
 
-// Static helpers can retain earlier cohorts after resetModules; close every cohort at teardown.
 const migrationDatabaseClosers = new Set<() => void | Promise<void>>([
   native.closeOpenClawAgentDatabasesAsync,
   native.closeOpenClawAgentDatabasesForTest,
@@ -465,7 +461,6 @@ describe("state migrations", () => {
       );
     }
     const detected = await detectLegacyStateMigrations({ cfg, env, homedir: () => root });
-    // Import uses captured detection facts even if the caller replaces its config later.
     const result = await runLegacyStateMigrations({ detected, config: {}, env });
 
     expect(result.warnings).toEqual([]);
@@ -971,8 +966,6 @@ describe("state migrations", () => {
     const detectionMutableLanes: unknown[] = [];
     const detectionPending: number[] = [];
     const detectionMutatorsReachable: string[] = [];
-    // Detection is now read-only, so the account has to already exist. Seeding it
-    // directly is also what makes the inspection assertion meaningful.
     await native
       .createChannelIngressQueue<{ note: string }>({
         channelId: "line",
@@ -989,19 +982,12 @@ describe("state migrations", () => {
           label: "LINE ingress scope test",
           async detectLegacyState({ context }) {
             const queues = context.channelIngressQueues ?? [];
-            // The host hands out only owner-bound lanes; a foreign channel has no entry.
             offeredChannelIds.push(queues.map((entry) => entry.channelId));
             const line = queues.find((entry) => entry.channelId === "line");
-            // Detection runs before exclusive state ownership, so the mutable lane is
-            // absent entirely - there is no handle to write through, not merely a
-            // handle that refuses.
             detectionMutableLanes.push(line?.openChannelIngressQueue);
             const inspection = line?.openChannelIngressQueueForInspection<{ note: string }>({
               accountId: "default",
             });
-            // A narrowed return type still hands over every method at runtime, so the
-            // projection is checked as a value: detection must not be able to reach a
-            // mutator even by casting the type away.
             for (const method of [
               "enqueue",
               "claimNext",
@@ -1037,25 +1023,18 @@ describe("state migrations", () => {
     expect(
       detected.warnings.filter((warning) => warning.includes("LINE ingress scope test")),
     ).toStrictEqual([]);
-    // Detection can run more than once per pass; every run must see the same
-    // owner-bound lane set and the seeded account.
     expect(offeredChannelIds.length).toBeGreaterThan(0);
     for (const channelIds of offeredChannelIds) {
       expect(channelIds).toStrictEqual(["line"]);
     }
     expect(discovered.length).toBeGreaterThan(0);
     expect([...new Set(discovered)]).toStrictEqual(["default"]);
-    // The authority chain: no detection run was ever handed a mutable lane, while the
-    // inspection projection still answered on the same access entry.
     expect(detectionMutableLanes.length).toBeGreaterThan(0);
     expect(detectionMutableLanes.every((lane) => lane === undefined)).toBe(true);
     expect(detectionPending.length).toBeGreaterThan(0);
     expect(detectionPending.every((count) => count === 1)).toBe(true);
-    // Not one mutating method is present on the inspection object at runtime.
     expect(detectionMutatorsReachable.length).toBeGreaterThan(0);
     expect([...new Set(detectionMutatorsReachable)]).toStrictEqual(["undefined"]);
-    // And nothing detection did reached durable state: the seeded row is still the
-    // only row, so no detection-time write landed.
     const afterDetection = await native
       .createChannelIngressQueue<{ note: string }>({
         channelId: "line",
@@ -1088,8 +1067,6 @@ describe("state migrations", () => {
             const open = line?.openChannelIngressQueue;
             mutableLanePresentDuringMigration = open !== undefined;
             if (open) {
-              // Inside the locked section the lane works, and both handles are kept so
-              // the same objects can be driven again after the section returns.
               const queue = open<{ note: string }>({ accountId: "default" });
               await queue.enqueue("inside-section", { note: "owned" });
               retainedOpen = open as unknown as typeof retainedOpen;
@@ -1115,12 +1092,7 @@ describe("state migrations", () => {
     expect(mutableLanePresentDuringMigration).toBe(true);
     expect(result.changes).toContain("ingress revocation test migrated");
 
-    // Durable-state evidence: the throw alone does not prove the write never reached
-    // SQLite. Hash the real database file and re-read the rows through a fresh queue,
-    // so a post-section mutation would have to surface as a changed digest.
     const sqlitePath = native.resolveOpenClawStateSqlitePath(env);
-    // Hash the write-ahead log alongside the main file: committed rows can sit in the
-    // WAL. The SHM file is coordination state and can change during a read-only query.
     const digest = () => {
       const hash = createHash("sha256");
       for (const suffix of ["", "-wal"]) {
@@ -1143,10 +1115,8 @@ describe("state migrations", () => {
 
     const beforeIds = await readPendingIds();
     const beforeDigest = digest();
-    // The write the locked section DID make is on disk, so the file is a live witness.
     expect(beforeIds).toContain("inside-section");
 
-    // The factory rejects synchronously; the retained queue rejects through its async API.
     expect(() => retainedOpen?.({ accountId: "default" })).toThrow(
       /ingress queue access has expired/i,
     );
@@ -1167,8 +1137,6 @@ describe("state migrations", () => {
       {
         pluginId: "line",
         channelIds: ["line"],
-        // Same decision the runtime proxy makes for openChannelIngressQueue: an
-        // activated workspace plugin is neither bundled nor a trusted official install.
         trustedForDurableStores: false,
         migration: {
           id: "line-ingress-trust-test",
@@ -1197,8 +1165,6 @@ describe("state migrations", () => {
     });
 
     expect(result.changes).toContain("ingress trust test ran");
-    // Neither phase is handed a lane at all - not an empty list, and not a lane that
-    // refuses on use. There is nothing to reach the durable queue through.
     expect(detectionLanes.length).toBeGreaterThan(0);
     expect(migrationLanes.length).toBeGreaterThan(0);
     expect(detectionLanes.every((lanes) => lanes === undefined)).toBe(true);
@@ -2923,4 +2889,3 @@ describe("state migrations", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

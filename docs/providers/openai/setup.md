@@ -234,8 +234,12 @@ choose based on model access, hosted plugins, usage tracking, and permissions.
     openclaw config validate
     ```
 
-    If `models auth list --provider openai` shows no usable profile, sign in
-    again:
+    If the account shows `blocked:subscription_limit`, check the reset time on
+    that line. Purchased credits can cover an exhausted personal usage window.
+    Separate model limits and workspace caps can still apply. Signing in
+    again does not reset those limits.
+
+    If the account is missing or the sign-in is no longer valid:
 
     ```bash
     openclaw models auth login --provider openai
@@ -318,21 +322,21 @@ choose based on model access, hosted plugins, usage tracking, and permissions.
 
     ```text
     1050000 total - 128000 maximum output = 922000 safe active input
-    automatic compaction threshold = 700000 active tokens
     ```
 
     `922000` is a derived operating budget, not a separate provider-published
     input limit. The two runtimes translate that budget differently: embedded
-    OpenClaw sends Responses compaction controls, while native Codex owns its
-    catalog window and automatic compaction. See the official
+    OpenClaw compacts with its own [checkpoint](/concepts/compaction) at 85% of
+    the active budget, while native Codex owns its catalog window and automatic
+    compaction. See the official
     [model comparison](https://developers.openai.com/api/docs/models/compare)
     and [GPT-5.5 model page](https://developers.openai.com/api/docs/models/gpt-5.5).
 
     #### Embedded OpenClaw translation
 
     This example pins the exact Sol model to the embedded OpenClaw runtime,
-    enables OpenAI API Fast mode through the shared runtime control, and asks OpenAI Responses
-    to compact at `700000` active tokens:
+    and enables OpenAI API Fast mode through the shared runtime control.
+    OpenClaw compacts when a request reaches 85% of the `contextTokens` budget:
 
     ```json5
     {
@@ -359,8 +363,6 @@ choose based on model access, hosted plugins, usage tracking, and permissions.
               agentRuntime: { id: "openclaw" },
               params: {
                 fastMode: true,
-                responsesServerCompaction: true,
-                responsesCompactThreshold: 700000,
               },
             },
           },
@@ -369,28 +371,9 @@ choose based on model access, hosted plugins, usage tracking, and permissions.
     }
     ```
 
-    OpenAI Responses automatic compaction emits an encrypted `compaction`
-    output item. A stateless client carries the newest item into the next
-    request and may drop every earlier input item. OpenClaw persists that item
-    opaquely, fences reuse by route, session, and auth, replays it, prunes the
-    replaced prefix, carries it through worker transcript commits, and removes
-    it from display and diagnostics. Never print, log, or expose the encrypted
-    content.
-
-    A process-owned isolated-Gateway run on OpenClaw 2026.8.1 verified this exact
-    `openai/gpt-5.6-sol` configuration. Dense turns reached `295098`, `586562`,
-    and `863664` prompt tokens. Turn three emitted and persisted a first-class
-    server compaction item; the next request replayed that exact opaque item,
-    pruned its prefix, and used `9602` prompt tokens. A long
-    response produced `5480` output tokens, durable markers survived compaction
-    and Gateway restart, restart latency was `12081` ms, every call reported
-    `serviceTier: priority`, and the full suite took `220.03` seconds. These
-    timings are observations, not service-level guarantees.
-
     #### Native Codex translation
 
-    Keep the same OpenClaw model selection, but make Codex the explicit runtime
-    and do not add Responses compaction params to this model entry:
+    Keep the same OpenClaw model selection, but make Codex the explicit runtime:
 
     ```json5
     {

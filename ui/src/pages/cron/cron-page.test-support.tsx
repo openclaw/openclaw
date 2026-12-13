@@ -15,6 +15,7 @@ import { createApplicationGatewaySnapshot } from "../../test-helpers/application
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { createSessionCapabilityFixture } from "../chat/chat-session-capability.test-support.ts";
 import { createCronPage } from "./cron-page-state.ts";
 import { CronPageContent } from "./cron-page.tsx";
 
@@ -23,13 +24,12 @@ export type CronTestPage = HTMLElement & {
   context: ApplicationContext;
   routeSearch: string;
   cron: ReturnType<CronPageState["cron"]>;
-  /** Qualified refs of the manually selectable models the editor's catalog offers. */
   cronCatalogModels: string[];
   deliveryDirectory: CronPageState["deliveryDirectory"];
   patchForm: CronPageState["actions"]["onFormChange"];
   closePanel: CronPageState["actions"]["onClosePanel"];
   submitForm: () => void;
-  selectJob: CronPageState["actions"]["onSelectJob"];
+  selectJob: CronPageState["selectJob"];
   removeJob: CronPageState["actions"]["onRemove"];
   settle: () => Promise<void>;
   refreshView: () => void;
@@ -50,9 +50,11 @@ export function createGateway(client: GatewayBrowserClient, connected: boolean):
   let snapshot: ApplicationGatewaySnapshot = createApplicationGatewaySnapshot({
     client,
     phase: connected ? "connected" : "stopped",
+    hello: connected ? operatorHello(["operator.admin"]) : null,
     sessionKey: "main",
   });
   const metadataObserver = createGatewayMetadataObserver((current) => current === snapshot);
+  metadataObserver.synchronize(createApplicationGatewaySnapshot(), snapshot);
   const snapshotListeners = new Set<(next: ApplicationGatewaySnapshot) => void>();
   const eventListeners = new Set<GatewayEventListener>();
   const allEventListeners: GatewayEventListener[] = [];
@@ -83,6 +85,13 @@ export function createGateway(client: GatewayBrowserClient, connected: boolean):
       }
     },
     emitRetiredEvent(event: Parameters<GatewayEventListener>[0]) {
+      const publication =
+        eventListeners.size > 0 && snapshot.phase === "connected"
+          ? metadataObserver.receive(event, snapshot)
+          : event;
+      if (!publication) {
+        return;
+      }
       if (
         eventListeners.size > 0 &&
         (event.event === "config.changed" || event.event === "chat.metadata.changed")
@@ -90,7 +99,7 @@ export function createGateway(client: GatewayBrowserClient, connected: boolean):
         invalidateChatMetadataStore(client);
       }
       for (const listener of allEventListeners) {
-        listener(event);
+        listener(publication);
       }
     },
   } as unknown as TestGateway;
@@ -100,6 +109,7 @@ export function operatorHello(scopes: string[]): NonNullable<ApplicationGatewayS
   return {
     type: "hello-ok",
     protocol: 4,
+    features: { events: ["cron.inventory.changed"] },
     auth: { role: "operator", scopes },
   };
 }
@@ -125,6 +135,11 @@ export function createContext(
     }),
     gateway,
     agentIdentity: createAgentIdentityCapability(gateway),
+    sessions: createSessionCapabilityFixture({
+      canonicalListReady: false,
+      list: async () => null,
+      describe: async () => ({ session: null }),
+    }),
     agents: {
       state: {
         agentsList: { defaultId: "main", agents: [{ id: "main" }] },
@@ -137,6 +152,7 @@ export function createContext(
     acquireChannels: () => channels,
     runtimeConfig: {
       state: { configSnapshot: null },
+      ensureLoaded: vi.fn(async () => undefined),
       subscribe,
     },
     agentSelection: {
@@ -210,6 +226,11 @@ export function createPage(
       state.setRouteSearch(value);
     },
   });
+  const route: ApplicationContext["navigate"] = (_id, location) => {
+    page.routeSearch = location?.search ?? "";
+  };
+  vi.mocked(context.navigate).mockImplementation(route);
+  vi.mocked(context.replace).mockImplementation(route);
   Object.defineProperty(page, "cronCatalogModels", {
     get: () =>
       (state.cronModelCatalog()?.models ?? [])
@@ -221,7 +242,7 @@ export function createPage(
   page.patchForm = state.actions.onFormChange;
   page.closePanel = state.actions.onClosePanel;
   page.submitForm = state.actions.onSubmit;
-  page.selectJob = state.actions.onSelectJob;
+  page.selectJob = state.selectJob;
   page.removeJob = state.actions.onRemove;
   page.refreshView = () => state.publish();
   page.hideView = hideView;
@@ -241,19 +262,16 @@ export function createPage(
   return page;
 }
 
-/** The page's copy of an automation once its list read has landed. */
 export async function heldJob(page: CronTestPage, id: string): Promise<CronJob> {
   await waitForSolid(() => expect(page.cron.cronJobs.some((job) => job.id === id)).toBe(true));
   return page.cron.cronJobs.find((job) => job.id === id)!;
 }
 
-/** Opens a held automation, as choosing it in the Automations sidebar does. */
 export async function openJob(page: CronTestPage, id: string): Promise<void> {
   page.selectJob(await heldJob(page, id));
   await page.settle();
 }
 
-/** Opens a held automation and its settings, as Edit on the automation's prompt does. */
 export async function editJob(page: CronTestPage, id: string): Promise<void> {
   await openJob(page, id);
   await waitForSolid(() =>
@@ -272,7 +290,7 @@ export function cronListResponse(jobs: CronJob[]): CronJobsListResult {
     snapshotRevision: "cron-page-fixture",
     total: jobs.length,
     offset: 0,
-    limit: 50,
+    limit: 200,
     hasMore: false,
     nextOffset: null,
   };

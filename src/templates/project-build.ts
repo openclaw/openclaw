@@ -17,7 +17,6 @@ import { MAX_MANAGED_FILE_BYTES } from "./source-limits.js";
 
 export const TEMPLATE_BUILD_RESULT_SCHEMA_VERSION = "openclaw.templateBuild.v1" as const;
 
-// zlib's public numeric API defines Z_FILTERED as strategy 1.
 const ZLIB_FILTERED_STRATEGY = 1;
 
 async function readSelectedProjectFile(
@@ -168,8 +167,7 @@ export async function buildTemplateProject(projectPath: string, outputPath: stri
       {
         cwd: stagingRoot,
         file: temporaryArtifact,
-        // Stabilize supported zlib output without disabling normal match compression.
-        gzip: { level: 9, portable: true, strategy: ZLIB_FILTERED_STRATEGY },
+        gzip: { level: 9, strategy: ZLIB_FILTERED_STRATEGY },
         mtime: new Date(0),
         portable: true,
         prefix: "package",

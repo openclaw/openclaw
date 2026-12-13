@@ -1,4 +1,3 @@
-// Detects approval-not-found errors across gateway response shapes.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 
 const INVALID_REQUEST = "INVALID_REQUEST";
@@ -15,10 +14,6 @@ function readApprovalErrorDetailsReason(value: unknown): string | null {
   return normalizeOptionalString(reason) ?? null;
 }
 
-/**
- * Detects approval-not-found failures across gateway error shapes.
- * Kept broad enough for legacy message-only errors emitted before structured codes.
- */
 export function isApprovalNotFoundError(err: unknown): boolean {
   if (!(err instanceof Error)) {
     return false;
@@ -34,7 +29,6 @@ export function isApprovalNotFoundError(err: unknown): boolean {
   return LEGACY_APPROVAL_NOT_FOUND_RE.test(err.message);
 }
 
-/** Detects approval failures that mean a pending prompt is no longer actionable. */
 export function isApprovalStaleError(err: unknown): boolean {
   if (isApprovalNotFoundError(err)) {
     return true;

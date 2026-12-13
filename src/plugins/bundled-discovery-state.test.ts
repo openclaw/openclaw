@@ -41,7 +41,6 @@ describe("readBundledDiscoveryModeMemoized", () => {
     clearBundledDiscoveryModeMemo();
     expect(readBundledDiscoveryModeMemoized()).toBeUndefined();
     writeConfigMachineState("plugins.bundledDiscovery", "compat");
-    // Doctor must clear the pre-migration memo before rebuilding indexes.
     expect(readBundledDiscoveryModeMemoized()).toBeUndefined();
     clearBundledDiscoveryModeMemo();
     expect(readBundledDiscoveryModeMemoized()).toBe("compat");
@@ -62,7 +61,6 @@ describe("readBundledDiscoveryModeMemoized", () => {
   });
 
   it("honors a caller-supplied env's state root over the process root", async () => {
-    // #123416: explicit caller roots must not inherit the process root's mode.
     const compatRoot = await createRoot("compat");
     await createRoot();
     clearBundledDiscoveryModeMemo();

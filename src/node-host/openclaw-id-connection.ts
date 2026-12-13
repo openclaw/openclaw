@@ -12,7 +12,6 @@ import {
 } from "../../packages/openclaw-id-protocol/src/index.js";
 import { NodeDiscoveryError, OpenClawIdNodeRemovedError } from "./openclaw-id-discovery.js";
 
-/** One authenticated connection shared by the host's WS and HTTP streams. */
 export class NodeTunnelConnection {
   private current?: Promise<Connection>;
   private connected?: Connection;
@@ -77,7 +76,7 @@ export class NodeTunnelConnection {
     });
     this.checkStopped();
     if (this.connected && this.connected.remoteId() !== target.serverKey.slice(5)) {
-      this.connected.close(CONNECTION_CLOSE.claw_lost, "server authority changed");
+      this.connected.close(CONNECTION_CLOSE.claw_lost, "server identity changed; reconnect");
     }
     const pending = this.options.endpoint.connect(
       target.serverKey.slice(5),
@@ -87,7 +86,6 @@ export class NodeTunnelConnection {
         directAddrs: this.options.directAddrs,
       },
     );
-    // napi connect has no abort parameter. Close a late result rather than leaking a probe.
     let expired = false;
     const timeout = new AbortController();
     const signal = AbortSignal.any([this.abort.signal, timeout.signal]);
@@ -142,9 +140,7 @@ export class NodeTunnelConnection {
             }
             try {
               this.checkClosed(close.code);
-            } catch {
-              // onTerminal owns the visible error and stops the node host.
-            }
+            } catch {}
           });
         },
         () => {

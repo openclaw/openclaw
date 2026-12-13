@@ -1,12 +1,17 @@
 const TOP_N_LIMIT = 200;
 
-/** Stable bounded ordering; each caller owns its comparator and validated limit. */
 export function sortAndLimitBy<T>(
   entries: T[],
   limit: number | undefined,
   compare: (a: T, b: T) => number,
 ): T[] {
-  if (limit !== undefined && limit <= TOP_N_LIMIT) {
+  if (limit === 0) {
+    return [];
+  }
+  if (limit === undefined || limit >= entries.length) {
+    return entries.toSorted(compare);
+  }
+  if (limit <= TOP_N_LIMIT) {
     const selected: T[] = [];
     let preferFirst = false;
     let index = 0;
@@ -20,13 +25,11 @@ export function sortAndLimitBy<T>(
         preferFirst = false;
         continue;
       }
-      // Follow ascending/descending runs without comparing both endpoints for every row.
       preferFirst = beforeFirst ?? (first !== undefined && compare(entry, first) < 0);
       let insertAt = 0;
       if (!preferFirst) {
         let low = 1;
         let high = selected.length;
-        // Insert after equal entries to preserve the input order for ties.
         while (low < high) {
           const middle = (low + high) >>> 1;
           if (compare(entry, selected[middle]!) < 0) {
@@ -48,6 +51,18 @@ export function sortAndLimitBy<T>(
     }
     return selected;
   }
-  const sorted = entries.toSorted(compare);
-  return limit === undefined ? sorted : sorted.slice(0, limit);
+  let selected = entries.slice(0, limit);
+  let index = limit;
+  do {
+    selected = selected.toSorted(compare);
+    selected.length = limit;
+    const cutoff = selected[limit - 1]!;
+    while (index < entries.length && selected.length < limit * 2) {
+      const entry = entries[index++]!;
+      if (compare(entry, cutoff) < 0) {
+        selected.push(entry);
+      }
+    }
+  } while (selected.length > limit);
+  return selected;
 }

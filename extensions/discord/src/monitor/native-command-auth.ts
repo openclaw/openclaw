@@ -48,7 +48,6 @@ export function resolveDiscordNativePolicyReader(
   );
 }
 
-/** Reads command access once, when the command is admitted. */
 export function resolveDiscordNativeCommandAccess(params: {
   cfg: OpenClawConfig;
   ctx: MsgContext;
@@ -61,7 +60,7 @@ export function resolveDiscordNativeCommandAccess(params: {
   pluginCommand: boolean;
 }) {
   const cfg = getRuntimeConfigSnapshot() ?? params.cfg;
-  const owners = resolveDiscordCommandOwnerAllowFrom(cfg);
+  const owners = resolveDiscordCommandOwnerAllowFrom(cfg, params.accountId);
   const senderIsOwner =
     resolveDiscordOwnerAccess({
       allowFrom: owners,
@@ -274,7 +273,7 @@ export async function resolveDiscordNativeAutocompleteAuthorized(params: {
   skipCommandOwnerAllowFrom?: boolean;
   sessionPrefix?: string;
   threadBindings?: ThreadBindingManager;
-  buildContext?: DiscordBuildInboundContext;
+  buildContext: DiscordBuildInboundContext;
 }): Promise<boolean> {
   const { interaction, cfg, discordConfig, accountId } = params;
   const user = interaction.user;
@@ -341,7 +340,7 @@ export async function resolveDiscordNativeAutocompleteAuthorized(params: {
       return false;
     }
   }
-  const commandOwnerAllowFrom = resolveDiscordCommandOwnerAllowFrom(cfg);
+  const commandOwnerAllowFrom = resolveDiscordCommandOwnerAllowFrom(cfg, params.accountId);
   if (
     params.skipCommandOwnerAllowFrom !== true &&
     commandOwnerAllowFrom &&

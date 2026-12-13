@@ -1,3 +1,4 @@
+import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import {
@@ -81,10 +82,6 @@ function createProviderReplayPluginParams(params: ProviderReplayHookParams & { p
   return { provider, config, workspaceDir, env, context };
 }
 
-/**
- * Applies the generic replay-history cleanup pipeline before provider-owned
- * replay hooks run.
- */
 export async function sanitizeSessionHistory(
   params: ProviderReplayHookParams & {
     messages: AgentMessage[];
@@ -95,7 +92,6 @@ export async function sanitizeSessionHistory(
     preserveLatestAssistantThinking?: boolean;
   },
 ): Promise<AgentMessage[]> {
-  // Keep docs/reference/transcript-hygiene.md in sync with any logic changes here.
   const policy = resolveReplayPolicy(params);
   const withCrossSessionMarkers = annotateCrossSessionMessages(params.messages);
   const signedThinkingProvider = providerRequiresSignedThinking(params.provider);
@@ -104,10 +100,7 @@ export async function sanitizeSessionHistory(
     provider: params.provider,
     policy,
   });
-  const isOpenAIResponsesApi =
-    params.modelApi === "openai-responses" ||
-    params.modelApi === "openai-chatgpt-responses" ||
-    params.modelApi === "azure-openai-responses";
+  const responsesApi = isOpenAIResponsesApi(params.modelApi);
   const hasSnapshot = Boolean(params.provider || params.modelApi || params.modelId);
   const snapshotState = hasSnapshot
     ? readModelSnapshotState(params.sessionManager)
@@ -134,7 +127,7 @@ export async function sanitizeSessionHistory(
       imageLimits: resolveImageSanitizationLimits(params.config),
       signedThinkingProvider,
       allowProviderOwnedThinkingReplay,
-      isOpenAIResponsesApi,
+      isOpenAIResponsesApi: responsesApi,
       latestModelSwitchTimestamp,
       preserveLatestAssistantThinking: params.preserveLatestAssistantThinking,
     },
@@ -167,7 +160,10 @@ export async function sanitizeSessionHistory(
       replaySession.close();
     }
   }
-  messages = sanitizeReplayHistoryAfterProviderHooks(messages, { isOpenAIResponsesApi, policy });
+  messages = sanitizeReplayHistoryAfterProviderHooks(messages, {
+    isOpenAIResponsesApi: responsesApi,
+    policy,
+  });
 
   if (currentSnapshot && (!priorSnapshot || modelChanged)) {
     try {
@@ -177,7 +173,6 @@ export async function sanitizeSessionHistory(
       );
     } catch (error) {
       rethrowIncognitoSessionError(error);
-      // ignore persistence failures
     }
   }
 
@@ -185,19 +180,9 @@ export async function sanitizeSessionHistory(
     return messages;
   }
 
-  // Strict OpenAI-compatible providers (vLLM, Gemma, etc.) also reject
-  // conversations that start with an assistant turn (e.g. delivery-mirror
-  // messages after /new). Provider hooks may already have applied a
-  // provider-owned ordering rewrite above; keep this generic fallback for the
-  // strict OpenAI-compatible path and for any provider that leaves assistant-
-  // first repair to core. See #38962.
   return sanitizeGoogleTurnOrdering(messages);
 }
 
-/**
- * Runs provider-owned replay validation before falling back to the remaining
- * generic validator pipeline.
- */
 export async function validateReplayTurns(
   params: ProviderReplayHookParams & {
     messages: AgentMessage[];

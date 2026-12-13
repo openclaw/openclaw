@@ -489,8 +489,10 @@ function runProtocolSinceFixture(checkout: string, baseSha: string) {
   for (const scriptPath of [
     "packages/normalization-core/src/record-coerce.ts",
     "scripts/check-protocol-since.mts",
+    "scripts/lib/local-check-runtime.mts",
     "scripts/lib/native-typescript.mts",
     "scripts/lib/repo-root.mjs",
+    "scripts/lib/direct-run.mjs",
     "scripts/lib/ts-guard-utils.mts",
   ]) {
     const target = path.join(checkout, scriptPath);

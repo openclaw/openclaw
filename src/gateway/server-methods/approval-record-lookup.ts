@@ -8,10 +8,16 @@ import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/i
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ChannelApprovalKind } from "../../infra/approval-types.js";
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
+import {
+  canResolveParticipationExecApproval,
+  participationApprovalTurnActor,
+} from "../exec-approval-participation.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE } from "../method-scopes.js";
+import { canAccessOperatorApproval } from "../operator-approval-authorization.js";
 import type { OperatorApprovalRecord } from "../operator-approval-store.types.js";
 import { operatorSessionCap, resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
 import { prepareSessionCreatorProfile } from "../session-creator.js";
+import { readSessionMemberFacts } from "../session-member-profile.js";
 import { resolveSessionEventAgentScope } from "../session-request-agent.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
 import type {
@@ -54,7 +60,6 @@ type ApprovalSessionAccessParams = {
   readFacts?: (sessionKey: string, agentId?: string) => PreparedSessionMutationFacts | undefined;
 };
 
-/** Display-profile readers retain their policy; delegated invitees carry the same deny filter. */
 export function approvalReaderSessionPolicy(
   client: GatewayClient | null,
   getCfg: () => OpenClawConfig,
@@ -64,7 +69,6 @@ export function approvalReaderSessionPolicy(
     : {};
 }
 
-/** Existing session visibility remains independent of approval requester ownership. */
 function canReadApprovalSession(params: ApprovalSessionAccessParams): boolean {
   const cap = operatorSessionCap(params.client, params.cfg);
   if (cap !== "none" && cap !== "invited") {
@@ -95,7 +99,6 @@ function canReadApprovalSession(params: ApprovalSessionAccessParams): boolean {
   );
 }
 
-/** Invitation access adds a requester restriction; it never replaces reviewer binding. */
 export function canAccessApprovalSession(params: ApprovalSessionAccessParams): boolean {
   if (!canReadApprovalSession(params)) {
     return false;
@@ -127,7 +130,7 @@ export function canAccessApprovalSession(params: ApprovalSessionAccessParams): b
   }
   const isMember = params.prepared
     ? params.prepared.sharing.roleForTarget(target) === "member"
-    : facts?.membership.has(profileId) === true;
+    : readSessionMemberFacts(profileId, facts).present;
   return (
     !isMember ||
     Boolean(
@@ -137,14 +140,12 @@ export function canAccessApprovalSession(params: ApprovalSessionAccessParams): b
   );
 }
 
-/** New event filtering applies only to invitation access; other audiences retain their owners. */
 export function canAccessInvitedApprovalSession(params: ApprovalSessionAccessParams): boolean {
   return (
     operatorSessionCap(params.client, params.cfg) !== "invited" || canAccessApprovalSession(params)
   );
 }
 
-/** Synchronous event audiences consume the resident sharing owner, never fresh SQL. */
 export function prepareProjectedApprovalSessionAccess(params: {
   cfg: OpenClawConfig;
   client: GatewayClient | null;
@@ -174,7 +175,6 @@ type ApprovalSessionSource = {
   requestedByProfileId?: string | null;
 };
 
-/** Retain receipt-updated sharing facts while approval I/O yields. */
 export async function prepareApprovalSessionAccess(params: {
   client: GatewayClient | null;
   cfg?: OpenClawConfig;
@@ -241,7 +241,6 @@ export async function prepareApprovalSessionAccess(params: {
   }
 }
 
-/** Payloads are kind-specific; every approval kind carries its source session in the same fields. */
 export function readApprovalRequestSource(record: ExecApprovalRecord<unknown>) {
   const source = isRecord(record.request) ? record.request : undefined;
   return {
@@ -251,11 +250,20 @@ export function readApprovalRequestSource(record: ExecApprovalRecord<unknown>) {
   };
 }
 
-/** Durable reads use the same profile boundary as live pending records. */
 export function readOperatorApprovalRequestSource(
   record: OperatorApprovalRecord,
 ): ApprovalSessionSource {
   return { ...record.source, requestedByProfileId: record.requester.profileId };
+}
+
+export function bindApprovalReviewerDeviceIds<TPayload>(params: {
+  record: ExecApprovalRecord<TPayload>;
+  deviceIds?: readonly string[] | null;
+}): void {
+  const deviceIds = normalizeUniqueTrimmedStringList(params.deviceIds);
+  if (deviceIds.length > 0) {
+    params.record.approvalReviewerDeviceIds = deviceIds;
+  }
 }
 
 export function isApprovalRecordVisibleToClient<TPayload>(params: {
@@ -264,7 +272,14 @@ export function isApprovalRecordVisibleToClient<TPayload>(params: {
   cfg?: OpenClawConfig;
   prepared?: Parameters<typeof canAccessApprovalSession>[0]["prepared"];
   sessionAccess?: Awaited<ReturnType<typeof prepareApprovalSessionAccess>>;
+  resolving?: boolean;
 }): boolean {
+  if (params.resolving) {
+    const participation = canResolveParticipationExecApproval(params.record, params.client);
+    if (participation !== undefined) {
+      return participation;
+    }
+  }
   const scopes = params.client?.connect.scopes ?? [];
   if (scopes.includes(ADMIN_SCOPE)) {
     return true;
@@ -296,15 +311,22 @@ export function isApprovalRecordVisibleToClient<TPayload>(params: {
   if (hasApprovalsScope && clientDeviceId && approvalReviewerDeviceIds.includes(clientDeviceId)) {
     return true;
   }
-  // Legacy adapters retain exact requester connection/device authority.
   if (requestedByDeviceId) {
     return requestedByDeviceId === clientDeviceId;
+  }
+  if (
+    !params.resolving &&
+    canAccessOperatorApproval({
+      client: params.client,
+      binding: { reviewerDeviceIds: params.record.approvalReviewerDeviceIds },
+    })
+  ) {
+    return true;
   }
   const requestedByConnId = normalizeNullableString(params.record.requestedByConnId);
   if (requestedByConnId) {
     return requestedByConnId === normalizeNullableString(params.client?.connId);
   }
-  // Pre-binding pending approvals remain operable after upgrades and restarts.
   return !requestedByClientId && approvalReviewerDeviceIds.length === 0;
 }
 
@@ -319,6 +341,7 @@ export async function listVisiblePendingApprovalRequests<TPayload>(params: {
   Array<{
     approvalKind?: ChannelApprovalKind;
     id: string;
+    canDecide?: boolean;
     request: TPayload;
     createdAtMs: number;
     expiresAtMs: number;
@@ -337,15 +360,21 @@ export async function listVisiblePendingApprovalRequests<TPayload>(params: {
     .filter(
       (record) =>
         !params.client?.invalidated &&
-        isApprovalRecordVisibleToClient({
-          record,
-          client: params.client ?? null,
-          ...(cfg ? { cfg } : {}),
-          sessionAccess,
-        }),
+        (canResolveParticipationExecApproval(record, params.client) ??
+          isApprovalRecordVisibleToClient({
+            record,
+            client: params.client ?? null,
+            ...(cfg ? { cfg } : {}),
+            sessionAccess,
+          })),
     )
-    .map(({ id, request, createdAtMs, expiresAtMs }) => {
-      const approval = { id, request, createdAtMs, expiresAtMs };
+    .map((record) => {
+      const { id, request, createdAtMs, expiresAtMs } = record;
+      const turnActor = participationApprovalTurnActor(record);
+      const approval = Object.assign(
+        { id, request: turnActor ? { ...request, turnActor } : request, createdAtMs, expiresAtMs },
+        record.participation ? { canDecide: true } : {},
+      );
       return params.approvalKind
         ? Object.assign(approval, { approvalKind: params.approvalKind })
         : approval;
@@ -362,6 +391,7 @@ async function resolveApprovalRecordForState<TPayload>(
     getCfg?: () => OpenClawConfig;
     exposeAmbiguousPrefixError?: boolean;
     recordFilter?: (record: ExecApprovalRecord<TPayload>) => boolean | Promise<boolean>;
+    resolving?: boolean;
   },
   expectedState: "pending" | "resolved",
 ): Promise<ApprovalRecordLookupResult<TPayload>> {
@@ -390,6 +420,7 @@ async function resolveApprovalRecordForState<TPayload>(
         client: params.client ?? null,
         ...(cfg ? { cfg } : {}),
         sessionAccess,
+        resolving: params.resolving,
       }) &&
       ((await params.recordFilter?.(record)) ?? true)
     );

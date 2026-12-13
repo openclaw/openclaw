@@ -40,4 +40,27 @@ struct OnboardingConnectPhaseTests {
 
         #expect(phase == .failedStatus(message: "No connection to retry.", allowsRetry: false))
     }
+
+    @Test func `first pairing retry respects cooldown`() {
+        let now = ContinuousClock.now
+        let target = OnboardingPairingRetrySchedule.Target.discovered(stableID: "gateway")
+        let first = OnboardingPairingRetrySchedule(target: target, gatewayGeneration: 0, lastAttempt: nil)
+        #expect(first.deadline(startingAt: now) == now.advanced(by: .seconds(2)))
+
+        let next = OnboardingPairingRetrySchedule(target: target, gatewayGeneration: 0, lastAttempt: now)
+        #expect(next.deadline(startingAt: now.advanced(by: .seconds(3))) == now.advanced(by: .seconds(6)))
+    }
+
+    @Test func `pairing retry invalidates on target change`() {
+        let now = ContinuousClock.now
+        let target = OnboardingPairingRetrySchedule.Target.manual(stableID: "gateway", useTLS: true)
+        let schedule = OnboardingPairingRetrySchedule(target: target, gatewayGeneration: 1, lastAttempt: now)
+        let newGeneration = OnboardingPairingRetrySchedule(target: target, gatewayGeneration: 2, lastAttempt: now)
+        let newRoute = OnboardingPairingRetrySchedule(
+            target: .manual(stableID: "gateway", useTLS: false),
+            gatewayGeneration: 1,
+            lastAttempt: now)
+        #expect(schedule != newGeneration)
+        #expect(schedule != newRoute)
+    }
 }

@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { measureUtf8AppendBytes } from "../transports/openai-transport-shared.js";
-import { finalizeTerminalToolCallArguments } from "../transports/transport-stream-shared.js";
+import {
+  finalizeTerminalToolCallArguments,
+  parseTerminalToolCallArguments,
+} from "../transports/transport-stream-shared.js";
 import type { AssistantMessage, ToolCall } from "../types.js";
 
 type ChatCompletionToolCallDelta = ChatCompletionChunk.Choice.Delta.ToolCall;
@@ -15,7 +18,6 @@ type NormalizedOpenAICompletionsDelta = {
   toolCalls: ChatCompletionToolCallDelta[];
 };
 
-/** Keep encrypted provider reasoning attached to the first matching tool call. */
 export function createOpenAIEncryptedToolCallReasoningTracker() {
   const firstBlocks = new Map<string, { block: ToolCall; signature?: string }>();
   const pendingDetails = new Map<string, string>();
@@ -91,7 +93,6 @@ export function hasOpenAICompletionsDeltaContent(delta: ChatCompletionChunk.Choi
   );
 }
 
-/** Normalize the SDK's legacy single-function lane into its modern tool-call shape. */
 export function createOpenAICompletionsToolCallDeltaNormalizer(): (
   delta: ChatCompletionChunk.Choice.Delta,
   finishReason: ChatCompletionChunk.Choice["finish_reason"],
@@ -114,10 +115,19 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
     delete ordinaryDelta.function_call;
     delete ordinaryDelta.tool_calls;
     if (delta.tool_calls && delta.tool_calls.length > 0) {
-      for (const toolCall of delta.tool_calls) {
+      const toolCalls = delta.tool_calls.map((rawToolCall) => {
+        const rawArguments: unknown = rawToolCall.function?.arguments;
+        const toolCall =
+          rawArguments === undefined || typeof rawArguments === "string"
+            ? rawToolCall
+            : {
+                ...rawToolCall,
+                function: {
+                  ...rawToolCall.function,
+                  arguments: JSON.stringify(parseTerminalToolCallArguments(rawArguments)),
+                },
+              };
         const index = typeof toolCall.index === "number" ? toolCall.index : undefined;
-        // Both consumers resolve index first, then id; bind every supplied alias
-        // to one byte state so compatible id-only continuations cannot reset the cap.
         const state = (index === undefined ? undefined : modernArguments.get(index)) ??
           (toolCall.id ? modernArguments.get(toolCall.id) : undefined) ?? {
             bytes: 0,
@@ -136,12 +146,13 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
           throw new Error("Exceeded tool-call argument buffer limit");
         }
         state.pendingHighSurrogate = append.endsWithHighSurrogate;
-      }
+        return toolCall;
+      });
       const precedingDeltas = takePendingFollowingDeltas();
       sawModernToolCall = true;
       pendingLegacyArgumentBytes = 0;
       pendingLegacyToolCall = undefined;
-      return [...precedingDeltas, { delta: ordinaryDelta, toolCalls: delta.tool_calls }];
+      return [...precedingDeltas, { delta: ordinaryDelta, toolCalls }];
     }
 
     const functionCall = delta.function_call;
@@ -153,8 +164,6 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
     const leadingDeltas: NormalizedOpenAICompletionsDelta[] = [];
     if (hasOpenAICompletionsDeltaContent(ordinaryDelta)) {
       if (hadPendingLegacyCall) {
-        // Keep every lane behind its provisional call; publishing text early
-        // permanently reverses the assistant's original tool/content order.
         const nextDeltaBytes = Buffer.byteLength(JSON.stringify(ordinaryDelta), "utf8");
         if (
           pendingFollowingDeltaBytes + nextDeltaBytes > MAX_BUFFERED_LEGACY_FOLLOWING_DELTA_BYTES ||
@@ -170,9 +179,6 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
     }
 
     if (functionCall && (functionCall.name || functionCall.arguments)) {
-      // Legacy events are provisional until their terminal reason confirms no
-      // modern call superseded them. Coalesce fragments so hostile empty/name
-      // frames cannot create an unbounded queue or quadratic terminal parsing.
       const nextFunctionName = pendingLegacyToolCall?.function?.name
         ? undefined
         : functionCall.name;
@@ -223,7 +229,6 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
   };
 }
 
-/** Publish only executable calls; streaming scratch state never belongs in replay. */
 export function finalizeOpenAICompletionsToolCalls(
   output: Pick<AssistantMessage, "content" | "stopReason" | "errorMessage">,
   options: {

@@ -101,7 +101,6 @@ export function setupSessionFixture(request: WorkerSessionPlacementIdentity) {
       [Symbol.dispose]: () => {},
     });
   });
-  // Later teardown hooks run first, before the service fixture removes this directory.
   afterEach(async () => {
     await closeOpenClawAgentDatabaseByPathAsync(
       `${support.testState.root}/sessions.sqlite`,

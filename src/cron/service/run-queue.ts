@@ -117,7 +117,6 @@ function watchCronRunCancellation(state: CronServiceState, pending: CronLaunchCo
   }
 }
 
-/** Adopt committed worker requests without taking ownership of queue order or capacity. */
 export function adoptCronRunRequests(
   state: CronServiceState,
   accepted: CronQueuedRun[],
@@ -132,7 +131,6 @@ export function adoptCronRunRequests(
       receipt: entry.runReceipt,
       context,
       options: Object.assign({}, options, {
-        // Event ingress retains its claim until transfer; manual request custody ends here.
         commitGuard: options.event ? options.commitGuard : undefined,
         scheduleOwnershipAtMs: options.scheduleOwnershipAtMs ?? entry.runReceipt.startedAtMs,
       }),
@@ -234,7 +232,6 @@ function publishSkipped(state: CronServiceState, skipped: CronSkippedRequest) {
   pending.removeCancellation?.();
   pending.activation.resolve();
   launchState(state).contexts.delete(skipped.runReceipt.receiptId);
-  // The worker writes skipped history with the same receipt; events are best effort.
   emit(
     state,
     {
@@ -272,10 +269,6 @@ function publishSkipped(state: CronServiceState, skipped: CronSkippedRequest) {
   }
 }
 
-/**
- * A timed occurrence already activated when the host stops or drains never started, so its
- * receipt is released the way a deferred admission is: the next process requests the slot again.
- */
 function cancelUnstartedLaunch(state: CronServiceState, receiptId: string, reason: string) {
   const retained =
     parseCronScheduledRunId(receiptId) !== undefined &&
@@ -326,7 +319,6 @@ export function getCronRunQueueRequests(
   return projectCronRunQueueRequests(launchState(state).contexts.values(), selection);
 }
 
-/** Consume committed activations. No host semaphore or reservation influences selection. */
 export async function drainCronRunQueue(state: CronServiceState): Promise<void> {
   if (
     state.stopped ||
@@ -368,12 +360,10 @@ export async function drainCronRunQueue(state: CronServiceState): Promise<void> 
             nowMs: state.deps.nowMs(),
             defaultAgentId: resolveCurrentDefaultAgentId(state),
             maxConcurrentRuns: DEFAULT_CRON_MAX_CONCURRENT_RUNS,
-            // Worker ticks wait for open Gateway admission; this drain must not activate timed
-            // occurrences that a draining Gateway can only refuse.
             schedulingPaused: state.schedulingPaused || isGatewayRestartDraining(),
             preparingAgentIds: preparingCronAgentIds(state.deps.env),
             busyConversationJobIds: busyConversationCronJobIds(state),
-            memoryAllowsExtraRun: cronMemoryAllowsExtraRun(),
+            memoryAllowsExtraRun: cronMemoryAllowsExtraRun(state),
             providerBackoff: captureCronProviderBackoff(),
             requests: getCronRunQueueRequests(state, { includePendingEvents: true }),
             hostProcessId: currentPluginCommandHostProcessId(),
@@ -392,8 +382,6 @@ export async function drainCronRunQueue(state: CronServiceState): Promise<void> 
     ).catch(async (error: unknown) => {
       const refused = guardFailure.value;
       if (refused && refused.error === error && !hasSqliteWorkerOutcomeUnknown(error)) {
-        // The whole transaction rolled back, but only this source lost authority.
-        // Its exception must never reach a sibling ingress owner and dead-letter it.
         refused.pending.completion.reject(error);
         refused.pending.activation.resolve();
         try {
@@ -405,16 +393,12 @@ export async function drainCronRunQueue(state: CronServiceState): Promise<void> 
         } catch (cleanupError) {
           state.deps.log.warn({ err: String(cleanupError) }, "cron: deferred event cleanup");
         } finally {
-          // A missing cleanup row is already settled; uncertain cleanup stays
-          // durable for recovery, never in the live source-admission loop.
           refused.pending.removeCancellation?.();
           launchState(state).contexts.delete(refused.pending.receipt.receiptId);
         }
         retryAfterGuardRefusal = true;
         return undefined;
       }
-      // Only a known rollback permits releasing queued receipts. Unknown writes stay
-      // with ordinary recovery; neither path may replay the immutable ingress here.
       for (const pending of pendingEvents) {
         pending.completion.reject(error);
         pending.activation.resolve();
@@ -447,7 +431,6 @@ export async function drainCronRunQueue(state: CronServiceState): Promise<void> 
   await launchState(state).drain;
 }
 
-/** Publish and execute activations already committed by the queue owner. */
 export async function launchCronRunQueueResult(
   state: CronServiceState,
   result: CronRunQueueOperations["cron.drainQueue"]["output"],
@@ -478,7 +461,6 @@ export async function launchCronRunQueueResult(
         completion: createDeferredCore<CronRunResult>(),
         activation: createDeferredCore(),
       };
-      // Recovered requests have no caller waiting on their completion.
       void pending.completion.promise.catch(() => {});
       launchState(state).contexts.set(entry.runReceipt.receiptId, pending);
       registerCronRunQueue(state, () => drainCronRunQueue(state));
@@ -493,7 +475,6 @@ export async function launchCronRunQueueResult(
       : undefined;
     pending.preparation = preparation;
     if (!preparing && pending.options.event) {
-      // Publish the committed transfer before any awaited launch preparation.
       pending.eventTransferred = true;
       pending.options.onEventTransferred?.(entry.runReceipt);
       pending.activation.resolve();
@@ -503,7 +484,6 @@ export async function launchCronRunQueueResult(
     const charge = preparing
       ? undefined
       : createCronExtraRunCharge(receiptId, entry.job.state.extraRunSlotReceiptId === receiptId);
-    // The launch owns its lifetime beyond the request acknowledgement and store lock.
     const running = runWithGatewayDetachedWorkContinuation(
       () =>
         Promise.resolve().then(() =>
@@ -515,13 +495,10 @@ export async function launchCronRunQueueResult(
                     state.schedulerScope.signal,
                     preparation.controller.signal,
                   ]);
-                  // Read the job the drain decided on, so the two cannot disagree and spin.
                   const conversation = busyCronConversation(
                     state.store?.jobs.find((job) => job.id === entry.job.id) ?? entry.job,
                   );
                   if (conversation) {
-                    // Parked until the conversation this run continues is idle; a conversation
-                    // that starts its next turn before the following drain parks it again.
                     await waitForSessionRunIdle(conversation, undefined, { signal });
                     signal.throwIfAborted();
                   }
@@ -530,12 +507,10 @@ export async function launchCronRunQueueResult(
                     signal,
                   });
                 } catch (error) {
-                  // Observation only rejects on lifecycle cancellation.
                   preparation.controller.abort();
                   throw error;
                 }
                 assertAgentDatabaseAdmitted(preparation.agentId, { env: state.deps.env });
-                // A stale readiness snapshot can settle immediately; wake after this drain unlocks.
                 await state.op;
               } else if (charge) {
                 await launchCronRun(state, entry, launch, charge, (reason) => {
@@ -543,7 +518,6 @@ export async function launchCronRunQueueResult(
                   return cancelUnstartedLaunch(state, receiptId, reason);
                 });
                 if (launch.receiptSettlement) {
-                  // Admission joins the receipt tail; queue shutdown retains its result boundary.
                   void launch.receiptSettlement.then(() => {
                     launchState(state).contexts.delete(entry.runReceipt.receiptId);
                     pumpCronRunQueues(state);
@@ -567,8 +541,6 @@ export async function launchCronRunQueueResult(
         }
         try {
           if (preparation?.controller.signal.aborted) {
-            // Keep durable custody for recovery; terminal inspection failures
-            // instead wake the queue and pass through ordinary eligibility.
             launch.completion.resolve({ ok: true, ran: false, reason: "stopped" });
             return;
           }
@@ -618,7 +590,6 @@ export async function stopCronRunQueue(state: CronServiceState) {
   for (const pending of queued) {
     pending.preparation?.controller.abort();
   }
-  // A queued timed occurrence stays in the durable queue; startup recovery resumes it.
   const timed = queued.filter(
     ({ preparation, receipt }) =>
       !preparation && parseCronScheduledRunId(receipt.receiptId) !== undefined,
@@ -626,7 +597,6 @@ export async function stopCronRunQueue(state: CronServiceState) {
   for (const pending of timed) {
     const job = state.store?.jobs.find((entry) => entry.id === pending.receipt.jobId);
     if (job?.state.queuedAtMs !== pending.receipt.startedAtMs) {
-      // Its activation may already be committed; the launch in flight settles this context.
       continue;
     }
     pending.completion.resolve({ ok: true, ran: false, reason: "stopped" });
@@ -647,7 +617,6 @@ export async function waitForCronRunQueue(state: CronServiceState) {
   await Promise.allSettled(launchState(state).running);
 }
 
-/** Waits for one job's owned work across facades of the same store. */
 export async function waitForCronJobRun(state: CronServiceState, jobId: string): Promise<boolean> {
   const runs = listCronRunQueueOwners(state).flatMap((owner) =>
     [...launchState(owner).contexts.values()]
@@ -661,7 +630,6 @@ export async function waitForCronJobRun(state: CronServiceState, jobId: string):
   return runs.length > 0;
 }
 
-/** Receipts same-store owners will settle; recovery takes a stopped owner's runs. */
 export function listLiveCronRunReceiptIds(state: CronServiceState): string[] {
   const receiptIds: string[] = [];
   for (const owner of listCronRunQueueOwners(state)) {

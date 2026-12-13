@@ -19,7 +19,6 @@ import {
 } from "./solid/session-presentation.tsx";
 import { EMPTY_VIEWER_IDENTITIES } from "./solid/viewer-facepile.tsx";
 import "./tooltip.ts";
-/** Compose independently owned session state and context indicators. */
 export function renderSidebarSessionIndicators(
   host: () => SessionListHost,
   readSession: () => SidebarRecentSession,
@@ -63,16 +62,12 @@ export function renderSidebarSessionIndicators(
         )
       : undefined;
   });
-  // Person sections already own durable attribution. Restore the row avatar
-  // only for live presence; pinned and archive-attribution rows have no matching header.
   const ownerRepeatedBySection = createMemo(
     () =>
       host().sessionsGrouping === "person" &&
       !readSession().pinned &&
       ownerAttribution() !== "archived",
   );
-  // A self filter already identifies solo ownership. Keep shared rows and
-  // archive attribution visible; the participant count includes unshown faces.
   const selfUser = createMemo(() => {
     const gateway = host().sessionDataContext?.gateway;
     return gateway ? gatewayPresentationScope(gateway).displayUser : null;
@@ -127,7 +122,7 @@ export function renderSidebarSessionIndicators(
     () =>
       !readSession().isChild &&
       (host().sessionsStatusFilter === "snoozed" || host().sessionsStatusFilter === "all") &&
-      isSessionSnoozed(readSession(), Date.now()),
+      isSessionSnoozed(readSession(), host().gatewayTimeForSavedPin(readSession()) ?? Date.now()),
   );
   const metaId = createMemo(() =>
     snoozed() ? sidebarSessionMetaId(readSession().key) : undefined,

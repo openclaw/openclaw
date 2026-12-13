@@ -3,6 +3,7 @@ import os from "node:os";
 import nodePath from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Api } from "grammy";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import {
   closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests as createChannelIngressQueue,
@@ -170,6 +171,7 @@ function testRuntime(log = vi.fn(), error = vi.fn()) {
 }
 function startWebhookProvider(options: Parameters<typeof monitorTelegramProvider>[0]) {
   return monitorTelegramProvider({
+    channelRuntime: createPluginRuntimeMock().channel,
     token: TELEGRAM_TOKEN,
     accountId: "test",
     config: {},
@@ -342,7 +344,6 @@ beforeEach(async () => {
   resetTelegramWebhookMocks();
   webhookStateDir = await fs.mkdtemp(nodePath.join(os.tmpdir(), "openclaw-telegram-webhook-"));
   installTelegramIngressQueueRuntime(() => webhookStateDir ?? os.tmpdir());
-  // The production monitor prepares shared state before starting the webhook.
   await webhookQueue().listPending();
 });
 
@@ -369,6 +370,7 @@ function startScopedWebhook(options: Partial<WebhookOptions> = {}) {
 
 function startWebhookStartupFixture(options: Partial<WebhookOptions> = {}) {
   return startTelegramWebhook({
+    buildContext: buildChannelInboundEventContext,
     token: TELEGRAM_TOKEN,
     secret: TELEGRAM_SECRET,
     runtime: testRuntime(),
@@ -439,12 +441,14 @@ describe("startTelegramWebhook", () => {
       publicUrl: webhookUrl(getServerPort(gatewayServer), TELEGRAM_WEBHOOK_PATH),
     };
     const first = await firstModule.startTelegramWebhook({
+      buildContext: buildChannelInboundEventContext,
       ...base,
       accountId: "first",
       secret: "first-secret",
       setStatus: statusA,
     });
     const second = await secondModule.startTelegramWebhook({
+      buildContext: buildChannelInboundEventContext,
       ...base,
       accountId: "second",
       secret: "second-secret",
@@ -461,6 +465,7 @@ describe("startTelegramWebhook", () => {
       expect(statusA).not.toHaveBeenCalled();
       expect(statusB).toHaveBeenCalled();
       const ambiguous = await secondModule.startTelegramWebhook({
+        buildContext: buildChannelInboundEventContext,
         ...base,
         accountId: "ambiguous",
         secret: "second-secret",
@@ -772,7 +777,6 @@ describe("startTelegramWebhook", () => {
     setTelegramRuntime(runtime);
 
     await withWebhook(async ({ port, ingress }) => {
-      // The idle singleton path must hit the real atomic enqueue-and-claim operation.
       await ingress.waitForIdle();
       let responseSettled = false;
       const responseTask = postUpdate(port, telegramMessageUpdate(4, "commit gate")).then(
@@ -819,7 +823,6 @@ describe("startTelegramWebhook", () => {
 
     await withWebhook(async ({ port, ingress }) => {
       await expectAccepted(await postUpdate(port, update));
-      // Join settlement and its follow-up pump before advancing the retry deadline.
       await ingress.waitForIdle();
       expect(seenUpdates).toEqual([update]);
       expect(await pendingUpdates()).toMatchObject([
@@ -1103,7 +1106,6 @@ describe("startTelegramWebhook", () => {
       const attemptsAfterStop = completeAttempts;
       await vi.advanceTimersByTimeAsync(400);
 
-      // Stop must abort in-flight tombstone retries (composed webhookAbortSignal).
       expect(completeAttempts).toBe(attemptsAfterStop);
     } finally {
       await started.stop();
@@ -1228,9 +1230,9 @@ describe("startTelegramWebhook", () => {
   );
 
   it("rejects startup when webhook secret is missing", async () => {
-    await expect(startTelegramWebhook({ token: "tok" })).rejects.toThrow(
-      /requires a non-empty secret token/i,
-    );
+    await expect(
+      startTelegramWebhook({ buildContext: buildChannelInboundEventContext, token: "tok" }),
+    ).rejects.toThrow(/requires a non-empty secret token/i);
   });
 
   it.each([
@@ -1352,13 +1354,10 @@ describe("startTelegramWebhook", () => {
         path: TELEGRAM_WEBHOOK_PATH,
         payload,
         secret: TELEGRAM_SECRET,
-        mode: "random-chunked",
         timeoutMs: WEBHOOK_POST_TIMEOUT_MS,
       });
 
       expect(response.statusCode).toBe(200);
-      // The 200 means durable admission; dispatch reads the ~1 MB row back from
-      // SQLite afterward, so join the drain instead of polling a wall-clock budget.
       await ingress.waitForIdle();
       expectSingleNearLimitUpdate({ seenUpdates, expected });
     });
@@ -1383,4 +1382,3 @@ describe("startTelegramWebhook", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

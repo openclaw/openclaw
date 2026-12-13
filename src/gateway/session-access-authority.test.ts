@@ -120,6 +120,7 @@ function fixture(scopes = ["operator.write"], creator = "someone-else") {
       storeKeys: [key],
     }),
     hasMembership: () => false,
+    memberAccess: () => undefined,
     sharingTargetState: () => {
       const target = projection.sharingTarget(query);
       return { status: "ready", target };
@@ -416,7 +417,9 @@ describe("session resource admission", () => {
       expect(
         thrown instanceof Error ? thrown.message : respond.mock.calls[0]?.[2]?.message,
       ).toMatch(
-        stage === "aliases" ? "Session access changed" : /authority|Session access changed/,
+        stage === "aliases"
+          ? "Session access changed"
+          : /authority|Session access changed|could not start/,
       );
       expect(mocks.profileLeases.size).toBe(0);
     },
@@ -437,7 +440,7 @@ describe("session resource admission", () => {
     const operatorAuthority = createTestOperatorAuthority({
       profileId: "alice",
       scopes: ["operator.sessions.write"],
-      assertCurrent: () => test.grant.signal.throwIfAborted(),
+      signal: test.grant.signal,
     });
     mocks.ambient = {
       agentId: "main",
@@ -512,7 +515,6 @@ describe("session resource admission", () => {
           committed = structuredClone(loadSessionEntryReadOnly(scope));
           await projection.prepareMembership();
           using gate = createRequestGate();
-          // The canonical writer owns this awaited updater and checks authority before SQL commit.
           const pending = patchSessionEntryCore(
             scope,
             async () => {
@@ -573,8 +575,6 @@ describe("session resource admission", () => {
       await projection.ensureMaterialized();
       await projection.prepareMembership();
       expectCurrent(resource, viewer);
-      // Config publication invalidates topology synchronously, before its existing
-      // background drain can publish unchanged session facts.
       setRuntimeConfigSnapshot(test.context.getRuntimeConfig());
       expect(() => resource.assertCurrent()).toThrow("refreshing");
       expect(resource.signal.aborted).toBe(false);
@@ -639,8 +639,6 @@ describe("session resource admission", () => {
     expect(prepare).toHaveBeenCalledOnce();
     state.mockReturnValue(readyState);
     first.resolve();
-    // Publish a second change after preparation resolves but before its awaiting
-    // resource owner resumes. The successor has authoritative deletion facts.
     state.mockReturnValue({ status: "pending" });
     sessionChanges.emit({ all: true, scope: "stores" });
     await setImmediate();

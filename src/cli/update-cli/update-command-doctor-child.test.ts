@@ -1,5 +1,4 @@
 import { fork } from "node:child_process";
-import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
@@ -31,7 +30,6 @@ import { withUpdateStateReleasedAcrossRestart } from "./update-command-state-han
 
 const dirs = useAutoCleanupTempDirTracker(afterAll);
 afterAll(() => closeOpenClawStateDatabaseAsync());
-// Each case owns its state directory; no worker owner may carry into the next case.
 afterEach(() => closeOpenClawStateDatabaseAsync());
 
 it.each([0, 23])("readmits the baseEnv database after Doctor exits with %s", async (exitCode) => {
@@ -67,7 +65,6 @@ it("keeps live progress observation from refusing the Doctor's exclusive state c
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
   const presentation = createUpdateProgress(true, { runId: run.runId, env });
   try {
-    // The first committed phase proves the parent's reader is open before the child starts.
     await vi.waitFor(() => expect(log).toHaveBeenCalledWith("Phase: requested"), {
       timeout: 10_000,
     });
@@ -97,7 +94,6 @@ it("keeps live progress observation from refusing the Doctor's exclusive state c
   }
 });
 
-// The Gateway restart is the other point where another process may replace shared state.
 const successorUrl = resolveRuntimeWorkerUrl(
   createTestEntrypoint(
     import.meta.url,
@@ -109,7 +105,6 @@ async function startUpdate() {
   const env = { OPENCLAW_STATE_DIR: dirs.make("update-state-handoff-") };
   const options = { env };
   const { runId } = await createUpdateRunAsync({ trigger: "cli" }, options);
-  // The installed updater writes through its retained shared-state worker owner.
   await recordUpdateRunPhaseAsync(runId, "restarting", {}, options);
   return {
     runId,
@@ -119,10 +114,8 @@ async function startUpdate() {
   };
 }
 
-/** Another process replaces the file the way a successor's boot upgrade does. */
-async function swapInSuccessor(live: string): Promise<void> {
+async function migrateInSuccessor(live: string): Promise<void> {
   const child = fork(successorUrl, [live], {
-    // fork() supplies the entry path itself; keep only the loader arguments.
     execArgv: resolveRuntimeWorkerArgv(successorUrl).slice(0, -1),
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
@@ -134,7 +127,6 @@ async function swapInSuccessor(live: string): Promise<void> {
     child.once("exit", resolve);
   });
   expect(code, output).toBe(0);
-  expect(fs.existsSync(`${live}.pre-successor`)).toBe(true);
 }
 
 function readRun(file: string, runId: string) {
@@ -152,37 +144,11 @@ function readRun(file: string, runId: string) {
   }
 }
 
-function causeMessages(error: unknown): string[] {
-  const messages: string[] = [];
-  for (let cause = error; cause instanceof Error; cause = cause.cause) {
-    messages.push(cause.message);
-  }
-  return messages;
-}
-
-it("keeps refusing an owner that still pins a replaced state database", async () => {
-  const { runId, options, live } = await startUpdate();
-  await swapInSuccessor(live);
-
-  const refusal = await recordUpdateRunStepAsync(
-    runId,
-    { step: "post-update verification", status: "in_progress" },
-    options,
-  ).then(
-    () => undefined,
-    (error: unknown) => error,
-  );
-  expect(causeMessages(refusal)).toContain("Existing-state database generation changed.");
-  expect(readRun(live, runId)?.steps).not.toContain("post-update verification");
-});
-
-it("records the remaining update steps in the successor's state database", async () => {
+it("releases readers for in-place boot migration and records the remaining update steps", async () => {
   const { runId, env, options, live } = await startUpdate();
+  await recordUpdateRunPhaseAsync(runId, "verifying", {}, options);
   await withUpdateStateReleasedAcrossRestart({ runId, env }, async () => {
-    // The restart records progress while the new build still boots.
-    await recordUpdateRunPhaseAsync(runId, "verifying", {}, options);
-    await swapInSuccessor(live);
-    // Readiness receipts use one-shot ledger writes, which follow the current file.
+    await migrateInSuccessor(live);
     recordUpdateRunStep(runId, { step: "gateway verification", status: "completed" }, options);
   });
 
@@ -193,7 +159,6 @@ it("records the remaining update steps in the successor's state database", async
   );
   await finishUpdateRunAsync(runId, { status: "succeeded" }, options);
 
-  // History written before the swap was carried into the successor's file.
   expect(readRun(live, runId)).toMatchObject({
     status: "succeeded",
     phase: "finished",
@@ -204,25 +169,20 @@ it("records the remaining update steps in the successor's state database", async
       "post-update verification",
     ]),
   });
-  // The previous generation never receives the steps recorded after the successor serves.
-  const previous = readRun(`${live}.pre-successor`, runId);
-  expect(previous).toMatchObject({ status: "running" });
-  expect(previous?.steps).not.toContain("post-update verification");
 });
 
-it("reopens the current file when the restart fails", async () => {
+it("readmits state after an in-place migration when the restart fails", async () => {
   const { runId, env, options, live } = await startUpdate();
   const failure = new Error("Gateway readiness timed out");
+  await recordUpdateRunPhaseAsync(runId, "verifying", {}, options);
 
   await expect(
     withUpdateStateReleasedAcrossRestart({ runId, env }, async () => {
-      await recordUpdateRunPhaseAsync(runId, "verifying", {}, options);
-      await swapInSuccessor(live);
+      await migrateInSuccessor(live);
       throw failure;
     }),
   ).rejects.toBe(failure);
 
-  // Failure recovery still records its outcome in the successor's file.
   await finishUpdateRunAsync(runId, { status: "failed", reason: "restart-unhealthy" }, options);
   expect(readRun(live, runId)).toMatchObject({ status: "failed", phase: "finished" });
 });

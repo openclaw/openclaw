@@ -1,18 +1,15 @@
 import { isProxy } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getAiTransportHost } from "../host.js";
-import { getResponsesCompactionInputIdentity } from "./openai-responses-compaction-window.js";
 import { isSanitizedFrozenResponsesInput } from "./responses-image-payload-sanitizer.js";
 
-// Pure JSON projections depend only on the immutable source, not the request's route or session.
-const frozenJsonProjections = new WeakMap<object, unknown>();
+const canonicalFrozenJson = new WeakSet<object>();
 
-// Keep text by reference instead of encoding/parsing it solely for comparison.
-// Hook-provided opaque values still use native JSON, including the property's key.
 export function projectJsonValue(
   value: unknown,
   key: string,
   ancestors: Map<object, boolean>,
+  projections?: Map<object, unknown>,
 ): unknown {
   if (typeof value === "number") {
     return Number.isFinite(value) ? value + 0 : null;
@@ -30,7 +27,6 @@ export function projectJsonValue(
     "toJSON" in value ||
     ancestors.has(value)
   ) {
-    // Native JSON can invoke a dynamic serializer even for a frozen graph (for example BigInt).
     for (const ancestor of ancestors.keys()) {
       ancestors.set(ancestor, false);
     }
@@ -40,44 +36,56 @@ export function projectJsonValue(
     );
     return Object.hasOwn(projected, key) ? projected[key] : undefined;
   }
-  const cached = frozenJsonProjections.get(value);
+  if (projections && canonicalFrozenJson.has(value)) {
+    return value;
+  }
+  const cached = projections?.get(value);
   if (cached !== undefined) {
     return cached;
   }
   const immutable =
-    Object.isFrozen(value) && getAiTransportHost().immutableData?.isDeeplyFrozenPlainData(value);
+    projections &&
+    Object.isFrozen(value) &&
+    getAiTransportHost().immutableData?.isDeeplyFrozenPlainData(value);
+  let unchanged = Boolean(immutable);
   ancestors.set(value, true);
   try {
+    let result: unknown[] | Record<string, unknown>;
     if (Array.isArray(value)) {
-      const result: unknown[] = [];
+      result = [];
       const length = value.length;
       for (let index = 0; index < length; index++) {
-        result.push(projectJsonValue(value[index], String(index), ancestors) ?? null);
+        const source: unknown = value[index];
+        const member = projectJsonValue(source, String(index), ancestors, projections) ?? null;
+        unchanged &&= Object.is(member, source) && Object.hasOwn(value, index);
+        result.push(member);
       }
-      if (immutable && ancestors.get(value)) {
-        frozenJsonProjections.set(value, result);
-      }
-      return result;
-    }
-    const result: Record<string, unknown> = {};
-    for (const name of Object.keys(value)) {
-      const member = projectJsonValue(Reflect.get(value, name), name, ancestors);
-      if (member !== undefined) {
-        if (name in result) {
-          // Match JSON's own data properties, including __proto__ and inherited setters.
-          Object.defineProperty(result, name, {
-            value: member,
-            enumerable: true,
-            configurable: true,
-            writable: true,
-          });
-        } else {
-          result[name] = member;
+    } else {
+      result = {};
+      for (const name of Object.keys(value)) {
+        const source: unknown = Reflect.get(value, name);
+        const member = projectJsonValue(source, name, ancestors, projections);
+        unchanged &&= member !== undefined && Object.is(member, source);
+        if (member !== undefined) {
+          if (name in result) {
+            Object.defineProperty(result, name, {
+              value: member,
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+          } else {
+            result[name] = member;
+          }
         }
       }
     }
     if (immutable && ancestors.get(value)) {
-      frozenJsonProjections.set(value, result);
+      if (unchanged) {
+        canonicalFrozenJson.add(value);
+        return value;
+      }
+      projections?.set(value, result);
     }
     return result;
   } finally {
@@ -85,14 +93,16 @@ export function projectJsonValue(
   }
 }
 
-export function projectJsonObject(value: object): unknown {
-  const projected = projectJsonValue(value, "", new Map());
-  // A root toJSON returning undefined was not valid JSON either.
+export function projectJsonObject(value: object, projections?: Map<object, unknown>): unknown {
+  const projected = projectJsonValue(value, "", new Map(), projections);
   return projected === undefined ? JSON.parse("undefined") : projected;
 }
 
-// Projection already owns JSON semantics and rejects cycles. Comparing its data
-// needs no generic comparator's key arrays, descriptors or cycle bookkeeping.
+export function projectJsonPair(left: object, right: object): [unknown, unknown] {
+  const projections = new Map<object, unknown>();
+  return [projectJsonObject(left, projections), projectJsonObject(right, projections)];
+}
+
 export function projectedJsonEqual(left: unknown, right: unknown): boolean {
   if (left === right) {
     return true;
@@ -114,7 +124,10 @@ export function projectedJsonEqual(left: unknown, right: unknown): boolean {
   let keys = 0;
   for (const key in left) {
     if (Object.hasOwn(left, key)) {
-      if (!Object.hasOwn(right, key) || !projectedJsonEqual(left[key], right[key])) {
+      if (
+        !Object.prototype.propertyIsEnumerable.call(right, key) ||
+        !projectedJsonEqual(left[key], right[key])
+      ) {
         return false;
       }
       keys++;
@@ -129,11 +142,10 @@ export function projectedJsonEqual(left: unknown, right: unknown): boolean {
 }
 
 export function jsonValuesEqual(left: object, right: object): boolean {
-  // Finish the left side before evaluating any right-side hook values.
-  return projectedJsonEqual(projectJsonObject(left), projectJsonObject(right));
+  const [projectedLeft, projectedRight] = projectJsonPair(left, right);
+  return projectedJsonEqual(projectedLeft, projectedRight);
 }
 
-/** Conversion owns immutable wire items; compaction republishes their byte identity. */
 export function hasSameResponsesInputPrefix(
   previous: readonly unknown[],
   current: readonly unknown[],
@@ -146,17 +158,8 @@ export function hasSameResponsesInputPrefix(
       return false;
     }
     if (
-      item === next &&
-      (isSanitizedFrozenResponsesInput(item) || immutable?.isDeeplyFrozenPlainData(item))
-    ) {
-      continue;
-    }
-    const identity = getResponsesCompactionInputIdentity(item);
-    if (
-      !identity ||
-      !next ||
-      typeof next !== "object" ||
-      identity !== getResponsesCompactionInputIdentity(next)
+      item !== next ||
+      !(isSanitizedFrozenResponsesInput(item) || immutable?.isDeeplyFrozenPlainData(item))
     ) {
       return false;
     }

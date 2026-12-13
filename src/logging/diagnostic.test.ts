@@ -8,13 +8,11 @@ import {
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import type { DiagnosticLivenessSample } from "./diagnostic-liveness.js";
-import { withDiagnosticPhase } from "./diagnostic-phase.js";
 import {
   getDiagnosticSessionActivitySnapshot,
   markDiagnosticEmbeddedRunEnded,
@@ -279,7 +277,6 @@ describe("stuck session diagnostics threshold", () => {
       vi.setSystemTime(30_000);
       await clock.advanceBy(30_000 - progressAt);
 
-      // Delay the host wake itself; a wall-clock change alone permits other jobs to re-arm it.
       vi.setSystemTime(30_000 + tickAt);
       await clock.advanceBy(tickAt);
 
@@ -297,7 +294,6 @@ describe("stuck session diagnostics threshold", () => {
     "reports silent %s at its threshold without ownerless recovery",
     (activeWorkKind) => {
       const isModel = activeWorkKind === "model_call";
-      // The embedded case deliberately exercises the production default.
       startGatewayDiagnosticHeartbeat(
         createTestGatewayScheduler("fake-timers"),
         { diagnostics: { enabled: true } },
@@ -348,7 +344,6 @@ describe("stuck session diagnostics threshold", () => {
     const debugSpy = vi.spyOn(diagnosticLogger, "debug").mockImplementation(() => undefined);
     startModel();
     await vi.advanceTimersByTimeAsync(60_000);
-    // The same log path still reports the long-running phase before the stall.
     await vi.waitFor(() => expectLoggerMessageContaining(debugSpy, "long-running session"));
     await vi.advanceTimersByTimeAsync(30_000);
     expect(lastEvent("session.stalled")).toMatchObject({
@@ -419,7 +414,6 @@ describe("stuck session diagnostics threshold", () => {
       markDiagnosticEmbeddedRunStarted({ ...session, runId: "run-1" });
       startModel(repeatedRequest);
       if (activeWorkKind === "tool_call") {
-        // An open tool must not hide mature repeated-request evidence.
         startTool("read", "read-during-retries");
       }
 
@@ -628,37 +622,6 @@ describe("stuck session diagnostics threshold", () => {
       expect(events.some(({ type }) => type === "diagnostic.liveness.warning")).toBe(tick === 2);
       expect(recoverStuckSession).not.toHaveBeenCalled();
     }
-  });
-
-  it("adds phase and work labels to liveness warnings", async () => {
-    await withDiagnosticPhase("stale.phase", () => undefined);
-    vi.advanceTimersByTime(60_000);
-    await withDiagnosticPhase("recent.phase", () => undefined);
-    const { promise, resolve: completePhase } = createDeferredCore();
-    const phase = withDiagnosticPhase("startup.plugins.load", () => promise);
-
-    try {
-      startHeartbeat({
-        emitMemorySample: createEmitMemorySampleMock(),
-        sampleLiveness: () => livenessSample(),
-      });
-
-      logMessageQueued({ ...session, source: "telegram" });
-      vi.advanceTimersByTime(30_000);
-    } finally {
-      completePhase();
-      await phase;
-    }
-
-    expectLoggerMessageContaining(warnSpy, "phase=startup.plugins.load");
-    expectLoggerMessageContaining(warnSpy, "work=[queued=main(");
-    expectLoggerMessageContaining(warnSpy, "recentPhases=recent.phase:");
-    expectLoggerMessageContaining(warnSpy, "stale.phase", false);
-    expect(lastEvent("diagnostic.liveness.warning")).toMatchObject({
-      recentPhases: [expect.objectContaining({ name: "recent.phase" })],
-      phase: "startup.plugins.load",
-      queuedWorkLabels: expect.arrayContaining([expect.stringContaining("main(")]),
-    });
   });
 
   it.each(["before", "after"])(

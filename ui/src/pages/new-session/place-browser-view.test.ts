@@ -47,6 +47,12 @@ describe("resolvePlaceBrowserView", () => {
     });
   });
 
+  it("claims no search miss when no listing loaded", () => {
+    expect(
+      resolvePlaceBrowserView({ listing: null, draft: "/workspace/project", loading: false }),
+    ).toEqual({ entries: [], empty: "none" });
+  });
+
   it("matches Windows directory spellings before filtering", () => {
     const windowsListing = { path: "C:\\Workspace\\", home: "C:\\", entries };
     expect(

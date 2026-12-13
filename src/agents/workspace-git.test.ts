@@ -56,10 +56,25 @@ it("refreshes workspace Git presentation after external metadata changes", async
   expect(await hasWorkspaceGitCheckout(workspace)).toBe(true);
 });
 
+it("rechecks host authority before initializing a new repository", async () => {
+  const workspace = tempDirs.make("workspace-git-refused-");
+  const refusal = new Error("workspace retired");
+  const assertHost = vi
+    .fn<() => void>()
+    .mockImplementationOnce(() => {})
+    .mockImplementation(() => {
+      throw refusal;
+    });
+
+  await expect(ensureGitRepo(workspace, true, { assertHost })).rejects.toBe(refusal);
+  await expect(fsPromises.lstat(path.join(workspace, ".git"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
+
 it("caches workspace Git presentation between observation invalidations", async () => {
   const workspace = tempDirs.make("workspace-git-cache-");
   const listeners: Parameters<typeof directoryObservation.observeOwnedDirectory>[1][] = [];
-  // Native registration may finish after the first read; control that notification for work counts.
   vi.spyOn(directoryObservation, "observeOwnedDirectory").mockImplementation(
     (_directory, listener) => {
       listeners.push(listener);
@@ -180,7 +195,6 @@ it.for(["native", "named-change"] as const)(
       void expected.promise.catch(() => undefined);
     }
     await fs.promises.writeFile(path.join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
-    // A platform may report this membership transition as a named content change.
     if (controlled) {
       for (const listener of metadataListeners) {
         listener("HEAD", "change");

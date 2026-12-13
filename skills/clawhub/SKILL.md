@@ -1,6 +1,6 @@
 ---
 name: clawhub
-description: "Search ClawHub for plugins by default, or skills and agent Templates when requested; add Templates; install, verify, update, uninstall, publish, or sync skills."
+description: "Find an integration when asked to install, connect, or set up an app. Search ClawHub for plugins by default, or skills and agent Templates when requested; add Templates; install, verify, update, uninstall, publish, or sync skills."
 ---
 
 # ClawHub
@@ -24,6 +24,23 @@ unavailable, use the CLI:
 ```bash
 openclaw plugins search "notion"
 ```
+
+For a named app in Control UI chat, ask ClawHub for its app recommendation.
+For example, for “install Gmail” use
+`message(action: "send", clawhub: {query: "Gmail", kind: "app"})`. Pass the app
+name, not the whole request; omit channel and target. Use
+`kind: "plugin"` for broad capabilities like “email automation”, even if the
+user says “install”. The card and verified outcome go to the chat. Omit `message` unless
+you have other information to share; don't guess or repeat the lookup result.
+
+An official plugin is offered only when its **title** names the requested
+app: “Gmail for OpenClaw” qualifies, but a different plugin that mentions
+Gmail only in its description doesn't. Don't substitute a broad search hit
+or guess a package name.
+
+If an installed plugin needs its own sign-in, use the existing plugin card in this chat.
+If there is no card, show that plugin's exact package card once. Do not ask for app
+consent before provider sign-in succeeds.
 
 A discovery request does not authorize installation. Install only when the user
 asks.

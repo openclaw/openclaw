@@ -3,6 +3,7 @@ import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { raceWithAbortSignal } from "../agents/agent-tools.abort.js";
 import { resolveCliRuntimeCanonicalProvider } from "../agents/cli-backends.js";
 import { getRegisteredAgentHarness } from "../agents/harness/registry.js";
+import { requiresAgentHarnessPluginSelection } from "../agents/harness/runtime-plugin-load-plan.js";
 import { resolveAgentHarnessSelectionDecision } from "../agents/harness/selection-decision.js";
 import { requestNativeRuntimeConsent } from "../agents/harness/setup-consent.js";
 import { hasRememberedNativeRuntimeConsent } from "../config/native-runtime-consent.js";
@@ -35,7 +36,6 @@ export type SetupHarnessVerification = {
   binding: SystemAgentOwnerPluginArtifactSnapshot;
 };
 
-/** Use the prepared runtime's declaration before verification or activation can run it. */
 export async function prepareSetupNativeRuntimeConsent(
   ctx: StageContext,
   staged: StagedCandidate,
@@ -88,7 +88,6 @@ export async function prepareSetupNativeRuntimeConsent(
   return { config: consented, generation };
 }
 
-/** Retain the consent generation while projecting the verified candidate's metadata. */
 export async function prepareSetupVerificationGeneration(
   ctx: StageContext,
   staged: StagedCandidate,
@@ -97,6 +96,10 @@ export async function prepareSetupVerificationGeneration(
   preparedGeneration?: SetupInferencePluginGeneration,
 ): Promise<{ generation?: SetupInferencePluginGeneration; metadata: PluginMetadataSnapshot }> {
   const { params, routeAgentId } = ctx;
+  const ref = parseInferenceRef(staged.modelRef);
+  const selection = { provider: ref.provider, modelId: ref.model, agentId: routeAgentId };
+  const implicitHarness =
+    !staged.agentRuntimeId && requiresAgentHarnessPluginSelection(selection, candidate);
   const generation = preparedGeneration
     ? {
         ...preparedGeneration,
@@ -111,17 +114,16 @@ export async function prepareSetupVerificationGeneration(
           }),
         ),
       }
-    : staged.pendingPluginInstalls && Object.keys(staged.pendingPluginInstalls).length > 0
+    : implicitHarness ||
+        (staged.pendingPluginInstalls && Object.keys(staged.pendingPluginInstalls).length > 0)
       ? await withPluginLifecycleLeaseAsync({ signal: params.signal }, async () =>
           loadSetupInferencePluginGeneration({
             cache,
             config: candidate,
             workspaceDir: ctx.workspace,
             selection: {
-              provider: parseInferenceRef(staged.modelRef).provider,
-              modelId: parseInferenceRef(staged.modelRef).model,
-              runtime: staged.agentRuntimeId ?? "openclaw",
-              agentId: routeAgentId,
+              ...selection,
+              runtime: staged.agentRuntimeId ?? (implicitHarness ? undefined : "openclaw"),
             },
             pendingPluginInstalls: staged.pendingPluginInstalls,
           }),

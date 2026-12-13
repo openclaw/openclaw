@@ -14,8 +14,6 @@ vi.mock("../config/config.js", () => ({ getRuntimeConfig: vi.fn(() => defaultCon
 // mock-isolation: Keep config I/O isolated from request-auth fixtures.
 vi.mock("../config/io.js", () => ({ getRuntimeConfig: vi.fn(() => defaultConfig) }));
 
-// Export every binding http-auth-utils.js imports from http-common.js so this
-// factory stays safe under isolate:false regardless of which paths execute.
 vi.mock("./http-common.js", () => ({
   sendGatewayAuthFailure: vi.fn(),
   sendJson: vi.fn(),
@@ -92,6 +90,7 @@ const expectedGuestAuth = {
 function expectedProfileAuth(profile: typeof ownerProfile, aliases = [profile.profileId]) {
   return {
     ...expectedGuestAuth,
+    personProfileId: profile.profileId,
     hasCurrentProfileAuthority: expect.any(Function),
     operatorAccessAuthority: null,
     authenticatedUserProfile: profile,

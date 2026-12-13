@@ -1,5 +1,4 @@
 import { expectDefined } from "@openclaw/normalization-core";
-/** Admitted parent, worker, and registered spawn fixtures shared by recursive boundary proofs. */
 import { expect, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { captureRuntimeConfigAsyncReader } from "../../../config/config.js";
@@ -109,7 +108,6 @@ export function createSpawnOperatorSource(
     gatewayAccessGrant: null,
     source: {},
     signal: revocation.signal,
-    assertCurrent,
     retain: () => {
       assertCurrent();
       holds += 1;
@@ -251,7 +249,7 @@ export async function createBoundWorker(
 }
 
 export function createBoundSpawnInvocation(
-  bound: Awaited<ReturnType<typeof createSpawnBoundaryParent>>,
+  bound: Awaited<ReturnType<typeof createSpawnBoundaryParent>> & { workspaceDir?: string },
   request?: {
     task?: string;
     runTimeoutSeconds?: number;
@@ -282,6 +280,7 @@ export function createBoundSpawnInvocation(
     requesterRunId: parentRunId,
     requesterTurnRunId: parentRunId,
     requesterModel,
+    workspaceDir: bound.workspaceDir,
   });
   let tool = source;
   if (request?.collect) {
@@ -340,7 +339,7 @@ type GatewayRuntime = ReturnType<typeof createGatewayInstanceRuntime>;
 export type NativePluginSpawnTestOptions = {
   createBoundParent: (
     authority?: AdmittedRunOperatorAuthority,
-    settings?: { guestProfileId?: string },
+    settings?: { guestProfileId?: string; maxChildrenPerAgent?: number },
   ) => Promise<BoundParent>;
   createBoundGateway: (
     bound: BoundParent,
@@ -361,10 +360,8 @@ export type NativePluginSpawnTestOptions = {
   runEmbeddedAgent: Mock<typeof import("../../embedded-agent.js").runEmbeddedAgent>;
 };
 
-// Two loaded exact-head CI runs reached this cold model boundary in 28–37 seconds.
 const COLD_MODEL_ENTRY_TIMEOUT_MS = 60_000;
 
-/** Creates the shared embedded-entry waiter around the suite's model mock. */
 export function createEmbeddedRunWaiter(
   runEmbeddedAgent: Mock<typeof import("../../embedded-agent.js").runEmbeddedAgent>,
 ) {
@@ -417,7 +414,6 @@ export async function prepareIsolatedChildAdmissionProof(bound: BoundParent) {
         expect(await loadTranscriptEvents({ ...scope, sessionId: createdChild.sessionId })).toEqual(
           [],
         );
-        // A write after creation must survive adoption of the creation receipt.
         await upsertSessionEntryCore(scope, {
           label: "updated before admission",
           permissionMode: "read-only",
@@ -464,7 +460,7 @@ export async function prepareIsolatedChildAdmissionProof(bound: BoundParent) {
 
 export type RequestCustodySpawnCaseOptions = Pick<
   NativePluginSpawnTestOptions,
-  "closeBoundGateway" | "throwBoundFailures" | "runEmbeddedAgent"
+  "closeBoundGateway" | "throwBoundFailures" | "runEmbeddedAgent" | "settleRootWork"
 > & {
   createBoundParent: () => Promise<BoundParent>;
   createBoundGateway: (bound: BoundParent) => Promise<{ runtime: GatewayRuntime }>;

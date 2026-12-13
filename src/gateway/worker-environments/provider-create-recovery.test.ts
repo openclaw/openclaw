@@ -25,7 +25,6 @@ describe("worker creation source recovery", () => {
     releaseCatalog = (await prepareUserProfileCatalogForTest()).release;
   };
   beforeEach(async () => {
-    vi.stubEnv("OPENCLAW_STATE_DIR", support.testState.root);
     await prepareCatalog();
     support.testState.releaseTurnOwners.push(() => releaseCatalog());
   });
@@ -121,13 +120,11 @@ describe("worker creation source recovery", () => {
       resolveGatewayContext: () => original.context,
     });
     try {
-      expect(laterAuthority.authority.assertCurrent).not.toThrow();
       await expect(
         service.createWithRequest({
           profileId: "development",
           idempotencyKey: "same-key",
           provisionSource: later.source,
-          beforeProvision: laterAuthority.authority.assertCurrent,
         }),
       ).rejects.toThrow("Worker creation was refused");
     } finally {
@@ -302,7 +299,6 @@ describe("worker creation source recovery", () => {
           profileId: "development",
           idempotencyKey: "lost-reply",
           provisionSource: caller.source,
-          beforeProvision: held.authority.assertCurrent,
         }),
       ).rejects.toThrow("reply lost after allocation");
     } finally {
@@ -412,7 +408,6 @@ describe("worker creation source recovery", () => {
           profileId: "development",
           idempotencyKey: "live-revoked",
           provisionSource: caller.source,
-          beforeProvision: held.authority.assertCurrent,
         }),
       ).resolves.toMatchObject({ state: "ready", leaseId: "lease-live-revoked" });
       await expect(
@@ -421,7 +416,7 @@ describe("worker creation source recovery", () => {
           context: caller.context,
           assertCurrent: () => {},
         }),
-      ).rejects.toThrow("Restart recovery could not admit this input. Start a new user turn.");
+      ).rejects.toThrow("The sign-in it was started with is no longer valid.");
     } finally {
       held.release();
     }
@@ -431,7 +426,6 @@ describe("worker creation source recovery", () => {
     expect(destroy).not.toHaveBeenCalled();
     expect(support.testState.bootstrapWorker).toHaveBeenCalledOnce();
     const environment = expectDefined(support.testState.store.list()[0], "admitted allocation");
-    // Explicit release remains authoritative after the original person grant is gone.
     await service.destroy(environment.environmentId);
     expect(destroy).toHaveBeenCalledOnce();
     expect(destroy.mock.calls[0]?.[0]).toMatchObject({ leaseId: "lease-live-revoked" });

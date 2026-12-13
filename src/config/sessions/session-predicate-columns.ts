@@ -12,7 +12,6 @@ const REFERENCE_FIELDS = [
   "compactionCheckpoints",
 ] as const;
 
-/** Preserve SQLite CAST(... AS INTEGER), including legacy numeric strings. */
 function sessionStartedAt(token: JsonPredicateToken | undefined): number | bigint | null {
   if (!token || token.kind === "null") {
     return null;
@@ -43,7 +42,6 @@ function sessionStartedAt(token: JsonPredicateToken | undefined): number | bigin
     : integer;
 }
 
-/** The writer, migration parity proof, and actor use the same derived facts. */
 export function deriveSessionPredicateColumns(entryJson: string): {
   session_started_at: number | bigint | null;
   has_optional_references: number;

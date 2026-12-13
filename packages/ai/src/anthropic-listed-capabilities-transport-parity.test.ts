@@ -4,8 +4,6 @@ import {
   registerParityHostLifecycle,
 } from "./provider-transport-parity.test-support.js";
 
-// Rows from Anthropic's model listing carry the capabilities it advertised; both
-// request builders must follow them instead of the model-id rules.
 function listedModel(id: string, claudeCapabilities: Record<string, boolean>) {
   return {
     id,

@@ -1,3 +1,4 @@
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
@@ -62,6 +63,7 @@ function startMonitor(options: MonitorTelegramOpts = {}): {
 } {
   const abort = new AbortController();
   const task = monitorTelegramProvider({
+    channelRuntime: createPluginRuntimeMock().channel,
     token: "test-token",
     ...options,
     abortSignal: abort.signal,
@@ -144,7 +146,6 @@ describe("monitorTelegramProvider", () => {
       });
       const purge = queue.purge?.bind(queue);
       queue.purge = undefined;
-      // Simulate interruption between the purge and identity replacement commits.
       state.keyedStore.register.mockRejectedValueOnce(new Error("interrupted reset"));
       await expect(startMonitor({ token: "222222:token-b" }).task).rejects.toThrow(
         /account "default".*restart.*host/,
@@ -264,7 +265,6 @@ describe("monitorTelegramProvider", () => {
   });
 
   it("allows separate tokens and releases the first token after shutdown", async () => {
-    // Vitest cannot resolve concurrent manual-mocked imports; keep the first monitor live.
     const first = await startLiveMonitor("test-token-a");
     const second = await startLiveMonitor("test-token-b");
     first.abort.abort();

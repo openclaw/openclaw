@@ -79,7 +79,6 @@ function textCapability(database: EngineConnection, tokenizer?: "unicode61" | "t
   return { fullText: search.fullText, indexes: search.text };
 }
 
-// PostgreSQL returns only the retained payloads; it never transfers corpus embeddings to JS.
 export async function searchPostgresMemoryVector(
   database: EngineConnection,
   query: MemoryVectorWorkerQuery,
@@ -168,8 +167,6 @@ function bodyStatement(
   if (query.sourceFilter.excludedSessionPaths?.length) {
     selected = selected.where(sessionExclusion(query.sourceFilter.excludedSessionPaths));
   }
-  // Rank each match once; fetch payloads and calibrate scores only after LIMIT.
-  // Calibration is monotone, so native rank retains the same ordering and ties.
   return k
     .with(
       (cte) => cte("ranked").materialized(),
@@ -196,7 +193,6 @@ function projectBodyRows(
   rows: KeywordRow[],
   query: MemoryKeywordWorkerQuery["body"],
 ): BodyKeywordSearchResult[] {
-  // Native ranking stays engine-local; the manager keeps its shared hybrid weights.
   return rows.map((row) =>
     Object.assign(projectMemorySearchRow(row, query.snippetMaxChars, row.rank), {
       textScore: row.rank,
@@ -222,7 +218,6 @@ function textMatch(
   index: TextIndex,
   query: TextQuery,
 ): RawBuilder<boolean> {
-  // Compose contains predicates here; the engine's compound tsquery accepts lexical terms only.
   if (query.kind === "all" || query.kind === "any") {
     const clauses = query.clauses.map((clause) => textMatch(fullText, index, clause));
     return query.kind === "all"
@@ -244,7 +239,6 @@ function textRank(
   if (query.kind !== "all" && query.kind !== "any") {
     return fullText.rank(index, query).value;
   }
-  // Give each query term equal weight while keeping substring relevance inside PostgreSQL.
   const ranks = query.clauses.map((clause) => textRank(fullText, index, clause, tokenizer));
   return sql<number>`(${sql.join(ranks, sql` + `)}) / ${ranks.length}`;
 }
@@ -253,8 +247,6 @@ function calibrateTextRank(
   rank: RawBuilder<number>,
   tokenizer?: "unicode61" | "trigram",
 ): RawBuilder<number> {
-  // Fixed median/p90 least-squares fit to the old cover-density scale using
-  // 28,100 PGSEARCHPATH body scores, rounded to two significant digits.
   return tokenizer === "trigram" ? rank : sql<number>`${rank} / (${rank} + 0.0027)`;
 }
 
@@ -295,10 +287,12 @@ function pathStatements(database: EngineConnection, query: MemoryKeywordWorkerQu
     if (limit <= 0 || (!exact && !intent)) {
       return undefined;
     }
-    // Fresh-table estimates must not choose a broad source index before the exact-path lookup.
-    const candidates = k
+    let candidates = k
       .selectFrom("memory_index_sources as s")
-      .select(["s.path", "s.source", "s.openclaw_search"]);
+      .select(["s.path", "s.source", rank.as("rank")]);
+    if (!exact && intent) {
+      candidates = candidates.where(textMatch(fullText, index, intent));
+    }
     const source = exact
       ? k
           .with(
@@ -319,7 +313,7 @@ function pathStatements(database: EngineConnection, query: MemoryKeywordWorkerQu
       : candidates.as("s");
     let paths = k
       .selectFrom(source)
-      .select(["s.path", "s.source", rank.as("rank"), specificity.as("specificity")])
+      .select(["s.path", "s.source", "s.rank", specificity.as("specificity")])
       .where(specificity, exact ? ">" : "=", 0)
       .where((eb) =>
         eb.exists(
@@ -330,9 +324,6 @@ function pathStatements(database: EngineConnection, query: MemoryKeywordWorkerQu
             .whereRef("live.source", "=", "s.source"),
         ),
       );
-    if (!exact && intent) {
-      paths = paths.where(textMatch(fullText, index, intent));
-    }
     if (query.sourceFilter.params.length) {
       paths = paths.where("s.source", "in", query.sourceFilter.params);
     }
@@ -340,7 +331,7 @@ function pathStatements(database: EngineConnection, query: MemoryKeywordWorkerQu
       paths = paths.where(sessionExclusion(query.sourceFilter.excludedSessionPaths, "s"));
     }
     const retained = paths
-      .orderBy(exact ? specificity : rank, "desc")
+      .orderBy(exact ? specificity : "s.rank", "desc")
       .orderBy("s.path")
       .orderBy("s.source")
       .limit(limit);
@@ -423,14 +414,11 @@ function searchIndependentBranches(database: EngineConnection, query: MemoryKeyw
     bodyStatement(database, query.body),
     ...pathStatements(database, query.path),
   ].filter((statement) => statement !== undefined);
-  // Each branch retains its own ORDER BY/LIMIT; UNION ALL must not deduplicate
-  // a chunk that independently matches both its body and path.
   const union = sql<KeywordBranchRow>`(${sql.join(
     statements.map((statement) => sql`(${statement})`),
     sql` UNION ALL `,
   )})`;
   const fallback = bodyStatement(database, query.body, true);
-  // Relax the body query only if every primary branch is empty in this snapshot.
   const matches = fallback
     ? sql<KeywordBranchRow>`(WITH primary_matches AS MATERIALIZED ${union}
         SELECT * FROM primary_matches
@@ -482,7 +470,6 @@ export async function searchPostgresMemoryKeyword(
   try {
     return searchIndependentBranches(database, query);
   } catch {
-    // Recover independent results and errors if only one branch is unavailable.
     result = {
       body: run(() => searchBody(database, query.body)),
       path: run(() => searchPaths(database, query.path)),
