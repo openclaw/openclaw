@@ -100,6 +100,12 @@ const THREAD_TARGET_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set(["t
 const PARENT_CONVERSATION_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
   "topic-create",
 ]);
+// Where the thread is carried apart from the target, an upload also posts into the thread it
+// selects (Slack). Discord ignores an upload's thread, so uploads stay out of the target fold.
+const SEPARATE_THREAD_DELIVERY_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
+  ...THREAD_DELIVERY_ACTIONS,
+  "upload-file",
+]);
 
 /** Returns the explicit or inherited thread delivery will apply, read from a copy of the params. */
 function resolveDeliveryThreadId(
@@ -129,7 +135,7 @@ function resolveDeniedThreadPlacement(
   to: string,
 ): string | undefined {
   const threading = getChannelPlugin(params.channel)?.threading;
-  if (!THREAD_DELIVERY_ACTIONS.has(params.action) || threading?.resolveCurrentChannelId) {
+  if (!SEPARATE_THREAD_DELIVERY_ACTIONS.has(params.action) || threading?.resolveCurrentChannelId) {
     return undefined;
   }
   const sourceThread = normalizeOptionalString(params.toolContext?.currentThreadTs);
@@ -139,15 +145,21 @@ function resolveDeniedThreadPlacement(
   if (!sourceThread || sourceThread === sourceMessage) {
     return undefined;
   }
-  // A message-addressed transport posts a reply into the replied message's thread, ahead of any
-  // thread id (Slack's thread_ts).
+  // A message-addressed transport posts a reply into the replied message's thread. Slack's send
+  // takes replyTo ahead of threadId and its upload an explicit threadId ahead of replyTo.
   const messageAddressed = threading?.threadAddressing === "message";
+  const replyTo = messageAddressed ? readToolStringParam(params.args, "replyTo") : undefined;
+  const explicitThread = readToolStringParam(params.args, "threadId");
   const thread =
-    (messageAddressed ? readToolStringParam(params.args, "replyTo") : undefined) ??
-    resolveDeliveryThreadId(params, to);
+    params.action === "upload-file" && explicitThread
+      ? explicitThread
+      : (replyTo ?? resolveDeliveryThreadId(params, to));
   if (thread === undefined) {
     // Those are all of a message-addressed send's thread selectors, so it reaches the top level.
-    return messageAddressed ? "at the top level" : undefined;
+    // Elsewhere a bare send is left to the channel's own threading, but an explicit opt-out from
+    // the inherited thread asks for the top level (Matrix's room timeline).
+    const optsOut = params.args.topLevel === true || params.args.threadId === null;
+    return messageAddressed || optsOut ? "at the top level" : undefined;
   }
   return thread === sourceThread || thread === sourceMessage ? undefined : `thread="${thread}"`;
 }

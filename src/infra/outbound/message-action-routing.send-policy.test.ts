@@ -380,6 +380,7 @@ describe("runMessageAction core send routing", () => {
   // send selects, from replyTo ahead of threadId.
   it.each<{
     name: string;
+    action?: ChannelMessageActionName;
     params: Record<string, unknown>;
     turn?: "top-level" | "headers";
     denied?: boolean;
@@ -398,6 +399,37 @@ describe("runMessageAction core send routing", () => {
     {
       name: "a reply into another thread with the current thread id",
       params: { replyTo: "1712349999.000100", threadId: "1712345678.123456" },
+      denied: true,
+    },
+    // Slack uploads into the thread it selects too, threadId ahead of replyTo.
+    {
+      name: "an upload into the current thread",
+      action: "upload-file",
+      params: { filePath: "report.txt", threadId: "1712345678.123456" },
+    },
+    {
+      name: "an upload into another thread",
+      action: "upload-file",
+      params: { filePath: "report.txt", threadId: "1712349999.000100" },
+      denied: true,
+    },
+    {
+      name: "an upload into the current thread with a reply into another",
+      action: "upload-file",
+      params: {
+        filePath: "report.txt",
+        replyTo: "1712349999.000100",
+        threadId: "1712345678.123456",
+      },
+    },
+    {
+      name: "an upload into another thread with a reply into the current one",
+      action: "upload-file",
+      params: {
+        filePath: "report.txt",
+        replyTo: "1712345678.123456",
+        threadId: "1712349999.000100",
+      },
       denied: true,
     },
     // A top-level turn is bound to the channel, which keeps the threads nested in it.
@@ -457,7 +489,7 @@ describe("runMessageAction core send routing", () => {
     ]) {
       const run = runMessageAction({
         cfg: { ...cfg, tools: { message: { crossContext } } },
-        action: "send",
+        action: scenario.action ?? "send",
         params: {
           channel: "slack",
           target: "channel:C123",
@@ -485,11 +517,18 @@ describe("runMessageAction core send routing", () => {
     expect(outcomes).toEqual(["allowed", expected, expected]);
   });
 
-  // Matrix also carries the thread apart from the room target.
-  it.each([
-    { name: "the room inheriting the current thread", threadId: undefined, denied: false },
-    { name: "another thread in the room", threadId: "$other", denied: true },
-  ])("judges a confined Matrix thread turn's send to $name", async ({ threadId, denied }) => {
+  // Matrix also carries the thread apart from the room target, and a send that opts out of the
+  // inherited thread reaches the room timeline.
+  it.each<{ name: string; params: Record<string, unknown>; denied?: boolean }>([
+    { name: "the room inheriting the current thread", params: {} },
+    { name: "another thread in the room", params: { threadId: "$other" }, denied: true },
+    { name: "the room timeline through topLevel", params: { topLevel: true }, denied: true },
+    {
+      name: "the room timeline through a null thread id",
+      params: { threadId: null },
+      denied: true,
+    },
+  ])("judges a confined Matrix thread turn's send to $name", async ({ params, denied }) => {
     const { matrixPlugin } = await loadBundledPluginFacade<{ matrixPlugin: ChannelPlugin }>({
       pluginId: "matrix",
       artifactBasename: "channel-plugin-api.ts",
@@ -514,7 +553,7 @@ describe("runMessageAction core send routing", () => {
         channel: "matrix",
         target: "room:!abc:example.org",
         message: "probe",
-        ...(threadId ? { threadId } : {}),
+        ...params,
       },
       toolContext: {
         ...matrixPlugin.threading?.buildToolContext?.({
