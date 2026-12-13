@@ -565,10 +565,11 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
   });
 }, 30_000);
 
-it.each(["queued", "direct", "details", "mixed", "busy", "timeout"] as const)(
+it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout"] as const)(
   "reports the survivor as incomplete when another transcript disappears (%s)",
   async (mode) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const prefix = mode === "long" ? "界".repeat(73) : undefined;
+    await withOpenClawTestState({ scenario: "minimal", prefix }, async (state) => {
       setRuntimeConfigSnapshot(config);
       const agentId = "main";
       const dir = state.sessionsDir(agentId);
@@ -737,7 +738,7 @@ it.each(["queued", "direct", "details", "mixed", "busy", "timeout"] as const)(
           const failures = await openUsageCostRefreshFailures(state.env).entries();
           expect(failures.map(({ value }) => value.sessionFile)).toEqual([a]);
         }
-        if (mode === "direct") {
+        if (mode === "direct" || mode === "long") {
           expect(published).toHaveBeenLastCalledWith(
             expect.objectContaining({ usageRefreshFailed: true }),
           );

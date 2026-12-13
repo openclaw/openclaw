@@ -4,6 +4,7 @@ import {
   collectErrorGraphCandidates,
   toErrorObject,
 } from "@openclaw/normalization-core/error-coercion";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
@@ -23,6 +24,7 @@ import { resolveSessionStorePathForScope } from "../config/sessions/session-stor
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { MAX_PLUGIN_STORE_KEY_BYTES } from "../plugin-state/plugin-store-validation.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
@@ -350,8 +352,10 @@ async function runPreparedUsageCostWorker(
       );
     }
     const failures = openUsageCostRefreshFailures(location.env);
-    const failureKey = (sessionFile: string) =>
-      JSON.stringify([location.databasePath, sessionFile]);
+    const failureKey = (sessionFile: string) => {
+      const key = JSON.stringify([location.databasePath, sessionFile]);
+      return Buffer.byteLength(key) <= MAX_PLUGIN_STORE_KEY_BYTES ? key : sha256Hex(key);
+    };
     const failureReason =
       "Usage refresh failed; cached totals may be incomplete. Check Gateway logs.";
     const recordFailure = (sessionFile: string, reason = failureReason) =>
