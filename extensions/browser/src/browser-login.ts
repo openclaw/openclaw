@@ -10,7 +10,7 @@ import {
   getPendingBrowserDashboardRegistrations,
   isBrowserStateRuntimeCurrent,
 } from "./browser-runtime-state.js";
-import type { BrowserTabsResult } from "./browser/client.types.js";
+import type { BrowserTab, BrowserTabsResult } from "./browser/client.types.js";
 import { getBrowserRequestScope } from "./browser/request-scope.js";
 import { resolveBrowserSessionKey } from "./browser/session-tab-identity.js";
 import {
@@ -51,7 +51,7 @@ export async function requestBrowserLogin(params: {
   agentId: string;
   sessionKey: string;
   profile: string;
-  targetId: string;
+  targetId?: string;
   targetUrl?: string;
   listTabs: (profile: string) => Promise<BrowserTabsResult>;
   signal?: AbortSignal;
@@ -64,12 +64,21 @@ export async function requestBrowserLogin(params: {
     throw new Error("Ask for sign-in from a conversation with the Browser panel.");
   }
   const { tabs } = await params.listTabs(profile);
-  const resolved = resolveTargetIdFromTabs(targetId, tabs);
-  const tab = resolved.ok && tabs.find((entry) => entry.targetId === resolved.targetId);
-  if (!tab || !/^https?:/.test(tab.url) || tab.urlUnavailableReason) {
-    throw new Error("Select the open website tab before requesting sign-in.");
+  const url = params.targetUrl && URL.parse(params.targetUrl)?.href;
+  let tab: BrowserTab | undefined;
+  if (targetId) {
+    const resolved = resolveTargetIdFromTabs(targetId, tabs);
+    if (resolved.ok) {
+      tab = tabs.find((entry) => entry.targetId === resolved.targetId);
+    }
+  } else if (url) {
+    const matches = tabs.filter((entry) => URL.parse(entry.url)?.href === url);
+    tab = matches.length === 1 ? matches[0] : undefined;
   }
-  if (params.targetUrl && URL.parse(params.targetUrl)?.href !== URL.parse(tab.url)?.href) {
+  if (!tab || !/^https?:/.test(tab.url) || tab.urlUnavailableReason) {
+    throw new Error("Use action=tabs and select one website tab by targetId for sign-in.");
+  }
+  if (params.targetUrl && url !== URL.parse(tab.url)?.href) {
     throw new Error(
       "The tab and URL don’t match. List the open tabs and select the one for sign-in.",
     );

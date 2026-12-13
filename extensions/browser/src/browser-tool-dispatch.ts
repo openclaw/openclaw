@@ -521,7 +521,7 @@ export async function executeBrowserTabAction(context: {
         agentId: opts.agentId,
         sessionKey: opts.agentSessionKey,
         profile: selectedProfile,
-        targetId: readStringParam(params, "targetId", { required: true }),
+        targetId: readStringParam(params, "targetId"),
         listTabs: (name) => browserTabs(undefined, { profile: name, signal }),
         targetUrl: readStringParam(params, "targetUrl") ?? readStringParam(params, "url"),
         signal,

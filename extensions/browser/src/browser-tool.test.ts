@@ -2221,6 +2221,12 @@ it("reserves only the sign-in tab until handback and wakes the requesting conver
     { targetId: "raw", tabId: "t1", url: "https://example.test/" },
     { targetId: "other" },
   ];
+  const byUrl = { action: "requestLogin", target: "host", targetUrl: "https://example.test/" };
+  client.browserTabs.mockResolvedValueOnce({
+    running: true,
+    tabs: [...tabs, { targetId: "duplicate", url: byUrl.targetUrl }],
+  });
+  await expect(tool.execute("ambiguous", byUrl)).rejects.toThrow(/action=tabs/);
   for (let i = 0; i < 4; i++) {
     client.browserTabs.mockResolvedValueOnce({ running: true, tabs });
   }
@@ -2288,7 +2294,7 @@ it("reserves only the sign-in tab until handback and wakes the requesting conver
   expect(getBrowserStateRuntime().loginRequests?.has("raw")).toBe(false);
   await read();
   expect(actions.browserPageText).toHaveBeenCalledTimes(2);
-  await tool.execute("again", { action: "requestLogin", target: "host", targetId: "t1" });
+  await tool.execute("again", byUrl);
   const next = expectDefined(browserLoginForTab("raw"), "second sign-in");
   await finishBrowserLogin(sessionKey, next.id, true);
   expect(getBrowserStateRuntime().loginRequests?.get("raw")).toEqual({

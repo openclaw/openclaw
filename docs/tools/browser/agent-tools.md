@@ -9,10 +9,15 @@ read_when:
 
 The agent gets **one tool** for browser automation:
 
-- `browser` - doctor/status/start/stop/tabs/open/focus/close/snapshot/screenshot/navigate/act/requests/errors/text/emulate
+- `browser` - doctor/status/start/stop/tabs/open/focus/close/snapshot/screenshot/navigate/requestLogin/act/requests/errors/text/emulate
 
 How it maps:
 
+- For an open tab, use `tabs` to match its URL or label and pass its
+  `suggestedTargetId` as `targetId`. A URL alone doesn't select a tab for a read.
+  To [request sign-in](/tools/browser/profiles#when-your-agent-asks-you-to-sign-in),
+  use `requestLogin` with `target: "host"` and either the tab's `targetId` or its
+  exact `targetUrl`. If multiple tabs share that URL, use `targetId`.
 - On Playwright-backed profiles, `browser open` honors `timeoutMs` for opening
   navigation, capped at 120 seconds, with a 30-second default. If the load event times
   out after a page commits, `open` returns the usable tab after navigation safety

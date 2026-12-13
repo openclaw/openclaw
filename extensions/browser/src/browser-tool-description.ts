@@ -52,16 +52,18 @@ export function createBrowserToolDefinition(
   const actions = new Set(capabilities.actions);
   const evaluateEnabled = capabilities.actKinds.includes("evaluate");
   const lines = [
-    `Control the browser via OpenClaw's browser control server. Available actions: ${capabilities.actions.join(", ")}.`,
+    "Control the browser.",
+    actions.has("requestLogin")
+      ? "For sign-in, call action=requestLogin with target=host and the open tab’s exact targetUrl or targetId. This opens the Browser panel for the user without reading the page and returns immediately. Work on other tabs or end your turn. Do not use the sign-in tab until OpenClaw wakes you after handback. Never ask for passwords or codes in chat."
+      : undefined,
+    "To read an open tab, match its URL or label with action=tabs and pass its suggestedTargetId as targetId. Reuse that targetId with snapshot refs.",
+    `Available actions: ${capabilities.actions.join(", ")}.`,
     ...(actions.has("profiles")
       ? [
           "Browser choice: omit profile to use the configured default (normally the isolated OpenClaw-managed `openclaw` browser).",
           "When existing logins/cookies matter, use action=profiles to inspect selected-route profiles and read-only nodeRoutes candidates. Attach/permission failures are route-local: follow the browser-automation skill to verify authorized alternatives before login/permission handoff. Never silently reroute actions or assume accounts match. Do not assume a profile name.",
         ]
       : []),
-    actions.has("requestLogin")
-      ? "For sign-in, use requestLogin with the host tab’s targetId. It returns immediately. Do other work, then end your turn if needed. Do not read or use that tab until OpenClaw wakes you with the handback event. Never ask for passwords or codes in chat."
-      : undefined,
     actions.has("importprofile")
       ? "Use action=importprofile on macOS to copy cookies from an authorized Chrome-family system profile into a fresh managed profile; this may show a Keychain consent prompt."
       : undefined,
@@ -71,7 +73,6 @@ export function createBrowserToolDefinition(
         ? 'Omit target and node to use the configured browser node. If it is unavailable, report the routing error rather than switching to host. Set target="host" only when you intend to use the Gateway host browser; it bypasses configured node routing.'
         : 'Prefer the host browser; auto-route to a connected browser node only when the host has no usable browser capability. Select another location with target="node" or node=<id|name>; configured node pins also take precedence.'
       : undefined,
-    "When using refs from snapshot (e.g. e12), keep the same tab: prefer passing targetId from the snapshot response into subsequent actions (act/click/type/etc). For tab operations, targetId also accepts tabId handles (t1) and labels from action=tabs.",
     "For multi-step browser work, login checks, stale refs, duplicate tabs, or Google Meet flows, use the bundled browser-automation skill when it is available.",
     !capabilities.tabBound
       ? 'Only create a Browser dashboard when the user asks for a dashboard. Opening the browser sidebar or side panel does not require a widget. For a requested agent-controllable HTTP(S) dashboard, first call tool dashboard with action="widget_put", pluginKind="browser:dashboard", name=<stable widget name>, props={url}, and size="full". Next call tool browser with action="open", dashboard=<that widget name>, and no targetUrl. Then call tool dashboard with action="set_presentation", presentation="expanded". The dashboard tool owns widget authoring and presentation; the browser tool owns page interaction. Use dashboard=<widget name> and omit targetId/profile/route overrides. Administrator dashboards use managed-profile state. Non-admin selectors use an empty isolated context in the configured default local managed profile; supported actions are tabs, focus, navigate, snapshot, screenshot, act, open and close. Session mode is unavailable when a sandbox is required or model selection is locked. Agent and viewer must use the same mode to share page state. Hiding a dashboard preserves its page; resetting a session closes its isolated context. General browser actions retain their configured host/profile access. Call browser with action="close" and dashboard to request stop, or action="open" and dashboard to resume its saved URL. A session:website widget is a lightweight iframe and cannot be controlled through this selector.'
