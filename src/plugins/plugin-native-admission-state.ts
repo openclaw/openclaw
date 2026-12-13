@@ -508,14 +508,14 @@ function evictIdleUnindexedReceipts(state: AdmissionState): NativeSnapshot[] {
   return pruneObsoleteAdmissionState(state, collectReceiptCandidates(evicted), true);
 }
 
+function warnNativeCaptureCleanup(error: unknown): void {
+  process.emitWarning(`Plugin native capture cleanup failed: ${String(error)}`);
+}
+
 function trackBackgroundPromise(state: AdmissionState, promise: Promise<void>): Promise<void> {
-  const tracked = promise
-    .catch((error: unknown) => {
-      process.emitWarning(`Plugin native capture cleanup failed: ${String(error)}`);
-    })
-    .finally(() => {
-      state.retiring.delete(tracked);
-    });
+  const tracked = promise.catch(warnNativeCaptureCleanup).finally(() => {
+    state.retiring.delete(tracked);
+  });
   state.retiring.add(tracked);
   return tracked;
 }
@@ -577,11 +577,7 @@ function retireInvalidatedScopesIfIdle(state: AdmissionState): Promise<void> | u
       : undefined;
     if (idleDisposal) {
       const releaseIdle = (async () => {
-        try {
-          await idleDisposal;
-        } catch (error: unknown) {
-          process.emitWarning(`Plugin native capture cleanup failed: ${String(error)}`);
-        }
+        await idleDisposal.catch(warnNativeCaptureCleanup);
         await retireInvalidatedScopesIfIdle(state);
         await state.disposal?.catch(() => {});
       })();
@@ -699,10 +695,13 @@ export function startNativeAdmissionPublication(state: AdmissionState, key: stri
     return;
   }
   state.publishing.add(key);
-  const pending = publish.run().finally(() => {
-    state.publishing.delete(key);
-    state.pending.delete(pending);
-  });
+  const pending = publish
+    .run()
+    .catch(warnNativeCaptureCleanup)
+    .finally(() => {
+      state.publishing.delete(key);
+      state.pending.delete(pending);
+    });
   state.pending.add(pending);
 }
 

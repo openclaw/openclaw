@@ -229,6 +229,41 @@ it("keeps deferred native admission publication with its original state director
   });
 });
 
+it("publishes the replacement when cleanup of a superseded native receipt fails", async () => {
+  await withOpenClawTestState({ label: "native-publication-cleanup" }, async (state) => {
+    await using resources = captureResources();
+    const fixture = createFixture(state.path("installed"), false);
+    const cache = resources.cache();
+    preparePluginNativeAdmissions(fixture.index, cache);
+    const view = nativeAdmissionStateFor(cache);
+    const writes: string[] = [];
+    using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+
+    withPluginSourceAdmissionPublisher(
+      async ({ receipt }) => {
+        writes.push(receipt.nativeArtifacts[fixture.filename]!.namespace);
+        return writes.length > 1;
+      },
+      () => {
+        resources.capture(cache, fixture.root).dispose();
+        const old = [...view.roots][0]!;
+        old.disposeAsync = async () => {
+          old.dispose();
+          throw new Error("old capture cleanup failed");
+        };
+        fs.writeFileSync(fixture.filename, "updated native bytes");
+        resources.capture(cache, fixture.root);
+      },
+    );
+
+    await settlePluginNativeAdmissions(cache);
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining("old capture cleanup failed"));
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).not.toBe(writes[0]);
+    expect(view.publications.size).toBe(0);
+  });
+});
+
 it("pins a custody fork's publisher before deferred native materialization", async () => {
   await withOpenClawTestState({ label: "native-custody-publisher" }, async (state) => {
     await using resources = captureResources();
