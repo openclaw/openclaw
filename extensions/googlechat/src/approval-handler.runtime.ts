@@ -40,7 +40,7 @@ import {
   shouldHandleGoogleChatNativeApprovalRequest,
 } from "./approval-native.js";
 import { resolveGoogleChatOutboundSpace } from "./targets.js";
-import type { GoogleChatCardV2 } from "./types.js";
+import type { GoogleChatCardV2, GoogleChatSpace } from "./types.js";
 
 const log = createSubsystemLogger("googlechat/approvals");
 const GOOGLECHAT_APPROVAL_CARD_ID = "openclaw-approval";
@@ -336,18 +336,36 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
       const hasOriginThread =
         preparedTarget.threadName &&
         isUsableGoogleChatThreadName(preparedTarget.threadName, spaceName);
-      const overflowSpace =
-        pendingPayload.detailCards.length && !hasOriginThread
-          ? await getGoogleChatSpace({ account, spaceName })
-          : undefined;
-      const flatOverflow =
-        !hasOriginThread &&
-        overflowSpace?.sessionState !== "THREAD" &&
-        (overflowSpace?.spaceType === "DIRECT_MESSAGE" ||
-          overflowSpace?.spaceType === "GROUP_CHAT" ||
-          overflowSpace?.spaceThreadingState === "UNTHREADED_MESSAGES" ||
-          (!overflowSpace?.spaceType &&
-            (overflowSpace?.type === "DM" || overflowSpace?.singleUserBotDm === true)));
+      const classifyOverflowSpace = (space: GoogleChatSpace | undefined, authoritative = false) => {
+        if (space?.name !== spaceName) {
+          return undefined;
+        }
+        if (space.sessionState === "THREAD") {
+          return { flatWithoutOrigin: false, strictThread: true };
+        }
+        if (space.spaceType === "SPACE") {
+          return {
+            flatWithoutOrigin: space.spaceThreadingState === "UNTHREADED_MESSAGES",
+            strictThread: true,
+          };
+        }
+        if (
+          space.spaceType === "DIRECT_MESSAGE" ||
+          (!space.spaceType && (space.type === "DM" || space.singleUserBotDm === true))
+        ) {
+          return space.sessionState === "NOT_SUPPORTED" ||
+            (authoritative && space.spaceThreadingState === "UNTHREADED_MESSAGES")
+            ? { flatWithoutOrigin: true, strictThread: false }
+            : undefined;
+        }
+        if (
+          space.spaceType === "GROUP_CHAT" ||
+          (authoritative && space.spaceThreadingState === "UNTHREADED_MESSAGES")
+        ) {
+          return { flatWithoutOrigin: true, strictThread: false };
+        }
+        return undefined;
+      };
       // Native delivery can race the model's message tool follow-up; register before
       // the send awaits so the channel-local outbound filter can suppress duplicates.
       registerGoogleChatManualApprovalFollowupSuppression({
@@ -358,9 +376,22 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
       });
       let sent: Awaited<ReturnType<typeof sendGoogleChatMessage>>;
       const detailMessageNames: string[] = [];
-      let thread = flatOverflow ? undefined : preparedTarget.threadName;
+      let thread =
+        pendingPayload.detailCards.length && !hasOriginThread
+          ? undefined
+          : preparedTarget.threadName;
+      let flatOverflow = false;
+      let strictContinuation = false;
       // Chat permits one write per second per space. Retry only explicit quota
       // rejections: a transport error could already have created the message.
+      const retryOptions = {
+        attempts: 4,
+        minDelayMs: 1000,
+        maxDelayMs: 8000,
+        jitter: 0.2,
+        shouldRetry: (error: unknown) =>
+          error instanceof GoogleChatApiError && error.status === 429,
+      };
       const sendCard = (cardsV2: GoogleChatCardV2[]) =>
         retryAsync(
           () =>
@@ -369,37 +400,46 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
               space: spaceName,
               cardsV2,
               thread,
-              // An explicit origin can be an ordinary DM whose space kind was
-              // deliberately not fetched. Use the supported default there;
-              // every returned receipt must still match the pinned thread.
-              ...(!hasOriginThread && !flatOverflow && detailMessageNames.length
+              // The first send preserves ordinary DM fallback. Once a detail
+              // confirms the destination, named/session replies stay in it.
+              ...(strictContinuation && detailMessageNames.length
                 ? { messageReplyOption: "REPLY_MESSAGE_OR_FAIL" as const }
                 : {}),
             }),
-          {
-            attempts: 4,
-            minDelayMs: 1000,
-            maxDelayMs: 8000,
-            jitter: 0.2,
-            shouldRetry: (error) => error instanceof GoogleChatApiError && error.status === 429,
-          },
+          retryOptions,
         );
       try {
         for (const cardsV2 of pendingPayload.detailCards) {
           const detail = await sendCard(cardsV2);
+          if (!detail?.messageName) {
+            unregisterGoogleChatManualApprovalFollowupSuppression(pendingPayload.approvalId);
+            return null;
+          }
+          if (detailMessageNames.length === 0) {
+            const classification =
+              classifyOverflowSpace(detail.space) ??
+              classifyOverflowSpace(
+                await retryAsync(() => getGoogleChatSpace({ account, spaceName }), retryOptions),
+                true,
+              );
+            if (!classification) {
+              unregisterGoogleChatManualApprovalFollowupSuppression(pendingPayload.approvalId);
+              return null;
+            }
+            flatOverflow = !hasOriginThread && classification.flatWithoutOrigin;
+            strictContinuation = !flatOverflow && classification.strictThread;
+          }
           if (
-            !detail?.messageName ||
-            (!flatOverflow &&
-              (!detail.threadName ||
-                (detailMessageNames.length > 0 && detail.threadName !== thread)))
+            !flatOverflow &&
+            (!detail.threadName ||
+              !isUsableGoogleChatThreadName(detail.threadName, spaceName) ||
+              (detailMessageNames.length > 0 && detail.threadName !== thread))
           ) {
             unregisterGoogleChatManualApprovalFollowupSuppression(pendingPayload.approvalId);
             return null;
           }
           detailMessageNames.push(detail.messageName);
-          if (!flatOverflow) {
-            thread = detail.threadName;
-          }
+          thread = flatOverflow ? undefined : detail.threadName;
         }
         sent = await sendCard(pendingPayload.cardsV2);
       } catch (error) {

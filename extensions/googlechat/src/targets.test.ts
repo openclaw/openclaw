@@ -358,6 +358,22 @@ describe("sendGoogleChatMessage", () => {
     expect(mocks.fetchWithSsrFGuard.mock.lastCall?.[0].timeoutMs).toBe(30_000);
   });
 
+  it("retains the confirmed message space classification", async () => {
+    const space = { name: "spaces/AAA", spaceType: "DIRECT_MESSAGE", sessionState: "THREAD" };
+    stubResponse(
+      jsonResponse({
+        name: "spaces/AAA/messages/123",
+        thread: { name: "spaces/AAA/threads/xyz" },
+        space,
+      }),
+    );
+    await expect(send()).resolves.toEqual({
+      messageName: "spaces/AAA/messages/123",
+      threadName: "spaces/AAA/threads/xyz",
+      space,
+    });
+  });
+
   it("uses strict replies for a confirmed approval thread", async () => {
     const fetchMock = stubSuccessfulSend("spaces/AAA/messages/123", "spaces/AAA/threads/xyz");
     await send({ thread: "spaces/AAA/threads/xyz", messageReplyOption: "REPLY_MESSAGE_OR_FAIL" });

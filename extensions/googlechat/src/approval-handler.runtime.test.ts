@@ -11,7 +11,7 @@ import {
   shouldSuppressGoogleChatManualExecApprovalFollowupText,
   unregisterGoogleChatManualApprovalFollowupSuppression,
 } from "./approval-card-actions.js";
-import type { GoogleChatCardV2 } from "./types.js";
+import type { GoogleChatCardV2, GoogleChatSpace } from "./types.js";
 
 const sendGoogleChatMessage = vi.hoisted(() => vi.fn());
 const updateGoogleChatMessage = vi.hoisted(() => vi.fn());
@@ -221,7 +221,7 @@ it.each([{ spaceType: "SPACE" }, { spaceType: "DIRECT_MESSAGE", sessionState: "T
     const { deliver } = await preparePendingDelivery(view);
     const entry = await deliver();
     const sent = sendGoogleChatMessage.mock.calls.map(([payload]) => payload);
-    expect(sent[0].thread).toBe("threads/T1");
+    expect(sent[0].thread).toBeUndefined();
     expect(sent[0].messageReplyOption).toBeUndefined();
     for (const payload of sent.slice(1)) {
       expect(payload.thread).toBe("spaces/AAA/threads/confirmed");
@@ -251,11 +251,17 @@ it.each([undefined, "spaces/AAA/threads/wrong"])(
 );
 
 it.each([
-  { space: { spaceType: "DIRECT_MESSAGE" }, threadId: null },
+  { space: { spaceType: "DIRECT_MESSAGE", sessionState: "NOT_SUPPORTED" }, threadId: null },
   { space: { spaceType: "GROUP_CHAT" }, threadId: null },
   { space: { spaceType: "SPACE", spaceThreadingState: "UNTHREADED_MESSAGES" }, threadId: null },
-  { space: { spaceType: "DIRECT_MESSAGE" }, threadId: "spaces/OTHER/threads/origin" },
-  { space: { spaceType: "DIRECT_MESSAGE" }, threadId: "threads/T1" },
+  {
+    space: { spaceType: "DIRECT_MESSAGE", sessionState: "NOT_SUPPORTED" },
+    threadId: "spaces/OTHER/threads/origin",
+  },
+  {
+    space: { spaceType: "DIRECT_MESSAGE", sessionState: "NOT_SUPPORTED" },
+    threadId: "threads/T1",
+  },
 ])("keeps confirmed overflow approvals in a flat destination %o", async ({ space, threadId }) => {
   getGoogleChatSpace.mockResolvedValue({ name: "spaces/AAA", ...space });
   const view = createPendingView();
@@ -290,6 +296,11 @@ it("preserves an explicit same-space origin thread in a DM without sessions", as
     return {
       messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
       threadName: "spaces/AAA/threads/origin",
+      space: {
+        name: "spaces/AAA",
+        spaceType: "DIRECT_MESSAGE",
+        sessionState: "NOT_SUPPORTED",
+      },
     };
   });
   const { deliver } = await preparePendingDelivery(
@@ -310,6 +321,414 @@ it("preserves an explicit same-space origin thread in a DM without sessions", as
   expect(JSON.stringify(sent.at(-1)?.cardsV2)).toContain("buttonList");
 });
 
+it.each([{ spaceType: "SPACE" }, { spaceType: "DIRECT_MESSAGE", sessionState: "THREAD" }])(
+  "uses receipt classification for strict explicit-origin continuation %o",
+  async (space) => {
+    getGoogleChatSpace.mockRejectedValue(new Error("Unnecessary metadata GET"));
+    const view = createPendingView();
+    view.commandText = "&".repeat(16_384);
+    sendGoogleChatMessage.mockImplementation(async () => ({
+      messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
+      threadName: "spaces/AAA/threads/confirmed",
+      space: { name: "spaces/AAA", ...space },
+    }));
+    const { deliver } = await preparePendingDelivery(
+      view,
+      handlerContext,
+      "spaces/AAA/threads/origin",
+    );
+    await deliver();
+    expect(getGoogleChatSpace).not.toHaveBeenCalled();
+    const sent = sendGoogleChatMessage.mock.calls.map(([payload]) => payload);
+    expect(sent[0].messageReplyOption).toBeUndefined();
+    for (const payload of sent.slice(1)) {
+      expect(payload.thread).toBe("spaces/AAA/threads/confirmed");
+      expect(payload.messageReplyOption).toBe("REPLY_MESSAGE_OR_FAIL");
+    }
+    expect(JSON.stringify(sent.at(-1)?.cardsV2)).toContain("buttonList");
+  },
+);
+
+it("classifies an explicit origin only after the first receipt lacks space metadata", async () => {
+  const view = createPendingView();
+  view.commandText = "&".repeat(16_384);
+  getGoogleChatSpace.mockImplementation(async () => {
+    expect(sendGoogleChatMessage).toHaveBeenCalledTimes(1);
+    return { name: "spaces/AAA", spaceType: "SPACE" };
+  });
+  sendGoogleChatMessage.mockImplementation(async () => ({
+    messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
+    threadName: "spaces/AAA/threads/confirmed",
+  }));
+  const { deliver } = await preparePendingDelivery(
+    view,
+    handlerContext,
+    "spaces/AAA/threads/origin",
+  );
+  await deliver();
+  expect(getGoogleChatSpace).toHaveBeenCalledTimes(1);
+  expect(sendGoogleChatMessage.mock.lastCall?.[0].messageReplyOption).toBe("REPLY_MESSAGE_OR_FAIL");
+});
+
+it("classifies top-level overflow from its first receipt without a metadata read", async () => {
+  getGoogleChatSpace.mockRejectedValue(new Error("Unnecessary metadata GET"));
+  const view = createPendingView();
+  view.commandText = "&".repeat(16_384);
+  sendGoogleChatMessage.mockImplementation(async () => ({
+    messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
+    threadName: "spaces/AAA/threads/confirmed",
+    space: { name: "spaces/AAA", spaceType: "SPACE" },
+  }));
+  const { deliver } = await preparePendingDelivery(view, handlerContext, null);
+  const entry = await deliver();
+  expect(getGoogleChatSpace).not.toHaveBeenCalled();
+  const sent = sendGoogleChatMessage.mock.calls.map(([payload]) => payload);
+  expect(sent[0].thread).toBeUndefined();
+  for (const payload of sent.slice(1)) {
+    expect(payload.thread).toBe("spaces/AAA/threads/confirmed");
+    expect(payload.messageReplyOption).toBe("REPLY_MESSAGE_OR_FAIL");
+  }
+  expect(entry?.threadName).toBe("spaces/AAA/threads/confirmed");
+  expect(JSON.stringify(sent.at(-1)?.cardsV2)).toContain("buttonList");
+});
+
+it("resolves missing session state before selecting strict continuation", async () => {
+  const view = createPendingView();
+  view.commandText = "&".repeat(16_384);
+  getGoogleChatSpace.mockImplementation(async () => {
+    expect(sendGoogleChatMessage).toHaveBeenCalledTimes(1);
+    return { name: "spaces/AAA", spaceType: "DIRECT_MESSAGE", sessionState: "THREAD" };
+  });
+  sendGoogleChatMessage.mockImplementation(async () => ({
+    messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
+    threadName: "spaces/AAA/threads/confirmed",
+    space: { name: "spaces/AAA", spaceType: "DIRECT_MESSAGE" },
+  }));
+  const { deliver } = await preparePendingDelivery(
+    view,
+    handlerContext,
+    "spaces/AAA/threads/origin",
+  );
+  await deliver();
+  expect(getGoogleChatSpace).toHaveBeenCalledTimes(1);
+  for (const [payload] of sendGoogleChatMessage.mock.calls.slice(1)) {
+    expect(payload.thread).toBe("spaces/AAA/threads/confirmed");
+    expect(payload.messageReplyOption).toBe("REPLY_MESSAGE_OR_FAIL");
+  }
+});
+
+it("keeps manual fallback when confirmed space metadata remains incomplete", async () => {
+  const view = createPendingView();
+  view.commandText = "&".repeat(16_384);
+  const space = { name: "spaces/AAA", spaceType: "DIRECT_MESSAGE" };
+  getGoogleChatSpace.mockResolvedValue(space);
+  sendGoogleChatMessage.mockResolvedValue({
+    messageName: "spaces/AAA/messages/first",
+    threadName: "spaces/AAA/threads/confirmed",
+    space,
+  });
+  const { deliver } = await preparePendingDelivery(
+    view,
+    handlerContext,
+    "spaces/AAA/threads/origin",
+  );
+  await expect(deliver()).resolves.toBeNull();
+  expect(getGoogleChatSpace).toHaveBeenCalledTimes(1);
+  expect(sendGoogleChatMessage).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(sendGoogleChatMessage.mock.calls)).not.toContain("buttonList");
+  expect(followupSuppressed()).toBe(false);
+});
+
+it.each([null, "spaces/AAA/threads/origin"])(
+  "finishes an explicitly unthreaded DM after authoritative lookup with origin %s",
+  async (originThread) => {
+    const view = createPendingView();
+    view.commandText = "&".repeat(16_384);
+    const space = {
+      name: "spaces/AAA",
+      spaceType: "DIRECT_MESSAGE",
+      spaceThreadingState: "UNTHREADED_MESSAGES",
+    };
+    getGoogleChatSpace.mockImplementation(async () => {
+      expect(sendGoogleChatMessage).toHaveBeenCalledTimes(1);
+      return space;
+    });
+    sendGoogleChatMessage.mockImplementation(async () => ({
+      messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
+      ...(originThread ? { threadName: originThread } : {}),
+      space,
+    }));
+    const { pendingPayload, deliver } = await preparePendingDelivery(
+      view,
+      handlerContext,
+      originThread,
+    );
+    const entry = await deliver();
+    expect(getGoogleChatSpace).toHaveBeenCalledTimes(1);
+    expect(entry?.detailMessageNames).toHaveLength(pendingPayload.detailCards.length);
+    expect(entry?.threadName).toBe(originThread ?? undefined);
+    const sent = sendGoogleChatMessage.mock.calls.map(([payload]) => payload);
+    expect(sent.map((payload) => payload.cardsV2)).toEqual([
+      ...pendingPayload.detailCards,
+      pendingPayload.cardsV2,
+    ]);
+    for (const payload of sent) {
+      expect(payload.thread).toBe(originThread ?? undefined);
+      expect(payload.messageReplyOption).toBeUndefined();
+    }
+    expect(JSON.stringify(sent.at(-1)?.cardsV2)).toContain("buttonList");
+  },
+);
+
+it("lets authoritative session state override an unthreaded DM receipt", async () => {
+  const view = createPendingView();
+  view.commandText = "&".repeat(16_384);
+  const space = {
+    name: "spaces/AAA",
+    spaceType: "DIRECT_MESSAGE",
+    spaceThreadingState: "UNTHREADED_MESSAGES",
+  };
+  getGoogleChatSpace.mockImplementation(async () => {
+    expect(sendGoogleChatMessage).toHaveBeenCalledTimes(1);
+    return { ...space, sessionState: "THREAD" };
+  });
+  sendGoogleChatMessage.mockImplementation(async () => ({
+    messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
+    threadName: "spaces/AAA/threads/confirmed",
+    space,
+  }));
+  const { pendingPayload, deliver } = await preparePendingDelivery(
+    view,
+    handlerContext,
+    "spaces/AAA/threads/origin",
+  );
+  const entry = await deliver();
+  expect(getGoogleChatSpace).toHaveBeenCalledTimes(1);
+  expect(entry?.detailMessageNames).toHaveLength(pendingPayload.detailCards.length);
+  const sent = sendGoogleChatMessage.mock.calls.map(([payload]) => payload);
+  expect(sent[0].thread).toBe("spaces/AAA/threads/origin");
+  expect(sent[0].messageReplyOption).toBeUndefined();
+  for (const payload of sent.slice(1)) {
+    expect(payload.thread).toBe("spaces/AAA/threads/confirmed");
+    expect(payload.messageReplyOption).toBe("REPLY_MESSAGE_OR_FAIL");
+  }
+  expect(JSON.stringify(sent.at(-1)?.cardsV2)).toContain("buttonList");
+});
+
+const overflowClassificationCases: {
+  name: string;
+  receipt?: GoogleChatSpace;
+  lookup?: GoogleChatSpace | Error;
+  origin?: string;
+  mode: "flat" | "strict" | "origin" | "unknown" | "reject";
+}[] = [
+  {
+    name: "THREAD overrides a contradictory unthreaded receipt",
+    receipt: {
+      name: "spaces/AAA",
+      spaceType: "DIRECT_MESSAGE",
+      sessionState: "THREAD",
+      spaceThreadingState: "UNTHREADED_MESSAGES",
+    },
+    mode: "strict",
+  },
+  {
+    name: "a named unthreaded space is decisive",
+    receipt: { name: "spaces/AAA", spaceType: "SPACE", spaceThreadingState: "UNTHREADED_MESSAGES" },
+    mode: "flat",
+  },
+  {
+    name: "the current space type takes precedence over legacy DM",
+    receipt: { name: "spaces/AAA", spaceType: "SPACE", type: "DM" },
+    mode: "strict",
+  },
+  {
+    name: "a known group chat is decisive",
+    receipt: { name: "spaces/AAA", spaceType: "GROUP_CHAT", type: "ROOM" },
+    mode: "flat",
+  },
+  {
+    name: "legacy ROOM can resolve to a group chat",
+    receipt: { name: "spaces/AAA", type: "ROOM" },
+    lookup: { name: "spaces/AAA", spaceType: "GROUP_CHAT" },
+    mode: "flat",
+  },
+  {
+    name: "legacy ROOM can resolve to a named space",
+    receipt: { name: "spaces/AAA", type: "ROOM" },
+    lookup: { name: "spaces/AAA", spaceType: "SPACE" },
+    mode: "strict",
+  },
+  {
+    name: "legacy ROOM can resolve to an ordinary DM",
+    receipt: { name: "spaces/AAA", type: "ROOM" },
+    lookup: {
+      name: "spaces/AAA",
+      spaceType: "DIRECT_MESSAGE",
+      sessionState: "NOT_SUPPORTED",
+    },
+    mode: "flat",
+  },
+  {
+    name: "legacy ROOM remains unknown without decisive metadata",
+    receipt: { name: "spaces/AAA", type: "ROOM" },
+    lookup: { name: "spaces/AAA", type: "ROOM" },
+    mode: "unknown",
+  },
+  {
+    name: "a flag-only receipt requires session classification",
+    receipt: { name: "spaces/AAA", spaceThreadingState: "UNTHREADED_MESSAGES" },
+    lookup: { name: "spaces/AAA", spaceType: "DIRECT_MESSAGE", sessionState: "THREAD" },
+    mode: "strict",
+  },
+  {
+    name: "an unknown type does not make a receipt authoritative",
+    receipt: {
+      name: "spaces/AAA",
+      spaceType: "SPACE_TYPE_UNSPECIFIED",
+      spaceThreadingState: "UNTHREADED_MESSAGES",
+    },
+    lookup: { name: "spaces/AAA", spaceType: "DIRECT_MESSAGE", sessionState: "THREAD" },
+    mode: "strict",
+  },
+  {
+    name: "a thread name alone does not identify a session",
+    lookup: { name: "spaces/AAA", spaceType: "DIRECT_MESSAGE", sessionState: "NOT_SUPPORTED" },
+    mode: "flat",
+  },
+  {
+    name: "wrong-space receipt metadata requires lookup",
+    receipt: { name: "spaces/OTHER", sessionState: "THREAD" },
+    lookup: { name: "spaces/AAA", spaceType: "SPACE" },
+    mode: "strict",
+  },
+  {
+    name: "a successful flag-only lookup is authoritative",
+    receipt: { name: "spaces/AAA", spaceThreadingState: "UNTHREADED_MESSAGES" },
+    lookup: { name: "spaces/AAA", spaceThreadingState: "UNTHREADED_MESSAGES" },
+    mode: "flat",
+  },
+  {
+    name: "an explicit origin survives ordinary-DM classification",
+    receipt: { name: "spaces/AAA", spaceThreadingState: "UNTHREADED_MESSAGES" },
+    lookup: { name: "spaces/AAA", spaceType: "DIRECT_MESSAGE", sessionState: "NOT_SUPPORTED" },
+    origin: "spaces/AAA/threads/origin",
+    mode: "origin",
+  },
+  {
+    name: "inconclusive authoritative metadata keeps manual fallback",
+    receipt: { name: "spaces/AAA", spaceThreadingState: "UNTHREADED_MESSAGES" },
+    lookup: { name: "spaces/AAA" },
+    mode: "unknown",
+  },
+  {
+    name: "wrong-space authoritative metadata keeps manual fallback",
+    receipt: { name: "spaces/OTHER", sessionState: "THREAD" },
+    lookup: { name: "spaces/OTHER", spaceType: "SPACE" },
+    mode: "unknown",
+  },
+  {
+    name: "a definitive lookup failure is not a replayable send",
+    receipt: { name: "spaces/AAA", spaceThreadingState: "UNTHREADED_MESSAGES" },
+    lookup: new GoogleChatApiError(403, "metadata forbidden"),
+    mode: "reject",
+  },
+];
+
+it.each(overflowClassificationCases)("classifies overflow evidence: $name", async (testCase) => {
+  const view = createPendingView();
+  view.commandText = "&".repeat(16_384);
+  getGoogleChatSpace.mockImplementation(async () => {
+    expect(sendGoogleChatMessage).toHaveBeenCalledTimes(1);
+    if (testCase.lookup instanceof Error) {
+      throw testCase.lookup;
+    }
+    if (!testCase.lookup) {
+      throw new Error("Unnecessary metadata GET");
+    }
+    return testCase.lookup;
+  });
+  sendGoogleChatMessage.mockImplementation(async () => ({
+    messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
+    threadName: "spaces/AAA/threads/confirmed",
+    ...(testCase.receipt ? { space: testCase.receipt } : {}),
+  }));
+  const { pendingPayload, deliver } = await preparePendingDelivery(
+    view,
+    handlerContext,
+    testCase.origin ?? null,
+  );
+  if (testCase.mode === "reject") {
+    await expect(deliver()).rejects.toBe(testCase.lookup);
+  } else {
+    const entry = await deliver();
+    if (testCase.mode === "unknown") {
+      expect(entry).toBeNull();
+    } else {
+      expect(entry?.detailMessageNames).toHaveLength(pendingPayload.detailCards.length);
+      const sent = sendGoogleChatMessage.mock.calls.map(([payload]) => payload);
+      expect(sent.map((payload) => payload.cardsV2)).toEqual([
+        ...pendingPayload.detailCards,
+        pendingPayload.cardsV2,
+      ]);
+      expect(sent[0].thread).toBe(testCase.origin);
+      expect(sent[0].messageReplyOption).toBeUndefined();
+      for (const payload of sent.slice(1)) {
+        expect(payload.thread).toBe(
+          testCase.mode === "flat" ? undefined : "spaces/AAA/threads/confirmed",
+        );
+        expect(payload.messageReplyOption).toBe(
+          testCase.mode === "strict" ? "REPLY_MESSAGE_OR_FAIL" : undefined,
+        );
+      }
+    }
+  }
+  expect(getGoogleChatSpace).toHaveBeenCalledTimes(testCase.lookup ? 1 : 0);
+  if (testCase.mode === "unknown" || testCase.mode === "reject") {
+    expect(sendGoogleChatMessage).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(sendGoogleChatMessage.mock.calls)).not.toContain("buttonList");
+    expect(followupSuppressed()).toBe(false);
+  }
+});
+
+it("retries required metadata quota failures without replaying confirmed details", async () => {
+  vi.useFakeTimers();
+  try {
+    const view = createPendingView();
+    view.commandText = "&".repeat(16_384);
+    getGoogleChatSpace
+      .mockRejectedValueOnce(new GoogleChatApiError(429, "metadata quota"))
+      .mockResolvedValueOnce({ name: "spaces/AAA", spaceType: "SPACE" });
+    sendGoogleChatMessage.mockImplementation(async () => ({
+      messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
+      threadName: "spaces/AAA/threads/confirmed",
+    }));
+    const { pendingPayload, deliver } = await preparePendingDelivery(
+      view,
+      handlerContext,
+      "spaces/AAA/threads/origin",
+    );
+    const result = deliver().then(
+      (entry) => ({ entry, error: null }),
+      (error: unknown) => ({ entry: null, error }),
+    );
+    await vi.runAllTimersAsync();
+    const outcome = await result;
+    expect(outcome.error).toBeNull();
+    expect(getGoogleChatSpace).toHaveBeenCalledTimes(2);
+    expect(sendGoogleChatMessage.mock.calls.map(([payload]) => payload.cardsV2)).toEqual([
+      ...pendingPayload.detailCards,
+      pendingPayload.cardsV2,
+    ]);
+    expect(outcome.entry?.detailMessageNames).toHaveLength(pendingPayload.detailCards.length);
+    expect(sendGoogleChatMessage.mock.lastCall?.[0].messageReplyOption).toBe(
+      "REPLY_MESSAGE_OR_FAIL",
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("requires a thread on the first confirmed overflow detail", async () => {
   const view = createPendingView();
   view.commandText = "&".repeat(16_384);
@@ -319,6 +738,33 @@ it("requires a thread on the first confirmed overflow detail", async () => {
   expect(sendGoogleChatMessage).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(sendGoogleChatMessage.mock.calls)).not.toContain("buttonList");
 });
+
+it.each(["threads/wrong", "spaces/OTHER/threads/wrong"])(
+  "rejects an unusable confirmed ordinary-DM thread %s before continuing",
+  async (threadName) => {
+    const view = createPendingView();
+    view.commandText = "&".repeat(16_384);
+    sendGoogleChatMessage.mockImplementation(async () => ({
+      messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
+      threadName,
+      space: {
+        name: "spaces/AAA",
+        spaceType: "DIRECT_MESSAGE",
+        sessionState: "NOT_SUPPORTED",
+      },
+    }));
+    const { deliver } = await preparePendingDelivery(
+      view,
+      handlerContext,
+      "spaces/AAA/threads/origin",
+    );
+    await expect(deliver()).resolves.toBeNull();
+    expect(getGoogleChatSpace).not.toHaveBeenCalled();
+    expect(sendGoogleChatMessage).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(sendGoogleChatMessage.mock.calls)).not.toContain("buttonList");
+    expect(followupSuppressed()).toBe(false);
+  },
+);
 
 it("does not confirm a decision card returned in a different overflow thread", async () => {
   const view = createPendingView();

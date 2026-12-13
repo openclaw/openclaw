@@ -197,7 +197,7 @@ export async function sendGoogleChatMessage(
     messageReplyOption?: "REPLY_MESSAGE_OR_FAIL";
     cardsV2?: GoogleChatCardV2[];
   },
-): Promise<{ messageName?: string; threadName?: string } | null> {
+): Promise<{ messageName?: string; threadName?: string; space?: GoogleChatSpace } | null> {
   const { account, space, text, thread, cardsV2 } = params;
   const usableThread = thread && isUsableGoogleChatThreadName(thread, space) ? thread : undefined;
   if (params.messageReplyOption === "REPLY_MESSAGE_OR_FAIL" && !usableThread) {
@@ -218,7 +218,11 @@ export async function sendGoogleChatMessage(
     );
   }
   const url = urlObj.toString();
-  const result = await fetchJson<{ name?: string; thread?: { name?: string } }>(
+  const result = await fetchJson<{
+    name?: string;
+    thread?: { name?: string };
+    space?: GoogleChatSpace;
+  }>(
     account,
     url,
     {
@@ -234,7 +238,13 @@ export async function sendGoogleChatMessage(
       onPlatformSendDispatch: params.onPlatformSendDispatch,
     },
   );
-  return result ? { messageName: result.name, threadName: result.thread?.name } : null;
+  return result
+    ? {
+        messageName: result.name,
+        threadName: result.thread?.name,
+        ...(result.space ? { space: result.space } : {}),
+      }
+    : null;
 }
 
 export async function updateGoogleChatMessage(params: {

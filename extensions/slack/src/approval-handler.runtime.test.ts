@@ -271,12 +271,44 @@ describe("slackApprovalNativeRuntime", () => {
       channelId: "C123",
       messageId: "1712345678.999999",
     });
+    const deliveryRequest = {
+      id: approvalId,
+      request: { command: commandText },
+      ...APPROVAL_TIMING,
+    };
+    const deliveryView = {
+      approvalKind: "exec",
+      phase: "pending",
+      approvalId,
+      title: "Exec approval",
+      commandText,
+      metadata: [],
+      actions: (["allow-once", "deny"] as const).map((decision) =>
+        buildApprovalAction("exec", approvalId, decision),
+      ),
+      expiresAtMs: APPROVAL_TIMING.expiresAtMs,
+    } satisfies Parameters<typeof presentation.buildPendingPayload>[0]["view"];
+    const deliveryPayload = await presentation.buildPendingPayload({
+      ...APPROVAL_CONTEXT,
+      request: deliveryRequest,
+      approvalKind: "exec",
+      nowMs: 0,
+      view: deliveryView,
+    });
     const delivery = {
       ...APPROVAL_CONTEXT,
       context: { app: { client: {} }, config: {} },
+      request: deliveryRequest,
+      approvalKind: "exec",
+      view: deliveryView,
+      plannedTarget: {
+        surface: "origin",
+        reason: "preferred",
+        target: { to: "channel:C123" },
+      },
       preparedTarget: { to: "channel:C123" },
-      pendingPayload: payload,
-    } as Parameters<typeof transport.deliverPending>[0];
+      pendingPayload: deliveryPayload,
+    } satisfies Parameters<typeof transport.deliverPending>[0];
     await transport.deliverPending(delivery);
     expect(sendMessageSlackMock.mock.calls.map((call) => call[1])).toEqual([
       ...details.map(({ text }) => text),

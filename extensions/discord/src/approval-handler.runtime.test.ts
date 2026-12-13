@@ -110,7 +110,9 @@ describe("discordApprovalNativeRuntime", () => {
     "cleans up $phase overflow after decision DELETE=$decisionStatus",
     async ({ phase, decisionStatus, detailStatus }) => {
       const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
-        const status = String(url).endsWith("/3") ? decisionStatus : detailStatus;
+        const status = (url instanceof Request ? url.url : url.toString()).endsWith("/3")
+          ? decisionStatus
+          : detailStatus;
         return status === 204
           ? new Response(null, { status })
           : Response.json({ message: "Unavailable" }, { status });
@@ -164,7 +166,7 @@ describe("discordApprovalNativeRuntime", () => {
       let interruptedAttempts = 0;
       const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
         if (init?.method === "DELETE") {
-          deleted.push(String(url).split("/").at(-1)!);
+          deleted.push((url instanceof Request ? url.url : url.toString()).split("/").at(-1)!);
           return deleteFails
             ? Response.json({ message: "Cleanup forbidden" }, { status: 403 })
             : new Response(null, { status: 204 });
