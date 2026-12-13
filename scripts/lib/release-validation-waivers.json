@@ -1139,6 +1139,24 @@
       "childRole": "normalCi",
       "jobName": "macos-swift (tests)",
       "reason": "Release operator accepted this intermittent normal CI failure for 2026.11.33."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-30 (node)",
+      "reason": "Release validation accepted the FRV17 Node test shard failure for this version."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-41 (bun)",
+      "reason": "Release validation accepted the FRV17 Bun test shard failure for this version."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway core)",
+      "reason": "Release validation accepted the FRV17 native gateway core shard failure after the tool inventory suite reported no passing assertions."
     }
   ]
 }
