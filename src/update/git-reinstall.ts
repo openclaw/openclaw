@@ -61,6 +61,17 @@ async function nextCommit(prefix: string, launcher: string, env: NodeJS.ProcessE
     const { unserved } = await readGitReleasePlacement(selected);
     if (unserved && !unserved.selected) {
       root = unserved.root;
+    } else if (
+      trial.buildId &&
+      trial.previous &&
+      trial.target &&
+      !trial.restoring &&
+      trial.attempts < 2
+    ) {
+      const base = path.dirname(slot);
+      if (path.resolve(base, trial.target) === path.resolve(base, selected.target)) {
+        root = selected.releaseRoot;
+      }
     }
   }
   if (!root || (trial.buildId && (await readBuiltGatewayBuildId(root)) !== trial.buildId)) {
@@ -160,14 +171,6 @@ async function prepare() {
     throw new Error("Could not resolve the saved Gateway profile.");
   }
   const serviceEnv = resolveServiceRefreshEnv(mergeGatewayServiceEnv(process.env, command), cwd);
-  if (profile.profile) {
-    applyCliProfileEnv({ profile: profile.profile, env: serviceEnv });
-  }
-  if ((await fs.realpath(resolveStateDir(serviceEnv))) !== path.dirname(prefix)) {
-    throw new Error(
-      "Could not match the saved Gateway release to its state directory. Run openclaw gateway status --deep.",
-    );
-  }
   const env = stripGatewayServiceMarkerEnv(
     resolveOwnedManagedUpdateEnv({
       serviceEnv,
@@ -175,8 +178,15 @@ async function prepare() {
       invocationCwd,
     }),
   );
+  if (profile.profile) {
+    applyCliProfileEnv({ profile: profile.profile, env });
+  }
+  if ((await fs.realpath(resolveStateDir(env))) !== path.dirname(prefix)) {
+    throw new Error(
+      "Could not match the saved Gateway release to its state directory. Run openclaw gateway status --deep.",
+    );
+  }
   env.OPENCLAW_STATE_DIR = path.dirname(prefix);
-  env.OPENCLAW_CONFIG_PATH = serviceEnv.OPENCLAW_CONFIG_PATH;
   env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED = "1";
   const info = await resolveRecordedDaemonRuntime(runtime, env);
   const manifest: { engines?: { node?: string } } = JSON.parse(
