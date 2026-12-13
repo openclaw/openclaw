@@ -223,17 +223,19 @@ type ChatPanelMenuHandlers = {
   items: () => readonly MenuEntry[];
   select: (item: MenuItem, event: CustomEvent<MenuItem>) => void;
 };
-export type ChatPanelMenuContentProps = {
-  menuProps: ChatPaneLayoutMenuProps & { widgetMenu?: BoardWidgetPageMenu };
+export type ChatPanelMenuContentProps<
+  T = ChatPaneLayoutMenuProps & { widgetMenu?: BoardWidgetPageMenu },
+> = {
+  menuProps: T;
   controls: MenuControls;
   readMenu: () => MenuHandle | undefined;
   onReady: (handlers: ChatPanelMenuHandlers | undefined) => void;
 };
 
 /** Keep registered content and initial focus owned by the same panel menu. */
-function createPanelMenu(
-  menuProps: ChatPanelMenuContentProps["menuProps"],
-  Content: (props: ChatPanelMenuContentProps) => Element,
+function createPanelMenu<T>(
+  menuProps: T,
+  Content: (props: ChatPanelMenuContentProps<T>) => Element,
   id: string,
 ) {
   const controls = createMenuControls();
@@ -331,6 +333,14 @@ function createPanelMenu(
       }
     },
   };
+}
+
+const WorkspaceContent = lazy(() => import("./chat-header-panel-menu-content.tsx"), {
+  export: "ChatWorkspaceMenuContent",
+});
+
+export function createWorkspaceMenu(props: Parameters<typeof WorkspaceContent>[0]["menuProps"]) {
+  return createPanelMenu(props, WorkspaceContent, "workspace-content");
 }
 
 /** External Dashboard controls reuse the layout and page-widget owners. */

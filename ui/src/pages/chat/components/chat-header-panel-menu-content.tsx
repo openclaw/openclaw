@@ -4,7 +4,7 @@ import { BOARD_SIZE_PRESETS } from "../../../components/board/board-widget-cell-
 import { boardWidgetMenuEntries } from "../../../components/board/board-widget-menu.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
-import type { MenuEntry } from "../../../components/solid/menu.tsx";
+import type { MenuEntry, MenuItem } from "../../../components/solid/menu.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import {
   ensureSidebarConversation,
@@ -20,6 +20,7 @@ import {
   ChatPaneLayoutHeaderActions,
   type ChatPanelMenuContentProps,
 } from "./chat-header-panel-actions.tsx";
+import type { ChatPaneHeaderProps } from "./chat-pane-header.types.ts";
 import { useChatQuickActionEntries, type ChatQuickAction } from "./chat-quick-action.tsx";
 
 export function ChatDashboardMenuContent(inputs: ChatPanelMenuContentProps) {
@@ -260,6 +261,80 @@ export function ChatPaneLayoutMenuContent(inputs: ChatPanelMenuContentProps) {
           event.preventDefault();
           inputs.readMenu()?.close();
           void action.onActivate();
+        }
+      },
+    });
+    return () => inputs.onReady(undefined);
+  });
+  return null;
+}
+
+function revealLabel(platform: string | null): string {
+  if (platform === "darwin") {
+    return t("chat.sessionHeader.revealFinder");
+  }
+  if (platform === "win32") {
+    return t("chat.sessionHeader.revealFileExplorer");
+  }
+  return t("chat.sessionHeader.revealFileManager");
+}
+
+export function ChatWorkspaceMenuContent(inputs: ChatPanelMenuContentProps<ChatPaneHeaderProps>) {
+  const props = merge(() => inputs.menuProps);
+  const items = createMemo(() => {
+    const copyActions: MenuItem[] = (
+      [
+        ["copy-path", "listTree", props.workspaceRoot, "chat.sessionHeader.copyPath"],
+        ["copy-branch", "gitBranch", props.branch, "chat.sessionHeader.copyBranch"],
+      ] as const
+    ).flatMap(([action, icon, value, label]) =>
+      value
+        ? [
+            {
+              id: action,
+              icon: (
+                <span class="session-menu__icon" aria-hidden="true">
+                  <Icon name={icon} />
+                </span>
+              ),
+              label: t(props.copiedAction === action ? "chat.sessionHeader.copied" : label),
+              details: (
+                <span class="session-menu__icon" aria-hidden="true">
+                  <Icon name="copy" />
+                </span>
+              ),
+            },
+          ]
+        : [],
+    );
+    return [
+      ...copyActions,
+      ...(props.canReveal && props.workspaceRoot
+        ? [
+            {
+              kind: "content" as const,
+              id: "reveal-separator",
+              content: <div class="session-menu__separator" role="separator" />,
+            },
+            {
+              id: "reveal",
+              icon: (
+                <span class="session-menu__icon" aria-hidden="true">
+                  <Icon name="folder" />
+                </span>
+              ),
+              label: revealLabel(props.platform),
+            },
+          ]
+        : []),
+    ];
+  });
+  onSettled(() => {
+    inputs.onReady({
+      items,
+      select: (item) => {
+        if (item.id === "reveal" || item.id === "copy-path" || item.id === "copy-branch") {
+          props.onMenuAction(item.id);
         }
       },
     });

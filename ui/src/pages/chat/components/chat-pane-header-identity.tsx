@@ -1,9 +1,9 @@
-import { Show, createMemo, onSettled } from "solid-js";
+import { Show, onSettled } from "solid-js";
 import { SessionColorDot } from "../../../components/session-color.tsx";
 import { GatewayStatus } from "../../../components/solid/gateway-status.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { AgentIdentityAvatar } from "../../../components/solid/identity-avatar.tsx";
-import { Menu, type MenuItem } from "../../../components/solid/menu.tsx";
+import { Menu } from "../../../components/solid/menu.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import { SessionTitlePlaceholder } from "../../../components/solid/session-title-placeholder.tsx";
 import "../../../components/workspace-icon.tsx";
@@ -16,20 +16,11 @@ import {
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { isSessionTitlePending } from "../../../lib/session-display.ts";
 import { nativeListener } from "../../../lib/solid-native-listener.ts";
+import { createWorkspaceMenu } from "./chat-header-panel-actions.tsx";
 import type { ChatPaneHeaderProps } from "./chat-pane-header.types.ts";
 import { ChatSessionPublicIndicator } from "./chat-session-sharing-shared.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
-
-function revealLabel(platform: string | null): string {
-  if (platform === "darwin") {
-    return t("chat.sessionHeader.revealFinder");
-  }
-  if (platform === "win32") {
-    return t("chat.sessionHeader.revealFileExplorer");
-  }
-  return t("chat.sessionHeader.revealFileManager");
-}
 
 function CrumbSeparator(props: { merged: boolean }) {
   return (
@@ -267,54 +258,7 @@ function ProjectCrumb(props: ChatPaneHeaderProps) {
   const overflow = useScrollState(true, false);
   const id = `chat-workspace-${++nextWorkspaceMenuId}`;
   const copied = () => props.copiedAction === "copy-path" || props.copiedAction === "copy-branch";
-  const items = createMemo(() => {
-    const copyActions: MenuItem[] = (
-      [
-        ["copy-path", "listTree", props.workspaceRoot, "chat.sessionHeader.copyPath"],
-        ["copy-branch", "gitBranch", props.branch, "chat.sessionHeader.copyBranch"],
-      ] as const
-    ).flatMap(([action, icon, value, label]) =>
-      value
-        ? [
-            {
-              id: action,
-              icon: (
-                <span class="session-menu__icon" aria-hidden="true">
-                  <Icon name={icon} />
-                </span>
-              ),
-              label: t(props.copiedAction === action ? "chat.sessionHeader.copied" : label),
-              details: (
-                <span class="session-menu__icon" aria-hidden="true">
-                  <Icon name="copy" />
-                </span>
-              ),
-            },
-          ]
-        : [],
-    );
-    return [
-      ...copyActions,
-      ...(props.canReveal && props.workspaceRoot
-        ? [
-            {
-              kind: "content" as const,
-              id: "reveal-separator",
-              content: <div class="session-menu__separator" role="separator" />,
-            },
-            {
-              id: "reveal",
-              icon: (
-                <span class="session-menu__icon" aria-hidden="true">
-                  <Icon name="folder" />
-                </span>
-              ),
-              label: revealLabel(props.platform),
-            },
-          ]
-        : []),
-    ];
-  });
+  const menu = createWorkspaceMenu(props);
   return (
     <Menu
       lazy
@@ -323,13 +267,15 @@ function ProjectCrumb(props: ChatPaneHeaderProps) {
       placement="bottom-start"
       label={t("chat.sessionHeader.workspaceAria", { workspace: props.workspaceLabel ?? "" })}
       triggerClass={`chat-pane__workspace-chip${!copied() && !props.workspaceIcon ? " chat-pane__workspace-chip--fallback-icon" : ""}`}
-      items={items()}
-      onSelect={(item) => {
-        if (item.id === "reveal" || item.id === "copy-path" || item.id === "copy-branch") {
-          props.onMenuAction(item.id);
-        }
+      controls={menu.controls}
+      items={menu.items}
+      ref={menu.bind}
+      onBeforeShow={menu.beforeShow}
+      onSelect={menu.onSelect}
+      onOpenChange={(open) => {
+        menu.openChange(open);
+        props.onMenuOpenChange(open);
       }}
-      onOpenChange={props.onMenuOpenChange}
       trigger={
         <>
           <Show when={!props.mergedChrome}>

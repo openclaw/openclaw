@@ -629,7 +629,7 @@ describe("chat pane header", () => {
     async (mergedChrome) => {
       const { container, props, update } = mountHeader({ mergedChrome, narrow: mergedChrome });
       const menu = container.querySelector(".chat-pane__workspace-menu")!;
-      await openNativeMenu(menu);
+      await openNativeMenu(menu, "copy-path");
       expect(
         [...menu.querySelectorAll('[role="menuitem"]')].map((item) =>
           item.getAttribute("data-value"),
@@ -646,7 +646,7 @@ describe("chat pane header", () => {
       }
       expect(props.onMenuAction).toHaveBeenCalledTimes(3);
       update({ canReveal: false, branch: null });
-      await openNativeMenu(menu);
+      await openNativeMenu(menu, "copy-path");
       absent(menu, '[data-value="reveal"], [data-value="copy-branch"], [role="separator"]');
       expect(menu.querySelector('[data-value="copy-path"]')).not.toBeNull();
     },
