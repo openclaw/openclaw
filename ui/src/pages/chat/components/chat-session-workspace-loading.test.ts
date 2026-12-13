@@ -12,6 +12,7 @@ import {
   workspaceCatalogSearch,
   splitWorkspaceFilename,
 } from "./chat-session-workspace-catalog.ts";
+import { workspaceBrowserFilePath } from "./chat-session-workspace-file-content.ts";
 import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 import {
   getSessionWorkspace,
@@ -424,6 +425,18 @@ it("files literal ./ names under the root, not a separate dot folder", () => {
   ).toEqual(["./@team", "./~", "report.txt"]);
   expect(children.get("./~")?.map((entry) => entry.workspacePath)).toEqual(["./~/report.txt"]);
   expect(catalog.project.has(".")).toBe(false);
+});
+
+it("joins Files entries with the root's own separators", () => {
+  expect(workspaceBrowserFilePath("/work/", "docs\\archive/report.md")).toBe(
+    "/work/docs\\archive/report.md",
+  );
+  expect(workspaceBrowserFilePath("C:\\work", "docs/archive/report.md")).toBe(
+    "C:\\work\\docs\\archive\\report.md",
+  );
+  expect(workspaceBrowserFilePath("C:/work", "docs\\archive/report.md")).toBe(
+    "C:/work/docs/archive/report.md",
+  );
 });
 
 it("searches local Files candidates with sigma equivalence and literal separators", () => {

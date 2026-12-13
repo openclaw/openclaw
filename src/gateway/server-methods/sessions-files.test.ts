@@ -14,6 +14,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { root as openSafeRoot } from "../../infra/fs-safe.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
 import {
   assistantToolCall,
@@ -653,6 +654,25 @@ describe("sessions.files RPC handlers", () => {
     const bytes = fs.readFileSync(path.join(workspaceRoot, "bom.ts"));
     expect([...bytes.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
     expect(bytes.toString("utf8")).toBe(next);
+  });
+
+  it("saves a literal ~ folder file without writing its home sibling", async () => {
+    writeWorkspaceFile(workspaceRoot, "report.txt", "same\n");
+    writeWorkspaceFile(workspaceRoot, "~/report.txt", "same\n");
+    await withEnvAsync({ HOME: workspaceRoot, OPENCLAW_HOME: workspaceRoot }, async () => {
+      const preview = await files.ok("get", "./~/report.txt");
+      expect(preview.file.workspacePath).toBe("./~/report.txt");
+
+      const saved = await files.ok("set", {
+        path: preview.file.workspacePath,
+        content: "edited\n",
+        expectedHash: preview.file.hash,
+      });
+
+      expect(saved.file.workspacePath).toBe("./~/report.txt");
+    });
+    expect(fs.readFileSync(path.join(workspaceRoot, "~", "report.txt"), "utf8")).toBe("edited\n");
+    expect(fs.readFileSync(path.join(workspaceRoot, "report.txt"), "utf8")).toBe("same\n");
   });
 
   it.each([

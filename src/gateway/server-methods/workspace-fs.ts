@@ -196,7 +196,9 @@ export async function readWorkspaceFile(
     };
   }
   try {
-    const read = await workspaceRoot.read(browserPath, { maxBytes: opts?.maxBytes });
+    const read = await workspaceRoot.read(literalHomeRelativePath(browserPath), {
+      maxBytes: opts?.maxBytes,
+    });
     return {
       ...read,
       canonicalPath: workspaceRelativePath(workspaceRoot.rootReal, read.realPath),
@@ -225,7 +227,7 @@ export async function readWorkspaceFilePrefix(
     return "unsupported";
   }
   try {
-    const opened = await workspaceRoot.open(browserPath);
+    const opened = await workspaceRoot.open(literalHomeRelativePath(browserPath));
     await using handle = opened.handle;
     const buffer = Buffer.allocUnsafe(Math.min(maxBytes, opened.stat.size));
     const bytesRead = await readFileWindowFully(handle, buffer, 0);
@@ -262,7 +264,9 @@ export async function updateWorkspaceFile(
   return await enqueueWorkspaceFileUpdate<WorkspaceFileUpdateResult>(async () => {
     let current: ReadResult;
     try {
-      current = await workspaceRoot.read(browserPath, { maxBytes: options?.maxBytes });
+      current = await workspaceRoot.read(literalHomeRelativePath(browserPath), {
+        maxBytes: options?.maxBytes,
+      });
     } catch {
       return { status: "unsafe" };
     }
@@ -274,12 +278,12 @@ export async function updateWorkspaceFile(
       return { status: "conflict", currentHash };
     }
     assertCurrent?.();
-    await workspaceRoot.write(browserPath, content, {
+    await workspaceRoot.write(literalHomeRelativePath(browserPath), content, {
       ...(typeof content === "string" ? { encoding: "utf8" as const } : {}),
       renameIdentity: "strict",
       assertBeforeMutation: assertCurrent,
     });
-    const stat = await workspaceRoot.stat(browserPath);
+    const stat = await workspaceRoot.stat(literalHomeRelativePath(browserPath));
     if (!stat.isFile) {
       return { status: "unsafe" };
     }
