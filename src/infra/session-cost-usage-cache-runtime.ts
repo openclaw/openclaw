@@ -135,15 +135,18 @@ function usageCostRefreshQueueSize(databasePath: string): number {
 
 function collectMissingTranscripts() {
   const missing = new Set<string>();
+  const record = (files: string[]) => {
+    for (const file of files) {
+      missing.add(file);
+    }
+  };
   const handleMissing = (error: unknown) => {
     if (!(error instanceof MissingUsageTranscriptsError)) {
       throw error;
     }
-    for (const file of error.sessionFiles) {
-      missing.add(file);
-    }
+    record(error.sessionFiles);
   };
-  return { missing, handleMissing };
+  return { missing, handleMissing, record };
 }
 
 async function flushPendingUsageCostRefresh(
@@ -286,6 +289,7 @@ async function loadAggregateCostUsageSummary(
         databasePath,
         storePath,
         sessionActor: prepared.sessionActor,
+        onMissingTranscripts: losses.record,
       }).catch(losses.handleMissing);
       busy = refresh === "busy";
     }
@@ -868,7 +872,7 @@ async function runQueuedUsageCostRefresh(
             background: true,
             maxFiles: USAGE_COST_REFRESH_BATCH_SIZE,
             onMissingTranscripts: (files) => {
-              missing.push(...files);
+              missing.push(...files.filter((file) => !state.pendingSessionFiles.has(file)));
               state.fullRefreshRequested = true;
             },
             onRemaining: (files) => {

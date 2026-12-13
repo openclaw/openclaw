@@ -21,6 +21,7 @@ import {
 import { requestCostUsageCacheRefresh as requestRefresh } from "./session-cost-usage-cache-runtime.js";
 import { acquireUsageLock } from "./session-cost-usage-cache.fixtures.test-support.js";
 import {
+  loadCostUsageSummary,
   loadCostUsageSummaryFromCache as loadSummary,
   loadSessionCostSummary,
   loadSessionCostSummariesFromCache as loadSessions,
@@ -222,6 +223,40 @@ it("does not republish a selected transcript that disappeared during refresh", a
       expect(attempts).toHaveLength(1);
     },
     { fileCount: 1, fakeTimers: false },
+  );
+});
+
+it("keeps a direct total partial when a deferred file disappears before selection", async () => {
+  await withRefreshFixture(
+    async ({ agentId, files: [first] }) => {
+      const size = USAGE_COST_REFRESH_BATCH_SIZE;
+      await Promise.all(
+        Array.from({ length: size }, (_, i) =>
+          fs.writeFile(path.join(path.dirname(first), `f${i}.jsonl`), usageLine(String(i))),
+        ),
+      );
+      await useRealRefresh();
+      const worker = await import("./session-cost-usage-worker-runtime.js");
+      const run = worker.runUsageCostWorker;
+      using _ = vi.spyOn(worker, "runUsageCostWorker").mockImplementationOnce(async (...args) => {
+        const result = await run(...args);
+        if (result.kind !== "refresh" || !result.remainingFiles?.length) {
+          throw new Error("Expected a deferred transcript");
+        }
+        await fs.rm(result.remainingFiles[0]!.sessionFile);
+        return result;
+      });
+      const options = { config, agentId, startMs: 0, endMs: Date.now() };
+      await expect(loadCostUsageSummary(options)).resolves.toMatchObject({
+        totals: { totalCost: size },
+        cacheStatus: { status: "partial" },
+      });
+      await expect(loadCostUsageSummary(options)).resolves.toMatchObject({
+        totals: { totalCost: size },
+        cacheStatus: { status: "fresh" },
+      });
+    },
+    { fileCount: 1, fakeTimers: false, firstRecord: usageLine("first") },
   );
 });
 
@@ -671,7 +706,7 @@ test("keeps an exact logical-selector read pending across a deferred rebuild", a
   await reading;
 });
 
-test.for(["targeted", "full"] as const)(
+test.for(["targeted", "full", "selection"] as const)(
   "waits for a replacement published while its predecessor disappears (%s)",
   async (
     scan,
@@ -690,8 +725,12 @@ test.for(["targeted", "full"] as const)(
     const first = hold("refreshed");
     const next = hold("refreshed");
     refresh
-      .mockImplementationOnce(async () => {
+      .mockImplementationOnce(async (params) => {
         await first.promise;
+        if (scan === "selection") {
+          params.onMissingTranscripts?.([file]);
+          return "refreshed";
+        }
         throw new MissingUsageTranscriptsError([file]);
       })
       .mockImplementationOnce(async (params) => {
@@ -712,7 +751,10 @@ test.for(["targeted", "full"] as const)(
     expect(settled).not.toHaveBeenCalled();
     next.resolve("refreshed");
     await vi.advanceTimersByTimeAsync(1);
-    expect((await reading).summaries[0]).toMatchObject({ totalCost: 1, totalTokens: 10 });
+    expect(await reading).toMatchObject({
+      summaries: [{ totalCost: 1, totalTokens: 10 }],
+      cacheStatus: { status: "fresh" },
+    });
   },
 );
 
