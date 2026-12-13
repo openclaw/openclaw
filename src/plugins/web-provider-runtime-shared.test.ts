@@ -1,11 +1,13 @@
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
+import { createPluginManifestRecordFixture } from "./plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import type { PluginRecord, PluginRegistry } from "./registry.js";
 import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
 import { withPluginRuntimeGenerationRegistryScope } from "./runtime/generation-state.js";
-import { bindPluginRuntimeLoadContextState } from "./runtime/load-context-state.js";
+import { setPluginRuntimeLoadContext } from "./runtime/load-context.js";
 import type { WebProviderRuntimeResolution } from "./web-provider-runtime-shared.js";
 
 const mocks = vi.hoisted(() => ({
@@ -52,21 +54,28 @@ function searchEntry(pluginId: string, providerId = pluginId) {
 }
 
 function commitGeneration(registry: PluginRegistry, entries: Record<string, boolean>) {
-  const config = {
+  const config: OpenClawConfig = {
     plugins: {
       entries: Object.fromEntries(
         Object.entries(entries).map(([id, enabled]) => [id, { enabled }]),
       ),
     },
   };
-  bindPluginRuntimeLoadContextState(registry, {
+  setPluginRuntimeLoadContext(registry, {
+    rawConfig: config,
     config,
     activationSourceConfig: config,
+    autoEnabledReasons: {},
+    workspaceDir: undefined,
+    env: {},
+    logger: { info() {}, warn() {}, error() {} },
     manifestRegistry: {
-      plugins: Object.keys(entries).map((id) => ({ id, origin: "global" })),
+      plugins: Object.keys(entries).map((id) =>
+        createPluginManifestRecordFixture({ id, origin: "global" }),
+      ),
       diagnostics: [],
     },
-  } as never);
+  });
 }
 
 function resolution(
@@ -288,10 +297,9 @@ describe("web-provider-runtime-shared", () => {
         return registry;
       },
     );
-    const manifestRecords = [
-      { id: "lazy-search", origin: "global" },
-      { id: "pinned-broker", origin: "global" },
-    ] as PluginManifestRecord[];
+    const manifestRecords = ["lazy-search", "pinned-broker"].map((id) =>
+      createPluginManifestRecordFixture({ id, origin: "global" }),
+    );
     const deps = resolution({
       resolveBundledResolutionConfig: () => ({
         config: {},
