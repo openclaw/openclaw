@@ -212,7 +212,6 @@ async function prepareDirtyProjection(env: NodeJS.ProcessEnv, label: string) {
   return {
     ...f,
     plan,
-    // Catch-up fixtures deliberately claim and install in separate transactions.
     publish: () => f.publish(plan, false, f.write),
     finalize: () => f.write(() => f.finalize(plan)),
     status: f.indexState,
@@ -253,7 +252,6 @@ it("converges an older current-watermark rebuild and a following append without 
     ]);
     const before = rawRows(db);
 
-    // Older projection writers omit the new column even when they publish a current watermark.
     unclassify();
     expect(indexState("needs_rebuild, indexed_seq")).toEqual({ needs_rebuild: 0, indexed_seq: 3 });
     expect(needsReconcile(db, sessionId)).toBe(true);
@@ -341,7 +339,6 @@ it.each(["interrupted", "rewrite", "delete"])(
       f.unclassify();
       const plan = f.plan();
       f.write(() => f.publish(plan, true));
-      // Removing the last NULL is not publication: only finalization publishes the projection.
       expect(projectionRows(db).map((row) => row.context_eligible)).toEqual([1]);
       expect(() => withCurrentProjectionSnapshot(scope, () => "visible")).toThrow(
         ProjectionUnavailable,

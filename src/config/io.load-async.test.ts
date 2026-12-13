@@ -189,7 +189,6 @@ it("offline reads consume canonical config without reading pending migrations or
           expect(snapshot).toMatchObject({ valid: true, raw });
           return snapshot.config;
         });
-      // Plain loads use their caller's inspection scope; snapshot APIs own theirs.
       const config = await (method === "load" || method === "policy"
         ? withArtifactPreservingStateReads(read)
         : read());

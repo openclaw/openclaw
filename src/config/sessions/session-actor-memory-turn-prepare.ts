@@ -7,7 +7,6 @@ import { prepareSessionTranscriptTurnEntry } from "./session-transcript-turn-sta
 import type { SessionTurnPlan } from "./session-turn.types.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 
-/** Canonical replay bytes stay with the selected actor when the hot replica cannot prepare. */
 export function prepareSessionActorMemoryTurn(
   context: SessionActorMemoryStorageContext,
   input: SessionTurnPlan,
@@ -43,7 +42,6 @@ export function prepareSessionActorMemoryTurn(
           const key = readMessageIdempotencyKey(append.message);
           const existing = messages.findByKey(append);
           const messageId = existing?.id;
-          // Preparation selects canonical bytes; the append owner checks live custody at commit.
           const pending = Boolean(
             isRecord(append.message) &&
             append.message.role === "user" &&

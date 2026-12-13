@@ -227,7 +227,7 @@ describe("CronService restart catch-up after a schedule change", () => {
     const lastRunUnderOldSchedule = Date.parse("2026-07-27T16:00:00.000Z");
     const createService = () => commandService(store.storePath, runCommandJob);
 
-    vi.setSystemTime(new Date("2026-07-28T07:18:00.000Z")); // 10:18 Europe/Istanbul
+    vi.setSystemTime(new Date("2026-07-28T07:18:00.000Z"));
     await writeCronStoreSnapshot({
       storePath: store.storePath,
       jobs: [
@@ -268,7 +268,7 @@ describe("CronService restart catch-up after a schedule change", () => {
     }
     expect(runCommandJob).not.toHaveBeenCalled();
 
-    vi.setSystemTime(new Date("2026-07-28T10:18:00.000Z")); // 13:18 Europe/Istanbul
+    vi.setSystemTime(new Date("2026-07-28T10:18:00.000Z"));
     const restarted = createService();
     try {
       await restarted.start();
