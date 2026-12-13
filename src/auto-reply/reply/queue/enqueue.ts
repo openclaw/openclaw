@@ -435,24 +435,12 @@ export function claimNextQueuedFollowupRequestFrom(
   return next;
 }
 
-const pendingOverflowChecks = new WeakMap<ReturnType<typeof getFollowupQueue>, Promise<boolean>>();
-
 function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): void {
-  const pending = queue.entries.find((item) => item.injection)?.injection?.settled;
+  const pending = queue.entries.find((item) => item.injection)?.injection;
   if (pending) {
-    if (pendingOverflowChecks.get(queue) !== pending) {
-      pendingOverflowChecks.set(queue, pending);
-      void pending
-        .then(() => {
-          if (pendingOverflowChecks.get(queue) === pending) {
-            reapplyDeferredOverflow(queue);
-          }
-        })
-        .catch(() => diagnosticLogger.warn("followup queue could not reapply deferred capacity"));
-    }
+    pending.reconcileQueue = reapplyDeferredOverflow;
     return;
   }
-  pendingOverflowChecks.delete(queue);
   const items = queue.items;
   const rebuild = countPendingQueueItems(items, queue.inFlight) > queue.cap;
   if (rebuild) {
@@ -503,6 +491,7 @@ export function reserveSteerCandidate(
     queue.wake();
     return undefined;
   }
+  receipt.reconcileQueue = reapplyDeferredOverflow;
   const finish = (consume: boolean, disposition?: "consumed") => {
     if (input.injection !== receipt) {
       return;
@@ -519,7 +508,6 @@ export function reserveSteerCandidate(
         queue.dispatchEnabled = true;
       }
       injection.finish(consume);
-      reapplyDeferredOverflow(queue);
     } finally {
       queue.clearing = wasClearing;
       queue.wake();

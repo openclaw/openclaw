@@ -518,6 +518,7 @@ export type SessionControllerInput = {
     predecessor: Promise<boolean>;
     settled: Promise<boolean>;
     settle(accepted: boolean): void;
+    reconcileQueue?(mailbox: SessionControllerMailbox): void;
     admitted?: boolean;
     accepted?: boolean;
   };

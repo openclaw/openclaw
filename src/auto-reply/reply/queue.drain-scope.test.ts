@@ -13,6 +13,7 @@ import {
   beginSessionControllerSourceInjection,
   reserveSessionControllerSource,
   retireSessionControllerInput,
+  submitSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../../shared/async-work-scope.js";
@@ -306,6 +307,7 @@ it.each([
   { cap: 1, steer: false },
   { cap: 2, steer: false },
   { cap: 2, steer: true },
+  { cap: 2, steer: "decline" },
 ])(
   "exposes the retained target before the source drop settles (cap=$cap, steer=$steer)",
   async ({ cap, steer }) => {
@@ -354,13 +356,36 @@ it.each([
     const original = makeRun("A");
     const settings = { mode: "followup", dropPolicy: "old", cap, debounceMs: 0 } as const;
     try {
+      if (steer === "decline") {
+        const entered = createDeferredCore();
+        const active = createRun({ prompt: "active" });
+        const deliver = async () => {
+          entered.resolve();
+          await gate.promise;
+        };
+        expect(enqueueFollowupRun(key, active, settings, "message-id", deliver)).toBe(true);
+        await entered.promise;
+      }
       expect(enqueueFollowupRun(key, original, settings)).toBe(true);
       const input = original.controllerInput!;
       if (steer) {
         const reservation = reserveSteerCandidate(key, makeRun("B"), settings, async () => {});
         await expect(reservation?.admit()).resolves.toBe("steer");
-        expect(enqueueFollowupRun(key, makeRun("C"), settings)).toBe(true);
-        reservation!.fallback();
+        const later = makeRun("C");
+        if (steer === "decline") {
+          const source = submitSessionControllerInput(key, later, settings);
+          const direct = beginSessionControllerSourceInjection(source, {
+            keepOrderOnDecline: true,
+          });
+          const admission = direct.admit();
+          reservation!.fallback();
+          await expect(admission).resolves.toBe(true);
+          direct.finish(false);
+          expect(enqueueFollowupRun(key, later, settings)).toBe(true);
+        } else {
+          expect(enqueueFollowupRun(key, later, settings)).toBe(true);
+          reservation!.fallback();
+        }
       } else {
         expect(enqueueFollowupRun(key, makeRun("B"), settings)).toBe(true);
         if (cap === 2) {
@@ -388,7 +413,6 @@ it.each([
   { cap: 1, overlap: "consumed" },
   { cap: 2, overlap: "consumed" },
   { cap: 2, overlap: "declined" },
-  { cap: 1, overlap: "idle" },
 ])(
   "retains steering fallback history only when the queue admits it (cap=$cap, overlap=$overlap)",
   async ({ cap, overlap }) => {
@@ -418,11 +442,9 @@ it.each([
       await release.promise;
     };
     try {
-      if (overlap !== "idle") {
-        const active = createRun({ prompt: "active", messageId: "active" });
-        expect(enqueueFollowupRun(key, active, settings, "message-id", deliver)).toBe(true);
-        await entered.promise;
-      }
+      const active = createRun({ prompt: "active", messageId: "active" });
+      expect(enqueueFollowupRun(key, active, settings, "message-id", deliver)).toBe(true);
+      await entered.promise;
       expect(
         enqueueFollowupRun(key, first, settings, "message-id", deliver, false, {
           position: "front",
@@ -457,12 +479,64 @@ it.each([
           retireSessionControllerInput(source);
         }
       }
-      expect(first.controllerInput!.mailbox.inFlight.has(first)).toBe(overlap === "idle");
-      const refused = cap === 1 && overlap !== "idle";
+      expect(first.controllerInput!.mailbox.inFlight.has(active)).toBe(true);
+      const refused = cap === 1;
       expect(disposition.mock.calls).toEqual(refused ? [["queue-cap"]] : []);
       expect(retain).toHaveBeenCalledTimes(refused ? 0 : 1);
     } finally {
       release.resolve();
+      clearFollowupQueue(key, "reset");
+    }
+  },
+);
+
+it.each([true, false])(
+  "reads the latest edit on immediate delivery after direct input (consumed=%s)",
+  async (consumed) => {
+    const key = `agent:main:whatsapp:group:direct-history-${consumed}`;
+    const policy = { mode: "steer", cap: 1, dropPolicy: "new", debounceMs: 0 } as const;
+    const note = { sender: "Alice", body: "Delivery: Thursday" };
+    let body = note.body;
+    const { text, pendingGroupHistory } = buildInboundUserContext(
+      { ChatType: "group", InboundHistory: [note] },
+      undefined,
+      undefined,
+      {
+        key,
+        owner: Symbol("history"),
+        rowCount: 1,
+        limit: 1,
+        senders: new WeakMap([[note, ["alice"]]]),
+        includesSender: () => true,
+        retainQueuedRows: () => () => body,
+      },
+    );
+    const run = createRun({ prompt: "ask", currentInboundContext: { text } });
+    bindQueuedGroupHistory(run, pendingGroupHistory);
+    const delivered = createDeferredCore<string | undefined>();
+    try {
+      const reservation = reserveSteerCandidate(key, run, policy, async (turn) => {
+        consumePendingGroupHistory(turn);
+        delivered.resolve(turn.currentInboundContext?.text);
+      })!;
+      await expect(reservation.admit()).resolves.toBe("steer");
+      const direct = reserveSessionControllerSource(key, {
+        target: run.controllerInput!.mailbox.owner.target,
+        policy,
+      });
+      const injection = beginSessionControllerSourceInjection(direct, { keepOrderOnDecline: true });
+      const admission = injection.admit();
+      reservation.fallback();
+      await expect(admission).resolves.toBe(true);
+      body = "Delivery: Friday";
+      injection.finish(consumed);
+      if (!consumed) {
+        retireSessionControllerInput(direct);
+      }
+      const result = await delivered.promise;
+      expect(result).toContain("Delivery: Friday");
+      expect(result).not.toContain("Thursday");
+    } finally {
       clearFollowupQueue(key, "reset");
     }
   },

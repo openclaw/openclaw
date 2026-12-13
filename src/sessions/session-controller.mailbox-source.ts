@@ -155,10 +155,22 @@ export function beginSessionControllerSourceInjection(
     } else {
       input.injectionAttempted = undefined;
     }
-    if (consumed || input.retirementRequested || input.abortSignal.aborted) {
-      retireSessionControllerInput(input);
-    } else {
-      input.mailbox.wake();
+    const retire = consumed || input.retirementRequested || input.abortSignal.aborted;
+    if (retire) {
+      markSessionControllerInputRetiring(input);
+    }
+    const mailbox = input.mailbox;
+    const wasClearing = mailbox.clearing;
+    mailbox.clearing = true;
+    try {
+      pending.reconcileQueue?.(mailbox);
+    } finally {
+      mailbox.clearing = wasClearing;
+      if (retire) {
+        retireSessionControllerInput(input);
+      } else {
+        mailbox.wake();
+      }
     }
   };
   return {
