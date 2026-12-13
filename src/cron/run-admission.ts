@@ -9,6 +9,10 @@ import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
 import { withPostAdmissionExecutionOwnerBinding } from "../audit/execution-owner-binding.js";
 import {
+  bindSessionMcpStoreOwner,
+  inheritSessionMcpStoreOwner,
+} from "../config/sessions/session-mcp-store-admission.js";
+import {
   composeSessionSourceAssertion,
   prepareSessionSourceAuthority,
   type SessionSourceAssertion,
@@ -26,6 +30,7 @@ import {
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
+import { bindDashboardDiscordRead } from "./discord-read-account.js";
 import { resolveScheduledSenderBit } from "./execution-context-registry.js";
 import type { MintedScheduledExecution } from "./scheduled-occurrence.js";
 import type { CronExecutionIdentityAdmission } from "./service/state.js";
@@ -39,6 +44,7 @@ export function prepareCronRunAdmission(params: {
   runId: string;
   sessionId?: string;
   sessionKey: string;
+  storeAdmission?: object;
   sourceReplySessionKey?: string;
   jobId: string;
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
@@ -54,9 +60,13 @@ export function prepareCronRunAdmission(params: {
   scheduledExecution: MintedScheduledExecution;
 }) {
   const { runId, scheduledToolPolicy } = params;
-  if (!params.scheduledExecution) {
-    // Every scheduled run belongs to exactly one occurrence admitted by `admitScheduledOccurrence`.
-    throw new Error("a scheduled run requires its admitted occurrence");
+  const { result } = params.scheduledExecution;
+  if (result.status !== "ready") {
+    throw new Error(
+      result.status === "fail"
+        ? result.error
+        : "I did not run this automation. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
+    );
   }
   const operationalRunInstance = createOperationalRunInstanceRef(runId);
   const resolveGatewayContext =
@@ -132,6 +142,12 @@ export function prepareCronRunAdmission(params: {
           ? {
               scheduled: {
                 policy: scheduledToolPolicy,
+                discordReadAccountFor: bindDashboardDiscordRead(
+                  params.cfg,
+                  params.agentId,
+                  scheduledToolPolicy,
+                  params.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui",
+                ),
                 assertCurrent: assertRunCurrent,
                 assertSourceCurrent: assertRunCurrent,
                 ...(params.channelRequester ? { channelRequester: params.channelRequester } : {}),
@@ -141,7 +157,9 @@ export function prepareCronRunAdmission(params: {
         expiresWithRun: true,
       })
     : undefined;
+  inheritSessionMcpStoreOwner(params.storeAdmission, operationalRunInstance);
   const close = () => {
+    bindSessionMcpStoreOwner(operationalRunInstance, undefined);
     params.scheduledExecution.release();
     revokeMessageActionTurnCapability(messageActionTurnCapability);
     preparedRunAdmission.close();

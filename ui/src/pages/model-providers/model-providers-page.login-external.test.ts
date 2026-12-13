@@ -2,10 +2,23 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway.ts";
 import { loginOption } from "../../test-helpers/model-providers.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { chooseLogin, loginHarness } from "./model-providers-page.login.test-support.ts";
-import { appendPage, unmountPage } from "./model-providers-page.test-support.tsx";
+import {
+  chooseLogin,
+  loginHarness,
+  museCodeCapability,
+  openPicker,
+  selectProvider,
+} from "./model-providers-page.login.test-support.ts";
+import {
+  appendPage,
+  clickLoginChoice,
+  createAuthStatus,
+  startSelectedLogin,
+  unmountPage,
+} from "./model-providers-page.test-support.tsx";
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -14,6 +27,112 @@ afterEach(() => {
 });
 
 describe("Models provider login", () => {
+  it("connects either member of a combined provider card through its own auth owner", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const { context, request, cancel } = loginHarness({
+      capabilities: [
+        {
+          provider: "gemini",
+          apiKeySupported: false,
+          quickApiKeySetup: false,
+          groupId: "google",
+          loginOptions: [
+            loginOption("gemini-oauth", "gemini", "Sign in with Google (AI Ultra)", "oauth", {
+              groupLabel: "Google AI Ultra plan",
+              featured: true,
+            }),
+          ],
+        },
+        {
+          provider: "google",
+          apiKeySupported: true,
+          quickApiKeySetup: true,
+          quickApiKeyGroupLabel: "Gemini API key",
+          groupId: "google",
+        },
+      ],
+    });
+    const page = appendPage(context);
+    const methods = () =>
+      [...page.querySelectorAll(".model-provider-login__methods button strong")].map((label) =>
+        label.textContent?.trim(),
+      );
+    try {
+      await openPicker(page);
+      const card = page.querySelector('[data-models-catalog-provider="google"]');
+      expect(card?.querySelector("h3")?.textContent).toBe("Google");
+      expect(card?.querySelector(".installed-plugins-card__summary")?.textContent).toBe(
+        "Sign in with browser · API key",
+      );
+      expect(page.querySelector('[data-models-catalog-provider="gemini"]')).toBeNull();
+
+      await selectProvider(page, "google");
+      await waitForSolid(() =>
+        expect(methods()).toEqual(["Sign in with Google (AI Ultra)", "API key"]),
+      );
+      page.querySelector<HTMLButtonElement>("[data-models-login-api-key]")!.click();
+      await waitForSolid(() => expect(page.view.props.addProviderId).toBe("google"));
+
+      page.view.props.onAddProviderToggle();
+      await selectProvider(page, "google");
+      await waitForSolid(() => expect(methods()).toHaveLength(2));
+      clickLoginChoice(page, "Sign in with Google (AI Ultra)");
+      await waitForSolid(() =>
+        expect(
+          (request.mock.calls as unknown[][]).find(
+            ([method]) => method === "models.authLogin",
+          )?.[1],
+        ).toMatchObject({ authChoice: "gemini-oauth" }),
+      );
+    } finally {
+      cancel.resolve({ status: "cancelled" });
+      unmountPage(page);
+    }
+  });
+
+  it("sends each key on a combined card to the provider it names", async () => {
+    const opencode = (provider: string) => ({
+      provider,
+      apiKeySupported: true,
+      quickApiKeySetup: true,
+      quickApiKeyGroupLabel: "OpenCode",
+      groupId: "opencode",
+      featured: true as const,
+    });
+    const { context } = loginHarness({
+      capabilities: [opencode("opencode"), opencode("opencode-go")],
+    });
+    const page = appendPage(context);
+    try {
+      await openPicker(page);
+      expect(page.querySelector('[data-models-catalog-provider="opencode-go"]')).toBeNull();
+      const search = page.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
+      search.value = "OpenCode Go";
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+      await waitForSolid(() =>
+        expect(
+          [...page.querySelectorAll("[data-models-catalog-provider]")].map((card) =>
+            card.getAttribute("data-models-catalog-provider"),
+          ),
+        ).toEqual(["opencode"]),
+      );
+      await selectProvider(page, "opencode");
+      const keys = () => [
+        ...page.querySelectorAll<HTMLButtonElement>("[data-models-login-api-key]"),
+      ];
+      await waitForSolid(() =>
+        expect(keys().map((button) => button.querySelector("strong")?.textContent)).toEqual([
+          "OpenCode Zen API key",
+          "OpenCode Go API key",
+        ]),
+      );
+      keys()[1]!.click();
+      await waitForSolid(() => expect(page.view.props.addProviderId).toBe("opencode-go"));
+    } finally {
+      unmountPage(page);
+    }
+  });
+
   it("resumes once while admission is pending and can resume a later disconnect", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
     const { context, request, answer, cancel, publishPhase, notifySelection, snapshot } =
@@ -60,6 +179,109 @@ describe("Models provider login", () => {
     } finally {
       admission.resolve();
       answer.resolve({ done: true, status: "cancelled" });
+      cancel.resolve({ status: "cancelled" });
+      unmountPage(page);
+    }
+  });
+
+  it("says the sign-in ended, not that it succeeded, when the Gateway no longer has the lost result", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const { context, request, cancel, publishPhase, snapshot } = loginHarness();
+    snapshot.hello!.auth!.recoveryScope = "provider-sign-in-recovery";
+    const originalRequest = request.getMockImplementation()!;
+    const page = appendPage(context);
+    try {
+      await chooseLogin(page, "Example browser sign-in");
+      await waitForSolid(() =>
+        expect(page.querySelector("input[name=wizard-text]")).not.toBeNull(),
+      );
+      // The account was saved, but the Gateway restarted and lost the sign-in's terminal result.
+      request.mockImplementation(async (method, ...args) => {
+        if (method === "wizard.next") {
+          throw new GatewayRequestError({
+            code: "INVALID_REQUEST",
+            message: "wizard not found",
+            details: { code: "WIZARD_NOT_FOUND" },
+          });
+        }
+        return method === "models.authStatus"
+          ? createAuthStatus([
+              {
+                provider: "example",
+                profiles: [{ profileId: "example:default", type: "oauth", status: "ok" }],
+              },
+            ])
+          : originalRequest(method, ...args);
+      });
+      publishPhase("reconnecting");
+      publishPhase("connected");
+      await waitForSolid(() =>
+        expect(document.body.textContent).toContain("This sign-in session ended."),
+      );
+      expect(page.querySelector(".model-setup-wizard--done")).toBeNull();
+    } finally {
+      cancel.resolve({ status: "cancelled" });
+      unmountPage(page);
+    }
+  });
+
+  it.each([
+    {
+      name: "a failure after the account was saved",
+      capability: undefined,
+      login: "Example browser sign-in",
+      reply: {
+        done: true,
+        status: "error",
+        error:
+          "Your sign-in was saved, but the connection update could not be confirmed. Close this dialog and reopen Models to check it.",
+      },
+    },
+    {
+      name: "a setup sign-in that selected a model for an agent without one",
+      capability: museCodeCapability(),
+      login: "Muse Code",
+      reply: {
+        done: true,
+        status: "done",
+        modelActivation: { modelRef: "meta/muse-spark-1.3", modelName: "Muse Spark 1.3" },
+      },
+    },
+  ] as const)("shows the terminal result the Gateway kept for a lost reply: $name", async (row) => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const { context, request, cancel, publishPhase, snapshot } = loginHarness(
+      row.capability ? { capabilities: [row.capability] } : {},
+    );
+    snapshot.hello!.auth!.recoveryScope = "provider-sign-in-recovery";
+    const originalRequest = request.getMockImplementation()!;
+    const page = appendPage(context);
+    const text = (selector: string) => page.querySelector(selector)?.textContent?.trim();
+    try {
+      if (row.capability) {
+        await openPicker(page);
+        await selectProvider(page, "meta");
+        await startSelectedLogin(page, row.login);
+      } else {
+        await chooseLogin(page, row.login);
+      }
+      await waitForSolid(() =>
+        expect(page.querySelector("input[name=wizard-text]")).not.toBeNull(),
+      );
+      // The terminal reply went to the closed socket; the Gateway answers the next read with it.
+      request.mockImplementation(async (method, ...args) =>
+        method === "wizard.next" ? row.reply : originalRequest(method, ...args),
+      );
+      publishPhase("reconnecting");
+      publishPhase("connected");
+      if (row.reply.status === "error") {
+        await waitForSolid(() => expect(document.body.textContent).toContain(row.reply.error));
+        expect(page.querySelector(".model-setup-wizard--done")).toBeNull();
+      } else {
+        await waitForSolid(() =>
+          expect(text("[data-login-start-chat]")).toBe("Start a new chat with Muse Spark 1.3"),
+        );
+      }
+    } finally {
       cancel.resolve({ status: "cancelled" });
       unmountPage(page);
     }

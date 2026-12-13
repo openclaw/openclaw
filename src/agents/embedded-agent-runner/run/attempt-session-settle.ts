@@ -1,4 +1,5 @@
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
+import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-step.js";
 import { createPendingPromiseTracker } from "../../../shared/pending-promises.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
@@ -12,6 +13,7 @@ import { clearToolSearchCatalog, type ToolSearchCatalogRef } from "../../tool-se
 import { log } from "../logger.js";
 import type { retainEmbeddedSessionPromptState } from "../session-prompt-state.js";
 import { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
+import { findActiveUserMessageIndex, resolveUserTranscriptMessages } from "./attempt-history.js";
 import type { UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import type { EmitDiagnosticRunCompleted } from "./attempt-setup.js";
 import {
@@ -81,6 +83,27 @@ export function createEmbeddedAttemptSessionResources(signal: AbortSignal) {
     get resources() {
       return resources;
     },
+    getCurrentUserMessages: () => {
+      const messages = resources.session?.messages;
+      if (!messages || signal.aborted) {
+        return [];
+      }
+      const last = findActiveUserMessageIndex(messages);
+      if (last < 0) {
+        return [];
+      }
+      let first = last;
+      while (first > 0 && messages[first - 1]?.role === "user") {
+        first--;
+      }
+      const inputs = messages.slice(first, last + 1);
+      const committed = resources
+        .getUserTranscriptContexts?.()
+        ?.filter(({ recorder }) => recorder?.getPersistedMessage?.());
+      return Array.from(
+        resolveUserTranscriptMessages(inputs, committed, undefined)?.values() ?? [],
+      );
+    },
     reviewTranscript: () => {
       if (!resources.session || signal.aborted) {
         return undefined;
@@ -103,7 +126,7 @@ export function createEmbeddedAttemptSessionResources(signal: AbortSignal) {
 }
 
 type CleanupEmbeddedAttemptSessionInput = EmbeddedAttemptSessionResources & {
-  attempt: Pick<EmbeddedRunAttemptParams, "runId" | "sessionId" | "abortSignal">;
+  attempt: Pick<EmbeddedRunAttemptParams, "runId" | "sessionId" | "abortSignal" | "replyOperation">;
   transcriptLifecycle: Pick<AttemptTranscriptLifecycle, "beginCleanup" | "dispose">;
   bundleMcpRuntime?: DisposableRuntime;
   bundleLspRuntime?: DisposableRuntime;
@@ -153,6 +176,7 @@ export async function cleanupEmbeddedAttemptSessionPhase(
       // The prompt's abort race can finish before the provider's terminal write.
       // Give its terminal reply the existing abort-settle budget before closing the writer.
       if (restartAbort) {
+        markReplyRunStep(attempt.replyOperation, "abort-settle");
         await waitForEmbeddedAbortSettle({
           promise: input.buildAbortSettlePromise(),
           runId: attempt.runId,
@@ -190,6 +214,7 @@ export async function cleanupEmbeddedAttemptSessionPhase(
         attempt.abortSignal?.aborted ||
         input.state.beforeAgentRunBlockedBy !== undefined
       ) {
+        markReplyRunStep(attempt.replyOperation, "trajectory-flush");
         await flushEmbeddedAttemptTrajectoryRecorder({
           runId: attempt.runId,
           sessionId: attempt.sessionId,
@@ -200,6 +225,7 @@ export async function cleanupEmbeddedAttemptSessionPhase(
     } finally {
       // Drain accepted writes even when recording the terminal trajectory fails.
       clearToolSearchCatalog({ catalogRef: input.toolSearchCatalogRef });
+      markReplyRunStep(attempt.replyOperation, "transcript-drain");
       await input.transcriptLifecycle.beginCleanup(() => {
         transcriptDrained = true;
         try {
@@ -226,6 +252,7 @@ export async function cleanupEmbeddedAttemptSessionPhase(
       cleanupState.idleTimedOut ||
       cleanupState.timedOutDuringCompaction;
     const cleanupAbortLike = cleanupAborted || initialState.cleanupYieldAborted;
+    markReplyRunStep(attempt.replyOperation, "resource-cleanup");
     await cleanupEmbeddedAttemptResources({
       ...input,
       sessionManager: input.sessionManager,
@@ -243,6 +270,7 @@ export async function cleanupEmbeddedAttemptSessionPhase(
     cleanupError ??= err;
   } finally {
     try {
+      markReplyRunStep(attempt.replyOperation, "transcript-dispose");
       await input.transcriptLifecycle.dispose();
     } catch (err) {
       recordAgentCleanupFailure();

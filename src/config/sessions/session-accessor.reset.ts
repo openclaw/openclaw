@@ -13,6 +13,7 @@ import type { SessionLifecycleTimestamps } from "./lifecycle.types.js";
 import { createReplySessionInitializationRevision } from "./session-accessor.entry-mutation.js";
 import { resolveSessionEntryFromStore } from "./session-accessor.entry.js";
 import type {
+  SessionEntryLifecycleMutationResult,
   SessionEntryLifecycleUpsert,
   SessionResetBoundaryWrite,
 } from "./session-accessor.lifecycle-types.js";
@@ -44,6 +45,7 @@ import {
   SessionEntryLifecycleUpsertConflictError,
   SqliteSessionMutationConflictError,
 } from "./session-mutation-conflict-error.js";
+import { clearSessionPublicShare } from "./session-public-share.js";
 import { resolveReplySessionInitializationUpserts } from "./session-reset-entry.js";
 import type { ReplySessionInitializationUpsertDescriptor } from "./session-reset.types.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
@@ -354,6 +356,7 @@ export async function commitReplySessionInitialization(params: {
   let usedMemoryBackend = false;
   let writtenSource: AgentDatabaseExecutionFileIdentity | undefined;
   let committedSessionEntry = sessionEntry;
+  let lifecycleResult: SessionEntryLifecycleMutationResult | undefined;
   let beforeEntryMutationDone = false;
   const descriptor: ReplySessionInitializationUpsertDescriptor = {
     kind: "reply-initialization",
@@ -530,7 +533,7 @@ export async function commitReplySessionInitialization(params: {
           },
           async (operation) => {
             const assertCreationCurrent = bindCreation(operation);
-            await applySessionEntryLifecycleMutation(
+            lifecycleResult = await applySessionEntryLifecycleMutation(
               {
                 ...mutation,
                 commitGuard: () => {
@@ -559,7 +562,10 @@ export async function commitReplySessionInitialization(params: {
           },
         );
       } else {
-        await applySessionEntryLifecycleMutation(mutation, { ...captured, path: database.path });
+        lifecycleResult = await applySessionEntryLifecycleMutation(mutation, {
+          ...captured,
+          path: database.path,
+        });
       }
     };
     await measureDiagnosticsTimelineSpan("reply.session.commit.mutation", mutate);
@@ -587,6 +593,10 @@ export async function commitReplySessionInitialization(params: {
   }
   if (staleCommit !== undefined) {
     return createStaleReplySessionInitializationResult(staleCommit ?? undefined);
+  }
+  if (lifecycleResult?.publicShareRevokedKeys?.includes(sessionKey)) {
+    // Reply writes must consume the reset owner's committed revocation.
+    committedSessionEntry = clearSessionPublicShare(committedSessionEntry);
   }
   if (!usedMemoryBackend) {
     // Reply preparation shares ordinary writes' maintenance owner, never forced cleanup.

@@ -107,6 +107,54 @@ async function resolveGeneration(
   );
 }
 
+it("resolves an embedded model without cloning the admitted inventory", async () => {
+  const provider = "generation-live-catalog";
+  const modelId = "selected";
+  const models = new Map([
+    [
+      provider,
+      [modelId, "sibling"].map((id) =>
+        makeProviderModelFixture({
+          id,
+          provider,
+          api: "openai-completions",
+          baseUrl: "https://fixture.example.test/v1",
+        }),
+      ),
+    ],
+  ]);
+  const template = ModelRegistry.inMemory(AuthStorage.inMemory());
+  const { preparedModelRuntime } = generationFixture({
+    label: "live-catalog",
+    provider,
+    modelId,
+    createStores: (_, selected) => {
+      const authStorage = AuthStorage.inMemory();
+      return { authStorage, modelRegistry: template.fork(authStorage, models, selected) };
+    },
+  });
+  const clone = vi.spyOn(globalThis, "structuredClone");
+  try {
+    const { resolution } = await resolveTieredModel({
+      provider,
+      modelId,
+      agentDir: state.agentDir(),
+      config: preparedModelRuntime.config,
+      workspaceDir: state.workspaceDir,
+      preparedModelRuntime,
+    });
+    expect(resolution.model?.id).toBe(modelId);
+    expect(
+      clone.mock.calls.some(
+        ([value]) => Array.isArray(value) && value.some((row) => row?.id === "sibling"),
+      ),
+    ).toBe(false);
+    expect(resolution.modelRegistry.getAll().map((row) => row.id)).toEqual([modelId, "sibling"]);
+  } finally {
+    clone.mockRestore();
+  }
+});
+
 async function createExternalCodexGeneration() {
   const codexDir = path.join(state.home, ".codex");
   const payload = Buffer.from(

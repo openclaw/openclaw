@@ -197,7 +197,7 @@ test("ordinary fact changes keep warm wire rows across three real sockets", asyn
   await drain();
   await recap(key);
   await drain();
-  // A deletion of another session reaches the projection's ancestor invalidation hook.
+  expect(await readRetention()).toMatchObject({ entries: keys.length * 2 });
   await request(sockets[0]!, "sessions.delete", { key: keys[2] });
   await drain();
   await recap(key);
@@ -243,7 +243,7 @@ test("ordinary fact changes keep warm wire rows across three real sockets", asyn
       }
     }
   }
-  expect(await readRetention()).toMatchObject({ entries: keys.length * 2 });
+  expect(await readRetention()).toMatchObject({ entries: (keys.length - 1) * 2 });
   expect(onReset).not.toHaveBeenCalled();
   expect(reasons).toEqual(
     expect.arrayContaining([

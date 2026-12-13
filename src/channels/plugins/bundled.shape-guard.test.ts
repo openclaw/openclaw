@@ -82,11 +82,18 @@ function mockMetadata(
     scanDir?: string,
   ) => string | null = resolveAlphaDistExtensionEntry,
 ) {
+  const records = (params?: { scanDir?: string }) => {
+    const rootDir = params?.scanDir ? path.join(params.scanDir, "alpha") : undefined;
+    return Array.isArray(metadata)
+      ? metadata
+      : [metadata ?? alphaChannelMetadata({ includeSetup: true, rootDir })];
+  };
   mockRuntime({
-    listBundledChannelPluginMetadata: () =>
-      Array.isArray(metadata)
-        ? metadata
-        : [metadata ?? alphaChannelMetadata({ includeSetup: true })],
+    findBundledChannelPluginMetadata: (id: string, params?: { scanDir?: string }) =>
+      records(params).findLast(
+        (record) => record.manifest.id === id || record.manifest.channels?.includes(id),
+      ),
+    listBundledChannelPluginMetadata: records,
     resolveBundledChannelGeneratedPath,
   });
 }

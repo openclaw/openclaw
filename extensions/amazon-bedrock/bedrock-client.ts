@@ -33,7 +33,6 @@ export async function createBedrockStreamClient(
       credentialDefaultProvider: () => async () => {
         throw new Error("AWS credentials are unavailable to a Converse proxy transport");
       },
-      maxAttempts: 1,
       requestHandler: {
         async handle(request: HttpRequest) {
           const result = await proxy.send(
@@ -62,7 +61,7 @@ export async function createBedrockStreamClient(
     const useExplicitEndpoint = !endpointRegion || (!requestRegion && !hasConfiguredProfile);
 
     // Only pin standard AWS Bedrock runtime endpoints when no region/profile is configured.
-    // This preserves custom endpoints (VPC/proxy) from #3402 without forcing built-in
+    // This preserves custom endpoints (VPC/proxy) without forcing built-in
     // catalog defaults such as us-east-1 to override AWS_REGION/AWS_PROFILE.
     if (useExplicitEndpoint) {
       config.endpoint = model.baseUrl;
@@ -89,7 +88,8 @@ export async function createBedrockStreamClient(
       config.requestHandler = new NodeHttpHandler();
     }
   }
-  return new BedrockRuntimeClient(config);
+  // The failover controller owns retries; SDK retries hide physical attempts from its budget.
+  return new BedrockRuntimeClient({ ...config, maxAttempts: 1 });
 }
 
 function getBedrockModelArnRegion(modelId: string): string | undefined {

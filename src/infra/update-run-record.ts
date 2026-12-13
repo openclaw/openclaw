@@ -129,6 +129,7 @@ export function toPublicUpdateRun(record: UpdateRunRecord): PublicUpdateRunRecor
   delete origin.packageStage;
   delete origin.packageRelease;
   delete origin.gitActivation;
+  delete origin.releaseAdmission;
   // The wire driver is closed: recorded boot namespaces stay local.
   if (origin.driver) {
     origin.driver = toUpdateRunDriver(origin.driver);
@@ -220,9 +221,12 @@ export function finishUpdateRunRecord(
   // Terminal runs cannot retain live steps after their lifecycle closes.
   for (const step of record.steps) {
     if (step.step === record.phase || step.status === "in_progress") {
+      // A phase its writer already ended (the launcher's measured restart) keeps that end.
+      if (step.status === "in_progress" || step.endedAtMs === undefined) {
+        step.endedAtMs = now;
+      }
       step.status =
         result.status === "failed" || result.status === "skipped" ? result.status : "completed";
-      step.endedAtMs = now;
     }
   }
   record.status = result.status;

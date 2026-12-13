@@ -186,7 +186,7 @@ function formatNarrativeDate(epochMs: number, timezone?: string): string {
     // Always include the timezone abbreviation so the reader knows which
     // timezone the timestamp refers to.  Without this, users who haven't
     // configured a timezone see bare times that look local but are actually
-    // UTC, causing confusion (see #65027).
+    // UTC, causing confusion.
     timeZoneName: "short",
   };
   return new Intl.DateTimeFormat("en-US", opts).format(new Date(epochMs));

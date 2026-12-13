@@ -27,7 +27,6 @@ import {
   getStateRuntimeSchemaAdmission,
   getStateSchemaVersionAdmission,
   adoptPeerPublishedStateSchemaVersion,
-  publishStateSchemaVersionAdmission,
 } from "./openclaw-state-db-admission.js";
 import {
   CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION,
@@ -77,6 +76,7 @@ import { stateWorkerDiskMigrations } from "./openclaw-state-db-schema-v38-reposi
 import { stateWorkerRetentionMigration } from "./openclaw-state-db-schema-v39-worker-retention.js";
 import { stateWorkerProvisionSourceMigration } from "./openclaw-state-db-schema-v40-worker-provision-source.js";
 import { stateApprovalProfileMigration } from "./openclaw-state-db-schema-v41-approval-profile.js";
+import { stateWorkerLossRecoveryMigration } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
 import {
   assertSupportedStateSchemaVersion,
   readStateSchemaContentVersion,
@@ -240,7 +240,7 @@ export function assertOpenClawStateDatabaseForMaintenance(
   );
   const contentVersion =
     options.schemaVersions?.contentVersion ?? readStateSchemaContentVersion(database);
-  if (contentVersion !== OPENCLAW_STATE_SCHEMA_VERSION) {
+  if (contentVersion < OPENCLAW_STATE_SCHEMA_VERSION) {
     throw new SqliteSchemaMismatchError(
       `OpenClaw state database ${options.pathname} uses schema version ${userVersion}; run openclaw doctor --fix before compacting it.`,
     );
@@ -320,19 +320,15 @@ export function markCurrentStateSchemaVersion(
   db: DatabaseSync,
   options: { createMetadataIfMissing?: boolean } = {},
 ): void {
+  if (readStateSchemaContentVersion(db) > OPENCLAW_STATE_SCHEMA_VERSION) {
+    return;
+  }
   // Pre-v2 databases can legitimately predate the audit table. Leave their
   // version untouched so normal open can create the complete v2 schema first.
   if (!tableExists(db, "audit_events")) {
     return;
   }
   const version = resolveStateSchemaVersionToPublish(db);
-  if (readSqliteUserVersion(db) !== version) {
-    db.exec(`PRAGMA user_version = ${version};`);
-  }
-  publishStateSchemaVersionAdmission(db, {
-    userVersion: version,
-    contentVersion: OPENCLAW_STATE_SCHEMA_VERSION,
-  });
   if (
     tableExists(db, "schema_meta") &&
     ["meta_key", "schema_version", "updated_at"].every((column) =>
@@ -340,6 +336,7 @@ export function markCurrentStateSchemaVersion(
     )
   ) {
     const now = Date.now();
+    const appVersion = version === OPENCLAW_STATE_SCHEMA_VERSION ? VERSION : null;
     if (options.createMetadataIfMissing) {
       // Recognized pre-metadata schemas may acquire the global owner row during
       // doctor migration. Conflicting existing ownership is preserved so the
@@ -347,17 +344,18 @@ export function markCurrentStateSchemaVersion(
       db.prepare(
         `INSERT INTO schema_meta (
            meta_key, role, schema_version, agent_id, app_version, created_at, updated_at
-         ) VALUES ('primary', 'global', ?, NULL, NULL, ?, ?)
+         ) VALUES ('primary', 'global', ?, NULL, ?, ?, ?)
          ON CONFLICT(meta_key) DO UPDATE SET
            schema_version = excluded.schema_version,
+           app_version = COALESCE(excluded.app_version, schema_meta.app_version),
            updated_at = excluded.updated_at
          WHERE schema_meta.schema_version IS NOT excluded.schema_version`,
-      ).run(version, now, now);
+      ).run(version, appVersion, now, now);
       return;
     }
     db.prepare(
-      "UPDATE schema_meta SET schema_version = ?, updated_at = ? WHERE meta_key = 'primary' AND schema_version IS NOT ?",
-    ).run(version, now, version);
+      "UPDATE schema_meta SET schema_version = ?, app_version = COALESCE(?, app_version), updated_at = ? WHERE meta_key = 'primary' AND schema_version IS NOT ?",
+    ).run(version, appVersion, now, version);
   }
 }
 
@@ -542,6 +540,7 @@ export const versionedStateMigrations = [
   stateWorkerRetentionMigration,
   stateWorkerProvisionSourceMigration,
   stateApprovalProfileMigration,
+  stateWorkerLossRecoveryMigration,
 ] as const;
 
 /** Recent version migrations own only their tables; Doctor owns unrelated historical repair. */
@@ -570,6 +569,7 @@ export function migrateBoundedStateSchema(
     stateWorkerRetentionMigration,
     stateWorkerProvisionSourceMigration,
     stateApprovalProfileMigration,
+    stateWorkerLossRecoveryMigration,
   ];
   const pending = migrations.filter(({ version }) => version > previousVersion);
   // An undeclared destination keeps the legacy full runner and full-backup requirement.
@@ -690,15 +690,11 @@ export function runStateSchemaMigrationTransaction<T>(
 }
 
 export function writeCurrentStateSchemaMetadata(db: DatabaseSync, now: number): void {
+  if (readStateSchemaContentVersion(db) > OPENCLAW_STATE_SCHEMA_VERSION) {
+    return;
+  }
   const kysely = getNodeSqliteKysely<Pick<DB, "schema_meta">>(db);
   const schemaVersion = resolveStateSchemaVersionToPublish(db);
-  if (readSqliteUserVersion(db) !== schemaVersion) {
-    db.exec(`PRAGMA user_version = ${schemaVersion};`);
-  }
-  publishStateSchemaVersionAdmission(db, {
-    userVersion: schemaVersion,
-    contentVersion: OPENCLAW_STATE_SCHEMA_VERSION,
-  });
   executeSqliteQuerySync(
     db,
     kysely

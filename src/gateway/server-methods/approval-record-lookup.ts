@@ -8,10 +8,16 @@ import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/i
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ChannelApprovalKind } from "../../infra/approval-types.js";
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
+import {
+  canResolveParticipationExecApproval,
+  participationApprovalTurnActor,
+} from "../exec-approval-participation.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE } from "../method-scopes.js";
+import { canAccessOperatorApproval } from "../operator-approval-authorization.js";
 import type { OperatorApprovalRecord } from "../operator-approval-store.types.js";
 import { operatorSessionCap, resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
 import { prepareSessionCreatorProfile } from "../session-creator.js";
+import { readSessionMemberFacts } from "../session-member-profile.js";
 import { resolveSessionEventAgentScope } from "../session-request-agent.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
 import type {
@@ -127,7 +133,7 @@ export function canAccessApprovalSession(params: ApprovalSessionAccessParams): b
   }
   const isMember = params.prepared
     ? params.prepared.sharing.roleForTarget(target) === "member"
-    : facts?.membership.has(profileId) === true;
+    : readSessionMemberFacts(profileId, facts).present;
   return (
     !isMember ||
     Boolean(
@@ -258,13 +264,30 @@ export function readOperatorApprovalRequestSource(
   return { ...record.source, requestedByProfileId: record.requester.profileId };
 }
 
+export function bindApprovalReviewerDeviceIds<TPayload>(params: {
+  record: ExecApprovalRecord<TPayload>;
+  deviceIds?: readonly string[] | null;
+}): void {
+  const deviceIds = normalizeUniqueTrimmedStringList(params.deviceIds);
+  if (deviceIds.length > 0) {
+    params.record.approvalReviewerDeviceIds = deviceIds;
+  }
+}
+
 export function isApprovalRecordVisibleToClient<TPayload>(params: {
   record: ExecApprovalRecord<TPayload>;
   client: GatewayClient | null;
   cfg?: OpenClawConfig;
   prepared?: Parameters<typeof canAccessApprovalSession>[0]["prepared"];
   sessionAccess?: Awaited<ReturnType<typeof prepareApprovalSessionAccess>>;
+  resolving?: boolean;
 }): boolean {
+  if (params.resolving) {
+    const participation = canResolveParticipationExecApproval(params.record, params.client);
+    if (participation !== undefined) {
+      return participation;
+    }
+  }
   const scopes = params.client?.connect.scopes ?? [];
   if (scopes.includes(ADMIN_SCOPE)) {
     return true;
@@ -300,6 +323,15 @@ export function isApprovalRecordVisibleToClient<TPayload>(params: {
   if (requestedByDeviceId) {
     return requestedByDeviceId === clientDeviceId;
   }
+  if (
+    !params.resolving &&
+    canAccessOperatorApproval({
+      client: params.client,
+      binding: { reviewerDeviceIds: params.record.approvalReviewerDeviceIds },
+    })
+  ) {
+    return true;
+  }
   const requestedByConnId = normalizeNullableString(params.record.requestedByConnId);
   if (requestedByConnId) {
     return requestedByConnId === normalizeNullableString(params.client?.connId);
@@ -319,6 +351,7 @@ export async function listVisiblePendingApprovalRequests<TPayload>(params: {
   Array<{
     approvalKind?: ChannelApprovalKind;
     id: string;
+    canDecide?: boolean;
     request: TPayload;
     createdAtMs: number;
     expiresAtMs: number;
@@ -337,15 +370,21 @@ export async function listVisiblePendingApprovalRequests<TPayload>(params: {
     .filter(
       (record) =>
         !params.client?.invalidated &&
-        isApprovalRecordVisibleToClient({
-          record,
-          client: params.client ?? null,
-          ...(cfg ? { cfg } : {}),
-          sessionAccess,
-        }),
+        (canResolveParticipationExecApproval(record, params.client) ??
+          isApprovalRecordVisibleToClient({
+            record,
+            client: params.client ?? null,
+            ...(cfg ? { cfg } : {}),
+            sessionAccess,
+          })),
     )
-    .map(({ id, request, createdAtMs, expiresAtMs }) => {
-      const approval = { id, request, createdAtMs, expiresAtMs };
+    .map((record) => {
+      const { id, request, createdAtMs, expiresAtMs } = record;
+      const turnActor = participationApprovalTurnActor(record);
+      const approval = Object.assign(
+        { id, request: turnActor ? { ...request, turnActor } : request, createdAtMs, expiresAtMs },
+        record.participation ? { canDecide: true } : {},
+      );
       return params.approvalKind
         ? Object.assign(approval, { approvalKind: params.approvalKind })
         : approval;
@@ -362,6 +401,7 @@ async function resolveApprovalRecordForState<TPayload>(
     getCfg?: () => OpenClawConfig;
     exposeAmbiguousPrefixError?: boolean;
     recordFilter?: (record: ExecApprovalRecord<TPayload>) => boolean | Promise<boolean>;
+    resolving?: boolean;
   },
   expectedState: "pending" | "resolved",
 ): Promise<ApprovalRecordLookupResult<TPayload>> {
@@ -390,6 +430,7 @@ async function resolveApprovalRecordForState<TPayload>(
         client: params.client ?? null,
         ...(cfg ? { cfg } : {}),
         sessionAccess,
+        resolving: params.resolving,
       }) &&
       ((await params.recordFilter?.(record)) ?? true)
     );

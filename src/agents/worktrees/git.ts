@@ -1,3 +1,4 @@
+import buffer from "node:buffer";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -346,12 +347,16 @@ export async function requireGitPath(
   );
 }
 
+/** Required bytes are data, so repository size alone never fails the read; explicit caps still apply. */
 export async function requireGitBuffer(
   cwd: string,
   args: string[],
   options: Parameters<typeof runGitBuffered>[2] = {},
 ): Promise<Buffer> {
-  const result = await runGitBuffered(cwd, args, options);
+  const result = await runGitBuffered(cwd, args, {
+    maxOutputBytes: { stdout: buffer.constants.MAX_LENGTH },
+    ...options,
+  });
   if (result.termination !== "exit" || result.code !== 0) {
     throw createGitCommandError(`git ${args.join(" ")}`, result);
   }

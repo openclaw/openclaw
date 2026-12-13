@@ -86,6 +86,30 @@ struct ChatCatalogProjectionTests {
         #expect(model.effectiveThinkingLevelForSend("high") == "high")
     }
 
+    @Test func `effort control is offered only when the model has levels or speed options`() throws {
+        let plain = try self.viewModel(#"{"id":"choice","name":"Choice","provider":"fixture"}"#)
+        plain.syncThinkingLevelOptions()
+        #expect(!plain.composerOffersEffortChoices)
+        let levels = try self.viewModel(
+            #"{"id":"choice","name":"Choice","provider":"fixture","thinkingLevels":[{"id":"low","label":"low"},{"id":"high","label":"high"}]}"#)
+        levels.syncThinkingLevelOptions()
+        #expect(levels.composerOffersEffortChoices)
+        let speedOnly = try self
+            .viewModel(#"{"id":"choice","name":"Choice","provider":"fixture","supportsFastMode":true}"#)
+        speedOnly.syncThinkingLevelOptions()
+        #expect(!speedOnly.showsThinkingPicker)
+        #expect(speedOnly.composerOffersEffortChoices)
+    }
+
+    @Test func `effort controls stay open while a reply runs`() throws {
+        let model = try self.viewModel(#"{"id":"choice","name":"Choice","provider":"fixture"}"#)
+        #expect(model.composerPhoneEffortLockReason == nil)
+        model.pendingRuns.insert("r")
+        #expect(model.pendingRunCount == 1)
+        #expect(model.composerPhoneEffortLockReason == nil)
+        #expect(!model.composerModelChoicesLocked)
+    }
+
     @Test func `unknown availability stays selectable without refusal guidance`() throws {
         let model = try self.viewModel(#"{"id":"choice","name":"Choice","provider":"fixture"}"#)
         model.modelAvailabilityIsSessionScoped = true
@@ -152,12 +176,14 @@ struct ChatCatalogProjectionTests {
         #expect(request.params["includeDetails"]?.value as? Bool == true)
     }
 
-    @Test func `failed catalog refresh preserves supplied rows without a picker warning`() throws {
+    @Test func `failed catalog refresh preserves supplied rows without a picker warning`() async throws {
         let catalog = try OpenClawChatGatewayPayloadCodec.decodeModelCatalog(Data(
             #"{"models":[{"id":"choice","name":"Choice","provider":"fixture"}],"refreshFailed":true}"#.utf8))
         #expect(catalog.refreshFailed)
         #expect(catalog.choices.map(\.selectionID) == ["fixture/choice"])
-        #expect(catalog.message == nil)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: CatalogProjectionTransport(catalog: catalog))
+        await model.fetchModels()
+        #expect(model.modelCatalogMessage == nil)
     }
 
     @Test(arguments: [false, true])
@@ -178,7 +204,7 @@ struct ChatCatalogProjectionTests {
         await model.fetchModels()
 
         #expect(model.modelSelectionID == OpenClawChatViewModel.defaultModelSelectionID)
-        #expect(model.isSelectedModel(OpenClawChatViewModel.defaultModelSelectionID))
+        #expect(model.canonicalModelSelectionID == OpenClawChatViewModel.defaultModelSelectionID)
         #expect(model.composerInlineModelLabel == (hasDefault ? "Allowed" : "Default"))
         #expect(model.selectedModelChoice(for: model.sessions.first)?
             .selectionID == (hasDefault ? "fixture/allowed" : nil))

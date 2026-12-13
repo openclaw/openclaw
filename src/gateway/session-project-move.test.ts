@@ -18,6 +18,7 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   loadSessionEntryReadOnly,
+  readLatestSessionTranscriptReport,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -34,6 +35,30 @@ import { moveSessionIntoProject } from "./session-project-move.js";
 import { listCarryCheckouts, type CarrySource } from "./session-workspace-carry.js";
 
 const commit = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit"];
+
+it.each([
+  [{ session: { mainKey: "home" } }, "agent:qa:home"],
+  [{ session: { mainKey: "home" } }, "main"],
+  [{ session: { scope: "global" } }, "global"],
+] as const)(
+  "refuses a retained model move before yielding Home (%s, %s)",
+  async (cfg, sessionKey) => {
+    const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+    const caller = { agentId: "qa", sessionKey };
+    await withPluginRuntimeGatewayRequestScope(
+      { context, resolveGatewayContext: () => context, isWebchatConnect: () => false },
+      () =>
+        withGatewayToolCallerIdentity(caller, () =>
+          expect(
+            createSessionProjectTool({ sessionId: "fixture" }).execute("retained-move", {
+              action: "move",
+              projectId: "fixture",
+            }),
+          ).rejects.toThrow("Home"),
+        ),
+    );
+  },
+);
 
 it("refuses an SSH sandbox move before changing the stored conversation", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -70,7 +95,7 @@ it("refuses an SSH sandbox move before changing the stored conversation", async 
         session: target,
         carrySource: { kind: "host", workspaceDir: state.workspaceDir },
         projectId: project.id,
-        requester: undefined,
+        requester: { kind: "internal" },
         assertCurrent() {},
       }),
     ).rejects.toThrow("Docker or Podman");
@@ -224,7 +249,7 @@ it.each([
           carrySource: source,
           projectId,
           checkout: "work",
-          requester: { profileId: undefined, scopes: [requesterScope] },
+          requester: { kind: "operator", scopes: [requesterScope] },
           assertCurrent() {},
         });
 
@@ -277,21 +302,26 @@ it.each([
                 withOperatorToolGatewayAuthority(
                   { scopes: ["operator.admin"], operatorRoleActor: { kind: "system" } },
                   () =>
-                    withGatewayToolCallerIdentity(target, () =>
-                      withSessionControllerOwner(operation, async () => {
-                        const result = await createSessionProjectTool({
-                          sandbox,
-                          sessionId: "carry",
-                          runId,
-                          senderIsOwner: true,
-                          onYield: () => operation.completeWithAfterClearBarrier(settled.promise),
-                        }).execute("move-project", {
-                          action: "move",
-                          projectId: unavailableProject ? "unregistered" : project.id,
-                          checkout: "work",
-                        });
-                        expect(result.details).toMatchObject({ status: "started" });
-                      }),
+                    withGatewayToolCallerIdentity(
+                      {
+                        ...target,
+                        sessionEventToolsAllow: ["read", "session_project"],
+                        sessionEventDelivery: false,
+                      },
+                      () =>
+                        withSessionControllerOwner(operation, async () => {
+                          const result = await createSessionProjectTool({
+                            sandbox,
+                            sessionId: "carry",
+                            runId,
+                            onYield: () => operation.completeWithAfterClearBarrier(settled.promise),
+                          }).execute("move-project", {
+                            action: "move",
+                            projectId: unavailableProject ? "unregistered" : project.id,
+                            checkout: "work",
+                          });
+                          expect(result.details).toMatchObject({ status: "started" });
+                        }),
                     ),
                 ),
             );
@@ -299,9 +329,14 @@ it.each([
             settled.resolve();
             const message = await resumed.promise;
             const completed = enqueue.mock.calls[0]?.[1].completedToolCall;
+            // The resume follows the move but keeps the initiating turn's ceilings.
+            expect(enqueue.mock.calls[0]?.[1].expectedTarget).toMatchObject({
+              toolsAllow: ["read", "session_project"],
+              deliver: false,
+            });
             if (unavailableProject) {
               expect(message).toContain("Project unregistered is not available to you");
-              expect(message).not.toContain("Moved this conversation");
+              expect(message).not.toContain('"status":"moved"');
               expect(completed).toBeUndefined();
               expect(loadSessionEntryReadOnly(target)?.sessionRoot).toBe(state.workspaceDir);
               return;
@@ -348,6 +383,18 @@ it.each([
           priorWorkspace: { worktreeId: worktree.id, workspaceDir: state.workspaceDir },
         });
         expect(loadSessionEntryReadOnly(target)?.pendingWorktree).toBeUndefined();
+        expect(
+          await readLatestSessionTranscriptReport({ ...target, sessionId: "carry" }, [
+            "openclaw.project-move",
+          ]),
+        ).toEqual({
+          ok: true,
+          value: {
+            customType: "openclaw.project-move",
+            content: "Moved to the carry project",
+            details: { projectName: "carry" },
+          },
+        });
         expect(await requireGit(worktree.path, ["rev-parse", "HEAD"])).toBe(carriedCommit);
         // In a sandbox the clone's own filter runs there, as the agent; never on the host.
         for (const marker of where === "host" ? markers : markers.slice(1)) {

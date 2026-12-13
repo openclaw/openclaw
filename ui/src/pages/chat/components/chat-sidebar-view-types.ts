@@ -2,7 +2,7 @@ import type { ImageLightboxItem } from "../../../components/image-lightbox.types
 import type { SessionLinkTarget } from "../../../components/markdown-session-links.ts";
 import type { EmbedSandboxMode } from "../../../lib/chat/canvas-embed-policy.ts";
 import type { SolidBridgeElement } from "../../../lib/solid-bridge.ts";
-import type { createSessionWorkspaceProps } from "./chat-session-workspace.ts";
+import type { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 import type {
   MobileFileBack,
   ImageSidebarContent,

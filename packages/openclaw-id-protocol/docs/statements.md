@@ -230,7 +230,7 @@ nothing else. There are no certificate chains and no list of revoked keys.
 Device keys are per claw origin, so the same browser holds a different D and W at each claw;
 removing "a device" applies to the claw it is removed from.
 
-The Control UI says this before it signs: "Your devices" (account menu) shows who approved each
+The Control UI says this before it signs: "Signed-in devices" (account menu) shows who approved each
 device and names the devices that will lose access with the one being revoked. A removed device
 can come back only with the recovery kit or a fresh approval from a current owner device. This
 browser cannot revoke itself from the Control UI.

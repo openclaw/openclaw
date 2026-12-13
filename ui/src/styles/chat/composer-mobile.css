@@ -3,6 +3,24 @@
   display: contents;
 }
 
+/* Keep the sheet header in view while its app or resource list scrolls. */
+.agent-chat__capability-menu-panel[data-picker-phone-sheet] {
+  .agent-chat__capability-menu-body {
+    height: auto;
+    flex-shrink: 1;
+  }
+
+  .agent-chat__capability-menu-header {
+    padding-inline-end: var(--menu-item-height);
+  }
+
+  .oc-menu-item__label {
+    max-width: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 /* Native mobile presentation is supplied by the pane, independently of width. */
 .agent-chat__composer-shell[data-mobile-composer="true"] {
   --chat-composer-bottom-gap: 10px;
@@ -106,8 +124,6 @@
     align-items: center;
     gap: 0 2px;
     padding: 7px 8px;
-    /* The footer is display: contents here; the surface owns physical-right clearance. */
-    padding-right: calc(8px + var(--chat-composer-keyboard-clearance, 0px));
     border-radius: calc(28px * var(--openclaw-corner-radius-scale));
   }
 

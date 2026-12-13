@@ -12,7 +12,7 @@ const FAILED_DISCOVERY_RETRY_MAX_MS = 30 * 60_000;
 const MODEL_CATALOG_FOREGROUND_WAIT_MS = 5_000;
 // A picker read relists a live listing once it is this old and its response cache has expired, so
 // a newly launched provider model appears without a restart. The floor keeps short HTTP cache TTLs
-// from renewing inventory on almost every read (#167008); a longer TTL still wins (#168050), so the
+// from renewing inventory on almost every read; a longer TTL still wins, so the
 // relist never re-stamps a cached response as fresh.
 const LIVE_LISTING_MIN_AGE_MS = 15 * 60_000;
 

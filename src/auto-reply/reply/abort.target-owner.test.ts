@@ -77,7 +77,7 @@ const sessionKey = "agent:main:slack:group:g12345678";
 beforeAll(() => dirs.setup());
 afterAll(() => dirs.cleanup());
 afterEach(() => {
-  clearSessionQueues([sessionKey]);
+  clearSessionQueues([sessionKey], "reset");
   resetSessionControllerStateForTest();
   clearRuntimeConfigSnapshot();
 });
@@ -125,6 +125,7 @@ async function setupStop(createEntry = true) {
     directives: parseInlineSessionDirectives(""),
     elevated: { enabled: false, allowed: false, failures: [] },
     sessionKey: ctx.SessionKey ?? "",
+    runtimePolicySessionKey: ctx.SessionKey ?? "",
     sessionStore: createEntry ? { [sessionKey]: entry } : {},
     storePath,
     workspaceDir: root,
@@ -259,6 +260,14 @@ it.each(["idle", "leased", "replaced"] as const)(
     }
   },
 );
+
+it("replies that nothing was running when /stop finds an idle session", async () => {
+  const state = await setupStop();
+  expect(await handleStopCommand(state.params, true)).toMatchObject({
+    shouldContinue: false,
+    reply: { text: "⚙️ Nothing was running." },
+  });
+});
 
 describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) => {
   type CurrentCheck = NonNullable<HandleCommandsParams["opts"]>["isCommandTargetCurrent"];
@@ -792,10 +801,18 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
             ));
         expect.soft(operation.abortSignal.aborted).toBe(ownsActiveRun);
         expect.soft(getExistingFollowupQueue(globalKey)?.items).toEqual([followups[1]]);
+        // The Stop withdraws this agent's queued follow-up whether or not it owns the active run.
         expect(result).toMatchObject(
           pathKind === "fast"
-            ? { handled: true, aborted: ownsActiveRun }
-            : { shouldContinue: false, reply: { text: "⚙️ Agent was aborted." } },
+            ? { handled: true, aborted: ownsActiveRun, queuedCancelled: 1 }
+            : {
+                shouldContinue: false,
+                reply: {
+                  text: ownsActiveRun
+                    ? "⚙️ Agent was aborted. Cancelled 1 queued message."
+                    : "⚙️ Cancelled 1 queued message.",
+                },
+              },
         );
         expect(loadSessionEntry(scope)).toMatchObject({
           sessionId: state.entry.sessionId,
@@ -804,7 +821,7 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
         expect(loadSessionEntry(otherScope)?.abortedLastRun).not.toBe(true);
       } finally {
         operation.complete();
-        clearSessionQueues([globalKey]);
+        clearSessionQueues([globalKey], "reset");
       }
     },
   );

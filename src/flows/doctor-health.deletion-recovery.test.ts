@@ -3,9 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { prepareDoctorDatabasePreflight } from "../commands/doctor-database-preflight.js";
+import * as nocow from "../commands/doctor-sqlite-nocow.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import { createLegacyDatabaseFixture } from "../infra/state-migrations.media-persistence.test-support.js";
+import {
+  createEvent,
+  createLegacyDatabaseFixture,
+} from "../infra/state-migrations.media-persistence.test-support.js";
 import { readAgentDeletionRecoveryHolds } from "../state/agent-deletion-journal-recovery.kernel.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
@@ -145,4 +149,64 @@ it("keeps a newly quarantined pending deletion out of update reclamation", async
       expect(fs.statSync(agentPath).ino).toBe(inode);
     },
   );
+});
+
+it("retries deferred missing-history ownership once config flow saves the migrated roster", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const event = createEvent({
+      id: "kept",
+      parentId: null,
+      timestamp: 1000,
+      message: { role: "user", content: "kept" },
+    });
+    const mainPath = createLegacyDatabaseFixture({
+      env: state.env,
+      eventsBySession: { kept: [event] },
+      schemaVersion: 19,
+    });
+    execState("DROP TABLE agent_deletion_journal", state.env);
+    closeOpenClawStateDatabaseForTest();
+    // The legacy roster is invalid until Doctor's own config flow saves its migration.
+    await state.writeConfig({ agents: { list: [{ id: "main", default: true }] } });
+    const after: OpenClawConfig = { agents: { entries: { main: {} } } };
+    mocks.config.mockReturnValue(after);
+    fs.writeFileSync(state.path("package.json"), '{"name":"openclaw"}');
+    mocks.packageRoot.mockReturnValue(state.root);
+    mocks.runContributions.mockReset();
+    mocks.emulateNativeInstall = false;
+    const configFlow = await import("../commands/doctor-config-flow.js");
+    const migrateConfig = configFlow.loadAndMaybeMigrateDoctorConfig;
+    const loadConfig = vi
+      .spyOn(configFlow, "loadAndMaybeMigrateDoctorConfig")
+      .mockImplementation(async (params) => {
+        await state.writeConfig(after);
+        return await migrateConfig(params);
+      });
+    const inspectNoCow = vi.spyOn(nocow, "inspectDoctorSqliteNoCow");
+    const runtime = createDoctorRuntime();
+    try {
+      await runDoctorHealthFlow(runtime, repairOptions);
+
+      expect(runtime.exit).not.toHaveBeenCalled();
+      const output = runtime.log.mock.calls.flat().join("\n");
+      expect(output).toContain("Reconstructed the missing agent deletion journal");
+      expect(output).not.toContain("ownership configuration could not be verified");
+      expect(readAgentDeletionRecoveryHolds(openOpenClawStateDatabase({ env: state.env }))).toEqual(
+        [],
+      );
+      {
+        using database = openNodeSqliteDatabase(mainPath, { readOnly: true });
+        expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(
+          OPENCLAW_AGENT_SCHEMA_VERSION,
+        );
+      }
+      // The restored store was unverified when the deferred pass inspected NOCOW.
+      expect(inspectNoCow.mock.calls.flatMap(([paths]) => paths)).toContain(mainPath);
+    } finally {
+      loadConfig.mockRestore();
+      inspectNoCow.mockRestore();
+      mocks.emulateNativeInstall = true;
+      closeOpenClawStateDatabaseForTest();
+    }
+  });
 });

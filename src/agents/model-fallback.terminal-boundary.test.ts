@@ -10,14 +10,18 @@ import {
   encodeSessionTranscriptWorkerError,
   sessionHistoryCleanupError,
 } from "../config/sessions/session-history-worker-errors.js";
-import { SqliteTranscriptMutationConflictError } from "../config/sessions/session-mutation-conflict-error.js";
+import {
+  SessionEntryLifecycleUpsertConflictError,
+  SqliteSessionMutationConflictError,
+  SqliteTranscriptMutationConflictError,
+} from "../config/sessions/session-mutation-conflict-error.js";
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence-error.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
 import { createSuiteLogPathTracker } from "../logging/log-test-helpers.js";
-import { resetLogger, setLoggerOverride } from "../logging/logger.js";
-import { testApi as loggerTestApi } from "../logging/logger.test-support.js";
+import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { createError, identifyError } from "../state/openclaw-state-worker-error-identity.js";
 import { WorkerNodeLostError } from "../worker/worker-node-loss.js";
 import {
   AgentRunTerminalOutcomeError,
@@ -209,6 +213,32 @@ it.each([
     expect(resolveModelFallbackError(error)).toEqual({ kind: "terminal", error });
   }
   await expectTerminalStop(error);
+});
+
+it.each(
+  [SqliteSessionMutationConflictError, SessionEntryLifecycleUpsertConflictError].map(
+    (Conflict) => ({ name: Conflict.name, Conflict }),
+  ),
+)("does not replay transported $name through generated wrappers", async ({ Conflict }) => {
+  const providerFailure = () => new FailoverError("provider overloaded", { reason: "overloaded" });
+  const wrappers = [
+    (cause: unknown) => new Error("503 overloaded", { cause }),
+    (error: unknown) => ({ error }),
+    (error: unknown) => new AggregateError([providerFailure(), error], "worker cleanup failed"),
+    (error: unknown) => new AggregateError([error, providerFailure()], "worker cleanup failed"),
+  ];
+  const paths = [
+    [],
+    ...wrappers.map((wrap) => [wrap]),
+    ...wrappers.flatMap((first) => wrappers.map((second) => [first, second])),
+  ];
+  for (const path of paths) {
+    const conflict = new Conflict("fixture");
+    const transported = createError(
+      structuredClone({ ...identifyError(conflict), message: conflict.message }),
+    );
+    await expectTerminalStop(path.reduce<unknown>((error, wrap) => wrap(error), transported));
+  }
 });
 
 it("retains closed ownership when async disposal also fails", async () => {
@@ -421,7 +451,7 @@ describe("terminal fallback diagnostics", () => {
       await run(capture, warn);
     } finally {
       await capture.flush();
-      await loggerTestApi.flushFileLogQueueForTests();
+      await flushLogger();
       capture.cleanup();
       loggingState.rawConsole = previous;
       setLoggerOverride(null);
@@ -436,7 +466,7 @@ describe("terminal fallback diagnostics", () => {
         timeoutPhase: "provider",
         providerStarted: true,
       }),
-    createAgentRunDirectAbortError,
+    () => createAgentRunDirectAbortError("rpc"),
   ])("does not replay a terminal timeout or direct abort", async (make) => {
     await expectTerminalStop(make());
   });

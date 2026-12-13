@@ -105,9 +105,12 @@ it.each(profiles)("keeps installer fallback on scripts: %s", async (runnerProfil
   expect(commands.map(({ args }) => args[0])).toEqual(
     expect.arrayContaining(["format:check", "lint:docker-e2e", "lint:tmp:no-raw-http2-imports"]),
   );
+  expect(commands.filter(({ args }) => args.includes("--only=scripts:resource-safety"))).toEqual(
+    [],
+  );
 });
 
-it.each(profiles)("keeps full scripts and real type consumers: %s", async (runnerProfile) => {
+it.each(profiles)("selects script importers and real type consumers: %s", async (runnerProfile) => {
   const { write } = fixture();
   write(
     "scripts/consumer.ts",
@@ -130,8 +133,11 @@ it.each(profiles)("keeps full scripts and real type consumers: %s", async (runne
   const plan = await createChangedCiLintPlan(result, { runnerProfile });
   expect(plan).not.toBeNull();
   if (!plan) {
-    throw new Error("Expected full scripts lint with independent consumer selection");
+    throw new Error("Expected selected scripts lint with independent consumer selection");
   }
+  expect(
+    await createChangedCiLintPlan(detectChangedLanes([rootTest, "README.md"]), { runnerProfile }),
+  ).toEqual(plan);
   const selections = [
     plan.central,
     ...[...plan.core, ...plan.extensions].map(
@@ -140,12 +146,13 @@ it.each(profiles)("keeps full scripts and real type consumers: %s", async (runne
   ];
   expect(selections.flatMap(({ files }) => files).toSorted()).toEqual([
     "extensions/example/consumer.ts",
+    "scripts/consumer.ts",
     "src/consumer.ts",
     "ui/consumer.ts",
   ]);
   expect(plan.central.rootTestFiles).toEqual([rootTest]);
-  expect(plan.central.fullGroups).toEqual(["scripts"]);
-  expect(plan.central.groups).not.toContain("scripts");
+  expect(plan.central.fullGroups).toEqual([]);
+  expect(plan.central.groups).toContain("scripts");
   const commands = selections.flatMap(
     (lintSelection) =>
       createChangedCheckPlan(result, {
@@ -155,10 +162,69 @@ it.each(profiles)("keeps full scripts and real type consumers: %s", async (runne
       }).commands,
   );
   expect(commands.filter(({ args }) => args.includes("--only=scripts"))).toHaveLength(1);
-  expect(commands.find(({ args }) => args.includes("--only=scripts"))!.args).not.toContain(
+  expect(commands.find(({ args }) => args.includes("--only=scripts"))!.args).toContain(
     "--files-json",
   );
+  const resource = commands.filter(({ args }) => args.includes("--only=scripts:resource-safety"));
+  expect(resource).toHaveLength(1);
+  expect(resource[0]!.args).not.toContain("--files-json");
+  for (const row of [...plan.core, ...plan.extensions]) {
+    expect(
+      createChangedCheckPlan(result, {
+        lintOnly: true,
+        lintSelection: JSON.parse(row.lint_selection_json),
+      }).commands.some(({ args }) => args.includes("--only=scripts:resource-safety")),
+    ).toBe(false);
+  }
+  expect(commands.map(({ args }) => args[0])).toEqual(
+    expect.arrayContaining(["lint:docker-e2e", "lint:tmp:no-raw-http2-imports"]),
+  );
 });
+
+it("keeps root JavaScript and its consumers on selected lint without widening types", async () => {
+  const { write } = fixture();
+  const helper = "test/vitest/vitest.unit-fast-paths.mjs";
+  const consumer = "test/scripts/ci-scripts-only-lint.test.ts";
+  write(helper, "export const value = 1;\n");
+  write(
+    "src/utils.ts",
+    'import { value } from "../test/vitest/vitest.unit-fast-paths.mjs"; void value;\n',
+  );
+  write(consumer, 'import { value } from "../vitest/vitest.unit-fast-paths.mjs"; void value;\n');
+  const changed = detectChangedLanes([helper, "src/utils.ts"]);
+  expect(detectChangedLanes([helper]).lanes.testRoot).toBe(false);
+  const plan = await createChangedCiLintPlan(changed, { runnerProfile: "github" });
+  expect(plan).not.toBeNull();
+  if (!plan) {
+    throw new Error("Expected selected root JavaScript lint");
+  }
+  expect(plan.core).toHaveLength(1);
+  expect(plan.central.rootTestFiles).toEqual([consumer, helper]);
+  const commands = createChangedCheckPlan(changed, {
+    lintOnly: true,
+    lintSelection: plan.central,
+  }).commands;
+  const rootLint = commands.find(({ args }) => args[0] === "scripts/run-oxlint.mjs");
+  expect(rootLint?.args).toEqual(expect.arrayContaining([helper, consumer]));
+});
+
+it.each(["test/fixtures/options.json", "test/fixtures/options.yaml"])(
+  "retains full scripts for non-source input %s",
+  async (file) => {
+    const { write } = fixture();
+    write(file, "{}\n");
+    const result = detectChangedLanes([rootTest, file]);
+    const plan = await createChangedCiLintPlan(result, { runnerProfile: "github" });
+    expect(plan?.central.fullGroups).toEqual(["scripts"]);
+    const commands = createChangedCheckPlan(result, {
+      lintOnly: true,
+      lintSelection: plan!.central,
+    }).commands;
+    expect(commands.filter(({ args }) => args.includes("--only=scripts:resource-safety"))).toEqual(
+      [],
+    );
+  },
+);
 
 it.each([
   "package.json",
@@ -168,6 +234,9 @@ it.each([
   "unknown/input.ts",
   "src/deleted.ts",
   "extensions/example/deleted.ts",
+  "test/deleted.ts",
+  "test/deleted.mjs",
+  "test/contracts.d.ts",
 ])("retains full rejection for scripts mixed with %s", async (file) => {
   fixture();
   expect(

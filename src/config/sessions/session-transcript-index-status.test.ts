@@ -70,7 +70,7 @@ function seedCleanSession(db: DatabaseSync, sessionId: string) {
   db.prepare(`INSERT INTO session_transcript_active_events
     (session_id, active_position, event_seq, context_eligible) VALUES (?, 0, 0, 1)`).run(sessionId);
   db.prepare(`INSERT INTO session_transcript_index_state
-    (session_id, indexed_seq, updated_at) VALUES (?, 0, 1)`).run(sessionId);
+    (session_id, indexed_seq, active_event_count, updated_at) VALUES (?, 0, 1, 1)`).run(sessionId);
 }
 
 function expectStatus(
@@ -113,7 +113,7 @@ function settle(db: DatabaseSync) {
   throw new Error("Bounded projection maintenance did not finish");
 }
 
-it.each(["preflight", "sweep"] as const)(
+it.each(["preflight", "listPendingSessions", "sweep"] as const)(
   "%s leaves the writer lock free during both host grants and reads subsequent writes",
   (type) => {
     const { filename, db, other } = pairedDatabases("index-admission-");
@@ -141,10 +141,43 @@ it.each(["preflight", "sweep"] as const)(
     });
     const result = backend.execute({ type, input: undefined });
     expect(writable).toEqual([true, true]);
-    expect(result).toMatchObject({ sessionIds: ["arrived-during-admission"] });
+    expect(result).toMatchObject(
+      type === "preflight" ? { hasPending: true } : { sessionIds: ["arrived-during-admission"] },
+    );
     backend.assertSettled();
   },
 );
+
+it("settles search on newly confirmed work and rechecks a pending row cleared by a peer", async () => {
+  const { filename, db, other } = pairedDatabases("index-readiness-");
+  seedSessions(db, "s-");
+  db.exec(
+    "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id IN ('s-000', 's-299')",
+  );
+  const backend = bindSqliteWorkerBackend(undefined, {
+    database: db,
+    databasePath: filename,
+    admit() {},
+  });
+  const preflight = vi.fn(async () => {
+    const status = backend.execute({ type: "preflight", input: undefined });
+    if (!status || typeof status !== "object" || !("hasPending" in status)) {
+      throw new Error("Expected a preflight receipt");
+    }
+    return status;
+  });
+
+  expect(await drainTranscriptIndexStatus(preflight)).toMatchObject({ hasPending: true });
+  expect(preflight).toHaveBeenCalledTimes(1);
+  expectStatus(settle(db), ["s-000", "s-299"]);
+
+  other.exec("UPDATE session_transcript_index_state SET needs_rebuild = 0");
+  expect(await drainTranscriptIndexStatus(preflight)).toMatchObject({
+    hasPending: false,
+    hasMore: false,
+  });
+  backend.assertSettled();
+});
 
 it("yields contended maintenance without a transaction and reacquires admission on retry", () => {
   const { filename, db, other } = pairedDatabases("index-contention-");
@@ -157,7 +190,7 @@ it("yields contended maintenance without a transaction and reacquires admission 
   other.exec("BEGIN IMMEDIATE");
   try {
     expect(backend.execute({ type: "preflight", input: undefined })).toEqual({
-      sessionIds: [],
+      hasPending: false,
       hasMore: true,
       traversalComplete: false,
     });
@@ -167,7 +200,7 @@ it("yields contended maintenance without a transaction and reacquires admission 
   }
   expect(admit.mock.calls).toEqual([["transaction"], ["commit"]]);
   expect(backend.execute({ type: "preflight", input: undefined })).toMatchObject({
-    sessionIds: [],
+    hasPending: false,
     hasMore: false,
     traversalComplete: true,
   });
@@ -184,6 +217,23 @@ it("does not reconcile an empty transcript because of orphaned or another sessio
   expect(sessionTranscriptIndexNeedsReconcile(db, "empty")).toBe(false);
   expect(sessionTranscriptIndexNeedsReconcile(db, "missing")).toBe(false);
   expect(sessionTranscriptIndexNeedsReconcile(db, "other")).toBe(true);
+});
+
+it("queues invalid projection positions while leaving healthy, empty, and cold sessions alone", () => {
+  const db = createDatabase();
+  for (const sessionId of ["gap", "overflow", "healthy", "empty", "cold"]) {
+    seedCleanSession(db, sessionId);
+  }
+  db.exec(`UPDATE session_transcript_index_state SET active_event_count = 0 WHERE session_id = 'overflow';
+    DELETE FROM session_transcript_active_events WHERE session_id IN ('gap', 'cold');
+    DELETE FROM transcript_events WHERE session_id = 'empty';`);
+  db.prepare(`INSERT INTO session_transcript_cold_archives
+    (session_id, generation, archive_name, archive_sha256, event_count, raw_bytes,
+     archive_bytes, last_seq, archived_at, storage)
+    VALUES ('cold', 'g', 'cold.zst', ?, 1, 0, 0, 0, 0, 'file')`).run("0".repeat(64));
+
+  expect(sessionTranscriptIndexNeedsReconcile(db, "gap")).toBe(false);
+  expect(maintain(db).sessionIds).toEqual(["gap", "overflow"]);
 });
 
 it("bounds admission and detects writes behind its cursor without starving later sessions", () => {
@@ -220,6 +270,25 @@ it("bounds admission and detects writes behind its cursor without starving later
   const pending = settle(db);
   expect(pending).toMatchObject({ hasMore: false, traversalComplete: true });
   expect(pending.sessionIds).toHaveLength(300);
+  const backend = bindSqliteWorkerBackend(undefined, {
+    database: db,
+    databasePath: ":memory:",
+    admit() {},
+  });
+  const reads = trackSqliteStatementExecutions(db, ["pending"], (sql) =>
+    sql.includes('"openclaw_transcript_index_pending"') ? "pending" : null,
+  );
+  try {
+    const readiness = backend.execute({ type: "preflight", input: undefined });
+    expect(reads.rowCounts.pending).toBeLessThanOrEqual(1);
+    expect(readiness).toMatchObject({ hasPending: true, hasMore: false, traversalComplete: true });
+    expect(readiness).not.toHaveProperty("sessionIds");
+    expect(backend.execute({ type: "listPendingSessions", input: undefined })).toMatchObject({
+      sessionIds: pending.sessionIds,
+    });
+  } finally {
+    reads.restore();
+  }
 });
 
 it("classifies a pending batch with bounded SQL and preserves later projection changes", () => {

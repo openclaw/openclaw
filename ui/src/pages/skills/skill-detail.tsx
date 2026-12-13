@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import {
   createMemo,
+  createSignal,
   Errored,
   For,
   isPending,
@@ -16,14 +17,20 @@ import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { resolveSafeExternalUrl } from "../../lib/open-external-url.ts";
+import { projectGateway } from "../../lib/reactive/application.ts";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
+import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 import { computeSkillReasons, isSkillAvailable } from "../../lib/skills-shared.ts";
 import {
   skillApiKeyReplaceable,
   storedSkillApiKeySource,
 } from "../../lib/skills/api-key-source.ts";
 import type { ClawHubSkillSecurityVerdict } from "../../lib/skills/index.ts";
+import { showToast } from "../../lib/toast.ts";
 import { PluginReadmeWell } from "../plugins/detail-shell.tsx";
 import { MarkdownContent } from "./skill-markdown.tsx";
 import {
@@ -119,6 +126,59 @@ export function InstalledSkillPage(props: {
   installLocked: boolean;
 }) {
   const updateLocked = createMemo(() => props.controlsLocked || !props.view.canUpdate);
+  const context = useOptionalApplication();
+  const gateway = context && projectGateway(context.gateway);
+  const [opening, setOpening] = createSignal(false);
+  const canFixInChat = () => {
+    const snapshot = gateway?.read().snapshot;
+    return (
+      (props.skill.source === "openclaw-workspace" ||
+        props.skill.source === "agents-skills-project") &&
+      !props.skill.clawhub &&
+      Boolean(props.view.state.skillsAgentId) &&
+      readSessionMethodAccess(snapshot, { method: "sessions.create", sessionScope: true })
+        .allowed &&
+      canCallGatewayMethod(snapshot, "chat.send", "operator.sessions.write")
+    );
+  };
+  const fixInChat = async () => {
+    const agentId = props.view.state.skillsAgentId;
+    if (!context || !agentId || opening() || !canFixInChat()) {
+      return;
+    }
+    const location = context.router.getState().location;
+    const isCurrent = () =>
+      context.router.getState().location === location && props.view.state.skillsAgentId === agentId;
+    const draft = t("skillsPage.fixMissingFilesRequest", {
+      name: props.skill.name,
+      path: props.skill.filePath,
+    });
+    setOpening(true);
+    try {
+      const created = await context.sessions.createResult(
+        { agentId },
+        { reconciliation: "background" },
+      );
+      if (created && isCurrent()) {
+        const { options } = sessionNavigationTarget({
+          context,
+          face: "chat",
+          sessionKey: created.key,
+          agentId,
+          exactKey: true,
+          focusComposer: true,
+          draft,
+        });
+        context.navigate("chat", options);
+      }
+    } catch (error) {
+      if (isCurrent()) {
+        showToast({ severity: "error", message: formatUiError(error) });
+      }
+    } finally {
+      setOpening(false);
+    }
+  };
   const active = () =>
     props.view.state.skillOperation?.kind === "skill" &&
     props.view.state.skillOperation.skillKey === props.skill.skillKey;
@@ -152,7 +212,6 @@ export function InstalledSkillPage(props: {
   const rows = createMemo(() => requirementRows(props.skill, installOption()?.bins ?? []));
   const reasons = createMemo(() => computeSkillReasons(props.skill));
   const verdict = createMemo(() => verdictForSkill(props.skill, props.view.state.clawhubVerdicts));
-  const available = () => isSkillAvailable(props.skill);
   const linkedOwner = () => {
     const link = props.skill.clawhub;
     return link?.status === "linked" && link.ownerHandle ? `@${link.ownerHandle}` : null;
@@ -198,11 +257,15 @@ export function InstalledSkillPage(props: {
       identity={
         <>
           <span>{linkedOwner() ?? props.skill.source}</span>
-          <Show when={!props.skill.disabled}>
-            <SettingsStatus
-              kind={available() ? "ok" : "warn"}
-              label={t(available() ? "skillsPage.tabs.ready" : "skillsPage.tabs.needsSetup")}
-            />
+          <Show when={!props.skill.disabled && !isSkillAvailable(props.skill)}>
+            <SettingsStatus kind="warn" label={t("skillsPage.tabs.needsSetup")} />
+          </Show>
+          <Show
+            when={
+              !props.skill.disabled && isSkillAvailable(props.skill) && props.skill.missingFiles
+            }
+          >
+            <SettingsStatus kind="warn" label={t("skillsPage.missingFiles")} />
           </Show>
         </>
       }
@@ -219,6 +282,43 @@ export function InstalledSkillPage(props: {
                 <div>{formatUiExternalText(link().reason)}</div>
               </InlineAlert>
             )}
+          </Show>
+          <Show
+            when={
+              !props.skill.disabled && isSkillAvailable(props.skill) && props.skill.missingFiles
+            }
+          >
+            <InlineAlert
+              tone="warning"
+              action={
+                canFixInChat() ? (
+                  <button
+                    type="button"
+                    class="btn btn--sm"
+                    disabled={opening()}
+                    onClick={() => void fixInChat()}
+                  >
+                    {t("skillsPage.fixInChat")}
+                  </button>
+                ) : undefined
+              }
+            >
+              <Show when={props.skill.missingFiles}>
+                {(missing) =>
+                  t(
+                    missing().count > 1
+                      ? "skillsPage.moreMissingFilesNotice"
+                      : "skillsPage.missingFileNotice",
+                    {
+                      file: props.skill.filePath.split(/[\\/]/u).pop() ?? "",
+                      line: String(missing().first.line),
+                      target: missing().first.target,
+                      count: String(missing().count - 1),
+                    },
+                  )
+                }
+              </Show>
+            </InlineAlert>
           </Show>
           <Show when={reasons().length > 0}>
             <p class="skill-page__note">

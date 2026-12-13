@@ -16,9 +16,14 @@ import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.
 import { createTestAdmittedRunContext } from "../admitted-run-context.test-support.js";
 import { buildCliMcpGrantContext } from "../cli-runner/mcp-grant-context.js";
 import { loadCliSessionHistoryMessages } from "../cli-runner/session-history.js";
+import { isCliNativeToolCallable } from "../cli-runner/tool-policy.js";
 import type { RunCliAgentParams } from "../cli-runner/types.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { SessionManager } from "../sessions/index.js";
+import {
+  makeAgentAssistantMessage,
+  makeAgentUserMessage,
+} from "../test-helpers/agent-message-fixtures.js";
 import { resolveEmbeddedCliBackendDispatchEligibility } from "./cli-backend-dispatch-eligibility.js";
 import { runEmbeddedAgentViaCliBackendIfEligible } from "./cli-backend-dispatch.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
@@ -31,6 +36,7 @@ const resolveCliRuntimeExecutionProvider = vi.hoisted(() => vi.fn());
 const runCliAgent = vi.hoisted(() => vi.fn());
 const retireSessionMcpRuntime = vi.hoisted(() => vi.fn());
 const readSessionEntryReadOnlyInWorker = vi.hoisted(() => vi.fn());
+const claudeCliSessionTranscriptHasContent = vi.hoisted(() => vi.fn());
 const tempDirs = useSessionStoreTempDirs(afterAll, "cli-dispatch-history-");
 
 // mock-isolation: Dispatch eligibility uses fixture auth modes without host credential discovery.
@@ -53,11 +59,16 @@ vi.mock("../agent-bundle-mcp-tools.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agent-bundle-mcp-tools.js")>()),
   retireSessionMcpRuntime,
 }));
+vi.mock("../command/attempt-execution.helpers.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../command/attempt-execution.helpers.js")>()),
+  claudeCliSessionTranscriptHasContent,
+}));
 vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/sessions/session-entry-read-runtime.js")>()),
   readSessionEntryReadOnlyInWorker,
 }));
 const transcriptRecorder = vi.hoisted(() => ({
+  noteToolResultTaint: vi.fn(),
   noteToolEvent: vi.fn(),
   noteAssistantText: vi.fn(),
   flushAssistantSnapshot: vi.fn(),
@@ -428,7 +439,7 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
       sessionId: "source-session",
       updatedAt: 1,
       permissionMode: "read-only",
-      sessionRoot: "/tmp/recall/workspace",
+      sessionRoot: "/tmp/recall/source-root",
     });
     const sessionManager = SessionManager.inMemory("/tmp/recall/workspace");
     await runDispatch({
@@ -454,11 +465,108 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
     });
     expect(grant).toMatchObject({
       runtimePolicySessionKey: "agent:main:source",
-      sessionPermissionPolicy: { mode: "read-only", root: "/tmp/recall/workspace" },
+      sessionPermissionPolicy: { mode: "read-only", root: "/tmp/recall/source-root" },
       senderIsOwner: false,
       inputProvenance: { kind: "internal_system", sourceTool: "session_fork" },
     });
   });
+
+  // The fork branches the source's native session at the reply it reads through, with the
+  // source's tool list for its cache, and runs only its own tools.
+  it.each([
+    ["ends on a native reply", "native-reply", true, true],
+    ["ends on a reply of another native session", "native-reply", false, true],
+    ["ends on a user message", undefined, false, true],
+    ["ends on a native reply whose session file is gone", "native-reply", true, false],
+  ] as const)(
+    "forks the source's native CLI session when the conversation %s",
+    async (_label, finalReply, sameNativeSession, nativeFileExists) => {
+      claudeCliSessionTranscriptHasContent.mockResolvedValue(nativeFileExists);
+      readSessionEntryReadOnlyInWorker.mockResolvedValue({
+        sessionId: "source-session",
+        updatedAt: 1,
+        spawnedCwd: "/tmp/recall/source-cwd",
+        cliSessionBindings: {
+          "claude-cli": { sessionId: "native-source", resumeCheckpointId: "later-reply" },
+        },
+      });
+      resolveRuntimeCliBackends.mockReturnValue([
+        {
+          id: "claude-cli",
+          modelProvider: "anthropic",
+          subscriptionAuthDispatch: true,
+          config: { command: "claude", forkArg: "--fork-session", resumeAtArg: "--resume-at" },
+        },
+      ]);
+      const sessionManager = SessionManager.inMemory("/tmp/recall/workspace");
+      sessionManager.appendMessage(makeAgentUserMessage({ content: "remember PELICAN" }));
+      if (finalReply) {
+        sessionManager.appendMessage(
+          Object.assign(
+            makeAgentAssistantMessage({
+              provider: "claude-cli",
+              content: [{ type: "text", text: "OK" }],
+            }),
+            {
+              __openclaw: {
+                importedFrom: "claude-cli",
+                cliSessionId: sameNativeSession ? "native-source" : "native-older",
+                externalId: finalReply,
+              },
+            },
+          ),
+        );
+      }
+      await runDispatch({
+        sessionFile: undefined,
+        sessionManager,
+        sessionKey: "agent:main:internal-session-effects:fork",
+        sandboxSessionKey: "agent:main:source",
+        toolsAllow: undefined,
+        toolExecutionAllow: ["read"],
+        requestedRouteResolution: "resolved",
+      });
+      const cliParams = runCliAgent.mock.calls[0]?.[0] as RunCliAgentParams;
+      // The fork's system prompt names the model the source's turns name, not its runtime alias.
+      expect(cliParams.requesterModel).toEqual({ provider: "anthropic", model: "claude-opus-4-8" });
+      if (!sameNativeSession || !nativeFileExists) {
+        expect(cliParams.controlOperation).toBeUndefined();
+        expect(cliParams.cliSessionId).toBeUndefined();
+        expect(cliParams.cliToolAvailability).toEqual({ native: [], openClaw: ["read"] });
+        return;
+      }
+      expect(cliParams).toMatchObject({
+        controlOperation: "fork",
+        cliSessionId: "native-source",
+        forkCliSessionOnResume: true,
+        cliSessionResumeAt: "native-reply",
+        toolExecutionAllow: ["read"],
+        cwd: "/tmp/recall/source-cwd",
+      });
+      // No exact cap: the run lists the source session's own tools for its cached prefix.
+      expect(cliParams.cliToolAvailability).toBeUndefined();
+      const grant = buildCliMcpGrantContext({
+        run: cliParams,
+        config: {},
+        requireExplicitMessageTarget: false,
+        agentId: "main",
+        modelProvider: "claude-cli",
+        modelId: "claude-opus-4-8",
+      });
+      expect(grant).toMatchObject({
+        toolExecutionAllow: ["read"],
+        runtimePolicySessionKey: "agent:main:source",
+      });
+      // Native CLI tools never run in a fork, even ones the source session lists.
+      expect(
+        isCliNativeToolCallable(
+          { ...cliParams, cliToolAvailability: { native: ["WebSearch"], openClaw: [] } },
+          "WebSearch",
+          {},
+        ),
+      ).toBe(false);
+    },
+  );
 
   it("settles execution-start work before dispatching the CLI run", async () => {
     const executionGate = createEnteredGate();

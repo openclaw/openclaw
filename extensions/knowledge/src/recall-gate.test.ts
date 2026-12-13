@@ -126,11 +126,13 @@ async function setup(config = gate(), script: Script = {}) {
     memoryAudience: f.context.authority.audience,
     assertMemoryAudienceCurrent: f.context.assertCurrent,
   };
-  const [indexHook, gateHook] = f.hookList.before_prompt_build!;
-  const run = (prompt: string) => gateHook({ prompt, messages: [] }, ctx);
+  const runHooks = (prompt: string) =>
+    Promise.all(f.hookList.before_prompt_build!.map((hook) => hook({ prompt, messages: [] }, ctx)));
+  const run = async (prompt: string) =>
+    (await runHooks(prompt)).find((result) => result?.prependContext);
   const logged = () =>
     info.mock.calls.map((call) => JSON.parse(String(call[0]).replace(/^[^{]*/u, "")));
-  return { f, ctx, indexHook, run, logged, ...rt };
+  return { f, ctx, runHooks, run, logged, ...rt };
 }
 
 it("parses defaults and turns off cleanly", () => {
@@ -403,11 +405,11 @@ it("injects nothing and never throws on runtime errors or timeouts", async () =>
 });
 
 it("keeps the standing index in the system prompt and out of the gate", async () => {
-  const { run, indexHook, ctx } = await setup(gate({ mode: "live", ...MODEL }), {
+  const { run, runHooks } = await setup(gate({ mode: "live", ...MODEL }), {
     relevant: { Nova: 0.99 },
   });
-  const index = await indexHook({ prompt: "x", messages: [] }, ctx);
-  expect(index.appendSystemContext).toContain("## Knowledge Index");
+  const index = (await runHooks("x")).find((result) => result?.appendSystemContext);
+  expect(index?.appendSystemContext).toContain("## Knowledge Index");
   const text: string = (await run("Is Nova due for her shots?")).prependContext;
   expect(text).not.toContain("Pizza oven project");
 });

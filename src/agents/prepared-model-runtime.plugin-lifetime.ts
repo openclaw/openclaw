@@ -295,7 +295,7 @@ export function runWithPreparedPluginGeneration<T>(
     withPluginRetentionOwner(owner, async () => {
       // Custody keeps the generation's resources without holding work on its plugins. Each
       // plugin stays held only by its own running calls, so a plugin whose callback settled, or
-      // that the build never called, reloads while a slower lookup continues (#199521).
+      // that the build never called, reloads while a slower lookup continues.
       const release = ownPreparedPluginGeneration(generation).retain();
       try {
         return await build();

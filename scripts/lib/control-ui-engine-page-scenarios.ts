@@ -105,6 +105,7 @@ export const enginePageFixtureCounts = {
   catalog: 1000,
   approvals: 200,
   worktrees: 300,
+  projects: 300,
   workshop: 300,
   workshopChanges: 50,
   apps: 100,
@@ -206,6 +207,7 @@ async function waitForTerminalOutput(page: Page) {
   return output;
 }
 const excluded: Partial<Record<RouteId, string>> = {
+  access: "Remote access exists only while OpenClaw ID is on; its Access e2e suites own it.",
   chat: "Chat transcript is owned by the active transcript lane.",
   dashboard: "Board and Board tabs are owned by the active Board lane.",
   usage: "Usage is owned by the active Usage lane.",
@@ -948,6 +950,11 @@ const definitions: Partial<Record<RouteId, PageDefinition>> = {
       'openclaw-worktrees-page input[aria-label="Repository"]',
     ),
   },
+  projects: {
+    ready: "openclaw-projects-page tbody tr",
+    rows: { selector: "openclaw-projects-page tbody tr", minimum: 300 },
+    action: click("openclaw-projects-page tbody tr", ".projects-detail"),
+  },
   workboard: {
     ready: ".workboard-card",
     action: workboardCardMenu,
@@ -979,6 +986,11 @@ const definitions: Partial<Record<RouteId, PageDefinition>> = {
         return { matchingTemplates: 1 };
       },
     },
+  },
+  roles: {
+    ready: ".settings-workspace .settings-section",
+    actionUnavailable:
+      "Role changes rewrite Gateway config and reconnect people; listing is measured.",
   },
   about: {
     ready: "openclaw-about-page",
@@ -1097,7 +1109,7 @@ const definitions: Partial<Record<RouteId, PageDefinition>> = {
     completion: [{ selector: 'openclaw-config-page [aria-busy="true"]', minimum: 0, maximum: 0 }],
   },
   sessions: {
-    ready: ".sessions-table .session-data-row",
+    ready: ".session-list .session-row",
     source: requiredScenario(interactionScenarios, "sessions-search"),
     action: {
       label: "Search 1,000 sessions and present the matching row",
@@ -1389,6 +1401,7 @@ function createPageFixture(
           "device.pair.list",
           "environments.list",
           "worktrees.list",
+          "projects.list",
           "approval.history",
           "exec.approval.grants.list",
           "transcripts.status",
@@ -1470,6 +1483,15 @@ function createPageFixture(
             ownerKind: "manual",
             createdAt: time - index * 1000,
             lastActiveAt: time - index * 1000,
+          })),
+        },
+        "projects.list": {
+          projects: Array.from({ length: quantity.projects }, (_, index) => ({
+            id: `census-${index}`,
+            displayName: `census-project-${index}`,
+            source: "registered",
+            repositoryIdentity: `census/project-${index}`,
+            repoRoot: `/synthetic/projects/${index}`,
           })),
         },
         "skills.workshop.list": {
@@ -2907,7 +2929,10 @@ const transitionDefinitions: Partial<Record<RouteId, PageDefinition>> = {
   },
 };
 
-export const engineRouteTransitionCoverage = APP_ROUTE_IDS.map((id) => ({
+// The shared transition fixture runs with OpenClaw ID off, where Remote access does not exist.
+const transitionRouteIds: readonly RouteId[] = APP_ROUTE_IDS.filter((id) => id !== "access");
+
+export const engineRouteTransitionCoverage = transitionRouteIds.map((id) => ({
   id,
   path: `${transitionDefinitions[id]?.pathname ?? pathForRoute(id)}${transitionDefinitions[id]?.search ?? ""}`,
   status: "measured" as const,
@@ -2918,7 +2943,7 @@ export function createEngineRouteTransitionScenarios(
   collect: EngineRouteTransitionCallback,
   targetPaths?: readonly string[],
 ): readonly EngineScenario[] {
-  const routeIds = APP_ROUTE_IDS;
+  const routeIds = transitionRouteIds;
   const targets = routeIds.map((id) => {
     const definition = transitionDefinitions[id];
     assert(definition, `Missing transition definition for ${id}`);

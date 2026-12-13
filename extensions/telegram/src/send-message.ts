@@ -66,6 +66,8 @@ export async function sendMessageTelegram(
       });
     const botUserId = resolveTelegramBotUserIdFromToken(opts.token || account.token);
     const {
+      requestedTo,
+      requestedThreadId,
       chatId,
       threadSpec,
       threadParams: preparedThreadParams,
@@ -79,6 +81,8 @@ export async function sendMessageTelegram(
         directMessagesTopicId: opts.directMessagesTopicId,
         replyToMessageId: opts.replyToMessageId,
         replyQuoteText: opts.quoteText,
+        replyQuotePosition: opts.quotePosition,
+        replyQuoteEntities: opts.quoteEntities,
         useReplyIdAsQuoteSource: true,
       },
     });
@@ -87,6 +91,9 @@ export async function sendMessageTelegram(
     const reportDelivery: TelegramDeliveryReporter = (params) =>
       reportTelegramProviderDelivery({
         ...params,
+        fallbackChatId: chatId,
+        requestedTo,
+        requestedThreadId,
         successfulSendThread: threadSpec,
         onPrepared: (delivery) => {
           deliveryResults.push({
@@ -187,6 +194,8 @@ export async function sendMessageTelegram(
             message: part.result,
             messageId,
             fallbackChatId: chatId,
+            requestedTo,
+            requestedThreadId,
             successfulSendThread: threadSpec,
             kind: "media",
           });

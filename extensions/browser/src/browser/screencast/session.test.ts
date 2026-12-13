@@ -367,7 +367,7 @@ describe("browser screencast sessions", () => {
     await resume(title, "Old title");
     expect(viewer.messages()).toEqual([
       { type: "ready", targetId: "target-1", url: "https://example.test/", title: "Example" },
-      { type: "meta", url: nextUrl, title: "Next" },
+      { type: "meta", url: nextUrl, title: "Next", navigated: true },
     ]);
   });
 });

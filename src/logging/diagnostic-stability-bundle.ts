@@ -865,5 +865,3 @@ export function uninstallDiagnosticStabilityFatalHook(): void {
   setFatalErrorHook(undefined);
   fatalHookInstalled = false;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

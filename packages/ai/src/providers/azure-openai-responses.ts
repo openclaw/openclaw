@@ -1,9 +1,10 @@
 import OpenAI, { AzureOpenAI } from "openai";
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import { getEnvApiKey } from "../env-api-keys.js";
-import { getAiTransportHost } from "../host.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
+import { buildGuardedModelFetch } from "../transports/host-policy.js";
 import type { OpenAIResponsesRequestParams } from "../transports/openai-responses-contracts.js";
+import { formatResponsesJsonSseData } from "../transports/openai-responses-request-fetch.js";
 import {
   resolvePromptCacheKey,
   withOpenAIErrorResponseHook,
@@ -78,7 +79,9 @@ export const streamAzureOpenAIResponses: StreamFunction<
         defaultHeaders: headers,
         baseURL: baseUrl,
         fetch: withOpenAIErrorResponseHook(
-          getAiTransportHost().buildModelFetch({ ...requestModel, baseUrl }) ?? globalThis.fetch,
+          buildGuardedModelFetch({ ...requestModel, baseUrl }, undefined, {
+            formatJsonSseData: formatResponsesJsonSseData,
+          }),
           options?.onResponse,
           requestModel,
         ),

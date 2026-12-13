@@ -4,7 +4,7 @@ import { matchesGlob, resolve } from "node:path";
 import { vitestDeclaredInputs } from "../../test/vitest/vitest.declared-inputs.ts";
 import { isPlainRepoRelativePath } from "../../test/vitest/vitest.include-patterns.ts";
 import { resolveUiTypeScriptPath } from "../../test/vitest/vitest.ui-paths.mjs";
-import { isTestFileTarget } from "./changed-path-facts.mjs";
+import { isTestFileTarget, isTestOnlyPath } from "./changed-path-facts.mjs";
 import {
   NODE_WORKER_E2E_OWNER_GLOBS,
   NODE_WORKER_E2E_TEST_FILES,
@@ -13,6 +13,7 @@ import { UI_E2E_OWNER_WATCHES } from "./ci-ui-e2e-owner-inventory.mts";
 
 type PolicyTestWatch = {
   addedOnly?: boolean;
+  excludeTestOnly?: boolean;
   includeDotPaths?: boolean;
   missingOnly?: boolean;
   ownerGlobs?: readonly string[];
@@ -30,6 +31,35 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     testFile,
     watchGlobs: [input],
   })),
+  // The generator checks bundle freshness and the observer checks the reviewed digest.
+  ...[
+    "test/scripts/runtime-script-assets.test.ts",
+    "test/scripts/installed-terminal-observer.test.ts",
+  ].map((testFile): PolicyTestWatch => ({
+    testFile,
+    watchGlobs: [
+      "scripts/generate-runtime-script-assets.mjs",
+      "cli-invocation.mjs",
+      "cli-parent-lifetime.mjs",
+      "gateway-shutdown-budget.mjs",
+      "node-runtime-env.mjs",
+      "node-sqlite-capabilities.mjs",
+      "src/infra/bun-sqlite-library.ts",
+      "src/infra/bun-sqlite-library-probe{,.entry,.generated}.ts",
+      "src/infra/daemon-runtime-probe{,.entry}.ts",
+      "src/infra/daemon-runtime-probe.generated.mjs",
+      "src/infra/runtime-process-entrypoints.ts",
+      "src/infra/runtime-process-manifest.ts",
+      "src/infra/runtime-process-script-file.ts",
+      "src/infra/sqlite-runtime-version.ts",
+      "src/shared/global-singleton.ts",
+    ],
+  })),
+  {
+    // A Node-only suite must execute, not silently skip, when its runtime policy changes.
+    testFile: "src/infra/git-release.test.ts",
+    watchGlobs: ["scripts/lib/ci-test-runtime.mts"],
+  },
   {
     // Scenario coverage and taxonomy are filesystem inventories, not imports.
     testFile: "extensions/qa-lab/src/coverage-report.test.ts",
@@ -39,6 +69,12 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     // Copilot consumes this shared replay contract through the SDK facade (three hops).
     testFile: "extensions/github-copilot/replay-policy.test.ts",
     watchGlobs: ["src/plugins/provider-replay-helpers.ts"],
+  },
+  {
+    // bash32Sources discovers every .sh helper under these roots via git ls-files.
+    testFile: "test/scripts/build-and-run-mac.test.ts",
+    watchGlobs: ["scripts/{lib,pr-lib,e2e/lib,docker/install-sh-common}/**/*.sh"],
+    includeDotPaths: true,
   },
   {
     // Match the native scanner's source roots, not all Apple/Android build inputs.
@@ -99,7 +135,8 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   ...NODE_WORKER_E2E_TEST_FILES.map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: NODE_WORKER_E2E_OWNER_GLOBS,
-    sourceOnly: true,
+    // Packaged processes do not consume the unit fixtures under these owners.
+    excludeTestOnly: true,
   })),
   // Busy fixture hubs stop the aggressive import walk at one hop. These
   // consumers enter through the manifest fixture, so retain their second hop.
@@ -151,6 +188,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: [
       "{scripts,packages}/**",
       "src/{cli,daemon,infra,logging,plugins,process,security,shared,state,utils}/**",
+      "src/pairing/join-code.ts",
       "src/test-utils/node-process.ts",
       "test/scripts/ci-workflow.test-support.ts",
       "test/vitest/**",
@@ -196,6 +234,11 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   {
     testFile: "src/gateway/server.config-patch.test.ts",
     watchGlobs: ["src/gateway/config-reload.ts"],
+  },
+  {
+    // sessions.create reaches fork normalization through four imports, beyond the PR walk.
+    testFile: "src/gateway/server.sessions.create.fork-search.test.ts",
+    watchGlobs: ["src/config/sessions/session-accessor.sqlite-parent-fork.ts"],
   },
   // server.close() reaches these owners through the kernel's lazy shutdown
   // runtime, four or five import hops away; aggressive selection walks two.
@@ -267,6 +310,8 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "src/gateway/server{,-close,-close.runtime,-lifecycle,-shutdown,-shutdown.runtime}.ts",
       "src/cli/gateway-cli/run-loop*.ts",
       "src/cli/one-shot-exit.ts",
+      "src/cli/runtime-cleanup{,-resources,-scope}.ts",
+      "src/logging/logger-file-transport.ts",
       "src/infra/sqlite-worker-store.ts",
       "src/state/openclaw-state.worker.ts",
       "src/plugins/plugin-source-capture-directory.ts",
@@ -327,6 +372,10 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "src/state/openclaw-state.worker.ts",
     ],
   })),
+  {
+    testFile: "test/scripts/crabbox-staging-build.test.ts",
+    watchGlobs: ["scripts/crabbox-*", "tsdown.config.ts"],
+  },
   {
     testFile: "test/scripts/crabbox-wrapper.test.ts",
     watchGlobs: [
@@ -858,6 +907,11 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "src/infra/sqlite-store.worker.ts",
       "src/state/openclaw-agent-execution.worker.ts",
     ],
+  },
+  {
+    // The test loads the packaged worker through its runtime entrypoint.
+    testFile: "src/config/sessions/session-transcript-reconcile.lifecycle-phases.test.ts",
+    watchGlobs: ["src/config/sessions/session-transcript-reconcile.worker.ts"],
   },
   ...[
     "src/config/sessions/session-accessor.sqlite-transcript-suffix.test.ts",
@@ -1462,7 +1516,9 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   },
   // Native maintainer fixtures copy and launch their shell owner instead of importing it.
   ...[
+    "test/scripts/pr-baseline-proof.test.ts",
     "test/scripts/pr-correction-preparation.test.ts",
+    "test/scripts/pr-current-workflow-recovery.test.ts",
     "test/scripts/pr-host-tools.test.ts",
     "test/scripts/pr-main-refresh.test.ts",
     "test/scripts/pr-merge-auto-recovery.test.ts",
@@ -1474,6 +1530,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     "test/scripts/pr-merge-prior-ci.test.ts",
     "test/scripts/pr-merge-qualified-refusal.test.ts",
     "test/scripts/pr-publication.test.ts",
+    "test/scripts/pr-workflow-successor.test.ts",
     "test/scripts/pr-wrappers.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
@@ -2241,11 +2298,13 @@ export function resolvePolicyTestTargets(
     literal: isPlainRepoRelativePath(changedPath),
   }));
   return policyTestWatches
-    .filter(({ watchGlobs, ownerGlobs, sourceOnly, includeDotPaths, missingOnly, addedOnly }) => {
+    .filter((watch) => {
+      const { watchGlobs, ownerGlobs, sourceOnly, includeDotPaths, missingOnly, addedOnly } = watch;
       const matchingPaths = paths.filter(
         ({ changedPath, literal }) =>
           (!addedOnly || literal) &&
           (!sourceOnly || !isTestFileTarget(changedPath)) &&
+          (!watch.excludeTestOnly || !isTestOnlyPath(changedPath)) &&
           watchGlobs.some((watchGlob) =>
             matchesPolicyPattern(changedPath, watchGlob, literal, includeDotPaths),
           ) &&
@@ -2281,14 +2340,4 @@ export function resolvePolicyTestTargets(
       );
     })
     .map(({ testFile }) => testFile);
-}
-
-/** True when the policy tests are the complete bounded owner for this path. */
-export function isPolicyTestOwnedPath(changedPath: string): boolean {
-  const literal = isPlainRepoRelativePath(changedPath);
-  return policyTestWatches.some(({ ownerGlobs, includeDotPaths }) =>
-    ownerGlobs?.some((ownerGlob) =>
-      matchesPolicyPattern(changedPath, ownerGlob, literal, includeDotPaths),
-    ),
-  );
 }

@@ -27,16 +27,24 @@ import {
 } from "./templates-catalog-client.ts";
 import type { TemplatesCatalogViewProps } from "./templates-catalog-view-props.ts";
 import { TemplatesCatalogView } from "./templates-catalog-view.tsx";
-import { TemplatesExplore } from "./templates-explore.tsx";
+import { TemplatesExplore, type TemplatesExploreSelection } from "./templates-explore.tsx";
 
 registerEnglishCatalog(registerTemplatesEnglish);
 
 type TemplatesDialogProps = {
   onClose?: () => void;
-  initialPackageName?: string;
-  initialVersion?: string;
-  modal?: boolean;
-};
+} & (
+  | { initialPackageName: string; initialVersion?: string; modal?: boolean; explore?: never }
+  | {
+      initialPackageName?: never;
+      initialVersion?: never;
+      modal?: never;
+      explore: {
+        selection: Readonly<TemplatesExploreSelection>;
+        onSelectionChange: (change: Partial<TemplatesExploreSelection>) => void;
+      };
+    }
+);
 
 function pluginReleaseKey(ref: string, version: string) {
   return `${ref}@${version}`;
@@ -46,14 +54,13 @@ class TemplatesCatalogModel {
   selected: TemplateCatalogEntry | null = null;
   detail: TemplateCatalogDetail | null = null;
   preview: {
-    kind: "instruction" | "skill";
     name: string;
     content: string | null;
     request: Promise<void>;
   } | null = null;
   pluginPresentations: ReadonlyMap<string, TemplatePluginPresentation | null> = new Map();
   /** Why the last Add of a Template left nothing behind; shown with that Template. */
-  addFailure: Pick<TemplateAddFailure, "entry" | "message"> | null = null;
+  addFailure: TemplatesCatalogViewProps["addFailure"] = null;
   applying = false;
   /** ClawHub's audit of the selected release, awaiting the user's decision. */
   consentWarning: string | null = null;
@@ -232,12 +239,12 @@ class TemplatesCatalogModel {
     this.loadDetail();
   }
 
-  async addEntry(entry: TemplateCatalogEntry) {
+  async addEntry(entry: TemplateCatalogEntry, catalogShelf: string) {
     if (this.applying || !entry.latestVersion || !this.canAdd()) {
       return;
     }
     this.resetSelection(entry);
-    await this.add();
+    await this.add(catalogShelf);
   }
 
   /** The Gateway undid an Add and returned the user here; false when another Template is shown. */
@@ -286,7 +293,7 @@ class TemplatesCatalogModel {
     }
   }
 
-  private async add() {
+  private async add(catalogShelf?: string) {
     const entry = this.selected;
     const scope = this.gateway.capture();
     if (!entry || !scope || !this.canAdd() || this.applying) {
@@ -311,17 +318,18 @@ class TemplatesCatalogModel {
         {
           entry,
           source,
+          catalogShelf,
           agentId: detail?.agentId ?? entry.packageName.split("/").at(-1) ?? "template",
           ...(detail?.agentName ? { agentName: detail.agentName } : {}),
           ...(!detail ? { resolveAgent: () => readTemplateDetail(scope.client, source) } : {}),
         },
         this.riskAcknowledged,
       ).catch((error: unknown) => {
-        showToast({ severity: "error", message: formatUiError(error), durationMs: 12_000 });
+        showToast({ severity: "error", message: formatUiError(error) });
       });
     } catch (error) {
       if (isCurrent()) {
-        this.addFailure = { entry, message: formatUiError(error) };
+        this.addFailure = { entry, message: formatUiError(error), catalogShelf };
       }
     } finally {
       if (isCurrent()) {
@@ -352,7 +360,7 @@ class TemplatesCatalogModel {
     const receipt = Promise.withResolvers<void>();
     this.cancelPreviewRead = receipt.resolve;
     void receipt.promise.catch(() => {});
-    this.preview = { kind, name, content: null, request: receipt.promise };
+    this.preview = { name, content: null, request: receipt.promise };
     if (!source || !scope) {
       receipt.reject(new UserFacingError(t("templatesCatalog.unavailable")));
       return;
@@ -487,24 +495,10 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
     revision();
     return model.preview;
   });
-  const readInventory = createMemo(() => (preview()?.kind === "skill" ? preview()?.request : null));
   const readFile = createMemo(() => preview()?.request ?? null);
-  const previewPath = () => (preview()?.kind === "skill" ? "SKILL.md" : (preview()?.name ?? ""));
-  const files = () => {
-    const current = preview();
-    if (!current) {
-      return [];
-    }
-    if (current.kind === "instruction") {
-      return (model.detail?.contents.instructions ?? []).map((file) => ({
-        path: file.name,
-        size: "",
-        contents: file.name === current.name ? (current.content ?? "") : "",
-      }));
-    }
-    return current.content === null
-      ? []
-      : [{ path: previewPath(), size: "", contents: current.content }];
+  const skillFiles = () => {
+    const content = preview()?.content;
+    return content == null ? [] : [{ path: "SKILL.md", size: "", contents: content }];
   };
   const content = (
     <TemplatesCatalogView
@@ -523,13 +517,17 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
       <Show
         when={props.initialPackageName || view().consentWarning}
         fallback={
-          <TemplatesExplore
-            onSelect={(entry) => model.openDetails(entry)}
-            onAdd={(entry) => void model.addEntry(entry)}
-            addingPackageName={view().applying ? (view().selected?.packageName ?? null) : null}
-            addDisabled={!view().canAdd || view().applying}
-            addFailure={view().addFailure}
-          />
+          props.explore && (
+            <TemplatesExplore
+              onSelect={(entry) => model.openDetails(entry)}
+              onAdd={(entry, shelf) => void model.addEntry(entry, shelf)}
+              addingPackageName={view().applying ? (view().selected?.packageName ?? null) : null}
+              addDisabled={!view().canAdd || view().applying}
+              addFailure={view().addFailure}
+              selection={props.explore.selection}
+              onSelectionChange={props.explore.onSelectionChange}
+            />
+          )
         }
       >
         <Show when={props.modal} fallback={content}>
@@ -552,24 +550,15 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
       <Show when={!props.modal && preview()}>
         {(current) => (
           <FilePreviewModal
-            label={
-              current().kind === "instruction"
-                ? t("templatesCatalog.workspaceFiles")
-                : current().name
-            }
-            files={files()}
-            activePath={previewPath()}
+            label={current().name}
+            files={skillFiles()}
+            activePath="SKILL.md"
             layout="document"
-            readInventory={readInventory}
-            inventoryRequest={() => (current().kind === "skill" ? current().request : undefined)}
+            readInventory={readFile}
+            inventoryRequest={() => current().request}
             readFile={readFile}
             fileRequest={() => current().request}
-            onFile-preview-select={(event: CustomEvent<string>) => {
-              if (current().kind === "instruction" && event.detail !== current().name) {
-                void model.openPreview("instruction", event.detail);
-              }
-            }}
-            onFile-preview-retry={() => void model.openPreview(current().kind, current().name)}
+            onFile-preview-retry={() => void model.openPreview("skill", current().name)}
             onFile-preview-close={() => model.closePreview()}
           />
         )}

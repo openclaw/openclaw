@@ -131,6 +131,11 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
           },
         }),
       ).toBe(consumed);
+      if (consumed) {
+        expect(
+          children.every((child) => child.delivery?.requesterDelivery?.state === "consumed"),
+        ).toBe(true);
+      }
       expectMessage(children.map((entry) => `Saved result from ${entry.runId}`));
       expect(children.map((entry) => entry.completion?.resultText)).toEqual([
         "Saved result from run-a",
@@ -216,6 +221,35 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
     );
     expect(result).toContain("worker-hydrated child findings");
   });
+
+  it.each([
+    [false, true],
+    [true, false],
+  ] as const)(
+    "offers a quiet ending on a partial wake (requester is a subagent: %s)",
+    async (requesterIsSubagent, offersQuietEnding) => {
+      const { buildRequesterSettleWakeMessage } =
+        await import("./subagent-announce.requester-settle-message.js");
+      const message = buildRequesterSettleWakeMessage({
+        children: [makeSettledChild({ runId: "run-done", completion: completion("A done") })],
+        pendingMembers: [
+          makeSettledChild({ runId: "run-slow", execution: { status: "running", startedAt: 2 } }),
+        ],
+        requesterIsSubagent,
+        findings: "A done",
+        requireVisibleReply: false,
+        requesterOrigin: { channel: "slack", to: "user:U1" },
+      });
+      expect(message).toContain("1 other subagent(s) from this batch are still working: run-slow");
+      const quietEnding =
+        "[Subagent Context] If nothing needs the user's attention before the remaining results arrive, reply with exactly NO_REPLY: this turn ends quietly and each remaining result wakes this session again.";
+      if (offersQuietEnding) {
+        expect(message).toContain(quietEnding);
+      } else {
+        expect(message).not.toContain("NO_REPLY");
+      }
+    },
+  );
 
   it.each(["public", "private", "yielded-private"] as const)(
     "replays the same raw %s input when a pending sibling settles during restart",
@@ -502,32 +536,6 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
       requesterTurnRunId,
       requesterTurnRunId,
     ]);
-  });
-  it("hands a consumed failed turn to the retained settlement owner", async () => {
-    const children = setChildren();
-    deliverSpy.mockImplementationOnce(async (params) => {
-      await prepareDispatch(params);
-      const input = [...sessionControllerMailboxes()][0]!.entries[0]!;
-      await input.onTranscriptCommitted!("requester-continuation");
-      return { delivered: false, path: "direct", error: "529" };
-    });
-    expect(
-      await wake({
-        recordRequesterDelivery: async (batch, fact) => {
-          for (const entry of batch) {
-            entry.delivery = { status: "pending", ...entry.delivery, requesterDelivery: fact };
-          }
-        },
-      }),
-    ).toBe(true);
-    expect(children.every((child) => child.delivery?.requesterDelivery?.state === "consumed")).toBe(
-      true,
-    );
-    expect(completeBatchSpy).toHaveBeenCalledExactlyOnceWith(["run-a", "run-b"], undefined, {
-      delivered: false,
-      path: "direct",
-      error: "529",
-    });
   });
   it("delivers the complete final source reply after a same-run silent terminal", async () => {
     const text = `${"<source-reply>".repeat(400)}required source reply tail`;

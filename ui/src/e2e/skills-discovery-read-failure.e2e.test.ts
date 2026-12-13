@@ -57,9 +57,7 @@ suite.define(() => {
         skills: [createSkill({ name: "Recovered Skill", skillKey: "recovered" })],
       });
       await page.locator(".skill-installed-shelf").click();
-      await page
-        .getByRole("button", { name: "Open Recovered Skill details", exact: true })
-        .waitFor();
+      await page.getByRole("link", { name: "Open Recovered Skill details", exact: true }).waitFor();
       expect(await emptyClaim.count()).toBe(0);
       await page.reload();
       await gateway.waitForRequest("skills.status");

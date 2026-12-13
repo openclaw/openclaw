@@ -1,10 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { ignoreMissingPath } from "../../infra/errno.js";
 import { quoteGitConfig, requireGitCommandOutput } from "../../infra/git-exec.js";
 import { appendGitConfig } from "../../infra/git-maintenance-env.js";
 import { withGitObjectStoreTransport } from "../../infra/git-object-store-transport.js";
 import { redactSensitiveText } from "../../logging/redact.js";
-import { CommandProcessCleanupError } from "../../process/exec-result.js";
+import {
+  CommandProcessCleanupError,
+  hasCommandProcessCleanupError,
+  readCommandProcessFailure,
+} from "../../process/exec-result.js";
+import { isPidAlive } from "../../shared/pid-alive.js";
 import { escapeRegExp } from "../../shared/regexp.js";
 import type { ResolvedWorktreeBase } from "./base-ref.types.js";
 import { commandError, requireGit, runGit } from "./git.js";
@@ -142,26 +148,32 @@ async function fetchDefaultWithIsolatedRefs(
   options: NonNullable<Parameters<typeof runGit>[2]>,
   transportRoot: string,
 ) {
-  return await withIsolatedWorktreeGitTransport(
+  const fetched = await withIsolatedWorktreeGitTransport(
     transportRoot,
     repoRoot,
     options,
     async (transport) => {
-      const fetched = await runGit(repoRoot, args, transport);
-      if (fetched.cleanup === "uncertain") {
+      const result = await runGit(repoRoot, args, transport);
+      if (result.cleanup === "uncertain") {
         throw new CommandProcessCleanupError();
       }
-      if (fetched.termination !== "exit" || fetched.code !== 0) {
-        return fetched;
+      if (result.termination !== "exit" || result.code !== 0) {
+        return { result };
       }
-      const commit = await requireGit(repoRoot, ["rev-parse", "--verify", remoteRef], transport);
-      // Fetch may observe a newer tip than ls-remote. Retain CAS when a cached tip was known.
-      return await runGit(
-        repoRoot,
-        ["update-ref", remoteRef, commit, ...(previous ? [previous] : [])],
-        options,
-      );
+      return {
+        result,
+        commit: await requireGit(repoRoot, ["rev-parse", "--verify", remoteRef], transport),
+      };
     },
+  );
+  if (fetched.commit === undefined) {
+    return fetched.result;
+  }
+  // Fetch may observe a newer tip than ls-remote. Retain CAS when a cached tip was known.
+  return await runGit(
+    repoRoot,
+    ["update-ref", remoteRef, fetched.commit, ...(previous ? [previous] : [])],
+    options,
   );
 }
 
@@ -205,40 +217,102 @@ export async function withIsolatedWorktreeGitTransport<T>(
     transportRoot,
     (cwd, command) => requireGit(cwd, command, options),
     async (staging, objects) => {
-      // Keep resolved transport policy in protected config scope, never proportional-size env.
-      const configPath = path.join(staging, "transport.config");
-      await fs.writeFile(
-        configPath,
-        entries
-          .map(([key, value]) => {
-            const [, section, subsection, name] = /^([^.]+)\.(?:(.*)\.)?([^.]+)$/u.exec(key)!;
-            return `[${section}${subsection === undefined ? "" : ` ${quoteGitConfig(subsection)}`}]\n${name}=${quoteGitConfig(value)}\n`;
-          })
-          .join(""),
-        { mode: 0o600 },
+      // A killed process leaves its private directory; finish its publish once that owner is gone.
+      for (const name of await fs.readdir(objects)) {
+        const dead = /^tmp_objdir-openclaw-fetch-(\d+)-/u.exec(name);
+        if (dead && !isPidAlive(Number(dead[1]))) {
+          // Claim it under this pid first, so only one fetch moves its files.
+          const claimed = path.join(
+            objects,
+            `tmp_objdir-openclaw-fetch-${process.pid}-${name.slice(dead[0].length)}`,
+          );
+          if (
+            await fs.rename(path.join(objects, name), claimed).then(() => true, ignoreMissingPath)
+          ) {
+            await publishFetchedObjects(claimed, objects);
+            await fs.rm(claimed, { recursive: true, force: true });
+          }
+        }
+      }
+      // Git writes this fetch's temporary packs here, so a failed fetch removes only its own files.
+      const quarantine = await fs.mkdtemp(
+        path.join(objects, `tmp_objdir-openclaw-fetch-${process.pid}-`),
       );
-      const transport = {
-        ...options,
-        refMutationDirectory: staging,
-        env: appendGitConfig(
-          {
-            ...options.env,
-            GIT_DIR: staging,
-            GIT_COMMON_DIR: staging,
-            GIT_WORK_TREE: repoRoot,
-            GIT_OBJECT_DIRECTORY: objects,
-            GIT_CONFIG_GLOBAL: configPath,
-            GIT_CONFIG_NOSYSTEM: "1",
-            GIT_CONFIG_PARAMETERS: undefined,
-            GIT_CONFIG_COUNT: "0",
-          },
-          [
-            ["core.bare", "true"],
-            ["core.alternateRefsCommand", "true"],
-          ],
-        ),
-      };
-      return await run(transport);
+      let retainQuarantine = false;
+      try {
+        // Keep resolved transport policy in protected config scope, never proportional-size env.
+        const configPath = path.join(staging, "transport.config");
+        await fs.writeFile(
+          configPath,
+          entries
+            .map(([key, value]) => {
+              const [, section, subsection, name] = /^([^.]+)\.(?:(.*)\.)?([^.]+)$/u.exec(key)!;
+              return `[${section}${subsection === undefined ? "" : ` ${quoteGitConfig(subsection)}`}]\n${name}=${quoteGitConfig(value)}\n`;
+            })
+            .join(""),
+          { mode: 0o600 },
+        );
+        const transport = {
+          ...options,
+          refMutationDirectory: staging,
+          env: appendGitConfig(
+            {
+              ...options.env,
+              GIT_DIR: staging,
+              GIT_COMMON_DIR: staging,
+              GIT_WORK_TREE: repoRoot,
+              GIT_OBJECT_DIRECTORY: quarantine,
+              GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects),
+              GIT_CONFIG_GLOBAL: configPath,
+              GIT_CONFIG_NOSYSTEM: "1",
+              GIT_CONFIG_PARAMETERS: undefined,
+              GIT_CONFIG_COUNT: "0",
+            },
+            [
+              ["core.bare", "true"],
+              ["core.alternateRefsCommand", "true"],
+            ],
+          ),
+        };
+        const result = await run(transport);
+        await publishFetchedObjects(quarantine, objects);
+        return result;
+      } catch (error) {
+        // A Git process that may still run can still write here.
+        retainQuarantine =
+          hasCommandProcessCleanupError(error) ||
+          readCommandProcessFailure(error)?.cleanup === "uncertain";
+        throw error;
+      } finally {
+        if (!retainQuarantine) {
+          await fs.rm(quarantine, { recursive: true, force: true });
+        }
+      }
     },
   );
+}
+
+/** Move finished packs and loose objects into the store; temporary files stay behind. */
+async function publishFetchedObjects(quarantine: string, objects: string) {
+  for (const directory of await fs.readdir(quarantine)) {
+    const pack = directory === "pack";
+    if (!pack && !/^[0-9a-f]{2}$/u.test(directory)) {
+      continue;
+    }
+    const entries = await fs.readdir(path.join(quarantine, directory));
+    const names = entries
+      .filter((name) =>
+        pack
+          ? // index-pack writes the index last, and it moves last here: a pack without one is unfinished.
+            /^pack-[0-9a-f]+\.(?!keep$)\w+$/u.test(name) &&
+            entries.includes(name.replace(/\.\w+$/u, ".idx"))
+          : /^[0-9a-f]+$/u.test(name),
+      )
+      // Git opens a pack through its index and reads .pack/.promisor/.keep then, so the index goes last.
+      .toSorted((left, right) => Number(left.endsWith(".idx")) - Number(right.endsWith(".idx")));
+    await fs.mkdir(path.join(objects, directory), { recursive: true });
+    for (const name of names) {
+      await fs.rename(path.join(quarantine, directory, name), path.join(objects, directory, name));
+    }
+  }
 }

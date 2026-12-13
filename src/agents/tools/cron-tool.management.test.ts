@@ -6,6 +6,7 @@ import {
 } from "../../gateway/cron-creator-authority-grant.js";
 import { consumeCronNextCheckProposal } from "../../infra/agent-run-registry.automation.js";
 import * as runRegistry from "../../infra/agent-run-registry.js";
+import type { AnyAgentTool } from "./common.js";
 import { createCronTool } from "./cron-tool.js";
 import { withCronManagementCaller } from "./cron-tool.management.test-support.js";
 import type { CronToolOptions } from "./cron-tool.types.js";
@@ -88,27 +89,123 @@ it.each([
   });
 });
 
+const MANAGEMENT_ONLY_REFUSAL =
+  "This turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.";
+const COMMAND_EDIT_REFUSAL =
+  "I did not change this automation. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.";
+
+async function withUngrantedTool(
+  storedPayload: Record<string, unknown> | undefined,
+  run: (tool: AnyAgentTool, calls: Array<[string, unknown]>) => Promise<void>,
+) {
+  const calls: Array<[method: string, params: unknown]> = [];
+  using _ = vi
+    .spyOn(gatewayModule, "callGatewayTool")
+    .mockImplementation(async <T>(method: string, _options: unknown, params: unknown) => {
+      expect(getGatewayToolCallerIdentity()?.cronManagementGrant).toBeUndefined();
+      calls.push([method, params]);
+      return (
+        method === "cron.get"
+          ? { id: jobId, configRevision, payload: storedPayload }
+          : { id: jobId }
+      ) as T;
+    });
+  await run(createCronTool({ agentSessionKey: "agent:main:main" }), calls);
+}
+
+describe("refuses full-definition calls the turn's authority does not cover", () => {
+  const onExit = { kind: "on-exit", command: "make", cwd: "/repo" };
+  it.each([
+    [
+      "add a command payload",
+      {
+        action: "add",
+        job: { name: "cmd", schedule: { kind: "every", everyMs: 60_000 }, payload: command },
+      },
+      "automation command payloads cannot be created or edited through the agent automations tool; use the CLI or Gateway API.",
+    ],
+    [
+      "add an on-exit schedule",
+      {
+        action: "add",
+        job: {
+          name: "exit",
+          schedule: onExit,
+          payload: { kind: "agentTurn", message: "report" },
+        },
+      },
+      "automation on-exit schedules cannot be created or edited through the agent automations tool; use the CLI or Gateway API.",
+    ],
+    [
+      "update to a command payload",
+      { action: "update", jobId, job: { payload: command } },
+      COMMAND_EDIT_REFUSAL,
+    ],
+    [
+      "update to an on-exit schedule",
+      { action: "update", jobId, job: { schedule: onExit } },
+      COMMAND_EDIT_REFUSAL,
+    ],
+  ])("without a grant: %s", async (_label, args, message) => {
+    await withUngrantedTool(undefined, async (tool, calls) => {
+      await expect(tool.execute("ungranted", args)).rejects.toMatchObject({ message });
+      expect(calls).toEqual([]);
+    });
+  });
+
+  it("without a grant: edit a stored command job without naming its kind", async () => {
+    await withUngrantedTool(command, async (tool, calls) => {
+      await expect(
+        tool.execute("ungranted", {
+          action: "update",
+          jobId,
+          job: { payload: { timeoutSeconds: 30 } },
+        }),
+      ).rejects.toMatchObject({ message: COMMAND_EDIT_REFUSAL });
+      expect(calls).toEqual([getCall]);
+    });
+  });
+
+  it.each([
+    ["plan", { names: ["Brief"], slots: [{ slotId: "brief", name: "Brief" }] }],
+    [
+      "add",
+      {
+        job: {
+          name: "Brief",
+          declarationKey: "brief",
+          owner: { agentId: "main", sessionKey: "agent:main:main" },
+          schedule: { kind: "every", everyMs: 60_000 },
+          payload: { kind: "systemEvent", text: "brief" },
+        },
+        contextMessages: 2,
+        position: 1,
+        planId: "plan",
+        slotId: "brief",
+      },
+    ],
+    ["wake", { text: "wake up", mode: "now", sessionKey: "agent:main:main" }],
+    ["status", {}],
+    ["runs", { jobId, runId: "run-1" }],
+    ["scratch_get", { jobId, maxChars: 100 }],
+    ["scratch_set", { jobId, content: "notes", expectedRevision: 0 }],
+    ["record_result", { jobId, outcome: "success" }],
+    ["next_check", { in: "15m" }],
+  ])("on a management-only turn: %s", async (action, fields) => {
+    await withAdminTool("unknown", undefined, async (tool, calls) => {
+      await expect(tool.execute(action, { action, ...fields })).rejects.toMatchObject({
+        message: MANAGEMENT_ONLY_REFUSAL,
+      });
+      expect(calls).toEqual([]);
+    });
+  });
+});
+
 it("permits explicit on-exit edits through admitted management", async () => {
   await withAdminTool("unknown", undefined, async (tool, calls) => {
     const patch = { schedule: { kind: "on-exit", command: "make", cwd: "/repo" } };
     await tool.execute("on-exit-update", { action: "update", jobId, job: patch });
     expect(calls).toEqual(updateCalls(patch));
-  });
-});
-
-it("does not expose stream creation through a management grant", async () => {
-  await withAdminTool("unknown", undefined, async (tool, calls) => {
-    await expect(
-      tool.execute("stream-add", {
-        action: "add",
-        job: {
-          name: "watch events",
-          schedule: { kind: "stream", command: ["node", "events.mjs"] },
-          payload: { kind: "agentTurn", message: "handle events" },
-        },
-      }),
-    ).rejects.toThrow("can only list, get, update, run, remove, or bind automations");
-    expect(calls).toEqual([]);
   });
 });
 
@@ -166,13 +263,6 @@ it("limits management authority to its admitted actions", async () => {
     "unknown",
     undefined,
     async (tool, calls) => {
-      const actions = ["list", "get", "update", "run", "remove", "bind"];
-      expect(tool.parameters).toHaveProperty("properties.action.enum", actions);
-      for (const key of ["in", "text", "mode", "contextMessages", "sessionKey"]) {
-        expect(tool.parameters).not.toHaveProperty(`properties.${key}`);
-      }
-      expect(tool.parameters).not.toHaveProperty("properties.job.properties.declarationKey");
-      expect(tool.parameters).toHaveProperty("properties.job.properties.agentId");
       for (const includeDisabled of [false, true]) {
         const result = await tool.execute("manager-inventory", {
           action: "list",
@@ -187,11 +277,6 @@ it("limits management authority to its admitted actions", async () => {
       expect((await tool.execute("manager-get", { action: "get", jobId })).details).toMatchObject({
         id: jobId,
       });
-      for (const action of ["status", "runs"]) {
-        await expect(tool.execute(`manager-${action}`, { action, jobId })).rejects.toThrow(
-          "can only list, get, update, run, remove, or bind automations",
-        );
-      }
       expect(calls).toEqual([
         ["cron.list", { includeDisabled: false, compact: true }],
         ["cron.list", { includeDisabled: true, compact: true }],
@@ -200,15 +285,6 @@ it("limits management authority to its admitted actions", async () => {
     },
     undefined,
   );
-});
-
-it("visibly refuses unsupported next_check", async () => {
-  await withAdminTool("unknown", undefined, async (tool, calls) => {
-    await expect(tool.execute("unsupported", { action: "next_check", in: "1m" })).rejects.toThrow(
-      "Use the Automations page for other actions",
-    );
-    expect(calls).toEqual([]);
-  });
 });
 
 describe("cron next_check action", () => {

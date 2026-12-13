@@ -9,7 +9,7 @@ import { resolveVisibleActiveSessionRunState } from "./server-methods/session-ac
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { hasSessionChangeReceivers } from "./session-change-receivers.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
-import { withPreparedEventRow } from "./session-event-prepared-row.js";
+import { sessionEventPublicationRows, withPreparedEventRow } from "./session-event-prepared-row.js";
 import { prepareSessionEventProjection } from "./session-event-projection.js";
 import {
   resolvePrivateSessionEventBroadcastScope,
@@ -42,6 +42,11 @@ export function createLifecycleEventBroadcastHandler(params: {
       return;
     }
     const [eventAgentId, routingAgentId, compatibilityOwnerAgentId] = agentScope;
+    const runStatusChange =
+      emittedEvent.reason === "agent.input.settled" ||
+      emittedEvent.reason === "background-processes" ||
+      emittedEvent.reason === "run-capacity" ||
+      emittedEvent.reason === "subagent-status";
     const broadcastOptions = {
       ...resolvePrivateSessionEventBroadcastScope(emittedEvent.sessionKey, agentScope),
       sessionEventSubscriptionKeys: routingAgentId
@@ -51,14 +56,9 @@ export function createLifecycleEventBroadcastHandler(params: {
             compatibilityOwnerAgentId,
           )
         : [emittedEvent.sessionKey],
-      dropIfSlow: true,
+      dropIfSlow: !runStatusChange,
     };
-    // Key-only lifecycle deletes invalidate membership; a later row is not deletion evidence.
-    if (
-      emittedEvent.reason === "delete" ||
-      !routingAgentId ||
-      (!eventAgentId && !compatibilityOwnerAgentId)
-    ) {
+    const broadcastInvalidation = (withoutRow: boolean) =>
       params.broadcastToConnIds(
         "sessions.changed",
         {
@@ -68,9 +68,19 @@ export function createLifecycleEventBroadcastHandler(params: {
           ...(emittedEvent.catalogChanged ? { catalogChanged: true } : {}),
           ts: Date.now(),
         },
-        connIds,
-        broadcastOptions,
+        params.sessionEventSubscribers.getAll(),
+        withoutRow
+          ? { ...broadcastOptions, dropIfSlow: false, prepareSessionProjection: () => undefined }
+          : broadcastOptions,
       );
+    // Key-only lifecycle deletes invalidate membership; a later row is not deletion evidence.
+    if (
+      emittedEvent.reason === "delete" ||
+      emittedEvent.reason === "run-settled" ||
+      !routingAgentId ||
+      (!eventAgentId && !compatibilityOwnerAgentId)
+    ) {
+      broadcastInvalidation(emittedEvent.reason === "run-settled");
       return;
     }
     const projection = params.getSessionRowProjection?.();
@@ -114,9 +124,8 @@ export function createLifecycleEventBroadcastHandler(params: {
               projection.state.scope({ agentId: routingAgentId }).path,
           )
         : undefined;
-    // Committed lifecycle publications settle with the Gateway, not their producer's scope.
-    await runOutsideAsyncWorkScope(() =>
-      withPreparedEventRow(projection, query, (read, ancestors) => {
+    const publish = () =>
+      withPreparedEventRow(projection, query, (read, ancestors, record) => {
         const current = captured ?? projection?.capture(query);
         if (
           params.getSessionRowProjection?.() !== projection ||
@@ -124,7 +133,6 @@ export function createLifecycleEventBroadcastHandler(params: {
         ) {
           return;
         }
-        const record = read?.describe(query);
         const sessionRow = record && read?.present(record);
         const activeRunState =
           capacityState ??
@@ -169,7 +177,17 @@ export function createLifecycleEventBroadcastHandler(params: {
               : {}),
           },
         );
-      }),
-    );
+      });
+    // Capture lifecycle edges before queueing; the Gateway drain owns all waiting publications.
+    try {
+      await runOutsideAsyncWorkScope(() =>
+        projection ? sessionEventPublicationRows(projection).prepareLifecycle(publish) : publish(),
+      );
+    } catch (error) {
+      if (runStatusChange) {
+        broadcastInvalidation(true);
+      }
+      throw error;
+    }
   };
 }

@@ -132,7 +132,10 @@ export function registerCronSessionCompletionEventTests({
             idempotencyKey: "cron-current-completion:cron:job-webchat:3000",
           },
           content: [
-            { type: "text", text: "The detached cron finished without another user message." },
+            {
+              type: "text",
+              text: "[Current WebChat completion]\nThe detached cron finished without another user message.",
+            },
           ],
           openclawAutomation: {
             kind: "cron",

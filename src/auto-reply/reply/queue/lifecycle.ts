@@ -1,5 +1,4 @@
 import type { OperatorAdmissionContext } from "../../../gateway/operator-admission.js";
-import { decodeGatewayOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import {
   restoreGatewayQueuedOperatorRecovery,
@@ -164,7 +163,10 @@ export async function prepareFollowupRunOperatorAuthority(
   context: OperatorAdmissionContext,
 ): Promise<void> {
   const state = run.controllerClaim?.custody ?? run.controllerInput?.custody;
-  if (!state?.enqueued || state.adopted || !run.operatorAuthority) {
+  const recoveredWrite =
+    run.run.inputProvenance?.sourceTool === "restart" &&
+    run.run.internalEventExecution?.requiredQueuedStartScope === "operator.write";
+  if (!state || (!state.enqueued && !recoveredWrite) || state.adopted || !run.operatorAuthority) {
     return;
   }
   if (state.completed) {
@@ -172,7 +174,6 @@ export async function prepareFollowupRunOperatorAuthority(
   }
   try {
     const automation = run.run.scheduledAutomation;
-    const operatorSource = automation?.job.operatorSource;
     // Each queued start needs the grant that created it: the automation grant for a cron
     // conversation event, talk for a Talk consult (only Talk sets this trusted provenance),
     // and write for chat.
@@ -183,10 +184,10 @@ export async function prepareFollowupRunOperatorAuthority(
         : restoreGatewayQueuedOperatorRecovery;
     const restored = await restore({
       context,
+      requiredQueuedStartScope: run.run.internalEventExecution?.requiredQueuedStartScope,
       agentId: run.run.agentId,
-      source: captureQueuedOperatorRecoverySource(run.operatorAuthority),
+      source: captureQueuedOperatorRecoverySource(run.operatorAuthority) ?? { kind: "unavailable" },
       liveAuthority: run.operatorAuthority,
-      operatorSource: operatorSource && decodeGatewayOperatorRecoverySource(operatorSource.source),
       assertCurrent: () => {
         if (context.resolveGatewayContext && !context.resolveGatewayContext()) {
           throw new GatewayOperatorAccessUnavailableError();
@@ -203,6 +204,7 @@ export async function prepareFollowupRunOperatorAuthority(
     state.failure = undefined;
   } catch (error) {
     state.failure = error;
+    run.run.internalEventExecution?.onFailed?.(error);
     const input = run.controllerInput;
     if (
       input &&

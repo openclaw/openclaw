@@ -4,6 +4,7 @@ import {
   GATEWAY_CLIENT_MODES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/index.js";
+import { isRetryableGatewayStartupUnavailableError } from "../../packages/gateway-protocol/src/startup-unavailable.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { AgentDatabaseAdmissionError } from "../state/agent-database-admission.js";
 import type { AgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
@@ -92,6 +93,12 @@ export async function serveControlUiSessionEntry(
         selected = await resolveControlUiSessionPath({ target, projection, client });
         break;
       } catch (error) {
+        if (isRetryableGatewayStartupUnavailableError(error)) {
+          res.statusCode = 503;
+          res.setHeader("Retry-After", "1");
+          res.end(probe ? undefined : "Sessions are still loading; retry shortly.");
+          return true;
+        }
         if (
           !(error instanceof AgentDatabaseAdmissionError) ||
           error.refusal.code !== "agent-database-inspection-pending"

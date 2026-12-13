@@ -25,6 +25,23 @@ function normalizeOperatorInputs(value: unknown): BrowserOperatorInput[] {
   }
   return value.map((entry): BrowserOperatorInput => {
     const record = isRecord(entry) ? entry : undefined;
+    if (record?.kind === "selectOption") {
+      const { menuId, index } = record;
+      if (
+        typeof menuId !== "string" ||
+        !menuId ||
+        !(
+          index === null ||
+          (typeof index === "number" && Number.isSafeInteger(index) && index >= 0)
+        )
+      ) {
+        throw new Error("selectOption requires a menuId and an option index or null");
+      }
+      return { kind: "selectOption", menuId, index };
+    }
+    if (record?.kind === "dismissPasskey") {
+      return { kind: "dismissPasskey" };
+    }
     if (!record || !["press", "insertText", "clickCoords"].includes(String(record.kind))) {
       throw new Error("each input must be press, insertText or clickCoords");
     }
@@ -88,7 +105,7 @@ export function registerBrowserOperatorInputRoutes(
       profileCtx,
       targetId: normalizeOptionalString(body.targetId),
       enforceCurrentUrlAllowed: true,
-      run: async ({ cdpUrl, tab, signal, assertCurrent }) => {
+      run: async ({ cdpUrl, cdpPolicy, tab, signal, assertCurrent }) => {
         const pw = await requirePwAi(res, "operator input");
         if (!pw) {
           return;
@@ -98,6 +115,7 @@ export function registerBrowserOperatorInputRoutes(
         }
         const result = await pw.sendOperatorInputViaPlaywright({
           cdpUrl,
+          cdpPolicy,
           targetId: tab.targetId,
           inputs,
           ...browserNavigationPolicyForProfile(ctx, profileCtx),

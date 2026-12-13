@@ -104,11 +104,12 @@ export function stepPilot(
         return unchanged;
       }
       const current =
-        state.live &&
         state.slot &&
         (state.phase === "running" || state.phase === "finishing") &&
         entry.generation === state.generation;
-      const custody = current ? event.outcome : "failed";
+      // A revoked source fails; a live source whose target stopped or was replaced
+      // before acceptance returns to follow-up custody.
+      const custody = !state.live ? "failed" : current ? event.outcome : "rejected";
       return update({ inputs: { ...state.inputs, [event.id]: { ...entry, custody } } });
     }
   }

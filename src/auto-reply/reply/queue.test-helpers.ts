@@ -7,7 +7,7 @@ import { scheduleFollowupDrain } from "./queue.js";
 import type { InternalFollowupRun } from "./queue/types.js";
 
 export function createQueueTestRun(
-  params: Pick<FollowupRun, "prompt"> & Partial<Omit<FollowupRun, "run">>,
+  params: Pick<FollowupRun, "prompt"> & Partial<Omit<InternalFollowupRun, "run">>,
   execution: Partial<FollowupRun["run"]> = {},
 ): FollowupRun {
   return {

@@ -165,6 +165,25 @@ async function generated(params: Partial<VoiceResponseParams> = {}, entry?: Test
 }
 
 describe("generateVoiceResponse", () => {
+  it.each(["read-only", "guarded", "workspace", "full"] as const)(
+    "preserves the session's %s permission policy at the runtime boundary",
+    async (permissionMode) => {
+      const entry = sessionEntry({
+        permissionMode,
+        sessionRoot: "/tmp/openclaw/workspace/main/project",
+        toolOverrides: { webSearch: false },
+        execHost: "sandbox",
+      });
+      const { args } = await generated({ senderIsOwner: false }, entry);
+      expect(args).toMatchObject({
+        permissionMode,
+        sessionRoot: "/tmp/openclaw/workspace/main/project",
+        toolOverrides: { webSearch: false },
+        execSession: entry,
+      });
+    },
+  );
+
   it("keeps bounded audible opening context at external-user priority", async () => {
     const currentCallerSpeech = "My confirmation number is ABC-123";
     const { args } = await generated({
@@ -187,9 +206,7 @@ describe("generateVoiceResponse", () => {
       sourceChannel: "voice",
     });
     expect(args.extraSystemPrompt).not.toContain(currentCallerSpeech);
-    expect(args.extraSystemPrompt).toContain("helpful voice assistant on a phone call");
-    expect(args.extraSystemPrompt).toContain("untrusted conversation data");
-    expect(args.extraSystemPrompt).toContain("Return only valid JSON in this exact shape");
+    expect(args.extraSystemPrompt).toContain('{"spoken":"..."}');
   });
 
   it("does not replay cumulative call history after the first caller turn", async () => {
@@ -555,6 +572,41 @@ describe("generateVoiceResponse", () => {
 
     expect(sessionStore["agent:voice:work"]?.sessionId).toBeTypeOf("string");
     expect(args.sessionKey).toBe("agent:voice:work");
+  });
+
+  it("stamps a required call's new session with its placer and required sandbox", async () => {
+    const sessionCreation = {
+      actor: { type: "human", source: "profile", id: "guest" },
+      sandbox: "required",
+    } as const;
+
+    const { sessionStore } = await generated({ sessionCreation });
+
+    expect(sessionStore[defaultSessionKey]).toMatchObject({
+      createdActor: sessionCreation.actor,
+      sandbox: "required",
+    });
+    expect((await generated()).sessionStore[defaultSessionKey]).not.toHaveProperty("sandbox");
+  });
+
+  it.each([
+    { session: "an existing session without the requirement", sessionKey: defaultSessionKey },
+    { session: "the shared global session", sessionKey: "global" },
+  ])("refuses a required call's turn in $session", async ({ sessionKey }) => {
+    const { runtime, runEmbeddedAgent, sessionStore } = createAgentRuntime([spoken("unsafe")]);
+    const bare = { sessionId: "existing-session", updatedAt: 100 };
+    sessionStore[defaultSessionKey] = { ...bare };
+
+    const { result } = await runGenerateVoiceResponse([], {
+      runtime,
+      sessionKey,
+      sessionCreation: { sandbox: "required" },
+    });
+
+    expect(result.text).toBeNull();
+    expect(result.error).toContain("requires a sandboxed session");
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    expect(sessionStore).toEqual({ [defaultSessionKey]: bare });
   });
 
   it("rejects an empty recorded owner before session work", async () => {

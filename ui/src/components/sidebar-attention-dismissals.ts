@@ -4,31 +4,30 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
-import type { ScopeUpgradeState } from "../app/device-scope-upgrade-availability.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 
 const SIDEBAR_ATTENTION_DISMISSAL_KINDS = [
   "outbox",
-  "cronFailed",
-  "cronOverdue",
   "modelAuthExpired",
+  "modelAuthDeadline",
   "openClawIdKeys",
   "openClawIdRequest",
   "openClawIdBrowserRequest",
   "openClawIdRecoveryUse",
-  "scopeUpgrade",
   "updateAvailable",
+  "automationResult",
+  "automationScriptOffer",
 ] as const;
 
 export type SidebarAttentionKind = (typeof SIDEBAR_ATTENTION_DISMISSAL_KINDS)[number];
-export type SidebarAttentionDismissal = {
-  kind: SidebarAttentionKind;
-  signature: string;
-  failedAtMs?: number;
-};
+export type SidebarAttentionDismissal = { kind: SidebarAttentionKind; signature: string };
 
-export type SidebarAttentionDismissals = Partial<Record<SidebarAttentionKind, string[]>>;
+// Preserve v2 failure IDs until the Gateway confirms their import.
+const STORED_DISMISSAL_KINDS = [...SIDEBAR_ATTENTION_DISMISSAL_KINDS, "cronFailed"] as const;
+export type SidebarAttentionDismissals = Partial<
+  Record<(typeof STORED_DISMISSAL_KINDS)[number], string[]>
+>;
 
 // Origin-only v1 records have no proven account owner. Leave them untouched and unadopted.
 const DISMISSED_STORE_PREFIX = "openclaw.control.sidebarAttention.v2:";
@@ -78,7 +77,7 @@ export function loadDismissals(key: string | null): SidebarAttentionDismissals {
       return {};
     }
     const result: SidebarAttentionDismissals = {};
-    for (const kind of SIDEBAR_ATTENTION_DISMISSAL_KINDS) {
+    for (const kind of STORED_DISMISSAL_KINDS) {
       const value = record[kind];
       const signatures = Array.isArray(value)
         ? value.filter((entry): entry is string => typeof entry === "string")
@@ -93,7 +92,7 @@ export function loadDismissals(key: string | null): SidebarAttentionDismissals {
   }
 }
 
-export function saveDismissals(key: string | null, dismissals: SidebarAttentionDismissals) {
+function saveDismissals(key: string | null, dismissals: SidebarAttentionDismissals) {
   if (!key) {
     return;
   }
@@ -110,6 +109,18 @@ export function saveDismissals(key: string | null, dismissals: SidebarAttentionD
   } catch {
     // Quota/privacy-mode failures just lose the snooze; chips reappear.
   }
+}
+
+export function retireLegacyCronDismissal(key: string, id: string): void {
+  const stored = loadDismissals(key);
+  if (!stored.cronFailed?.includes(id)) {
+    return;
+  }
+  stored.cronFailed = stored.cronFailed.filter((candidate) => candidate !== id);
+  if (!stored.cronFailed.length) {
+    delete stored.cronFailed;
+  }
+  saveDismissals(key, stored);
 }
 
 /**
@@ -133,22 +144,30 @@ export function dismissSidebarAttention(
   return next;
 }
 
-export function resolveScopeUpgradeDismissal(params: {
-  scopes: readonly string[] | undefined;
-  state: ScopeUpgradeState;
-}): SidebarAttentionDismissal | null {
-  // Manual repair and an actionable upgrade are distinct incidents.
-  return (params.state.phase === "guidance" || params.state.phase === "available") && params.scopes
-    ? {
-        kind: "scopeUpgrade",
-        signature: JSON.stringify([
-          params.state.phase === "guidance" && params.state.reason === "role"
-            ? "role-guidance"
-            : params.state.phase,
-          ...params.scopes.toSorted(),
-        ]),
-      }
-    : null;
+/** An automation keeps one read mark: its latest result read here replaces any earlier one. */
+export function markAutomationResultRead(
+  key: string | null,
+  jobId: string,
+  atMs: number,
+): SidebarAttentionDismissals {
+  if (!key) {
+    return {};
+  }
+  const stored = loadDismissals(key);
+  const signature = automationResultSignature(jobId, atMs);
+  const next = {
+    ...stored,
+    automationResult: [
+      ...(stored.automationResult ?? []).filter((entry) => !entry.startsWith(`${jobId}\n`)),
+      signature,
+    ],
+  };
+  saveDismissals(key, next);
+  return next;
+}
+
+export function automationResultSignature(jobId: string, atMs: number): string {
+  return `${jobId}\n${atMs}`;
 }
 
 export function resolveUpdateAttentionDismissal(params: {
@@ -185,7 +204,7 @@ export function isSidebarAttentionDismissed(
 export function reconcileSidebarAttentionDismissals(params: {
   active: readonly SidebarAttentionDismissal[];
   key: string | null;
-  scope?: { cronInventoryComplete: boolean; modelAuthAgentId: string | null };
+  scope?: { modelAuthAgentId: string };
 }): SidebarAttentionDismissals {
   const dismissals = loadDismissals(params.key);
   const active = params.active;
@@ -196,6 +215,9 @@ export function reconcileSidebarAttentionDismissals(params: {
    * stale snooze. Returns the input object when nothing changed.
    */
   const next: SidebarAttentionDismissals = {};
+  if (dismissals.cronFailed) {
+    next.cronFailed = dismissals.cronFailed;
+  }
   let changed = false;
   for (const kind of SIDEBAR_ATTENTION_DISMISSAL_KINDS) {
     const stored = dismissals[kind];
@@ -203,25 +225,23 @@ export function reconcileSidebarAttentionDismissals(params: {
       continue;
     }
     const current = stored.filter((signature) => {
-      // A recovery use is an immutable event, not a nag that can recur. Other inventories
-      // and a pending owner history read cannot re-arm an already dismissed event.
-      // A v2 failure ID is pending migration. Only the authenticated gateway can retire it.
-      if (kind === "openClawIdRecoveryUse" || kind === "cronFailed") {
+      // Immutable events, grant deadlines, read automation results and declined script offers
+      // cannot recur. Pending
+      // lazy inventories must not erase their saved dismissals before their notices have loaded.
+      if (
+        kind === "openClawIdRecoveryUse" ||
+        kind === "modelAuthDeadline" ||
+        kind === "automationResult" ||
+        kind === "automationScriptOffer"
+      ) {
         return true;
       }
-      // Selected-agent responses are partial: they may re-arm their own auth
-      // warning, but only an all-agent cron inventory may re-arm cron entries.
+      // A selected-agent response can only re-arm its own auth warnings.
       const authoritative =
         !scope ||
-        (kind === "modelAuthExpired"
-          ? Boolean(
-              scope.modelAuthAgentId &&
-              (!signature.startsWith("agent:") ||
-                signature.startsWith(`agent:${scope.modelAuthAgentId}\n`)),
-            )
-          : kind === "cronOverdue"
-            ? scope.cronInventoryComplete
-            : true);
+        kind !== "modelAuthExpired" ||
+        !signature.startsWith("agent:") ||
+        signature.startsWith(`agent:${scope.modelAuthAgentId}\n`);
       return (
         !authoritative ||
         active.some((dismissal) => dismissal.kind === kind && dismissal.signature === signature)
@@ -239,18 +259,4 @@ export function reconcileSidebarAttentionDismissals(params: {
     saveDismissals(params.key, pruned);
   }
   return pruned;
-}
-
-export function clearSidebarAttentionDismissal(
-  key: string | null,
-  kind: SidebarAttentionKind,
-): SidebarAttentionDismissals {
-  const stored = loadDismissals(key);
-  if (!stored[kind]) {
-    return stored;
-  }
-  const next = { ...stored };
-  delete next[kind];
-  saveDismissals(key, next);
-  return next;
 }

@@ -159,12 +159,6 @@ export function collectCodexRuntimeModelPolicyRefs(params: {
   }
 }
 
-export function rewriteStringModelSlot(
-  params: Parameters<typeof rewriteModelConfigSlot>[0],
-): boolean {
-  return typeof params.container?.[params.key] === "string" && rewriteModelConfigSlot(params);
-}
-
 /** Mutates model selectors; the return value reports only primary changes for runtime-policy callers. */
 export function rewriteModelReferenceSlot(params: {
   container: MutableRecord | undefined;

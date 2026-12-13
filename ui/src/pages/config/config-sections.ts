@@ -80,12 +80,20 @@ export function configSelectionFromSearch(pageId: ConfigPageId, search: string):
   return normalizeConfigSelection(pageId, section, null);
 }
 
-// Appearance's Language picker owns this leaf; generic forms and search must
-// not expose a second control for it.
-const CURATED_SETTINGS_OWNED_LEAF_PATHS: readonly string[] = ["ui.prefs.locale"];
+const FORM_OMITTED_PATHS: readonly string[] = [
+  "ui.prefs.locale",
+  "agents.entries.*.subagents.delegateToolsWithoutOwnAllowlist",
+];
 
 function omitLeafPath(schema: JsonSchema, segments: readonly string[]): JsonSchema {
   const [segment, ...rest] = segments;
+  if (
+    segment === "*" &&
+    schema.additionalProperties &&
+    typeof schema.additionalProperties === "object"
+  ) {
+    return { ...schema, additionalProperties: omitLeafPath(schema.additionalProperties, rest) };
+  }
   const child = segment === undefined ? undefined : schema.properties?.[segment];
   if (segment === undefined || !schema.properties || !child) {
     return schema;
@@ -108,12 +116,8 @@ export function omitCuratedOwnedConfigLeaves(
 ): JsonSchema {
   let next = schema;
   const paths = openclawIdEnabled
-    ? CURATED_SETTINGS_OWNED_LEAF_PATHS
-    : [
-        ...CURATED_SETTINGS_OWNED_LEAF_PATHS,
-        "gateway.openclawId",
-        "plugins.entries.openclaw-id-access",
-      ];
+    ? FORM_OMITTED_PATHS
+    : [...FORM_OMITTED_PATHS, "gateway.openclawId"];
   for (const path of paths) {
     const relative = prefix
       ? path.startsWith(`${prefix}.`)

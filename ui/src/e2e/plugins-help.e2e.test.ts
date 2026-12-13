@@ -70,7 +70,11 @@ suite.define(() => {
           code: "INVALID_REQUEST",
           message: "Fixture URL write rejected",
         });
-        await page.getByRole("alert").filter({ hasText: "Fixture URL write rejected" }).waitFor();
+        await page
+          .locator("openclaw-settings-save-indicator")
+          .getByRole("status")
+          .filter({ hasText: "Fixture URL write rejected" })
+          .waitFor();
         expect(await input.inputValue()).toBe(editedUrl);
 
         await row.getByRole("button", { name: "Actions for Base URL", exact: true }).click();

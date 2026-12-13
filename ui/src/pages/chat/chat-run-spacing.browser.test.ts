@@ -42,7 +42,7 @@ function runBlockSpacingHtml() {
           <div class="chat-group-footer">
             <span class="chat-sender-name">Assistant</span>
             <div class="chat-group-footer-actions">
-              <button class="chat-copy-btn" type="button" aria-label="Copy">${iconSvg()}</button>
+              <button class="chat-copy-btn chat-footer-btn" type="button" aria-label="Copy">${iconSvg()}</button>
             </div>
           </div>
         </div>
@@ -59,7 +59,7 @@ function runBlockSpacingHtml() {
           <div class="chat-group-footer chat-group-footer--persistent-identity">
             <span class="chat-sender-name">You</span>
             <div class="chat-group-footer-actions">
-              <button class="chat-copy-btn" type="button" aria-label="Copy">${iconSvg()}</button>
+              <button class="chat-copy-btn chat-footer-btn" type="button" aria-label="Copy">${iconSvg()}</button>
             </div>
           </div>
         </div>
@@ -76,7 +76,7 @@ function runBlockSpacingHtml() {
           <div class="chat-group-footer chat-group-footer--persistent-identity">
             <span class="chat-sender-name">You</span>
             <div class="chat-group-footer-actions">
-              <button class="chat-copy-btn" type="button" aria-label="Copy">${iconSvg()}</button>
+              <button class="chat-copy-btn chat-footer-btn" type="button" aria-label="Copy">${iconSvg()}</button>
             </div>
           </div>
         </div>
@@ -98,6 +98,34 @@ describeBrowserLayout.concurrent("chat run spacing", () => {
 
   afterAll(async () => {
     await layoutBrowser.close();
+  });
+
+  it("does not add the opening tool’s reply inset before another activity", async () => {
+    await withBrowserPage(openBrowserPage(1200, 900, { isolated: true }), async (page) => {
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const rows = ["chat-tool-msg-collapse", "chat-working-indicator", "chat-bubble"].map(
+        (following) => `
+          <div class="chat-group assistant">
+            <div class="chat-group-messages">
+              <div class="chat-agent-run-body" style="display:contents">
+                <div class="chat-activity-group chat-activity-group--step">Read file</div>
+                <div class="${following}" data-after-tool>Next block</div>
+              </div>
+            </div>
+          </div>`,
+      );
+      await page.setContent(
+        `<!doctype html><style>${readUiCss()}</style><div class="chat">${rows.join("")}</div>`,
+      );
+      expect(
+        await page.locator("[data-after-tool]").evaluateAll((blocks) =>
+          blocks.map((block) => {
+            const opening = block.previousElementSibling!;
+            return block.getBoundingClientRect().top - opening.getBoundingClientRect().bottom;
+          }),
+        ),
+      ).toEqual([16, 16, 4]);
+    });
   });
 
   it.each([

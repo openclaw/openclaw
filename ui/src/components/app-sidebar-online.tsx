@@ -1,7 +1,6 @@
 import { Dynamic } from "@solidjs/web";
-import { createMemo, createUniqueId, For, Show } from "solid-js";
+import { createMemo, createUniqueId, For, Loading, Show } from "solid-js";
 import { presenceUserKey } from "../../../src/shared/presence-user.ts";
-import { USERS_SECTION_PLUGIN_PAGES } from "../app-navigation.ts";
 import { copyToClipboard } from "../lib/clipboard.ts";
 import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
 import {
@@ -9,9 +8,12 @@ import {
   presenceActivityLabel,
   presenceViewerLabel,
 } from "../lib/presence-users.ts";
+import { projectApplicationConfig } from "../lib/reactive/application.ts";
+import { useOptionalApplication } from "../lib/reactive/context.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { showToast } from "../lib/toast.ts";
 import type { AppSidebarRenderHost } from "./app-sidebar-render.tsx";
+import { OpenClawIdAccessNavigation } from "./openclaw-id/access-navigation.tsx";
 import { personActivityLink, personActivityRouting } from "./person-activity-link.ts";
 import { sidebarOnlineCountFor } from "./sidebar-online-order.ts";
 import { resolveSidebarOnline } from "./sidebar-online-state.ts";
@@ -22,6 +24,9 @@ import { ViewerAvatar } from "./solid/viewer-facepile.tsx";
 export function AppSidebarOnline(props: { host: AppSidebarRenderHost }) {
   const host = props.host;
   const sectionId = "online";
+  const config = useOptionalApplication()?.config;
+  const applicationConfig = config && projectApplicationConfig(config);
+  const openclawIdEnabled = () => applicationConfig?.read().openclawIdEnabled === true;
   const snapshot = () => host.sidebarSnapshot;
   const online = createMemo(() => resolveSidebarOnline(host));
   const counts = () => online().counts;
@@ -50,20 +55,11 @@ export function AppSidebarOnline(props: { host: AppSidebarRenderHost }) {
       {/* The Users section opens on Activity, its overview, above the people. */}
       <div class="sidebar-online__overview">
         {host.sidebarMenus.renderRoute("activity", host)}
-        <For
-          each={host
-            .pluginNavigation()
-            .filter((entry) => USERS_SECTION_PLUGIN_PAGES.has(entry.key))}
-        >
-          {(entry) => (
-            <openclaw-plugin-contributions
-              prop:kind={"navigation"}
-              prop:navigationKey={entry.key}
-              prop:navigationChildren={false}
-              prop:navigationMenus={host.sidebarMenus}
-            />
-          )}
-        </For>
+        <Show when={openclawIdEnabled()}>
+          <Loading>
+            <OpenClawIdAccessNavigation host={host} />
+          </Loading>
+        </Show>
       </div>
       {/* The people below follow the filter: who is online, or every user. */}
       <div class="sidebar-section-heading">
@@ -240,7 +236,7 @@ export function AppSidebarOnline(props: { host: AppSidebarRenderHost }) {
                         if (pinned()) {
                           host.sessionOrganizer.removeSidebarEntry(entry());
                         } else {
-                          host.sessionOrganizer.writeSidebarEntryAt(entry(), undefined, undefined);
+                          host.sessionOrganizer.writeSidebarEntryAt(entry());
                         }
                       } else if (item.id === "copy") {
                         void copyToClipboard(

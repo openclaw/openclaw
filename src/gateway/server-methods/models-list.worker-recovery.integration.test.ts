@@ -14,6 +14,7 @@ import { registerPreparedModelRuntimePublicationListener } from "../../agents/pr
 import type { OpenClawConfig } from "../../config/types.js";
 import { UnresolvedSecretInputError } from "../../config/types.secrets.js";
 import * as workerCpu from "../../infra/worker-cpu.js";
+import { waitForTestChatRun } from "../test-helpers.e2e.js";
 import type { ChatMetadataResult } from "./chat-metadata-contract.js";
 import { waitForCatalogPublication } from "./models-auth-catalog.test-support.js";
 import {
@@ -27,7 +28,11 @@ import {
   expectAssistantReply,
   writeCatalogPlugin,
 } from "./models-catalog-fixture.test-support.js";
-import { serveModelsEndpoint, startModelsGateway } from "./models-integration.test-support.js";
+import {
+  serveModelsEndpoint,
+  settleModelsWork,
+  startModelsGateway,
+} from "./models-integration.test-support.js";
 
 it("model reads recover a failed shared-worker publication and retain the failed renewal", async ({
   signal,
@@ -58,6 +63,9 @@ it("model reads recover a failed shared-worker publication and retain the failed
   let heldThread = 0;
   let hold = false;
   let failedPreparations = 0;
+  let heldPreparation: ServerResponse | undefined;
+  const recoveryEntered = createDeferred();
+  let holdPreparation = false;
   const inferenceRequests: Array<{ authorization?: string; model: string }> = [];
   const providerWork: Promise<void>[] = [];
   let advertised = ["original"];
@@ -75,6 +83,11 @@ it("model reads recover a failed shared-worker publication and retain the failed
       const failed = failedPreparations > 0;
       if (failed) {
         failedPreparations--;
+      }
+      if (!failed && holdPreparation && !heldPreparation) {
+        heldPreparation = response;
+        recoveryEntered.resolve();
+        return;
       }
       response.writeHead(failed ? 503 : 200).end();
       return;
@@ -215,12 +228,30 @@ it("model reads recover a failed shared-worker publication and retain the failed
       const worker = workers.get(heldThread);
       expect(worker).toBeDefined();
       expect(heldThread).toBeGreaterThan(0);
+      // Hold the discovery retry deadline still without faking Gateway I/O or RPC timers.
+      vi.useFakeTimers({ toFake: ["Date"] });
       // Fail real preparation after worker exit, without synthesizing publication events.
       failedPreparations = 1;
       await worker!.terminate();
       expect((await withinTest(recoveryFailed.promise, signal)).message).toContain(
         preparationFailure.message,
       );
+      // A slow catalog recovery must not delay unrelated reconnect reads.
+      holdPreparation = true;
+      const pendingModels = Array.from({ length: 4 }, () => settleModelsWork(list()));
+      try {
+        await withinTest(recoveryEntered.promise, signal);
+        const snapshot = client.request("sessions.subscribe", { limit: 1 }, { timeoutMs: 45_000 });
+        expect(await withinTest(snapshot, signal)).toMatchObject({ subscribed: true });
+        for (const read of await withinTest(Promise.all(pendingModels), signal)) {
+          expect(read.error).toBeUndefined();
+          expect(read.result?.models).toEqual(initial.models);
+        }
+      } finally {
+        holdPreparation = false;
+        heldPreparation?.writeHead(200).end();
+        await withinTest(Promise.all(pendingModels), signal);
+      }
       // Picker and chat must repair stale errors without a Gateway restart or plugin reload.
       const [rechecked, metadata] = await Promise.all([
         list(),
@@ -260,7 +291,7 @@ it("model reads recover a failed shared-worker publication and retain the failed
         "recovered-runtime-turn",
       );
       expect(turn.status).toBe("started");
-      expect(await rpc.wait(turn.runId)).toMatchObject({ status: "ok" });
+      expect(await waitForTestChatRun(client, turn.runId, signal)).toMatchObject({ status: "ok" });
       expectAssistantReply((await rpc.history(session.key)).messages, "RECOVERED_RUNTIME_REPLY");
       expect(inferenceRequests).toEqual([
         { authorization: `Bearer synthetic-${provider}`, model: "original" },
@@ -273,6 +304,7 @@ it("model reads recover a failed shared-worker publication and retain the failed
       expect(catalogModelIds(refreshed, provider)).toEqual(["original", "recovered"]);
       expect(refreshed.refreshFailed).not.toBe(true);
     } finally {
+      vi.useRealTimers();
       releasePublication?.();
       releaseResponses();
     }

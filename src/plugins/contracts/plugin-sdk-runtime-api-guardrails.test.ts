@@ -341,7 +341,7 @@ describe("runtime api guardrails", () => {
   });
 
   it("keeps Slack's narrow runtime-setter entrypoint pinned to a single export", () => {
-    // #69317: registration must load only the setter, not the full runtime barrel.
+    // Registration must load only the setter, not the full runtime barrel.
     const setterFile = contractPluginPath({
       rootDir: ROOT_DIR,
       pluginId: "slack",

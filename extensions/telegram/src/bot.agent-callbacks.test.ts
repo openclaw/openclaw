@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import {
   clearPluginInteractiveHandlers,
   registerPluginInteractiveHandler,
@@ -36,7 +37,11 @@ afterEach(() => {
 });
 
 async function tap(data: string, message: Record<string, unknown> = {}, from?: { id: number }) {
-  await createTelegramBotCore({ token: "tok", botInfo: telegramBotInfoForTest });
+  await createTelegramBotCore({
+    buildContext: buildChannelInboundEventContext,
+    token: "tok",
+    botInfo: telegramBotInfoForTest,
+  });
   await getOnHandler("callback_query")(
     createTelegramCallbackContext({
       id: "cbq-agent-choice",

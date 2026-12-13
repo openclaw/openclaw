@@ -68,7 +68,7 @@ it.each(["save", "toggle"] as const)(
       operation === "save"
         ? dom.testId("cron-submit")
         : '[data-test-id="cron-toggle-enabled"] input';
-    gateway.emitRetiredEvent({ type: "event", event: "cron", payload: {} });
+    gateway.emitRetiredEvent({ type: "event", event: "cron.inventory.changed", payload: {} });
     await harness.waitForCronPage(() => expect(page.cron.cronJobs).toEqual([]));
     await page.settle();
     expect(name.value).toBe("My stale edit");
@@ -82,18 +82,23 @@ it.each(["save", "toggle"] as const)(
     expect(request).toHaveBeenCalledWith(
       "cron.list",
       expect.objectContaining({ query: "missing from filtered results" }),
+      { signal: expect.any(AbortSignal) },
     );
     expect(request).toHaveBeenCalledWith("cron.get", { id: staleJob.id });
     expect(page.cron).toMatchObject({ cronJobs: [], cronJobsTotal: 0 });
     expect(dom.inputValue(page, "#cron-name")).toBe(authoritativeJob.name);
-    expect(dom.text(page, ".cron-detail-title")).toContain(authoritativeJob.name);
+    expect(dom.text(page, ".cron-detail-title")).toBe("Edit automation");
     // The reloaded definition stays in the settings for review.
     expect(page.querySelector('.cron-page[data-view="edit"]')).not.toBeNull();
-    expect(dom.text(page, ".callout.danger")).toContain("review it before retrying");
+    expect(dom.text(page, ".callout.danger")).toContain(
+      operation === "save"
+        ? "Review the latest settings shown here, then reapply your edits."
+        : "Review the latest settings before trying again.",
+    );
     expect(updates).toBe(1);
-    await harness.waitForCronPage(() => expect(page.cron.cronBusy).toBe(false));
+    await harness.waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
     dom.click(page, action);
-    await harness.waitForCronPage(() => expect(page.cron.cronBusy).toBe(false));
+    await harness.waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
     expect(updates).toBe(2);
     expect(
       request.mock.calls.filter(([method]) => method === "cron.update").map(([, params]) => params),
@@ -151,7 +156,7 @@ it.each(["another automation", "reopened editor", "Gateway source"] as const)(
       const selected = page.cron.cronEditingJob;
       const draft = page.cron.cronForm;
       pending.resolve(latest);
-      await harness.waitForCronPage(() => expect(originalState.cronBusy).toBe(false));
+      await harness.waitForCronPage(() => expect(originalState.cronMutations.size).toBe(0));
       await page.settle();
       expect(page.cron.cronEditingJob).toBe(selected);
       expect(page.cron.cronForm).toBe(draft);

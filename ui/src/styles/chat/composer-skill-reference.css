@@ -1,0 +1,26 @@
+.chat-composer-skill {
+  display: inline-block;
+  box-sizing: border-box;
+  max-width: 100%;
+  border-radius: var(--radius-sm);
+  padding: 0 0.2em;
+  background: var(--person-reference-bg);
+  color: var(--chat-text-link, var(--link));
+  font-weight: 550;
+  line-height: normal;
+  overflow-wrap: anywhere;
+  cursor: default;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.chat-composer-skill > svg {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-inline-end: 0.22em;
+  vertical-align: calc((1cap - 1em) / 2);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}

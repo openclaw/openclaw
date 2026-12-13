@@ -58,8 +58,8 @@ scribe retires the rest.
      `knowledge_timeline({entity})` without `group`, which lists each claim.
 3. If an entry carries the only statement of something still current, fold it
    into State as in step 1 above.
-4. Delete the whole section with `knowledge_edit_body`. Shrinking edits always
-   succeed, and revision history keeps the old text. If an entry could not be
+4. Delete the whole section with `knowledge_edit_body`. Shrinking edits pass the size check. Verify publication before relying on
+   revision history to preserve the old text. If an entry could not be
    recorded, delete the others, keep only that line under the heading, and
    report it.
 

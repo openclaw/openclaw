@@ -1,3 +1,4 @@
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type {
@@ -5,7 +6,22 @@ import type {
   SidebarSessionMutationScope,
 } from "../../components/app-sidebar-session-types.ts";
 import type { SessionManagementAction } from "../../components/session-menu-actions.ts";
+import type { ChatPaneConnectionScope } from "./chat-pane-shared.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import type { buildContinueInTerminalCommand } from "./continue-in-terminal-command.ts";
+
+export type ReadContinueInTerminalCommand = (
+  row: GatewaySessionRow,
+  client: GatewayBrowserClient,
+) => ReturnType<typeof buildContinueInTerminalCommand>;
+
+export type ContinueInTerminalDialogState = {
+  readCommand: ReadContinueInTerminalCommand;
+  qualifiedSessionKey: string;
+  selectedGatewayUrl: string;
+  clientGatewayUrl: string;
+  scope: ChatPaneConnectionScope;
+};
 
 export type HeaderMenuAction =
   | Exclude<SessionManagementAction, { kind: "fork" }>
@@ -48,7 +64,10 @@ type ChatHeaderSessionActionOwner = {
   canArchiveHeaderSession(row: GatewaySessionRow): boolean;
   beginHeaderRename(row: GatewaySessionRow): void;
   ownsHeaderOutcome(owner: string): boolean;
-  openContinueInTerminalDialog(row: GatewaySessionRow): void;
+  openContinueInTerminalDialog(
+    row: GatewaySessionRow,
+    readCommand: ReadContinueInTerminalCommand,
+  ): void;
   openHeaderSessionGroup(
     moveToGroup: (name: string) => Promise<SidebarSessionMutationResult | void>,
   ): Promise<void>;

@@ -44,7 +44,7 @@ type QualificationDispatchClient = {
   httpStatus: (response: string) => number;
   // Throws unless the observed main tip is trusted admission tooling that
   // descends from the previously selected P.
-  verifyMainAdvance?: (previousSha: string, currentSha: string) => void;
+  verifyMainAdvance?: (previousSha: string, currentSha: string, preflightFirst: boolean) => void;
 };
 // Bounded re-reads absorb ordinary main merges between P selection and the POST.
 const MAX_ADMISSION_MAIN_ADVANCES = 3;
@@ -120,7 +120,7 @@ export function formatDispatchSelection(
   if (request.targetSha === request.workflowSha || request.trustedWorkflowRef === "candidate") {
     return selection;
   }
-  return `${selection}\nWARNING: Cross-revision diagnostics cannot produce candidate-sealed child receipts. Release verification may fail even when workloads succeed. Use the admitted candidate route for publication qualification, with Q=C by default or an explicit reviewed Q.`;
+  return `${selection}\nWARNING: Cross-revision runs cannot produce candidate-sealed child receipts. Release verification may fail even when workloads succeed. Use the admitted candidate route for publication qualification, with Q=C by default or an explicit reviewed Q.`;
 }
 
 function validateDispatchRecord(value: unknown): asserts value is DispatchRecord {
@@ -558,7 +558,12 @@ export async function qualifyAdmission(
         "Admission tooling ref moved before dispatch",
       );
       try {
-        client.verifyMainAdvance(workflowSha, currentSha);
+        client.verifyMainAdvance(
+          workflowSha,
+          currentSha,
+          decodePublicationDispatchEnvelope(record.request.inputs.trusted_workflow_json).laneInputs
+            ?.preflight_first === "true",
+        );
       } catch (error) {
         throw new Error(
           "Admission tooling ref moved before dispatch: " +

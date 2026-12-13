@@ -25,7 +25,6 @@ import type { SandboxContext } from "../agents/sandbox/types.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { createGitHubPublishTool } from "../agents/tools/github-publish-tool.js";
 import type { InProcessGatewayCaller } from "../agents/tools/in-process-gateway.js";
-import { withWorktreeAllocationLease } from "../agents/worktrees/allocation.js";
 import { ensureEmptyWorktreeSource } from "../agents/worktrees/empty-source.js";
 import { deleteRegistryWorktree, insertRegistryWorktree } from "../agents/worktrees/registry.js";
 import {
@@ -123,7 +122,9 @@ export async function fixture(
     ...original,
     ownerId,
   }));
-  const f = await createRequesterPublicationFixture(checkpoint, "local");
+  const f = await createRequesterPublicationFixture(checkpoint, "local", undefined, {
+    initialLocalChanges: options.empty === true || options.priorPublication === true,
+  });
   const local = f.local!;
   const scope = { agentId: "main", sessionKey: f.session.sessionKey };
   const readSession = () => loadSessionEntryReadOnly(scope)!;
@@ -171,9 +172,8 @@ export async function fixture(
       });
     }
   }
-  // The publication harness starts with staged work. A fresh selected-project
-  // fixture instead starts at the real, clean project base; prior publications
-  // retain their existing work and must be refused by initial preparation.
+  // A fresh selected-project fixture starts at the real, clean project base.
+  // Prior publications retain their existing work and must be refused by initial preparation.
   if (!options.empty) {
     await local.git("fetch", "--no-write-fetch-head", upstream, "main");
     await local.git("update-ref", "refs/heads/main", projectCommit);
@@ -309,13 +309,9 @@ export async function fixture(
   if (!owner) {
     throw new Error("Fixture managed workspace unavailable");
   }
-  const projection = options.sandboxLayout
-    ? await withWorktreeAllocationLease({ env: process.env }, (allocation) =>
-        withLocalWorkspaceProjection(owner, (state) =>
-          state.prepare({ sandbox: resolveSandboxConfigForAgent(f.config, "main"), allocation }),
-        ),
-      )
-    : await withLocalWorkspaceProjection(owner, (state) => state.prepare());
+  const projection = await withLocalWorkspaceProjection(owner, (state) =>
+    state.prepare(options.sandboxLayout ? {} : undefined),
+  );
   const sandbox = createSandboxTestContext({
     overrides: {
       sessionKey: f.session.sessionKey,

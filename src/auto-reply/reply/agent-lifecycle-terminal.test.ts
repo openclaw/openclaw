@@ -86,20 +86,62 @@ describe("createAgentLifecycleTerminalBackstop", () => {
         createTerminal({
           runId: "preparing",
           sessionKey: "agent:main:preparing",
-          resolveTerminationFields: () => ({ aborted: true, stopReason: "aborted" }),
+          resolveTerminationFields: () => ({ aborted: true, stopReason: "restart" }),
         }),
     );
     const failure = new Error("Checkout failed; retry this session.");
+    terminal.note({ stream: "lifecycle", data: { phase: "start" } });
     preparation.failure = failure;
-    finishing(terminal, { aborted: true, stopReason: "aborted" });
-    terminal.capture("end", {}, { aborted: true, stopReason: "aborted" });
+    finishing(terminal, {
+      aborted: true,
+      stopReason: "aborted",
+      executionStarted: true,
+      error: "provider failed",
+      errorNotice: "Your plan needs an upgrade",
+      errorObservation: { provider: "fixture", failoverReason: "billing", showSummary: true },
+    });
+    terminal.capture(
+      "end",
+      {},
+      {
+        aborted: true,
+        stopReason: "restart",
+        errorNotice: "Your plan needs an upgrade",
+        summaryAsTitle: true,
+      },
+    );
     terminal.emit("end", {});
     terminal.emit("error", failure);
     const { data } = emitted();
     expect(data).toMatchObject({ phase: "error", error: failure.message, executionSettled: true });
     expect(data).not.toHaveProperty("aborted");
     expect(data).not.toHaveProperty("stopReason");
+    expect(data).not.toHaveProperty("executionStarted");
+    expect(data).not.toHaveProperty("errorNotice");
+    expect(data).not.toHaveProperty("summaryAsTitle");
+    expect(data).not.toHaveProperty("errorObservation");
   });
+
+  it.each(["started", "preparation", "replacement"] as const)(
+    "attributes a restart only to a backend start in the current attempt (%s)",
+    (attempt) => {
+      const terminal = createTerminal({
+        runId: "backend-run",
+        resolveTerminationFields: () => ({ aborted: true, stopReason: "restart" }),
+      });
+      if (attempt !== "preparation") {
+        terminal.note({ stream: "lifecycle", data: { phase: "start", startedAt: 100 } });
+      }
+      if (attempt === "replacement") {
+        terminal.beginAttempt();
+      }
+      terminal.emit("end", {});
+      const event = emitted();
+      expect(event.runId).toBe("backend-run");
+      expect(event.data.stopReason).toBe("restart");
+      expect(event.data.executionStarted).toBe(attempt === "started" ? true : undefined);
+    },
+  );
 
   it.each([false, true])("keeps only the selected attempt receipt (retry=%s)", (retry) => {
     const terminal = createTerminal();
@@ -198,6 +240,28 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     expect(emitted().data.errorObservation).toEqual({ provider: "gemini", failoverReason: "auth" });
   });
 
+  it("names the provider and stored billing cause of an auth-profile cooldown refusal", () => {
+    const terminal = createTerminal();
+
+    terminal.emit(
+      "error",
+      new FailoverError('Auth profile "google:private" is temporarily unavailable for google/m.', {
+        reason: "billing",
+        code: AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+        provider: "google",
+        model: "m",
+        profileId: "google:private",
+      }),
+    );
+
+    // The chat failure title and its Open Models action read this cause.
+    expect(emitted().data.errorObservation).toEqual({
+      provider: "google",
+      failoverReason: "billing",
+    });
+    expect(String(emitted().data.error)).toContain("reported a billing problem");
+  });
+
   it.each(
     (["typed", "raw"] as const).flatMap((kind) => [
       [
@@ -208,7 +272,10 @@ describe("createAgentLifecycleTerminalBackstop", () => {
       [
         kind,
         AUTH_PROFILE_COOLDOWN_ERROR_CODE,
-        "⚠️ The AI service needs a short break. Please try again in a few minutes.",
+        // A typed cooldown names its stored reason (auth); a raw code has none to name.
+        kind === "typed"
+          ? "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`."
+          : "⚠️ The AI service needs a short break. Please try again in a few minutes.",
       ],
     ]),
   )("sanitizes %s auth failure %s without provider discovery", (kind, code, expected) => {

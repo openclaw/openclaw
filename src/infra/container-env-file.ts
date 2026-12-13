@@ -1,7 +1,5 @@
-import { tempWorkspace } from "@openclaw/fs-safe/temp";
 // Owns private, short-lived environment transport for Docker and Podman commands.
 import { normalizeEnvVarKey } from "./host-env-security.js";
-import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
 
 export function getContainerEnvFileEntryIssue(
   key: string,
@@ -39,26 +37,8 @@ export async function createContainerEnvFile(
     }
     content += `${key}=${value}\n`;
   }
-  const workspace = await tempWorkspace({
-    rootDir: resolvePreferredOpenClawTmpDir(),
-    prefix: "openclaw-container-env-",
-    dirMode: 0o700,
-    mode: 0o600,
-  });
-
-  try {
-    // The engine consumes this scratch file before cleanup; no restart reuses it.
-    const filePath = await workspace.store.write("container.env", content, { durable: false });
-    return {
-      path: filePath,
-      cleanup: async () => {
-        await workspace.cleanup();
-      },
-    };
-  } catch (error) {
-    await workspace.cleanup().catch(() => undefined);
-    throw error;
-  }
+  const { stageContainerEnvFile } = await import("./container-env-file-staging.js");
+  return await stageContainerEnvFile(content);
 }
 
 /** Keeps a private container environment file alive only while its engine operation runs. */

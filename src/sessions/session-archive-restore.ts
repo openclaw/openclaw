@@ -108,6 +108,7 @@ export async function restoreArchivedSession(params: {
         const { resolveSessionWorktree } = await import("../agents/worktrees/session-lifecycle.js");
         const workspace = await resolveSessionWorktree({
           binding: currentEntry.worktree,
+          label: currentEntry.label ?? currentEntry.displayName,
           sessionKey,
           assertCurrent: composeSessionSourceAssertion([
             assertCommitAllowed,

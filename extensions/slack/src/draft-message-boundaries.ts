@@ -1,3 +1,8 @@
+import type { SlackMessageEvent } from "./types.js";
+
+// Only the local inbound queue can attest to a live preview; never trust a Slack payload field.
+export const draftReplySession = Symbol("slack.draftReplySession");
+
 type SlackDraftConversation = {
   accountId?: string;
   teamId?: string;
@@ -9,6 +14,7 @@ type ActiveSlackDraft = {
   messageTs?: string;
   latestHumanMessageTs?: string;
   onInterveningMessage: () => void;
+  onThreadReply?: () => string | undefined;
 };
 
 type SlackDraftMessageTracker = {
@@ -39,24 +45,18 @@ function isLaterSlackMessage(candidate: string, current: string): boolean {
 
 /** Keeps a live preview attached to its actual place in the Slack conversation. */
 export function trackSlackDraftMessage(
-  conversation: SlackDraftConversation & ActiveSlackDraft,
+  conversation: SlackDraftConversation & ActiveSlackDraft & { deliveryThreadTs?: string },
 ): SlackDraftMessageTracker {
-  const key = conversationKey(conversation);
-  const activeDraft: ActiveSlackDraft = {
-    messageTs: conversation.messageTs,
-    onInterveningMessage: conversation.onInterveningMessage,
-  };
-  const drafts = activeDraftsByConversation.get(key) ?? new Set<ActiveSlackDraft>();
-  drafts.add(activeDraft);
-  activeDraftsByConversation.set(key, drafts);
-
-  const stop = () => {
-    const currentDrafts = activeDraftsByConversation.get(key);
-    currentDrafts?.delete(activeDraft);
-    if (currentDrafts?.size === 0) {
-      activeDraftsByConversation.delete(key);
-    }
-  };
+  const keys = [conversationKey(conversation)];
+  if (conversation.deliveryThreadTs && conversation.deliveryThreadTs !== conversation.threadTs) {
+    keys.push(conversationKey({ ...conversation, threadTs: conversation.deliveryThreadTs }));
+  }
+  const activeDraft: ActiveSlackDraft = conversation;
+  for (const key of keys) {
+    const drafts = activeDraftsByConversation.get(key) ?? new Set<ActiveSlackDraft>();
+    drafts.add(activeDraft);
+    activeDraftsByConversation.set(key, drafts);
+  }
 
   return {
     setMessageTs: (messageTs) => {
@@ -68,8 +68,34 @@ export function trackSlackDraftMessage(
         activeDraft.onInterveningMessage();
       }
     },
-    stop,
+    stop() {
+      for (const key of keys) {
+        const drafts = activeDraftsByConversation.get(key);
+        drafts?.delete(activeDraft);
+        if (drafts?.size === 0) {
+          activeDraftsByConversation.delete(key);
+        }
+      }
+    },
   };
+}
+
+/** Retain the exact preview root; only progress previews can supply a session override. */
+export function noteSlackDraftReply(
+  { accountId, botUserId }: { accountId: string; botUserId: string },
+  { channel: channelId, thread_ts: threadTs, user, ts }: SlackMessageEvent,
+  teamId?: string,
+): string | undefined {
+  if (!threadTs || threadTs === ts || user === botUserId) {
+    return undefined;
+  }
+  const drafts = activeDraftsByConversation.get(conversationKey({ accountId, teamId, channelId }));
+  for (const draft of drafts ?? []) {
+    if (draft.messageTs === threadTs) {
+      return draft.onThreadReply?.();
+    }
+  }
+  return undefined;
 }
 
 /** A later human message means subsequent assistant output belongs below it. */

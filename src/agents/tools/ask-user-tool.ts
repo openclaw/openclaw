@@ -9,6 +9,7 @@ import { isReplyDispatchDeliveryError } from "../../auto-reply/reply/reply-dispa
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
+import { QUESTION_COMPOSER_REPLACEMENT_GUIDANCE } from "../../shared/question-composer-replacement.js";
 import { sleep } from "../../utils/sleep.js";
 import {
   resolveAgentQuestionGatewayCall,
@@ -30,11 +31,12 @@ import {
   type NormalizedAskUserParams,
   normalizeAskUserParams,
 } from "./ask-user-tool-normalization.js";
-import { type AnyAgentTool, ToolInputError, textResult } from "./common.js";
+import { type AnyAgentTool, ToolInputError, jsonResult, textResult } from "./common.js";
 import {
   createGatewayQuestionCanceller,
   createQuestionPromptLifetime,
   readQuestionRejection,
+  wasQuestionReplacedByComposer,
   type GatewayQuestionCall,
 } from "./gateway-question-lifecycle.js";
 import { type QuestionPromptDelivery, sendQuestionToolPrompt } from "./question-prompt-send.js";
@@ -367,27 +369,38 @@ function answeredResult(
   return textResult(`${lines.join("\n")}\n\n${JSON.stringify(payload)}`, payload);
 }
 
-function unresolvedActionResult(reason: "cancelled" | "expired" | "declined") {
-  const payload = { status: "action_unresolved" as const, reason };
-  return textResult(
-    "The required manual step was " +
-      reason +
-      ". The dependent task remains blocked; do not continue its dependent actions, retry this handoff, or claim success. Preserve completed progress and report this outcome. Wait for a new user instruction before trying this step again.\n\n" +
-      JSON.stringify(payload),
-    payload,
-  );
+function unresolvedActionResult(
+  reason: "cancelled" | "expired" | "declined",
+  replacedByComposer = false,
+) {
+  let nextAction: string;
+  if (replacedByComposer) {
+    nextAction = `The required manual step remains incomplete and its dependent actions remain blocked. ${QUESTION_COMPOSER_REPLACEMENT_GUIDANCE}`;
+  } else if (reason === "declined") {
+    nextAction =
+      "Stop this task as requested. Preserve completed progress and report what remains undone. Do not retry the handoff.";
+  } else {
+    nextAction =
+      "If this request is still active, continue independent authorized work. Keep dependent actions blocked. Report the missing prerequisite without bypassing it, repeating the handoff, or claiming it was satisfied.";
+  }
+  return jsonResult({ status: "action_unresolved" as const, reason, nextAction });
 }
 
 function noAnswerResult(
   status: Exclude<QuestionWaitAnswerResult["status"], "answered">,
   requiredAction = false,
+  replacedByComposer = false,
 ) {
   if (requiredAction) {
-    return unresolvedActionResult(status === "cancelled" ? "cancelled" : "expired");
+    return unresolvedActionResult(
+      status === "cancelled" ? "cancelled" : "expired",
+      replacedByComposer,
+    );
   }
   const payload = { status: "no_answer" as const };
-  const note =
-    status === "cancelled"
+  const note = replacedByComposer
+    ? QUESTION_COMPOSER_REPLACEMENT_GUIDANCE
+    : status === "cancelled"
       ? "The question was cancelled; proceed with best judgment."
       : "No answer arrived; proceed with best judgment.";
   return textResult(`${note}\n\n${JSON.stringify(payload)}`, payload);
@@ -570,6 +583,8 @@ export function createAskUserTool(params: {
               ? "expired"
               : result.status,
             normalized.requiredAction,
+            result.status === "cancelled" &&
+              (await wasQuestionReplacedByComposer(gatewayCall, questionId)),
           );
         }
         throw new Error("question.waitAnswer returned an invalid status");

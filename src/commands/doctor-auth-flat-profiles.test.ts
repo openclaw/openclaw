@@ -1616,4 +1616,3 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
     await expectSelectedCodexAccountStatus({ cfg, state, sessionKey, storePath });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

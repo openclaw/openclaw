@@ -1,3 +1,4 @@
+import { publishApprovalDecision } from "../infra/approval-decision-events.js";
 import { prepareExecApprovalPresentation } from "../infra/approval-presentation.js";
 import type { ExecApprovalDecision, ExecApprovalRequestPayload } from "../infra/exec-approvals.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -287,6 +288,21 @@ export class ExecApprovalManager<
         });
         this.assertPendingPersistenceCurrent(localEntry);
       }
+      // Only the winning operator decision gets attribution. Set it before
+      // releasing the waiting policy, and never borrow the losing caller's ID.
+      if (
+        result.outcome === "resolved" &&
+        localEntry &&
+        options.operatorReview &&
+        localResolutionSource === "operator"
+      ) {
+        publishApprovalDecision(
+          localEntry.record,
+          decision,
+          result.record.resolvedAtMs ?? nowMs,
+          options.operatorReview.reviewerId,
+        );
+      }
       if (
         result.outcome === "resolved" ||
         result.outcome === "expired" ||
@@ -548,7 +564,7 @@ export class ExecApprovalManager<
   /**
    * Trusted auto-review resolution (identity-matched approval runtime).
    * Always allow-once; system.run replay validation treats the resulting
-   * record more strictly than an operator decision (see #103515).
+   * record more strictly than an operator decision.
    */
   async resolveAutoReview(
     recordId: string,

@@ -3,6 +3,7 @@ import { CONTROL_UI_BASE_PATH_ATTRIBUTE } from "../../../src/gateway/control-ui-
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import { CONTROL_UI_BUILD_INFO } from "../build-info.ts";
 import { i18n } from "../i18n/index.ts";
+import { bindBrowserHttpFailures, notifyBrowserAuthRestored } from "./browser-http.ts";
 import { registerControlUiReloadGuard } from "./document-reload-guard.ts";
 import {
   dispatchPreloadError,
@@ -127,6 +128,56 @@ describe("isStaleChunkImportError", () => {
       }
     },
   );
+  it("refetches cached asset errors before retrying the import", async () => {
+    let observe: PerformanceObserverCallback | undefined;
+    const failed = {
+      name: `${location.origin}/assets/dependency-AbCd1234.js`,
+      initiatorType: "script",
+      responseStatus: 404,
+    };
+    vi.stubGlobal(
+      "PerformanceObserver",
+      class {
+        constructor(callback: PerformanceObserverCallback) {
+          observe = callback;
+        }
+        observe() {}
+        disconnect() {}
+        takeRecords() {
+          return [];
+        }
+      },
+    );
+    const uninstall = installStaleChunkReloadListener();
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, init) => {
+        requests.push(`${init?.cache} ${input instanceof Request ? input.url : input.toString()}`);
+        return new Response(null, { status: 200 });
+      }),
+    );
+    const load = vi
+      .fn<() => Promise<string>>()
+      .mockImplementationOnce(async () => {
+        observe?.(
+          { getEntries: () => [failed] } as unknown as PerformanceObserverEntryList,
+          {} as PerformanceObserver,
+        );
+        throw new TypeError("Failed to fetch dynamically imported module");
+      })
+      .mockResolvedValue("loaded");
+    try {
+      const pending = retryControlUiImport(load);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(pending).resolves.toBe("loaded");
+      expect(requests).toContain(`reload ${failed.name}`);
+      expect(requests.indexOf(`reload ${failed.name}`)).toBeGreaterThan(0);
+    } finally {
+      uninstall();
+    }
+  });
+
   it("does not retry a failed CSS preload without its styles after reachability returns", async () => {
     const probe = vi.fn().mockRejectedValue(new TypeError("offline"));
     vi.stubGlobal("fetch", probe);
@@ -971,4 +1022,73 @@ it("keeps probing past a wall-clock step before the wait deadline", async () => 
   await vi.advanceTimersByTimeAsync(5_000);
   await expect(pending).resolves.toBe(false);
   expect(reload).not.toHaveBeenCalled();
+});
+
+describe("proxy access refusal during chunk recovery", () => {
+  it.each([
+    [
+      "opaqueredirect",
+      () =>
+        Object.defineProperty(new Response(null, { status: 302 }), "type", {
+          value: "opaqueredirect",
+        }),
+    ],
+    ["401", () => new Response(null, { status: 401 })],
+    ["403", () => new Response(null, { status: 403 })],
+  ])(
+    "hands %s document probes to browser auth recovery without reloading",
+    async (_kind, makeResponse) => {
+      const failures: Array<string | null> = [];
+      const stop = bindBrowserHttpFailures((url) => failures.push(url));
+      const fetchMock = vi.fn<typeof fetch>(async () => makeResponse());
+      vi.stubGlobal("fetch", fetchMock);
+      const reload = vi.fn();
+      try {
+        await expect(retryStaleChunkReloadWhenReachable({ reload, timeoutMs: 0 })).resolves.toBe(
+          false,
+        );
+        expect(fetchMock).toHaveBeenCalledWith(
+          expect.stringMatching(/\/index\.html$/),
+          expect.objectContaining({ redirect: "manual" }),
+        );
+        expect(failures).toEqual([null]);
+        expect(reload).not.toHaveBeenCalled();
+      } finally {
+        stop();
+      }
+    },
+  );
+
+  it("wakes retryControlUiImport immediately when browser auth is restored", async () => {
+    const failures: Array<string | null> = [];
+    const stop = bindBrowserHttpFailures((url) => failures.push(url));
+    let authenticated = false;
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      authenticated
+        ? new Response(
+            `<script>globalThis.OPENCLAW_CONTROL_UI_BUILD_INFO=${JSON.stringify(CONTROL_UI_BUILD_INFO)};</script>`,
+          )
+        : Object.defineProperty(new Response(null, { status: 302 }), "type", {
+            value: "opaqueredirect",
+          }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const load = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch dynamically imported module"))
+      .mockResolvedValueOnce("loaded-after-auth");
+    try {
+      const pending = retryControlUiImport(load);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(failures).toEqual([null]);
+      expect(load).toHaveBeenCalledOnce();
+      authenticated = true;
+      notifyBrowserAuthRestored();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(pending).resolves.toBe("loaded-after-auth");
+      expect(load).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+    }
+  });
 });

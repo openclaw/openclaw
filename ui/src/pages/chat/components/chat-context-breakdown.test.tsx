@@ -4,6 +4,10 @@ import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { createSignal } from "solid-js";
 import { expect, it, vi } from "vitest";
 import type { SessionSystemPromptReport } from "../../../../../src/config/sessions/session-system-prompt-report.js";
+import {
+  buildContextBudgetCategories,
+  buildDeferredContextGroups,
+} from "../../../../../src/shared/context-budget-categories.js";
 import { createDeferredCore } from "../../../../../src/shared/deferred.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import { sessionContextReportsForGateway } from "../../../lib/session-context-report.ts";
@@ -16,10 +20,6 @@ import {
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
-import {
-  buildChatContextCategories,
-  buildDeferredContextGroups,
-} from "./chat-context-breakdown-model.ts";
 import { ChatContextBreakdown } from "./chat-context-breakdown.tsx";
 import { ChatContextPanel } from "./chat-context-panel.tsx";
 
@@ -76,7 +76,7 @@ const refresh = (gateway: ContextGateway) =>
 const categoryButton = (container: HTMLElement, id: string) =>
   container.querySelector<HTMLButtonElement>(`[data-context-category="${id}"]`)!;
 function expectTokens(value: SessionSystemPromptReport, expected: Array<number | null>) {
-  const categories = buildChatContextCategories(value, 50000);
+  const categories = buildContextBudgetCategories(value, 50000);
   expect(categories.map(({ id, tokens }) => [id, tokens])).toEqual(
     ["messages", "files", "tools", "skills", "system"].map((id, i) => [id, expected[i]]),
   );
@@ -85,7 +85,7 @@ function expectTokens(value: SessionSystemPromptReport, expected: Array<number |
 
 it("subtracts embedded prompt sections once, and leaves unmeasured and inconsistent sizes unknown", () => {
   expectTokens(report, [37000, 4000, 3000, 2000, 4000]);
-  expect(buildChatContextCategories(report, 1000)[0]?.tokens).toBeNull();
+  expect(buildContextBudgetCategories(report, 1000)[0]?.tokens).toBeNull();
   const native = structuredClone(report);
   Object.assign(native.injectedWorkspaceFiles[0]!, {
     path: "/private/AGENTS.md",
@@ -142,6 +142,80 @@ it("keeps total usage when session replacement rejects a report from another inc
   expect(total.getAttribute("aria-valuetext")).toBe("~80k of 1M tokens");
 });
 
+it("keeps one pending read while the token count moves and shows its breakdown", async () => {
+  const pending = createDeferredCore<ReturnType<typeof usage>>();
+  const request = createGatewayRequestMock()
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValue(usage("first"));
+  const { gateway, publish } = createApplicationGateway();
+  publish({
+    ...gateway.snapshot,
+    phase: "connected",
+    client: createTestGatewayClient(request),
+    hello: gatewayHelloForMethods(["sessions.usage"]),
+  });
+  const [used, setUsed] = createSignal(50000);
+  const view = mountSolid(() => (
+    <ChatContextBreakdown
+      gateway={gateway}
+      session={{ key: "agent:main:first", kind: "direct", sessionId: "first" }}
+      used={used()}
+      limit={1000000}
+      popover
+    />
+  ));
+  await expect.poll(() => request.mock.calls.length).toBe(1);
+  const signal = (request.mock.calls[0]?.[2] as { signal?: AbortSignal } | undefined)?.signal;
+  for (const next of [60000, 70000]) {
+    setUsed(next);
+    flush();
+  }
+  expect(signal?.aborted).not.toBe(true);
+  expect(request).toHaveBeenCalledTimes(1);
+  pending.resolve(usage("first"));
+  await expect
+    .poll(() => {
+      flush();
+      return view.container.querySelectorAll("[data-context-category]").length;
+    })
+    .toBeGreaterThan(0);
+});
+
+it("rereads on reopen when the token count moved and returned while the ring was closed", async () => {
+  const request = createGatewayRequestMock().mockResolvedValue(usage("first"));
+  const { gateway, publish } = createApplicationGateway();
+  publish({
+    ...gateway.snapshot,
+    phase: "connected",
+    client: createTestGatewayClient(request),
+    hello: gatewayHelloForMethods(["sessions.usage"]),
+  });
+  const [used, setUsed] = createSignal(50000);
+  const [presented, setPresented] = createSignal(true);
+  mountSolid(() => (
+    <ChatContextBreakdown
+      gateway={gateway}
+      session={{ key: "agent:main:first", kind: "direct", sessionId: "first" }}
+      used={used()}
+      limit={1000000}
+      presented={presented()}
+      popover
+    />
+  ));
+  await expect.poll(() => request.mock.calls.length).toBe(1);
+  setPresented(false);
+  flush();
+  for (const next of [58000, 50000]) {
+    setUsed(next);
+    flush();
+  }
+  expect(request).toHaveBeenCalledTimes(1);
+  // The run added spend while hidden, so the same count no longer proves the total is current.
+  setPresented(true);
+  flush();
+  await expect.poll(() => request.mock.calls.length).toBe(2);
+});
+
 it("offers retry after a rejected read and keeps loading until recovery settles", async () => {
   const first = createDeferredCore<ReturnType<typeof usage>>();
   const retry = createDeferredCore<ReturnType<typeof usage>>();
@@ -194,7 +268,7 @@ it("groups duplicate filenames by producer origin and keeps deferred schemas out
       { name: "remote", source: "client", schemaChars: null },
     ],
   };
-  const categories = buildChatContextCategories(grouped, 50000);
+  const categories = buildContextBudgetCategories(grouped, 50000);
   const groups = (id: string) => categories.find((category) => category.id === id)?.groups;
   expect(
     groups("files")?.map((group) => [group.kind, group.tokens, group.entries[0]?.key]),
@@ -418,7 +492,8 @@ it.each([
   },
   {
     options: { restricted: true },
-    message: "Couldn’t view the context breakdown. Ask an admin to grant read access.",
+    message:
+      "This connection doesn’t have read access to the context breakdown. Ask the person who manages your access to grant it.",
     retry: false,
   },
 ])("shows only the standard empty state for $message", async ({ options, message, retry }) => {

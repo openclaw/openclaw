@@ -29,6 +29,7 @@ export type QueueEntry = CommandQueueWait & {
   priority: QueuePriority;
   warnAfterMs: number;
   taskIdentity?: CommandQueueAdmissionOptions["taskIdentity"];
+  abortSignal?: AbortSignal;
   sessionTarget?: CommandQueueAdmissionOptions["sessionTarget"];
   onWait?: (waitMs: number, queuedAhead: number) => void;
   releaseQueuedAbort?: () => void;

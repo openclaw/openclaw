@@ -3,7 +3,6 @@ import path from "node:path";
 import { createAssistantMessageEventStream, type Message } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { claimResponsesCompactRequest } from "../../../../packages/ai/src/transports/openai-responses-compact-request.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {
@@ -13,33 +12,20 @@ import {
 import { fetchWithSsrFGuard } from "../../../infra/net/fetch-guard.js";
 import { captureGuardedFetchRequestAuthority } from "../../../infra/net/fetch-request-authority.js";
 import { createDiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
-import { convertToLlm, runAgentLoop } from "../../../plugin-sdk/agent-core.js";
+import { runAgentLoop } from "../../../plugin-sdk/agent-core.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
-import {
-  applyAgentAutoCompactionGuard,
-  applyAgentCompactionSettingsFromConfig,
-} from "../../agent-settings.js";
 import { createEmbeddedModelState } from "../../embedded-agent-subscribe.model-state.js";
-import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   createAssistant,
-  createAssistantResultStream,
-  createAutoCompactionSettings,
-  createTestSession,
   registerAgentSessionLoopTestLifecycle,
-  streamMocks,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
-import type { AgentSessionEvent } from "../../sessions/agent-session-types.js";
-import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../sessions/session-manager.js";
-import { SettingsManager } from "../../sessions/settings-manager.js";
 import { makeZeroUsageSnapshot } from "../../usage.js";
-import { resolveEmbeddedAgentStream } from "../stream-resolution.js";
 
 // Register the shared module mocks before importing any runtime dependency.
 const { createFixture, mocks } = await vi.hoisted(
@@ -49,9 +35,6 @@ const { createFixture, mocks } = await vi.hoisted(
 import { runEmbeddedAttemptExecutionPhase } from "./attempt-execution-phase.js";
 import { prepareEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle-prepare.js";
 import type { EmbeddedContextAccountingEvent } from "./internal-params.js";
-import { streamWithIdleTimeout } from "./llm-idle-timeout.js";
-import { MidTurnPrecheckSignal } from "./midturn-precheck.js";
-import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { claimAgentSessionWriter } from "./session-bootstrap.js";
 
 registerAgentSessionLoopTestLifecycle();
@@ -312,7 +295,6 @@ describe("runEmbeddedAttemptExecutionPhase", () => {
         await vi.importActual<typeof import("./attempt-stream.js")>("./attempt-stream.js");
       const guards = installEmbeddedAttemptStreamGuards(fixture.input, {
         onRejectedProviderReplayRepaired: vi.fn(),
-        isToolBoundarySafe: () => false,
         onIdleTimeout: vi.fn(),
         diagnosticOwner: createDiagnosticEmbeddedRunOwner({
           runId: "async-fragment",
@@ -398,143 +380,6 @@ describe("runEmbeddedAttemptExecutionPhase", () => {
         expect(fixture.setContextReplacementHook).not.toHaveBeenCalled();
         expect(mocks.installStreamGuards).not.toHaveBeenCalled();
       } finally {
-        replacement.close();
-      }
-    },
-  );
-
-  it.each(["active", "replaced", "closed"] as const)(
-    "fences automatic memory compaction with %s admission during summarization",
-    async (owner) => {
-      const fixture = await createFixture({ exerciseTerminalMerges: false });
-      const { admission } = fixture;
-      const replacement = prepareSystemAgentRunAdmission({}, "run-1", "main", "compaction-test");
-      const admittedRunContext = await admission.admit("embedded");
-      const model = { ...testModel, api: "compaction-test-api", contextWindow: 4_096 };
-      const settingsManager = createAutoCompactionSettings();
-      applyAgentCompactionSettingsFromConfig({ settingsManager, contextTokenBudget: 4_096 });
-      applyAgentAutoCompactionGuard({ settingsManager, compactionMode: "default" });
-      const sessionManager = guardSessionManager(SessionManager.inMemory(), { runId: "run-1" });
-      sessionManager.appendMessage({ role: "user", content: "Remember Blue Heron", timestamp: 1 });
-      sessionManager.appendMessage({
-        ...createAssistant(model, "Blue Heron is the project."),
-        timestamp: 2,
-      });
-      const { session } = await createTestSession({
-        model,
-        sessionManager,
-        settingsManager,
-        contextOverflowRecoveryOwner: "caller",
-      });
-      session.agent.streamFn = resolveEmbeddedAgentStream({
-        currentStreamFn: session.agent.streamFn,
-        model,
-        sessionId: session.sessionId,
-        signal: fixture.input.runAbortController.signal,
-      }).streamFn;
-      const summaryStarted = createDeferred();
-      const releaseSummary = createDeferred();
-      const events: EmbeddedContextAccountingEvent[] = [];
-      const ends: AgentSessionEvent[] = [];
-      let summarySignalAborted: boolean | undefined;
-      session.subscribe((event) => {
-        if (event.type === "compaction_end") {
-          ends.push(event);
-          if (event.outcome.status === "completed") {
-            expect(events).toHaveLength(1);
-            expect(fixture.skillInstructionDeliveryCache.size).toBe(0);
-          }
-        }
-      });
-      let requests = 0;
-      streamMocks.streamSimple.mockImplementation((activeModel, _context, options) => {
-        if (++requests === 1) {
-          return createAssistantResultStream(
-            createAssistant(activeModel, "Blue Heron answer", "stop", 4_090),
-          );
-        }
-        const response = createAssistantMessageEventStream();
-        summaryStarted.resolve();
-        void releaseSummary.promise.then(() => {
-          summarySignalAborted = options?.signal?.aborted;
-          const message = createAssistant(activeModel, "Blue Heron summary");
-          response.push({ type: "done", reason: "stop", message });
-          response.end();
-        });
-        return response;
-      });
-      const network = vi
-        .spyOn(globalThis, "fetch")
-        .mockRejectedValue(new Error("Unexpected network request"));
-      Object.assign(fixture.input.attempt, {
-        admittedRunContext,
-        model,
-        modelId: model.id,
-        provider: model.provider,
-        sessionManager,
-        onContextAccountingEvent: (event: EmbeddedContextAccountingEvent) => events.push(event),
-      });
-      Object.assign(fixture.input.prepared.sessionRuntime, {
-        sessionManager,
-        cacheTrace: undefined,
-        anthropicPayloadLogger: undefined,
-        isOpenAIResponsesApi: false,
-      });
-      Object.assign(fixture.input.prepared.sessionRuntime.agentSession, {
-        activeSession: session,
-        settingsManager,
-      });
-      const { installEmbeddedAttemptStreamGuards } =
-        await vi.importActual<typeof import("./attempt-stream.js")>("./attempt-stream.js");
-      mocks.installStreamGuards.mockImplementation(installEmbeddedAttemptStreamGuards);
-      mocks.runSettledPhase.mockImplementation(async ({ preparedStreamRuntime }) => {
-        await preparedStreamRuntime.promptActiveSession("Continue Blue Heron");
-        return fixture.result;
-      });
-      const retireAdmission = async () => {
-        if (owner === "replaced") {
-          await replacement.admit("embedded");
-        } else if (owner === "closed") {
-          admission.close();
-        }
-      };
-      const work = runEmbeddedAttemptExecutionPhase(fixture.input);
-      const outcome = work.then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-      try {
-        expect(session.autoCompactionEnabled).toBe(true);
-        await Promise.race([summaryStarted.promise, work]);
-        expect(session.isCompacting).toBe(true);
-        const entriesBefore = structuredClone(sessionManager.getEntries());
-        const messagesBefore = structuredClone(session.messages);
-        await retireAdmission();
-        releaseSummary.resolve();
-        expect(await outcome).toBeUndefined();
-        expect(summarySignalAborted).toBe(false);
-        const compacted = sessionManager
-          .getEntries()
-          .filter((entry) => entry.type === "compaction");
-        expect(compacted).toHaveLength(owner === "active" ? 1 : 0);
-        expect(ends).toMatchObject([
-          {
-            type: "compaction_end",
-            reason: "threshold",
-            outcome: { status: owner === "active" ? "completed" : "failed" },
-          },
-        ]);
-        expect(events).toHaveLength(owner === "active" ? 1 : 0);
-        expect(fixture.skillInstructionDeliveryCache.size).toBe(owner === "active" ? 0 : 1);
-        if (owner !== "active") {
-          expect(sessionManager.getEntries()).toEqual(entriesBefore);
-          expect(session.messages).toEqual(messagesBefore);
-        }
-        expect(network).not.toHaveBeenCalled();
-      } finally {
-        releaseSummary.resolve();
-        await Promise.allSettled([work]);
-        admission.close();
         replacement.close();
       }
     },
@@ -642,106 +487,6 @@ describe("runEmbeddedAttemptExecutionPhase", () => {
       code: "OPENCLAW_SESSION_WATCHDOG",
     });
     expect(fixture.state.terminal).toMatchObject({ kind: "timeout", source: "idle" });
-  });
-
-  it("lets the compaction owner fall back after a request-local idle timeout", async () => {
-    const fixture = await createFixture({ exerciseTerminalMerges: false });
-    const model = {
-      ...testModel,
-      api: "openai-chatgpt-responses" as const,
-      provider: "openai",
-      baseUrl: "https://chatgpt.com/backend-api/codex",
-      contextWindow: 32_000,
-    };
-    const manager = SessionManager.inMemory();
-    manager.appendMessage({
-      role: "user",
-      content: "synthetic history ".repeat(2_000),
-      timestamp: 1,
-    });
-    const { session } = await createTestSession({
-      model,
-      sessionManager: manager,
-      settingsManager: SettingsManager.inMemory({
-        compaction: { enabled: true, reserveTokens: 2_000 },
-      }),
-    });
-    Object.defineProperty(fixture.activeSession, "isCompacting", {
-      get: () => session.isCompacting,
-    });
-    fixture.runAbort.mockImplementation((_timeout, error) =>
-      fixture.input.runAbortController.abort(error),
-    );
-    await runEmbeddedAttemptExecutionPhase(fixture.input);
-    const onIdleTimeout = mocks.installStreamGuards.mock.calls[0]?.[1].onIdleTimeout;
-    const started = createDeferred();
-    let requestSignal: AbortSignal | undefined;
-    const streamFn = streamWithIdleTimeout(
-      (_model, _context, options) => {
-        const stream = createAssistantMessageEventStream();
-        const request = claimResponsesCompactRequest(options);
-        if (!request || !options?.signal) {
-          throw new Error("expected a prepared compaction request");
-        }
-        requestSignal = options.signal;
-        options.signal.addEventListener(
-          "abort",
-          () => {
-            request.reject(options.signal?.reason);
-            const message = createAssistant(model, [], "aborted");
-            stream.push({ type: "error", reason: "aborted", error: message });
-            stream.end();
-          },
-          { once: true },
-        );
-        started.resolve();
-        return stream;
-      },
-      25,
-      onIdleTimeout,
-    );
-    const onFallback = vi.fn();
-    const boundary = createRequestBoundaryCompaction({
-      variant: "native-checkpoint",
-      session,
-      contextTokenBudget: 8_000,
-      reserveTokens: 2_000,
-      isToolBoundarySafe: () => true,
-      timeoutMs: 1_000,
-      assertActive: () => fixture.input.runAbortController.signal.throwIfAborted(),
-      withTranscriptWrite: (write) => withSessionManagerWrite(manager, write),
-      onPrecheck: onFallback,
-    });
-    vi.useFakeTimers();
-    try {
-      const result = boundary(
-        streamFn,
-        model,
-        { messages: convertToLlm(session.messages) },
-        {
-          signal: fixture.input.runAbortController.signal,
-        },
-      );
-      const failure = result.then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-      await started.promise;
-      await vi.advanceTimersByTimeAsync(25);
-      const signal = await failure;
-      expect(signal).toBeInstanceOf(MidTurnPrecheckSignal);
-      // The request still fits the 32k window: the fallback only schedules maintenance.
-      expect((signal as MidTurnPrecheckSignal).request.pressure).toBe("maintenance");
-      expect(requestSignal?.aborted).toBe(true);
-      expect(fixture.input.runAbortController.signal.aborted).toBe(false);
-      expect(fixture.runAbort).not.toHaveBeenCalled();
-      expect(fixture.state.terminal).toEqual({ kind: "ok" });
-      expect(onFallback).toHaveBeenCalledOnce();
-      expect(session.isCompacting).toBe(false);
-      expect(manager.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it.each(["flushed", "rejected"] as const)(

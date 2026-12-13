@@ -394,6 +394,48 @@ describe("nextcloud-talk inbound behavior", () => {
     },
   );
 
+  it.each([
+    { roomToken: "ops", senderId: "users/alice", admitted: true },
+    { roomToken: "ops", senderId: "users/mallory", admitted: false },
+    { roomToken: "operators-room", senderId: "users/alice", admitted: true },
+    { roomToken: "operators-room", senderId: "users/mallory", admitted: false },
+    { roomToken: "lobby", senderId: "users/mallory", admitted: true },
+  ])(
+    "applies a room's own allowFrom under an open group policy ($roomToken, $senderId)",
+    async ({ roomToken, senderId, admitted }) => {
+      mocks.roomKind.mockResolvedValue("group");
+      mocks.groupPolicy.mockReturnValue({
+        groupPolicy: "open",
+        providerMissingFallbackApplied: false,
+      });
+      const runtime = createPluginRuntimeMock();
+      setNextcloudTalkRuntime(runtime);
+      installPairingController(vi.fn(async () => []));
+      const account = createAccount({
+        groupPolicy: "open",
+        rooms: {
+          ops: { requireMention: false, allowFrom: ["users/alice"] },
+          "operators-room": { requireMention: false, allowFrom: ["accessGroup:operators"] },
+          lobby: { requireMention: false },
+        },
+      });
+      await inbound({
+        account,
+        message: createMessage({ roomToken, senderId, isGroupChat: true, text: "hello" }),
+        config: {
+          accessGroups: {
+            operators: {
+              type: "message.senders",
+              members: { "nextcloud-talk": ["users/alice"] },
+            },
+          },
+          channels: { "nextcloud-talk": account.config },
+        },
+      });
+      expect(vi.mocked(runtime.channel.inbound.dispatch).mock.calls).toHaveLength(admitted ? 1 : 0);
+    },
+  );
+
   it("issues a DM pairing challenge and sends the challenge text", async () => {
     const issueChallenge = vi.fn(
       async (params: { sendPairingReply: (text: string) => Promise<void> }) => {

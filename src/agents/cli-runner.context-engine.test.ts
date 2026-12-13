@@ -232,6 +232,8 @@ describe("runPreparedCliAgent context engine lifecycle", () => {
     const result = await runCliAgent(context.params);
 
     expect(result.meta.agentMeta?.sessionId).toBe("existing-external-cli-session");
+    // An acknowledgement-only backend has no checkpoint update for the store to apply.
+    expect(result.meta.agentMeta?.cliSessionBinding).toBeUndefined();
     expect(result.meta.terminalReply).toEqual({ disposition: "empty" });
     expect(executeMock).toHaveBeenCalledWith(context, "existing-external-cli-session", undefined);
     expectNoCalls(

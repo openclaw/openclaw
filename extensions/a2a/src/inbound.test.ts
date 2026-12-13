@@ -156,6 +156,33 @@ describe("A2A channel inbound dispatch", () => {
     },
   );
 
+  it("lets only the retained batch write the task after a direct dispatch failure", async () => {
+    const fail = vi.spyOn(fixture.store, "fail");
+    const complete = vi.spyOn(fixture.store, "complete");
+    const error = new Error("Direct finalization failed");
+    fixture.dispatch.mockImplementation(async (turn) => {
+      turn.replyOptions?.onQueuedFollowupReplyBatch?.onYielded?.("original");
+      turn.replyOptions?.onAgentRunTerminalOutcome?.("failed");
+      turn.delivery.onError?.(error, { kind: "final" });
+      await turn.delivery.deliver({ text: "Predecessor status" }, { kind: "final" });
+      throw error;
+    });
+    await fixture.run();
+    expect(fail).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+    expect(fixture.task.status.state).toBe("TASK_STATE_WORKING");
+    const [turn] = fixture.dispatch.mock.calls[0]!;
+    await turn.replyOptions?.onQueuedFollowupReplyBatch?.({
+      kind: "queued-followup",
+      runId: "successor",
+      originatingChannel: "a2a",
+      payloads: [{ text: "Resumed answer" }],
+      completion: { kind: "completed" },
+    });
+    expect(complete).toHaveBeenCalledExactlyOnceWith(fixture.task.id, "Resumed answer");
+    expect(fixture.task.status.state).toBe("TASK_STATE_COMPLETED");
+  });
+
   it.each(["hermes", "crew"])(
     "correlates interleaved same-context replies from %s",
     async (peerName) => {

@@ -101,7 +101,7 @@ export function createShouldEmitVerboseProgress(params: {
  * Resolves the configured visible-replies mode plus the guarded harness
  * default. One owner for dispatch and synthetic-turn binding facts: both must
  * derive the same session-stable delivery mode or CLI session bindings
- * ping-pong across turn kinds (#121485).
+ * ping-pong across turn kinds.
  */
 export async function resolveVisibleRepliesPolicy(params: {
   cfg: OpenClawConfig;

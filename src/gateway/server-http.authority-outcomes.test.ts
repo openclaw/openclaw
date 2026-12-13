@@ -46,7 +46,7 @@ function watchCancellations() {
   });
 }
 
-function createClientRequest(surface = "core", onResponse?: (res: IncomingMessage) => void) {
+function createClientRequest(surface: string, onResponse?: (res: IncomingMessage) => void) {
   const client = request(
     { host: "127.0.0.1", port: listener.claim.port, path: `/authority/${surface}`, agent: false },
     onResponse,

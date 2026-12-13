@@ -14,12 +14,83 @@ import {
   focusDocument,
   preloadUsage,
   refreshButton,
+  settleUsageTimers,
+  usageCalls,
 } from "./usage-page.test-support.ts";
 import { openUsageDisplay, openUsageFilter } from "./view-render.test-support.ts";
 
 afterEach(cleanupUsagePageTest);
 
 describe("Usage query failure ownership", () => {
+  it("submits the same pending query once but accepts a different query and a later repeat", async () => {
+    vi.useFakeTimers();
+    focusDocument();
+    const { result } = cacheSnapshot("fresh");
+    const first = deferred<typeof result>();
+    const second = deferred<typeof result>();
+    const refresh = deferred<typeof result>();
+    let holdRefresh = false;
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method !== "sessions.usage") {
+        return { updatedAt: Date.now(), providers: [] };
+      }
+      return params?.query === "alpha"
+        ? first.promise
+        : params?.query === "beta"
+          ? holdRefresh
+            ? refresh.promise
+            : second.promise
+          : result;
+    });
+    const page = await createPage({ request } as unknown as GatewayBrowserClient, true);
+    await preloadUsage(page);
+    openUsageFilter(page);
+    await page.updateComplete;
+    const input = page.querySelector<HTMLInputElement>(".usage-filter-menu__query input")!;
+    const type = (value: string) => {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const enter = () =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    const submitted = () => usageCalls(request).flatMap(([, params]) => params?.query ?? []);
+
+    type("alpha");
+    enter();
+    enter();
+    expect(submitted()).toEqual(["alpha"]);
+
+    type("beta");
+    enter();
+    expect(submitted()).toEqual(["alpha", "beta"]);
+    first.resolve(result);
+    await settleUsageTimers(page, 250);
+    expect(submitted()).toEqual(["alpha", "beta"]);
+    expect(input.getAttribute("aria-busy")).toBe("true");
+    expect(input.disabled).toBe(false);
+
+    second.resolve(result);
+    await settleUsageTimers(page);
+    expect(input.getAttribute("aria-busy")).toBeNull();
+    enter();
+    expect(submitted()).toEqual(["alpha", "beta", "beta"]);
+    await settleUsageTimers(page);
+
+    holdRefresh = true;
+    refreshButton(page).click();
+    await page.updateComplete;
+    expect(input.getAttribute("aria-busy")).toBe("true");
+    enter();
+    expect(submitted()).toEqual(["alpha", "beta", "beta", "beta"]);
+    type("gamma");
+    await page.updateComplete;
+    expect(input.getAttribute("aria-busy")).toBeNull();
+    enter();
+    expect(submitted()).toEqual(["alpha", "beta", "beta", "beta", "gamma"]);
+    refresh.resolve(result);
+    await settleUsageTimers(page);
+  });
+
   it.each(["sort", "page"] as const)(
     "retains the selected analytics without rebuilding while a %s request settles",
     async (change) => {
@@ -501,10 +572,9 @@ describe("Usage query failure ownership", () => {
       expect(page.textContent).toContain("Original query row");
       // Provider plans load on the page after the route data applies.
       await vi.waitFor(() => expect(page.textContent).toContain("QA Provider Plan"));
-      expect(page.querySelector(".cost-window--range")?.textContent).toContain("$1");
-      const originalRange = page.querySelector(".cost-window-range")?.textContent?.trim();
+      const originalRange = page.querySelector(".daily-chart-range")?.textContent?.trim();
       const originalValue = page
-        .querySelector(".cost-window--range .cost-window__value")
+        .querySelectorAll(".usage-metric-badge strong")[1]
         ?.textContent?.trim();
       expect(originalRange).toBeTruthy();
       expect(originalValue).toMatch(/^\$1(?:\.0+)?$/);
@@ -532,9 +602,9 @@ describe("Usage query failure ownership", () => {
           ? { startDate: "2026-07-01", endDate: "2026-07-01" }
           : { startDate: "2026-07-09", endDate: "2026-08-07" },
       );
-      const failedRange = page.querySelector(".cost-window-range")?.textContent?.trim();
+      const failedRange = page.querySelector(".daily-chart-range")?.textContent?.trim();
       const failedValue = page
-        .querySelector(".cost-window--range .cost-window__value")
+        .querySelectorAll(".usage-metric-badge strong")[1]
         ?.textContent?.trim();
       if (change === "same query") {
         expect(page.textContent).toContain("Original query row");
@@ -552,10 +622,12 @@ describe("Usage query failure ownership", () => {
       await page.updateComplete;
       expect(page.querySelector(".usage-callout.danger")).toBeNull();
       expect(page.textContent).toContain("Recovered query row");
-      expect(page.querySelector(".cost-window--range")?.textContent).toContain("$1");
+      expect(page.querySelectorAll(".usage-metric-badge strong")[1]?.textContent?.trim()).toMatch(
+        /^\$1(?:\.0+)?$/,
+      );
       expect(page.textContent).toContain("QA Provider Plan");
       if (change === "dates") {
-        const recoveredRange = page.querySelector(".cost-window-range")?.textContent?.trim();
+        const recoveredRange = page.querySelector(".daily-chart-range")?.textContent?.trim();
         expect(recoveredRange).toBeTruthy();
         expect(recoveredRange).not.toBe(originalRange);
       }

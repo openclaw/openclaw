@@ -282,6 +282,7 @@ export async function startGatewayCoreRuntime(input: {
       hasRunAbortMarker: (runId) => chatRunState.hasAbortMarker(runId),
       getNativeApprovalRouteCoordinator: () =>
         runtime.gatewayInstanceRuntimeRef.current?.nativeApprovals.routeCoordinator,
+      isSessionViewedByProfile: runtime.isSessionViewedByProfile,
       // Grant terms freeze at mint. This reads the live config so a policy
       // change applies to grants minted after it, never retroactively.
       resolveGrantDefaultExpiresAtMs: (nowMs) => {
@@ -390,6 +391,14 @@ export async function startGatewayCoreRuntime(input: {
             descriptor.name !== "worker.desktop.observe" &&
             descriptor.name !== "worker.desktop.launch")),
     );
+    if (!runtime.baseMethods.includes("update.run")) {
+      const updateDescriptor = coreDescriptors.find(
+        (descriptor) => descriptor.name === "update.run",
+      );
+      if (updateDescriptor) {
+        updateDescriptor.advertise = false;
+      }
+    }
     return createGatewayMethodRegistry(
       [
         ...coreDescriptors,

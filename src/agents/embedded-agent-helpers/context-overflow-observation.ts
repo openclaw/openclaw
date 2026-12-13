@@ -13,6 +13,12 @@ export function isCompactionFailureError(errorMessage?: string): boolean {
 }
 
 const OBSERVED_OVERFLOW_TOKEN_PATTERNS = [
+  /(?:request|prompt)\s+\(([\d,]+)\s+tokens?\)\s+exceeds\s+(?:the\s+)?available context size/i,
+  /Trying to keep the first\s+([\d,]+)\s+tokens/i,
+  /tokens to keep from the initial prompt\s+\(([\d,]+)\)\s+is greater than the context length/i,
+  /decoder prompt \(length ([\d,]+)\)/i,
+  /engine prompt length ([\d,]+) exceeds the max_model_len/i,
+  /"n_prompt_tokens"\s*:\s*(\d+)\s*[,}]/i,
   /input length(?:\s+and\s+max_tokens)?\s+exceed\s+context(?:\s+limit|\s+window)?\s*\(i\.e\s*([\d,]+)\s*\+\s*([\d,]+)\s*>\s*[\d,]+\)/i,
   /input length\s+and\s+`max_tokens`\s+exceed\s+context\s+limit:\s*([\d,]+)\s*\+\s*([\d,]+)\s*>\s*[\d,]+/i,
 
@@ -45,5 +51,27 @@ export function extractObservedOverflowTokenCount(errorMessage?: string): number
     }
   }
 
+  return undefined;
+}
+
+const OBSERVED_OVERFLOW_CONTEXT_PATTERNS = [
+  /available context size\s+\(([\d,]+)\s+tokens?\)/i,
+  /maximum context length is\s+([\d,]+)\s+tokens/i,
+  /context length of only\s+([\d,]+)\s+tokens/i,
+  /greater than the context length\s+\(([\d,]+)\)/i,
+  /longer than the maximum model length of\s+([\d,]+)/i,
+  /exceeds the max_model_len\s+([\d,]+)/i,
+  /"n_ctx"\s*:\s*(\d+)\s*[,}]/i,
+];
+
+/** Server-stated serving capacity, not the configured window or requested output budget. */
+export function extractObservedOverflowContextWindow(errorMessage?: string): number | undefined {
+  for (const pattern of OBSERVED_OVERFLOW_CONTEXT_PATTERNS) {
+    const capture = errorMessage?.match(pattern)?.[1];
+    const tokens = capture ? Number(capture.replaceAll(",", "")) : Number.NaN;
+    if (Number.isSafeInteger(tokens) && tokens > 0) {
+      return tokens;
+    }
+  }
   return undefined;
 }

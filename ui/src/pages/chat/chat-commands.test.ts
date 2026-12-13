@@ -230,7 +230,44 @@ describe("refreshSlashCommands", () => {
   });
 });
 
-describe("local command loading", () => {
+describe("local command dispatch", () => {
+  const commandHost = () =>
+    makeChatHost({
+      requestHandlers: {},
+      renderLifecycle: { afterCommit: () => () => undefined },
+    });
+
+  it("keeps an unexpected command diagnostic separate from the transcript fallback", async () => {
+    const host = commandHost();
+    const executor = await import("./chat-command-executor.ts");
+    const execute = vi
+      .spyOn(executor, "executeSlashCommand")
+      .mockRejectedValueOnce(new Error("Example command exception"));
+    onTestFinished(() => {
+      execute.mockRestore();
+    });
+
+    await expect(dispatchChatSlashCommand(host, "help", "")).resolves.toBe("failed");
+    expect(host.chatMessages).toMatchObject([
+      { role: "system", content: "OpenClaw couldn’t finish `/help`." },
+    ]);
+    expect(host.chatError).toBe("Example command exception");
+  });
+
+  it("explains the /fast options without making a request for an invalid mode", async () => {
+    const host = commandHost();
+
+    await expect(dispatchChatSlashCommand(host, "fast", "turbo")).resolves.toBe("completed");
+    expect(host.chatMessages).toMatchObject([
+      {
+        role: "system",
+        content:
+          "“turbo” isn’t a fast mode option. Use on, off, auto, or default to change it, or status to check it.",
+      },
+    ]);
+    expect(host.request).not.toHaveBeenCalled();
+  });
+
   it("does not run a command after its Gateway changes while loading", async () => {
     const host = makeChatHost({ requestHandlers: {} });
     const pending = dispatchChatSlashCommand(host, "model", "example/model");
@@ -263,7 +300,6 @@ describe("conversation reset confirmation", () => {
         expect(host.request).toHaveBeenCalledWith("sessions.abort", {
           userInitiated: true,
           key: sessionKey,
-          clearQueued: true,
         });
       }
     },
@@ -306,7 +342,7 @@ describe("conversation reset confirmation", () => {
   it.each([
     ["run", "deferred", null],
     ["Gateway", "failed", "connection changed"],
-    ["scope", "failed", "operator.admin"],
+    ["scope", "failed", "You don’t have permission to do this."],
   ] as const)(
     "does not clear when %s changes during confirmation",
     async (change, result, error) => {

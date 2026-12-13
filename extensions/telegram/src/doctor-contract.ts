@@ -11,8 +11,7 @@ import {
   normalizeChannelAccounts,
   type CompatMutationResult,
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
-import { mergeTelegramAccountConfig } from "./account-config.js";
-import { listTelegramAccountIds } from "./account-selection.js";
+import { listTelegramAccountIds, mergeTelegramAccountConfig } from "./account-config.js";
 import {
   DEFAULT_TELEGRAM_WEBHOOK_PATH,
   resolveTelegramGatewayWebhookUrl,

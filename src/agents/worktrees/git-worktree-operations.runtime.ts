@@ -4,7 +4,6 @@ import { lstatIfExists } from "../../infra/path-existence.js";
 import {
   estimateCheckoutObjectBytes,
   estimateCheckoutTransitionBytes,
-  measureDirectoryTreeBytes,
 } from "./capacity.runtime.js";
 import {
   classifyWorktreeEvictions,
@@ -124,7 +123,10 @@ export async function executeGitWorktreeOperation(
     case "worktree.eviction-source":
       return readWorktreeSourceDependencies(operation.input);
     case "worktree.eviction-repositories":
-      return await prepareWorktreeEvictionRepositories(operation.input.repoRoots);
+      return await prepareWorktreeEvictionRepositories(
+        operation.input.repoRoots,
+        operation.input.includeHeads,
+      );
     case "worktree.eviction-classify":
       return await classifyWorktreeEvictions(operation.input.records);
     case "worktree.eviction-purge":
@@ -157,8 +159,6 @@ export async function executeGitWorktreeOperation(
         operation.input.targetRef,
         operation.input.replacementRefBase,
       );
-    case "worktree.directory-size":
-      return await measureDirectoryTreeBytes(operation.input.root);
     default:
       throw new Error("Unknown managed-worktree Git operation");
   }

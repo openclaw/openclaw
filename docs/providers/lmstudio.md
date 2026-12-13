@@ -25,8 +25,8 @@ daemon. For install and product docs, see [lmstudio.ai](https://lmstudio.ai/).
     lms daemon up
     ```
 
-    If using the desktop app, enable JIT for smooth model loading; see the
-    [LM Studio JIT and TTL guide](https://lmstudio.ai/docs/developer/core/ttl-and-auto-evict).
+    Before setup, load a model in the app or run `lms load <model>`, even with
+    [just-in-time loading](https://lmstudio.ai/docs/developer/core/ttl-and-auto-evict) enabled.
 
   </Step>
   <Step title="Set an API key if auth is enabled">
@@ -48,13 +48,11 @@ daemon. For install and product docs, see [lmstudio.ai](https://lmstudio.ai/).
     The server URL prompt also accepts host shorthand such as `localhost:1234`.
     Invalid URLs stay in the prompt so you can correct them before model discovery.
 
-    On a fresh guided setup, OpenClaw first queries `/api/v1/models` on the
-    default or configured LM Studio host. An existing LLM is offered automatically
-    only when LM Studio reports tool training and at least 16K of effective
-    context. For loaded models, the loaded instance context takes precedence over
-    the larger advertised maximum. The same CLI/macOS setup ladder verifies the
-    route with a real completion before saving it. The automatic check never
-    downloads a model and ignores embedding-only catalog entries.
+    Fresh guided setup queries `/api/v1/models` on the default or configured LM Studio host.
+    It offers a loaded LLM only if LM Studio reports tool training and at least 16K of effective
+    context. The loaded instance's context takes precedence over the advertised maximum.
+    CLI and macOS setup both verify the route with a real completion before saving it.
+    The automatic check never downloads a model and ignores embedding-only catalog entries.
 
   </Step>
 </Steps>
@@ -86,11 +84,13 @@ server. `models.mode: "replace"` keeps only explicitly configured models.
 
 ## Non-interactive onboarding
 
+Load your model before running either command:
+
 ```bash
 openclaw onboard --non-interactive --accept-risk --skip-health --auth-choice lmstudio
 ```
 
-Or specify base URL, model, and API key explicitly:
+Or specify the connection details:
 
 ```bash
 openclaw onboard \
@@ -103,8 +103,8 @@ openclaw onboard \
   --custom-model-id qwen/qwen3.5-9b
 ```
 
-`--custom-model-id` takes the model key as returned by LM Studio (e.g. `qwen/qwen3.5-9b`), without
-the `lmstudio/` provider prefix. Pass `--lmstudio-api-key` (or set `LM_API_TOKEN`) for authenticated
+For `--custom-model-id`, use the loaded model's key (e.g. `qwen/qwen3.5-9b`) without the
+`lmstudio/` prefix. Pass `--lmstudio-api-key` (or set `LM_API_TOKEN`) for authenticated
 servers; omit it for unauthenticated servers and OpenClaw stores a local non-secret marker instead.
 `--custom-api-key` is still accepted for compatibility, but `--lmstudio-api-key` is preferred.
 
@@ -143,11 +143,16 @@ warning on Chat Completions. Explicit `thinkingLevelMap` and `reasoningEffortMap
 determine enabled/disabled intent, including in existing saved model configurations.
 When no thinking level is requested, LM Studio keeps its own default.
 
-Requests with `responseFormat` (or the `response_format` model parameter, including
-`extra_body.response_format`) use
-[Chat Completions structured output](https://lmstudio.ai/docs/developer/openai-compat/structured-output)
-instead: Messages does not enforce a response schema. Routing happens before the request is sent.
-This path preserves saved reasoning settings and translates binary `off`/`on` wire values to
+LM Studio selects the transport before sending the request. Messages cannot enforce a response
+schema, so a supported schema supplied through `responseFormat` uses
+[Chat Completions structured output](https://lmstudio.ai/docs/developer/openai-compat/structured-output).
+
+When the model sets `compat.supportsJsonSchemaResponseFormat: false`, a plain schema keeps the
+request on Messages. `llm-task` still validates the reply. An explicit provider format such as
+`{ "type": "json_object" }` in `response_format` or `extra_body.response_format` selects Chat
+Completions even with native schema support disabled.
+
+The Chat Completions path preserves saved reasoning settings and translates binary `off`/`on` wire values to
 `none`/`high`, which Chat Completions accepts. The endpoint may still warn about enabled graded
 effort on a binary model. Explicit API choices other than
 `openai-completions` and `anthropic-messages` retain their selected transport.
@@ -212,6 +217,8 @@ With preload enabled, embedding requests also check that their model is loaded a
 instance prepared for the configured context length. This avoids truncating input through a smaller
 loaded instance and lets memory embeddings recover after model eviction even when LM Studio JIT
 loading is disabled. Embedding model and cache identity keep the configured model key.
+If a native preload fails and the subsequent embedding request also fails, the error includes
+the context length OpenClaw attempted alongside the inference error.
 
 ### Disabling preload
 
@@ -228,7 +235,7 @@ disable OpenClaw's preload step:
         baseUrl: "http://localhost:1234/v1",
         api: "openai-completions",
         params: { preload: false },
-        models: [{ id: "qwen/qwen3.5-9b" }],
+        models: [{ id: "qwen/qwen3.5-9b", name: "Qwen 3.5 9B" }],
       },
     },
   },
@@ -248,7 +255,7 @@ loopback on that machine:
         baseUrl: "http://gpu-box.local:1234/v1",
         apiKey: "lmstudio",
         api: "openai-completions",
-        models: [{ id: "qwen/qwen3.5-9b" }],
+        models: [{ id: "qwen/qwen3.5-9b", name: "Qwen 3.5 9B" }],
       },
     },
   },
@@ -266,12 +273,49 @@ the default trust.
 
 ### Context overflow
 
+For guided app setup, load a tool-capable model with a context length of at
+least 32,768 tokens. OpenClaw uses the loaded instance’s context length, not
+the advertised maximum. If setup asks for more context, reload the model in
+LM Studio with a larger context length, then try again.
+
 When LM Studio rejects a prompt because it exceeds the loaded context, OpenClaw attempts
 [compaction and retry](/concepts/compaction), including for older servers that report
 `Trying to keep the first N tokens` and `the model is loaded with context length of only M tokens, which is not enough`.
 If a single message is too large, shorten it or load the model with a larger context; compacting
 earlier history cannot shrink that message. Server-side truncation without an overflow error
 does not trigger this recovery.
+
+### Embedding model fails to load on a small host
+
+Memory indexing fails with `Model is unloaded` when LM Studio cannot allocate the embedding model's
+context. In OpenClaw 2026.11.3, a missing `models.providers.lmstudio.models` entry requested
+64,000 tokens, capped to the model's maximum. Loading a 32,768-token embedding model this way
+could exhaust a 16 GB host. Set a small `contextTokens` in the model entry to request a fixed budget:
+
+```json5
+{
+  models: {
+    providers: {
+      lmstudio: {
+        models: [
+          {
+            id: "text-embedding-qwen3-embedding-0.6b",
+            name: "Qwen3 Embedding 0.6B",
+            input: ["text"],
+            contextWindow: 32768,
+            contextTokens: 1024,
+          },
+        ],
+      },
+    },
+  },
+}
+```
+
+After a successful preload, OpenClaw uses the prepared context to split long text documents before embedding them. Rebuild an existing index with `openclaw memory index --force`, then search for a phrase near the end of a long note. Choose a context that also fits your queries and any custom input prefix. LM Studio can truncate oversized inputs and still return a vector.
+
+To skip LM Studio for embeddings, [llmman](/providers/llmman#advanced-configuration) sizes the
+embedding context per daemon with `LLMMAN_CONTEXT_LENGTH`.
 
 ### Model discovery failures
 
@@ -280,6 +324,13 @@ catalog authentication rejection. A refresh can keep the last successful invento
 connection and credentials still match. A successful empty response clears discovered models;
 explicitly configured models remain available without discovery. Restore the server connection
 or correct its credentials, then refresh the model list.
+
+### Server answers without an LM Studio model list
+
+If setup reports that the server answered without an LM Studio model list, check the base URL.
+It must point to an LM Studio server that serves its native `/api/v1/models` endpoint.
+An HTML sign-in page or an OpenAI-compatible `data` list is not an LM Studio model list.
+Correct the base URL, then re-run setup.
 
 ### LM Studio not detected
 

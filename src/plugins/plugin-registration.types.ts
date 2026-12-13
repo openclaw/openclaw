@@ -223,6 +223,9 @@ export type OpenClawPluginNodeInvokeTransportResult =
 type OpenClawPluginNodeInvokeApprovalDecision = "allow-once" | "allow-always" | "deny";
 
 export type OpenClawPluginNodeInvokePolicyContext = {
+  /** Host-bound turn and tool identifiers, when present. Never authorize with these IDs. */
+  runId?: string;
+  toolCallId?: string;
   nodeId: string;
   command: string;
   params: unknown;
@@ -262,6 +265,8 @@ export type OpenClawPluginNodeInvokePolicyContext = {
     }) => Promise<{
       id?: string;
       decision?: OpenClawPluginNodeInvokeApprovalDecision | null;
+      /** Verified human identity, absent on device, shared-token, and automated decisions. */
+      reviewerId?: string;
     }>;
   };
   /** Full covers only the selected harness's declared node commands; undefined requires a human decision. */
@@ -375,6 +380,8 @@ export type OpenClawPluginServiceContext = {
   stateDir: string;
   logger: PluginLogger;
   serviceHealth?: OpenClawPluginServiceHealth;
+  /** Available only to a service declaring its own configured catalog allowlist. */
+  catalogExports?: import("./service-catalog-exports.js").PluginServiceCatalogExports;
   /** Gateway-owned timed work; required by the version 2 service contract. */
   scheduler?: PluginServiceSchedulerV1;
   /** Remote device-only Control UI ingress, available only to admitted trusted services. */
@@ -444,6 +451,11 @@ export type OpenClawPluginServiceContext = {
     measure: <T>(name: string, run: () => T | Promise<T>) => Promise<T>;
   };
   internalDiagnostics?: {
+    /** Starts transport observation and returns a synchronous process-counter reader. */
+    collectOutboundHttpBodyMetrics?: () => {
+      read: typeof import("../infra/net/outbound-http-body-metrics.js").getOutboundHttpBodyMetrics;
+      stop: () => void;
+    };
     /** Synchronous WebSocket counters; arrays and attribution are borrowed until return. */
     onGatewayWsMetrics?: (
       listener: import("../infra/gateway-ws-metrics.js").GatewayWsMetricsListener,
@@ -486,6 +498,8 @@ export type OpenClawPluginServiceContext = {
 export type OpenClawPluginService = {
   apiVersion?: 1;
   id: string;
+  /** Path within this plugin's config to its operator-selected catalog IDs. */
+  catalogExports?: { allowlistPath: readonly string[] };
   /** Restart this service with committed config when one of these paths changes. */
   reload?: { configPrefixes: readonly string[] };
   start: (ctx: OpenClawPluginServiceContext) => void | Promise<void>;

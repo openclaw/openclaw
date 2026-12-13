@@ -241,7 +241,7 @@ suite.define(() => {
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           agentModel: "openai/gpt-4o",
-          sessionInfo: { model: "gpt-4o-mini", modelProvider: "openai" },
+          sessions: [{ key: "agent:main:main", model: "gpt-4o-mini", modelProvider: "openai" }],
           models: [
             { provider: "openai", id: "gpt-4o", name: "GPT-4o" },
             { provider: "openai", id: "gpt-4o-mini", name: "GPT-4o mini" },

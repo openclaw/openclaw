@@ -183,6 +183,27 @@ describe("sessions lifecycle commands", () => {
     },
   );
 
+  it("recovers only the requested missing session's pending archive without claiming a deletion", async () => {
+    const key = "agent:work:recover";
+    const archived = ["/state/recover.jsonl.deleted.123"];
+    respond({ session: null }, { ok: true, key, deleted: false, archived });
+
+    await run("delete", { keys: [key], agent: "work", json: true, yes: true });
+
+    expectMutation(2, "sessions.delete", { key, agentId: "work", expectedSessionId: null });
+    expectSuccess("delete", [result(key, "archive_recovered", { archived })]);
+    expect(runtime.exit).not.toHaveBeenCalled();
+  });
+
+  it("rejects an archive recovery reply that omits the deletion outcome", async () => {
+    const key = "agent:main:recover";
+    respond({ session: null }, { ok: true, key, archived: ["/state/recovered.jsonl"] });
+
+    await run("delete", { keys: [key], yes: true, json: true });
+
+    expectJson(failedDelete([failure(key, expect.stringContaining("archive-only recovery"))]));
+  });
+
   it("deletes archived sessions once with the Control UI gates", async () => {
     const key = "agent:main:archived";
     const worktreePreserved = {
@@ -335,6 +356,7 @@ describe("sessions lifecycle commands", () => {
       .mockResolvedValueOnce({ session: null })
       .mockResolvedValueOnce(described("agent:main:last", "session-2"))
       .mockResolvedValueOnce(described("agent:main:vanished", "session-3"))
+      .mockResolvedValueOnce({ ok: true, key: "agent:main:missing", deleted: false, archived: [] })
       .mockResolvedValueOnce(
         deleted("agent:main:first", { archived: ["/state/session-1.jsonl.deleted.123"] }),
       )
@@ -371,12 +393,13 @@ describe("sessions lifecycle commands", () => {
         failure("agent:main:vanished", expect.stringContaining("choose a valid key"), "not_found"),
       ]),
     );
-    expect(mocks.callGateway).toHaveBeenCalledTimes(9);
+    expect(mocks.callGateway).toHaveBeenCalledTimes(10);
+    expectMutation(7, "sessions.delete", { key: "agent:main:missing", expectedSessionId: null });
     expect(
       mocks.callGateway.mock.calls
         .filter(([method]) => method === "sessions.delete")
         .map((call) => call[2].key),
-    ).toEqual(["agent:main:first", "agent:main:last", "agent:main:vanished"]);
+    ).toEqual(["agent:main:missing", "agent:main:first", "agent:main:last", "agent:main:vanished"]);
     expect(runtime.exit).toHaveBeenCalledWith(1);
   });
 
