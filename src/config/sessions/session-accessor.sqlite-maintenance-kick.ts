@@ -415,6 +415,7 @@ function scheduleMaintenanceAt(
   owner: SessionEntryMaintenanceOwner,
   nextAt: number,
 ): void {
+  // Bound relative delays: Node clamps overflowed timeouts to 1 ms.
   const delayMs = Math.max(1, Math.min(SESSION_ENTRY_MAINTENANCE_INTERVAL_MS, nextAt - Date.now()));
   clearTimeout(owner.timer);
   owner.retryDelayMs = undefined;
