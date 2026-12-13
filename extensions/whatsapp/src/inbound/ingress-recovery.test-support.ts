@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { WAMessage } from "baileys";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { GetReplyOptions, MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import { expect, vi } from "vitest";
@@ -7,6 +8,8 @@ import {
   groupHistoryScope,
   isWhatsAppGroupHistorySenderVisible,
 } from "../auto-reply/monitor/inbound-context.js";
+import { createMonitorContext } from "../auto-reply/monitor/monitor.test-support.js";
+import { createWebOnMessageHandler } from "../auto-reply/monitor/on-message.js";
 import { serializeWhatsAppDurableInboundMessage } from "./durable-payload.js";
 import {
   createWhatsAppIngressMonitor,
@@ -14,7 +17,10 @@ import {
   type WhatsAppIngressMetadata,
 } from "./durable-receive.js";
 import { extractExternalAdReplyContext, extractText } from "./extract.js";
-import { resolveWhatsAppIngressLifecycle } from "./ingress-lifecycle.js";
+import {
+  attachWhatsAppIngressLifecycle,
+  resolveWhatsAppIngressLifecycle,
+} from "./ingress-lifecycle.js";
 import { createWhatsAppInboundMessageDebouncer } from "./message-debounce.js";
 import { createTestWebInboundMessage } from "./test-message.test-helper.js";
 
@@ -219,5 +225,81 @@ export async function runWhatsAppIngressRecoveryScenario(
     return restored;
   } finally {
     await active.stop();
+  }
+}
+
+export async function requeueWhatsAppQuestion(
+  stateDir: string,
+  enqueue: (ctx: MsgContext, opts: GetReplyOptions, restart: boolean) => Promise<void>,
+) {
+  const queue = createChannelIngressQueueForTests<
+    Parameters<WhatsAppDurableInboundQueue["enqueue"]>[1],
+    WhatsAppIngressMetadata
+  >({ channelId: "whatsapp", accountId: "default", stateDir });
+  const group = "123@g.us";
+  const inbound = (id: string, body: string, sender = "111", isEdit = false) =>
+    createTestWebInboundMessage({
+      event: { id, isEdit },
+      payload: { body },
+      platform: {
+        chatJid: group,
+        senderJid: `${sender}@s.whatsapp.net`,
+        selfJid: "123@s.whatsapp.net",
+      },
+      wasMentioned: id === "ask",
+      group: { mentions: { jids: id === "ask" ? ["123@s.whatsapp.net"] : [] } },
+      admission: { conversation: { kind: "group", id: group }, sender: { id: `+${sender}` } },
+    });
+  for (const restart of [false, true]) {
+    const context = createMonitorContext();
+    const handler = createWebOnMessageHandler({
+      ...context,
+      buildContext: buildChannelInboundEventContext,
+      cfg: { channels: { whatsapp: { groupPolicy: "open" } } },
+      groupHistoryLimit: 20,
+      dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
+        await enqueue(ctx, replyOptions!, restart);
+        replyOptions!.turnAdoptionLifecycle!.onDeferred!();
+        return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+      },
+    });
+    const onError = vi.fn();
+    const monitor = createWhatsAppIngressMonitor({
+      queue,
+      pollIntervalMs: 10,
+      onError,
+      dispatch: async ({ message: raw }, lifecycle) => {
+        await handler(
+          attachWhatsAppIngressLifecycle(
+            inbound(raw.key.id!, raw.message!.conversation!, "222"),
+            lifecycle,
+          ),
+        );
+        return { kind: "deferred" };
+      },
+    });
+    try {
+      monitor.start();
+      if (!restart) {
+        await handler(inbound("note", "The delivery is Thursday."));
+        await monitor.admit({
+          message: {
+            key: { remoteJid: group, id: "ask" },
+            message: { conversation: "Which day @123?" },
+          },
+          receivedAt: 1,
+        });
+      }
+      await monitor.waitForIdle();
+      expect(onError).not.toHaveBeenCalled();
+      expect(await queue.listClaims()).toHaveLength(1);
+      if (restart) {
+        await handler(inbound("note", "The delivery is Friday.", "111", true));
+        await handler(inbound("note", "The delivery is Saturday.", "222", true));
+      }
+    } finally {
+      await Promise.allSettled(context.backgroundTasks);
+      await monitor.stop();
+    }
   }
 }

@@ -10,12 +10,18 @@ import type { MsgContext } from "../templating.js";
 import { prepareReplyRunContext } from "./get-reply-run-context.js";
 import { baseParams } from "./get-reply-run.test-support.js";
 import { finalizeInboundContext } from "./inbound-context.js";
+import { enqueueFollowupRun, scheduleFollowupDrain, type FollowupRun } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
-import { capturePendingGroupHistory } from "./queue/ambient-context.js";
+import { capturePendingGroupHistory, consumePendingGroupHistory } from "./queue/ambient-context.js";
+import { clearFollowupQueue } from "./queue/state.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
 
 const { loadWhatsAppIngressRecoveryFixture } = await loadBundledPluginFacade<{
   loadWhatsAppIngressRecoveryFixture: () => Promise<{
+    requeueWhatsAppQuestion: (
+      stateDir: string,
+      enqueue: (ctx: MsgContext, opts: GetReplyOptions, restart: boolean) => Promise<void>,
+    ) => Promise<void>;
     runWhatsAppIngressRecoveryScenario: (
       options: {
         stateDir: string;
@@ -28,7 +34,8 @@ const { loadWhatsAppIngressRecoveryFixture } = await loadBundledPluginFacade<{
     ) => Promise<Array<{ id?: string; prompt: string }>>;
   }>;
 }>({ pluginId: "whatsapp", artifactBasename: "test-api.js" });
-const { runWhatsAppIngressRecoveryScenario } = await loadWhatsAppIngressRecoveryFixture();
+const { runWhatsAppIngressRecoveryScenario, requeueWhatsAppQuestion } =
+  await loadWhatsAppIngressRecoveryFixture();
 let stateDir: string;
 beforeEach(async () => {
   stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-whatsapp-recovery-"));
@@ -39,6 +46,61 @@ afterEach(async () => {
 });
 
 describe("WhatsApp ingress recovery into model input", () => {
+  it("uses only the original sender's correction while a recovered question is queued again", async () => {
+    let queued: FollowupRun | undefined;
+    let key = "";
+    try {
+      await requeueWhatsAppQuestion(stateDir, async (ctx, opts, restart) => {
+        const context = finalizeInboundContext(ctx);
+        const prepared = await prepareReplyRunContext(
+          baseParams({ ctx: context, sessionCtx: context, isNewSession: false, opts }),
+        );
+        if (prepared.kind !== "ready") {
+          throw new Error("Expected prepared reply context");
+        }
+        const envelope = prepared.buildPromptBodies({ prefixedBody: prepared.prefixedBodyBase });
+        expect(envelope.currentInboundContext?.text).toContain("The delivery is Thursday.");
+        key = ctx.SessionKey!;
+        const run = createQueueTestRun(
+          {
+            prompt: envelope.prefixedCommandBody,
+            currentInboundContext: envelope.currentInboundContext,
+          },
+          { sessionKey: key },
+        );
+        bindQueuedGroupHistory(run, envelope.pendingGroupHistory);
+        if (!restart) {
+          capturePendingGroupHistory(run);
+          return;
+        }
+        expect(
+          enqueueFollowupRun(
+            key,
+            run,
+            { mode: "followup", cap: 2, debounceMs: 0 },
+            "none",
+            undefined,
+            false,
+          ),
+        ).toBe(true);
+        queued = run;
+      });
+      const prompts: string[] = [];
+      scheduleFollowupDrain(key, async (run) => {
+        consumePendingGroupHistory(run);
+        prompts.push(
+          buildCurrentInboundPrompt({ context: run.currentInboundContext, prompt: run.prompt }),
+        );
+      });
+      await queued!.controllerInput!.settlement.promise;
+      expect(prompts).toEqual([expect.stringContaining("The delivery is Friday.")]);
+      expect(prompts[0]).toContain("Which day @123?");
+      expect(prompts[0]).not.toMatch(/Thursday|Saturday/);
+    } finally {
+      clearFollowupQueue(key, "reset");
+    }
+  });
+
   it.each([
     ["unchanged policy", 20, 20, false, false],
     ["tightened policy", 20, 20, true, false],
