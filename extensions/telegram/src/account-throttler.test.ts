@@ -557,7 +557,6 @@ it("marks typing held back at the gate or in its queue as unsent, unlike Telegra
   finishClock(60_000);
   const failure = (request: Promise<unknown>) => request.then(String, (error: unknown) => error);
   await typing(api, 1);
-  // Passes the open gate, then waits a second for the chat's next action slot.
   const queued = failure(typing(api, 2));
   const telegramFlood = failure(
     runReplaceableTelegramRequest(() => api.editMessageText(-100222, 9, "preview")),
@@ -614,7 +613,6 @@ it("stops retrying a final reply five minutes after it started, counting slow 42
   });
   finishClock(30 * 60_000, () => final);
   await tick(10 * 60_000);
-  // Each attempt spends 28s waiting on Telegram plus an 8s flood pause.
   expect(failure).toMatchObject({ error_code: 429 });
   expect(sent).toHaveLength(9);
   expect(sent.at(-1)!.at).toBeLessThan(5 * 60_000);
