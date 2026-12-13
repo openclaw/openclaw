@@ -66,6 +66,9 @@ function limitUnreadHistory(rows: GroupHistoryEntry[], limit: number) {
   if (excess <= 0) {
     return rows;
   }
+  // A quiet sibling can replay before the question that admitted these rows.
+  // Evict ordinary unread rows first, preserving display order in the window.
+  unread.sort((a, b) => Number(restoredHistory.has(a)) - Number(restoredHistory.has(b)));
   const expired = new Set(unread.slice(0, excess));
   return rows.filter((row) => !expired.has(row));
 }
@@ -79,16 +82,15 @@ export function recordGroupHistory(
   if (limit <= 0) {
     return;
   }
-  // Make room among unread rows before the shared recorder trims by total size.
-  const current = histories.get(key);
-  if (current && current.length >= limit) {
-    histories.set(key, limitUnreadHistory(current, limit - 1));
-  }
-  createChannelHistoryWindow({ historyMap: histories }).record({
+  // Include the incoming row in eviction so it cannot displace a full checkpoint.
+  const rows = createChannelHistoryWindow({ historyMap: histories }).record({
     historyKey: key,
     entry,
     limit: Math.max(limit, (histories.get(key)?.length ?? 0) + 1),
   });
+  if (rows.length > limit) {
+    histories.set(key, limitUnreadHistory(rows, limit));
+  }
 }
 
 export function restoreGroupHistory(
@@ -346,6 +348,8 @@ export function snapshotGroupHistory(
   }
   if (reserve) {
     for (const entry of entries) {
+      // A blocked turn releases its rows as ordinary unread history.
+      restoredHistory.delete(entry);
       inFlightHistory.add(entry);
     }
   }

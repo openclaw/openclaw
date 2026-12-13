@@ -868,19 +868,21 @@ describe("WhatsApp queued followup group context across restart", () => {
   });
 
   it.each([
-    ["single-route", false, false],
-    ["sequential broadcast", true, false],
-    ["same millisecond, quiet sibling first", false, "quiet"],
-    ["same millisecond, question first", false, "question"],
+    ["single-route", false, false, 10],
+    ["sequential broadcast", true, false, 10],
+    ["same millisecond, quiet sibling first", false, "quiet", 2],
+    ["same millisecond, question first", false, "question", 1],
+    ["one history slot, quiet sibling first", false, "quiet", 1],
   ] as const)(
     "preserves admitted group history and sibling context when a debounced batch replays split after restart (%s)",
-    async (_label, broadcast, tie) => {
-      const cfg = makeGroupConfig();
+    async (_label, broadcast, tie, groupHistoryLimit) => {
+      const cfg = makeGroupConfig({ groupHistoryLimit });
       const queue = createTestDurableInboundQueue();
       const seen: Array<string[] | undefined> = [];
       const receivedAt = Date.now();
       const tiedQueue = tieReceiptTimes(queue, receivedAt);
       const first = await startMonitor(cfg, tie ? tiedQueue : queue, deferTurns(seen), {
+        groupHistoryLimit,
         debounceMs: tie ? 500 : 60,
       });
       const [quietId, questionId] =
@@ -900,6 +902,7 @@ describe("WhatsApp queued followup group context across restart", () => {
         await first.listener.close();
       }
 
+      expect(seen).toEqual([["Delivery: Thursday"]]);
       const recoveryCfg = broadcast
         ? ({
             ...cfg,
@@ -914,6 +917,7 @@ describe("WhatsApp queued followup group context across restart", () => {
         : cfg;
       const expectedCount = broadcast ? 2 : 1;
       const { pending, recovered } = await restartAndRecover(recoveryCfg, queue, expectedCount, {
+        groupHistoryLimit,
         debounceMs: 0,
         afterReplay: tie
           ? (monitor) =>
@@ -923,7 +927,7 @@ describe("WhatsApp queued followup group context across restart", () => {
 
       const original = recovered.slice(0, expectedCount);
       const history =
-        tie === "question" ? ["Delivery: Thursday"] : ["Delivery: Thursday", "One more thing"];
+        groupHistoryLimit === 1 ? ["Delivery: Thursday"] : ["Delivery: Thursday", "One more thing"];
       expect(original.map((entry) => entry.history)).toEqual(
         Array.from({ length: expectedCount }, () => history),
       );
