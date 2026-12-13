@@ -102,7 +102,6 @@ export function readSessionColdMetadataInWorker(
   return result.found ? result.value : { kind: "cold-metadata", archive: undefined };
 }
 
-/** Hot projections are authoritative when present; absent state marks a legacy archive. */
 function hasCurrentSessionColdActiveProjection(
   database: Pick<OpenClawAgentDatabase, "db">,
   archive: Omit<SessionColdArchive, "archive_blob">,
@@ -185,7 +184,6 @@ export function readSessionTranscriptReportInWorker(
   return read.found ? read.value : err(resolveTranscriptAppendRefusal(undefined, resolved, scope)!);
 }
 
-/** Newest-first matching retains one bounded chunk and verifies each chunk it visits. */
 function findSessionColdTranscriptEvent(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   archive: Omit<SessionColdArchive, "archive_blob">,
@@ -202,7 +200,6 @@ function findSessionColdTranscriptEvent(
     : true;
   const usesLegacyActiveProjection = selection?.active && activeProjection === undefined;
   if (selection?.active && activeProjection === false) {
-    // Stale projections still need the existing restoration/reconciliation owner.
     throw new SessionTranscriptColdError(archive.session_id);
   }
   let indexReady = !selection?.active || !usesLegacyActiveProjection;
@@ -266,22 +263,18 @@ function findSessionColdTranscriptEvent(
         if (match(event)) {
           found = { event };
         }
-      } catch {
-        // Match reads retain the hot reader's tolerance for malformed imported event JSON.
-      }
+      } catch {}
     }
     if (found && !usesLegacyActiveProjection) {
       break;
     }
   }
   if (usesLegacyActiveProjection && (!indexReady || unclassified)) {
-    // Legacy archives keep their navigation facts in the verified chunk records.
     throw new SessionTranscriptColdError(archive.session_id);
   }
   return found;
 }
 
-/** Identity classifications remain authoritative for exact imports, just as for hot rows. */
 function hasSessionColdTranscriptMessage(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   archive: Omit<SessionColdArchive, "archive_blob">,
@@ -304,9 +297,7 @@ function hasSessionColdTranscriptMessage(
           ) {
             unclassifiedMessages.add(record.row.seq);
           }
-        } catch {
-          /* Hot presence probes skip malformed imported payloads. */
-        }
+        } catch {}
       } else if (record.kind === "identity" && record.row.event_type !== null) {
         unclassifiedMessages.delete(record.row.seq);
         present = record.row.event_type === "message";
@@ -320,7 +311,6 @@ function hasSessionColdTranscriptMessage(
   return present;
 }
 
-/** Keep cold detection and archive bytes in the same snapshot without changing hot queries. */
 function readColdAware<T>(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
