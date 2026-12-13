@@ -6,13 +6,10 @@ import {
 } from "openclaw/plugin-sdk/secret-input";
 
 export const NOSTR_PRIVATE_KEY_ENV_VAR = "NOSTR_PRIVATE_KEY";
-// Nostr private keys are secp256k1 scalars. NIP-19 checksums alone do not
-// enforce payload length or the curve's valid scalar range.
 const SECP256K1_ORDER = BigInt(
   "0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
 );
 
-/** Validate and normalize a private key (hex or NIP-19 nsec). */
 export function validatePrivateKey(key: string): Uint8Array {
   const trimmed = key.trim();
   let bytes: Uint8Array;

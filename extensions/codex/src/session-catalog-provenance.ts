@@ -23,7 +23,6 @@ function cacheProvenance(key: string, value: boolean): void {
   }
 }
 
-/** Undefined means the metadata line is not durable enough to cache yet. */
 export async function readCodexSessionMeta(
   sessionsRoot: string,
   rolloutPath: string,
@@ -57,7 +56,6 @@ export async function readCodexSessionMetaRecord(
       symlinks: "reject",
     });
   } catch {
-    // Unavailable metadata cannot establish native provenance.
     return undefined;
   }
   const candidates = rolloutPath.endsWith(".zst")
@@ -141,7 +139,6 @@ export async function readCodexSessionMetaRecord(
       const payload = parsed.payload;
       return payload.id === threadId ? { metadata: payload, bytes: bytesReadTotal } : null;
     } catch {
-      // Incomplete or unreadable metadata cannot establish native provenance.
       return undefined;
     } finally {
       await opened.handle.close().catch(() => undefined);
@@ -150,7 +147,6 @@ export async function readCodexSessionMetaRecord(
   return undefined;
 }
 
-/** Passive local listing uses native creation provenance, with rollout fallback for older records. */
 export async function isOpenClawManagedCodexThread(
   thread: CodexCatalogNativeThread,
   localSessionsRoot: string | undefined,
@@ -181,9 +177,6 @@ export async function isOpenClawManagedCodexThread(
     }
     const metadata = await readCodexSessionMeta(localSessionsRoot, rolloutPath, thread.id);
     const managed = metadata === undefined ? undefined : metadata?.originator === "openclaw";
-    // A missing or still-being-written rollout must not become a permanent false
-    // negative. Newly created sessions are additionally covered by the durable
-    // ownership store, while a completed metadata line can be cached safely.
     if (managed !== undefined) {
       cacheProvenance(cacheKey, managed);
     }

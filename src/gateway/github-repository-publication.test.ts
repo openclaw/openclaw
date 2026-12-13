@@ -279,7 +279,6 @@ it.each(["topic", "refs/tags/release", { kind: "commit" }] as const)(
       },
     );
     await f.capture(null, "unchanged-pinned-source");
-    // The base branch is behind the pinned source.
     f.remoteGit(["update-ref", "refs/heads/main", `${f.baseCommit}^`]);
     const result = await f.publish("related-ref");
     expect(result.status).toBe("published");
@@ -305,7 +304,6 @@ it("continues an unchanged published tree and publishes a complete revert to the
   const f = await repositoryFixture();
   expect((await f.publish("before-revert")).status).toBe("published");
   const previousHead = f.runtime.head;
-  // An unchanged repeat continues the open PR without pushing.
   expect(await f.publish("unchanged-prior-head")).toMatchObject({ status: "published", url });
   expect(f.runtime.head).toBe(previousHead);
   expect(f.runtime.effects).toEqual(["push", "pull_request"]);
@@ -319,7 +317,6 @@ it("continues an unchanged published tree and publishes a complete revert to the
   });
   expect(f.remoteGit(["rev-parse", `${f.runtime.head}^`])).toBe(previousHead);
   expect(f.runtime.effects).toEqual(["push", "pull_request", "push"]);
-  // Someone else pushed to the session branch: the lease refuses, in one line.
   const foreign = f.git(["commit-tree", f.baseTree, "-p", f.baseCommit], "foreign\n");
   f.runtime.head = foreign;
   await f.capture("after foreign push\n", "after-foreign");
@@ -338,7 +335,6 @@ it("keeps upstream content an earlier publisher merged into the session branch",
   const first = await f.publish("before-integration");
   expect(first.status).toBe("published");
   const accepted = f.runtime.head!;
-  // The previous publisher merged the moved base into the branch: merge(accepted, base).
   f.git(["fetch", "-q", f.remote, accepted]);
   const upstream = f.git(["hash-object", "-w", "--stdin"], "upstream change\n");
   f.git(["read-tree", f.git(["rev-parse", `${accepted}^{tree}`])]);
@@ -358,7 +354,6 @@ it("keeps upstream content an earlier publisher merged into the session branch",
   expect(f.remoteGit(["rev-parse", `${f.runtime.head}^`])).toBe(integrated);
   expect(f.remoteGit(["show", `${f.runtime.head}:upstream.txt`])).toBe("upstream change");
   expect(f.remoteGit(["show", `${f.runtime.head}:counter.txt`])).toBe("after integration");
-  // Later continuations have one parent; the merged upstream content must still survive.
   await f.capture("second continuation\n", "second-continuation");
   expect((await f.publish("second-continuation")).status).toBe("published");
   expect(f.remoteGit(["show", `${f.runtime.head}:upstream.txt`])).toBe("upstream change");
@@ -491,7 +486,6 @@ it.each([
   expect(startTunnel).toHaveBeenCalledTimes(old ? 1 : 0);
   expect(checkpoint).not.toHaveBeenCalled();
   expect(f.runtime.effects).toEqual([]);
-  // A failed recovery settles once; later sweeps do not retry it.
   await coordinator.resumeSessionRequests();
   expect(startTunnel).toHaveBeenCalledTimes(old ? 1 : 0);
 });
@@ -517,7 +511,6 @@ it("keeps waiting for the first accepted checkpoint across recovery sweeps", asy
 it.each(["archive", "reset"] as const)(
   "retires a pending receipt after %s and continues a later session's publication",
   async (kind) => {
-    // No accepted checkpoint yet, so the request stays pending.
     const stale = await repositoryFixture(undefined, undefined, {}, false);
     const first = await stale.publish("stale-before-recovery");
     expect(first.status).toBe("requested");
@@ -764,7 +757,6 @@ it.each(["shared", "personal"] as const)(
   "fences a retained %s execution when its session receipts are deleted",
   async (source) => {
     const { publish } = await sourceFixture(source);
-    // The Gateway stops mid-publication, leaving the receipt pending.
     observeRepositoryCommands((args) => {
       if (args.includes("push")) {
         throw new GitHubPublicationRecoveryPendingError("Gateway stopping");
@@ -796,7 +788,6 @@ it("reopens a failed request after a later request published the same checkpoint
     scopes: ["operator.write"],
     grant: null,
   });
-  // Written before the upgrade: it still carries the retired index tree.
   const failed = insertRepositoryGitHubPublicationFixture(
     repositoryReceipt(workspace, {
       requester_authority_json,

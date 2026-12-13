@@ -12,7 +12,6 @@ import { getXRuntime } from "./runtime.js";
 
 export const xMentionFacts = { canDetectMention: true, wasMentioned: true };
 
-/** Renew only the source permission, never the admitted run or its selected route. */
 export function createXPublicationPreparation(params: {
   accountId: string;
   post: XPost;
@@ -29,7 +28,6 @@ export function createXPublicationPreparation(params: {
         return null;
       }
       const cfg = params.readConfig();
-      // Never apply a new routing configuration to a prompt prepared under the old one.
       if (cfg !== params.cfg) {
         return null;
       }
@@ -39,8 +37,6 @@ export function createXPublicationPreparation(params: {
         accountId: params.accountId,
         peer: { kind: "group", id: params.post.conversation_id },
       });
-      // The pending prompt and tool policy were built for this exact configuration.
-      // A different route/tier requires a new turn, not transplanting this run's authority.
       if (
         route.agentId !== params.route.agentId ||
         route.sessionKey !== params.route.sessionKey ||
@@ -95,8 +91,6 @@ export async function resolveXIngress(
     accountId,
     account.config.verifiedFromGitHub,
   );
-  // 2026.9.8 only invokes readStoreAllowFrom for DMs. This admin-owned store
-  // supplies raw group entries; the host still owns all matching and policy.
   const groupAllowFrom = [...(account.config.allowFrom ?? []), ...snapshot.allowFrom];
   const tier = resolveXSenderTier(account, post.author_id);
   const guestsEnabled = resolveXGuestSettings(account).enabled;
@@ -106,7 +100,6 @@ export async function resolveXIngress(
     cfg,
     identity: {
       key: "x-user-id",
-      // Polling and Activity streams both obtain author_id from the authenticated X API.
       authentication: "verified",
       resolveParticipant: ({ stableId }) =>
         typeof stableId === "string" ? { domain: "x", idKind: "user-id", id: stableId } : undefined,

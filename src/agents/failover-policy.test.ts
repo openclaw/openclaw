@@ -1,4 +1,3 @@
-// Documents how failover reasons map to cooldown probe slot decisions.
 import { describe, expect, it } from "vitest";
 import {
   shouldAllowCooldownProbeForReason,

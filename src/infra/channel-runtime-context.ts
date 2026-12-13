@@ -5,7 +5,6 @@ import type {
 
 const NOOP_DISPOSE = () => {};
 
-/** Registers a channel-scoped runtime context, returning null when no runtime registry exists. */
 export function registerChannelRuntimeContext(
   params: ChannelRuntimeContextKey & {
     channelRuntime?: ChannelRuntimeSurface;
@@ -24,7 +23,6 @@ export function registerChannelRuntimeContext(
   );
 }
 
-/** Reads a channel-scoped runtime context from the current runtime registry. */
 export function getChannelRuntimeContext(
   params: ChannelRuntimeContextKey & {
     channelRuntime?: ChannelRuntimeSurface;
@@ -37,7 +35,6 @@ export function getChannelRuntimeContext(
   });
 }
 
-/** Watches context registration changes for one channel/account/capability key. */
 export function watchChannelRuntimeContexts(
   params: ChannelRuntimeContextKey & {
     channelRuntime?: ChannelRuntimeSurface;
@@ -54,7 +51,6 @@ export function watchChannelRuntimeContexts(
   );
 }
 
-/** Wraps a channel runtime so contexts registered during a task are disposed together. */
 export function createTaskScopedChannelRuntime<T extends ChannelRuntimeSurface>(params: {
   channelRuntime?: T;
 }): {

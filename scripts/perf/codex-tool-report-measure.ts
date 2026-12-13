@@ -1,11 +1,3 @@
-/**
- * Codex report owner probe (40 tools, nested synthetic schemas).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/codex-tool-report-measure.ts
- * --iterations 2000 --samples 5; run unchanged on base and candidate.
- * --module <path> selects a baseline owner with the same dependencies.
- * Run five base/candidate pairs, reversing launch order on alternate pairs.
- * CPU passes are untraced; separate allocation passes include collected objects.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

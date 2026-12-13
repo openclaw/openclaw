@@ -38,14 +38,8 @@ type StartProps = { view: WorkshopView; reads: WorkshopReads; page: WorkshopPage
 type SkillRowEntry = SkillWorkshopSkillSummary | SkillsWorkshopListResult["archived"][number];
 type HistoryGroup = { key: "today" | "thisWeek" | "earlier"; changes: SkillWorkshopChange[] };
 
-/**
- * The start page asks three questions in order: does a draft wait for me, what changed, and
- * where is that skill. Each is one view; a skill or draft then opens as its own page.
- */
 export function StartPage(props: StartProps & { query: string; onQuery: (query: string) => void }) {
   const list = () => props.view().snapshot!.list;
-  // Move the known row, not the Gateway snapshot. A pending row has no invented
-  // version ID, archive date, usage count, or live file metadata.
   const library = createMemo(() => {
     const active: SkillRowEntry[] = sortWorkshopSkills(
       list().skills,
@@ -61,7 +55,6 @@ export function StartPage(props: StartProps & { query: string; onQuery: (query: 
       if (index !== -1) {
         const [entry] = source.splice(index, 1);
         if (move.destination === "active" && props.view().sort === "uses") {
-          // The archive has no usage count; keep ranked rows ahead until the reread.
           target.push(entry!);
         } else {
           target.unshift(entry!);
@@ -73,7 +66,6 @@ export function StartPage(props: StartProps & { query: string; onQuery: (query: 
     }
     return { active, archived };
   });
-  // Newest first, like an inbox.
   const drafts = createMemo(() => (list().drafts ?? []).toReversed());
   const history = createMemo(() => workshopHistory(props.view().snapshot!));
   const views = createMemo<WorkshopStartView[]>(() =>
@@ -161,7 +153,6 @@ export function StartPage(props: StartProps & { query: string; onQuery: (query: 
   );
 }
 
-/** The workshop follows the active agent; the picker shows only in the sidebar's Show All mode. */
 function AgentScope(props: { view: WorkshopView }) {
   return (
     <AgentScopeControl
@@ -182,7 +173,6 @@ function SkillTile() {
 }
 
 function Drafts(props: StartProps & { drafts: SkillWorkshopDraft[] }) {
-  // A draft row opens its diff in place; the selected draft is the open one until it is closed.
   const [closedDraft, setClosedDraft] = createSignal<string | null>(null);
   return (
     <div class="sw-list__rows sw-queue">
@@ -206,7 +196,6 @@ function Drafts(props: StartProps & { drafts: SkillWorkshopDraft[] }) {
   );
 }
 
-/** Today, this week (the six days before today) and earlier, by the change's local date. */
 function groupHistory(changes: readonly SkillWorkshopChange[]): HistoryGroup[] {
   const start = new Date();
   start.setHours(0, 0, 0, 0);
@@ -254,7 +243,6 @@ function History(props: Pick<StartProps, "view" | "page"> & { changes: SkillWork
   );
 }
 
-/** A row opens the individual skill's History, where changes can be compared or undone. */
 function HistoryRow(props: Pick<StartProps, "view" | "page"> & { change: SkillWorkshopChange }) {
   return (
     <div class="sw-row sw-row--history">
@@ -291,7 +279,6 @@ function LearnedSkills(
     onQuery: (query: string) => void;
   },
 ) {
-  // The list method returns every skill of the agent, so the search filters the whole library.
   const needle = () => props.query.trim().toLowerCase();
   const matches = (text: string) => !needle() || text.toLowerCase().includes(needle());
   const rows = createMemo(() =>
@@ -376,7 +363,6 @@ function LearnedSkills(
   );
 }
 
-/** A learned skill: what it is and how much it is used. */
 function SkillRow(props: { skill: SkillRowEntry; view: WorkshopView; page: WorkshopPage }) {
   const move = () => {
     const pending = props.view().membership;
@@ -453,7 +439,6 @@ function DraftRow(props: {
   const bodyId = `sw-draft-${createUniqueId()}`;
   const liveSkill = () =>
     props.view().snapshot!.list.skills.find((skill) => skill.name === props.draft.skillName);
-  // Line counts come from the open row's loaded diff; closed rows load nothing to count.
   const counts = createMemo(() => {
     const viewer = props.view().viewer;
     if (
@@ -536,7 +521,7 @@ function DraftRow(props: {
               </Show>
             </span>
             {props.draft.summary && <span class="sw-row__desc">{props.draft.summary}</span>}
-            {/* On a phone the uses and age read under the summary. */}
+            {}
             <span class="sw-row__meta">
               <Show when={liveSkill()}>
                 {(skill) => <span class="sw-row__meta-uses">{renderUses(skill().useCount)}</span>}

@@ -18,7 +18,6 @@ export function resolveSessionDeleteOutcome(
   },
 ) {
   const deleted = new Set(completedKeys);
-  // A completed predecessor request cannot retire a successor's page state.
   for (const { key, agentId } of requests) {
     if (context.sessions.deletionState(key, agentId) !== "confirmed") {
       deleted.delete(key);

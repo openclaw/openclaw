@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { createRequesterSettleBatchCompletion } from "../../agents/subagents/announce/subagent-announce.requester-settle-state.js";
+import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
@@ -334,7 +336,6 @@ describe("Goal queue custody", () => {
       const lookup = { token, agentId: "main", runId, sessionKey: "agent:main:goal" };
       Object.assign(lookup, { sessionId: identity.sessionId });
       if (event) {
-        // The event's captured route never becomes current-conversation authority.
         expect(token).toBeUndefined();
         expect(queued.run.internalEventExecution).toBeUndefined();
         expect(queued.run.sessionEventOrigin).toEqual(event);
@@ -419,8 +420,6 @@ describe("Goal queue custody", () => {
       goalId: "created-by-this-turn",
     });
   });
-  // Post-turn session maintenance waits in the mailbox as a native task. It never evaluates
-  // the Goal, so deferring to it would stall the Goal until the next message.
   it("continues past queued post-turn upkeep but defers to a queued reply turn", async () => {
     const f = fixture();
     const upkeep = submitSessionControllerTask(f.params.queueKey, {
@@ -589,6 +588,54 @@ describe("Goal parked behind a command turn", () => {
       `goal:${identity.sessionId}:${identity.goalId}:settle-run`,
     );
   });
+
+  it.each([false, true])(
+    "uses the last result settlement of a committed batch (failed=%s)",
+    async (failed) => {
+      const f = parked();
+      await enqueueTurnSuccessor(f.params);
+      f.operation.complete();
+      await settleCommand(f.params.sessionKey, true, failed ? normal : yielded, "first-result");
+      await settleCommand(f.params.sessionKey, !failed, normal, "last-result");
+      const batch = ["first-result", "last-result", "first-result"].map(
+        (runId, index): SubagentRunRecord => ({
+          runId: `child-${index}`,
+          childSessionKey: `agent:main:subagent:${index}`,
+          requesterSessionKey: f.params.sessionKey,
+          requesterDisplayKey: "main",
+          task: "find the next item",
+          cleanup: "keep",
+          createdAt: 0,
+          execution: { status: "terminal", endedAt: 1 },
+          delivery: { status: "delivered", requesterDelivery: { state: "consumed", runId, at: 1 } },
+        }),
+      );
+      const commit = createDeferred();
+      const complete = createRequesterSettleBatchCompletion({
+        requesterSessionKey: f.params.sessionKey,
+        pause: false,
+        completeBatch: async (_batch, _generation, _delivery, onCommitted) => {
+          await commit.promise;
+          await onCommitted?.();
+        },
+      });
+      const state = { status: "pending" as const, attemptCount: 0 };
+      const delivery = { delivered: true, path: "direct" as const };
+      const completion = complete(batch, state, delivery);
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      commit.resolve();
+      await completion;
+      if (failed) {
+        expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      } else {
+        expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1].messageId).toBe(
+          `goal:${identity.sessionId}:${identity.goalId}:last-result`,
+        );
+      }
+      await complete(batch, state, delivery);
+      expect(enqueueFollowupRun).toHaveBeenCalledTimes(failed ? 0 : 1);
+    },
+  );
 
   it("saves no settlement from a command run that delivered no child result", async () => {
     const f = parked();

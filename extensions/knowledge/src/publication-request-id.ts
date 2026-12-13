@@ -3,7 +3,6 @@ import type { FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugi
 import type { RememberInput } from "./remember-contract.js";
 import { canonical } from "./storage-types.js";
 
-/** Derive a stable UUIDv8 for a Knowledge publication with a host-supplied identity. */
 export function publicationRequestId(key: string): string {
   const bytes = createHash("sha256").update(key).digest().subarray(0, 16);
   bytes[6] = (bytes[6]! & 0x0f) | 0x80;
@@ -17,7 +16,6 @@ export function deriveMemoryFlushRequestId(flushId: string, title: string): stri
   return publicationRequestId(`knowledge-memory-flush\0${flushId}\0${normalized}`);
 }
 
-/** The host flush survives model-call redelivery. Each distinct input has its own receipt. */
 export function rememberRequest(
   input: RememberInput,
   context: Extract<FeatureInvocationContext, { source: "tool" }>,

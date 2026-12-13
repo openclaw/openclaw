@@ -1,14 +1,3 @@
-/**
- * Synthetic large-row workspace identity lookup through the real state-read pool.
- * node --import ./scripts/tsx.mjs scripts/perf/local-workspace-lookup-measure.ts prepare .local/lookup
- * node --import ./scripts/tsx.mjs scripts/perf/local-workspace-lookup-measure.ts run .local/lookup candidate [timing|allocation|cpu] [iterations=1000]
- * Set OPENCLAW_BENCH_BASELINE_DIR to a sparse original-source overlay for baseline.
- * Alternate arms; sampling is a separate pass. The fixture has 10,000 workspace
- * rows, one pending 2 MiB recovery pack and a 2 MiB checkpoint. Four lookup and
- * four config reads contend per cohort. This measures owner/pool work, not a
- * whole Gateway or filesystem reconciliation. Exact identity facts and unchanged
- * recovery bytes are checked; no schema, lease, or production state is modified.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";

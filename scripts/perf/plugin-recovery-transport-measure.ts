@@ -1,11 +1,3 @@
-/**
- * Recovery resolver transport: 40 plugins with 250 captured path aliases each.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-recovery-transport-measure.ts timing 4000
- * Repeat with allocation; run alternating baseline/candidate processes on the same host.
- * Measures the real resolver codec, excluding filesystem capture and Gateway latency.
- * Acceptance: identical resolution/isolation, lower allocation, no material CPU regression.
- * Sampling includes collected objects; CPU/GC results come from separate untraced timing runs.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

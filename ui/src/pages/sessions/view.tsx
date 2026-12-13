@@ -40,7 +40,6 @@ import type { SessionsProps } from "./view-types.ts";
 
 registerSessionMenuEnglish();
 
-// Keep in sync with the phone block in styles/sessions.css.
 const PHONE_LAYOUT_QUERY = "(max-width: 640px)";
 type RosterOutcome = { ok: true } | { ok: false; error: unknown };
 
@@ -62,7 +61,6 @@ export function SessionsView(props: SessionsProps) {
   const receipt = createMemo(() => ({ promise: props.roster }), {
     equals: (previous, next) => previous.promise === next.promise,
   });
-  // Readiness may lag during revalidation; owner rows and controls must keep publishing.
   const roster = createDeferred<RosterOutcome>(() => {
     const promise = receipt().promise;
     return promise
@@ -182,7 +180,6 @@ function withListPin(
   ranks: ReadonlyMap<string, number>,
   now: number,
 ): GatewaySessionRow {
-  // Only project on already visible, eligible rows. A stale saved key cannot create a row.
   const pinned =
     ranks.has(row.key) &&
     !row.archived &&
@@ -210,8 +207,6 @@ function createSessionsProjection(props: SessionsProps) {
     const sortDirection = direction();
     const ranks = pinRanks();
     const roster = rawRows();
-    // The roster refreshes at the Gateway's snooze deadline. Use its clock, but keep
-    // membership and order live from navigation, even before a pin edit's list reply.
     const gatewayTime = gatewayTimestamp();
     const now = gatewayTime ?? Date.now();
     wake(
@@ -472,7 +467,6 @@ function SessionsListArea(
             : "sessionsView.noSessions",
     );
   function ListStatus() {
-    // Only cold loads consult pending; accepted empty rows use the deferred outcome.
     return (
       <>
         {!props.result && isPending(props.readRoster) ? (

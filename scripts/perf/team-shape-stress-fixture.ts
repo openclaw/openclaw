@@ -1,9 +1,5 @@
-// The stress harness runs this fixture in a fresh process before starting each dist Gateway.
-// Reuse the offline session/transcript/registry writers; never copy live state databases.
 import { generateTeamShapeFixture, parseTeamShapeOptions } from "./team-shape-fixture.ts";
 
-// Bundled modules exercise the real catalog without external-plugin preparation workers.
-// Only the locally configured OpenAI mock receives model requests.
 export const TEAM_STRESS_PLUGIN_IDS = [
   "acpx",
   "codex",
