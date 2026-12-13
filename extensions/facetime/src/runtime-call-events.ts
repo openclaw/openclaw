@@ -166,7 +166,9 @@ export function createFaceTimeCallEventHandler(params: {
             { ref: false },
           )
         : true;
-      if (!providerReady) {
+      if (!providerReady && call.talk?.mediaUnavailable()) {
+        await call.talk.providerConnected();
+      } else if (!providerReady) {
         params.logger.info(
           "[facetime] answering muted while the realtime provider is still connecting",
         );

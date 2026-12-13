@@ -185,6 +185,61 @@ describe("FaceTime runtime call sequencing", () => {
     }
   });
 
+  it("does not answer when the provider fails while its teardown outlasts the pickup grace", async () => {
+    let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
+    try {
+      const providerError = new Error("provider connect failed");
+      let reportFailure: ((error: Error) => Promise<boolean>) | undefined;
+      let finishTeardown = () => {};
+      const talk = createTalkDriver({
+        providerConnected: async () => {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          await talk.suspendMedia();
+          await new Promise<void>((resolve) => {
+            finishTeardown = resolve;
+          });
+          await reportFailure?.(providerError);
+          throw providerError;
+        },
+      });
+      mocks.startTalk.mockImplementationOnce(
+        async (params: { onFailure: (error: Error) => Promise<boolean> }) => {
+          reportFailure = params.onFailure;
+          return talk;
+        },
+      );
+      mocks.helper.inspectCall.mockResolvedValue(
+        helperResult([
+          { outcome: "present", found: true, call_uuid: "call-1" },
+          { outcome: "absent", found: false },
+        ]),
+      );
+      runtime = await createRuntime();
+
+      const ringing = mocks.helperParams?.onMessage(incomingCall());
+      while (!talk.providerConnected.mock.calls.length) {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      }
+      await vi.advanceTimersByTimeAsync(4_000);
+      vi.useRealTimers();
+      expect(mocks.helper.answerCall).not.toHaveBeenCalled();
+
+      finishTeardown();
+      await ringing;
+      expect(mocks.helper.answerCall).not.toHaveBeenCalled();
+      expect(mocks.helper.leaveCall).toHaveBeenCalledOnce();
+      expect((await runtime.status()).calls).toMatchObject([
+        { callUUID: "call-1", carrierHangupPending: true },
+      ]);
+    } finally {
+      vi.useRealTimers();
+      mocks.helper.inspectCall.mockResolvedValue(completeAbsence());
+      await runtime?.stop();
+    }
+  });
+
   it("keeps carrier cleanup pending when the provider fails to connect while ringing", async () => {
     let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
     try {

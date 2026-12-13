@@ -234,8 +234,10 @@ export function createTalkDriver(params: {
   order?: string[];
 }) {
   let realtimeActive = false;
+  let mediaUnavailable = false;
   const deactivate = async () => {
     realtimeActive = false;
+    mediaUnavailable = true;
   };
   return {
     callUUID: "call-1",
@@ -251,6 +253,7 @@ export function createTalkDriver(params: {
     }),
     processOutputSuppressed: vi.fn(() => true),
     realtimeActive: vi.fn(() => realtimeActive),
+    mediaUnavailable: vi.fn(() => mediaUnavailable),
     activate: vi.fn(() => {
       params.order?.push("activate");
     }),
