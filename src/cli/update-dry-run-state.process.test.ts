@@ -114,6 +114,8 @@ function runUpdateProcess(
   env: NodeJS.ProcessEnv = {},
   preload?: string,
 ) {
+  // Package-manager discovery can write its own debug logs; keep those outside the state fixture.
+  const npmCache = tempDirs.make("openclaw-update-npm-cache-");
   return runCliProcessChild({
     nodeArgs: [...(preload ? ["--import", preload] : []), path.resolve("openclaw.mjs"), ...args],
     env: {
@@ -124,6 +126,8 @@ function runUpdateProcess(
       NODE_DISABLE_COMPILE_CACHE: "1",
       BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
       NO_COLOR: "1",
+      NPM_CONFIG_CACHE: npmCache,
+      npm_config_cache: npmCache,
       OPENCLAW_CONFIG_PATH: path.join(root, "config", "openclaw.json"),
       OPENCLAW_HIDE_BANNER: "1",
       OPENCLAW_HOME: root,
@@ -162,7 +166,11 @@ async function expectImmutableRefusal(
 
 describe("update process state", () => {
   it("keeps registry timeout status byte-identical, including file logs", async () => {
-    const { root } = await createStateFixture("openclaw-status-timeout-");
+    // This case asserts the raw npm tag timeout, not extended-stable selector diagnostics.
+    const { root } = await createStateFixture(
+      "openclaw-status-timeout-",
+      '{ "update": { "channel": "stable" } }\n',
+    );
     const preload = path.join(root, "registry.mjs");
     await fs.writeFile(
       preload,
