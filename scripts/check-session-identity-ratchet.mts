@@ -87,7 +87,7 @@ const STAGE_B_CONTINUATION_ALLOWANCES = new Map<string, number>([
   ["src/auto-reply/continuation/custody/custody-store.worker.ts", 2],
   ["src/auto-reply/continuation/delegate-dispatch-accepted-children.ts", 2],
   ["src/auto-reply/continuation/delegate-dispatch-recovery.ts", 5],
-  ["src/auto-reply/continuation/delegate-fold-payment.ts", 4],
+  ["src/auto-reply/continuation/delegate-fold-payment.ts", 3],
   ["src/auto-reply/continuation/delegate-spawn-authority.ts", 4],
   ["src/auto-reply/continuation/delegate-store.ts", 4],
   ["src/auto-reply/continuation/session-reset-retention-resolve.ts", 2],

@@ -701,7 +701,7 @@ async function payClaimedCohorts(params: {
  * Decide every intent a payer left behind and every unbound unpaid event cohort
  * from an earlier process, at startup and in custody upkeep. A bound receipt on
  * the matching target entry settles it; a provably absent one is charged now,
- * idempotently; an entry that was replaced, deleted, or filled holds it visibly;
+ * idempotently; an entry belonging to another incarnation, absent, or filled holds it visibly;
  * an unreadable one waits for the next pass.
  */
 export async function reconcileContinuationFoldPayments(params: {
