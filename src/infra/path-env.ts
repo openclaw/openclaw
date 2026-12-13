@@ -6,7 +6,6 @@ import {
   normalizeUniqueStringEntries,
 } from "@openclaw/normalization-core/string-normalization";
 import { isGatewayServiceEnv } from "../daemon/constants.js";
-import { resolveGatewayStateDir } from "../daemon/paths.js";
 import { resolveBrewPathDirs } from "./brew.js";
 import { isTruthyEnvValue } from "./env.js";
 import { resolveExecutableFromPathEnv } from "./executable-path.js";
@@ -95,11 +94,7 @@ function isolateGatewayCli(existingPathParts: ReadonlySet<string>, execDir: stri
       cwd: tryProcessCwd(),
       useCache: false,
     });
-    if (
-      !cli ||
-      path.dirname(cli) === execDir ||
-      cli !== path.join(resolveGatewayStateDir(process.env), "bin/openclaw")
-    ) {
+    if (!cli || path.dirname(cli) === execDir) {
       return undefined;
     }
     const tmp = os.tmpdir();
