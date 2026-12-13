@@ -352,7 +352,7 @@ final class VoiceWakeManager {
         let triggerOnly = VoiceWakeTextUtils.isTriggerOnly(
             transcript: transcript,
             triggers: config.triggers,
-            trimWake: VoiceWakeTextUtils.trimmedAfterTrigger)
+            trimWake: Self.trimmedAfterLeadingTrigger)
         let window = triggerOnly ? self.triggerOnlySilenceWindow : self.silenceWindow
         self.pauseCheckTask?.cancel()
         self.pauseCheckTask = Task { @MainActor [weak self] in
@@ -362,7 +362,7 @@ final class VoiceWakeManager {
                 transcript: transcript,
                 triggers: config.triggers,
                 minCommandLength: config.minCommandLength,
-                trimWake: VoiceWakeTextUtils.trimmedAfterTrigger)
+                trimWake: Self.trimmedAfterLeadingTrigger)
             {
                 self.dispatch(command, recognitionGeneration: recognitionGeneration)
                 await self.commandTask?.value
@@ -400,9 +400,13 @@ final class VoiceWakeManager {
             }
             guard self.isCurrentCommand(recognitionGeneration: recognitionGeneration)
             else { return }
-            self.statusText = String(localized: "Listening")
-            self.restartListening()
+            self.scheduleStart()
         }
+    }
+
+    private static func trimmedAfterLeadingTrigger(_ text: String, triggers: [String]) -> String {
+        let leading = VoiceWakeTextUtils.matchedTriggerWord(transcript: text, triggers: triggers)
+        return VoiceWakeTextUtils.trimmedAfterTrigger(text, triggers: leading.map { [$0] } ?? triggers)
     }
 
     private func restartListening() {
