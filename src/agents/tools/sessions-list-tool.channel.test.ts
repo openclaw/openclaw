@@ -343,4 +343,51 @@ describe("sessions_list channel visibility", () => {
     expect(JSON.stringify(result.details)).toContain("LATE CHANNEL SECRET");
     expect(preparations).toBe(1);
   });
+
+  it("drops admitted siblings when the requesting session is replaced before publication", async () => {
+    const requester = "agent:main:slack:channel:c111:thread:4.001";
+    const sibling = "agent:main:slack:channel:c111:thread:4.002";
+    const row = (key: string, sessionId: string) => ({
+      key,
+      sessionId,
+      agentId: "main",
+      chatType: "channel" as const,
+      space: "t111",
+      label: key === sibling ? "REPLACED REQUESTER SECRET" : "requester",
+      origin: { provider: "slack", chatType: "channel" },
+      deliveryContext: { channel: "slack", accountId: "default", to: "channel:c111" },
+    });
+    const requesterRow = row(requester, "requester-original");
+    const siblingRow = row(sibling, "sibling");
+    const owner = createSessionChannelReadFixture([requesterRow, siblingRow]);
+    const prepare = owner.projection.withPreparedExactRows.bind(owner.projection);
+    owner.projection.withPreparedExactRows = async (queries, consume, options) => {
+      owner.setRow(row(requester, "requester-replacement"));
+      return prepare(queries, consume, options);
+    };
+    const tool = createSessionsListTool({
+      agentSessionKey: requester,
+      config: { tools: { sessions: { visibility: "channel" } } },
+      callGateway: async <T = Record<string, unknown>>(
+        request: Parameters<typeof gatewayCall>[0],
+      ): Promise<T> => {
+        if (request.method === "sessions.describe") {
+          return {
+            session: [requesterRow, siblingRow].find(
+              (candidate) => candidate.key === (request.params as { key: string }).key,
+            ),
+          } as T;
+        }
+        return { sessions: [requesterRow, siblingRow], hasMore: false } as T;
+      },
+    });
+
+    const result = await owner.run(() => tool.execute("channel-list-requester-replaced", {}));
+
+    expect(result.details).toMatchObject({
+      count: 0,
+      sessions: [],
+    });
+    expect(JSON.stringify(result.details)).not.toContain("REPLACED REQUESTER SECRET");
+  });
 });

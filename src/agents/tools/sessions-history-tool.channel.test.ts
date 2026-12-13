@@ -220,4 +220,79 @@ describe("sessions_history channel disclosure", () => {
       }
     },
   );
+
+  it("discards buffered sibling history when the requesting session is replaced", async () => {
+    const requester = "agent:main:slack:channel:c111:thread:202.001";
+    const target = "agent:main:slack:channel:c111:thread:202.002";
+    const storePath = path.join(tempDirs.make("history-channel-requester-"), "sessions.json");
+    const cfg: OpenClawConfig = {
+      session: { store: storePath },
+      tools: { sessions: { visibility: "channel" } },
+    };
+    const entry = (sessionId: string): SessionEntry => ({
+      sessionId,
+      updatedAt: 1,
+      chatType: "channel",
+      space: "t111",
+      delivery: {
+        kind: "external",
+        route: {
+          channel: "slack",
+          accountId: "default",
+          target: { to: "channel:c111", chatType: "channel" },
+        },
+        context: { channel: "slack", accountId: "default", to: "channel:c111" },
+        origin: { provider: "slack", chatType: "channel" },
+      },
+    });
+    const entries = { [requester]: entry("requester-original"), [target]: entry("target") };
+    for (const [sessionKey, sessionEntry] of Object.entries(entries)) {
+      replaceSessionEntrySync({ storePath, sessionKey }, sessionEntry);
+    }
+    const projection = createSessionRowProjectionFixture({ cfg, storePath, store: entries });
+    const context = bindSessionRowProjection(requestContext(cfg), () => projection);
+    const entered = createDeferred();
+    const response = createDeferred<{ messages: Array<{ role: string; content: string }> }>();
+    const tool = createSessionsHistoryTool({
+      config: cfg,
+      agentSessionKey: requester,
+      callGateway: async <T = Record<string, unknown>>(request: CallGatewayRequest): Promise<T> => {
+        if (request.method === "sessions.resolve") {
+          return { key: target } as T;
+        }
+        if (request.method === "sessions.describe") {
+          const key = (request.params as { key: string }).key;
+          const current = projection.describe({ agentId: "main", key });
+          return {
+            session: current && {
+              key,
+              agentId: "main",
+              sessionId: current.entry.sessionId,
+              chatType: current.entry.chatType,
+              space: current.entry.space,
+              origin: sessionDeliveryOrigin(current.entry),
+              deliveryContext: deliveryContextFromSession(current.entry),
+            },
+          } as T;
+        }
+        expect(request.method).toBe("chat.history");
+        entered.resolve();
+        return (await response.promise) as T;
+      },
+    });
+    const pending = withPluginRuntimeGatewayRequestScope(
+      { context, isWebchatConnect: () => false },
+      () => tool.execute("history-requester-replaced", { sessionKey: target }),
+    );
+    await awaitGateBeforeSettlement(entered.promise, pending, "history read was not admitted");
+    const replacement = entry("requester-replacement");
+    replaceSessionEntrySync({ storePath, sessionKey: requester }, replacement);
+    projection.setEntry(requester, replacement);
+    response.resolve({ messages: [{ role: "user", content: "BUFFERED REPLACEMENT SECRET" }] });
+
+    const result = await pending;
+
+    expect(result.details).toMatchObject({ status: "forbidden" });
+    expect(JSON.stringify(result)).not.toContain("BUFFERED REPLACEMENT SECRET");
+  });
 });

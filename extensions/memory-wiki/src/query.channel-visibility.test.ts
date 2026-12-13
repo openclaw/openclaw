@@ -176,6 +176,46 @@ it.each(["route", "policy"] as const)(
   },
 );
 
+it("discards admitted Wiki session hits when the requester is replaced before publication", async () => {
+  await withDirectWikiGateway(async ({ search, storePath }) => {
+    const prepared = createDeferred<void>();
+    const release = createDeferred<void>();
+    const { prepareMemorySearchChannelRead: realPrepare } = await vi.importActual<
+      typeof import("@openclaw/memory-core/session-search-visibility-api.js")
+    >("@openclaw/memory-core/session-search-visibility-api.js");
+    vi.mocked(prepareMemorySearchChannelRead).mockImplementation(async (params) => {
+      const capability = await realPrepare(params);
+      prepared.resolve();
+      await release.promise;
+      return capability;
+    });
+    const execution = search();
+    await prepared.promise;
+    await upsertSessionEntry({
+      agentId: "main",
+      storePath,
+      sessionKey: requester,
+      entry: {
+        sessionId: "requester-replacement",
+        updatedAt: 2,
+        chatType: "channel",
+        space: "t111",
+        delivery: normalizeSessionDeliveryState({
+          context: { channel: "slack", accountId: "default", to: "channel:c111" },
+          origin: { provider: "slack", accountId: "default", chatType: "channel" },
+        }),
+      },
+    });
+    release.resolve();
+
+    const results = await execution;
+
+    expect(results.map(({ snippet, citation }) => ({ snippet, citation }))).toEqual([
+      { snippet: "durable-snippet", citation: "MEMORY.md#L5-L6" },
+    ]);
+  });
+});
+
 it("fails closed when the direct Wiki requester has no Gateway owner", async () => {
   await withDirectWikiGateway(async ({ search }) => {
     const results = await search("agent:main:slack:channel:c111:thread:missing");
