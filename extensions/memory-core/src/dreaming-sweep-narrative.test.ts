@@ -23,6 +23,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MANAGED_DREAMING_DECLARATION_KEY } from "./dreaming-cron-contract.js";
 import { appendNarrativeEntry } from "./dreaming-dreams-file.js";
 import type { DreamingCompletion } from "./dreaming-narrative.js";
 import { registerShortTermPromotionDreaming } from "./dreaming.js";
@@ -51,22 +52,20 @@ const LASTING = "Memories that crystallized into something lasting";
 type CompletionInput = Parameters<DreamingCompletion["complete"]>[0];
 type BeforeReply = (
   event: { cleanedBody: string },
-  context: { trigger: string; agentId: string; workspaceDir: string; sessionKey: string },
+  context: {
+    trigger: string;
+    agentId: string;
+    workspaceDir: string;
+    sessionKey: string;
+    jobId?: string;
+  },
 ) => Promise<unknown>;
 
 const execution = (model: string) => ({ execution: { model }, limit: 10 });
 const logText = (mock: ReturnType<typeof vi.fn>) => mock.mock.calls.flat().join("\n");
 const expectHandled = (result: unknown, status = "processed") =>
   expect(result).toEqual({ handled: true, reason: `memory-core: short-term dreaming ${status}` });
-const expectUnreadableHandled = (result: unknown) =>
-  expect(result).toEqual({
-    handled: true,
-    reason: "memory-core: short-term dreaming degraded",
-    reply: {
-      isError: true,
-      text: "Dreaming skipped unreadable memory files. See each affected workspace's DREAMS.md or memory/dreaming/ reports for details and repair guidance.",
-    },
-  });
+const expectUnreadableHandled = (result: unknown) => expectHandled(result, "degraded");
 
 afterEach(async () => {
   await Promise.all(
@@ -237,11 +236,11 @@ async function createSweep(
     throw new Error("dreaming trigger hook was not registered");
   }
   const beforeReply = registration[1] as BeforeReply;
-  const run = async (trigger: "heartbeat" | "cron" = "heartbeat") => {
+  const run = async (trigger: "heartbeat" | "cron" = "heartbeat", jobId?: string) => {
     const sessionKey = "agent:main:main";
     return await beforeReply(
       { cleanedBody: MEMORY_DREAMING_SYSTEM_EVENT_TEXT },
-      { trigger, agentId: "main", workspaceDir, sessionKey },
+      { trigger, agentId: "main", workspaceDir, sessionKey, jobId },
     );
   };
   const readDreams = () =>
@@ -552,11 +551,7 @@ describe("dreaming sweep diary publication", () => {
     expect(ranked.slice(1)).toEqual(
       expect.arrayContaining([expect.objectContaining({ snippet: FRAGMENT })]),
     );
-    expect(outcome).toMatchObject({
-      handled: true,
-      reason: "memory-core: short-term dreaming degraded",
-      reply: { isError: true, text: expect.stringContaining("workspace's DREAMS.md") },
-    });
+    expectUnreadableHandled(outcome);
     for (const file of [today, recalledFile, olderFile, aliasFile]) {
       expect(await fs.readFile(file)).toEqual(malformed);
     }
@@ -877,6 +872,43 @@ describe("dreaming sweep diary publication", () => {
     const report = await sweep.readReport("deep");
     expect(report).toContain(path.basename(source));
     expect(report).toContain("convert a copy to UTF-8");
+  });
+
+  it("only reports a skipped note as a job error for managed dreaming", async () => {
+    const sweep = await createSweep();
+    await fs.writeFile(path.join(sweep.workspaceDir, "memory", "2026-04-04.md"), Buffer.of(0x93));
+    const cron = {
+      isEnabled: async () => false,
+      list: async () => [
+        { id: "conversation", sessionTarget: "current" },
+        { id: "other", sessionTarget: "isolated" },
+        {
+          id: "managed",
+          sessionTarget: "isolated",
+          declarationKey: MANAGED_DREAMING_DECLARATION_KEY,
+        },
+      ],
+      add: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      removeStaleJobFamily: vi.fn(),
+    };
+    await sweep.service.start({ ...sweep.serviceContext, getCron: () => cron });
+    try {
+      expectUnreadableHandled(await sweep.run("cron", "conversation"));
+      expectUnreadableHandled(await sweep.run("cron", "other"));
+      expect(await sweep.readReport("deep")).toContain("2026-04-04.md");
+      expect(await sweep.run("cron", "managed")).toEqual({
+        handled: true,
+        reason: "memory-core: short-term dreaming degraded",
+        reply: {
+          isError: true,
+          text: "Dreaming skipped unreadable memory files. See each affected workspace's DREAMS.md or memory/dreaming/ reports for details and repair guidance.",
+        },
+      });
+    } finally {
+      await sweep.service.stop?.(sweep.serviceContext);
+    }
   });
 
   it("keeps another workspace's unreadable-file details out of the hook reply", async () => {

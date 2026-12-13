@@ -56,8 +56,10 @@ memory budget. If a cached recall passes the file check but cannot be read,
 Dreaming reports the file and continues with healthy recalls in that window.
 Independent filesystem errors while ingesting fresh daily notes still fail the phase.
 
-The error reply contains only a summary. Check the affected workspace's `DREAMS.md`,
-phase reports, or failed events for the file path and repair steps. If a skipped
+Only the managed, isolated Dreaming job receives an error summary for skipped
+notes. Heartbeats and conversation-bound automations stay silent. Check the
+affected workspace's `DREAMS.md`, phase reports, or failed events for the file path
+and repair steps. If a skipped
 note's report cannot be written to today's note or the diary because that file
 also has invalid UTF-8, Dreaming saves the report under
 `memory/dreaming/` instead of overwriting the file. Preserve the original and

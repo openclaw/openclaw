@@ -14,6 +14,7 @@ import {
   normalizeOptionalString,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { MANAGED_DREAMING_DECLARATION_KEY } from "./dreaming-cron-contract.js";
 import { type CronServiceLike, reconcileShortTermDreamingCronJob } from "./dreaming-cron.js";
 import { appendFailedDreamingEvent } from "./dreaming-events.js";
 import type { DreamNarrativeRequest } from "./dreaming-narrative.js";
@@ -59,6 +60,7 @@ function formatRepairSummary(repair: {
 
 async function runShortTermDreamingPromotion(params: {
   runInBackground?: DreamNarrativeRequest["runInBackground"];
+  managedJob: boolean;
   agentId?: string;
   workspaceDir?: string;
   cfg?: OpenClawConfig;
@@ -385,7 +387,7 @@ async function runShortTermDreamingPromotion(params: {
 
   return {
     handled: true,
-    ...(skippedMemoryFiles
+    ...(skippedMemoryFiles && params.managedJob
       ? {
           reply: {
             isError: true,
@@ -650,7 +652,25 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
             ? { handled: true, reason: "memory-core: short-term dreaming disabled" }
             : undefined;
         }
+        let managedJob = false;
+        if (ctx.trigger === "cron" && ctx.jobId) {
+          try {
+            const jobs = await resolveServiceCron?.()?.list({ includeDisabled: true });
+            managedJob =
+              jobs?.some(
+                (job) =>
+                  job.id === ctx.jobId &&
+                  job.declarationKey === MANAGED_DREAMING_DECLARATION_KEY &&
+                  job.sessionTarget === "isolated",
+              ) ?? false;
+          } catch (error) {
+            api.logger.warn(
+              `memory-core: cannot identify dreaming job: ${formatErrorMessage(error)}`,
+            );
+          }
+        }
         return await runShortTermDreamingPromotion({
+          managedJob,
           runInBackground: ctx.trigger === "cron" ? trackDreamingTask : undefined,
           agentId: ctx.agentId,
           workspaceDir: ctx.workspaceDir,
