@@ -147,7 +147,6 @@ it.each(["restart", "stop", "interruption", "timeout"] as const)(
   },
 );
 
-// A reservation that expires while admission waits cancels the run as a timeout, and says so.
 it("names the timeout when a pending chat reservation expires before admission", async () => {
   const cfg: OpenClawConfig = { agents: mainAgents() };
   const params = await prepareLocalAdmission("pending-expiry", () => cfg);

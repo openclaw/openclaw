@@ -10,7 +10,6 @@ import {
   type SqliteWorkerOperations,
 } from "./sqlite-worker-contract.js";
 
-// A module loader registration is isolate-wide, including in the shared worker host.
 let sourceLoaderRegistered = false;
 
 export async function loadSqliteWorkerBackendModule(
@@ -28,7 +27,6 @@ export async function loadSqliteWorkerBackendModule(
   return import(moduleUrl);
 }
 
-/** Backend construction crosses the same contract whether its module is source or compiled. */
 export function assertSqliteWorkerBackend(
   backend: unknown,
 ): asserts backend is SqliteWorkerPreparedBackend<SqliteWorkerOperations> {

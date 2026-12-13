@@ -10,7 +10,6 @@ import { normalizeAgentId } from "../../routing/session-key.js";
 import { refuseAgentOutsideRole } from "./agent-id-shared.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
-/** Resolves and validates the agent targeted by a Doctor memory request. */
 export function resolveDoctorMemoryAgent(
   context: GatewayRequestContext,
   params: unknown,
@@ -19,7 +18,6 @@ export function resolveDoctorMemoryAgent(
 ): { cfg: OpenClawConfig; agentId: string; requestedAgentId?: string } | null {
   const cfg = context.getRuntimeConfig();
   const rawAgentId = asOptionalRecord(params)?.agentId;
-  // Validate before resolving workspace or manager state; both paths can create agent storage.
   if (rawAgentId !== undefined && typeof rawAgentId !== "string") {
     respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "agentId must be a string"));
     return null;
