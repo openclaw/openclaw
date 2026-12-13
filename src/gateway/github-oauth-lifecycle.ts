@@ -370,7 +370,29 @@ export function createGitHubOAuthLifecycle(params: {
     }
     const now = Date.now();
     if (currentRecord.refreshClaim) {
-      if (currentRecord.refreshFailure !== undefined || currentRecord.refreshExpiresAtMs > now) {
+      if (currentRecord.refreshFailure === "expired") {
+        warnRefreshStateOnce(
+          configured,
+          "expired",
+          `GitHub OAuth refresh for ${describeConfigured(configured)} is stuck: a refresh attempt left an unresolved claim for a grant that GitHub already rejected, so automatic retry stays disabled. Reconnect in Settings → Profile → GitHub accounts.`,
+        );
+      } else if (currentRecord.refreshFailure === "failed") {
+        // Same dedupe key as the failure that recorded this claim, so a maintenance
+        // pass does not repeat the warning the failed attempt already emitted.
+        warnRefreshStateOnce(
+          configured,
+          "claim-retained",
+          `GitHub OAuth refresh for ${describeConfigured(configured)} is stuck: a refresh attempt left an unresolved claim, so automatic retry stays disabled. Reconnect in Settings → Profile → GitHub accounts.`,
+        );
+      } else if (currentRecord.refreshExpiresAtMs <= now) {
+        // A restart after persisting a claim but before recording a result: the
+        // grant outlived its deadline and replaying it could consume a live token.
+        warnRefreshStateOnce(
+          configured,
+          "claim-expired",
+          `GitHub OAuth refresh for ${describeConfigured(configured)} is stuck: a refresh attempt left an unresolved claim and its grant has expired, so automatic retry stays disabled. Reconnect in Settings → Profile → GitHub accounts.`,
+        );
+      } else {
         warnRefreshStateOnce(
           configured,
           "claim-retained",
@@ -424,7 +446,7 @@ export function createGitHubOAuthLifecycle(params: {
       );
       warnRefreshStateOnce(
         configured,
-        recoverable ? "failed-recoverable" : "failed-unrecoverable",
+        recoverable ? "failed-recoverable" : "claim-retained",
         recoverable
           ? `GitHub OAuth refresh for ${describeConfigured(configured)} failed; will retry: ${formatErrorMessage(error)}`
           : `GitHub OAuth refresh for ${describeConfigured(configured)} failed and cannot be retried safely. Reconnect in Settings → Profile → GitHub accounts.`,
@@ -449,7 +471,7 @@ export function createGitHubOAuthLifecycle(params: {
           ? "expired"
           : recoverable
             ? "failed-recoverable"
-            : "failed-unrecoverable",
+            : "claim-retained",
         refreshFailure === "expired"
           ? `GitHub OAuth credentials for ${describeConfigured(configured)} expired and cannot be refreshed. Reconnect in Settings → Profile → GitHub accounts.`
           : recoverable

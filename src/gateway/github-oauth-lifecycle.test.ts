@@ -993,6 +993,55 @@ describe("GitHub OAuth refresh and maintenance", () => {
     expect(mocks.refreshToken).toHaveBeenCalledTimes(2);
   });
 
+  it("warns once when a failed attempt and the next maintenance pass see the same claim", async () => {
+    const configured = identity(OLD_PROFILE, { oauth: true, author: true });
+    currentConfig = configForScope("system", configured);
+    await writeGitHubOAuthRecord(oauthRecord(OLD_PROFILE));
+    const lifecycle = createLifecycle();
+    mocks.refreshToken.mockRejectedValueOnce(
+      createOAuthRefreshError("GitHub OAuth token refresh failed", {
+        version: 1,
+        phase: "token-response",
+        outcome: "unknown",
+      }),
+    );
+
+    await lifecycle.refreshEffectiveIdentity("main");
+    expect(warnings).toEqual([
+      expect.stringContaining("Reconnect in Settings → Profile → GitHub accounts"),
+    ]);
+
+    await lifecycle.maintain();
+    await lifecycle.maintain();
+
+    expect(mocks.refreshToken).toHaveBeenCalledTimes(1);
+    expect(warnings).toEqual([
+      expect.stringContaining("Reconnect in Settings → Profile → GitHub accounts"),
+    ]);
+  });
+
+  it("warns when a restart finds an unresolved claim whose refresh grant has expired", async () => {
+    const configured = identity(OLD_PROFILE, { oauth: true, author: true });
+    currentConfig = configForScope("system", configured);
+    await writeGitHubOAuthRecord(
+      oauthRecord(OLD_PROFILE, {
+        refreshClaim: "6f1a4f2c-2f3e-4a5b-8c7d-9e0f1a2b3c4d",
+        createdAtMs: NOW - 300_000,
+        accessExpiresAtMs: NOW - 120_000,
+        refreshExpiresAtMs: NOW - 60_000,
+      }),
+    );
+    const lifecycle = createLifecycle();
+
+    await lifecycle.maintain();
+
+    expect(mocks.refreshToken).not.toHaveBeenCalled();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("unresolved claim and its grant has expired");
+    expect(warnings[0]).toContain("automatic retry stays disabled");
+    expect(warnings[0]).toContain("Reconnect in Settings → Profile → GitHub accounts");
+  });
+
   it("warns with the re-auth path when GitHub rejects the refresh grant", async () => {
     const configured = identity(OLD_PROFILE, { oauth: true, author: true });
     currentConfig = configForScope("system", configured);

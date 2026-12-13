@@ -109,6 +109,74 @@ describe("github_identity_status tool", () => {
     },
   );
 
+  it("does not report an in-progress refresh as a missing OAuth record", async () => {
+    vi.spyOn(gateway, "callInProcessGatewayTool").mockResolvedValue({
+      agentId: "main",
+      selectedScope: "agent" as const,
+      selected: { scope: "agent" as const, configured: false, identity: null },
+      effective: {
+        source: "system-configured" as const,
+        credentialKind: "managed-oauth" as const,
+        credentialState: "configured_unavailable" as const,
+        account: null,
+        gitAuthor: null,
+        evidence: "none" as const,
+        accessExpiresAtMs: null,
+        refreshState: "refreshing" as const,
+        oauthScopes: [],
+        repositoryGrants: "unknown" as const,
+      },
+    });
+    const tool = createGitHubIdentityStatusTool();
+
+    const result = await withGatewayToolCallerIdentity(
+      { agentId: "main", sessionKey: "agent:main:status" },
+      async () => await tool.execute("status-refreshing", {}),
+    );
+
+    const details = (result as { details: { refreshOutcome?: string; nextAction?: string } })
+      .details;
+    expect(details.refreshOutcome).toBeUndefined();
+    expect(details.nextAction).toContain("refresh is in progress");
+    expect(details.nextAction).toContain("check the status again after maintenance completes");
+    expect(details.nextAction).not.toContain("reconnect needed");
+    expect(details.nextAction).not.toContain("credentials are unavailable");
+  });
+
+  it("tells an operator to reconnect when the Gateway has ruled out retrying", async () => {
+    vi.spyOn(gateway, "callInProcessGatewayTool").mockResolvedValue({
+      agentId: "main",
+      selectedScope: "agent" as const,
+      selected: { scope: "agent" as const, configured: false, identity: null },
+      effective: {
+        source: "system-configured" as const,
+        credentialKind: "managed-oauth" as const,
+        credentialState: "configured_unavailable" as const,
+        account: null,
+        gitAuthor: null,
+        evidence: "none" as const,
+        accessExpiresAtMs: null,
+        refreshState: "failed" as const,
+        refreshRetryEligible: false,
+        oauthScopes: [],
+        repositoryGrants: "unknown" as const,
+      },
+    });
+    const tool = createGitHubIdentityStatusTool();
+
+    const result = await withGatewayToolCallerIdentity(
+      { agentId: "main", sessionKey: "agent:main:status" },
+      async () => await tool.execute("status-fenced", {}),
+    );
+
+    const details = (result as { details: { refreshOutcome?: string; nextAction?: string } })
+      .details;
+    expect(details.refreshOutcome).toBe("refresh_failed");
+    expect(details.nextAction).toContain("cannot be retried safely — reconnect needed");
+    expect(details.nextAction).not.toContain("automatic recovery may still succeed");
+    expect(details.nextAction).toContain("Settings → Profile → GitHub accounts");
+  });
+
   it.each([
     ["native", "unavailable"],
     ["managed-pat", "available"],

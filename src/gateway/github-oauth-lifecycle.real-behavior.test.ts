@@ -337,15 +337,19 @@ describe("GitHub OAuth lifecycle real HTTP behavior", () => {
     expect(failedRecord.record.refreshToken).toBe(OLD_REFRESH_TOKEN);
     expect(failedRecord.record.refreshClaim).toBeTruthy();
 
-    // 2. The fence is reported, not replayed: maintenance names reconnect and
-    //    refuses to dispatch another token exchange against the retained claim.
+    // 2. The fence is reported once, not replayed: the warning already recorded
+    //    for this claim is not repeated and no token exchange is dispatched.
     const tokenPostsAfterFailure = activeTransport.tokenRequests().length;
     await lifecycle.maintain();
     expect(activeTransport.tokenRequests()).toHaveLength(tokenPostsAfterFailure);
-    const fenceWarning = warnings.find((warning) => warning.includes("is stuck"));
-    expect(fenceWarning).toContain("unresolved claim");
-    expect(fenceWarning).toContain("automatic retry stays disabled");
-    expect(fenceWarning).toContain("Settings → Profile → GitHub accounts");
+    expect(warnings).toHaveLength(1);
+    const warningsAfterMaintenance = warnings.length;
+    const tokenPostsAfterMaintenance = activeTransport.tokenRequests().length;
+    const fencedStatus = await readStatus("agent:main:github-real-http-fenced-after-maintenance");
+    expect(fencedStatus.refreshState).toBe("failed");
+    expect(fencedStatus.refreshOutcome).toBe("refresh_failed");
+    expect(fencedStatus.nextAction).toContain("cannot be retried safely");
+    expect(fencedStatus.nextAction).not.toContain("automatic recovery may still succeed");
 
     // 3. A provably safe (pre-dispatch) failure clears the claim and says it will
     //    retry; the next maintenance pass reaches the real endpoint and recovers.
@@ -402,7 +406,8 @@ describe("GitHub OAuth lifecycle real HTTP behavior", () => {
       `failure: token endpoint HTTP 500 over the loopback TLS transport`,
       `warning: ${warnings[0]}`,
       `claim: retained=true refreshFailure=${failedRecord.record.refreshFailure ?? "none"} refreshTokenUnchanged=${failedRecord.record.refreshToken === OLD_REFRESH_TOKEN}`,
-      `maintenance: ${fenceWarning ?? "missing"}`,
+      `fenced status: ${JSON.stringify(fencedStatus)}`,
+      `maintenance: no duplicate warning for the retained claim; tokenPosts=${tokenPostsAfterMaintenance}; warnings=${warningsAfterMaintenance}`,
       `retryable failure: ${retryWarning ?? "missing"}`,
       `retry: tokenPosts=${tokenForms.length} accountVerifications=${activeTransport.accountRequests()} grant=${rotatedForm.grant_type ?? "none"}`,
       `recovered status: ${JSON.stringify(recoveredStatus)}`,
