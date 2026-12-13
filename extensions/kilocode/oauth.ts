@@ -937,9 +937,9 @@ export async function revokeKilocodeOAuth(ctx: {
   }
 }
 
-export function assertKilocodeOAuthGatewayBase(baseUrl: string | undefined): string | undefined {
-  if (baseUrl === undefined) {
-    return undefined;
+function assertKilocodeOAuthGatewayBase(baseUrl: string, api?: string): string {
+  if (api === "anthropic-messages" && `${baseUrl}/v1` === OAUTH_GATEWAY_BASE_URL) {
+    return OAUTH_GATEWAY_BASE_URL;
   }
   const url = URL.parse(baseUrl);
   if (
@@ -1042,7 +1042,7 @@ export function assertCompatibleKilocodeOAuthConfig(ctx: ProviderAuthContext): v
     const effectiveBaseUrl = model?.baseUrl ?? provider.baseUrl;
     if (effectiveBaseUrl) {
       try {
-        assertKilocodeOAuthGatewayBase(effectiveBaseUrl);
+        assertKilocodeOAuthGatewayBase(effectiveBaseUrl, model?.api ?? provider.api);
       } catch (cause) {
         throw new ProviderAuthFailure("client_misconfigured", {
           providerDetail: `Your existing Kilo Gateway connection is not compatible with OAuth sign-in: the ${label} uses a custom baseUrl. Remove the custom baseUrl override (or use https://ai-gateway.kilo.ai/api/v1), or open Models and choose Kilo Gateway API key.`,
@@ -1060,7 +1060,7 @@ export function assertCompatibleKilocodeOAuthConfig(ctx: ProviderAuthContext): v
     }
   } else if (provider.baseUrl) {
     try {
-      assertKilocodeOAuthGatewayBase(provider.baseUrl);
+      assertKilocodeOAuthGatewayBase(provider.baseUrl, provider.api);
     } catch (cause) {
       const hasUsableModelOverride = (provider.models ?? []).some((row) => {
         if (!row.baseUrl) {
@@ -1075,7 +1075,7 @@ export function assertCompatibleKilocodeOAuthConfig(ctx: ProviderAuthContext): v
           return false;
         }
         try {
-          assertKilocodeOAuthGatewayBase(model.baseUrl);
+          assertKilocodeOAuthGatewayBase(model.baseUrl, model.api ?? provider.api);
           return true;
         } catch {
           return false;
@@ -1120,11 +1120,7 @@ export async function prepareKilocodeRuntimeAuth(ctx: {
       "Kilo Gateway OAuth sign-in requires an approved Kilo Gateway base URL; refusing to route the OAuth bearer to an unknown base URL. Remove the custom baseUrl override (or use https://ai-gateway.kilo.ai/api/v1), or switch back to API-key authentication (kilocode-api-key).",
     );
   }
-  const normalizedBaseUrl = assertKilocodeOAuthGatewayBase(
-    ctx.model.api === "anthropic-messages" && `${ctx.model.baseUrl}/v1` === OAUTH_GATEWAY_BASE_URL
-      ? OAUTH_GATEWAY_BASE_URL
-      : ctx.model.baseUrl,
-  );
+  const normalizedBaseUrl = assertKilocodeOAuthGatewayBase(ctx.model.baseUrl, ctx.model.api);
   const request = { auth: { mode: "authorization-bearer" as const, token: ctx.apiKey } };
   if (normalizedBaseUrl === LEGACY_GATEWAY_BASE_URL) {
     return { apiKey: ctx.apiKey, baseUrl: OAUTH_GATEWAY_BASE_URL, request };

@@ -1853,6 +1853,36 @@ describe("plugin wiring", () => {
     expect(result.profiles).toHaveLength(1);
   });
 
+  it("uses the provider's Messages API when checking a versionless model endpoint", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      config: {
+        agents: { defaults: { model: "kilocode/team" } },
+        models: {
+          providers: {
+            kilocode: {
+              api: "anthropic-messages",
+              models: [
+                {
+                  ...CATALOG_MODEL_ROW,
+                  id: "team",
+                  api: undefined,
+                  baseUrl: "https://ai-gateway.kilo.ai/api",
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    reply(DEVICE_PAYLOAD);
+    reply(issuedTokens());
+    reply(profilePayload());
+    const [result] = await Promise.all([method.run(ctx), vi.advanceTimersByTimeAsync(100)]);
+    expect(result.profiles[0]?.credential.type).toBe("oauth");
+  });
+
   it("allows a custom provider baseUrl when the primary model overrides it", async () => {
     reply(DEVICE_PAYLOAD);
     reply(issuedTokens());
