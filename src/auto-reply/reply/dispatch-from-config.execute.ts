@@ -10,21 +10,27 @@ import { isAskUserPromptPending } from "../../agents/tools/ask-user-tool.js";
 import { settleProgressVisibilityCallbackResult } from "../../channels/progress-visibility.js";
 import { normalizeAgentPlanSteps } from "../../channels/streaming.js";
 import { logVerbose } from "../../globals.js";
+import {
+  diagnosticErrorCategory,
+  diagnosticErrorFailureKind,
+  diagnosticHttpStatusCode,
+} from "../../infra/diagnostic-error-metadata.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../infra/diagnostic-llm-content.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isFileLogLevelEnabled } from "../../logging/logger.js";
 import { redactToolPayloadText } from "../../logging/redact.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { cleanDeferredFinalText } from "../../tts/captioned-final.js";
 import { observeAgentRunStart } from "../agent-run-start.js";
 import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
 import {
+  type ReplyPayload,
   getReplyPayloadMetadata,
   isCommandReplyForDelivery,
   markReplyPayloadForSourceSuppressionDelivery,
   readAskUserQuestionId,
 } from "../reply-payload.js";
-import { buildTerminalAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import { takeCommandSessionMetadataChanges } from "./command-session-metadata.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
 import { createDispatchBlockReplyHandler } from "./dispatch-from-config.block-reply.js";
@@ -42,6 +48,8 @@ import { bindPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-cont
 import { waitForReplyDispatcherIdle } from "./reply-dispatcher.js";
 import { REPLY_OPERATION_RUN_STATE } from "./reply-operation-run-state.js";
 import { readReplySourceInput, readReplySourcePreparationRetry } from "./reply-source-binding.js";
+
+const log = createSubsystemLogger("auto-reply/dispatch");
 
 export async function executeDispatch(state: PrepareDispatchExecutionReadyState) {
   const {
@@ -541,15 +549,16 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
       await explicitFollowupStartNotice;
       await flushBlockTtsText();
     }
-  }).catch(async (error: unknown) => {
+  }).catch(async (error: unknown): Promise<ReplyPayload | undefined> => {
     await releasePendingContinuation();
     await flushDeferredFinalText();
-    const failedAgentRun = getAgentRunTerminalOutcome() === "failed";
-    const adopted = state.turnAdoptionState?.adopted === true;
-    if (
-      (!failedAgentRun && !didDeliverVisiblePartialReply && !adopted) ||
-      isDispatchOperationAborted()
-    ) {
+    const ownsFailure =
+      getAgentRunTerminalOutcome() === "failed" || state.turnAdoptionState?.adopted === true;
+    const visibleReplyDelivered =
+      didDeliverVisiblePartialReply ||
+      state.getObservedReplyDelivery() ||
+      state.getDispatchReplyOperation()?.sourceReplyDelivered === true;
+    if ((!ownsFailure && !visibleReplyDelivered) || isDispatchOperationAborted()) {
       throw error;
     }
     // Gate collection, not just printing: diagnostic subscribers can export this cause.
@@ -559,22 +568,22 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
         2_048,
       );
     }
-    failDispatchReplyOperation(error, "failed");
-    if (!didDeliverVisiblePartialReply) {
-      // Adoption retires ingress replay before the model starts. A progress ACK
-      // cannot settle a later failure; use normal final delivery and its policy.
-      return adopted &&
-        isRequiredReplyExpectation(state.replyOperationRunState.replyCompletion?.expectation) &&
-        state.replyOperationRunState.replyCompletion?.outcome !== "blocked" &&
-        !state.suppressDelivery &&
-        !state.getObservedReplyDelivery()
-        ? { text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT, isError: true }
-        : undefined;
-    }
-    return buildTerminalAgentRunFailureReplyPayload({
-      replyExpectation: state.replyOperationRunState.replyCompletion?.expectation ?? "required",
-      visibleReplyDelivered: true,
+    const runId = params.replyOptions?.runId;
+    log.warn("reply resolver failed", {
+      ...(runId ? { runId: truncateUtf16Safe(redactToolPayloadText(runId), 128) } : {}),
+      visibleReplyDelivered,
+      errorCategory: diagnosticErrorCategory(error),
+      failureKind: diagnosticErrorFailureKind(error),
+      httpStatus: diagnosticHttpStatusCode(error),
     });
+    failDispatchReplyOperation(error, { visibleReplyDelivered });
+    // A progress ACK is not an answer. Keep the normal delivery policy for unanswered turns.
+    return !visibleReplyDelivered &&
+      isRequiredReplyExpectation(state.replyOperationRunState.replyCompletion?.expectation) &&
+      state.replyOperationRunState.replyCompletion?.outcome !== "blocked" &&
+      !state.suppressDelivery
+      ? { text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT, isError: true }
+      : undefined;
   });
   try {
     if (isDispatchOperationAborted()) {

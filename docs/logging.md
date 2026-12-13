@@ -385,8 +385,14 @@ explicit error. Generic secret-egress request audit lines, including refusals,
 stay at `debug`. Structured `secret.egress` events still count every outcome,
 and certificate failures retain their actionable warning.
 
-When reply dispatch consumes a thrown error after a partial reply or an adopted
-turn, its terminal `message.dispatch.completed` and `message.processed`
+When reply dispatch recovers from a resolver exception, the Gateway logs a
+warning even when diagnostics are off. It records whether a reply was visible,
+the error category and, when recognized, the failure kind or HTTP status. For
+example, a connection timeout is distinguishable from a connection reset without
+logging provider prose or chat content. An already visible reply does not get a
+second failure notice.
+
+The terminal `message.dispatch.completed` and `message.processed`
 diagnostics retain the failure outcome, identifiers, and timing. The extra
 free-form cause is omitted at the default `info` file level and less verbose
 levels, including from diagnostic subscribers and telemetry exports.
