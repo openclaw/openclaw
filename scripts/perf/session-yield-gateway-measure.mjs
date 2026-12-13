@@ -124,10 +124,11 @@ GatewayScheduler.prototype.scope = function () {
   const owned = scopeFor.call(this);
   const schedule = owned.schedule;
   owned.schedule = (job) => {
+    const scheduled = schedule(job);
     if (job.id === "maintenance:dedupe") {
-      registered.resolve(job.run);
+      registered.resolve(scheduled.stop().then(() => job.run));
     }
-    return schedule(job);
+    return scheduled;
   };
   return owned;
 };
