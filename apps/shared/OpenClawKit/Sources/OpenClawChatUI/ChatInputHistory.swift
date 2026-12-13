@@ -317,8 +317,9 @@ extension OpenClawChatViewModel {
             return text
         }
         let key = self.visibleComposerKey
+        let cacheCursor = restoringCache ? self.inputHistoriesBySession[key]?.cursor : nil
         var selectedID: UUID?
-        if restoringCache, var cursor = self.inputHistoriesBySession[key]?.cursor {
+        if var cursor = cacheCursor {
             var last: String?
             for message in self.messages.reversed() {
                 guard let text = prompt(message), text != last else { continue }
@@ -337,11 +338,10 @@ extension OpenClawChatViewModel {
             if message.id == selectedID { selectedInput = inputs.count }
             inputs.append(text)
         }
-        let stashedDraft = restoringCache ? self.inputHistoriesBySession[key]?.stashedDraft : nil
         self.inputHistoriesBySession[key, default: ChatInputHistory()].seed(
             transcriptInputs: inputs, restoringCache: restoringCache, selectedInput: selectedInput)
-        if let stashedDraft, self.inputHistoriesBySession[key]?.isRecalling == false {
-            self.applyRecalledInput(stashedDraft, advancesRevision: true)
+        if cacheCursor != nil, self.inputHistoriesBySession[key]?.cursor == nil {
+            _ = self.cancelInputRecall()
         }
     }
 
