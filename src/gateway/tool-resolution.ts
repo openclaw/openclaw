@@ -8,7 +8,6 @@ import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "../agents/agen
 import { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.async.js";
 import { applyToolAvailabilityDescriptions } from "../agents/agent-tools.deferred-followup.js";
 import { projectAgentToolsExecPolicy } from "../agents/agent-tools.execution-policy.js";
-import { filterToolsByMessageProvider } from "../agents/agent-tools.message-provider-policy.js";
 import { resolveEffectiveToolPolicy } from "../agents/agent-tools.policy.js";
 import { isHostSystemTurn, resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
@@ -73,6 +72,7 @@ import {
   resolveGatewayRequesterToolPolicies,
   resolveGatewaySenderAuthority,
 } from "./tool-resolution-authority.js";
+import { mergeToolCatalog } from "./tool-resolution-catalog.js";
 
 type GatewayScopedToolSurface = "http" | "loopback";
 
@@ -629,14 +629,7 @@ export async function resolveGatewayScopedTools(
       ]
     : toolsWithMediatedCoding;
 
-  const coreToolNames = new Set(allTools.map((tool) => normalizeToolPolicyName(tool.name)));
-  const bundledTools = (params.bundledTools ?? []).filter(
-    (tool) => !coreToolNames.has(normalizeToolPolicyName(tool.name)),
-  );
-  const toolsForMessageProvider = filterToolsByMessageProvider(
-    bundledTools.length > 0 ? [...allTools, ...bundledTools] : allTools,
-    params.messageProvider,
-  );
+  const providerTools = mergeToolCatalog(allTools, params.bundledTools, params.messageProvider);
   let nativeCreatorTools = (params.nativeCronCreatorToolAllowlist ?? []).map((name) => ({ name }));
   const declaredToolAllowlist = buildDeclaredToolAllowlistContext({
     config: params.cfg,
@@ -654,7 +647,7 @@ export async function resolveGatewayScopedTools(
     const current =
       config === params.cfg ? configuredToolPolicies : resolveConfiguredToolPolicies(config);
     return applyToolPolicyPipeline({
-      tools: toolsForMessageProvider,
+      tools: providerTools,
       toolMeta: (tool: AnyAgentTool) => getPluginToolMeta(tool),
       warn: logWarn,
       steps: [
