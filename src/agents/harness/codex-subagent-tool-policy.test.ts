@@ -294,11 +294,9 @@ describe("Codex subagent native tool policy", () => {
       sessionId: "policy-child",
       config: { ...testCase.config, session: { store } },
     });
-    // The named OpenClaw tools stay denied without restricting Codex-native tools.
     for (const tool of ["gateway", "openclaw", "sessions_send", "conversations_turn"]) {
       expect(isToolAllowedByPolicies(tool, policy.runtimePolicies), tool).toBe(false);
     }
-    // The child's depth policy, not these tool denies, owns native delegation.
     expect(policy.toolPolicyRestricted).toBe(false);
     const config = threadConfig(policy);
     expect(config["features.code_mode"]).toBe(true);
@@ -328,7 +326,6 @@ describe("Codex subagent native tool policy", () => {
     const policy = await prepare({
       sessionKey,
       sessionId: "visible-child",
-      // Depth 1 is the leaf at this cap; visible spawns still skip the default denies.
       config: { agents: { defaults: { subagents: { maxSpawnDepth: 1 } } }, session: { store } },
     });
     for (const tool of ["gateway", "sessions_send", "conversations_turn", "sessions_spawn"]) {
