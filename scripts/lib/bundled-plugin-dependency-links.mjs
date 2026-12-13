@@ -67,7 +67,7 @@ export function linkSourcePluginDependencies(pluginDir, distNodeModules) {
           );
           continue;
         }
-        if (!declared.has(packageName)) {
+        if (packageName !== ".bin" && !declared.has(packageName)) {
           console.warn(
             `[bundled-plugin-dependency-links] ${path.basename(pluginDir)}: skipping stale undeclared dependency link ${packageName}`,
           );

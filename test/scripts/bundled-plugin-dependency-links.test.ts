@@ -121,6 +121,10 @@ describe("linkSourcePluginDependencies", () => {
       JSON.stringify({ peerDependencies: { ws: "^8.0.0" } }),
     );
     expect(() => linkSourcePluginDependencies(plugin, destination)).toThrow(/ENOENT/);
+    fs.rmSync(destination, { recursive: true, force: true });
+    fs.writeFileSync(path.join(plugin, "package.json"), "{}");
+    fs.symlinkSync(path.join(root, "absent-bin"), path.join(modules, ".bin"), "junction");
+    expect(() => linkSourcePluginDependencies(plugin, destination)).toThrow(/ENOENT/);
   });
 
   it("does not hide unknown filesystem corruption for optional or undeclared dependencies", () => {
