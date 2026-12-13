@@ -236,9 +236,13 @@ export function createUsageCostWorkerPriceResolver(
   resolveMissing: (
     pairs: Array<{ provider?: string; model?: string }>,
   ) => Promise<Array<ModelCostConfig | undefined>>,
+  maxCachedPrices = Infinity,
 ) {
   const prices = new Map<string, ModelCostConfig | undefined>();
   return async (pairs: Array<{ provider?: string; model?: string }>) => {
+    if (prices.size + pairs.length > maxCachedPrices) {
+      prices.clear();
+    }
     const missing = new Map(
       pairs
         .filter((pair) => !prices.has(JSON.stringify(pair)))
