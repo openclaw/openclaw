@@ -1,5 +1,6 @@
 /** Selected turn/source associations and their retained cleanup fence. */
 import { isFollowupRunAborted, type FollowupRun } from "../auto-reply/reply/queue/types.js";
+import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
@@ -83,6 +84,9 @@ export function attachSessionControllerInputOperation(
   settleSessionControllerSourceInjectionOrder(input, false);
   input.claim = claim;
   input.phase = "claimed";
+  if (input.custody.rpcAccepted) {
+    notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+  }
 }
 
 /** The execution producer alone reports a closed, pre-execution refusal.
@@ -94,7 +98,7 @@ export function deferSessionControllerClaimBeforeExecution(
     claim.released ||
     claim.releaseRequested ||
     claim.mailbox.claim !== claim ||
-    !claim.sources.length ||
+    (!claim.sources.length && claim.operation !== undefined) ||
     claim.custody.completed ||
     claim.inputs.some((input) => input.injection)
   ) {
@@ -128,19 +132,8 @@ export function releaseSessionControllerClaim(claim: SessionControllerMailboxCla
     mailbox.clearing = true;
     try {
       for (const input of claim.inputs) {
-        let authorityCurrent = true;
-        if (claim.retryBeforeExecution) {
-          try {
-            input.source?.operatorAuthority?.assertCurrent();
-            input.sourceAdapter?.authority?.assertCurrent();
-          } catch {
-            authorityCurrent = false;
-          }
-        }
         const retry =
-          authorityCurrent &&
-          input.source &&
-          !isFollowupRunAborted(input.source) &&
+          (!input.source || !isFollowupRunAborted(input.source)) &&
           input.claim === claim &&
           input.phase === "claimed" &&
           claim.retryBeforeExecution &&
@@ -161,6 +154,7 @@ export function releaseSessionControllerClaim(claim: SessionControllerMailboxCla
       }
     } finally {
       mailbox.clearing = wasClearing;
+      notifyGatewayWorkMetricsChanged(mailbox.owner.aliases);
       void Promise.allSettled(
         claim.inputs
           .filter((input) => input.claim === claim)

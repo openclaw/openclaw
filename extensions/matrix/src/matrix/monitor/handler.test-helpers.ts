@@ -121,6 +121,7 @@ type MatrixHandlerTestHarness = {
   recordInboundSession: (...args: unknown[]) => Promise<void>;
   resolveAgentRoute: () => typeof DEFAULT_ROUTE;
   runPrepared: MatrixRunPreparedMock;
+  shouldAwaitDecryption: ReturnType<typeof createMatrixRoomMessageHandler>["shouldAwaitDecryption"];
   upsertPairingRequest: MatrixMonitorHandlerParams["core"]["channel"]["pairing"]["upsertPairingRequest"];
 };
 
@@ -133,8 +134,8 @@ export function createMatrixIngressLifecycle() {
     admission: "exclusive",
     abortSignal: new AbortController().signal,
     onAdopted: vi.fn(async () => {}),
-    onDeferred: vi.fn(),
-    onAdoptionFinalizing: vi.fn(),
+    onDeferred: vi.fn<ChannelIngressMonitorLifecycle["onDeferred"]>(),
+    onAdoptionFinalizing: vi.fn<ChannelIngressMonitorLifecycle["onAdoptionFinalizing"]>(),
     onAbandoned: vi.fn(async () => {}),
   } satisfies ChannelIngressMonitorLifecycle;
 }
@@ -400,6 +401,7 @@ export function createMatrixHandlerTestHarness(
     finalizeInboundContext,
     handler: (roomId, event, lifecycle = createMatrixIngressLifecycle()) =>
       handler(roomId, event, lifecycle),
+    shouldAwaitDecryption: handler.shouldAwaitDecryption,
     readAllowFromStore,
     recordInboundSession,
     resolveAgentRoute,

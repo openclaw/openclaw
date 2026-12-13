@@ -16,6 +16,7 @@ import {
 } from "./placement-dispatch-test-fixtures.js";
 import { createHarness } from "./placement-dispatch-test-harness.js";
 import { createWorkerPlacementIdleSweep } from "./placement-idle-sweep.js";
+import { projectWorkerPlacementMove } from "./placement-projector.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import { placementClaim, placementSource } from "./placement-suite.test-support.js";
 import * as support from "./service.test-support.js";
@@ -26,6 +27,7 @@ support.setupWorkerEnvironmentServiceSuite();
 it.each([
   { operation: "reclaim", failure: "timeout" },
   { operation: "move", failure: "rejection" },
+  { operation: "move", failure: "supervisor-disconnect" },
   { operation: "recovery", failure: "rejection" },
   { operation: "reclaim", failure: "reconciliation" },
   { operation: "reclaim", failure: "resume-owner-close" },
@@ -164,7 +166,11 @@ it.each([
     const providerPending = createDeferred();
     const destroyStarted = createDeferred();
     const destroy = vi.fn(async () => {});
-    if (failure !== "reconciliation" && failure !== "resume-owner-close") {
+    if (
+      failure !== "reconciliation" &&
+      failure !== "resume-owner-close" &&
+      failure !== "supervisor-disconnect"
+    ) {
       destroy.mockImplementationOnce(async () => {
         destroyStarted.resolve();
         if (failure === "timeout") {
@@ -208,6 +214,9 @@ it.each([
     );
     invoke.mockClear();
     vi.mocked(harness.environments.startTunnel).mockClear();
+    if (failure === "supervisor-disconnect") {
+      transport.listCurrentNodes = async () => [];
+    }
     // SQLite workers compare cross-thread monotonic deadlines; fake only the provider timer.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const result = (
@@ -222,6 +231,50 @@ it.each([
             })
     ).catch((error: unknown) => error);
     try {
+      if (failure === "supervisor-disconnect") {
+        const outcome = await result;
+        expect(outcome).toMatchObject({
+          name: "WorkerTunnelOwnerDisconnectedError",
+          message: expect.stringContaining("Reconnect the original device"),
+        });
+        const intent = await placements.getPlacementMoveAsync(active.sessionId);
+        expect(intent).toBeDefined();
+        if (!intent) {
+          throw new Error("Disconnected move lost its retry intent");
+        }
+        const projected = projectWorkerPlacementMove(intent);
+        expect(projected.error).toContain("Reconnect");
+        expect(projected.retry).toEqual({
+          expected: placementSource(active),
+          target: { kind: "gateway" },
+        });
+        if (!projected.retry) {
+          throw new Error("Disconnected move did not project a retry");
+        }
+        const retry = {
+          ...REQUEST,
+          source: projected.retry.expected,
+          target: projected.retry.target,
+        };
+        await expect(coordinated.move(retry)).rejects.toThrow("Reconnect");
+        expect(placements.get(active.sessionId)).toMatchObject({
+          state: "draining",
+          turnClaim: null,
+          workspaceBaseManifestRef: MANIFEST_REF,
+        });
+        expect(destroy).not.toHaveBeenCalled();
+        expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+
+        transport.listCurrentNodes = async () => nodes;
+        await expect(coordinated.move(retry)).resolves.toMatchObject({ state: "local" });
+        expect(placements.get(active.sessionId)).toMatchObject({
+          state: "local",
+          workspaceBaseManifestRef: null,
+        });
+        expect(await placements.getPlacementMoveAsync(active.sessionId)).toBeUndefined();
+        expect(destroy).toHaveBeenCalledOnce();
+        return;
+      }
       if (failure === "resume-owner-close") {
         const outcome = await result;
         expect(closingOwner).toBeDefined();
@@ -349,6 +402,8 @@ it.each(["reclaim", "move", "idle suspend"] as const)(
         target: { kind: "gateway" },
       });
     } else if (operation === "idle suspend") {
+      using clock = vi.spyOn(Date, "now");
+      clock.mockImplementation(() => support.testState.nowMs);
       support.getDevelopmentProfile().suspendAfter = "1m";
       const warn = vi.fn();
       await createWorkerPlacementIdleSweep({
@@ -357,7 +412,6 @@ it.each(["reclaim", "move", "idle suspend"] as const)(
         dispatch: harness.service,
         reportChanges: (sweep) => sweep(),
         getConfig: () => support.testState.config,
-        now: () => support.testState.nowMs,
         info: vi.fn(),
         warn,
       }).sweep();

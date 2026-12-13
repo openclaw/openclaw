@@ -19,11 +19,12 @@ export type TranscriptsViewProps = {
     kind: "search" | "reader-title" | "reader-error",
     element: HTMLElement,
   ) => (() => void) | undefined;
+  onLibraryRow?: (selector: string, row: HTMLAnchorElement) => () => void;
   now: number;
   search: string;
   drafts: Readonly<Record<string, string>>;
   onDraft: (key: string, value: string) => void;
-  connected: boolean;
+  connection: "connecting" | "connected" | "unavailable";
   allowed: boolean;
   list: TranscriptsListResult | null;
   listRead: () => void;
@@ -31,10 +32,10 @@ export type TranscriptsViewProps = {
   listError: unknown;
   reader: TranscriptReadState;
   readerTab: "text" | "summary";
-  summaryGeneration?: { kind: "idle" | "loading" | "done" | "error"; message?: string };
-  onSummaryRetry?: () => void;
-  exportState: { kind: "idle" | "loading" | "done" | "error"; message?: string };
-  onNavigate: (patch: Record<string, string | null>) => void;
+  summaryGenerating: boolean;
+  exporting: boolean;
+  downloadStarted: boolean;
+  onNavigate: (patch: Record<string, string | null>, originRow?: HTMLAnchorElement) => void;
   onOpenCaptureSettings: () => void;
   onRefresh: () => void;
   onReaderRetry: () => void;

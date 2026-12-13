@@ -7,6 +7,7 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { AgentsListResult } from "../api/types.ts";
 import { createAgentSelectionCapability } from "../app/agent-selection.ts";
 import { AssistantDock, type AssistantDockOwner } from "../app/assistant-dock.ts";
+import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import { createApplicationConfigCapability } from "../app/config.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { PLUGIN_PANEL_TOGGLE_EVENT } from "../components/panel-toggle-contract.ts";
@@ -19,6 +20,7 @@ import {
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { createControlUiPluginHost } from "./control-ui-host.ts";
 import { type ControlUiPluginOwner, ControlUiPluginRuntime } from "./control-ui-runtime.ts";
 import { scopeControlUiHost } from "./control-ui-scope.ts";
@@ -79,8 +81,14 @@ const sessionSnapshot = (
 };
 
 function createRosterHost(request: GatewayBrowserClient["request"], assistantDock?: AssistantDock) {
-  const client = { request } as GatewayBrowserClient;
-  const { gateway } = createGatewayHarness(client);
+  const client = createTestGatewayClient((method, ...args) =>
+    method === "plugins.controlUi.list"
+      ? { plugins: [], diagnostics: [] }
+      : request(method, ...args),
+  );
+  const { gateway } = createGatewayHarness(client, undefined, {
+    initial: { hello: gatewayHelloForMethods(["plugins.controlUi.list"]) },
+  });
   const agents = createAgentCapability(gateway);
   const sessions = createTestSessionCapability(gateway);
   const context = {
@@ -135,6 +143,18 @@ async function observeGlobal(
   const session = expectDefined(listener.mock.lastCall?.[0].result?.sessions[0], "queried session");
   return { sessionKey: session.key, agentId: session.agentId };
 }
+
+it("retires retained toast calls with their native view and plugin activation", () => {
+  const { host, dispose } = createRosterHost(vi.fn());
+  const view = scopedHost(host);
+  const notifyView = view.host.ui.showToast;
+  const notifyPlugin = host.ui.showToast;
+  const receipt = { message: "Update failed", severity: "error", placement: "action" } as const;
+  view.view.abort();
+  expect(() => notifyView(receipt)).toThrow("This plugin UI view has ended.");
+  dispose();
+  expect(() => notifyPlugin(receipt)).toThrow("This plugin UI activation has ended.");
+});
 
 describe("native UI roster refresh", () => {
   it("forwards dock conversation creation through the host to the Gateway", async () => {
@@ -192,6 +212,9 @@ describe("native UI roster refresh", () => {
       limit: 1,
     };
     await fixture.sessions.refresh({ agentId: "main" });
+    const primarySnapshot = fixture.host.sessions.rows;
+    expect(Object.isFrozen(primarySnapshot)).toBe(true);
+    expect(Object.isFrozen(primarySnapshot[0])).toBe(true);
     fixture.host.sessions.observe(query, linkedListener);
     fixture.host.sessions.observe({ agentId: "research", limit: 2 }, researchListener);
     await vi.waitFor(() => {
@@ -221,7 +244,8 @@ describe("native UI roster refresh", () => {
         archivedFilter: archived,
       }).result?.sessions[0]?.label,
     ).toBe("Linked session");
-    expect(fixture.host.sessions.rows).toEqual(primary.sessions);
+    expect(fixture.host.sessions.rows).toBe(primarySnapshot);
+    expect(primarySnapshot).toEqual(primary.sessions);
   });
 
   it("publishes session query errors and rejects failed refreshes while allowing recovery", async () => {
@@ -293,12 +317,7 @@ describe("native UI roster refresh", () => {
   it.each(["agents", "sessions"] as const)(
     "refreshes cached %s rows without discarding the current roster scope",
     async (surface) => {
-      const firstAgents: AgentsListResult = {
-        defaultId: "main",
-        mainKey: "main",
-        scope: "per-sender",
-        agents: [{ id: "main" }],
-      };
+      const firstAgents: AgentsListResult = makeBootRoster();
       const nextAgents: AgentsListResult = {
         ...firstAgents,
         agents: [...firstAgents.agents, { id: "research" }],

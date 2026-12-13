@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -40,7 +41,6 @@ import { SECRET_DEGRADATION_RETRY_HINT } from "../secrets/runtime-degraded-state
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { buildWorkspaceSkillReadiness } from "../skills/discovery/status.js";
 import { getRemoteSkillEligibility } from "../skills/runtime/remote.js";
-import { formatDeliveryQueueHealthLine } from "./health-format.js";
 import {
   buildStatusChannelsTableRows,
   statusChannelsTableColumns,
@@ -53,12 +53,16 @@ import {
   statusAgentsTableColumns,
   statusOverviewTableColumns,
 } from "./status-all/report-tables.js";
-import { appendStatusReportHeading, appendStatusReportTable } from "./status-all/text-report.js";
+import {
+  appendStatusDeliveryHealth,
+  appendStatusReportHeading,
+  appendStatusReportTable,
+} from "./status-all/text-report.js";
 import { resolveStatusDatabaseEngines } from "./status-database-engines.js";
 import { buildStatusAllOverviewRows } from "./status-overview-rows.ts";
 import { buildStatusSecretDiagnostics, countActiveStatusAgents } from "./status-overview-values.js";
 import {
-  reportStatusScanFailure,
+  reportStatusScanFailureUnlessInterrupted,
   resolveStatusServiceSummaries,
   resolveStatusUsageSummary,
   resolveStatusGatewayDiagnosticsSafe,
@@ -140,27 +144,24 @@ function latestDeliveryEventAgeMs(snapshot: DeliveryDiagnosticsLike): number | n
 }
 
 async function readStatusAllLogTails() {
-  const logPaths = (() => {
-    try {
-      // macOS supervised installs write stdout/stderr differently than node-managed gateway logs.
-      return process.platform === "darwin"
+  let logPaths;
+  try {
+    // macOS supervised installs write stdout/stderr differently than node-managed gateway logs.
+    logPaths =
+      process.platform === "darwin"
         ? resolveGatewaySupervisorLogPaths(process.env)
         : resolveGatewayLogPaths(process.env);
-    } catch {
-      return null;
-    }
-  })();
-  if (logPaths) {
-    const restartLogPath = resolveGatewayRestartLogPath(process.env);
-    const readStderr = process.platform !== "darwin";
-    const [stderrTail, stdoutTail, restartTail] = await Promise.all([
-      readStderr ? readFileTailLines(logPaths.stderrPath, 40) : [],
-      readFileTailLines(logPaths.stdoutPath, 40),
-      readFileTailLines(restartLogPath, 30),
-    ]);
-    return { logPaths, restartLogPath, readStderr, stderrTail, stdoutTail, restartTail };
+  } catch {
+    return null;
   }
-  return null;
+  const restartLogPath = resolveGatewayRestartLogPath(process.env);
+  const readStderr = process.platform !== "darwin";
+  const [stderrTail, stdoutTail, restartTail] = await Promise.all([
+    readStderr ? readFileTailLines(logPaths.stderrPath, 40) : [],
+    readFileTailLines(logPaths.stdoutPath, 40),
+    readFileTailLines(restartLogPath, 30),
+  ]);
+  return { logPaths, restartLogPath, readStderr, stderrTail, stdoutTail, restartTail };
 }
 
 async function resolveStatusAllLocalDiagnosis(params: {
@@ -212,23 +213,22 @@ async function resolveStatusAllLocalDiagnosis(params: {
   }).catch(() => null);
   params.progress.tick();
 
-  const controlPlaneWorkspace = resolvePluginControlPlaneWorkspace({
+  const { workspaceDir, agentId } = resolvePluginControlPlaneWorkspace({
     config: overview.cfg,
     env: process.env,
   });
-  const defaultWorkspace = controlPlaneWorkspace.workspaceDir ?? null;
   let skillReadiness: ReturnType<typeof buildWorkspaceSkillReadiness> | null = null;
-  if (defaultWorkspace != null) {
-    try {
+  try {
+    if (workspaceDir && (!params.nodeOnlyGateway || (await stat(workspaceDir)).isDirectory())) {
       // Skill eligibility depends on whether the default agent may request node exec.
       const nodeSkills = resolveNodeExecEligibility({
         cfg: overview.cfg,
         execApprovals: loadExecApprovalsReadOnly(),
-        agentId: controlPlaneWorkspace.agentId,
+        agentId,
       });
-      skillReadiness = buildWorkspaceSkillReadiness(defaultWorkspace, {
+      skillReadiness = buildWorkspaceSkillReadiness(workspaceDir, {
         config: overview.cfg,
-        agentId: controlPlaneWorkspace.agentId,
+        agentId,
         eligibility: {
           nodeSkills,
           remote: getRemoteSkillEligibility({
@@ -236,9 +236,9 @@ async function resolveStatusAllLocalDiagnosis(params: {
           }),
         },
       });
-    } catch {
-      // Preserve a partial report when local skill inspection fails.
     }
+  } catch {
+    // Preserve a partial report when local skill inspection fails.
   }
   const pluginCompatibility = await withPluginDiagnosticsReport(
     { config: overview.cfg },
@@ -291,7 +291,7 @@ export async function statusAllCommand(
       runtime,
       // status --all can afford gateway overrides so channel summaries reflect live runtime state.
       useGatewayCallOverridesForChannelsStatus: true,
-      includeAdvertisedControlUiLinks: true,
+      textOverview: true,
       progress,
       labels: {
         loadingConfig: "Loading config…",
@@ -302,7 +302,7 @@ export async function statusAllCommand(
         queryingChannelStatus: "Querying gateway…",
         summarizingChannels: "Summarizing channels…",
       },
-    }).catch((error: unknown) => reportStatusScanFailure(error, runtime, opts?.timeoutMs));
+    });
     progress.setLabel("Checking services…");
     const [daemon, nodeService] = await resolveStatusServiceSummaries(opts.timeoutMs);
     const nodeOnlyGateway = await resolveNodeOnlyGatewayInfo({
@@ -396,7 +396,6 @@ export async function statusAllCommand(
     }
     lines.push(heading("OpenClaw status --all"));
     const report = { lines, heading, width: tableWidth };
-    const overviewColumns = [...statusOverviewTableColumns];
     // Prepare every styled row before table rendering so callbacks retain their existing order.
     const channelColumns = statusChannelsTableColumns.map((column) =>
       column.key === "Detail" ? Object.assign({}, column, { minWidth: 28 }) : column,
@@ -418,7 +417,7 @@ export async function statusAllCommand(
     const agentColumns = [...statusAgentsTableColumns];
     const agentRows = buildStatusAgentTableRows({ agentStatus, ok, warn });
 
-    appendStatusReportTable(report, "Overview", overviewColumns, overviewRows);
+    appendStatusReportTable(report, "Overview", [...statusOverviewTableColumns], overviewRows);
     appendStatusReportTable(report, "Channels", channelColumns, channelRows);
     for (const detail of details) {
       appendStatusReportTable(report, detail.title, detail.columns, detail.rows);
@@ -502,7 +501,7 @@ export async function statusAllCommand(
       if (updateRestartValue) {
         emitDetail(`Update restart: ${updateRestartValue}`);
       }
-      for (const line of formatUpdateRestartActionLines(diagnosis.sentinel.payload)) {
+      for (const line of formatUpdateRestartActionLines(diagnosis.sentinel.payload, diagnosis)) {
         emitDetail(line);
       }
     } else {
@@ -696,8 +695,9 @@ export async function statusAllCommand(
         diagnosis.channelIssues.length === 0 ? "ok" : "warn",
       );
       emitLimited(diagnosis.channelIssues, 12, (issue) => {
-        const fixText = issue.fix ? ` · fix: ${issue.fix}` : "";
-        return `  - ${issue.channel}[${issue.accountId}] ${issue.kind}: ${issue.message}${fixText}`;
+        return sanitizeTerminalText(
+          `  - ${issue.channel}[${issue.accountId}] ${issue.kind}: ${issue.message}${issue.fix ? ` · fix: ${issue.fix}` : ""}`,
+        );
       });
     } else if (diagnosis.nodeOnlyGateway) {
       emitCheck(
@@ -724,10 +724,7 @@ export async function statusAllCommand(
           emitDetail(redactStatusSecrets(diagnosis.health.error));
         }
       } else {
-        const deliveryQueueLine = formatDeliveryQueueHealthLine(diagnosis.health);
-        if (deliveryQueueLine) {
-          emitCheck(redactStatusSecrets(deliveryQueueLine), "warn");
-        }
+        appendStatusDeliveryHealth(diagnosis.health, emitCheck, emitDetail);
       }
     }
 
@@ -744,5 +741,7 @@ export async function statusAllCommand(
     progress.setLabel("Rendering…");
     runtime.log(lines.join("\n"));
     progress.tick();
-  });
+  }).catch((error: unknown) =>
+    reportStatusScanFailureUnlessInterrupted(error, runtime, opts.timeoutMs),
+  );
 }

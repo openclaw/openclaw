@@ -47,7 +47,10 @@ function fixture() {
   writeJson(path.join(state, "session-sqlite-migration-runs/import.json"), {
     completedAt: 1,
     targets: [
-      { completedMoves: [{ kind: "legacy-store", sourcePath: storePath, archivePath: archive }] },
+      {
+        validationBeforeArchive: "passed",
+        completedMoves: [{ kind: "legacy-store", sourcePath: storePath, archivePath: archive }],
+      },
     ],
   });
   using seedDb = new DatabaseSync(database);
@@ -79,9 +82,13 @@ function fixture() {
     metadata,
     witness,
     capture: () => invoke("capture-legacy-operator-pending-delivery", [state, artifacts]),
-    verify: (mode = "auto-auth") =>
-      invoke("assert-legacy-operator-pending-delivery", [updateJson, updateErr], mode),
-    setPending(value: Record<string, unknown>) {
+    verify: (mode = "auto-auth", restartRoute = "") =>
+      invoke(
+        "assert-legacy-operator-pending-delivery",
+        [updateJson, updateErr, restartRoute],
+        mode,
+      ),
+    setPending(value: Record<string, unknown> | undefined) {
       using db = new DatabaseSync(database);
       db.prepare("UPDATE session_nodes SET entry_json = ?").run(
         JSON.stringify({ sessionId, pendingFinalDelivery: value }),
@@ -125,6 +132,19 @@ it("keeps exact migration proof before restart recovery adopts the saved final",
   expect(f.capture().status).toBe(0);
   expect(readFileSync(f.witness, "utf8")).toBe(saved);
   succeeds(f.verify());
+});
+
+it("verifies resident activation without a shim witness, including after recovery consumes the saved final", () => {
+  const f = fixture();
+  succeeds(f.verify("auto-auth", "resident"));
+  f.setPending(undefined);
+  expect(f.verify("auto-auth", "resident").stderr).toContain(
+    "without retaining its saved reply in recovery input",
+  );
+  f.recover();
+  f.setPending(undefined);
+  succeeds(f.verify("auto-auth", "resident"));
+  expect(f.verify().stderr).toContain("legacy-operator-pending-delivery-before-start.json");
 });
 
 it.each([

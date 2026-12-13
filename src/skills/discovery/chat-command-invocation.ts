@@ -2,13 +2,13 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
 } from "@openclaw/normalization-core/string-coerce";
-import { getChatCommands } from "../../auto-reply/commands-registry.data.js";
 import type { ExplicitSkillSelection, SkillCommandSpec } from "../types.js";
 import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
 import {
   recordExplicitSkillSelectionFileHost,
   resolveExplicitSkillSelectionFileHost,
   resolveSkillCommandFileHost,
+  skillCommandTargetKey,
 } from "./skill-command-provenance.js";
 
 const MAX_EXPLICIT_SKILL_REFERENCES = 8;
@@ -39,30 +39,6 @@ export function mergeExplicitSkillSelections(
     );
   }
   return merged.size > 0 ? [...merged.values()] : undefined;
-}
-
-/** Lists slash command names reserved by built-in chat commands and callers. */
-export function listReservedChatSlashCommandNames(extraNames: string[] = []): Set<string> {
-  const reserved = new Set<string>();
-  for (const command of getChatCommands()) {
-    if (command.nativeName) {
-      reserved.add(normalizeOptionalLowercaseString(command.nativeName) ?? "");
-    }
-    for (const alias of command.textAliases) {
-      const trimmed = alias.trim();
-      if (!trimmed.startsWith("/")) {
-        continue;
-      }
-      reserved.add(normalizeLowercaseStringOrEmpty(trimmed.slice(1)));
-    }
-  }
-  for (const name of extraNames) {
-    const trimmed = normalizeOptionalLowercaseString(name);
-    if (trimmed) {
-      reserved.add(trimmed);
-    }
-  }
-  return reserved;
 }
 
 // Skill commands allow spaces/underscores in names but compare through dash-normalized lookup.
@@ -164,15 +140,22 @@ export function expandExplicitSkillReferences(params: {
   }
   const available: SkillCommandSpec[] = [];
   const allCommands = params.allSkillCommands ?? params.skillCommands;
+  const isUnavailable = (candidate: SkillCommandSpec) => {
+    const target = skillCommandTargetKey(candidate);
+    return !params.skillCommands.some((cmd) => skillCommandTargetKey(cmd) === target);
+  };
   let unavailable: SkillCommandSpec | undefined;
   if (leadingSlash) {
     if (leadingInvocation) {
       available.push(leadingInvocation.command);
     } else if (allCommands !== params.skillCommands) {
-      unavailable = resolveSkillCommandInvocation({
+      const hidden = resolveSkillCommandInvocation({
         commandBodyNormalized: params.text,
         skillCommands: allCommands,
       })?.command;
+      if (hidden && isUnavailable(hidden)) {
+        unavailable = hidden;
+      }
     }
   } else {
     const seen = new Set<string>();
@@ -184,8 +167,9 @@ export function expandExplicitSkillReferences(params: {
           available.push(command);
         }
       } else if (allCommands !== params.skillCommands) {
-        unavailable = findSkillCommand(allCommands, name);
-        if (unavailable) {
+        const hidden = findSkillCommand(allCommands, name);
+        if (hidden && !hidden.promptTemplate && isUnavailable(hidden)) {
+          unavailable = hidden;
           break;
         }
       }

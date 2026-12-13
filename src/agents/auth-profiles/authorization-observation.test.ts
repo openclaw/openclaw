@@ -7,6 +7,7 @@ import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js"
 import { captureMcpAuthProfileAuthorization } from "../mcp-auth-profile-authorization.js";
 import { enrollAuthProfileAuthorizationInDatabase as enroll } from "./authorization-enrollment.js";
 import { readAuthProfileAuthorizationLifetimes as lifetimes } from "./authorization-lifetime.js";
+import { setAuthProfileDisplayName } from "./display-name.js";
 import {
   removeAuthProfilesAcrossOwnerStores,
   upsertAuthProfileWithLockOrThrow as upsert,
@@ -34,10 +35,31 @@ function enrollLocal(agentDir: string, expected?: ReturnType<typeof inspectStore
     }),
   );
 }
+const replaceLocal = (key: string) =>
+  upsert({ agentDir: root.agentDir, profileId: "local", credential: apiKey(key) });
+
+it("preserves an enrolled grant across a display-only update but not credential replacement", async () => {
+  enrollLocal(root.agentDir);
+  const before = lifetimes(readStore(root.agentDir));
+  expect(before.local).toEqual(expect.any(String));
+  const rename = (displayName: string | null) =>
+    setAuthProfileDisplayName({
+      agentDir: root.agentDir,
+      profileId: "local",
+      displayName,
+      preserveStateProfileIds: [],
+    });
+  expect(await rename("Label")).toBe("saved");
+  expect(lifetimes(readStore(root.agentDir))).toEqual(before);
+  expect(await rename(null)).toBe("saved");
+  expect(lifetimes(readStore(root.agentDir))).toEqual(before);
+  await replaceLocal("replacement");
+  expect(lifetimes(readStore(root.agentDir)).local).not.toBe(before.local);
+});
 
 it("refuses stale worker enrollment without changing a newer credential", async () => {
   const expected = inspectStore(root.agentDir);
-  await upsert({ agentDir: root.agentDir, profileId: "local", credential: apiKey("after") });
+  await replaceLocal("after");
   const before = readStore(root.agentDir);
   expect(() => enrollLocal(root.agentDir, expected)).toThrow(
     "changed before authorization enrollment",
@@ -97,18 +119,16 @@ it.each(["commit", "rollback", "unknown", "autocommit"] as const)(
         expect(readStore(root.agentDir)).toEqual(before);
         expect(authority.assertCurrent).not.toThrow();
         await authority.revalidate();
-      } else {
-        if (outcome === "unknown") {
-          expect(database.db.isOpen).toBe(false);
-        }
-        const code =
-          outcome === "unknown" ? "MCP_AUTHORIZATION_UNAVAILABLE" : "MCP_AUTHORIZATION_RETIRED";
-        expect(authority.assertCurrent).toThrow(expect.objectContaining({ code }));
-        expect(readStore(root.agentDir)).toMatchObject(payload);
-        if (outcome === "unknown") {
-          // Committed rows cannot certify a lost settlement acknowledgment.
-          await expect(authority.revalidate()).rejects.toMatchObject({ code });
-        }
+        return;
+      }
+      const code =
+        outcome === "unknown" ? "MCP_AUTHORIZATION_UNAVAILABLE" : "MCP_AUTHORIZATION_RETIRED";
+      expect(authority.assertCurrent).toThrow(expect.objectContaining({ code }));
+      expect(readStore(root.agentDir)).toMatchObject(payload);
+      if (outcome === "unknown") {
+        expect(database.db.isOpen).toBe(false);
+        // Committed rows cannot certify a lost settlement acknowledgment.
+        await expect(authority.revalidate()).rejects.toMatchObject({ code });
       }
     } finally {
       disposeAuthority?.();
@@ -133,11 +153,7 @@ it("retains enrollment tombstones through canonical removal and ignores replayed
   const removed = lifetime();
   expect(removed).toBeTruthy();
   expect(removed).not.toBe(before);
-  await upsert({
-    agentDir: root.agentDir,
-    profileId: "local",
-    credential: apiKey("before-local"),
-  });
+  await replaceLocal("before-local");
   const restored = lifetime();
   expect([before, removed]).not.toContain(restored);
   writeStore(raw, root.agentDir);

@@ -6,7 +6,13 @@ import {
   type NormalizedLocation,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { isRecord, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asOptionalRecord,
+  isRecord,
+  readNonBlankString,
+  uniqueStrings,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveComparableIdentity, type WhatsAppReplyContext } from "../identity.js";
 import { jidToE164 } from "../targets-runtime.js";
 import { parseVcard } from "../vcard.js";
@@ -119,11 +125,12 @@ function extractContextInfoFromMessage(message: proto.IMessage): proto.IContextI
         return candidateContext;
       }
     }
-    // FutureProofMessage wrapper: dig into .message to find contextInfo
+    // Search the normalized inner message directly. Re-projecting here repeats
+    // the same subtree search for every overlapping projected wrapper.
     if ("message" in value) {
-      const inner = (value as { message?: proto.IMessage }).message;
+      const inner = normalizeMessageContent((value as { message?: proto.IMessage }).message);
       if (inner) {
-        const innerCtx = extractContextInfo(inner);
+        const innerCtx = extractContextInfoFromMessage(inner);
         if (innerCtx) {
           return innerCtx;
         }
@@ -161,17 +168,8 @@ function extractNativeFlowResponseText(
   if (!paramsJson) {
     return undefined;
   }
-  try {
-    const params: unknown = JSON.parse(paramsJson);
-    if (!isRecord(params)) {
-      return undefined;
-    }
-    return [params.title, params.id].find(
-      (value): value is string => typeof value === "string" && Boolean(value.trim()),
-    );
-  } catch {
-    return undefined;
-  }
+  const params = asOptionalRecord(safeParseJson(paramsJson));
+  return readNonBlankString(params?.title) ?? readNonBlankString(params?.id);
 }
 
 export function extractText(source: WhatsAppInboundMessageSource): string | undefined {
@@ -250,7 +248,8 @@ export function extractExternalAdReplyContext(source: WhatsAppInboundMessageSour
   const message = unwrapMessage(source);
   const adReply =
     message?.imageMessage?.contextInfo?.externalAdReply ??
-    message?.videoMessage?.contextInfo?.externalAdReply;
+    message?.videoMessage?.contextInfo?.externalAdReply ??
+    message?.extendedTextMessage?.contextInfo?.externalAdReply;
   if (!adReply) {
     return undefined;
   }
@@ -419,6 +418,7 @@ export function describeReplyContext(
     id: contextInfo?.stanzaId || undefined,
     body,
     media,
+    contact: extractContactContext(quotedProjection),
     sender,
   };
 }

@@ -3,12 +3,9 @@ import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import type { PluginCapabilityConsentHandler } from "../plugins/capability-consent.js";
 import type { PluginCapabilityConsentReview } from "../plugins/capability-summary.js";
+import { formatLocalGitSpecForDisplay } from "../plugins/git-source-spec.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { promptYesNo } from "./prompt.js";
-
-export type PluginCapabilityConsentCliOptions = {
-  onCapabilityConsent?: PluginCapabilityConsentHandler;
-};
 
 function sanitizeCapabilityValues(values: readonly string[]): string {
   return values.map((value) => sanitizeTerminalText(value)).join(", ");
@@ -22,7 +19,9 @@ export function formatPluginCapabilityConsentLines(
   const version = details.version ? ` @ ${sanitizeTerminalText(details.version)}` : "";
   const lines = [`Plugin capabilities require approval: ${name} (${pluginId})${version}`];
   if (details.source) {
-    const source = [details.source.kind, details.source.spec ?? details.source.packageName]
+    const { kind, spec, packageName } = details.source;
+    const localPath = kind === "git" && spec ? formatLocalGitSpecForDisplay(spec) : undefined;
+    const source = [kind, localPath ?? spec ?? packageName]
       .filter((value): value is string => Boolean(value))
       .map((value) => sanitizeTerminalText(value))
       .join(": ");
@@ -75,7 +74,9 @@ export function resolvePluginCapabilityConsentCliOptions(params: {
   action: "install" | "enable" | "update" | "reload";
   allowPrompt?: boolean;
   runtime?: RuntimeEnv;
-}): PluginCapabilityConsentCliOptions {
+}): {
+  onCapabilityConsent?: PluginCapabilityConsentHandler;
+} {
   if (params.acceptCapabilities) {
     return {
       onCapabilityConsent: async (details) => ({ reviewToken: details.reviewToken }),

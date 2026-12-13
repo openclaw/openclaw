@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
+import { gatewayListenerPid } from "./gateway-listener-pid.mjs";
 import { readDatabase } from "./observations.mjs";
 
 const runId = "f9bdb286-8f8a-4b72-a792-3ca83ad07605";
@@ -123,56 +124,19 @@ function processIdentity(pid) {
   return { pid, startTime: fields[19] };
 }
 
-function gatewayListenerPid(supervisorPid) {
-  const listeningSockets = new Set(
-    ["tcp", "tcp6"].flatMap((name) =>
-      fs
-        .readFileSync(`/proc/net/${name}`, "utf8")
-        .trim()
-        .split("\n")
-        .slice(1)
-        .map((line) => line.trim().split(/\s+/u))
-        .filter(
-          (fields) => fields[3] === "0A" && Number.parseInt(fields[1].split(":")[1], 16) === 18789,
-        )
-        .map((fields) => `socket:[${fields[9]}]`),
-    ),
-  );
-  assert(listeningSockets.size > 0, "the Gateway port must have a listening socket");
-  const descendants = [supervisorPid];
-  const listeners = [];
-  for (const pid of descendants) {
-    const children = fs
-      .readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8")
-      .trim()
-      .split(/\s+/u)
-      .filter(Boolean)
-      .map(Number);
-    descendants.push(...children);
-    const ownsListener = fs.readdirSync(`/proc/${pid}/fd`).some((fd) => {
-      try {
-        return listeningSockets.has(fs.readlinkSync(`/proc/${pid}/fd/${fd}`));
-      } catch (error) {
-        if (error.code === "ENOENT") {
-          return false;
-        }
-        throw error;
-      }
-    });
-    if (ownsListener) {
-      listeners.push(pid);
-    }
-  }
-  assert.equal(listeners.length, 1, "one supervised Gateway must own the listening port");
-  return listeners[0];
-}
-
 function service(pidFile, logFile, output) {
   const supervisorPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+  const lock = readJson(
+    path.join(
+      process.env.OPENCLAW_STATE_DIR,
+      "tmp",
+      `openclaw-${process.getuid()}`,
+      "gateway.state.lock",
+    ),
+  );
   writeJson(output, {
     supervisor: processIdentity(supervisorPid),
-    // The socket owner is authoritative even if a CLI respawn adds a wrapper.
-    gateway: processIdentity(gatewayListenerPid(supervisorPid)),
+    gateway: processIdentity(gatewayListenerPid(supervisorPid, 18789, lock.pid)),
     operations: fs.readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean),
     callers: fs
       .readFileSync(`${logFile}.callers`, "utf8")
@@ -344,21 +308,23 @@ function createDeadlineHook(packageRoot, artifactRoot) {
       url: pathToFileURL(path.join(dist, file)).href,
       source: fs.readFileSync(path.join(dist, file), "utf8"),
     }));
-  const marker = "async function updatePluginsAfterCoreUpdate(params) {";
+  const declaration = /async function updatePluginsAfterCoreUpdate\((\w+)\)\s*\{/u;
   const plugins = modules.filter(
-    (module) => module.name.startsWith("update-command-plugins-") && module.source.includes(marker),
+    (module) =>
+      module.name.startsWith("update-command-plugins-") && declaration.test(module.source),
   );
   const mutations = modules.filter((module) =>
     /mutateConfigFileWithRetry as \w+/u.test(module.source),
   );
   assert.equal(plugins.length, 1, "one built plugin-convergence owner must be injectable");
   assert.equal(mutations.length, 1, "one built config mutation owner must be exported");
+  const [marker, params] = declaration.exec(plugins[0].source);
   const mutationExport = /mutateConfigFileWithRetry as (\w+)/u.exec(mutations[0].source)[1];
   const output = path.join(artifactRoot, "repair-deadline-hook.mjs");
   fs.writeFileSync(
     output,
     `
-import { registerHooks } from 'node:module';
+import nodeModule from 'node:module';
 import fs from 'node:fs';
 const update = process.argv.indexOf('update');
 if (update >= 2 && process.argv[update + 1] === 'repair') {
@@ -380,12 +346,12 @@ if (update >= 2 && process.argv[update + 1] === 'repair') {
       throw error;
     }
   };
-  registerHooks({ load(url, context, nextLoad) {
+  nodeModule.registerHooks({ load(url, context, nextLoad) {
     const loaded = nextLoad(url, context);
     if (url !== ${JSON.stringify(plugins[0].url)}) return loaded;
     const source = typeof loaded.source === 'string' ? loaded.source : Buffer.from(loaded.source).toString('utf8');
     if (!source.includes(${JSON.stringify(marker)})) throw new Error('Plugin deadline injection target changed');
-    return { ...loaded, source: source.replace(${JSON.stringify(marker)}, ${JSON.stringify(`${marker}\n  await globalThis[Symbol.for('openclaw.e2e.repair-deadline')](params);`)}) };
+    return { ...loaded, source: source.replace(${JSON.stringify(marker)}, ${JSON.stringify(`${marker}\n  await globalThis[Symbol.for('openclaw.e2e.repair-deadline')](${params});`)}) };
   }});
 }
 `,

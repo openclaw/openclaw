@@ -50,6 +50,7 @@ import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -249,6 +250,44 @@ class InitialOnboardingLayoutTest {
         assertFalse(model.cameraEnabled.value)
         assertEquals(ai.openclaw.app.LocationMode.Off, model.locationMode.value)
       }
+    }
+  }
+
+  @Test
+  @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h720dp-mdpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun additionalFeaturesAnnounceStateAcrossToggleAndRestoration() {
+    fun assertDisclosure(
+      label: String,
+      state: String,
+    ) {
+      val control = composeRule.onNodeWithText(label)
+      control.performScrollTo()
+      control.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, state))
+      control.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+      control.assertHasClickAction()
+    }
+
+    withOnboarding(
+      permissionsStep = true,
+      afterRestoration = {
+        assertDisclosure("Hide additional features", "Expanded")
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Contacts"))
+        composeRule.onNodeWithText("Contacts").assertIsDisplayed()
+        composeRule.onNodeWithText("Hide additional features").performScrollTo().performClick()
+        assertDisclosure("Additional features", "Collapsed")
+        composeRule.onNodeWithText("Contacts").assertDoesNotExist()
+      },
+    ) { _, _ ->
+      assertDisclosure("Additional features", "Collapsed")
+      composeRule.onNodeWithText("Contacts").assertDoesNotExist()
+      composeRule.onNodeWithText("Additional features").performClick()
+      assertDisclosure("Hide additional features", "Expanded")
+      composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Contacts"))
+      composeRule.onNodeWithText("Contacts").assertIsDisplayed()
+      composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Special access"))
+      composeRule.onNodeWithText("Special access").assertIsDisplayed()
+      composeRule.onNodeWithText("Continue").assertIsEnabled()
     }
   }
 
@@ -595,6 +634,7 @@ class InitialOnboardingLayoutTest {
     fontScale: Float = 1f,
     viewportWidth: Dp = 360.dp,
     permissionsStep: Boolean = false,
+    afterRestoration: (() -> Unit)? = null,
     verify: (MainViewModel, ComponentActivity) -> Unit,
   ) {
     val app = ApplicationProvider.getApplicationContext<NodeApp>()
@@ -635,6 +675,15 @@ class InitialOnboardingLayoutTest {
         }
       }
       verify(viewModel, checkNotNull(activity))
+      if (afterRestoration != null) {
+        val saved = composeRule.runOnIdle { registry.value.performSave() }
+        composeRule.runOnIdle { mounted.value = false }
+        composeRule.runOnIdle {
+          registry.value = SaveableStateRegistry(saved) { true }
+          mounted.value = true
+        }
+        afterRestoration()
+      }
     } finally {
       try {
         composeRule.runOnIdle { mounted.value = false }
@@ -653,6 +702,8 @@ class InitialOnboardingLayoutTest {
       composeRule.onNode(hasSetTextAction() and hasText("Host")).performScrollTo().performTextReplacement("127.0.0.1")
       composeRule.onNode(hasSetTextAction() and hasText("18789")).performScrollTo().performTextReplacement(gateway.port.toString())
       composeRule.onNodeWithText("Test connection").performClick()
+      composeRule.onNodeWithText("http://127.0.0.1:${gateway.port}").assertIsDisplayed()
+      composeRule.onNodeWithText("Connect").performClick()
       drainWithMainLooper { withTimeout(10_000) { gateway.nodeConnectReceived.await() } }
       runtime.refreshNodesDevices()
       drainWithMainLooper {
@@ -732,6 +783,8 @@ class InitialOnboardingLayoutTest {
       composeRule.onNode(hasSetTextAction() and hasText("Host")).performScrollTo().performTextReplacement("127.0.0.1")
       composeRule.onNode(hasSetTextAction() and hasText("18789")).performScrollTo().performTextReplacement(gateway.port.toString())
       composeRule.onNodeWithText("Test connection").performClick()
+      composeRule.onNodeWithText("http://127.0.0.1:${gateway.port}").assertIsDisplayed()
+      composeRule.onNodeWithText("Connect").performClick()
       awaitUnapprovedRefreshCompletion()
       composeRule.onNodeWithText("Continue").assertIsEnabled().performClick()
       // Socket I/O uses wall time; do not spend the UI observation timeout while waiting for it.
@@ -1227,7 +1280,11 @@ private class OnboardingApprovalGateway(
               check(role == "operator")
               val approvalMethods = if (nativeApproval) ",\"node.pair.list\",\"node.pair.approve\"" else ""
               val approvalScope = if (nativeApproval) ",\"operator.admin\"" else ""
-              Json.parseToJsonElement("""{"type":"hello-ok","server":{"host":"onboarding-approval"},"features":{"methods":["node.list","health","chat.history","chat.metadata","sessions.list","sessions.subscribe","sessions.observer.visibility"$approvalMethods]},"auth":{"role":"operator","scopes":["operator.read","operator.write"$approvalScope]},"snapshot":{}}""")
+              Json.parseToJsonElement("""{"type":"hello-ok","server":{"host":"onboarding-approval"},"features":{"methods":["agents.list","node.list","health","chat.history","chat.metadata","sessions.list","sessions.subscribe","sessions.observer.visibility"$approvalMethods]},"auth":{"role":"operator","scopes":["operator.read","operator.write"$approvalScope]},"snapshot":{}}""")
+            }
+
+            "agents.list" -> {
+              Json.parseToJsonElement("""{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}""")
             }
 
             "node.pair.list" -> {

@@ -4,10 +4,34 @@ import {
   asOptionalRecord as readRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { isOpenClawRuntimeContextCustomMessage } from "../agents/internal-runtime-context.js";
+import { isHeartbeatOkResponse, isHeartbeatUserMessage } from "../auto-reply/heartbeat-filter.js";
+import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
+import { appendReplyMediaFailures, type ReplyMediaFailure } from "../auto-reply/reply-payload.js";
+import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { isRelativeAssistantMediaReference, splitMediaOutput } from "../media/parse-output.js";
-import { normalizeInputProvenance } from "../sessions/input-provenance.js";
-import { isAssistantTextContentBlockType as isAssistantTextContentType } from "../shared/chat-message-content.js";
+import {
+  INTER_SESSION_PROMPT_PREFIX_BASE,
+  isCompletionReportInputProvenance,
+  isCronExecutionInputProvenance,
+  normalizeInputProvenance,
+  stripInterSessionPromptPrefixForDisplay,
+} from "../sessions/input-provenance.js";
+import { isLegacySessionStateNoticeText } from "../sessions/session-state-notice-text.js";
+import { isLegacySessionsSendFailureNoticeText } from "../sessions/sessions-send-failure-notice.js";
+import {
+  extractAssistantPhaseText,
+  isAssistantTextContentBlockType as isAssistantTextContentType,
+} from "../shared/chat-message-content.js";
+import {
+  readSubagentCompletions,
+  subagentCompletionMessage,
+} from "../shared/subagent-completion.js";
+import {
+  isContractToolCallBlock,
+  isContractToolResultBlock,
+} from "../shared/tool-block-contract.js";
 
 export { isAssistantTextContentType };
 
@@ -17,6 +41,41 @@ export type RoleContentMessage = {
 };
 
 export const DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS = 8_000;
+
+export function projectReplyMediaFailureText(
+  message: Record<string, unknown>,
+): Record<string, unknown> {
+  if (message.role !== "assistant") {
+    return message;
+  }
+  const failures: ReplyMediaFailure[] = [];
+  for (const value of Array.isArray(message.content) ? message.content : []) {
+    const block = readRecord(value);
+    const attachment =
+      block?.type === "attachment_error" ? readRecord(block.attachment) : undefined;
+    const kind = attachment?.kind;
+    if (
+      attachment?.code === "file-too-large" &&
+      (kind === "image" || kind === "audio" || kind === "video" || kind === "document")
+    ) {
+      failures.push({
+        code: "file-too-large",
+        kind,
+        label: `${kind === "document" ? "file" : kind} attachment`,
+      });
+    }
+  }
+  if (failures.length === 0) {
+    return message;
+  }
+  // Older text clients ignore new attachment codes. Rich clients prefer content;
+  // retain their card and put the warning first so text bounds keep recovery guidance.
+  const caption = extractAssistantPhaseText({ content: message.content, phase: message.phase });
+  return {
+    ...message,
+    text: [appendReplyMediaFailures(undefined, failures), caption].filter(Boolean).join("\n"),
+  };
+}
 
 /** Removes private yield inputs from a display copy without changing the source argument objects. */
 export function stripPrivateToolCallContextForDisplay(entry: Record<string, unknown>): boolean {
@@ -94,6 +153,36 @@ export function resolveEffectiveChatHistoryMaxChars(maxChars?: number): number {
   return DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS;
 }
 
+export function isChatHistoryToolActivityBlock(block: unknown): boolean {
+  const type = readRecord(block)?.type;
+  return (
+    isToolCallContentType(type) ||
+    isToolResultContentType(type) ||
+    isContractToolCallBlock(block) ||
+    isContractToolResultBlock(block)
+  );
+}
+
+export function markChatHistoryDisplayTruncated(
+  metadata: unknown,
+  truncatedField?: "details" | "activity",
+) {
+  const previous = readRecord(metadata);
+  const next: Record<string, unknown> = {
+    ...previous,
+    truncated: true,
+    reason: typeof previous?.reason === "string" ? previous.reason : "display-cap",
+  };
+  // Retained content dominates activity, which dominates discarded top-level details.
+  // Unknown upstream clipping stays unknown through repeated projection.
+  if (truncatedField === undefined) {
+    delete next.truncatedField;
+  } else if (previous?.truncated !== true || previous.truncatedField === "details") {
+    next.truncatedField = truncatedField;
+  }
+  return next;
+}
+
 export function truncateChatHistoryText(
   text: string,
   maxChars: number = DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
@@ -113,7 +202,7 @@ export function truncateChatHistoryText(
   }
   const prefix = truncateUtf16Safe(text, limit);
   return {
-    text: preserveExactPrefix ? prefix : `${prefix}\n...(truncated)...`,
+    text: preserveExactPrefix || !prefix.trim() ? prefix : `${prefix}\n...(truncated)...`,
     truncated: true,
   };
 }
@@ -196,7 +285,7 @@ export function asRoleContentMessage(message: Record<string, unknown>): RoleCont
   };
 }
 
-export function isEmptyTextOnlyContent(content: unknown): boolean {
+function isEmptyTextOnlyContent(content: unknown): boolean {
   if (typeof content === "string") {
     return content.trim().length === 0;
   }
@@ -246,8 +335,46 @@ export function isForwardedUserMessage(message: Record<string, unknown>): boolea
   return message.role === "user" && hasForwardedMessageProvenance(message);
 }
 
+const TOOL_MESSAGE_ENVELOPE_FIELDS = [
+  "toolCallId",
+  "tool_call_id",
+  "toolUseId",
+  "tool_use_id",
+  "toolName",
+  "tool_name",
+] as const;
+
+/** Tool-shaped user rows display as tool results, so they do not start a chat turn. */
+export function userMessageStartsDisplayTurn(message: Record<string, unknown>): boolean {
+  if (TOOL_MESSAGE_ENVELOPE_FIELDS.some((field) => typeof message[field] === "string")) {
+    return false;
+  }
+  return !Array.isArray(message.content)
+    ? true
+    : !message.content.some((block) => {
+        const type = readRecord(block)?.type;
+        return isToolCallContentType(type) || isToolResultContentType(type);
+      });
+}
+
 export function isProjectedForwardedMessage(message: Record<string, unknown>): boolean {
   return message.role === "assistant" && hasForwardedMessageProvenance(message);
+}
+
+function isLegacySessionsSendFailureNoticeMessage(message: Record<string, unknown>): boolean {
+  if (message.role !== "user" && message.role !== "assistant") {
+    return false;
+  }
+  const provenance = normalizeInputProvenance(message.provenance);
+  return (
+    provenance?.kind === "inter_session" &&
+    provenance.sourceTool === "sessions_send" &&
+    isLegacySessionsSendFailureNoticeText(
+      stripInterSessionPromptPrefixForDisplay(
+        extractProjectedText(message.content ?? message.text),
+      ),
+    )
+  );
 }
 
 function hasForwardedMessageProvenance(message: Record<string, unknown>): boolean {
@@ -256,4 +383,145 @@ function hasForwardedMessageProvenance(message: Record<string, unknown>): boolea
     (provenance?.kind === "inter_session" && provenance.sourceTool === "sessions_send") ||
     isCronRunMessage(message)
   );
+}
+
+/**
+ * Called after original user-input classification; only display facts leave private inputs.
+ * The receipt replaces its wake, so it carries the wake's turn boundary.
+ */
+export function projectCompletionReportInput(
+  message: Record<string, unknown>,
+  boundary: boolean | string,
+) {
+  if (!isCompletionReportInputProvenance(message.provenance)) {
+    return message;
+  }
+  const recorded = readRecord(message["__openclaw"])?.subagentCompletions;
+  const completions = readSubagentCompletions(recorded);
+  // A settle can resume the parent without a visible notice. Live consumers
+  // still need its boundary when the next parent message arrives separately.
+  if (
+    !completions.length &&
+    !(boundary === "subagent" && Array.isArray(recorded) && recorded.length)
+  ) {
+    return message;
+  }
+  const receipt = subagentCompletionMessage(message, completions);
+  return boundary ? attachProjectedTurnBoundary(receipt, boundary) : receipt;
+}
+
+export function attachProjectedTurnBoundary(
+  message: Record<string, unknown>,
+  boundary: true | string,
+): Record<string, unknown> {
+  const metadata = readRecord(message["__openclaw"]);
+  return {
+    ...message,
+    __openclaw: {
+      ...metadata,
+      // Exec and restart rows kept `turnBoundary` for clients that read only it;
+      // the continuation fact tells the Control UI the turn goes on.
+      ...(boundary === "subagent" ? {} : { turnBoundary: true }),
+      ...(boundary === true ? {} : { continuation: { source: boundary } }),
+    },
+  };
+}
+
+export function isSubagentAnnounceInterSessionUserMessage(
+  message: Record<string, unknown>,
+  readText?: (message: Record<string, unknown>) => string | undefined,
+): boolean {
+  const provenance = normalizeInputProvenance(message.provenance);
+  if (
+    provenance?.kind === "inter_session" &&
+    (provenance.sourceTool === "subagent_announce" || provenance.sourceTool === "subagent_settle")
+  ) {
+    return true;
+  }
+  const text = readText ? readText(message) : extractProjectedText(message.content ?? message.text);
+  return (
+    typeof text === "string" &&
+    text.includes(INTER_SESSION_PROMPT_PREFIX_BASE) &&
+    text.includes("sourceTool=subagent_announce")
+  );
+}
+
+function isDisplayHiddenProjectedMessage(message: Record<string, unknown>): boolean {
+  if (message.display === false) {
+    return true;
+  }
+  return isOpenClawRuntimeContextCustomMessage(message);
+}
+
+export function isDisplayHeartbeatAcknowledgement(
+  message: RoleContentMessage,
+  allowTruncated = false,
+): boolean {
+  // Model history ignores reasoning when classifying no-op heartbeats. Chat
+  // displays reasoning-only items, so empty answer text cannot hide those rows.
+  return (
+    (!hasAssistantNonTextContent(message) || Boolean(extractAssistantPhaseText(message))) &&
+    isHeartbeatOkResponse(message, undefined, allowTruncated)
+  );
+}
+
+export function isHiddenChatMessage(
+  message: Record<string, unknown>,
+  roleContent = asRoleContentMessage(message),
+  heartbeatUser = Boolean(roleContent && isHeartbeatUserMessage(roleContent, HEARTBEAT_PROMPT)),
+): boolean {
+  if (
+    isDisplayHiddenProjectedMessage(message) ||
+    isLegacySessionsSendFailureNoticeMessage(message)
+  ) {
+    return true;
+  }
+  if (isProjectedForwardedMessage(message)) {
+    return false;
+  }
+  if (!roleContent) {
+    return false;
+  }
+  const provenance = normalizeInputProvenance(message.provenance);
+  if (
+    roleContent.role === "user" &&
+    provenance?.kind === "internal_system" &&
+    provenance.sourceTool === "session" &&
+    isLegacySessionStateNoticeText(extractProjectedText(message.content ?? message.text))
+  ) {
+    return true;
+  }
+  if (
+    roleContent.role === "user" &&
+    provenance?.kind === "internal_system" &&
+    (provenance.sourceTool === "exec" ||
+      provenance.sourceTool === "restart" ||
+      provenance.sourceTool === "cron_failure_repair" ||
+      provenance.sourceTool === "tool_handoff")
+  ) {
+    // Internal repair instructions and yielded tool results belong to the model transcript,
+    // not the chat feed.
+    // Keep the agent's authored outcome visible, including requests for user help.
+    return true;
+  }
+  if (roleContent.role === "user" && isCronExecutionInputProvenance(provenance)) {
+    return true;
+  }
+  if (roleContent.role === "user" && isCompletionReportInputProvenance(message.provenance)) {
+    return true;
+  }
+  if (roleContent.role === "user" && isSubagentAnnounceInterSessionUserMessage(message)) {
+    return true;
+  }
+  if (
+    roleContent.role === "user" &&
+    isEmptyTextOnlyContent(message.content ?? message.text) &&
+    !hasTranscriptMediaFacts(message)
+  ) {
+    return true;
+  }
+  if (roleContent.role === "assistant" && isEmptyTextOnlyContent(message.content ?? message.text)) {
+    return false;
+  }
+  return heartbeatUser || isDisplayHeartbeatAcknowledgement(roleContent);
 }

@@ -9,7 +9,6 @@ import {
 } from "../../agents/embedded-agent-runner/runs.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
-  registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
   testing as embeddedRunsTesting,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
@@ -32,20 +31,35 @@ const { coreParams, deferred, mocks } = await vi.hoisted(
   () => import("./client-gateway-control.agent-consult.test-support.js"),
 );
 
+// mock-isolation: controlled admission refs so Talk custody and claims are asserted deterministically.
 vi.mock("../../agents/admitted-run-context.js", () => ({
+  closeAdmittedRunDelegatedAuthority: vi.fn(),
   createOperationalRunInstanceRef: mocks.createOperationalRunInstanceRef,
   prepareAgentRunAdmission: mocks.prepareAgentRunAdmission,
 }));
 vi.mock("../../agents/embedded-agent.js", () => ({
   runEmbeddedAgent: mocks.runEmbeddedAgentCore,
 }));
+// Gateway consults enter the typed-turn command owner; model its admission
+// and run contract so this suite keeps exercising Talk's own custody and completion claims.
+// mock-isolation: command-owner stand-in; the suite exercises Talk's own custody and completion claims.
+vi.mock("../../agents/agent-command.js", async () => {
+  const { createTalkCommandOwnerStandIn } =
+    await import("./client-agent-runtime.command-owner.test-support.js");
+  return {
+    agentCommandFromGatewayIngress: createTalkCommandOwnerStandIn({
+      run: (params) => mocks.runEmbeddedAgentCore(params),
+      prepareAdmission: (params) => mocks.prepareAgentRunAdmission(params),
+    }),
+  };
+});
 vi.mock("../../talk/agent-consult-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../talk/agent-consult-runtime.js")>()),
-  consultRealtimeVoiceAgent: mocks.consultRealtimeVoiceAgent,
+  consultRealtimeVoiceAgentInSessionRuntime: mocks.consultRealtimeVoiceAgent,
 }));
 vi.mock("../../talk/agent-run-control.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../talk/agent-run-control.js")>()),
-  controlRealtimeVoiceAgentRun: mocks.controlRealtimeVoiceAgentRun,
+  controlTalkAgentRun: mocks.controlTalkAgentRun,
 }));
 
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
@@ -55,11 +69,14 @@ import {
   resetConsultFixture,
 } from "./client-gateway-control.agent-consult-fixture.test-support.js";
 import type { ConsultParams } from "./client-gateway-control.agent-consult.test-support.js";
-import { resolveTalkAgentConsultAuthority } from "./client-gateway-control.js";
+import { resolveTalkAgentConsultAuthority } from "./client-tool-authority.js";
 
 type ConsultOverrides = Parameters<typeof createConsultRunner>[0];
+const agentId = "researcher";
+const sessionId = "session-talk";
+const sessionKey = "agent:researcher:talk";
 type ControlParams = Parameters<
-  typeof import("../../talk/agent-run-control.js").controlRealtimeVoiceAgentRun
+  typeof import("../../talk/agent-run-control.js").controlTalkAgentRun
 >[0];
 const cleanups: Array<() => void> = [];
 const finalizers: Array<() => void> = [];
@@ -93,12 +110,31 @@ function expectClaimOnce(claim: () => boolean) {
   expect(claim()).toBe(false);
 }
 
-async function projectSteering(params: ControlParams) {
-  const overlay = params.getToolAuthorityOverlay?.();
-  if (overlay) {
-    await params.prepareToolAuthorityOverlay?.(overlay);
+function expectUnused(...functions: unknown[]) {
+  for (const fn of functions) {
+    expect(fn).not.toHaveBeenCalled();
   }
-  return { ok: true, queued: true, message: "Steering accepted." };
+}
+
+function steer(entry: Pick<ReturnType<typeof createRunner>["runPrompt"], "steer">) {
+  if (!entry.steer) {
+    throw new Error("owned Talk runner did not expose steering");
+  }
+  return track(entry.steer({ prompt: "latest task" }));
+}
+
+function mockConsult(run: (params: ConsultParams) => Promise<void>) {
+  mocks.consultRealtimeVoiceAgent.mockImplementationOnce(async (params: ConsultParams) => {
+    await run(params);
+    return { text: "done" };
+  });
+}
+
+async function projectSteering(params: ControlParams) {
+  const actual = await vi.importActual<typeof import("../../talk/agent-run-control.js")>(
+    "../../talk/agent-run-control.js",
+  );
+  return await actual.controlTalkAgentRun(params);
 }
 
 function pendingBackend(
@@ -115,22 +151,25 @@ function pendingBackend(
     published.resolve();
     await finish.promise;
     clearActiveEmbeddedRun("session-talk", handle, "agent:researcher:talk");
-    return { payloads: [] };
+    return {
+      payloads: [],
+      meta: { durationMs: 0, terminalReply: { disposition: "visible", text: "done" } },
+    };
   });
   return { finish, published };
 }
 
-function withBackendAuthority<T>(
+function publishBackend(
+  handle: ReturnType<typeof createEmbeddedRunHandle>,
   operationalRunInstance: OperationalRunInstanceRef,
   project: (overlay: ReplyToolAuthorityOverlay) => string,
-  source: "reply" | "attempt",
-  assertActive: () => void,
-  run: (operation: NonNullable<ReturnType<typeof getCurrentSessionControllerOwner>>) => T,
+  source: "reply" | "attempt" = "attempt",
+  assertActive = () => {},
 ) {
   return withGatewayToolCallerIdentity(
     {
-      agentId: "researcher",
-      sessionKey: "agent:researcher:talk",
+      agentId,
+      sessionKey,
       operationalRunInstance,
       embeddedRunToolAuthorityBinding: () => ({
         acceptsRequesterOrigin: () => false,
@@ -146,27 +185,24 @@ function withBackendAuthority<T>(
       if (!operation) {
         throw new Error("Talk consult has no controller-owned turn");
       }
-      return run(operation);
+      const attachment = attachActiveEmbeddedRun(
+        sessionId,
+        handle,
+        sessionKey,
+        undefined,
+        agentId,
+        operation,
+      );
+      return () =>
+        detachActiveEmbeddedRun(
+          sessionId,
+          handle,
+          sessionKey,
+          undefined,
+          "run_completed",
+          attachment,
+        );
     },
-  );
-}
-
-function publishBackend(
-  handle: ReturnType<typeof createEmbeddedRunHandle>,
-  instance: OperationalRunInstanceRef,
-  project: (overlay: ReplyToolAuthorityOverlay) => string,
-  source: "reply" | "attempt",
-  assertActive = () => {},
-) {
-  return withBackendAuthority(instance, project, source, assertActive, (operation) =>
-    setActiveEmbeddedRun(
-      "session-talk",
-      handle,
-      "agent:researcher:talk",
-      undefined,
-      "researcher",
-      operation,
-    ),
   );
 }
 
@@ -180,10 +216,6 @@ describe("Talk client agent consult admission", () => {
     embeddedRunsTesting.resetActiveEmbeddedRuns();
   });
 
-  it("does not advertise steering without a connection owner", () => {
-    expect(createRunner().runPrompt).not.toHaveProperty("steer");
-  });
-
   it.each(["success", "failure"] as const)(
     "keeps the released provider callback reusable after %s",
     async (outcome) => {
@@ -191,6 +223,7 @@ describe("Talk client agent consult admission", () => {
         mocks.consultRealtimeVoiceAgent.mockRejectedValueOnce(new Error("consult failed"));
       }
       const runner = createRunner();
+      expect(runner.runPrompt).not.toHaveProperty("steer");
       const first = runner.runPrompt({ prompt: "first task" });
       if (outcome === "failure") {
         await expect(first).rejects.toThrow("consult failed");
@@ -209,63 +242,76 @@ describe("Talk client agent consult admission", () => {
   );
 
   it.each(["runOwnedArgs", "runPrompt"] as const)(
-    "steers and claims only the exact registered consult owner through %s",
-    (entrypoint) =>
+    "steers and claims the registered owner through %s",
+    async (entrypoint) =>
       withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-        const core = gate();
-        const published = gate();
         const scope = {
           agentId: "researcher",
           sessionKey: "agent:researcher:talk",
           storePath: state.statePath("sessions.sqlite"),
         };
         const now = Date.now();
-        const priorInteractionAt = now - 61 * 60_000;
+        const staleAt = now - 61 * 60_000;
         await replaceSessionEntry(scope, {
           sessionId: "session-talk",
-          updatedAt: priorInteractionAt,
-          lastInteractionAt: priorInteractionAt,
+          updatedAt: staleAt,
+          lastInteractionAt: staleAt,
         });
-        rpcSourceTesting.clear();
-        const isRunCurrent = vi.fn((runId: string) => runId === "run-talk");
-        const operationalRunInstance = {
-          instanceId: `instance:${entrypoint}`,
-          runId: "run-talk",
-        };
-        mocks.createOperationalRunInstanceRef.mockReturnValueOnce(operationalRunInstance);
-        mocks.consultRealtimeVoiceAgent.mockImplementationOnce(async (params: ConsultParams) => {
+        mockConsult(async (params) => {
           await announce(params);
           await params.agentRuntime.runEmbeddedAgent({
             ...coreParams,
             sessionTarget: { ...scope, sessionId: "session-talk" },
           });
-          return { text: "done" };
         });
-        mocks.runEmbeddedAgentCore.mockImplementationOnce(async () => {
-          const handle = createEmbeddedRunHandle({ runId: "run-talk" });
-          await publishBackend(handle, operationalRunInstance, () => "authority", "attempt");
-          published.resolve();
-          await core.promise;
-          clearActiveEmbeddedRun("session-talk", handle, "agent:researcher:talk");
-          return { payloads: [] };
+        const entered = gate();
+        const publish = gate();
+        const ready = gate();
+        const assertCurrent = vi.fn();
+        let expectedOverlay: ReplyToolAuthorityOverlay | undefined;
+        const queueMessage = vi.fn(async () => {});
+        const project = vi.fn((_overlay: ReplyToolAuthorityOverlay) => "authority");
+        const client = sharingPolicyClient({
+          deviceId: "caller-device",
+          scopes: ["operator.admin"],
+        });
+        const authority = resolveTalkAgentConsultAuthority(client);
+        const handle = createEmbeddedRunHandle({
+          runId: "run-talk",
+          guarded: true,
+          toolAuthorityFingerprint: "authority",
+          queueMessage,
+        });
+        const { finish } = pendingBackend(entrypoint, handle, async (instance) => {
+          entered.resolve();
+          await publish.promise;
+          await publishBackend(
+            handle,
+            instance,
+            project,
+            entrypoint === "runPrompt" ? "reply" : "attempt",
+          );
         });
         const runner = createOwnedRunner({
+          authority,
           sessionTarget: { ...scope, canonicalKey: scope.sessionKey, assertCurrent: () => {} },
-          registerRun: vi.fn(async ({ runId }) => ({
-            release: vi.fn(),
-            isCurrent: () => isRunCurrent(runId),
-          })),
         });
-
-        const lifecycleRunner = runner[entrypoint];
-        if (entrypoint === "runPrompt") {
-          runner.runPrompt.adoptCompletionClaims();
-        }
-        const run =
+        const lifecycle = runner[entrypoint];
+        runner.runPrompt.adoptCompletionClaims();
+        const run = track(
           entrypoint === "runOwnedArgs"
-            ? runner.runOwnedArgs({ question: "first task" }, new AbortController().signal)
-            : runner.runPrompt({ prompt: "first task" });
-        mocks.controlRealtimeVoiceAgentRun.mockImplementationOnce(async (params: ControlParams) => {
+            ? runner.runOwnedArgs(
+                { question: "first task" },
+                new AbortController().signal,
+                () => ready.promise,
+                assertCurrent,
+              )
+            : runner.runPrompt({ prompt: "first task" }),
+        );
+        mocks.controlTalkAgentRun.mockImplementationOnce(async (params: ControlParams) => {
+          expectedOverlay = params.getToolAuthorityOverlayAsync
+            ? await params.getToolAuthorityOverlayAsync()
+            : params.getToolAuthorityOverlay?.();
           const recorder = params.createUserTurnTranscriptRecorder?.(params.text);
           if (entrypoint === "runPrompt") {
             expect(recorder).toBeDefined();
@@ -273,43 +319,56 @@ describe("Talk client agent consult admission", () => {
           } else {
             expect(recorder).toBeUndefined();
           }
-          return { ok: true, queued: true, message: "Steering accepted." };
+          return await projectSteering(params);
         });
         const clock = vi.spyOn(Date, "now").mockReturnValue(now);
         try {
-          await awaitGateBeforeSettlement(published.promise, run, "Talk backend must register");
-          const steer = lifecycleRunner.steer;
-          if (!steer) {
-            throw new Error("owned Talk runner did not expose steering");
+          const steering = steer(lifecycle);
+          if (entrypoint === "runOwnedArgs") {
+            expectUnused(
+              assertCurrent,
+              mocks.consultRealtimeVoiceAgent,
+              mocks.prepareAgentRunAdmission,
+            );
+            ready.resolve();
           }
-          await steer({ prompt: "latest task" });
+          await awaitGateBeforeSettlement(entered.promise, run, "Talk backend must register");
+          await Promise.resolve();
+          expect(mocks.controlTalkAgentRun).not.toHaveBeenCalled();
+          publish.resolve();
+          await steering;
+          if (entrypoint === "runOwnedArgs") {
+            expect(assertCurrent).toHaveBeenCalledBefore(mocks.consultRealtimeVoiceAgent);
+          }
+          expect(mocks.prepareAgentRunAdmission).toHaveBeenCalledBefore(mocks.runEmbeddedAgentCore);
+          expect(mocks.runEmbeddedAgentCore).toHaveBeenCalledBefore(mocks.controlTalkAgentRun);
+          // Pure authority is rechecked at each boundary; delivery remains singular.
+          expect(expectedOverlay).toBeDefined();
+          expect(project).toHaveBeenCalled();
+          for (const [overlay] of project.mock.calls) {
+            // Direct controller turns intentionally suppress trace authority.
+            expect(overlay).toEqual({ ...expectedOverlay, traceAuthorized: false });
+          }
+          expect(queueMessage).toHaveBeenCalledOnce();
+          expect(mocks.controlTalkAgentRun).toHaveBeenCalledOnce();
+          expect(mocks.consultRealtimeVoiceAgent.mock.calls[0]?.[0]).toMatchObject({
+            senderIsOwner: true,
+            toolsAllow: undefined,
+          });
           expect(loadSessionEntry(scope)?.lastInteractionAt).toBe(
-            entrypoint === "runPrompt" ? now : priorInteractionAt,
+            entrypoint === "runPrompt" ? now : staleAt,
           );
-
-          expect(mocks.controlRealtimeVoiceAgentRun).toHaveBeenCalledWith(
-            expect.objectContaining({
-              sessionKey: "agent:researcher:talk",
-              runTarget: expect.objectContaining({
-                runId: "run-talk",
-                signal: expect.any(AbortSignal),
-                isCurrent: expect.any(Function),
-              }),
-              getToolAuthorityOverlay: expect.any(Function),
-              text: "latest task",
-              mode: "steer",
-            }),
-          );
-          core.resolve();
+          finish.resolve();
           await expect(run).resolves.toEqual({ text: "done" });
-          expectClaimOnce(lifecycleRunner.claimAppend);
+          expectClaimOnce(lifecycle.claimAppend);
           expect(rpcSourceTesting.has("run-talk")).toBe(false);
-          expect(isRunCurrent).toHaveBeenCalledWith("run-talk");
         } finally {
-          core.resolve();
+          ready.resolve();
+          publish.resolve();
+          finish.resolve();
           await run.catch(() => undefined);
           clock.mockRestore();
-          lifecycleRunner.claimFailureAppend();
+          lifecycle.claimFailureAppend();
         }
       }),
   );
@@ -331,6 +390,7 @@ describe("Talk client agent consult admission", () => {
         },
       });
       runner.runPrompt.adoptCompletionClaims();
+      finalizers.push(() => runner.runPrompt.claimFailureAppend());
       return {
         runId,
         storePath,
@@ -362,180 +422,105 @@ describe("Talk client agent consult admission", () => {
     mocks.runEmbeddedAgentCore.mockImplementation(async (params: typeof coreParams) => {
       const consult = consults.find((candidate) => candidate.runId === params.runId)!;
       const handle = createEmbeddedRunHandle({ runId: consult.runId });
-      await withBackendAuthority(
-        consult.instance,
-        () => consult.runId,
-        "attempt",
-        () => {},
-        async (operation) => {
-          const attachment = attachActiveEmbeddedRun(
-            "session-talk",
-            handle,
-            "agent:researcher:talk",
-            undefined,
-            "researcher",
-            operation,
-          );
-          consult.registered.resolve();
-          try {
-            await finish.promise;
-          } finally {
-            detachActiveEmbeddedRun(
-              "session-talk",
-              handle,
-              "agent:researcher:talk",
-              undefined,
-              "run_completed",
-              attachment,
-            );
-          }
-        },
-      );
-      return { payloads: [] };
-    });
-    const runs = consults.map(({ runner }) => runner.runPrompt({ prompt: "finish this task" }));
-    const completed = Promise.all(runs);
-    try {
-      await Promise.race([
-        Promise.all(consults.map(({ prepared }) => prepared.promise)),
-        completed,
-      ]);
-      publish.resolve();
-      await Promise.race([
-        Promise.all(consults.map(({ registered }) => registered.promise)),
-        completed,
-      ]);
-      finish.resolve();
-      await expect(completed).resolves.toEqual([{ text: "run-talk-a" }, { text: "run-talk-b" }]);
-      for (const { runner } of consults) {
-        expectClaimOnce(runner.runPrompt.claimAppend);
+      const detach = await publishBackend(handle, consult.instance, () => consult.runId);
+      consult.registered.resolve();
+      try {
+        await finish.promise;
+      } finally {
+        detach();
       }
-    } finally {
-      publish.resolve();
-      finish.resolve();
-      await Promise.allSettled(runs);
-      for (const { runner } of consults) {
-        runner.runPrompt.claimFailureAppend();
-      }
-    }
-  });
-
-  it("waits for backend publication and projects its registered caller authority", async () => {
-    const announced = gate();
-    const publish = gate();
-    rpcSourceTesting.clear();
-    const client = sharingPolicyClient({
-      deviceId: "caller-device",
-      scopes: ["operator.admin"],
+      return {
+        payloads: [],
+        meta: { durationMs: 0, terminalReply: { disposition: "visible", text: "done" } },
+      };
     });
-    const authority = resolveTalkAgentConsultAuthority(client.connect.scopes, client);
-    const handle = createEmbeddedRunHandle({ runId: "run-talk" });
-    const projectToolAuthority = vi.fn((_overlay: ReplyToolAuthorityOverlay) => "authority");
-    const { finish } = pendingBackend("publication", handle, async (instance) => {
-      announced.resolve();
-      await publish.promise;
-      await publishBackend(handle, instance, projectToolAuthority, "reply");
-    });
-    const { runner, run } = startOwnedConsult({ authority });
-    await announced.promise;
-    const steer = runner.runPrompt.steer;
-    if (!steer) {
-      throw new Error("owned Talk runner did not expose steering");
-    }
-    const steering = track(steer({ prompt: "latest task" }));
-
-    await Promise.resolve();
-    expect(mocks.controlRealtimeVoiceAgentRun).not.toHaveBeenCalled();
-    publish.resolve();
-    await steering;
-
-    const controlParams = mocks.controlRealtimeVoiceAgentRun.mock.calls[0]?.[0];
-    expect(controlParams).toMatchObject({
-      sessionKey: "agent:researcher:talk",
-      runTarget: expect.objectContaining({ runId: "run-talk" }),
-      getToolAuthorityOverlay: expect.any(Function),
-      text: "latest task",
-      mode: "steer",
-    });
-    const expectedOverlay = runner.getToolAuthorityOverlay(authority, "reply");
-    const capturedOverlay = controlParams?.getToolAuthorityOverlay?.();
-    expect(capturedOverlay).toEqual(expectedOverlay);
-    if (capturedOverlay) {
-      await controlParams?.prepareToolAuthorityOverlay?.(capturedOverlay);
-    }
-    expect(projectToolAuthority).toHaveBeenCalledWith(expectedOverlay);
-    finish.resolve();
-    await run;
-    expectClaimOnce(runner.runPrompt.claimAppend);
-    expect(rpcSourceTesting.has("run-talk")).toBe(false);
-    expect(mocks.consultRealtimeVoiceAgent).toHaveBeenCalledWith(
-      expect.objectContaining({ senderIsOwner: true }),
+    const runs = consults.map(({ runner }) =>
+      track(runner.runPrompt({ prompt: "finish this task" })),
     );
-    expect(mocks.consultRealtimeVoiceAgent.mock.calls[0]?.[0]?.toolsAllow).toBeUndefined();
+    const completed = Promise.all(runs);
+    await Promise.race([Promise.all(consults.map(({ prepared }) => prepared.promise)), completed]);
+    publish.resolve();
+    await Promise.race([
+      Promise.all(consults.map(({ registered }) => registered.promise)),
+      completed,
+    ]);
+    finish.resolve();
+    await expect(completed).resolves.toEqual([{ text: "run-talk-a" }, { text: "run-talk-b" }]);
+    for (const { runner } of consults) {
+      expectClaimOnce(runner.runPrompt.claimAppend);
+    }
   });
 
-  it("refreshes steering authority when the admitted run publishes a new attempt", async () => {
-    rpcSourceTesting.clear();
-    const firstHandle = createEmbeddedRunHandle({ runId: "run-talk" });
-    const secondHandle = createEmbeddedRunHandle({ runId: "run-talk" });
-    let firstLive = true;
-    const firstProject = vi.fn((_overlay: ReplyToolAuthorityOverlay) => {
-      if (!firstLive) {
-        throw new Error("first attempt expired");
-      }
-      return "first-authority";
-    });
-    const secondProject = vi.fn((_overlay: ReplyToolAuthorityOverlay) => "second-authority");
-    const { published } = pendingBackend("retry", secondHandle, async (instance) => {
-      await publishBackend(firstHandle, instance, firstProject, "attempt", () => {
-        if (!firstLive) {
+  it.each([false, true])(
+    "accepts a new attempt only within the same admission (foreign=%s)",
+    async (foreign) => {
+      const first = createEmbeddedRunHandle({
+        runId: "run-talk",
+        guarded: true,
+        toolAuthorityFingerprint: "first-authority",
+      });
+      const queueMessage = vi.fn(async () => {});
+      const next = createEmbeddedRunHandle({
+        runId: "run-talk",
+        guarded: true,
+        toolAuthorityFingerprint: "next-authority",
+        queueMessage,
+      });
+      let live = true;
+      const assertActive = () => {
+        if (!live) {
           throw new Error("first attempt expired");
         }
+      };
+      const firstProject = vi.fn((_overlay: ReplyToolAuthorityOverlay) => {
+        assertActive();
+        return "first-authority";
       });
-      await Promise.resolve();
-      firstLive = false;
-      clearActiveEmbeddedRun("session-talk", firstHandle, "agent:researcher:talk");
-      await publishBackend(secondHandle, instance, secondProject, "attempt");
-    });
-    mocks.controlRealtimeVoiceAgentRun.mockImplementationOnce(projectSteering);
-    const { runner } = startOwnedConsult();
-    await published.promise;
-
-    await expect(runner.runPrompt.steer?.({ prompt: "latest task" })).resolves.toEqual({
-      text: "",
-    });
-    expect(firstProject).not.toHaveBeenCalled();
-    expect(secondProject).toHaveBeenCalledOnce();
-  });
-
-  it("rejects steering when a replacement reuses the run id from another admission", async () => {
-    const outbound = vi.fn();
-    const replacementRun = { instanceId: "instance:replacement", runId: "run-talk" };
-    const firstHandle = createEmbeddedRunHandle({ runId: "run-talk" });
-    const secondHandle = createEmbeddedRunHandle({ runId: "run-talk" });
-    const ownerProject = (_overlay: ReplyToolAuthorityOverlay) => "owner-authority";
-    const replacementProject = vi.fn(
-      (_overlay: ReplyToolAuthorityOverlay) => "replacement-authority",
-    );
-    const { published } = pendingBackend("owner", secondHandle, async (instance) => {
-      await publishBackend(firstHandle, instance, ownerProject, "attempt");
-      clearActiveEmbeddedRun("session-talk", firstHandle, "agent:researcher:talk");
-      await publishBackend(secondHandle, replacementRun, replacementProject, "attempt");
-    });
-    mocks.controlRealtimeVoiceAgentRun.mockImplementationOnce(async (params) => {
-      params.getToolAuthorityOverlay?.();
-      outbound();
-      throw new Error("unexpected outbound enqueue");
-    });
-    const { runner } = startOwnedConsult();
-    await published.promise;
-
-    await expect(runner.runPrompt.steer?.({ prompt: "latest task" })).rejects.toThrow(
-      "backend is no longer current",
-    );
-    expect(replacementProject).not.toHaveBeenCalled();
-    expect(outbound).not.toHaveBeenCalled();
-  });
+      const nextProject = vi.fn((_overlay: ReplyToolAuthorityOverlay) => "next-authority");
+      const outbound = vi.fn();
+      let expectedOverlay: ReplyToolAuthorityOverlay | undefined;
+      const { published } = pendingBackend("owner", next, async (instance) => {
+        await publishBackend(first, instance, firstProject, "attempt", assertActive);
+        await Promise.resolve();
+        live = false;
+        clearActiveEmbeddedRun("session-talk", first, "agent:researcher:talk");
+        await publishBackend(
+          next,
+          foreign ? { instanceId: "instance:replacement", runId: "run-talk" } : instance,
+          nextProject,
+          "attempt",
+        );
+      });
+      mocks.controlTalkAgentRun.mockImplementationOnce(async (params) => {
+        expectedOverlay = params.getToolAuthorityOverlayAsync
+          ? await params.getToolAuthorityOverlayAsync()
+          : params.getToolAuthorityOverlay?.();
+        const result = await projectSteering(params);
+        outbound();
+        return result;
+      });
+      const { runner } = startOwnedConsult();
+      await published.promise;
+      const steering = steer(runner.runPrompt);
+      if (foreign) {
+        await expect(steering).rejects.toThrow("backend is no longer current");
+        expectUnused(nextProject, outbound, queueMessage);
+      } else {
+        await expect(steering).resolves.toEqual({ text: "" });
+        expect(queueMessage).toHaveBeenCalledOnce();
+        // The real controller rechecks pure authority at each admission boundary.
+        // Only the backend effect is once; every projection uses current request policy.
+        expect(expectedOverlay).toBeDefined();
+        expect(nextProject).toHaveBeenCalled();
+        for (const [overlay] of nextProject.mock.calls) {
+          // Direct controller turns intentionally suppress trace authority.
+          expect(overlay).toEqual({ ...expectedOverlay, traceAuthorized: false });
+        }
+        expect(outbound).toHaveBeenCalledOnce();
+      }
+      expect(firstProject).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["announcement", "admission"] as const)(
     "rejects a stale owner at %s without changing its replacement",
@@ -543,6 +528,8 @@ describe("Talk client agent consult admission", () => {
       const waiting = [gate(), gate()];
       const release = [gate(), gate()];
       const registerRun = vi.fn(async () => ({ release: vi.fn(), isCurrent: () => true }));
+      let expectedOverlay: ReplyToolAuthorityOverlay | undefined;
+      const queueMessage = vi.fn(async () => {});
       const project = vi.fn((_overlay: ReplyToolAuthorityOverlay) => "current-authority");
       let invocation = 0;
       mocks.consultRealtimeVoiceAgent.mockImplementation(async (params: ConsultParams) => {
@@ -559,17 +546,19 @@ describe("Talk client agent consult admission", () => {
         await params.agentRuntime.runEmbeddedAgent(coreParams);
         return { text: "done" };
       });
-      const currentRun = { instanceId: "instance:current", runId: "run-talk" };
       let published: Promise<void> | undefined;
       if (phase === "announcement") {
         rpcSourceTesting.clear();
-        const handle = createEmbeddedRunHandle({ runId: "run-talk" });
+        const handle = createEmbeddedRunHandle({
+          runId: "run-talk",
+          guarded: true,
+          toolAuthorityFingerprint: "current-authority",
+          queueMessage,
+        });
         published = pendingBackend("current-owner", handle, async (instance) => {
           await publishBackend(handle, instance, project, "attempt");
         }).published.promise;
-        mocks.controlRealtimeVoiceAgentRun.mockImplementationOnce(projectSteering);
-      } else {
-        mocks.createOperationalRunInstanceRef.mockReturnValueOnce(currentRun);
+        mocks.controlTalkAgentRun.mockImplementationOnce(projectSteering);
       }
       const { runner, run: first } = startOwnedConsult({ registerRun });
       await waiting[0]!.promise;
@@ -580,21 +569,25 @@ describe("Talk client agent consult admission", () => {
       release[0]!.resolve();
       await expect(first).rejects.toThrow("admission is no longer current");
       if (phase === "admission") {
-        expect(mocks.createOperationalRunInstanceRef).not.toHaveBeenCalled();
-        expect(mocks.prepareAgentRunAdmission).not.toHaveBeenCalled();
+        expectUnused(mocks.createOperationalRunInstanceRef, mocks.prepareAgentRunAdmission);
         release[1]!.resolve();
         await expect(second).resolves.toEqual({ text: "done" });
         expect(mocks.prepareAgentRunAdmission).toHaveBeenCalledOnce();
-        expect(mocks.prepareAgentRunAdmission).toHaveBeenCalledWith(
-          expect.objectContaining({ operationalRunInstance: currentRun }),
-        );
         expect(runner.runPrompt.claimFailureAppend()).toBe(true);
       } else {
+        expectedOverlay = await runner.getToolAuthorityOverlay(undefined, "reply");
         await expect(runner.runPrompt.steer?.({ prompt: "latest task" })).resolves.toEqual({
           text: "",
         });
         expect(registerRun).toHaveBeenCalledOnce();
-        expect(project).toHaveBeenCalledOnce();
+        expect(expectedOverlay).toBeDefined();
+        expect(project).toHaveBeenCalled();
+        for (const [overlay] of project.mock.calls) {
+          // Direct controller turns intentionally suppress trace authority.
+          expect(overlay).toEqual({ ...expectedOverlay, traceAuthorized: false });
+        }
+        expect(queueMessage).toHaveBeenCalledOnce();
+        expect(mocks.controlTalkAgentRun).toHaveBeenCalledOnce();
       }
     },
   );
@@ -618,9 +611,7 @@ describe("Talk client agent consult admission", () => {
       }
       return { text: "done" };
     });
-    const runnerOptions = {
-      ownerConnId: "connection-owner",
-    };
+    const runnerOptions = { ownerConnId: "connection-owner" };
     const staleRunner = createRunner(undefined, undefined, runnerOptions);
     const currentRunner = createRunner(undefined, undefined, runnerOptions);
     let staleCurrent = true;
@@ -649,48 +640,6 @@ describe("Talk client agent consult admission", () => {
     await expect(currentRun).resolves.toEqual({ text: "done" });
   });
 
-  it("installs steering ownership before readiness and delays backend admission", async () => {
-    const ready = gate();
-    rpcSourceTesting.clear();
-    const handle = createEmbeddedRunHandle({ runId: "run-talk" });
-    const { finish } = pendingBackend("readiness", handle, async (instance) => {
-      const project = (_overlay: ReplyToolAuthorityOverlay) => "authority";
-      await publishBackend(handle, instance, project, "attempt");
-    });
-    const runner = createOwnedRunner();
-    const readiness = vi.fn(() => ready.promise);
-    const assertCurrent = vi.fn();
-    const run = track(
-      runner.runOwnedArgs(
-        { question: "first task" },
-        new AbortController().signal,
-        readiness,
-        assertCurrent,
-      ),
-    );
-    const steer = runner.runOwnedArgs.steer;
-    if (!steer) {
-      throw new Error("owned Talk runner did not expose steering");
-    }
-    const steering = track(steer({ prompt: "latest task" }));
-
-    expect(readiness).toHaveBeenCalledOnce();
-    expect(assertCurrent).not.toHaveBeenCalled();
-    expect(mocks.consultRealtimeVoiceAgent).not.toHaveBeenCalled();
-    expect(mocks.prepareAgentRunAdmission).not.toHaveBeenCalled();
-    await Promise.resolve();
-    expect(mocks.controlRealtimeVoiceAgentRun).not.toHaveBeenCalled();
-    ready.resolve();
-    await steering;
-    expect(assertCurrent).toHaveBeenCalledBefore(mocks.consultRealtimeVoiceAgent);
-    expect(mocks.prepareAgentRunAdmission).toHaveBeenCalledBefore(mocks.runEmbeddedAgentCore);
-    expect(mocks.runEmbeddedAgentCore).toHaveBeenCalledBefore(mocks.controlRealtimeVoiceAgentRun);
-    expect(mocks.consultRealtimeVoiceAgent).toHaveBeenCalledOnce();
-    expect(mocks.controlRealtimeVoiceAgentRun).toHaveBeenCalledOnce();
-    finish.resolve();
-    await expect(run).resolves.toEqual({ text: "done" });
-  });
-
   it.each(["state-switch", "file-replaced"] as const)(
     "keeps browser consult on its published physical source (%s)",
     async (change) => {
@@ -713,25 +662,21 @@ describe("Talk client agent consult admission", () => {
         }
         const ready = gate();
         let published = false;
-        const sourceOwner = {
+        const runner = createConsultRunner({
+          registerRun: undefined,
           getVoiceSessionSource: () => {
             if (!published) {
               throw new Error("Browser source has not been published");
             }
             return source;
           },
-        };
-        const runner = createConsultRunner({
-          registerRun: undefined,
-          ...sourceOwner,
         });
-        mocks.consultRealtimeVoiceAgent.mockImplementationOnce(async (params: ConsultParams) => {
+        mockConsult(async (params) => {
           if (change === "state-switch") {
             setTestEnvValue("OPENCLAW_STATE_DIR", otherState);
           }
           await announce(params, 1);
           await params.agentRuntime.runEmbeddedAgent(coreParams);
-          return { text: "done" };
         });
         const running = runner.runOwnedArgs(
           { question: "Use this browser's store" },
@@ -749,8 +694,7 @@ describe("Talk client agent consult admission", () => {
           ready.resolve();
           if (change === "file-replaced") {
             await expect(running).rejects.toThrow();
-            expect(mocks.consultRealtimeVoiceAgent).not.toHaveBeenCalled();
-            expect(mocks.runEmbeddedAgentCore).not.toHaveBeenCalled();
+            expectUnused(mocks.consultRealtimeVoiceAgent, mocks.runEmbeddedAgentCore);
           } else {
             await expect(running).resolves.toEqual({ text: "done" });
             expect(

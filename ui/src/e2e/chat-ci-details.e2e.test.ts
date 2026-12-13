@@ -1,5 +1,3 @@
-import path from "node:path";
-import { withTimeout } from "@openclaw/fs-safe/advanced";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import {
@@ -7,19 +5,18 @@ import {
   type ControlUiSessionPullRequest,
   type ControlUiSessionPullRequestCheck,
   type ControlUiSessionPullRequestCheckDetails,
+  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
 } from "../../../src/gateway/control-ui-contract.js";
 import type { CronJob } from "../api/types.ts";
 import { ciAutomationJobSpec, type CiAutomationOption } from "../lib/session-pr-automation-spec.ts";
-import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../lib/session-pull-requests.ts";
-import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { cronListResponseFixture } from "../test-helpers/cron.ts";
 import {
-  openChatDetails,
   openDetailsPullRequests,
   openDesktopPullRequestPage,
 } from "./chat-details.test-support.ts";
 import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
+import { polledCount, polledVisible } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const DETAILS_METHOD = "controlUi.sessionPullRequests.checks";
@@ -216,16 +213,14 @@ async function setup(
     },
   });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, automationSessionKey));
-  await openChatDetails(page);
   if (options.defer) {
     await gateway.deferNext(DETAILS_METHOD);
   }
-  const sessionKey = await waitForWatchedSessionKey(gateway);
+  const sessionKey = await waitForWatchedSessionKey(gateway, automationSessionKey);
   async function publish(next: ControlUiSessionPullRequest = pullRequest) {
     await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
       sessions: { [sessionKey]: { pullRequests: [next], rateLimited: false, status: "ready" } },
     });
-    await page.locator(".chat-pr__actions-trigger, .chat-pr-mobile__row").first().waitFor();
   }
   await publish(
     options.mode === "failed"
@@ -235,6 +230,8 @@ async function setup(
         }
       : pullRequest,
   );
+  await openDetailsPullRequests(page);
+  await page.locator(".chat-pr__actions-trigger, .chat-pr-mobile__row").first().waitFor();
   expect(await gateway.getRequests(DETAILS_METHOD)).toHaveLength(0);
   return { page, gateway, sessionKey, publish };
 }
@@ -355,55 +352,59 @@ suite.define(() => {
     const unselected = page
       .locator(".chat-pr")
       .filter({ has: page.locator(`a.chat-pr__link[href="${other.url}"]`) });
-    try {
-      await openDesktopPullRequestPage(unselected, "monitoring");
-    } catch (error) {
-      await withTimeout(
-        page.evaluate(
-          ([selectedUrl, otherUrl]) => {
-            const findRow = (url: string) =>
-              [...document.querySelectorAll(".chat-pr")].find(
-                (row) => row.querySelector<HTMLAnchorElement>("a.chat-pr__link")?.href === url,
-              );
-            const selectedRow = findRow(selectedUrl);
-            const otherRow = findRow(otherUrl);
-            const selectedMenu = selectedRow?.querySelector<HTMLElement>(".chat-pr-menu");
-            const otherMenu = otherRow?.querySelector<HTMLElement>(".chat-pr-menu");
-            const selectedTrigger = selectedRow?.querySelector(".chat-pr__actions-trigger");
-            const otherTrigger = otherRow?.querySelector(".chat-pr__actions-trigger");
-            const visible = (element: Element | null | undefined) =>
-              element?.checkVisibility({ visibilityProperty: true }) ?? false;
-            return {
-              selectedMenuOpen: selectedMenu?.matches(":popover-open") ?? false,
-              selectedTriggerExpanded: selectedTrigger?.getAttribute("aria-expanded") === "true",
-              selectedMenuFocused: selectedMenu?.contains(document.activeElement) ?? false,
-              otherMenuPresent: Boolean(otherMenu),
-              otherMenuOpen: otherMenu?.matches(":popover-open") ?? false,
-              otherMenuInert: otherMenu?.inert ?? null,
-              otherTriggerExpanded: otherTrigger?.getAttribute("aria-expanded") === "true",
-              otherTriggerFocused: document.activeElement === otherTrigger,
-              otherMenuFocused: otherMenu?.contains(document.activeElement) ?? false,
-              otherBackVisible: visible(otherMenu?.querySelector('[data-value="back"]')),
-              otherMonitoringEntryVisible: visible(
-                otherMenu?.querySelector('[data-value="monitoring"]'),
-              ),
-              otherVisiblePages: [
-                ...(otherMenu?.querySelectorAll(".chat-pr-menu__page") ?? []),
-              ].filter(visible).length,
-            };
-          },
-          [pullRequest.url, other.url] as const,
-        ),
-        1_000,
-      )
-        .then((facts) => recordControlUiE2eFailureFacts(page, facts))
-        .catch(() => undefined);
-      throw error;
-    }
+    await openDesktopPullRequestPage(unselected, "monitoring");
     const otherToggle = unselected.getByRole("switch", { name: "Auto-merge when ready" });
     await expect.poll(() => otherToggle.isEnabled()).toBe(true);
     expect(await otherToggle.isChecked()).toBe(false);
     expect(await gateway.getRequests("cron.add")).toHaveLength(1);
+  });
+
+  it("shimmers a held CI monitoring read until the empty inventory is ready", async () => {
+    const { page, gateway, sessionKey } = await setup();
+    const match = { sessionKey, compact: false };
+    await gateway.deferNext("cron.list", match);
+    const row = page.locator(".chat-pr").filter({
+      has: page.locator(`a.chat-pr__link[href="${pullRequest.url}"]`),
+    });
+    const menu = await openDesktopPullRequestPage(row, "monitoring");
+    await gateway.waitForRequest("cron.list", { match });
+
+    const monitoring = menu.locator("openclaw-chat-ci-automation");
+    const loading = monitoring.getByRole("status").filter({ hasText: /^Loading…$/ });
+    const switches = monitoring.getByRole("switch");
+    const shimmering = monitoring.locator(".chat-ci__automation-label.text-shimmer");
+    const rows = monitoring.locator(".chat-ci__automation-option--menu");
+    const bounds = () =>
+      rows.evaluateAll((items) =>
+        items.map((item) => {
+          const { x, y, width, height } = item.getBoundingClientRect();
+          return [x, y, width, height];
+        }),
+      );
+    await expect
+      .poll(() => switches.evaluateAll((items) => items.map((item) => item.matches(":disabled"))))
+      .toEqual([true, true, true]);
+    await loading.waitFor({ state: "attached" });
+    await polledCount(shimmering).toBe(3);
+    expect(await monitoring.locator('fieldset[aria-busy="true"]').count()).toBe(1);
+    expect(await monitoring.locator(".chat-ci__automation-status").count()).toBe(0);
+    const reading = await bounds();
+
+    await gateway.resolveDeferred("cron.list", undefined, { match });
+    await loading.waitFor({ state: "detached" });
+    await polledCount(shimmering).toBe(0);
+    await expect
+      .poll(() =>
+        switches.evaluateAll((items) =>
+          items.map((item) => item.matches(":enabled:not(:checked)")),
+        ),
+      )
+      .toEqual([true, true, true]);
+    expect(await bounds()).toEqual(reading);
+    expect(await monitoring.locator("fieldset[aria-busy]").count()).toBe(0);
+    expect(await gateway.getRequests("cron.list", match)).toHaveLength(1);
+    expect(await gateway.getRequests("cron.add")).toHaveLength(0);
+    expect(await gateway.getRequests("cron.update")).toHaveLength(0);
   });
 
   it("shows stored automation state without checks and enforces read-only access", async () => {
@@ -413,6 +414,7 @@ suite.define(() => {
     });
     await publish({ ...pullRequest, checks: undefined });
     await openDesktopPullRequestPage(page.locator(".chat-pr").first(), "monitoring");
+    await page.getByText("You need admin access to change automations.", { exact: true }).waitFor();
     const autoMerge = page.getByRole("switch", { name: "Auto-merge when ready" });
     await expect.poll(() => autoMerge.isChecked()).toBe(true);
     expect(await autoMerge.isDisabled()).toBe(true);
@@ -441,10 +443,60 @@ suite.define(() => {
     };
     await gateway.setMethodResponse(DETAILS_METHOD, replacement);
     await publish({ ...pullRequest, headSha: replacement.headSha });
+    await gateway.waitForRequest(DETAILS_METHOD, { match: { headSha: replacement.headSha } });
     await gateway.resolveDeferred(DETAILS_METHOD, detailFixture());
     await page.getByText("New commit build", { exact: true }).waitFor();
     expect(await page.getByText("Tests — Linux", { exact: true }).count()).toBe(0);
   });
+
+  it.each([390, 1180])(
+    "scrolls to the last skipped check from inside the list at %i px",
+    async (width) => {
+      const { page } = await setup({ width, height: 844 });
+      let surface: Locator;
+      if (width < 900) {
+        const collection = await openDetailsPullRequests(page);
+        await collection.locator(".chat-pr-mobile__row").click();
+        await page.getByRole("button", { name: "Checks", exact: true }).click();
+        surface = page.locator(
+          '.chat-mobile-details-page[data-details-page="pull-request-checks"]',
+        );
+      } else {
+        surface = await openDesktopPullRequestPage(page.locator(".chat-pr").first(), "checks");
+      }
+      const jobs = surface.locator(".chat-ci__jobs");
+      const skipped = jobs.locator(".chat-ci__skipped > summary");
+      const last = jobs.locator(".chat-ci__job-summary", { hasText: "Optional platform check 17" });
+      await expect.poll(() => skipped.textContent()).toContain("17 skipped");
+      const isHitTarget = (control: Locator) =>
+        control.evaluate((element) => {
+          const bounds = element.getBoundingClientRect();
+          return element.contains(
+            document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2),
+          );
+        });
+      const scrollJobs = async () => {
+        const list = (await jobs.boundingBox())!;
+        const clip = (await surface.boundingBox())!;
+        const top = Math.max(list.y, clip.y);
+        const bottom = Math.min(list.y + list.height, clip.y + clip.height);
+        await page.mouse.move(list.x + list.width / 2, (top + bottom) / 2);
+        await page.mouse.wheel(0, 1200);
+      };
+      await scrollJobs();
+      await expect.poll(() => isHitTarget(skipped)).toBe(true);
+      await skipped.click();
+      const scroller = width < 900 ? surface.locator(".chat-mobile-details-page__body") : surface;
+      const before = await scroller.evaluate((element) => element.scrollTop);
+      await scrollJobs();
+      await expect
+        .poll(() => scroller.evaluate((element) => element.scrollTop))
+        .toBeGreaterThan(before);
+      await expect.poll(() => isHitTarget(last)).toBe(true);
+      await last.click();
+      await expect.poll(() => last.locator("..").getAttribute("open")).toBe("");
+    },
+  );
 
   it.each([
     { label: "desktop", width: 1180, height: 960, mode: "running" as const },
@@ -464,18 +516,17 @@ suite.define(() => {
       await collection.locator(".chat-pr-mobile__row").click();
       await page.locator(".chat-pr-mobile__metadata").waitFor();
       expect(await gateway.getRequests(DETAILS_METHOD)).toHaveLength(0);
-      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-        await page.screenshot({
-          path: path.join(suite.artifactDir, `${width}-pr-detail.png`),
-          animations: "disabled",
-        });
-      }
       await page.getByRole("button", { name: "Checks", exact: true }).click();
       menu = page.locator('.chat-mobile-details-page[data-details-page="pull-request-checks"]');
     } else {
       menu = await openDesktopPullRequestPage(page.locator(".chat-pr").first(), "checks");
     }
     await expandLinuxJob(page);
+    if (mode === "running") {
+      expect(
+        await menu.locator('.chat-ci__status[data-state="running"] .btn__spinner').count(),
+      ).toBeGreaterThan(0);
+    }
     // Step text can appear before Floating UI finishes positioning the expanded popup.
     await expect
       .poll(() =>
@@ -498,15 +549,9 @@ suite.define(() => {
     const linuxJob = menu.locator('.chat-ci__job[data-check-id="11"]');
     const jobLink = linuxJob.locator(".chat-ci__job-link");
     await jobLink.click({ trial: true });
-    if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-      await page.screenshot({
-        path: path.join(suite.artifactDir, `${width}-expanded-checks.png`),
-        animations: "disabled",
-      });
-    }
     // Focus inside the active page so Escape exercises the nested menu owner.
     await jobLink.focus();
-    await expect.poll(() => page.locator("openclaw-tooltip[open]").count()).toBe(0);
+    await polledCount(page.locator("openclaw-tooltip[open]")).toBe(0);
     if (mobile) {
       await page
         .locator(".chat-mobile-host__header")
@@ -558,12 +603,6 @@ suite.define(() => {
       await gateway.resolveDeferred("cron.update", disabledFix);
       await expect.poll(() => autoFix.isEnabled()).toBe(true);
       expect(await autoFix.isChecked()).toBe(false);
-      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-        await page.screenshot({
-          path: path.join(suite.artifactDir, `${width}-ci-monitoring.png`),
-          animations: "disabled",
-        });
-      }
       await page
         .locator(".chat-mobile-host__header")
         .getByRole("button", { name: "Back", exact: true })
@@ -572,10 +611,10 @@ suite.define(() => {
       expect(await monitoring.isVisible()).toBe(false);
     } else {
       await page.keyboard.press("Escape");
-      await expect.poll(() => menu.locator(".chat-pr-menu__page:visible").count()).toBe(0);
+      await polledCount(menu.locator(".chat-pr-menu__page:visible")).toBe(0);
       expect(await menu.isVisible()).toBe(true);
       await page.keyboard.press("Escape");
-      await expect.poll(() => menu.isVisible()).toBe(false);
+      await polledVisible(menu).toBe(false);
       expect(await page.locator('.chat-details[role="dialog"]').isVisible()).toBe(true);
     }
   });

@@ -4,6 +4,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { toErrorObject } from "../../infra/errors.js";
+import {
+  classifyReplyTurnObjectOwner,
+  isCurrentReplyTurnObjectOwner,
+  runWithTurnObjectCensus,
+} from "../../infra/turn-object-census.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -104,7 +109,50 @@ export class AcpSessionManager {
         );
         return { isCurrent: ownership.isCurrent, release: ownership.release };
       },
-      forceDiscardSessionRuntime: (params) => this.#forceDiscardSessionRuntime(params),
+      /** Evicts only the captured runtime generation; old handles close in the background. */
+      forceDiscardSessionRuntime: async (params) => {
+        params.assertCurrent?.();
+        if (params.isCurrent && !params.isCurrent()) {
+          throw createSupersededActorError(params.sessionKey);
+        }
+        const target = resolveAcpSessionTarget(params);
+        const { sessionKey } = target;
+        const actorKey = acpSessionActorKey(target);
+        this.actorQueue.rotate(actorKey);
+        const activeTurn = this.activeTurnBySession.get(actorKey);
+        if (activeTurn) {
+          activeTurn.abortController.abort();
+          if (this.activeTurnBySession.get(actorKey) === activeTurn) {
+            this.activeTurnBySession.delete(actorKey);
+          }
+        }
+        const cached = this.runtimeHandles.take(target);
+        const closeTargets = [
+          ...(activeTurn ? [{ runtime: activeTurn.runtime, handle: activeTurn.handle }] : []),
+          ...(cached &&
+          (!activeTurn || !this.runtimeHandles.handlesMatch(cached.handle, activeTurn.handle))
+            ? [{ runtime: cached.runtime, handle: cached.handle }]
+            : []),
+        ];
+        void Promise.allSettled(
+          closeTargets.map(async ({ runtime, handle }) => {
+            await runtime.close({
+              handle,
+              reason: params.reason,
+              discardPersistentState: true,
+            });
+          }),
+        ).then((outcomes) => {
+          const failed = outcomes.find(
+            (outcome): outcome is PromiseRejectedResult => outcome.status === "rejected",
+          );
+          if (failed) {
+            logVerbose(
+              `acp-manager: force-discard runtime close failed for ${sessionKey}: ${String(failed.reason)}`,
+            );
+          }
+        });
+      },
     });
     registerAcpSessionManagerDisposer(this, async (reason) => {
       this.lifecycle.abort();
@@ -354,6 +402,7 @@ export class AcpSessionManager {
     });
     const inheritedClaim = getCurrentSessionControllerClaim();
     const inheritedOperation = getCurrentSessionControllerOwner();
+    const enteredFromReply = isCurrentReplyTurnObjectOwner(inheritedOperation);
     const actor = this.actorQueue.capture(acpSessionActorKey(target));
     const assertCurrent = () => {
       if (!actor.isCurrent()) {
@@ -414,32 +463,51 @@ export class AcpSessionManager {
             }
           },
         },
-        async (_operation, turnSignal) => {
+        async (operation, turnSignal) => {
+          const trigger =
+            input.provenance === "human"
+              ? "chat"
+              : input.provenance === "agent"
+                ? "subagent"
+                : "other";
+          if (operation !== inheritedOperation || enteredFromReply) {
+            classifyReplyTurnObjectOwner(operation, "acp", trigger);
+          }
           producer.retainCleanupForSources(getCurrentSessionControllerClaim()?.inputs ?? []);
           try {
             await this.withSessionActor(
               target,
               async (isCurrentActor) => {
                 started = true;
-                await runManagerTurn({
-                  input: { ...input, signal: turnSignal },
-                  ...target,
-                  runtimeHandles: this.runtimeHandles,
-                  activeTurnBySession: this.activeTurnBySession,
-                  resolveSession: this.resolveSessionAsync.bind(this),
-                  prepareSessionControlRead: this.deps.prepareSessionControlRead,
-                  ensureRuntimeHandle: this.ensureRuntimeHandle.bind(this),
-                  setSessionState: this.setSessionState.bind(this),
-                  recordTurnCompletion: this.recordTurnCompletion.bind(this),
-                  reconcileRuntimeSessionIdentifiers:
-                    this.reconcileRuntimeSessionIdentifiers.bind(this),
-                  writeSessionMeta: this.writeSessionMeta.bind(this),
-                  isCurrentActor,
-                  producer,
-                  ownsTurnTerminal:
-                    getCurrentSessionControllerClaim() !== inheritedClaim ||
-                    (_operation !== undefined && _operation !== inheritedOperation),
-                });
+                const turnInput = { ...input, signal: turnSignal };
+                const runTurn = () =>
+                  runManagerTurn({
+                    input: turnInput,
+                    ...target,
+                    runtimeHandles: this.runtimeHandles,
+                    activeTurnBySession: this.activeTurnBySession,
+                    resolveSession: this.resolveSessionAsync.bind(this),
+                    prepareSessionControlRead: this.deps.prepareSessionControlRead,
+                    ensureRuntimeHandle: this.ensureRuntimeHandle.bind(this),
+                    setSessionState: this.setSessionState.bind(this),
+                    recordTurnCompletion: this.recordTurnCompletion.bind(this),
+                    reconcileRuntimeSessionIdentifiers:
+                      this.reconcileRuntimeSessionIdentifiers.bind(this),
+                    writeSessionMeta: this.writeSessionMeta.bind(this),
+                    isCurrentActor,
+                    producer,
+                    ownsTurnTerminal:
+                      getCurrentSessionControllerClaim() !== inheritedClaim ||
+                      (operation !== undefined && operation !== inheritedOperation),
+                  });
+                await runWithTurnObjectCensus(
+                  "acp",
+                  trigger,
+                  turnInput,
+                  runTurn,
+                  () => "ok",
+                  turnSignal,
+                );
               },
               turnSignal,
             );
@@ -480,58 +548,6 @@ export class AcpSessionManager {
       ensureRuntimeHandle: this.ensureRuntimeHandle.bind(this),
       runtimeHandles: this.runtimeHandles,
       setSessionState: this.setSessionState.bind(this),
-    });
-  }
-
-  /** Evicts only the captured runtime generation; old handles close in the background. */
-  async #forceDiscardSessionRuntime(params: {
-    cfg: OpenClawConfig;
-    sessionKey: string;
-    agentId?: string;
-    reason: string;
-    isCurrent?: () => boolean;
-    assertCurrent?: () => void;
-  }): Promise<void> {
-    params.assertCurrent?.();
-    if (params.isCurrent && !params.isCurrent()) {
-      throw createSupersededActorError(params.sessionKey);
-    }
-    const target = resolveAcpSessionTarget(params);
-    const { sessionKey } = target;
-    const actorKey = acpSessionActorKey(target);
-    this.actorQueue.rotate(actorKey);
-    const activeTurn = this.activeTurnBySession.get(actorKey);
-    if (activeTurn) {
-      activeTurn.abortController.abort();
-      if (this.activeTurnBySession.get(actorKey) === activeTurn) {
-        this.activeTurnBySession.delete(actorKey);
-      }
-    }
-    const cached = this.runtimeHandles.take(target);
-    const closeTargets = [
-      ...(activeTurn ? [{ runtime: activeTurn.runtime, handle: activeTurn.handle }] : []),
-      ...(cached &&
-      (!activeTurn || !this.runtimeHandles.handlesMatch(cached.handle, activeTurn.handle))
-        ? [{ runtime: cached.runtime, handle: cached.handle }]
-        : []),
-    ];
-    void Promise.allSettled(
-      closeTargets.map(async ({ runtime, handle }) => {
-        await runtime.close({
-          handle,
-          reason: params.reason,
-          discardPersistentState: true,
-        });
-      }),
-    ).then((outcomes) => {
-      const failed = outcomes.find(
-        (outcome): outcome is PromiseRejectedResult => outcome.status === "rejected",
-      );
-      if (failed) {
-        logVerbose(
-          `acp-manager: force-discard runtime close failed for ${sessionKey}: ${String(failed.reason)}`,
-        );
-      }
     });
   }
 

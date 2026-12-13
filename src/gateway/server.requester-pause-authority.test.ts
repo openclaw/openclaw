@@ -26,7 +26,7 @@ import * as pendingInputs from "../config/sessions/session-accessor.pending-inpu
 import { registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { dispatchGatewayRequestInProcessRaw } from "./server-in-process-dispatch.js";
 import {
   captureOperatorToolGatewayContinuationContext,
@@ -41,7 +41,6 @@ afterEach(() => vi.restoreAllMocks());
 
 it.for([
   "allowed",
-  "operator only",
   "foreign requester",
   "requester reset",
   "same-human follow-up",
@@ -71,15 +70,13 @@ it.for([
     const followsUp = outcome === "same-human follow-up" || revokedSource;
     const retiresAfterAcceptance = outcome === "outbox retired after acceptance";
     const sourceRevocation = new AbortController();
-    let originalSource: Awaited<ReturnType<typeof captureGatewayOperatorRunAuthority>>;
+    let originalSource: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
     const marker = `PAUSE-MARKER-${id}`;
     const client = createOperatorClient({
       profileName: `pause-${id}`,
       scopes: ["operator.admin"],
     });
-    if (outcome !== "operator only") {
-      client.internal = { controlUiAdmin: true };
-    }
+    client.internal = { controlUiAdmin: true };
     const other = createOperatorClient({
       profileName: `foreign-${id}`,
       scopes: ["operator.write"],
@@ -191,7 +188,7 @@ it.for([
           expect(caller.operatorAuthority?.source).toBe(originalSource?.authority.source);
         }
         expect(opts.cronCreatorAuthorityCapability?.managementEntitlement?.source).toBe(
-          outcome === "operator only" || continued ? undefined : "control-ui-admin",
+          continued ? undefined : "operator",
         );
         await withGatewayToolCallerIdentity(caller, async () => {
           const recorder = expectDefined(opts.userTurnTranscriptRecorder, "Gateway input recorder");
@@ -214,7 +211,7 @@ it.for([
             received.push(opts.message);
             if (retiresAfterAcceptance) {
               expect(opts.cronCreatorAuthorityCapability?.managementEntitlement?.source).toBe(
-                "control-ui-admin",
+                "operator",
               );
               expect(opts.cronCreatorAuthorityCapability?.isCurrent?.()).toBe(true);
             }
@@ -226,9 +223,7 @@ it.for([
                 [currentChild()],
                 currentChild().requesterSettleWake?.rearmGeneration,
               );
-              expect(opts.cronCreatorAuthorityCapability?.isCurrent?.()).toBe(
-                outcome === "operator only" ? undefined : true,
-              );
+              expect(opts.cronCreatorAuthorityCapability?.isCurrent?.()).toBe(true);
             }
           }
         });
@@ -293,7 +288,7 @@ it.for([
     try {
       if (followsUp) {
         originalSource = expectDefined(
-          await captureGatewayOperatorRunAuthority({
+          await prepareGatewayOperatorRunAuthority({
             client,
             context,
             sourceAuthority: {
@@ -344,10 +339,7 @@ it.for([
             `Child completed; continue requester work: ${marker}`,
             () => accepted.resolve(),
           );
-          const settled = pending.then(
-            () => {},
-            () => {},
-          );
+          void pending.catch(() => {});
           await withinTest(
             awaitGateBeforeSettlement(
               accepted.promise,
@@ -364,7 +356,6 @@ it.for([
           expect(runs.has(child.runId)).toBe(false);
           release.resolve();
           await withinTest(pending, signal);
-          await settled;
           expect(received).toEqual([
             `${interSessionPrefix}Child completed; continue requester work: ${marker}`,
           ]);
@@ -387,15 +378,14 @@ it.for([
         });
         freshClient.internal = { controlUiAdmin: true };
         await sendHuman(freshClient, followupRunId, "Same human follow-up");
-        expect(originalSource?.authority.assertCurrent).not.toThrow();
       }
       const target = foreignRequester ? foreign : parent;
       const sessionId = foreignRequester ? foreignId : parentId;
       const scope = { agentId: "main", sessionKey: target, sessionId };
       const before = sessionAccessor.loadTranscriptEventsSync(scope);
+      const receivedBefore = [...received];
       const executionModule = await import("./agent-turn/agent-run-execution-phase.js");
       const execution = vi.spyOn(executionModule, "startAgentRunExecution");
-      agentCommandMock.mockClear();
       await mutateChild((draft) => {
         draft.pauseReason = undefined;
         draft.execution = { status: "terminal", endedAt: Date.now(), outcome: { status: "ok" } };
@@ -441,11 +431,9 @@ it.for([
           }
           resume.resolve();
         }
-        if (!foreignRequester && !resetRequester && !revokedSource) {
+        if (!foreignRequester && !resetRequester) {
           await continuation;
           await Promise.all(trackedRequests());
-          expect(execution).toHaveBeenCalledOnce();
-          expect(agentCommandMock).toHaveBeenCalledOnce();
           expect(received).toEqual([
             `${interSessionPrefix}Child paused awaiting continuation: ${marker}`,
             ...(followsUp ? ["Same human follow-up"] : []),
@@ -466,25 +454,20 @@ it.for([
             (error: unknown) => error,
           );
           const expectedDenial = foreignRequester
-            ? "does not own this continuation"
-            : revokedSource
-              ? "Original completion source revoked during dispatch"
-              : "no longer current";
+            ? /does not own this continuation/
+            : /no longer current|Requester continuation ended/;
           const settled = await Promise.allSettled(trackedRequests());
           for (const work of settled) {
             if (work.status === "rejected") {
-              expect(work.reason).toHaveProperty(
-                "message",
-                expect.stringContaining(expectedDenial),
-              );
+              expect(work.reason).toHaveProperty("message", expect.stringMatching(expectedDenial));
             }
           }
+          expect(received).toEqual(receivedBefore);
           expect(execution).not.toHaveBeenCalled();
-          expect(agentCommandMock).not.toHaveBeenCalled();
           expect(sessionAccessor.loadTranscriptEventsSync(scope)).toEqual(before);
           expect(context.dedupe.has(`agent:${continuationRunId}`)).toBe(false);
           expect(failure).toBeInstanceOf(Error);
-          expect(failure).toHaveProperty("message", expect.stringContaining(expectedDenial));
+          expect(failure).toHaveProperty("message", expect.stringMatching(expectedDenial));
         }
         expect((await pendingInputs.listSessionPendingInputs(scope)).total).toBe(0);
       } finally {

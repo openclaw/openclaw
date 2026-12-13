@@ -45,91 +45,91 @@ export type ActiveWebListener = {
   close?: () => Promise<void>;
 };
 
-export type WhatsAppStructuredContactContext = {
-  kind: "contact" | "contacts";
-  total: number;
-  contacts: Array<{
-    name?: string;
-    phones?: string[];
-  }>;
-};
+export type { WhatsAppStructuredContactContext } from "../vcard.js";
 
-type WhatsAppInboundEvent = {
+export type WhatsAppGroupText = {
   id?: string;
   timestamp?: number;
-  isBatched?: boolean;
-};
-
-type WhatsAppInboundQuote = {
-  context?: WhatsAppReplyContext;
-  id?: string;
-  body?: string;
-  media?: MediaPlaceholderTextFact;
-  sender?: {
-    displayName?: string;
-    jid?: string;
-    e164?: string;
-  };
-};
-
-type WhatsAppInboundGroupContext = {
-  subject?: string;
-  participants?: string[];
-  mentions?: {
-    text?: string[];
-    jids?: string[];
-  };
-};
-
-type WhatsAppInboundStructuredContextEntry = {
-  label: string;
-  source?: string;
-  type?: string;
-  payload: unknown;
-};
-
-type WhatsAppInboundPayload = {
   body: string;
-  commandBody?: string;
-  media?: {
-    path?: string;
-    type?: string;
-    fileName?: string;
-    url?: string;
-    kind?: ChannelInboundMediaInput["kind"];
-  };
-  location?: NormalizedLocation;
-  channelStructuredContext?: WhatsAppInboundStructuredContextEntry[];
+  structuredContext?: WebInboundCallbackMessage["payload"]["channelStructuredContext"];
 };
 
-type WhatsAppInboundPlatform = {
-  chatJid: string;
-  recipientJid: string;
-  sender?: WhatsAppIdentity;
-  senderJid?: string;
-  senderE164?: string;
-  senderName?: string;
-  pushName?: string;
-  self?: WhatsAppSelfIdentity;
-  selfJid?: string | null;
-  selfLid?: string | null;
-  selfE164?: string | null;
-  fromMe?: boolean;
-  sendComposing: () => Promise<void>;
-  reply: (text: string, options?: MiscMessageGenerationOptions) => Promise<WhatsAppSendResult>;
-  sendMedia: (
-    payload: AnyMessageContent,
-    options?: MiscMessageGenerationOptions,
-  ) => Promise<WhatsAppSendResult>;
-};
+export function groupText(payload: WebInboundCallbackMessage["payload"], body = payload.body) {
+  return {
+    body,
+    structuredContext: payload.channelStructuredContext?.filter(
+      (entry) => entry.type === "contact" || entry.type === "contacts",
+    ),
+  };
+}
 
 export type WebInboundCallbackMessage = {
   admission: WhatsAppInboundAdmission;
-  event: WhatsAppInboundEvent;
-  payload: WhatsAppInboundPayload;
-  platform: WhatsAppInboundPlatform;
-  quote?: WhatsAppInboundQuote;
-  group?: WhatsAppInboundGroupContext;
+  event: {
+    id?: string;
+    timestamp?: number;
+    isBatched?: boolean;
+    isEdit?: boolean;
+  };
+  payload: {
+    body: string;
+    commandBody?: string;
+    media?: {
+      path?: string;
+      type?: string;
+      fileName?: string;
+      url?: string;
+      kind?: ChannelInboundMediaInput["kind"];
+    };
+    location?: NormalizedLocation;
+    channelStructuredContext?: {
+      label: string;
+      source?: string;
+      type?: string;
+      payload: unknown;
+    }[];
+  };
+  platform: {
+    chatJid: string;
+    recipientJid: string;
+    sender?: WhatsAppIdentity;
+    senderJid?: string;
+    senderE164?: string;
+    senderName?: string;
+    pushName?: string;
+    self?: WhatsAppSelfIdentity;
+    selfJid?: string | null;
+    selfLid?: string | null;
+    selfE164?: string | null;
+    fromMe?: boolean;
+    sendComposing: () => Promise<void>;
+    reply: (text: string, options?: MiscMessageGenerationOptions) => Promise<WhatsAppSendResult>;
+    sendMedia: (
+      payload: AnyMessageContent,
+      options?: MiscMessageGenerationOptions,
+    ) => Promise<WhatsAppSendResult>;
+  };
+  quote?: {
+    context?: WhatsAppReplyContext;
+    id?: string;
+    body?: string;
+    media?: MediaPlaceholderTextFact;
+    sender?: {
+      displayName?: string;
+      jid?: string;
+      e164?: string;
+    };
+  };
+  group?: {
+    batchedMessages?: WhatsAppGroupText[];
+    mentionText?: string;
+    subject?: string;
+    participants?: string[];
+    mentions?: {
+      text?: string[];
+      jids?: string[];
+    };
+  };
   wasMentioned?: boolean;
   groupMention?: {
     wasMentioned: boolean;

@@ -10,7 +10,6 @@ import { createContext } from "../../skill-workshop/skill-workshop-page.test-sup
 import { ChatSkillLearnedNotice } from "./chat-skill-learned-notice.tsx";
 
 const notice: SkillWorkshopChangeNotice = {
-  kind: "skill-workshop-change",
   agentId: "main",
   runId: "skill-workshop-review:r1",
   skills: [
@@ -33,14 +32,19 @@ const undoButton = (element: HTMLElement) =>
   );
 
 describe("skill review notice", () => {
-  it("undoes the whole review once and reports it as undone", async () => {
-    const request = vi.fn(async () => ({ status: "undone", changes: [] }));
+  it.each([
+    ["undone", "Undone"],
+    ["already-undone", "Already undone"],
+  ])("requests Undo once and reports %s in the status", async (status, label) => {
+    const request = vi.fn(async () => ({ status, changes: [] }));
     const element = mount(createContext(request, { methods: ["skills.workshop.undo"] }));
 
     undoButton(element)?.click();
     undoButton(element)?.click();
 
-    await waitForSolid(() => expect(element.textContent).toContain("Undone"));
+    await waitForSolid(() =>
+      expect(element.querySelector("[role='status']")?.textContent).toBe(label),
+    );
     expect(request).toHaveBeenCalledTimes(1);
     expect(request).toHaveBeenCalledWith("skills.workshop.undo", {
       agentId: "main",
@@ -61,9 +65,35 @@ describe("skill review notice", () => {
       expect(element.querySelector("[role='alert']")?.textContent).toContain("Learning is off."),
     );
     expect(undoButton(element)?.disabled).toBe(false);
-    request.mockReturnValueOnce(Promise.resolve({ status: "undone", changes: [] }));
-    undoButton(element)?.click();
+    const retry = createDeferred<{ status: "undone"; changes: [] }>();
+    request.mockReturnValueOnce(retry.promise);
+    const button = undoButton(element)!;
+    button.click();
+    await waitForSolid(() => expect(button.disabled).toBe(true));
+    expect(undoButton(element)).toBe(button);
+    expect(element.querySelector("[role='alert']")).toBeNull();
+    expect(element.textContent).toContain("Undoing");
+    retry.resolve({ status: "undone", changes: [] });
     await waitForSolid(() => expect(element.textContent).toContain("Undone"));
+  });
+
+  it("retains the admitted Undo failure when a duplicate click is ignored", async () => {
+    const response = createDeferred<unknown>();
+    const request = vi.fn(() => response.promise);
+    const element = mount(createContext(request, { methods: ["skills.workshop.undo"] }));
+    const button = undoButton(element)!;
+
+    button.click();
+    button.click();
+    expect(request).toHaveBeenCalledTimes(1);
+    response.reject(new Error("Unable to revert this review."));
+
+    await waitForSolid(() =>
+      expect(element.querySelector("[role='alert']")?.textContent).toContain(
+        "Unable to revert this review.",
+      ),
+    );
+    expect(button.disabled).toBe(false);
   });
 
   it("retires pending Undo feedback when a different review replaces the notice", async () => {

@@ -5,7 +5,7 @@ import type { ReplyMediaAttachment } from "../auto-reply/reply-payload.js";
 import type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-directives.js";
 import type { ReasoningLevel } from "../auto-reply/thinking.js";
 import type { AgentItemEventData } from "../infra/agent-activity-events.js";
-import type { AssistantMessage } from "../llm/types.js";
+import type { AssistantHistoryMessage } from "../llm/types.js";
 import type { AcceptedSessionSpawn } from "./accepted-session-spawn.js";
 import type { LiveEditDiffProgressState } from "./embedded-agent-live-edit-diff.js";
 import type {
@@ -26,6 +26,7 @@ import { collectAgentInternalEventMedia } from "./internal-events.js";
 import type { McpConnectAction } from "./mcp-connect-action.js";
 import type { McpAppChannelView } from "./mcp-ui-resource.js";
 import type { ReplyDeliveryState } from "./reply-completion.js";
+import { ToolActivityPresentation } from "./tool-activity-presentation.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
 
 /** Per-tool metadata tracked between tool start/update/end events. */
@@ -64,9 +65,17 @@ export type StreamingReplyResolver = (params: {
   audioDirectiveCount: number;
 };
 
+export type CommentaryAppend = { index: number; delta: string };
+export type CommentaryStream = (
+  parts: readonly { text: string }[],
+  index: number,
+  append?: CommentaryAppend,
+  breaks?: readonly number[],
+) => { visible: string; text: string | undefined };
+
 /** Incremental tag and Markdown parsing state, owned by one stream lane. */
 export type StreamBlockState = {
-  thinking: boolean;
+  reasoningDepth: number;
   final: boolean;
   inlineCode?: InlineCodeState;
   fence?: FenceScanState;
@@ -80,7 +89,7 @@ export type StreamBlockState = {
 };
 
 /** A response-ending answer and the message index its reply payload belongs to. */
-export type CompletedAssistantAnswer = { assistant: AssistantMessage; messageIndex: number };
+export type CompletedAssistantAnswer = { assistant: AssistantHistoryMessage; messageIndex: number };
 
 /** Mutable subscription state shared by embedded-agent event handlers. */
 export class EmbeddedAgentSubscribeState {
@@ -89,7 +98,7 @@ export class EmbeddedAgentSubscribeState {
     textEnd: number;
     messageEnd: number;
     finalMessageStart: number;
-    lastAssistant: AssistantMessage;
+    lastAssistant: AssistantHistoryMessage;
     keptAnswer?: CompletedAssistantAnswer;
     sourceReplyDeliveryState?: ReplyDeliveryState;
   }> = [];
@@ -106,6 +115,7 @@ export class EmbeddedAgentSubscribeState {
   acceptedSessionSpawns: AcceptedSessionSpawn[] = [];
   toolMetaById = new Map<string, ToolCallSummary>();
   toolSummaryById = new Set<string>();
+  toolActivityPresentation = new ToolActivityPresentation();
   declare execLiveUpdateStateById?: Map<
     string,
     { lastEmittedAtMs: number; itemMetadata: ExecLiveItemMetadata }
@@ -136,6 +146,8 @@ export class EmbeddedAgentSubscribeState {
   /** Native source boundary from which the prepared block chunker's frame begins. */
   blockReplyScopeStart: { contentIndex: number; itemId?: string; after?: boolean } | undefined =
     undefined;
+  /** Preserve the projection's hold across updates without a new text snapshot. */
+  blockReplyTextUnsettled = false;
   /** Scanner state shares deltaBuffer's lifecycle so each provider byte is parsed once. */
   thinkingTagStream = createThinkingTagStreamState();
   /**
@@ -147,6 +159,13 @@ export class EmbeddedAgentSubscribeState {
    */
   deltaBufferIsCommentary = false;
   declare nextCommentaryAt?: number;
+  declare commentaryStreams?: {
+    groups: Map<string | undefined, CommentaryStream>;
+    raw?: CommentaryStream;
+  };
+  declare commentaryAppend?: CommentaryAppend | null;
+  declare commentaryDelta?: string;
+  declare commentaryTextProjection?: ReturnType<typeof createAssistantVisibleStreamText>;
   /** Whether timeout settlement committed visible text for this message. */
   hasFlushedPartialText = false;
   partialBlockState: StreamBlockState & { inlineCode: InlineCodeState } =
@@ -160,6 +179,9 @@ export class EmbeddedAgentSubscribeState {
       kind: "raw" | "delivery" | "final";
       projector: ReturnType<typeof createAssistantVisibleStreamText>;
       resolveReply: StreamingReplyResolver;
+      blockProjector?: ReturnType<typeof createAssistantVisibleStreamText>;
+      /** Source length last aligned with the canonical block projection. */
+      blockSourceLength?: number;
     };
   } = undefined;
   lastStreamedReasoning?: string = undefined;
@@ -172,6 +194,10 @@ export class EmbeddedAgentSubscribeState {
   assistantMessageIndex = 0;
   /** Physical message boundary; assistantMessageIndex also advances between content blocks. */
   assistantMessageStartIndex = 0;
+  /** Physical message whose pre-tool text already reached onCommentaryText. */
+  commentaryMessageStartIndex = -1;
+  /** Input snapshot for the physical assistant message, shared by all its blocks. */
+  declare assistantReplyToId?: string;
   lastAssistantStreamContentIndex?: number = undefined;
   lastAssistantStreamItemId?: string = undefined;
   lastAssistantTextMessageIndex = -1;
@@ -198,8 +224,7 @@ export class EmbeddedAgentSubscribeState {
   pendingEventChain: Promise<void> | null = null;
 
   messagingToolSentTexts: string[] = [];
-  messagingToolSentTextsNormalized: string[] = [];
-  currentSourceMessagingToolSentTextsNormalized: string[] = [];
+  currentSourceMessagingToolSentTexts: Array<{ text: string; normalized: string }> = [];
   currentSourceMessagingToolHeldPartial?: string = undefined;
   messagingToolSentTargets: MessagingToolSend[] = [];
   messagingToolSentMediaUrls: string[] = [];
@@ -207,10 +232,6 @@ export class EmbeddedAgentSubscribeState {
   messageToolOnlySourceReplyDelivered = false;
   declare sourceReplyDelivered?: true;
   sourceReplyDeliveryState?: ReplyDeliveryState = "missing";
-  /** Whether the current provider turn's finished tools were only complete source progress. */
-  declare turnToolsOnlySourceProgress?: boolean;
-  /** The same fact for the latest provider turn that finished any tool. */
-  declare lastToolTurnOnlySourceProgress?: boolean;
   successfulCronAdds = 0;
   pendingToolMediaUrls: string[];
   pendingToolMediaAttachments?: ReplyMediaAttachment[];
@@ -229,7 +250,40 @@ export class EmbeddedAgentSubscribeState {
   > & { audioDirectiveStart?: number } = undefined;
   deterministicApprovalPromptPending = false;
   deterministicApprovalPromptSent = false;
-  declare lastAssistant?: AssistantMessage;
+  declare lastAssistant?: AssistantHistoryMessage;
+
+  // Terminal results outlive the subscription; retain only its recorded facts.
+  setTerminalLifecycleMeta(meta: {
+    replayInvalid?: boolean;
+    livenessState?: EmbeddedRunLivenessState;
+    stopReason?: string;
+    yielded?: boolean;
+    timeoutPhase?: AgentRunTimeoutPhase;
+    providerStarted?: boolean;
+    aborted?: boolean;
+  }): void {
+    if (meta.replayInvalid !== undefined) {
+      this.replayState = { ...this.replayState, replayInvalid: meta.replayInvalid };
+    }
+    if (meta.livenessState) {
+      this.livenessState = meta.livenessState;
+    }
+    if (meta.stopReason !== undefined) {
+      this.terminalStopReason = meta.stopReason;
+    }
+    if (meta.yielded !== undefined) {
+      this.yielded = meta.yielded;
+    }
+    if (meta.timeoutPhase) {
+      this.timeoutPhase = meta.timeoutPhase;
+    }
+    if (meta.providerStarted !== undefined) {
+      this.providerStarted = meta.providerStarted;
+    }
+    if (meta.aborted !== undefined) {
+      this.terminalAborted = meta.aborted;
+    }
+  }
 
   constructor(
     params: Pick<

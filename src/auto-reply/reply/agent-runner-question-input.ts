@@ -29,14 +29,13 @@ type ReplyQuestionInputParams = Pick<
   | "sessionKey"
 >;
 
-type ReplyQuestionInputResult =
-  | { handled: false; requesterMismatch?: true }
-  | { handled: true; payload: ReplyPayload | undefined };
-
 /** Question-only runtimes accept answers without exposing ordinary steering. */
 export async function runReplyQuestionInput(
   params: ReplyQuestionInputParams,
-): Promise<ReplyQuestionInputResult> {
+): Promise<
+  | { handled: false; requesterMismatch?: true }
+  | { handled: true; payload: ReplyPayload | undefined }
+> {
   const { followupRun, opts, sessionKey } = params;
   const external =
     followupRun.run.inputProvenance === undefined ||
@@ -49,7 +48,6 @@ export async function runReplyQuestionInput(
   if (
     !sessionKey ||
     params.steeringIntent?.kind === "new-execution" ||
-    opts?.isHeartbeat ||
     params.resetTriggered ||
     isExplicitFollowupCommandTurn(params.sessionCtx) ||
     opts?.messageInjectionDisposition === "accepted" ||
@@ -68,8 +66,6 @@ export async function runReplyQuestionInput(
     operatorAuthority: followupRun.operatorAuthority,
     toolsAllow: followupRun.toolsAllow,
     disableTools: followupRun.disableTools === true,
-    forceRestartSafeTools: followupRun.forceRestartSafeTools,
-    forceCodeModeTools: followupRun.forceCodeModeTools,
   });
   const sourceAbort = opts?.abortSignal;
   const queuedAbort = resolveFollowupAbortSignal(followupRun);
@@ -77,7 +73,6 @@ export async function runReplyQuestionInput(
     followupRun.controllerInput?.abortSignal.throwIfAborted();
     sourceAbort?.throwIfAborted();
     queuedAbort?.throwIfAborted();
-    followupRun.operatorAuthority?.assertCurrent();
   };
   const state = resolveReplyOperationRunState(opts);
   const injection =
@@ -132,7 +127,7 @@ export async function runReplyQuestionInput(
         return {
           handled: true,
           payload: markReplyPayloadForSourceSuppressionDelivery({
-            text: `The answer was not sent: ${error.message}. Use the question controls in the Control UI, or check the active run and your permissions before retrying.`,
+            text: `The answer was not sent: ${error.message}. Use the question controls in the OpenClaw app, or check the active run and your permissions before retrying.`,
             isError: true,
           }),
         };

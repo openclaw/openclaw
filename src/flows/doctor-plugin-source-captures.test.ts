@@ -1,70 +1,35 @@
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import path from "node:path";
-import { ProcSafeError } from "@openclaw/proc-safe/errors";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { GatewayServiceCommandConfig } from "../daemon/service-types.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import type { inspectOtherOpenClawProcesses } from "../infra/openclaw-process-census.js";
+import { writeArtifact as write } from "../plugins/public-surface.test-support.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
-import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import {
+  changedStoreFiles,
+  snapshotStoreFiles,
+} from "../test-utils/store-snapshot.test-support.js";
+import { decideDoctorContributionPending } from "./doctor-health-context.test-support.js";
 import {
   createDoctorHealthFlowContext,
   resolveDoctorHealthContributions,
   runDoctorHealthContributionList,
 } from "./doctor-health-contributions.test-support.js";
 
-const { note, readCommand, census, processMembers, ps, nativeCensus, readProcessCommand } =
-  vi.hoisted(() => ({
-    note: vi.fn(),
-    readCommand: vi.fn<() => Promise<GatewayServiceCommandConfig | null>>(),
-    census: vi.fn<typeof inspectOtherOpenClawProcesses>(),
-    processMembers: vi.fn(),
-    ps: vi.fn(),
-    nativeCensus: vi.fn(),
-    readProcessCommand: vi.fn(),
-  }));
-vi.mock("node:child_process", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:child_process")>()),
-  spawnSync: ps,
+const { note, readCommand, census } = vi.hoisted(() => ({
+  note: vi.fn(),
+  readCommand: vi.fn<() => Promise<GatewayServiceCommandConfig | null>>(),
+  census: vi.fn<typeof inspectOtherOpenClawProcesses>(),
 }));
-// mock-isolation: Only synthetic PIDs may participate in capture cleanup.
-vi.mock("../process/darwin-process-inspection.js", () => ({
-  readDarwinProcessCensus: nativeCensus,
-}));
-vi.mock("@openclaw/proc-safe/inspect", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@openclaw/proc-safe/inspect")>()),
-  readProcessCommand,
-}));
-vi.mock("@openclaw/proc-safe/identity", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@openclaw/proc-safe/identity")>();
-  return {
-    ...actual,
-    readProcessIdentity: (pid: number) =>
-      pid === 2_000_000_000
-        ? {
-            pid,
-            parentPid: process.pid,
-            startTimeMicros: 1,
-            startTimeResolutionMicros: 1,
-            exited: false,
-          }
-        : actual.readProcessIdentity(pid),
-  };
-});
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note }));
 vi.mock("../daemon/service.js", () => ({
   resolveGatewayService: () => ({ readCommand }),
 }));
 vi.mock("../infra/openclaw-process-census.js", () => ({
   inspectOtherOpenClawProcesses: census,
-}));
-vi.mock("../process/supervisor/service-child-group-ownership.js", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("../process/supervisor/service-child-group-ownership.js")
-  >()),
-  readProcessGroupMembers: processMembers,
 }));
 
 const temp = useAutoCleanupTempDirTracker(afterEach);
@@ -106,11 +71,7 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-async function runCaptureReport(repair = false, update = false) {
-  const contribution = resolveDoctorHealthContributions().find(
-    (entry) => entry.id === "doctor:legacy-plugin-source-captures",
-  );
-  expect(contribution, "capture cleanup must be registered with Doctor").toBeDefined();
+function captureContext(repair: boolean, update = false) {
   const ctx = createDoctorHealthFlowContext({
     env: {
       HOME: parent,
@@ -121,6 +82,20 @@ async function runCaptureReport(repair = false, update = false) {
     options: { repair },
   });
   ctx.prompter.shouldRepair = repair;
+  return ctx;
+}
+
+const captureContribution = () => {
+  const contribution = resolveDoctorHealthContributions().find(
+    (entry) => entry.id === "doctor:legacy-plugin-source-captures",
+  );
+  expect(contribution, "capture cleanup must be registered with Doctor").toBeDefined();
+  return contribution!;
+};
+
+async function runCaptureReport(repair = false, update = false) {
+  const contribution = captureContribution();
+  const ctx = captureContext(repair, update);
   if (update) {
     await runDoctorHealthContributionList(ctx, [contribution!]);
   } else {
@@ -146,13 +121,6 @@ async function duringMaintenance(run: () => Promise<string>) {
   }
 }
 
-function write(root: string, filename: string, contents: string) {
-  const file = path.join(root, filename);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, contents);
-  return file;
-}
-
 function inspectAsLaterProcess() {
   // The fixtures model captures left by an earlier process, without sleeps or backdated files.
   vi.spyOn(performance, "timeOrigin", "get").mockReturnValue(Date.now() + 1_000);
@@ -165,65 +133,12 @@ function mockStats(rewrite: (target: fs.PathLike) => object) {
   );
 }
 
-function capture(filename: string, contents = "capture", root = systemTmp) {
-  return write(root, `openclaw-plugin-build-${filename}`, contents);
+function capture(filename: string, contents: string, root = systemTmp) {
+  return write(path.join(root, `openclaw-plugin-build-${filename}`), contents);
 }
 
-it.each([
-  { sameUid: false, foreignCapture: false, removed: true },
-  { sameUid: true, foreignCapture: false, removed: false },
-  { sameUid: false, foreignCapture: true, removed: false },
-])(
-  "repairs legacy captures through Darwin's unreadable-argv census (same UID=$sameUid, foreign capture=$foreignCapture)",
-  async ({ sameUid, foreignCapture, removed }) => {
-    mockProcessPlatform("darwin");
-    const uid = fs.statSync(parent).uid;
-    Object.defineProperty(process, "getuid", { configurable: true, value: () => uid });
-    const peer = 2_000_000_000;
-    const file = capture("legacy/source.cjs");
-    if (foreignCapture) {
-      mockStats((target) => (target === path.dirname(file) ? { uid: uid + 1 } : {}));
-    }
-    inspectAsLaterProcess();
-    nativeCensus.mockReturnValue([
-      { pid: process.pid, pgid: process.pid, state: "S", ppid: 0, owner: "same" },
-      { pid: peer, pgid: peer, state: "S", ppid: 0, owner: sameUid ? "same" : "different" },
-    ]);
-    readProcessCommand.mockImplementation((pid: number) => {
-      if (pid === peer) {
-        throw new ProcSafeError("access-denied", "Process arguments denied");
-      }
-      return { executable: "/node", argv: ["/node", "openclaw-doctor"], environment: {} };
-    });
-    const group = await vi.importActual<
-      typeof import("../process/supervisor/service-child-group-ownership.js")
-    >("../process/supervisor/service-child-group-ownership.js");
-    processMembers.mockImplementation(group.readProcessGroupMembers);
-    const actual = await vi.importActual<typeof import("../infra/openclaw-process-census.js")>(
-      "../infra/openclaw-process-census.js",
-    );
-    census.mockImplementation(actual.inspectOtherOpenClawProcesses);
-    // Match the native identity fixture: neither liveness path may bypass argv handling.
-    const kill = process.kill.bind(process);
-    vi.spyOn(process, "kill").mockImplementation((pid, signal) =>
-      pid === peer && signal === 0 ? true : kill(pid, signal),
-    );
-    const output = await duringMaintenance(() => runCaptureReport(true));
-    expect(fs.existsSync(file)).toBe(!removed);
-    expect(output).toContain(
-      sameUid
-        ? `Could not classify PID ${peer}`
-        : foreignCapture
-          ? "owned by another UID"
-          : "Removed 1 legacy plugin capture root(s)",
-    );
-    if (!removed) {
-      expect(output).not.toContain("Removed ");
-      expect(fs.readFileSync(file, "utf8")).toBe("capture");
-    }
-  },
-);
-
+// Native argv/UID classification is covered by darwin-process-command.test.ts
+// and openclaw-process-census.test.ts; this layer verifies refusal reaches cleanup.
 it("reports distinct temporary directories during update and deduplicates aliases", async () => {
   const serviceTmp = path.join(parent, "service-tmp");
   capture("env/source.cjs", "abc", environmentTmp);
@@ -247,13 +162,15 @@ it("reports distinct temporary directories during update and deduplicates aliase
 
 it.each([
   { mode: "outside maintenance", reason: "does not hold Gateway maintenance" },
+  { mode: "unreadable census", reason: "Could not classify PID 4242" },
+  { mode: "foreign UID", reason: "owned by another UID" },
   { mode: "live sibling", reason: "PIDs: 4242" },
   { mode: "sibling appeared after inspection", reason: "PIDs: 4343" },
   { mode: "nested file changed", reason: "created or changed during the current process" },
   { mode: "removal failed", reason: "Could not remove" },
 ])("preserves legacy captures without a removal receipt when $mode", async ({ mode, reason }) => {
   const captureRoot = path.join(systemTmp, "openclaw-plugin-build-legacy");
-  const file = write(captureRoot, "nested/source.cjs", "captured source");
+  const file = write(path.join(captureRoot, "nested/source.cjs"), "captured source");
   if (mode === "nested file changed") {
     let fileReads = 0;
     mockStats((target) =>
@@ -266,7 +183,13 @@ it.each([
   } else {
     inspectAsLaterProcess();
   }
-  if (mode === "live sibling") {
+  if (mode === "foreign UID") {
+    const uid = fs.statSync(parent).uid;
+    Object.defineProperty(process, "getuid", { configurable: true, value: () => uid });
+    mockStats((target) => (target === captureRoot ? { uid: uid + 1 } : {}));
+  } else if (mode === "unreadable census") {
+    census.mockReturnValue({ error: "Could not classify PID 4242" });
+  } else if (mode === "live sibling") {
     census.mockReturnValue({ pids: [4242] });
   } else if (mode === "sibling appeared after inspection") {
     census.mockReturnValueOnce({ pids: [] }).mockReturnValue({ pids: [4343] });
@@ -295,11 +218,14 @@ it("reclaims only tokenless capture roots and prints a receipt after successful 
   const catalogRoot = path.join(systemTmp, "openclaw-model-catalog-old");
   const catalog = capture("one/package-0/source.cjs", "12345", catalogRoot);
   const second = capture("two/package-0/source.cjs", "678", catalogRoot);
-  const managed = write(tmp, "plugin-captures/owner/captures/source.cjs", "managed");
+  const managed = write(path.join(tmp, "plugin-captures/owner/captures/source.cjs"), "managed");
   const token = capture("modern/owner.sqlite", "custody");
-  const nested = write(tmp, "unrelated/openclaw-plugin-build-nested/source.cjs", "nested");
+  const nested = write(
+    path.join(tmp, "unrelated/openclaw-plugin-build-nested/source.cjs"),
+    "nested",
+  );
   const ordinaryFile = capture("file", "ordinary", tmp);
-  const outside = write(parent, "outside/sentinel", "x".repeat(1024));
+  const outside = write(path.join(parent, "outside/sentinel"), "x".repeat(1024));
   fs.symlinkSync(path.dirname(outside), path.join(tmp, "openclaw-plugin-build-link"), "junction");
   fs.symlinkSync(path.dirname(outside), path.join(path.dirname(plugin), "external"), "junction");
   fs.symlinkSync(path.dirname(plugin), path.join(path.dirname(plugin), "cycle"), "junction");
@@ -336,4 +262,32 @@ it("keeps inspection errors advisory and empty temporary directories silent", as
   expect(output).toContain("fixture service inspection unavailable");
   expect(output).toContain("fixture permission denied");
   expect(output).not.toContain("Removed ");
+});
+
+it("has pending work exactly while a capture root would be reclaimed, and decides without writing", async () => {
+  const pending = (repair = true) =>
+    decideDoctorContributionPending(captureContribution(), captureContext(repair));
+  await expect(pending()).resolves.toBe("none");
+
+  const legacy = capture("old/source.cjs", "abc", path.join(stateDir, "tmp"));
+  inspectAsLaterProcess();
+  const before = snapshotStoreFiles(parent);
+  await expect(pending()).resolves.toBe("work");
+  await expect(pending(false)).resolves.toBe("none");
+  expect(changedStoreFiles(before, snapshotStoreFiles(parent))).toEqual([]);
+  await duringMaintenance(() => runCaptureReport(true));
+  expect(fs.existsSync(legacy)).toBe(false);
+  await expect(pending()).resolves.toBe("none");
+
+  // A managed root is reclaimed under its custody lock, which only the cleanup may take.
+  const managed = path.join(stateDir, "tmp", "plugin-captures", "managed-root");
+  write(path.join(managed, "owner.sqlite"), "custody");
+  fs.mkdirSync(path.join(managed, "native"));
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1_000);
+  fs.utimesSync(managed, old, old);
+  await expect(pending()).resolves.toBe("work");
+
+  fs.rmSync(managed, { recursive: true });
+  readCommand.mockRejectedValue(new Error("fixture service inspection unavailable"));
+  await expect(pending()).resolves.toBe("undecidable");
 });

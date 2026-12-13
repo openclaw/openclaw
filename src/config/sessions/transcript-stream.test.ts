@@ -7,7 +7,7 @@ import {
   streamSessionTranscriptLinesReverse,
 } from "./transcript-stream.js";
 
-// #54296: stream large transcripts rather than reading and splitting the entire file.
+// Stream large transcripts rather than reading and splitting the entire file.
 let tempDir = "";
 let transcriptPath = "";
 
@@ -46,6 +46,17 @@ it("yields trimmed non-empty lines in file order", async () => {
   fs.writeFileSync(transcriptPath, `  ${longLine}  \n\nbeta\n  \r\ngamma\n`, "utf-8");
 
   await expect(forward()).resolves.toEqual([longLine, "beta", "gamma"]);
+});
+
+it("bounds a line by bytes across chunks without changing complete lines", async () => {
+  const line = `${"a".repeat(65535)}🌊`;
+  fs.writeFileSync(transcriptPath, `${line}\r\nbeta\n`, "utf-8");
+  const error = new Error("Transcript line exceeds its byte limit");
+  const within = (bytes: number) =>
+    collect(streamSessionTranscriptLines(transcriptPath, { bytes, error: () => error }));
+
+  await expect(within(Buffer.byteLength(line))).resolves.toEqual([line, "beta"]);
+  await expect(within(Buffer.byteLength(line) - 1)).rejects.toBe(error);
 });
 
 it("propagates stat failures other than ENOENT", async () => {

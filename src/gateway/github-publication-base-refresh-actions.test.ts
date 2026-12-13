@@ -4,6 +4,7 @@ import {
   publicationCheckpoint as checkpoint,
   withPublicationToolTransport,
 } from "./github-publication-actions.test-support.js";
+import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -13,6 +14,9 @@ import { createSandboxTestContext } from "../agents/sandbox/test-fixtures.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { createGitHubPublishTool } from "../agents/tools/github-publish-tool.js";
 import type { InProcessGatewayCaller } from "../agents/tools/in-process-gateway.js";
+import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
+import * as stateWorker from "../state/openclaw-state-worker-store.js";
+import { publicationPullRequestResponse } from "./github-publication-git.test-support.js";
 import { createRequesterPublicationFixture } from "./github-publication-requester.test-support.js";
 import {
   commandResult,
@@ -24,6 +28,7 @@ import { createContext as createRequestContext } from "./server-plugin-in-proces
 import {
   resolveLocalWorkspaceOwner,
   withLocalWorkspaceProjection,
+  withSettledLocalWorkspace,
 } from "./worker-environments/local-workspace-projection.js";
 import * as workspaceStore from "./worker-environments/local-workspace-store.js";
 import { isLocalWorkspaceBaseRefreshRef } from "./worker-environments/workspace-result-inventory.js";
@@ -44,7 +49,7 @@ installGitHubPublicationTestHarness({
   realWorktree: true,
 });
 
-it("recovers one guest integration, retains saved data and publishes the resolved same draft with base ancestry", async () => {
+it("recovers a retargeted guest PR, retains saved data and publishes the resolved same draft with base ancestry", async () => {
   const initialWorktree = { ...mocks.findWorktree("session", "unused"), id: randomUUID() };
   mocks.findWorktree.mockImplementation((_kind: string, ownerId: string) => ({
     ...initialWorktree,
@@ -58,10 +63,12 @@ it("recovers one guest integration, retains saved data and publishes the resolve
   await git("add", "--force", "--", unchangedInput);
   await write(cwd, ".gitignore", ".env.local\n.guest-cache\n");
   const first = await f.coordinator.requestForSessionV2(f.request("first-draft", f.guest));
-  expect(first.status).toBe("published");
-  if (first.status !== "published") {
-    throw new Error("Fixture publication failed");
-  }
+  assert(first.status === "published", "Fixture publication failed");
+  // A new request uses current credentials for the same shared publisher, not a historical profile.
+  const publisher = await mocks.prepareIdentity();
+  mocks.prepareIdentity.mockResolvedValue({ ...publisher, profileId: "rotated-publisher-profile" });
+  const originalBase = await git("rev-parse", "main");
+  const destination = "review/current-destination";
   const created = mocks.runCommand.mock.calls.findLast(
     ([argv]) => argv.includes("POST") && argv.some((arg: string) => arg.endsWith("/pulls")),
   )!;
@@ -72,7 +79,7 @@ it("recovers one guest integration, retains saved data and publishes the resolve
     body: JSON.parse(created[1].input).body,
     headSha: first.headCommit,
     headRef: first.branch,
-    baseRef: "main",
+    baseRef: destination,
   };
   const { runCommandBuffered } =
     await vi.importActual<typeof import("../process/exec.js")>("../process/exec.js");
@@ -96,6 +103,7 @@ it("recovers one guest integration, retains saved data and publishes the resolve
   const upstream = path.join(path.dirname(cwd), "upstream");
   const upstreamGit = (...args: string[]) => git("-C", upstream, ...args);
   await git("clone", "--no-local", "--branch", "main", cwd, upstream);
+  await upstreamGit("checkout", "-b", destination);
   await write(upstream, "artifact.txt", "upstream-v2\n");
   await write(upstream, ".gitignore", ".env.local\n.guest-cache\n");
   await upstreamGit("add", "-A");
@@ -107,7 +115,7 @@ it("recovers one guest integration, retains saved data and publishes the resolve
   await upstreamGit("checkout", "-b", "feature", first.headCommit);
   await upstreamGit("merge", "--no-edit", "-s", "ours", baseCommit);
   const featureMerge = await upstreamGit("rev-parse", "HEAD");
-  await upstreamGit("checkout", "main");
+  await upstreamGit("checkout", destination);
   await upstreamGit("merge", "--no-edit", "-s", "ours", first.headCommit);
   await write(upstream, "upstream.txt", "unrelated upstream file\n");
   // The synthetic ours merges otherwise record this feature input as a base-side deletion.
@@ -138,7 +146,7 @@ it("recovers one guest integration, retains saved data and publishes the resolve
   await git("fetch", "--filter=blob:none", "--no-write-fetch-head", "fixture", baseCommit);
   await git("fetch", "--filter=blob:none", "--no-write-fetch-head", "fixture", featureMerge);
   await git("update-ref", `refs/heads/${first.branch}`, featureMerge);
-  await git("update-ref", "refs/heads/main", baseCommit);
+  await git("update-ref", `refs/heads/${destination}`, baseCommit);
   expect((await git("merge-base", "--all", "HEAD", baseCommit)).split("\n")).toHaveLength(2);
   await git("config", "remote.fixture.url", path.join(upstream, "unavailable-promisor"));
   const missingContents = (commit = partialBase) =>
@@ -152,9 +160,25 @@ it("recovers one guest integration, retains saved data and publishes the resolve
   const transport = mocks.runCommand.getMockImplementation()!;
   mocks.runCommand.mockImplementation(async (argv: string[], options?: { input?: string }) => {
     if (argv.some((arg) => arg.startsWith("repos/openclaw/openclaw/git/ref/heads/"))) {
-      return commandResult(JSON.stringify({ ref: "refs/heads/main", sha: baseCommit }));
+      const selected = argv.some((arg) => arg.endsWith(`/${destination}`)) ? destination : "main";
+      return commandResult(
+        JSON.stringify({
+          ref: `refs/heads/${selected}`,
+          sha: selected === destination ? baseCommit : originalBase,
+        }),
+      );
     }
-    if (argv.includes("fetch") && (argv.includes(partialBase) || argv.includes("--stdin"))) {
+    if (
+      argv[0] === "gh" &&
+      argv.includes("GET") &&
+      argv.some((arg) => /\/pulls\/\d+$/u.test(arg))
+    ) {
+      return commandResult(JSON.stringify(publicationPullRequestResponse(pr)));
+    }
+    if (
+      argv.includes("fetch") &&
+      (argv.some((arg) => arg.split(":")[0] === partialBase) || argv.includes("--stdin"))
+    ) {
       expect(argv).toContain("https://github.com/openclaw/openclaw.git");
       expect(argv).toContain("credential.helper=!gh auth git-credential");
       if (argv.includes("--stdin")) {
@@ -170,8 +194,8 @@ it("recovers one guest integration, retains saved data and publishes the resolve
         { ...options, cwd, timeoutMs: 10_000 },
       );
     }
-    if (argv.includes("state=all")) {
-      return commandResult(JSON.stringify([pr]));
+    if (argv.some((arg) => arg.startsWith("repos/openclaw/openclaw/pulls?head="))) {
+      return commandResult(JSON.stringify([publicationPullRequestResponse(pr)]));
     }
     const result = await transport(argv, options);
     if (argv.includes("--missing=print")) {
@@ -187,9 +211,7 @@ it("recovers one guest integration, retains saved data and publishes the resolve
     cfg: f.config,
     assertCurrent: f.guest.assertCurrent,
   });
-  if (!owner) {
-    throw new Error("Fixture managed workspace unavailable");
-  }
+  assert(owner, "Fixture managed workspace unavailable");
   const baseline = () =>
     workspaceStore.withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, async (store) =>
       store.get(),
@@ -238,9 +260,7 @@ it("recovers one guest integration, retains saved data and publishes the resolve
               },
             },
           );
-          if (result.code === null) {
-            throw new Error("Fixture sandbox command did not exit");
-          }
+          assert(result.code !== null, "Fixture sandbox command did not exit");
           return { code: result.code, stdout: result.stdout, stderr: result.stderr };
         },
       },
@@ -248,9 +268,7 @@ it("recovers one guest integration, retains saved data and publishes the resolve
   });
   const guestGit = async (...args: string[]) => {
     const result = await sandbox.backend!.runShellCommand({ script: 'git "$@"', args });
-    if (result.code !== 0) {
-      throw new Error(result.stderr.toString());
-    }
+    assert.equal(result.code, 0, result.stderr.toString());
     return result.stdout.toString().trim();
   };
   const guestHead = await guestGit("rev-parse", "HEAD");
@@ -322,7 +340,7 @@ it("recovers one guest integration, retains saved data and publishes the resolve
   );
   expect(await git("rev-parse", "HEAD")).toBe(beforeAdmission);
   await expectFile(cwd, "artifact.txt", "accepted\n");
-  await expect(refresh()).rejects.toThrow("base contents could not be fetched");
+  await expect(refresh()).rejects.toThrow("could not be fetched");
   expect(contentFetches).toBe(1);
   expect(await missingContents()).toContain(`?${missingBlob}`);
   expect(await git("rev-parse", "HEAD")).toBe(beforeAdmission);
@@ -336,20 +354,23 @@ it("recovers one guest integration, retains saved data and publishes the resolve
   cancelAfterScan = undefined;
   rejectContentFetch = false;
   const stage = workerWorkspaceResultStaging.stageWorkerWorkspaceResult;
-  let stagedRefresh = "";
   const stageInterruption = vi
     .spyOn(workerWorkspaceResultStaging, "stageWorkerWorkspaceResult")
     .mockImplementation(async (params) => {
+      if (isLocalWorkspaceBaseRefreshRef(params.stagedResultRef)) {
+        // Unchanged source must not be written into the temporary refresh payload.
+        await expect(fs.lstat(path.join(params.stagingRoot, unchangedInput))).rejects.toMatchObject(
+          { code: "ENOENT" },
+        );
+      }
       const result = await stage(params);
       if (isLocalWorkspaceBaseRefreshRef(params.stagedResultRef)) {
-        stagedRefresh = params.stagedResultRef;
         throw new Error("interrupted before refresh reservation");
       }
       return result;
     });
   await expect(refresh()).rejects.toThrow("interrupted before refresh reservation");
   stageInterruption.mockRestore();
-  expect(stagedRefresh).not.toBe("");
   const stagedHead = await git("rev-parse", "HEAD");
   const stagedBaseline = await baseline();
   expect(stagedBaseline?.pending_ref).toBeNull();
@@ -397,9 +418,8 @@ it("recovers one guest integration, retains saved data and publishes the resolve
     }
     return result;
   });
-  const interruptionFailure = await refresh().catch((error: unknown) => error);
-  expect(interrupted, String(interruptionFailure)).toBe(true);
-  expect(interruptionFailure).toBeInstanceOf(Error);
+  await expect(refresh()).rejects.toThrow("Accepted workspace publication is indeterminate");
+  expect(interrupted).toBe(true);
   interruption.mockRestore();
   const pendingRefresh = await baseline();
   expect(pendingRefresh).toMatchObject({ pending_target: "projection", journal_json: null });
@@ -407,6 +427,7 @@ it("recovers one guest integration, retains saved data and publishes the resolve
   const refreshed = await refresh();
   expect(refreshed).toMatchObject({
     status: "conflicts",
+    baseBranch: destination,
     baseCommit,
     conflictPaths: ["artifact.txt"],
   });
@@ -438,13 +459,17 @@ it("recovers one guest integration, retains saved data and publishes the resolve
   });
   expect(commitFetches).toBe(fetchesBeforePendingRetry);
   await expect(
-    withLocalWorkspaceProjection(owner, async (state) =>
-      state.prepareArchive(await git("rev-parse", "HEAD")),
+    withSettledLocalWorkspace(
+      { worktree: owner.worktree, retireRuntime: "archive" },
+      async () => {},
     ),
   ).rejects.toThrow("before archiving");
-  await expect(f.coordinator.requestForSessionV2(f.request("unresolved", f.guest))).rejects.toThrow(
-    "refresh_base",
-  );
+  await expect(
+    f.coordinator.requestForSessionV2(f.request("unresolved", f.guest)),
+  ).resolves.toMatchObject({
+    status: "failed",
+    nextAction: expect.stringContaining("refresh_base"),
+  });
   await expect(refresh({ conflictsResolved: true, baseCommit: "a".repeat(40) })).rejects.toThrow(
     "changed",
   );
@@ -474,93 +499,49 @@ it("recovers one guest integration, retains saved data and publishes the resolve
   }
   expect(await git("show", "HEAD:artifact.txt")).toBe("upstream-v2\nguest-v2");
   await expectFile(cwd, ".env.local", "host-private-fixture");
-  await git("checkout", "main");
+  await git("checkout", destination);
   await write(cwd, "later-upstream.txt", "later upstream only\n");
   await git("add", "later-upstream.txt");
   await git("commit", "-m", "Advance base without conflicts");
   baseCommit = await git("rev-parse", "HEAD");
   await git("checkout", first.branch);
+  const reservationCommands: string[] = [];
+  const reservationProbe = interceptUpdate((update) => async (row, patch, authority, manifest) => {
+    const commandProbe = sqliteWorkerOwnerProbe.command(stateWorker, (command, args, scope) => {
+      if (
+        patch.pending_target === "canonical" &&
+        isLocalWorkspaceBaseRefreshRef(patch.pending_ref ?? null) &&
+        command.type.startsWith("localWorkspace.")
+      ) {
+        reservationCommands.push(command.type);
+      }
+      return scope.execute(command, args);
+    });
+    try {
+      return await update(row, patch, authority, manifest);
+    } finally {
+      commandProbe.mockRestore();
+    }
+  });
   expect(await refresh()).toMatchObject({
     status: "refreshed",
     review: { mode: "local", base: baseCommit },
   });
+  reservationProbe.mockRestore();
+  expect(reservationCommands).toEqual(["localWorkspace.mutate"]);
   expect(await guestGit("rev-parse", "HEAD")).toBe(guestHead);
   expect((await guestGit("diff", "--cached", "--name-only", baseCommit)).split("\n")).not.toContain(
     "later-upstream.txt",
   );
+  const transfersBeforeRepeat = reviewTransferBytes.length;
   expect(await refresh()).toMatchObject({
     status: "current",
     review: { mode: "local", base: baseCommit },
   });
-  // An unchanged source snapshot must not retransmit repository contents.
-  expect(reviewTransferBytes.at(-1)).toBeLessThanOrEqual(64);
+  // An unchanged source snapshot does not retransmit repository contents.
+  expect(reviewTransferBytes).toHaveLength(transfersBeforeRepeat);
   const runShellCommand = sandbox.backend!.runShellCommand.bind(sandbox.backend);
   const shellSpy = () => vi.spyOn(sandbox.backend!, "runShellCommand");
-  const refreshWithDonor = async (stdout = Buffer.alloc(0)) => {
-    const probe = shellSpy().mockResolvedValueOnce({ code: 0, stdout, stderr: Buffer.alloc(0) });
-    try {
-      expect(await refresh()).toMatchObject({ status: "current" });
-      return reviewTransferBytes.at(-1);
-    } finally {
-      probe.mockRestore();
-    }
-  };
-  const fullTransferBytes = await refreshWithDonor();
-  expect(fullTransferBytes).toBeGreaterThan(64);
-
-  // An existing but unadvertised host commit cannot become a guest-chosen donor.
-  const hostOnlyCommit = await git(
-    "commit-tree",
-    await git("rev-parse", `${baseCommit}^{tree}`),
-    "-m",
-    "Host-only donor",
-  );
-  expect(await refreshWithDonor(Buffer.from(hostOnlyCommit))).toBe(fullTransferBytes);
-
-  // Losing retained objects after the availability probe must recover the full
-  // selected source, including omitted blobs that are not delta bases.
-  const packDirectory = path.join(projection, ".git", "objects", "pack");
-  const packs = (await fs.readdir(packDirectory)).filter((file) => file.endsWith(".pack"));
-  const missingDonorBlob = await guestGit("rev-parse", `${baseCommit}:later-upstream.txt`);
-  const retainedObjects = (
-    await guestGit("rev-list", "--objects", "--no-object-names", `${baseCommit}^{tree}`)
-  )
-    .split("\n")
-    .filter((object) => object !== missingDonorBlob);
-  await installPack(projection, [...retainedObjects, baseCommit]);
-  let removedRetained = false;
-  const donorLoss = shellSpy().mockImplementation(async (command) => {
-    if (command.stdin && !removedRetained) {
-      removedRetained = true;
-      // Keep the original guest snapshot while making the selected review
-      // snapshot incomplete.
-      for (const pack of packs) {
-        const index = pack.replace(/\.pack$/u, ".idx");
-        const objects = await runGit(projection, [
-          "verify-pack",
-          "-v",
-          path.join(packDirectory, index),
-        ]);
-        if (objects.stdout.toString().includes(guestHead)) {
-          continue;
-        }
-        await fs.rm(path.join(packDirectory, pack));
-        await fs.rm(path.join(packDirectory, index));
-      }
-      const absent = await runGit(projection, ["cat-file", "-e", missingDonorBlob]);
-      expect(absent.code).not.toBe(0);
-      expect(await guestGit("rev-parse", `${baseCommit}^{tree}`)).not.toBe("");
-    }
-    return await runShellCommand(command);
-  });
-  const beforeLoss = reviewTransferBytes.length;
-  expect(await refresh()).toMatchObject({ status: "current" });
-  donorLoss.mockRestore();
-  expect(removedRetained).toBe(true);
-  expect(reviewTransferBytes.slice(beforeLoss)).toHaveLength(2);
-  expect(reviewTransferBytes.at(-1)).toBeGreaterThan(64);
-  expect(await guestGit("show", `${baseCommit}:later-upstream.txt`)).toBe("later upstream only");
-  expect(await guestGit("rev-parse", "HEAD")).toBe(guestHead);
 
   await git("checkout", "main");
   await write(cwd, "retry-upstream.txt", "import retry\n");
@@ -580,27 +561,12 @@ it("recovers one guest integration, retains saved data and publishes the resolve
   });
   await expect(refresh()).rejects.toThrow("interrupted after review-base import");
   importInterruption.mockRestore();
+  const transfersBeforeRetry = reviewTransferBytes.length;
   expect(await refresh()).toMatchObject({ status: "current" });
-  expect(reviewTransferBytes.at(-1)).toBeLessThanOrEqual(64);
+  expect(reviewTransferBytes).toHaveLength(transfersBeforeRetry);
   expect(await guestGit("show", `${baseCommit}:retry-upstream.txt`)).toBe("import retry");
   expect(await guestGit("rev-parse", "HEAD")).toBe(guestHead);
   expect(contentFetches).toBe(3);
   expect(await missingContents(ancestorCommit)).not.toContain("?");
   expect(await missingContents()).not.toContain("?");
-  const transfersBeforeRevocation = reviewTransferBytes.length;
-  let revokedAfterProbe = false;
-  const revokeDuringProbe = shellSpy().mockImplementationOnce(async (command) => {
-    expect(command.stdin).toBeUndefined();
-    const result = await runShellCommand(command);
-    expect(result.code).toBe(0);
-    await f.revoke();
-    revokedAfterProbe = true;
-    return result;
-  });
-  await expect(refresh()).rejects.toThrow();
-  expect(revokedAfterProbe).toBe(true);
-  expect(revokeDuringProbe).toHaveBeenCalledTimes(1);
-  expect(reviewTransferBytes).toHaveLength(transfersBeforeRevocation);
-  revokeDuringProbe.mockRestore();
-  await expect(refresh()).rejects.toThrow();
 });

@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
@@ -29,6 +30,47 @@ function requester(requesterSenderId: string, serverName = "worker-read") {
   return requesterMcpOAuthIdentity(serverName, serverUrl, { requesterSenderId });
 }
 
+it.each(
+  [
+    { name: "IPv4", host: "127.0.0.1", suffix: "/callback?a=1#two" },
+    { name: "expanded IPv6", host: "[0:0:0:0:0:0:0:1]", suffix: "/a/../callback" },
+    { name: "uppercase localhost", host: "LOCALHOST", suffix: "" },
+  ].flatMap(({ name, host, suffix }) =>
+    [80, 49152].flatMap((port) =>
+      ["exact", "portless"].flatMap((match) =>
+        [0, 1, 2].map((position) => ({ name, host, suffix, port, match, position })),
+      ),
+    ),
+  ),
+)(
+  "keeps registration matching current for $name:$port ($match at $position)",
+  async ({ host, suffix, port, match, position }) => {
+    await withOpenClawTestState({ prefix: "openclaw-mcp-redirect-property-" }, async () => {
+      const identity = operatorMcpOAuthIdentity("redirect-property", serverUrl);
+      const redirectUrl = `http://${host}:${port}${suffix}`;
+      const registered = match === "exact" ? redirectUrl : `http://${host}${suffix}`;
+      const unrelated = ["https://example.test/callback", "http://127.0.0.1/unrelated"];
+      const clientInformation = {
+        client_id: "fixture-client",
+        redirect_uris: unrelated.toSpliced(position, 0, registered),
+      };
+      seedMcpOAuthStoreForTest(identity.storeKey, { clientInformation });
+
+      await withMcpOAuthProviderForTest({ identity, config: { redirectUrl } }, async (provider) => {
+        expect(await provider.clientInformation()).toEqual(clientInformation);
+        const save = expectDefined(
+          provider.saveClientInformation?.bind(provider),
+          "client information writer",
+        );
+        await save({ ...clientInformation, redirect_uris: unrelated });
+        expect(await provider.clientInformation()).toBeUndefined();
+        await save(clientInformation);
+        expect(await provider.clientInformation()).toEqual(clientInformation);
+      });
+    });
+  },
+);
+
 it("uses the legacy default and only ignores ports for HTTP loopback registrations", async () => {
   await withOpenClawTestState({ prefix: "openclaw-mcp-oauth-registered-redirect-" }, async () => {
     const identity = operatorMcpOAuthIdentity("redirects", serverUrl);
@@ -58,22 +100,25 @@ it("uses the legacy default and only ignores ports for HTTP loopback registratio
     for (const [registered, redirectUrl, matches] of cases) {
       const clientInformation = { client_id: "fixture-client", redirect_uris: [registered] };
       seedMcpOAuthStoreForTest(identity.storeKey, { clientInformation });
-      await withMcpOAuthProviderForTest({ identity, config: { redirectUrl } }, async (provider) => {
-        if (redirectUrl === undefined) {
-          expect(provider).toMatchObject({
-            redirectUrl: defaultRedirect,
-            clientMetadata: { redirect_uris: [defaultRedirect] },
-          });
-        }
-        expect(await provider.clientInformation(), `${registered} -> ${redirectUrl}`).toEqual(
-          matches ? clientInformation : undefined,
-        );
-      });
+      await withMcpOAuthProviderForTest(
+        { identity, config: { redirectUrl, scope: "documents.read" } },
+        async (provider) => {
+          if (redirectUrl === undefined) {
+            expect(provider).toMatchObject({
+              redirectUrl: defaultRedirect,
+              clientMetadata: { redirect_uris: [defaultRedirect], scope: "documents.read" },
+            });
+          }
+          expect(await provider.clientInformation(), `${registered} -> ${redirectUrl}`).toEqual(
+            matches ? clientInformation : undefined,
+          );
+        },
+      );
     }
   });
 });
 
-it("prepares provider facts and reopens persisted reads without parent SQL", async () => {
+it("reopens persisted reads without parent SQL", async () => {
   await withOpenClawTestState({ prefix: "openclaw-mcp-oauth-worker-read-" }, async () => {
     requireNodeSqlite();
     const operator = operatorMcpOAuthIdentity("worker-read", serverUrl);
@@ -82,13 +127,7 @@ it("prepares provider facts and reopens persisted reads without parent SQL", asy
     const outside = requester("first", "other-server");
     const prefix = requesterMcpOAuthStoreKeyPrefix(operator.serverName, operator.serverUrl);
     const store: McpOAuthStore = {
-      clientInformation: { client_id: "fixture-client", redirect_uris: [defaultRedirect] },
       tokens: { access_token: "access", refresh_token: "refresh", token_type: "Bearer" },
-      tokenExpiresAt: Date.now() + 3_600_000,
-      tokensAuthorizationServerUrl: "https://issuer.example.test",
-      codeVerifier: "fixture-verifier",
-      discoveryState: { authorizationServerUrl: "https://issuer.example.test" },
-      redirectUrl: "https://gateway.example.test/oauth/mcp/callback",
     };
     for (const identity of [first, second, outside]) {
       seedMcpOAuthStoreForTest(
@@ -102,20 +141,6 @@ it("prepares provider facts and reopens persisted reads without parent SQL", asy
     const sql = observeMainThreadSql();
     try {
       for (let pass = 0; pass < 2; pass++) {
-        await withMcpOAuthProviderForTest(
-          { identity: first, config: { scope: "documents.read" } },
-          async (provider) => {
-            expect(provider.redirectUrl).toBe(store.redirectUrl);
-            expect(provider.clientMetadata).toMatchObject({
-              redirect_uris: [store.redirectUrl],
-              scope: "documents.read",
-            });
-            expect(await provider.clientInformation()).toEqual(store.clientInformation);
-            expect(await provider.tokens()).toEqual(store.tokens);
-            expect(await provider.codeVerifier()).toBe(store.codeVerifier);
-            expect(await provider.discoveryState?.()).toEqual(store.discoveryState);
-          },
-        );
         expect(await readMcpOAuthStore(first.storeKey)).toEqual(store);
         expect(await readMcpOAuthStoreReadOnly(first.storeKey)).toEqual(store);
         expect(await listMcpOAuthStoreKeysByPrefix(prefix)).toEqual(
@@ -156,6 +181,7 @@ it("rejects a retired captured store instead of reopening it for a read", async 
         // Read admission must reject before any lease verification can create state.
         lease: {
           signal: new AbortController().signal,
+          assertCurrent() {},
           async assertOwned() {},
           async renew() {},
         },

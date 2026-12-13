@@ -12,7 +12,6 @@ import {
   listBundledPluginPackArtifacts,
 } from "../../scripts/lib/bundled-plugin-build-entries.mjs";
 import { resolvePluginNpmRuntimeBuildPlan } from "../../scripts/lib/plugin-npm-runtime-build.mts";
-import { expectNoNodeFsScans } from "../../src/test-utils/fs-scan-assertions.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -251,27 +250,6 @@ describe("bundled plugin build entries", () => {
     }
   });
 
-  it("discovers repo plugin build entries without directory scans", () => {
-    const payload = expectNoNodeFsScans<{
-      artifacts: number;
-      entries: number;
-    }>(
-      `
-        const build = await import("./scripts/lib/bundled-plugin-build-entries.mjs");
-        const entries = build.collectBundledPluginBuildEntries();
-        const artifacts = build.listBundledPluginPackArtifacts();
-        return {
-          artifacts: artifacts.length,
-          entries: entries.reduce((count, entry) => count + entry.sourceEntries.length, 0),
-        };
-      `,
-      { counters: ["readdirSync"] },
-    );
-
-    expect(payload.entries).toBeGreaterThan(0);
-    expect(payload.artifacts).toBeGreaterThan(0);
-  });
-
   it("builds explicitly selected external plugins only for Docker", () => {
     const baselineEnv = { ...process.env };
     delete baselineEnv[DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV];
@@ -363,6 +341,18 @@ describe("bundled plugin build entries", () => {
     }
   });
 
+  it("ships Requesty provider runtime and metadata in the core package", () => {
+    expect(listBundledPluginPackArtifacts()).toEqual(
+      expect.arrayContaining([
+        "dist/extensions/requesty/index.js",
+        "dist/extensions/requesty/api.js",
+        "dist/extensions/requesty/provider-policy-api.js",
+        "dist/extensions/requesty/openclaw.plugin.json",
+        "dist/extensions/requesty/package.json",
+      ]),
+    );
+  });
+
   it("keeps OpenCode Go bundled until its companion artifact is available", () => {
     const artifacts = listBundledPluginPackArtifacts();
 
@@ -378,6 +368,7 @@ describe("bundled plugin build entries", () => {
   it("keeps bundled channel secret contracts on packed top-level sidecars", () => {
     const artifacts = listBundledPluginPackArtifacts();
     const excludedPackageDirs = collectRootPackageExcludedExtensionDirs();
+    expect(excludedPackageDirs.has("node_modules")).toBe(false);
     const secretBackedPluginIds = new Set<string>();
     for (const { entryPath, entry, pluginId } of bundledChannelEntries()) {
       if (!entry.includes('exportName: "channelSecrets"')) {

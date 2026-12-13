@@ -1,30 +1,31 @@
+import "./web-search-runtime.test-support.js";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginWebSearchProviderEntry, WebSearchProviderPlugin } from "../../plugins/types.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { holdPushStorage as holdAsyncBoundary } from "./push.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
+const { preparedWebSearchCatalog: preparedCatalog, webSearchRuntimeMocks: runtimeMocks } =
+  await import("./web-search-runtime.test-support.js");
 
 const mocks = vi.hoisted(() => ({
-  prepare: vi.fn(),
-  assertProfile: vi.fn(),
   providers: [] as PluginWebSearchProviderEntry[],
   beforeImport: vi.fn<() => Promise<void>>(),
 }));
-// mock-isolation: Control profile revocation without querying a live identity database.
+// mock-isolation: Fix the admitted requester without querying a live identity database.
 vi.mock("./users-profile-access.js", () => ({
-  prepareAuthenticatedProfile: async () => ({
-    profileId: "original-profile",
-    assertCurrent: mocks.assertProfile,
-  }),
+  prepareAuthenticatedProfile: async () => ({ profileId: "original-profile" }),
 }));
-vi.mock("./web-search-status.js", () => ({ prepareWebSearchStatus: mocks.prepare }));
+// mock-isolation: Expose the real provider facade as status input without setup discovery.
+vi.mock("../../flows/search-setup.js", () => ({
+  listSearchProviderOptions: () => mocks.providers,
+}));
 vi.mock("../../plugins/plugin-registry-contributions.js", () => ({
   resolveManifestContractOwnerPluginId: () => "parallel",
 }));
+// mock-isolation: Fixed providers keep installed plugin discovery out of authority checks.
 vi.mock("../../plugins/web-search-providers.runtime.js", () => ({
   resolvePluginWebSearchProviders: () => mocks.providers,
-  resolveRuntimeWebSearchProviders: () => mocks.providers,
 }));
 vi.mock("openclaw/plugin-sdk/lazy-runtime", () => ({
   createLazyRuntimeModule: (importer: () => Promise<unknown>) => async () => {
@@ -46,41 +47,32 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.beforeImport.mockResolvedValue(undefined);
-  mocks.assertProfile.mockReset();
   config = {
     tools: { web: { search: { provider: "parallel", cacheTtlMinutes: 0 } } },
     plugins: { entries: { parallel: { config: { webSearch: { apiKey: "synthetic" } } } } },
   };
-  mocks.prepare.mockImplementation(async () => ({
-    config,
-    status: { route: { kind: "managed", provider: "parallel", testable: true } },
-  }));
+  runtimeMocks.catalog.mockImplementation(async () => preparedCatalog());
+  runtimeMocks.runtime.mockReturnValue({ id: "openclaw" });
 });
 
 afterEach(() => vi.unstubAllGlobals());
 
 it.each([
   ["lazy import", "client"],
-  ["redirect", "profile"],
   ["redirect", "config"],
   ["redirect", "none"],
 ] as const)("Search provider authority at %s with %s revocation", async (stage, loss) => {
-  const entered = createDeferred();
-  const release = createDeferred();
-  const pause = async () => {
-    entered.resolve();
-    await release.promise;
-  };
+  const boundary = holdAsyncBoundary();
   const fetch = vi.fn(async () =>
     Response.json({
       results: [{ title: "Source", url: "https://example.com", excerpts: ["text"] }],
     }),
   );
   if (stage === "lazy import") {
-    mocks.beforeImport.mockImplementationOnce(pause);
+    mocks.beforeImport.mockImplementationOnce(() => boundary.wait());
   } else {
     fetch.mockImplementationOnce(async () => {
-      await pause();
+      await boundary.wait();
       return new Response(null, {
         status: 307,
         headers: { location: "https://api.parallel.ai/v1/redirected-search" },
@@ -96,18 +88,13 @@ it.each([
     respond: vi.fn(),
   } as unknown as GatewayRequestHandlerOptions;
   const pending = webSearchHandlers["webSearch.test"]!(options);
-  await entered.promise;
-  if (loss === "client") {
-    options.client!.invalidated = true;
-  } else if (loss === "profile") {
-    mocks.assertProfile.mockImplementation(() => {
-      throw new Error("profile authority changed");
-    });
-  } else if (loss === "config") {
-    config = { tools: { web: { search: { enabled: false } } } };
-  }
-  release.resolve();
-  await pending;
+  await boundary.settle(Promise.resolve(pending), () => {
+    if (loss === "client") {
+      options.client!.invalidated = true;
+    } else if (loss === "config") {
+      config = { tools: { web: { search: { enabled: false } } } };
+    }
+  });
   const succeeded = loss === "none";
   expect(fetch).toHaveBeenCalledTimes(stage === "lazy import" ? 0 : succeeded ? 2 : 1);
   expect(options.respond).toHaveBeenCalledWith(

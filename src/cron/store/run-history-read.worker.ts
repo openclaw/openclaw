@@ -7,16 +7,11 @@ import {
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
-import { normalizeSqliteNumber } from "../../infra/sqlite-number.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
-import {
-  cronRunRecordStoreKey,
-  cronRunRecordToRunLogEntry,
-  parseCronRunDetailJson,
-} from "../run-history-detail.js";
+import { cronRunRecordStoreKey, cronRunRecordToRunLogEntry } from "../run-history-detail.js";
 import { cronRunHistoryMatchesQuery } from "../run-history.js";
 import type { CronRunHistoryCandidates } from "./read-only.types.js";
-import { normalizeCronRunTimestamps } from "./run-history.kernel.js";
+import { decodeCronRunHistoryRow } from "./run-history.kernel.js";
 import type { CronRunRecord } from "./run-history.types.js";
 
 const SELECTION_KEYS = [
@@ -34,6 +29,7 @@ const RESPONSE_KEYS = [
   "completionStatus",
   "error",
   "summary",
+  "result",
   "errorReason",
   "delivered",
   "deliveryError",
@@ -45,7 +41,7 @@ const RESPONSE_KEYS = [
   "provider",
   "usage",
 ];
-const TRACE_KEYS = ["diagnostics", "delivery", "failureNotificationDelivery"];
+const TRACE_KEYS = ["diagnostics", "delivery", "failureNotificationDelivery", "scriptEvidence"];
 const CANDIDATE_BATCH_SIZE = 512;
 
 function historyQuery(db: EngineConnection, keys: string[], search: boolean) {
@@ -73,24 +69,6 @@ function historyQuery(db: EngineConnection, keys: string[], search: boolean) {
 }
 
 type HistoryRow = Awaited<ReturnType<ReturnType<typeof historyQuery>["execute"]>>[number];
-
-function decodeHistoryRow(row: HistoryRow): CronRunRecord {
-  return normalizeCronRunTimestamps({
-    id: row.task_id,
-    jobId: row.source_id || null,
-    runId: row.run_id || undefined,
-    agentId: row.agent_id || undefined,
-    sessionKey: row.child_session_key || undefined,
-    createdAt: normalizeSqliteNumber(row.created_at) ?? 0,
-    startedAt: normalizeSqliteNumber(row.started_at),
-    endedAt: normalizeSqliteNumber(row.ended_at),
-    lastEventAt: normalizeSqliteNumber(row.last_event_at),
-    status: row.status,
-    error: row.error || undefined,
-    summary: row.terminal_summary ?? undefined,
-    detail: row.detail_json === null ? undefined : parseCronRunDetailJson(row.detail_json),
-  });
-}
 
 function* readHistoryCandidateRows(
   db: EngineConnection,
@@ -147,7 +125,7 @@ export function readCronRunHistoryCandidatesInDatabase(
   const records: CronRunRecord[] = [];
   const queryMatches: string[] | undefined = search?.trim() ? [] : undefined;
   for (const row of readHistoryCandidateRows(db, select)) {
-    const record = decodeHistoryRow(row);
+    const record = decodeCronRunHistoryRow(row);
     if (cronRunRecordStoreKey(record) === storeKey) {
       if (queryMatches) {
         const entry = cronRunRecordToRunLogEntry(record);
@@ -169,6 +147,25 @@ export function readCronRunHistoryCandidatesInDatabase(
   return { records, queryMatches };
 }
 
+/** A job's newest runs by creation, with the facts a script comparison reads. */
+export function readNewestCronRunRecordsInDatabase(
+  db: EngineConnection,
+  storeKey: string,
+  jobId: string,
+  limit: number,
+): CronRunRecord[] {
+  return executeSqliteQuerySync(
+    db,
+    historyQuery(db, [...RESPONSE_KEYS, "scriptEvidence"], true)
+      .where("source_id", "=", jobId)
+      .orderBy("created_at", "desc")
+      .orderBy("task_id", "desc")
+      .limit(limit),
+  )
+    .rows.map(decodeCronRunHistoryRow)
+    .filter((row) => cronRunRecordStoreKey(row) === storeKey);
+}
+
 /** Only the selected page crosses the driver; recovery state never enters a history response. */
 export function readCronRunHistoryRecordsInDatabase(
   db: EngineConnection,
@@ -184,6 +181,6 @@ export function readCronRunHistoryRecordsInDatabase(
     db,
     historyQuery(db, keys, true).where("task_id", "in", taskIds).limit(taskIds.length),
   )
-    .rows.map(decodeHistoryRow)
+    .rows.map(decodeCronRunHistoryRow)
     .filter((row) => cronRunRecordStoreKey(row) === storeKey);
 }

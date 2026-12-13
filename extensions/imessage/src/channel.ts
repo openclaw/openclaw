@@ -46,6 +46,7 @@ import {
 } from "./monitor/sanitize-outbound.js";
 import { normalizeIMessageMessagingTarget } from "./normalize.js";
 import type { IMessageProbe } from "./probe.js";
+import { registerIMessageSendStatus } from "./send-status.js";
 import { imessageSetupContract } from "./setup-core.js";
 import {
   createIMessagePluginBase,
@@ -91,6 +92,7 @@ async function sendIMessageOutbound(
     accountId: ctx.accountId ?? undefined,
     deps: ctx.deps,
     replyToId: ctx.replyToId ?? undefined,
+    replyToIdSource: ctx.replyToIdSource,
     assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
     onPlatformSendDispatch: ctx.onPlatformSendDispatch,
     ...options,
@@ -399,9 +401,11 @@ export const imessagePlugin: ChannelPlugin<ResolvedIMessageAccount, IMessageProb
             cfg: ctx.cfg,
             accountId: ctx.accountId,
           });
+          const sendStatus = registerIMessageSendStatus(ctx);
           try {
             return await (await loadIMessageChannelRuntime()).startIMessageGatewayAccount(ctx);
           } finally {
+            sendStatus?.dispose();
             conversationBindings.stop();
           }
         },
@@ -450,7 +454,11 @@ export const imessagePlugin: ChannelPlugin<ResolvedIMessageAccount, IMessageProb
             : normalizeOptionalString(currentMessageId);
         return {
           replyToId: existingReplyToId ?? implicitReplyToId ?? null,
-          ...(!existingReplyToId && !explicitCurrentReply && implicitReplyToId
+          ...((
+            existingReplyToId
+              ? replyToIsExplicit === false
+              : !explicitCurrentReply && implicitReplyToId
+          )
             ? { replyToIdSource: "implicit" as const }
             : {}),
         };

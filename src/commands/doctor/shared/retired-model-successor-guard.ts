@@ -25,7 +25,7 @@ type SuccessorGuardOwner = {
 };
 
 // Validates a declared retirement successor against the same owner context
-// before Doctor migrates saved references onto it (#156155). Only an
+// before Doctor migrates saved references onto it. Only an
 // explicitly retired or definitively unsupported successor blocks the
 // migration; missing evidence is not proof.
 export function resolveSuccessorModelRepair(params: {

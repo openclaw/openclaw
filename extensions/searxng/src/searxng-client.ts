@@ -1,18 +1,19 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { ProviderHttpError } from "openclaw/plugin-sdk/provider-http";
 import {
+  buildUnsupportedSearchFilterResponse,
   externalContentStamp,
+  nativeWebSearchCodecs,
   DEFAULT_CACHE_TTL_MINUTES,
   DEFAULT_SEARCH_COUNT,
   readCachedSearchPayload,
   readResponseText,
   resolveCacheTtlMs,
   resolveSearchCount,
-  resolveSiteName,
   resolveTimeoutSeconds,
   withSelfHostedWebSearchEndpoint,
   withTrustedWebSearchEndpoint,
-  wrapWebContent,
   writeCachedSearchPayload,
 } from "openclaw/plugin-sdk/provider-web-search";
 import { resolveProviderWebSearchPluginConfig } from "openclaw/plugin-sdk/provider-web-search-config-contract";
@@ -33,14 +34,21 @@ const SEARXNG_BASE_URL_ENV_VAR = "SEARXNG_BASE_URL";
 const SEARXNG_BASE_URL_PATH = "plugins.entries.searxng.config.webSearch.baseUrl";
 const DEFAULT_TIMEOUT_SECONDS = 20;
 const MAX_RESPONSE_BYTES = 1_000_000;
-type SearxngEndpointMode = "selfHosted" | "strict";
-
-type SearxngResult = {
-  url: string;
-  title: string;
-  content?: string;
-  img_src?: string;
-};
+// SearXNG serializes each unresponsive engine as [engine, errorType, ...].
+function readUnresponsiveEngines(parsed: unknown): string[] {
+  const raw = asOptionalObjectRecord(parsed)?.unresponsive_engines;
+  const engines: string[] = [];
+  for (const entry of Array.isArray(raw) ? raw : []) {
+    const [engine, reason] = Array.isArray(entry) ? entry : [entry];
+    if (typeof engine !== "string" || engine.length === 0) {
+      continue;
+    }
+    engines.push(
+      typeof reason === "string" && reason.length > 0 ? `${engine} (${reason})` : engine,
+    );
+  }
+  return engines;
+}
 
 function normalizeBaseUrl(value: unknown): string | undefined {
   return normalizeSecretInput(value)?.replace(/\/+$/u, "") || undefined;
@@ -64,37 +72,16 @@ function resolveSearxngBaseUrl(config?: OpenClawConfig): string | undefined {
   return normalizeBaseUrl(process.env[SEARXNG_BASE_URL_ENV_VAR]);
 }
 
-function normalizeSearxngResult(value: unknown): SearxngResult | null {
-  const candidate = asOptionalObjectRecord(value);
-  if (typeof candidate?.url !== "string" || typeof candidate.title !== "string") {
-    return null;
-  }
-
-  return {
-    url: candidate.url,
-    title: candidate.title,
-    content: typeof candidate.content === "string" ? candidate.content : undefined,
-    img_src: typeof candidate.img_src === "string" ? candidate.img_src : undefined,
-  };
-}
-
-function shouldRetryEmptyCategorySearchWithGeneral(categories: string | undefined): boolean {
-  if (!categories) {
-    return false;
-  }
-  const normalized = categories
-    .split(",")
-    .map((category) => category.trim().toLowerCase())
-    .filter((category) => category.length > 0);
-  return normalized.length > 0 && !normalized.includes("general");
-}
-
-async function searxngEndpointTargetsPrivateNetwork(url: URL): Promise<boolean> {
+async function searxngEndpointTargetsPrivateNetwork(
+  url: URL,
+  signal?: AbortSignal,
+): Promise<boolean> {
   if (isBlockedHostnameOrIp(url.hostname)) {
     return true;
   }
   try {
     const pinned = await resolvePinnedHostnameWithPolicy(url.hostname, {
+      signal,
       policy: {
         allowPrivateNetwork: true,
         allowRfc2544BenchmarkRange: true,
@@ -102,11 +89,15 @@ async function searxngEndpointTargetsPrivateNetwork(url: URL): Promise<boolean> 
     });
     return pinned.addresses.every((address) => isPrivateIpAddress(address));
   } catch {
+    signal?.throwIfAborted();
     return false;
   }
 }
 
-async function validateSearxngBaseUrl(baseUrl: string): Promise<SearxngEndpointMode> {
+async function validateSearxngBaseUrl(
+  baseUrl: string,
+  signal?: AbortSignal,
+): Promise<"selfHosted" | "strict"> {
   let parsed: URL;
   try {
     parsed = new URL(baseUrl);
@@ -120,6 +111,7 @@ async function validateSearxngBaseUrl(baseUrl: string): Promise<SearxngEndpointM
 
   if (parsed.protocol === "http:") {
     await assertHttpUrlTargetsPrivateNetwork(parsed.toString(), {
+      signal,
       dangerouslyAllowPrivateNetwork: true,
       errorMessage:
         "SearXNG HTTP base URL must target a trusted private or loopback host. Use https:// for public hosts.",
@@ -127,31 +119,7 @@ async function validateSearxngBaseUrl(baseUrl: string): Promise<SearxngEndpointM
     return "selfHosted";
   }
 
-  return (await searxngEndpointTargetsPrivateNetwork(parsed)) ? "selfHosted" : "strict";
-}
-
-function parseSearxngResponseText(text: string, count: number): SearxngResult[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw new Error("SearXNG returned invalid JSON.");
-  }
-
-  const rawResults = asOptionalObjectRecord(parsed)?.results;
-  const results: SearxngResult[] = [];
-
-  for (const rawResult of Array.isArray(rawResults) ? rawResults : []) {
-    const result = normalizeSearxngResult(rawResult);
-    if (result) {
-      results.push(result);
-    }
-    if (results.length >= count) {
-      break;
-    }
-  }
-
-  return results;
+  return (await searxngEndpointTargetsPrivateNetwork(parsed, signal)) ? "selfHosted" : "strict";
 }
 
 export async function runSearxngSearch(params: {
@@ -160,11 +128,26 @@ export async function runSearxngSearch(params: {
   count?: number;
   categories?: string;
   language?: string;
-  timeoutSeconds?: number;
-  cacheTtlMinutes?: number;
+  country?: string;
+  freshness?: string;
+  date_after?: string;
+  date_before?: string;
   signal?: AbortSignal;
 }): Promise<Record<string, unknown>> {
   params.signal?.throwIfAborted();
+  // SearXNG supports language; the other shared web_search filters would be silently dropped.
+  const unsupportedResponse = buildUnsupportedSearchFilterResponse(
+    {
+      country: params.country,
+      freshness: params.freshness,
+      date_after: params.date_after,
+      date_before: params.date_before,
+    },
+    "searxng",
+  );
+  if (unsupportedResponse) {
+    return unsupportedResponse;
+  }
   const count = resolveSearchCount(
     params.count ?? params.config?.tools?.web?.search?.maxResults,
     DEFAULT_SEARCH_COUNT,
@@ -181,11 +164,11 @@ export async function runSearxngSearch(params: {
     );
   const baseUrl = resolveSearxngBaseUrl(params.config);
   const timeoutSeconds = resolveTimeoutSeconds(
-    params.timeoutSeconds ?? params.config?.tools?.web?.search?.timeoutSeconds,
+    params.config?.tools?.web?.search?.timeoutSeconds,
     DEFAULT_TIMEOUT_SECONDS,
   );
   const cacheTtlMs = resolveCacheTtlMs(
-    params.cacheTtlMinutes ?? params.config?.tools?.web?.search?.cacheTtlMinutes,
+    params.config?.tools?.web?.search?.cacheTtlMinutes,
     DEFAULT_CACHE_TTL_MINUTES,
   );
 
@@ -194,96 +177,126 @@ export async function runSearxngSearch(params: {
       "SearXNG base URL is not configured. Set SEARXNG_BASE_URL or configure plugins.entries.searxng.config.webSearch.baseUrl.",
     );
   }
-  const endpointMode = await validateSearxngBaseUrl(baseUrl);
-  params.signal?.throwIfAborted();
-
-  const cacheKey = JSON.stringify({
-    provider: "searxng",
-    query: params.query,
-    count,
-    categories: categories ?? "",
-    language: language ?? "",
-    baseUrl,
+  const { signal, cleanup } = buildTimeoutAbortSignal({
+    timeoutMs: timeoutSeconds * 1_000,
+    signal: params.signal,
+    operation: "searxng.web_search",
+    url: baseUrl,
   });
-  const cached = readCachedSearchPayload(cacheKey, cacheTtlMs);
-  if (cached) {
-    return cached;
-  }
+  try {
+    signal?.throwIfAborted();
+    const endpointMode = await validateSearxngBaseUrl(baseUrl, signal);
+    signal?.throwIfAborted();
 
-  const startedAt = Date.now();
-  const query = params.query;
-  const signal = params.signal;
-  const fetchSearxngResults = async (
-    searchCategories: string | undefined,
-  ): Promise<SearxngResult[]> => {
-    const url = new URL(baseUrl);
-    const basePathname = url.pathname.replace(/\/+$/u, "");
-    url.pathname = basePathname.endsWith("/search") ? basePathname : `${basePathname}/search`;
-    url.search = "";
-    url.searchParams.set("q", query);
-    url.searchParams.set("format", "json");
-    if (searchCategories) {
-      url.searchParams.set("categories", searchCategories);
-    }
-    if (language) {
-      url.searchParams.set("language", language);
+    const cacheKey = JSON.stringify({
+      provider: "searxng",
+      query: params.query,
+      count,
+      categories: categories ?? "",
+      language: language ?? "",
+      baseUrl,
+    });
+    const cached = readCachedSearchPayload(cacheKey, cacheTtlMs);
+    if (cached) {
+      return cached;
     }
 
-    const withEndpoint =
-      endpointMode === "selfHosted"
-        ? withSelfHostedWebSearchEndpoint
-        : withTrustedWebSearchEndpoint;
-    return await withEndpoint(
-      {
-        url: url.toString(),
-        timeoutSeconds,
-        signal,
-        init: {
-          method: "GET",
-          headers: {
-            Accept: "application/json",
+    const startedAt = Date.now();
+    const query = params.query;
+    const fetchSearxngResults = async (searchCategories: string | undefined) => {
+      let url = new URL(baseUrl);
+      const basePathname = url.pathname.replace(/\/+$/u, "");
+      url.pathname = basePathname.endsWith("/search") ? basePathname : `${basePathname}/search`;
+      url.search = "";
+      url = new URL(nativeWebSearchCodecs["searxng.search"].request(url.href, query, count).url);
+      if (searchCategories) {
+        url.searchParams.set("categories", searchCategories);
+      }
+      if (language) {
+        url.searchParams.set("language", language);
+      }
+
+      const withEndpoint =
+        endpointMode === "selfHosted"
+          ? withSelfHostedWebSearchEndpoint
+          : withTrustedWebSearchEndpoint;
+      return await withEndpoint(
+        {
+          url: url.toString(),
+          timeoutSeconds,
+          signal,
+          init: {
+            method: "GET",
+            headers: {
+              Accept: "application/json",
+            },
           },
         },
-      },
-      async (response) => {
-        if (!response.ok) {
-          const detail = (await readResponseText(response, { maxBytes: 64_000 })).text;
-          throw new ProviderHttpError(
-            `SearXNG search error (${response.status}): ${detail || response.statusText}`,
-            { status: response.status },
-          );
-        }
+        async (response) => {
+          if (!response.ok) {
+            const detail = (await readResponseText(response, { maxBytes: 64_000 })).text;
+            throw new ProviderHttpError(
+              `SearXNG search error (${response.status}): ${detail || response.statusText}`,
+              { status: response.status },
+            );
+          }
 
-        const body = await readResponseText(response, { maxBytes: MAX_RESPONSE_BYTES });
-        if (body.truncated) {
-          throw new Error(`SearXNG response incomplete after ${body.bytesRead} bytes.`);
-        }
-        return parseSearxngResponseText(body.text, count);
-      },
-    );
-  };
-  let results = await fetchSearxngResults(categories);
-  params.signal?.throwIfAborted();
-  if (results.length === 0 && shouldRetryEmptyCategorySearchWithGeneral(categories)) {
-    results = await fetchSearxngResults("general");
-    params.signal?.throwIfAborted();
+          const body = await readResponseText(response, { maxBytes: MAX_RESPONSE_BYTES });
+          if (body.truncated) {
+            throw new Error(`SearXNG response incomplete after ${body.bytesRead} bytes.`);
+          }
+          const text = body.text;
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            throw new Error("SearXNG returned invalid JSON.");
+          }
+
+          return {
+            results: nativeWebSearchCodecs["searxng.search"].results(parsed, count),
+            unresponsiveEngines: readUnresponsiveEngines(parsed),
+          };
+        },
+      );
+    };
+    let page = await fetchSearxngResults(categories);
+    signal?.throwIfAborted();
+    if (page.results.length === 0 && categories) {
+      const normalized = categories
+        .split(",")
+        .map((category) => category.trim().toLowerCase())
+        .filter((category) => category.length > 0);
+      if (normalized.length > 0 && !normalized.includes("general")) {
+        page = await fetchSearxngResults("general");
+        signal?.throwIfAborted();
+      }
+    }
+    const { results, unresponsiveEngines } = page;
+    // No results while engines were suspended, rate-limited or timing out is a failed
+    // search, not an empty one: fail so the caller does not treat (and cache) it as "nothing found".
+    if (results.length === 0 && unresponsiveEngines.length > 0) {
+      throw new Error(
+        `SearXNG returned no results and reported unresponsive engines: ${unresponsiveEngines.join(", ")}.`,
+      );
+    }
+
+    signal?.throwIfAborted();
+    const payload = {
+      query: params.query,
+      provider: "searxng",
+      count: results.length,
+      tookMs: Date.now() - startedAt,
+      externalContent: externalContentStamp("searxng"),
+      results,
+    } satisfies Record<string, unknown>;
+
+    writeCachedSearchPayload(cacheKey, payload, cacheTtlMs);
+    return payload;
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw error;
+  } finally {
+    cleanup();
   }
-
-  const payload = {
-    query: params.query,
-    provider: "searxng",
-    count: results.length,
-    tookMs: Date.now() - startedAt,
-    externalContent: externalContentStamp("searxng"),
-    results: results.map((result) => ({
-      title: wrapWebContent(result.title, "web_search"),
-      url: result.url,
-      snippet: result.content ? wrapWebContent(result.content, "web_search") : "",
-      siteName: resolveSiteName(result.url) || undefined,
-      img_src: result.img_src || undefined,
-    })),
-  } satisfies Record<string, unknown>;
-
-  writeCachedSearchPayload(cacheKey, payload, cacheTtlMs);
-  return payload;
 }

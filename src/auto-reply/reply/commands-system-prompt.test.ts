@@ -1,15 +1,15 @@
-import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createOpenClawCodingToolsAsync } from "../../agents/agent-tools.js";
+import { createOpenClawCodingToolsAsync } from "../../agents/agent-tools.async.js";
 import { makeBootstrapWarn, resolveBootstrapContextForRun } from "../../agents/bootstrap-files.js";
-import type { resolveRuntimeChannelPromptContext } from "../../agents/runtime-capabilities.js";
+import { resolveAgentRuntimePrompt } from "../../agents/runtime-prompt.js";
 import { ensureSandboxWorkspaceForSession } from "../../agents/sandbox/context.js";
-import { buildSystemPromptParams } from "../../agents/system-prompt-params.js";
 import { buildAgentSystemPrompt } from "../../agents/system-prompt.js";
 import type { SubsystemLogger } from "../../logging/subsystem.js";
-import { createSyntheticSourceInfo } from "../../skills/loading/skill-contract.js";
+import {
+  createSyntheticSourceInfo,
+  formatSkillsForPromptCore,
+} from "../../skills/loading/skill-contract.js";
 import { resolveReusableWorkspaceSkillSnapshot } from "../../skills/runtime/session-snapshot.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { resolveCommandsSystemPromptBundle } from "./commands-system-prompt.js";
@@ -23,26 +23,12 @@ const { createOpenClawCodingToolsAsyncMock, logWarnMock, makeBootstrapWarnMock }
   }),
 );
 
-// mock-isolation: Fix channel prompt facts without loading live channel plugin state.
-vi.mock("../../agents/runtime-capabilities.js", () => ({
-  resolveRuntimeChannelPromptContext: vi.fn<typeof resolveRuntimeChannelPromptContext>(() => ({
-    runtimeChannel: "telegram",
-    runtimeCapabilities: ["voice"],
-    reactionGuidance: { level: "minimal", channel: "Telegram" },
-    messageToolHints: ["Use the message tool."],
+// mock-isolation: Keep host and channel discovery in the runtime prompt suite.
+vi.mock("../../agents/runtime-prompt.js", () => ({
+  resolveAgentRuntimePrompt: vi.fn(async () => ({
+    runtimeInfo: { host: "unknown", os: "unknown", arch: "unknown", node: process.version },
   })),
 }));
-
-// mock-isolation: Keep shell discovery independent of the host running the prompt fixture.
-vi.mock("../../agents/shell-utils.js", () => ({ detectRuntimeShell: vi.fn(() => "zsh") }));
-
-// mock-isolation: Use a fixed machine label without reading host identity.
-vi.mock("../../infra/machine-name.js", () => ({
-  getMachineDisplayName: vi.fn(async () => "test-host"),
-}));
-
-// mock-isolation: Use a fixed OS label without reading the host platform.
-vi.mock("../../infra/os-summary.js", () => ({ resolveRuntimeOsLabel: vi.fn(() => "TestOS 1.0") }));
 
 vi.mock("../../logging/subsystem.js", async (importOriginal) => {
   const createLogger = (subsystem: string): SubsystemLogger => ({
@@ -86,33 +72,21 @@ vi.mock("../../skills/runtime/session-snapshot.js", async (importOriginal) => ({
   })),
 }));
 
-vi.mock("../../agents/model-selection.js", () => ({
-  resolveDefaultModelForAgent: vi.fn(() => ({ provider: "openai", model: "gpt-5" })),
-}));
-
-// mock-isolation: Keep host discovery outside command prompt fixtures.
-vi.mock("../../agents/system-prompt-params.js", () => ({
-  buildSystemPromptParams: vi.fn(() => ({
-    runtimeInfo: { host: "unknown", os: "unknown", arch: "unknown", node: process.version },
-  })),
-}));
-
 vi.mock("../../agents/system-prompt.js", () => ({
   buildAgentSystemPrompt: vi.fn(() => "system prompt"),
 }));
 
 // mock-isolation: Inspect prompt composition with fixture tools without initializing tool integrations.
-vi.mock("../../agents/agent-tools.js", () => ({
+vi.mock("../../agents/agent-tools.async.js", () => ({
   createOpenClawCodingToolsAsync: createOpenClawCodingToolsAsyncMock,
 }));
 
-vi.mock("../../tts/tts-settings.js", () => ({
-  buildTtsSystemPromptHint: vi.fn(() => undefined),
-  resolveModelOverridePolicy: vi.fn(),
-  setTtsMachinePrefsPathResolver: vi.fn(),
+vi.mock("../../tts/tts-settings.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../tts/tts-settings.js")>()),
+  buildTtsSystemPromptHintAsync: vi.fn(async () => undefined),
 }));
 
-function makeParams(): HandleCommandsParams {
+function makeParams(overrides: Partial<HandleCommandsParams> = {}): HandleCommandsParams {
   return {
     ctx: {
       SessionKey: "agent:main:default",
@@ -134,11 +108,13 @@ function makeParams(): HandleCommandsParams {
       spawnedBy: "agent:parent",
     },
     sessionKey: "agent:main:default",
+    runtimePolicySessionKey: overrides.sessionKey ?? "agent:main:default",
     workspaceDir: "/tmp/workspace",
     resolvedReasoningLevel: "off",
     resolvedElevatedLevel: "off",
     provider: "openai",
     model: "gpt-5.4",
+    ...overrides,
   } as unknown as HandleCommandsParams;
 }
 
@@ -180,7 +156,7 @@ describe("resolveCommandsSystemPromptBundle", () => {
     async ({ sessionKey, policySessionKey, policyAgentId }) => {
       const params = makeParams();
       params.ctx.SessionKey = "agent:main:telegram:slash-session";
-      params.ctx.RuntimePolicySessionKey = policySessionKey;
+      params.runtimePolicySessionKey = policySessionKey ?? sessionKey;
       params.sessionKey = sessionKey;
       params.agentId = "target";
       params.cfg = { agents: { ownership: "explicit", entries: { main: {}, target: {} } } };
@@ -197,11 +173,12 @@ describe("resolveCommandsSystemPromptBundle", () => {
   );
 
   it("rejects an independent global sandbox policy without its own owner", async () => {
-    const params = makeParams();
-    params.agentId = "target";
-    params.sessionKey = "agent:target:main";
-    params.ctx.RuntimePolicySessionKey = "global";
-    params.cfg = { agents: { ownership: "explicit", entries: { main: {}, target: {} } } };
+    const params = makeParams({
+      agentId: "target",
+      sessionKey: "agent:target:main",
+      cfg: { agents: { ownership: "explicit", entries: { main: {}, target: {} } } },
+    });
+    params.runtimePolicySessionKey = "global";
 
     await expect(resolveCommandsSystemPromptBundle(params)).rejects.toMatchObject({
       code: "AGENT_SELECTION_REQUIRED",
@@ -210,9 +187,7 @@ describe("resolveCommandsSystemPromptBundle", () => {
   });
 
   it("records bootstrap exclusions for generated command prompts", async () => {
-    const params = makeParams();
-
-    await resolveCommandsSystemPromptBundle(params);
+    await resolveCommandsSystemPromptBundle(makeParams());
 
     expect(vi.mocked(makeBootstrapWarn)).toHaveBeenCalledWith({
       sessionLabel: "agent:main:default",
@@ -236,6 +211,7 @@ describe("resolveCommandsSystemPromptBundle", () => {
       ),
     } as HandleCommandsParams["sessionStore"];
     params.sessionKey = "agent:target:telegram:direct:target-session";
+    params.runtimePolicySessionKey = params.sessionKey;
     params.agentId = "target";
 
     await resolveCommandsSystemPromptBundle(params);
@@ -244,11 +220,9 @@ describe("resolveCommandsSystemPromptBundle", () => {
       sessionId: "target-session",
       agentId: "target",
     });
-    expect(firstArg(vi.mocked(buildSystemPromptParams))).toMatchObject({
-      runtime: {
-        sessionKey: "agent:target:telegram:direct:target-session",
-        sessionId: "target-session",
-      },
+    expect(firstArg(vi.mocked(resolveAgentRuntimePrompt))).toMatchObject({
+      sessionKey: "agent:target:telegram:direct:target-session",
+      sessionId: "target-session",
     });
     expect(firstArg(vi.mocked(createOpenClawCodingToolsAsync))).toMatchObject({
       agentId: "target",
@@ -261,12 +235,13 @@ describe("resolveCommandsSystemPromptBundle", () => {
   });
 
   it("uses the resolved session key and forwards full-access block reasons", async () => {
-    const params = makeParams();
-    params.cfg = { agents: { defaults: { sandbox: { mode: "all" } } } };
-    params.sessionKey = "agent:target:default";
-    params.agentId = "target";
+    const params = makeParams({
+      cfg: { agents: { defaults: { sandbox: { mode: "all" } } } },
+      sessionKey: "agent:target:default",
+      agentId: "target",
+      elevated: { enabled: true, allowed: false, failures: [] },
+    });
     params.ctx.SessionKey = "agent:source:default";
-    params.elevated = { enabled: true, allowed: false, failures: [] };
 
     const result = await resolveCommandsSystemPromptBundle(params);
 
@@ -300,96 +275,84 @@ describe("resolveCommandsSystemPromptBundle", () => {
   });
 
   it("uses materialized sandbox library skill paths", async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-command-sandbox-skills-"));
-    try {
-      const workspaceDir = path.join(root, "workspace");
-      const skillsWorkspaceDir = path.join(root, "state", "sandbox-skills");
-      const skillDir = path.join(skillsWorkspaceDir, "skills", "gog");
-      const hostSkillPath = "/host/skills/gog/SKILL.md";
-      const hostSnapshot: SkillSnapshot = {
-        prompt: "<available_skills>Host skill catalog</available_skills>",
-        skills: [{ name: "gog" }],
-        resolvedSkills: [
-          {
-            name: "gog",
-            description: "Gog skill",
-            filePath: hostSkillPath,
-            baseDir: path.dirname(hostSkillPath),
-            source: "openclaw-library",
-            sourceInfo: createSyntheticSourceInfo(hostSkillPath, { source: "openclaw-library" }),
-            disableModelInvocation: false,
-          },
-        ],
-        librarySelections: [
-          { skillId: "test-pin", revision: "revision-1", name: "gog", ownerProfileId: null },
-        ],
-      };
-      await fs.mkdir(skillDir, { recursive: true });
-      await fs.writeFile(
-        path.join(skillDir, "SKILL.md"),
-        ["---", "name: gog", "description: Gog skill", "---", "# Gog", ""].join("\n"),
-        "utf8",
-      );
-      const params = makeParams();
-      params.workspaceDir = workspaceDir;
-      params.sessionKey = "global";
-      params.agentId = "target";
-      params.cfg = {
-        agents: {
-          ownership: "explicit",
-          entries: {
-            main: {},
-            target: { workspace: path.join(root, "agent-workspace"), sandbox: { mode: "all" } },
-          },
+    const root = "/tmp/openclaw-command-sandbox-skills";
+    const workspaceDir = path.join(root, "workspace");
+    const skillsWorkspaceDir = path.join(root, "state", "sandbox-skills");
+    const skillDir = path.join(skillsWorkspaceDir, "skills", "gog");
+    const hostSkillPath = "/host/skills/gog/SKILL.md";
+    const hostSkill = {
+      name: "gog",
+      description: "Gog skill",
+      filePath: hostSkillPath,
+      baseDir: path.dirname(hostSkillPath),
+      source: "openclaw-library",
+      sourceInfo: createSyntheticSourceInfo(hostSkillPath, { source: "openclaw-library" }),
+      disableModelInvocation: false,
+    };
+    const hostSnapshot: SkillSnapshot = {
+      prompt: formatSkillsForPromptCore([hostSkill]),
+      skills: [{ name: "gog" }],
+      resolvedSkills: [hostSkill],
+      librarySelections: [
+        { skillId: "test-pin", revision: "revision-1", name: "gog", ownerProfileId: null },
+      ],
+    };
+    const params = makeParams();
+    params.workspaceDir = workspaceDir;
+    params.sessionKey = "global";
+    params.runtimePolicySessionKey = "global";
+    params.agentId = "target";
+    params.cfg = {
+      agents: {
+        ownership: "explicit",
+        entries: {
+          main: {},
+          target: { workspace: path.join(root, "agent-workspace"), sandbox: { mode: "all" } },
         },
-      };
-      vi.mocked(ensureSandboxWorkspaceForSession).mockResolvedValue({
-        workspaceDir,
-        containerWorkdir: "/workspace",
-        skillsWorkspaceDir,
-        skillUsagePaths: [
-          {
-            skillName: "gog",
-            skillFile: hostSkillPath,
-            readPath: path.join(skillDir, "SKILL.md"),
-            skillSource: "unknown",
-          },
-        ],
-        skillsEligibility: {
-          remote: {
-            platforms: ["linux"],
-            hasBin: () => true,
-            hasAnyBin: () => true,
-            note: "sandbox",
-          },
+      },
+    };
+    vi.mocked(ensureSandboxWorkspaceForSession).mockResolvedValue({
+      workspaceDir,
+      containerWorkdir: "/workspace",
+      skillsWorkspaceDir,
+      skillUsagePaths: [
+        {
+          skillName: "gog",
+          skillFile: hostSkillPath,
+          readPath: path.join(skillDir, "SKILL.md"),
+          skillSource: "unknown",
         },
-        workspaceAccess: "rw",
-      } as never);
-      vi.mocked(resolveReusableWorkspaceSkillSnapshot).mockReturnValue({
-        snapshot: hostSnapshot,
-        shouldRefresh: false,
-      } as never);
+      ],
+      skillsEligibility: {
+        remote: {
+          platforms: ["linux"],
+          hasBin: () => true,
+          hasAnyBin: () => true,
+          note: "sandbox",
+        },
+      },
+      workspaceAccess: "rw",
+    } as never);
+    vi.mocked(resolveReusableWorkspaceSkillSnapshot).mockReturnValue({
+      snapshot: hostSnapshot,
+      shouldRefresh: false,
+    } as never);
 
-      const result = await resolveCommandsSystemPromptBundle(params);
+    const result = await resolveCommandsSystemPromptBundle(params);
 
-      expect(vi.mocked(ensureSandboxWorkspaceForSession)).toHaveBeenCalledWith({
-        skillsSnapshot: vi.mocked(resolveReusableWorkspaceSkillSnapshot).mock.results[0]?.value
-          .snapshot,
-        config: params.cfg,
-        sessionKey: "global",
-        agentId: "target",
-        workspaceDir,
-      });
-      const sandboxSkillPath = "/workspace/.openclaw/sandbox-skills/skills/gog/SKILL.md";
-      expect(result.skillsPrompt).toContain(sandboxSkillPath);
-      expect(result.skillsPrompt).not.toContain(hostSkillPath);
-      expect(vi.mocked(resolveReusableWorkspaceSkillSnapshot)).toHaveBeenCalledOnce();
-      const promptParams = firstArg(vi.mocked(buildAgentSystemPrompt));
-      expect(promptParams.skillsPrompt).toContain(sandboxSkillPath);
-      expect(String(promptParams.skillsPrompt)).not.toContain(hostSkillPath);
-    } finally {
-      await fs.rm(root, { recursive: true, force: true });
-    }
+    expect(vi.mocked(ensureSandboxWorkspaceForSession)).toHaveBeenCalledWith({
+      skillsSnapshot: hostSnapshot,
+      config: params.cfg,
+      sessionKey: "global",
+      agentId: "target",
+      workspaceDir,
+    });
+    const sandboxSkillPath = "/workspace/.openclaw/sandbox-skills/skills/gog/SKILL.md";
+    expect(result.skillsPrompt).toContain(sandboxSkillPath);
+    expect(result.skillsPrompt).not.toContain(hostSkillPath);
+    expect(vi.mocked(resolveReusableWorkspaceSkillSnapshot)).toHaveBeenCalledOnce();
+    const promptParams = firstArg(vi.mocked(buildAgentSystemPrompt));
+    expect(promptParams.skillsPrompt).toBe(result.skillsPrompt);
   });
 
   it("uses config-backed prompt settings for the target agent", async () => {

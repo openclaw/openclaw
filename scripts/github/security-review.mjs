@@ -5,6 +5,7 @@ import { reviewDependencyChanges } from "./dependency-guard.mjs";
 import {
   ObsoleteReviewError,
   assertGuardUnchanged,
+  failGuard,
   findMaintainerApproval,
   readGuardReview,
   securityReviewContracts,
@@ -14,17 +15,19 @@ import {
   GitHubNoticePublicationError,
   GitHubRateLimitError,
   GitHubReadTimeoutError,
+  GitHubStatusFailurePublishedError,
   GitHubStatusPublicationError,
   publishGuardStatus,
   withSecurityReviewRecovery,
 } from "./guard-shared.mjs";
-import { securityReviewRollout } from "./security-review-rollout.mjs";
 import { reviewSecuritySensitiveChanges } from "./security-sensitive-guard.mjs";
 
 function ciRunState(run) {
   if (
     !Number.isSafeInteger(run.id) ||
     run.id <= 0 ||
+    !Number.isSafeInteger(run.run_number) ||
+    run.run_number <= 0 ||
     !Number.isSafeInteger(run.run_attempt) ||
     run.run_attempt <= 0
   ) {
@@ -44,8 +47,54 @@ function ciRunState(run) {
   }
 }
 
+function assertCiRunIdentity(current, expected) {
+  if (
+    current.id !== expected.id ||
+    current.run_number !== expected.run_number ||
+    current.head_sha !== expected.head_sha ||
+    current.head_branch !== expected.head_branch ||
+    current.path !== expected.path ||
+    current.event !== expected.event ||
+    current.repository?.id !== expected.repository?.id ||
+    (expected.event === "workflow_dispatch" && current.display_title !== expected.display_title)
+  ) {
+    throw new Error("The CI run identity changed during security review.");
+  }
+}
+
 async function ciState(review) {
   const { api, owner, repo, pullRequest } = review;
+  const completedRunId = Number(process.env.OPENCLAW_SECURITY_REVIEW_CI_RUN_ID || 0);
+  const completedRunNumber = Number(process.env.OPENCLAW_SECURITY_REVIEW_CI_RUN_NUMBER || 0);
+  const completedAttempt = Number(process.env.OPENCLAW_SECURITY_REVIEW_CI_RUN_ATTEMPT || 0);
+  if (
+    !Number.isSafeInteger(completedRunId) ||
+    completedRunId < 0 ||
+    !Number.isSafeInteger(completedRunNumber) ||
+    completedRunNumber < 0 ||
+    Boolean(completedRunId) !== Boolean(completedRunNumber) ||
+    !Number.isSafeInteger(completedAttempt) ||
+    completedAttempt < 0 ||
+    Boolean(completedRunId) !== Boolean(completedAttempt)
+  ) {
+    throw new Error("Invalid completed CI run identity.");
+  }
+  function assertCompletedRunObserved(observed) {
+    if (
+      completedRunId &&
+      (!observed ||
+        (observed.id === completedRunId
+          ? observed.run_number !== completedRunNumber ||
+            observed.run_attempt < completedAttempt ||
+            (observed.run_attempt === completedAttempt && observed.status !== "completed")
+          : observed.run_number <= completedRunNumber))
+    ) {
+      // A successful scheduled pass advances its window; do not strand this completed run.
+      throw new GitHubDiffDataError(
+        "The completed CI run is missing or stale in the current observation.",
+      );
+    }
+  }
   const root = `/repos/${owner}/${repo}/actions`;
   const response = await api.request(
     `${root}/workflows/ci.yml/runs?head_sha=${pullRequest.head.sha}&per_page=100`,
@@ -65,32 +114,37 @@ async function ciState(review) {
       candidate.head_branch === pullRequest.head.ref &&
       candidate.repository?.id === pullRequest.base.repo.id,
   );
-  // Invalid IDs make latest-run ordering untrustworthy, even if an older run passed.
+  // GitHub increments the workflow run number for each new run. Database IDs can arrive out of order.
   for (const candidate of candidates) {
     ciRunState(candidate);
   }
   // Delayed draft events can create wholly skipped PR runs after runnable CI.
   let run;
-  for (const candidate of candidates.toSorted((left, right) => right.id - left.id)) {
+  for (const candidate of candidates.toSorted(
+    (left, right) => right.run_number - left.run_number,
+  )) {
     if (
-      candidate.event !== "pull_request" ||
-      candidate.status !== "completed" ||
-      candidate.conclusion !== "skipped"
+      candidate.status === "completed" &&
+      (candidate.event !== "pull_request" || candidate.conclusion !== "skipped")
     ) {
       run = candidate;
       break;
     }
-    // Reruns retain their ID; a skipped list entry can already have a new attempt.
+    // Completion events can precede the run-list projection. Refresh the exact
+    // run before waiting; skipped entries can also already have a new attempt.
     const current = await api.request(`${root}/runs/${candidate.id}`);
     const currentState = ciRunState(current);
-    if (current.id !== candidate.id || current.head_sha !== candidate.head_sha) {
-      throw new Error("The CI run identity changed during security review.");
-    }
-    if (currentState !== "completed" || current.conclusion !== "skipped") {
+    assertCiRunIdentity(current, candidate);
+    if (
+      current.event !== "pull_request" ||
+      currentState !== "completed" ||
+      current.conclusion !== "skipped"
+    ) {
       run = current;
       break;
     }
   }
+  assertCompletedRunObserved(run);
   if (!run || run.status !== "completed") {
     return "pending";
   }
@@ -128,9 +182,8 @@ async function ciState(review) {
   }
   const current = await api.request(`${root}/runs/${run.id}`);
   const currentState = ciRunState(current);
-  if (current.id !== run.id || current.head_sha !== run.head_sha) {
-    throw new Error("The CI run identity changed during security review.");
-  }
+  assertCiRunIdentity(current, run);
+  assertCompletedRunObserved(current);
   if (currentState === "pending") {
     return "pending";
   }
@@ -160,60 +213,58 @@ async function main() {
   review.guards = [];
   await publishGuardStatus(review, "pending", "CI and security review have not completed");
   try {
-    review.rollout = await securityReviewRollout(review);
-    if (review.rollout.mode === "enforced") {
-      if (mode !== "enforce" && mode !== "prepare") {
-        await reviewDependencyChanges(review, mode);
-        return;
-      }
-      // Each guard must publish its own notice even when its sibling rejects a PR.
-      const errors = [];
-      let allowed = true;
-      for (const guard of [reviewDependencyChanges, reviewSecuritySensitiveChanges]) {
-        try {
-          if (!(await guard(review, mode === "prepare" ? "prepare" : "enforce"))) {
-            allowed = false;
-          }
-          if (review.autoscrubPending) {
-            return;
-          }
-        } catch (error) {
-          if (
-            error instanceof GitHubRateLimitError ||
-            ((error instanceof GitHubStatusPublicationError ||
-              error instanceof GitHubNoticePublicationError ||
-              error instanceof GitHubReadTimeoutError ||
-              error instanceof GitHubDiffDataError ||
-              error instanceof ObsoleteReviewError) &&
-              errors.length === 0)
-          ) {
-            throw error;
-          }
-          errors.push(error instanceof Error ? error.message : String(error));
+    if (mode !== "enforce" && mode !== "prepare") {
+      await reviewDependencyChanges(review, mode);
+      return;
+    }
+    // Each guard must publish its own notice even when its sibling rejects a PR.
+    const errors = [];
+    let allowed = true;
+    for (const guard of [reviewDependencyChanges, reviewSecuritySensitiveChanges]) {
+      const guardIndex = review.guards.length;
+      try {
+        if (!(await guard(review, mode === "prepare" ? "prepare" : "enforce"))) {
+          allowed = false;
         }
+        if (review.autoscrubPending) {
+          return;
+        }
+      } catch (error) {
+        const failedGuard = review.guards[guardIndex];
+        if (failedGuard) {
+          review.failedGuard = failedGuard;
+          await failGuard(failedGuard, error);
+        }
+        if (
+          error instanceof GitHubRateLimitError ||
+          ((error instanceof GitHubStatusPublicationError ||
+            error instanceof GitHubNoticePublicationError ||
+            error instanceof GitHubReadTimeoutError ||
+            error instanceof GitHubDiffDataError ||
+            error instanceof ObsoleteReviewError) &&
+            errors.length === 0)
+        ) {
+          throw error;
+        }
+        if (error instanceof GitHubReadTimeoutError && errors.length > 0 && failedGuard) {
+          await failGuard(failedGuard, error, { terminal: true });
+        }
+        errors.push(error);
       }
-      if (errors.length > 0) {
-        throw new Error(errors.join("\n"));
-      }
-      if (!allowed) {
-        await publishGuardStatus(
-          review,
-          "failure",
-          "A maintainer must approve the current PR revision",
-        );
-        console.log("Security review is awaiting maintainer approval.");
-        return;
-      }
-    } else {
-      const summary = `Security review: ${review.rollout.mode}; standalone review statuses are not published.`;
-      if (process.env.GITHUB_STEP_SUMMARY) {
-        await appendFile(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
-      } else {
-        console.log(summary);
-      }
-      if (mode !== "enforce" && mode !== "prepare") {
-        return;
-      }
+    }
+    if (errors.length > 0) {
+      throw new Error(
+        errors.map((error) => (error instanceof Error ? error.message : String(error))).join("\n"),
+      );
+    }
+    if (!allowed) {
+      await publishGuardStatus(
+        review,
+        "failure",
+        "A maintainer must approve the current PR revision",
+      );
+      console.log("Security review is awaiting maintainer approval.");
+      return;
     }
     const ci = await ciState(review);
     if (ci === "pending") {
@@ -233,7 +284,7 @@ async function main() {
       if (guard.requiresApproval && !(await findMaintainerApproval(guard))) {
         await publishGuardStatus(
           guard,
-          "failure",
+          "pending",
           "A maintainer must approve the current PR revision",
         );
         await publishGuardStatus(
@@ -250,6 +301,9 @@ async function main() {
   } catch (error) {
     if (error instanceof GitHubDiffDataError || error instanceof GitHubNoticePublicationError) {
       recoveryReview = review;
+    }
+    if (error instanceof GitHubStatusFailurePublishedError) {
+      throw error;
     }
     if (
       error instanceof GitHubRateLimitError ||
@@ -304,10 +358,20 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       },
     },
   ).catch(
-    /** @param {unknown} error */ (error) => {
+    /** @param {unknown} error */ async (error) => {
       if (error instanceof ObsoleteReviewError) {
         console.log(error.message);
         return;
+      }
+      if (
+        (error instanceof GitHubReadTimeoutError ||
+          error?.cause instanceof GitHubReadTimeoutError) &&
+        currentReview
+      ) {
+        await failGuard(currentReview, error, { terminal: true });
+        if (currentReview.failedGuard) {
+          await failGuard(currentReview.failedGuard, error, { terminal: true });
+        }
       }
       console.error(error instanceof Error ? error.message : String(error));
       process.exitCode = 1;

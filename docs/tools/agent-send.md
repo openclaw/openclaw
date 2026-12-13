@@ -31,7 +31,11 @@ output projection, and process status, use [`openclaw agent exec`](/cli/agent#ag
     openclaw agent --agent ops --message-file ./task.md
     ```
 
-    Reads a valid UTF-8 file as the agent message body.
+    Reads a valid UTF-8 file as the agent message body. To pipe a prompt:
+
+    ```bash
+    cat task.md | openclaw agent --agent ops --message-file -
+    ```
 
   </Step>
 
@@ -70,7 +74,7 @@ output projection, and process status, use [`openclaw agent exec`](/cli/agent#ag
 | Flag                        | Description                                                          |
 | --------------------------- | -------------------------------------------------------------------- |
 | `--message <text>`          | Inline message to send                                               |
-| `--message-file <path>`     | Read the message from a valid UTF-8 file (max 4 MiB)                 |
+| `--message-file <path>`     | Read valid UTF-8 from a file, or `-` for stdin (max 4 MiB)           |
 | `--to <dest>`               | Derive session key from a target (phone, chat id)                    |
 | `--session-key <key>`       | Use an explicit session key                                          |
 | `--agent <id>`              | Target a configured agent (uses its `main` session)                  |
@@ -84,16 +88,17 @@ output projection, and process status, use [`openclaw agent exec`](/cli/agent#ag
 | `--reply-account <id>`      | Delivery account id override                                         |
 | `--thinking <level>`        | Set thinking level for the selected model profile                    |
 | `--verbose <on\|full\|off>` | Persist verbose level for the session (`full` also logs tool output) |
-| `--timeout <seconds>`       | Override agent timeout (default 600, or config value)                |
+| `--timeout <seconds>`       | Per-attempt deadline (default `agents.defaults.timeoutSeconds`)      |
 | `--json`                    | Output structured JSON                                               |
 
 ## Behavior
 
 - By default, the CLI goes **through the Gateway**. Add `--local` to force the
   embedded runtime on the current machine.
-- Pass exactly one of `--message` or `--message-file`. File messages preserve
-  multiline content after removing an optional UTF-8 BOM. Files larger than
-  4 MiB are rejected before dispatch.
+- Pass exactly one of `--message` or `--message-file`. Exact `--message-file -`
+  reads stdin; use `./-` or an absolute path for a file named `-`. File and stdin
+  messages preserve multiline content after removing an optional UTF-8 BOM.
+  Invalid UTF-8, empty prompts, and input larger than 4 MiB are rejected before dispatch.
 - After transient handshake retries, a Gateway timeout or closed connection
   fails the command with a stderr hint; the CLI never silently reruns the turn
   embedded. The Gateway may still finish an accepted turn, so verify Gateway
@@ -113,6 +118,10 @@ output projection, and process status, use [`openclaw agent exec`](/cli/agent#ag
 - `--reply-channel` and `--reply-account` affect delivery only.
 - Thinking and verbose flags persist into the session store.
 - Output: plain text by default, or `--json` for structured payload + metadata.
+- When the agent yields to subagents (`sessions_yield`), the command returns
+  after the session resumes and the follow-up settles, in both output modes.
+  With `--json`, `followUpPayloads` carries the follow-up's final payloads. See
+  [JSON follow-up payloads](/cli/agent#json-follow-up-payloads).
 - With `--json --deliver`, the JSON includes delivery status for sent,
   suppressed, partial, and failed sends. See
   [JSON delivery status](/cli/agent#json-delivery-status).

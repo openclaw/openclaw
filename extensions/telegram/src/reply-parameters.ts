@@ -1,12 +1,10 @@
 import { GrammyError } from "grammy";
 import type { MessageEntity } from "grammy/types";
-import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asFiniteNumber } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { buildTelegramThreadParams, type TelegramThreadSpec } from "./bot/helpers.js";
 import { normalizeTelegramReplyToMessageId } from "./outbound-params.js";
-import { TELEGRAM_INVALID_TOPIC_ID_MESSAGE } from "./targets.js";
 
 const sendLogger = createSubsystemLogger("telegram/send");
 const QUOTE_PARAM_RE = /\bquote not found\b|\bQUOTE_TEXT_INVALID\b|\bquote text invalid\b/i;
@@ -27,32 +25,6 @@ type TelegramThreadReplyParams = {
   allow_sending_without_reply?: true;
 };
 
-export function resolveTelegramSendThreadSpec(params: {
-  targetMessageThreadId?: number;
-  targetDirectMessagesTopicId?: number;
-  messageThreadId?: number;
-  chatType?: "direct" | "group" | "unknown";
-}): TelegramThreadSpec | undefined {
-  if (params.targetDirectMessagesTopicId != null) {
-    return { id: params.targetDirectMessagesTopicId, scope: "direct-messages" };
-  }
-  const messageThreadId = params.messageThreadId ?? params.targetMessageThreadId;
-  if (messageThreadId == null) {
-    return undefined;
-  }
-  const topicId = parseStrictPositiveInteger(messageThreadId);
-  if (topicId === undefined) {
-    throw new Error(TELEGRAM_INVALID_TOPIC_ID_MESSAGE);
-  }
-  // Bot-private topics retain the historical dm scope. A :topic: marker on a
-  // group remains forum semantics; channel Direct Messages require their
-  // distinct :direct-topic: marker and never infer from a negative chat id.
-  return {
-    id: topicId,
-    scope: params.chatType === "direct" ? "dm" : "forum",
-  };
-}
-
 export function buildTelegramThreadReplyParams(opts?: {
   thread?: TelegramThreadSpec | null;
   replyToMessageId?: number;
@@ -64,7 +36,7 @@ export function buildTelegramThreadReplyParams(opts?: {
   /** Keep native reply_parameters even without quote text. */
   nativeReply?: boolean;
 }): TelegramThreadReplyParams {
-  const params: TelegramThreadReplyParams = { ...buildTelegramThreadParams(opts?.thread) };
+  const params: TelegramThreadReplyParams = buildTelegramThreadParams(opts?.thread) ?? {};
 
   const replyToMessageId = normalizeTelegramReplyToMessageId(opts?.replyToMessageId);
   if (replyToMessageId == null) {

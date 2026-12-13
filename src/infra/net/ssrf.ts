@@ -1,5 +1,5 @@
 import { lookup as dnsLookupCb, type LookupAddress, type LookupOptions } from "node:dns";
-import { lookup as dnsLookup } from "node:dns/promises";
+import dns from "node:dns/promises";
 import {
   extractEmbeddedIpv4FromIpv6,
   isCloudMetadataIpAddress,
@@ -19,6 +19,7 @@ import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/strin
 import type { Dispatcher } from "undici";
 import { racePromiseWithAbortSignal, raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { normalizeHostname } from "./hostname.js";
+import type { EnvHttpProxyAgentProxyOptions } from "./proxy-env.js";
 import { hasTrustedHostPodmanGatewayLinkLocalExemption } from "./ssrf-trusted-host-linklocal-exemptions.js";
 import {
   createHttp1Agent,
@@ -53,7 +54,7 @@ export type SsrFPolicy = {
    * from the SSRF private-IP block. Companion to
    * `allowRfc2544BenchmarkRange` for fake-ip proxy stacks (sing-box, Clash,
    * Surge) that resolve foreign domains to ULA addresses alongside the IPv4
-   * 198.18.0.0/15 range. See #74351.
+   * 198.18.0.0/15 range.
    */
   allowIpv6UniqueLocalRange?: boolean;
   allowedHostnames?: string[];
@@ -189,11 +190,8 @@ export function ssrfPolicyFromHttpBaseUrlFakeIpHostnameAllowlist(
     : undefined;
 }
 
-const BLOCKED_HOSTNAMES = new Set([
-  "localhost",
-  "localhost.localdomain",
-  "metadata.google.internal",
-]);
+const METADATA_HOSTNAME = "metadata.google.internal";
+const BLOCKED_HOSTNAMES = new Set(["localhost", "localhost.localdomain", METADATA_HOSTNAME]);
 
 function normalizeHostnameAllowlist(values?: string[]): string[] {
   return normalizePolicyHostnames(values).filter((value) => value !== "*" && value !== "*.");
@@ -296,6 +294,12 @@ export function isPrivateIpAddress(address: string, policy?: SsrFPolicy): boolea
     return true;
   }
   return looksLikeUnsupportedIpv4Literal(normalized);
+}
+
+/** True for the cloud-metadata hostname and metadata or link-local IP literals in any encoding. */
+export function isCloudMetadataHostnameOrIp(hostname: string): boolean {
+  const host = normalizeHostname(hostname);
+  return host === METADATA_HOSTNAME || isLinkLocalIpAddress(host) || isCloudMetadataIpAddress(host);
 }
 
 function isBlockedHostnameNormalized(normalized: string): boolean {
@@ -567,7 +571,7 @@ export async function resolvePinnedHostnameWithPolicy(
     params.policy,
   );
 
-  const lookupFn: LookupFn = params.lookupFn ?? dnsLookup;
+  const lookupFn: LookupFn = params.lookupFn ?? dns.lookup;
   const results = normalizeLookupResults(
     await racePromiseWithAbortSignal(
       () => lookupFn(normalized, { all: true }),
@@ -606,7 +610,7 @@ export function assertHostnameAllowedWithPolicy(hostname: string, policy?: SsrFP
 
 export async function resolvePinnedHostname(
   hostname: string,
-  lookupFn: LookupFn = dnsLookup,
+  lookupFn: LookupFn = dns.lookup,
 ): Promise<PinnedHostname> {
   return await resolvePinnedHostnameWithPolicy(hostname, { lookupFn });
 }
@@ -654,6 +658,7 @@ export function createPinnedDispatcher(
   ssrfPolicy?: SsrFPolicy,
   timeoutMs?: number,
   streamTimeoutMs?: number,
+  envProxyOptions?: EnvHttpProxyAgentProxyOptions,
 ): Dispatcher {
   const lookup = resolvePinnedDispatcherLookup(pinned, policy?.pinnedHostname, ssrfPolicy);
   const streamTimeouts = { bodyTimeout: streamTimeoutMs, headersTimeout: streamTimeoutMs };
@@ -669,6 +674,7 @@ export function createPinnedDispatcher(
     return createHttp1EnvHttpProxyAgent(
       {
         ...streamTimeouts,
+        ...envProxyOptions,
         connect: withPinnedLookup(lookup, policy.connect),
         ...(policy.proxyTls ? { proxyTls: { ...policy.proxyTls } } : {}),
       },

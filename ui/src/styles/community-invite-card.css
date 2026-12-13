@@ -148,7 +148,6 @@
   }
 
   a.invite__cta {
-    box-sizing: border-box;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -198,7 +197,7 @@
 
   .invite__links {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr);
     gap: 6px;
     margin-top: var(--space-3, 12px);
   }

@@ -62,6 +62,7 @@ describe("registered Codex finalizer host silence contract", () => {
     const result = {
       text,
       items: [],
+      submittedInput: [{ type: "text" as const, text: fixture.params.prompt, text_elements: [] }],
       model: "synthetic-finalizer-model",
       nativeSelection: { model: "synthetic-finalizer-model", modelProvider: "openai" },
       managedHooksEnabled: false,
@@ -197,6 +198,7 @@ describe("registered Codex finalizer host silence contract", () => {
         const setTerminalLifecycleMeta = vi.fn();
         const timeout = resolveEmbeddedRunTerminalTimeout({
           terminalPrepared: result.prepared,
+          runParams: input.terminalBase.runParams,
           attempt: result.attempt,
           terminalState: result.terminalState,
           resolveReplayInvalid: (incompleteTurnText) =>

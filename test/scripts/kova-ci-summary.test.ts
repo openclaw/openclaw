@@ -43,16 +43,19 @@ const healthMetrics = {
   timeToHealthReadyMs: metric("Health ready", "ms", 20, { max: 30, p95: 30 }),
 };
 
-it("prints help without treating --help as a valued option", () => {
-  const result = runCli("--help");
-  expect(result).toMatchObject({ status: 0, stderr: "" });
-  expect(result.stdout).toContain("usage: node --import tsx scripts/kova-ci-summary.mts --report");
-});
-
-it("rejects flag-shaped value before help handling", () => {
-  const result = runCli("--report", "-h");
-  expect(result).toMatchObject({ status: 2, stdout: "" });
-  expect(result.stderr).toContain("error: --report requires a value");
+it.each([
+  [["--help"], 0, "usage: node --import tsx scripts/kova-ci-summary.mts --report"],
+  [["--report", "-h"], 2, "error: --report requires a value"],
+  [
+    ["--report", "unused.json", "--report-urlz", "https://example.test/report"],
+    2,
+    "unknown argument: --report-urlz",
+  ],
+] satisfies [string[], number, string][])("handles CLI arguments %j", (args, status, message) => {
+  const result = runCli(...args);
+  expect(result.status).toBe(status);
+  expect(status === 0 ? result.stderr : result.stdout).toBe("");
+  expect(status === 0 ? result.stdout : result.stderr).toContain(message);
 });
 
 it.each([
@@ -71,18 +74,40 @@ it.each([
   expect(result.stderr).toContain(`invalid Kova report: missing ${missing}`);
 });
 
-it("rejects unknown flags instead of silently dropping report metadata", () => {
-  const result = runCli("--report", "unused.json", "--report-urlz", "https://example.test/report");
-  expect(result.status).toBe(2);
-  expect(result.stderr).toContain("unknown argument: --report-urlz");
-});
-
 it("renders blocked reports without resource metrics", () => {
   const { output, result } = runSummary(metricReport("BLOCKED", healthMetrics));
 
   expect(result.status).toBe(0);
   expect(output).toContain("| gateway | clean | Health ready | 20 ms | 30 ms | 30 ms |");
   expect(output).toContain("| gateway | clean | BLOCKED |");
+});
+
+it("counts each violation kind and metric even after repeated failures", () => {
+  const violations = [
+    ...Array.from({ length: 20 }, () => ({
+      kind: "threshold",
+      metric: "peakRssMb",
+      actual: 300,
+      expected: "<= 256",
+    })),
+    { kind: "resource", metric: "maxCpuPercent", actual: 320, expected: "<= 300" },
+    { kind: "resource", metric: "maxCpuPercent", actual: 330, expected: "<= 300" },
+    { kind: "evidence", metric: "maxCpuPercent", actual: null, expected: "sampled" },
+  ];
+  const { output, result } = runSummary({
+    records: violations.map((violation) => ({
+      scenario: "gateway",
+      state: { id: "fresh" },
+      status: "FAIL",
+      violations: [violation],
+    })),
+    summary: { statuses: { FAIL: violations.length } },
+  });
+
+  expect(result.status).toBe(0);
+  expect(output).toContain("| threshold | peakRssMb | 20 | gateway | fresh | 300 | <= 256 |");
+  expect(output).toContain("| resource | maxCpuPercent | 2 | gateway | fresh | 320 | <= 300 |");
+  expect(output).toContain("| evidence | maxCpuPercent | 1 | gateway | fresh |  | sampled |");
 });
 
 it("omits key metric rows with invalid sample counts", () => {

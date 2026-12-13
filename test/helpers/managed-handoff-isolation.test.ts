@@ -5,11 +5,13 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { resolveServiceManagerEnv } from "../../src/daemon/service-process-env.js";
+import { resolveReadOnlyShmSqliteFileUri } from "../../src/infra/node-sqlite.js";
 import {
   assertManagedHandoffTestConsumer,
   createManagedHandoffTestBinding,
 } from "./managed-handoff-isolation.js";
 import { requireNodeTool } from "./node-toolchain.js";
+import { writePrivateUpdateHandoffChildGuard } from "./private-update-handoff-child-guard.js";
 import { useAutoCleanupTempDirTracker } from "./temp-dir.js";
 
 const require = createRequire(import.meta.url);
@@ -277,3 +279,43 @@ it.each(["database-symlink", "database-hardlink", "wal-symlink", "parent-replace
     expect(fs.readFileSync(protectedFile, "utf8")).toBe("unchanged");
   },
 );
+
+it("keeps startup and read-only SQLite probes inside the guarded fixture", () => {
+  const root = fs.realpathSync(temporary.make("openclaw-handoff-probe-"));
+  const outside = fs.realpathSync(temporary.make("openclaw-handoff-runner-"));
+  const handoff = path.join(root, "handoff");
+  fs.mkdirSync(handoff);
+  const readOnlyPath = path.join(handoff, "readonly.sqlite");
+  const guard = writePrivateUpdateHandoffChildGuard(
+    path.join(handoff, "managed-update-handoffs.sqlite"),
+    handoff,
+  );
+  const child = runNode(
+    [
+      "-e",
+      `
+      const assert = require("node:assert/strict");
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const { tmpdir } = require("node:os");
+      const { DatabaseSync } = require("node:sqlite");
+      const directory = fs.mkdtempSync(path.join(tmpdir(), "openclaw-sqlite-close-"));
+      const db = new DatabaseSync(path.join(directory, "probe.sqlite"));
+      db.exec("CREATE TABLE probe(value)");
+      db.close();
+      const writer = new DatabaseSync(${JSON.stringify(readOnlyPath)});
+      writer.exec("CREATE TABLE probe(value); INSERT INTO probe VALUES (42)");
+      writer.close();
+      const reader = new DatabaseSync(${JSON.stringify(resolveReadOnlyShmSqliteFileUri(readOnlyPath))}, { readOnly: true });
+      assert.equal(reader.prepare("SELECT value FROM probe").get().value, 42);
+      reader.close();
+      assert.throws(() => new DatabaseSync(${JSON.stringify(path.join(outside, "refused.sqlite"))}), /owned fixture/);
+      assert.throws(() => new DatabaseSync(${JSON.stringify(resolveReadOnlyShmSqliteFileUri(path.join(outside, "refused.sqlite")))}), /owned fixture/);
+      fs.rmSync(directory, { recursive: true });
+    `,
+    ],
+    guard({ ...resolveServiceManagerEnv(), TMPDIR: outside, TMP: outside, TEMP: outside }),
+  );
+  expect(child.status, child.stderr).toBe(0);
+  expect(fs.readdirSync(outside)).toEqual([]);
+});

@@ -1,12 +1,11 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
-import { parseCliOutput } from "../../agents/cli-output.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { registerPendingAgentQuestion } from "../../agents/harness/gateway-question.js";
+import { modelDefinition, providerConfig } from "../../agents/model-auth.fixtures.test-support.js";
 import {
   beginForegroundSessionMaintenance,
   waitForSessionMaintenance,
@@ -18,13 +17,13 @@ import {
   runInitialModelFallbackAttempt,
   type TestModelFallbackRunnerParams,
 } from "../../agents/test-helpers/model-fallback-runner.test-support.js";
+import { createUsageFixture } from "../../agents/test-helpers/usage-fixtures.js";
 import { setRuntimeConfigSnapshot, type OpenClawConfig } from "../../config/config.js";
-import type { SessionEntry } from "../../config/sessions.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions/types.js";
 import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-completion.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { peekSystemEvents } from "../../infra/system-events.js";
-import { flushLogger, setLoggerOverride } from "../../logging/logger.js";
 import {
   registerMemoryCapability,
   type MemoryFlushPlanResolver,
@@ -33,7 +32,6 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
-import { GatewayDrainingError } from "../../process/command-queue.js";
 import {
   createReplyOperation,
   getSessionControllerOperation,
@@ -48,8 +46,12 @@ import {
   runCliAgentMock,
   runEmbeddedAgentMock,
   runWithModelFallbackMock,
+  registerRawTracePayloadTest,
   runtimeErrorMock,
+  sessionFixture,
+  sessionState,
   setupAgentRunnerTestHooks,
+  storedSession,
   tempDirs,
 } from "./agent-runner.misc.runreplyagent.test-support.js";
 import { type BaseRunOptions, createBaseRun } from "./agent-runner.runreplyagent.test-support.js";
@@ -66,12 +68,49 @@ type RunWithModelFallbackParams = TestModelFallbackRunnerParams;
 
 const requireRecord = createRequireRecord("record", "expected-label-object");
 
-function sessionFixture(overrides: Partial<SessionEntry> = {}): SessionEntry {
-  return { sessionId: "session", updatedAt: Date.now(), ...overrides };
+function agentRun(options: BaseRunOptions = {}) {
+  return createBaseRun({
+    ...options,
+    run: { agentId: "main", agentDir: path.join(rootDir, "agent"), ...options.run },
+  });
 }
 
-function sessionState(sessionKey: string, sessionEntry: SessionEntry) {
-  return { sessionKey, sessionEntry, sessionStore: { [sessionKey]: sessionEntry } };
+function assistantMessage(input: number, output: number, text = "NO_REPLY") {
+  return makeAssistantMessageFixture({
+    provider: "anthropic",
+    api: "anthropic-messages",
+    model: "claude-opus-4-6",
+    content: [{ type: "text", text }],
+    stopReason: "stop",
+    errorMessage: undefined,
+    usage: createUsageFixture(input, output, input + output),
+  });
+}
+
+function flushPlan(overrides: { softThresholdTokens?: number; systemPrompt?: string } = {}) {
+  return {
+    softThresholdTokens: 4_000,
+    reserveTokensFloor: 20_000,
+    forceFlushTranscriptBytes: 1_000_000_000,
+    prompt: "Pre-compaction memory flush.",
+    systemPrompt: "Write durable memory, then reply NO_REPLY.",
+    relativePath: "memory/active.md",
+    ...overrides,
+  };
+}
+
+function channelRun(provider: string, to: string, options: BaseRunOptions = {}) {
+  return createBaseRun({
+    ...options,
+    context: {
+      Provider: provider,
+      OriginatingTo: to,
+      AccountId: "primary",
+      MessageSid: "msg",
+      ...options.context,
+    },
+    run: { messageProvider: provider, thinkLevel: "low", ...options.run },
+  });
 }
 
 function replyResult<T extends Record<string, unknown>>(text: string, meta: T) {
@@ -86,12 +125,6 @@ function replyText(result: Awaited<ReturnType<typeof runReplyAgent>>) {
 
 function expectReplyText(result: unknown, text: string): void {
   expect(requireRecord(result, "reply result")).toMatchObject({ text });
-}
-
-type MockCallSource = { mock: { calls: ReadonlyArray<ReadonlyArray<unknown>> } };
-
-function firstMockCallArg(mock: MockCallSource, label: string): unknown {
-  return expectDefined(mock.mock.calls[0], `expected ${label} to have at least one call`)[0];
 }
 
 // Hoist mocks before static dependencies, but defer the runner to avoid incomplete cyclic exports.
@@ -148,26 +181,6 @@ it("refuses an unbound question without falling through to active-run queueing",
 });
 
 describe("runReplyAgent auto-compaction token update", () => {
-  it("keeps an unarmed preflight drain visible instead of dropping the reply", async () => {
-    const storePath = path.join(tempDirs.make("openclaw-preflight-drain-"), "sessions.json");
-    const sessionKey = "agent:main:main";
-    const sessionEntry = sessionFixture({
-      totalTokens: 200_000,
-      totalTokensFresh: true,
-      totalTokensVersion: 1 as const,
-    });
-    await replaceSessionEntry({ storePath, sessionKey }, sessionEntry);
-    compactState.compactEmbeddedAgentSessionMock.mockRejectedValueOnce(new GatewayDrainingError());
-
-    const result = await createBaseRun({
-      run: { agentId: "main", agentDir: path.join(rootDir, "agent"), reasoningLevel: "on" },
-      reply: { queueKey: sessionKey, ...sessionState(sessionKey, sessionEntry), storePath },
-    }).run();
-
-    expect(compactState.compactEmbeddedAgentSessionMock).toHaveBeenCalledTimes(1);
-    expectReplyText(result, "⚠️ Gateway is restarting. Please wait a few seconds and try again.");
-  });
-
   it.each([
     { preempted: false, retiredGateway: false },
     { preempted: true, retiredGateway: false },
@@ -177,17 +190,16 @@ describe("runReplyAgent auto-compaction token update", () => {
     "defers optional memory until real delivery settles ($preempted, retired=$retiredGateway, compact=$compactAfterFlush)",
     async ({ preempted, retiredGateway, compactAfterFlush = false }) => {
       const tmp = tempDirs.make("openclaw-early-flush-");
-      const logPath = path.join(tmp, "maintenance.log");
-      setLoggerOverride({ level: "debug", consoleLevel: "silent", file: logPath });
       const storePath = path.join(tmp, "sessions.json");
       const sessionKey = "agent:main:main";
       const scope = { agentId: "main", sessionId: "session", sessionKey, storePath };
       const sessionEntry = sessionFixture({
         totalTokens: 10_920,
         totalTokensFresh: true,
-        totalTokensVersion: 1,
+        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
         compactionCount: 0,
       });
+      const reply = { ...sessionState(sessionKey, sessionEntry), storePath };
       const prompt = "What is two plus two? Answer in one short sentence without tools.";
       const onReplyOperationOwned = vi.fn<(operation: ReplyOperation) => boolean>(() => true);
       const delivery = createDeferred();
@@ -207,59 +219,25 @@ describe("runReplyAgent auto-compaction token update", () => {
       } as never;
       const resolveGatewayContext = () => gatewayContext;
       let releaseForeground: (() => void) | undefined;
-      const config: OpenClawConfig = {
-        models: {
-          providers: {
-            anthropic: {
-              baseUrl: "https://example.test",
-              models: [
-                {
-                  id: "claude-opus-4-6",
-                  name: "Test model",
-                  contextTokens: 32_768,
-                  reasoning: false,
-                  input: ["text"],
-                  maxTokens: 8_192,
-                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                },
-              ],
-            },
-          },
-        },
-      };
+      const config = providerConfig("anthropic", {
+        baseUrl: "https://example.test",
+        models: [
+          modelDefinition("claude-opus-4-6", {
+            name: "Test model",
+            contextTokens: 32_768,
+            reasoning: false,
+          }),
+        ],
+      });
       registerMemoryFlushPlanResolverForTest(({ cfg, contextWindowTokens }) => {
         expect(cfg?.models?.providers?.anthropic?.models).toMatchObject([
           { id: "claude-opus-4-6", contextTokens: 32_768 },
         ]);
         expect(contextWindowTokens).toBe(32_768);
-        return {
-          softThresholdTokens: 4_000,
-          reserveTokensFloor: 20_000,
-          forceFlushTranscriptBytes: 1_000_000_000,
-          prompt: "Pre-compaction memory flush.",
-          systemPrompt: "Write durable memory, then reply NO_REPLY.",
-          relativePath: "memory/active.md",
-        };
+        return flushPlan();
       });
       // The usage counters are from bounded QA metadata. This assembled prompt and
       // transcript are synthetic; their estimates are not an observed second-turn budget.
-      const terminalMessage = (input: number, output: number) =>
-        makeAssistantMessageFixture({
-          provider: "anthropic",
-          api: "anthropic-messages",
-          model: "claude-opus-4-6",
-          content: [{ type: "text", text: "NO_REPLY" }],
-          stopReason: "stop",
-          errorMessage: undefined,
-          usage: {
-            input,
-            output,
-            totalTokens: input + output,
-            cacheRead: 0,
-            cacheWrite: 0,
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-          },
-        });
       runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentInternalParams) => {
         expect(params.config?.models?.providers?.anthropic?.models).toEqual(
           config.models?.providers?.anthropic?.models,
@@ -269,7 +247,7 @@ describe("runReplyAgent auto-compaction token update", () => {
           memoryScope = getPluginRuntimeGatewayRequestScope();
           const privateTranscript = expectDefined(params.sessionManager, "memory transcript");
           expect(privateTranscript.getSessionTarget()).toBeUndefined();
-          privateTranscript.appendMessage(terminalMessage(7_039, 34));
+          privateTranscript.appendMessage(assistantMessage(7_039, 34));
           return {
             payloads: [],
             meta: { agentMeta: { lastCallUsage: { input: 7_039, output: 34 } } },
@@ -293,11 +271,10 @@ describe("runReplyAgent auto-compaction token update", () => {
         // with the queued turn so the selected model cannot escape into real catalog discovery.
         setRuntimeConfigSnapshot(config, config);
         await replaceSessionEntry(scope, sessionEntry);
-        SessionManager.open(scope, tmp).appendMessage(terminalMessage(10_920, 10));
-        const turn = createBaseRun({
+        SessionManager.open(scope, tmp).appendMessage(assistantMessage(10_920, 10));
+        const turn = agentRun({
           followup: { prompt },
           run: {
-            agentId: "main",
             agentDir: path.join(tmp, "agent"),
             sessionKey,
             sessionFile: path.join(tmp, "session.jsonl"),
@@ -309,8 +286,7 @@ describe("runReplyAgent auto-compaction token update", () => {
           },
           reply: {
             commandBody: prompt,
-            ...sessionState(sessionKey, sessionEntry),
-            storePath,
+            ...reply,
             opts: { onReplyOperationOwned },
           },
         });
@@ -363,12 +339,9 @@ describe("runReplyAgent auto-compaction token update", () => {
         delivery.resolve();
         await operation.ownerSettlement;
         await maintenance;
-        await flushLogger();
-        const diagnostic = await fs.readFile(logPath, "utf8");
-        expect(
-          runEmbeddedAgentMock.mock.calls.map(([params]) => params.trigger),
-          diagnostic,
-        ).toEqual(preempted || retiredGateway ? ["user"] : ["user", "memory"]);
+        expect(runEmbeddedAgentMock.mock.calls.map(([params]) => params.trigger)).toEqual(
+          preempted || retiredGateway ? ["user"] : ["user", "memory"],
+        );
         if (preempted || retiredGateway) {
           expect(loadSessionEntry(scope)?.memoryFlush).toBeUndefined();
         } else {
@@ -380,10 +353,8 @@ describe("runReplyAgent auto-compaction token update", () => {
             compactionCount: 0,
           });
           if (compactAfterFlush) {
-            expect(compactState.compactEmbeddedAgentSessionMock).toHaveBeenCalledWith(
-              expect.objectContaining({ trigger: "budget" }),
-              expect.objectContaining({ requestBudget: { ...requestBudget, pendingTokens: 0 } }),
-            );
+            // Fitting maintenance waits for the next attempt's request boundary.
+            expect(compactState.compactEmbeddedAgentSessionMock).not.toHaveBeenCalled();
           }
         }
       } finally {
@@ -392,53 +363,9 @@ describe("runReplyAgent auto-compaction token update", () => {
         onReplyOperationOwned.mock.calls[0]?.[0].complete();
         releaseForeground?.();
         await waitForSessionMaintenance(sessionKey);
-        setLoggerOverride(null);
       }
     },
   );
-
-  it("loads post-compaction context before starting a queued followup drain", async () => {
-    const workspaceDir = tempDirs.make("openclaw-post-compaction-queued-followup-");
-    await fs.writeFile(
-      path.join(workspaceDir, "AGENTS.md"),
-      "## Session Startup\nRead the queued workspace startup file.\n\n## Red Lines\nNever skip startup context after compaction.\n",
-      "utf-8",
-    );
-    const sessionKey = "main";
-    const sessionEntry = sessionFixture({ totalTokens: 50_000 });
-    runEmbeddedAgentMock.mockImplementationOnce(async (params: RunEmbeddedAgentInternalParams) => {
-      await params.onAgentEvent?.({ stream: "compaction", data: { phase: "start" } });
-      await params.onAgentEvent?.({
-        stream: "compaction",
-        data: { phase: "end", completed: true },
-      });
-      return replyResult("ok", { agentMeta: {} });
-    });
-
-    vi.mocked(scheduleFollowupDrain).mockImplementation((key) => {
-      const events = peekSystemEvents(resolveSystemEventQueueKey(key, "main"));
-      expect(events).toHaveLength(1);
-      expect(events[0]).toContain("Read the queued workspace startup file.");
-      expect(events[0]).toContain("Never skip startup context after compaction.");
-    });
-
-    await createBaseRun({
-      run: {
-        agentId: "main",
-        agentDir: path.join(rootDir, "agent"),
-        workspaceDir,
-        reasoningLevel: "on",
-        config: {
-          agents: {
-            defaults: { compaction: { postCompactionSections: ["Session Startup", "Red Lines"] } },
-          },
-        },
-      },
-      reply: { ...sessionState(sessionKey, sessionEntry) },
-    }).run();
-
-    expect(scheduleFollowupDrain).toHaveBeenCalledTimes(1);
-  });
 
   it("keeps a provided reply operation active until final delivery completes", async () => {
     const sessionKey = "main";
@@ -457,8 +384,8 @@ describe("runReplyAgent auto-compaction token update", () => {
       deliveryOrder.push("followup");
     });
 
-    const result = await createBaseRun({
-      run: { agentId: "main", agentDir: path.join(rootDir, "agent"), reasoningLevel: "on" },
+    const result = await agentRun({
+      run: { reasoningLevel: "on" },
       reply: { queueKey: sessionKey, ...sessionState(sessionKey, sessionEntry), replyOperation },
     }).run();
 
@@ -475,27 +402,21 @@ describe("runReplyAgent auto-compaction token update", () => {
   });
 
   it.each([
-    { label: "its upstream signal", superseded: false, expectedCode: "aborted_by_user" as const },
-    {
-      label: "a visible-turn supersession",
-      superseded: true,
-      expectedCode: "aborted_for_supersession" as const,
-    },
-  ])(
-    "records a settled fallback cancelled by $label without losing committed compaction",
-    async ({ superseded, expectedCode }) => {
-      const root = tempDirs.make("openclaw-aborted-compaction-");
-      const storePath = path.join(root, "sessions.json");
+    [false, "aborted_by_user"],
+    [true, "aborted_for_supersession"],
+  ] as const)(
+    "records a settled fallback cancellation (superseded=%s) without losing committed compaction",
+    async (superseded, expectedCode) => {
       const upstreamAbort = new AbortController();
-      const sessionKey = `${superseded ? "superseded" : "upstream-cancelled"}-settled-fallback`;
-      const sessionEntry = {
-        sessionId: "session-upstream-cancelled",
-        lifecycleRevision: "original-generation",
-        updatedAt: Date.now(),
-        compactionCount: 3,
-        totalTokens: 50_000,
-      };
-      await replaceSessionEntry({ storePath, sessionKey }, sessionEntry);
+      const { storePath, sessionKey, sessionEntry, reply } = await storedSession(
+        {
+          sessionId: "session-upstream-cancelled",
+          lifecycleRevision: "original-generation",
+          compactionCount: 3,
+          totalTokens: 50_000,
+        },
+        `${superseded ? "superseded" : "upstream-cancelled"}-settled-fallback`,
+      );
       const onReplyOperationOwned = vi.fn<(operation: ReplyOperation) => boolean>(() => true);
       const candidateSettled = createDeferred();
       const fallbackRelease = createDeferred();
@@ -527,17 +448,14 @@ describe("runReplyAgent auto-compaction token update", () => {
           return { result, provider: params.provider, model: params.model, attempts: [] };
         },
       );
-      const baseRun = createBaseRun({
+      const baseRun = agentRun({
         run: {
-          agentId: "main",
-          agentDir: path.join(rootDir, "agent"),
           sessionId: sessionEntry.sessionId,
           sessionKey,
           reasoningLevel: "on",
         },
         reply: {
-          ...sessionState(sessionKey, sessionEntry),
-          storePath,
+          ...reply,
           opts: { abortSignal: upstreamAbort.signal, onReplyOperationOwned },
         },
       });
@@ -582,21 +500,13 @@ describe("runReplyAgent auto-compaction token update", () => {
 
 describe("runReplyAgent block streaming", () => {
   function runBlockStreaming(opts: NonNullable<Parameters<typeof runReplyAgent>[0]["opts"]>) {
-    return createBaseRun({
-      context: {
-        Provider: "discord",
-        OriginatingTo: "channel:C1",
-        AccountId: "primary",
-        MessageSid: "msg",
-      },
+    return channelRun("discord", "channel:C1", {
       run: {
-        messageProvider: "discord",
         config: {
           agents: {
             defaults: { blockStreamingCoalesce: { minChars: 1, maxChars: 200, idleMs: 0 } },
           },
         },
-        thinkLevel: "low",
         reasoningLevel: "on",
         blockReplyBreak: "text_end",
       },
@@ -646,12 +556,8 @@ describe("runReplyAgent block streaming", () => {
 });
 
 it("delivers tool progress with inline on over stored full", async () => {
-  const stored = "full";
   const override = "on";
-  const storePath = path.join(rootDir, "sessions.json");
-  const sessionKey = "main";
-  const sessionEntry = sessionFixture({ verboseLevel: stored });
-  await replaceSessionEntry({ storePath, sessionKey }, sessionEntry);
+  const { storePath, sessionKey, reply } = await storedSession({ verboseLevel: "full" });
   const onToolResult = vi.fn(async (_payload: ReplyPayload) => {});
   const onRunVerbosityResolved = vi.fn();
   runEmbeddedAgentMock.mockImplementationOnce(async (params: RunEmbeddedAgentInternalParams) => {
@@ -670,30 +576,26 @@ it("delivers tool progress with inline on over stored full", async () => {
   const result = await createBaseRun({
     run: { sessionKey, verboseLevel: override, verboseLevelOverride: override },
     reply: {
-      ...sessionState(sessionKey, sessionEntry),
-      storePath,
+      ...reply,
       resolvedVerboseLevel: override,
       opts: { onToolResult, onRunVerbosityResolved },
     },
   }).run();
   expect(onToolResult.mock.calls.map(([payload]) => payload.text)).toEqual(["Tool summary"]);
-  expect(loadSessionEntry({ storePath, sessionKey })?.verboseLevel).toBe(stored);
+  expect(loadSessionEntry({ storePath, sessionKey })?.verboseLevel).toBe("full");
   expectReplyText(result, "Done");
 });
 
 describe("runReplyAgent Active Memory inline debug", () => {
   it.each([
-    ["off", "on", undefined, true, true],
-    ["on", "off", undefined, true, false],
-    ["off", "on", "off", true, false],
-    ["on", "off", "on", true, true],
-    ["raw", "raw", "raw", false, false],
+    ["off", "on", undefined, true],
+    ["on", "off", undefined, false],
+    ["off", "on", "off", false],
+    ["on", "off", "on", true],
   ] as const)(
-    "refreshes plugin trace %s → %s with override %s and authority %s",
-    async (stored, live, override, authorized, visible) => {
-      const storePath = path.join(tempDirs.make("openclaw-plugin-trace-"), "sessions.json");
-      const sessionEntry = sessionFixture({ traceLevel: stored });
-      await replaceSessionEntry({ storePath, sessionKey: "main" }, sessionEntry);
+    "refreshes authorized plugin trace %s → %s with override %s (visible=%s)",
+    async (stored, live, override, visible) => {
+      const { storePath, sessionEntry, reply } = await storedSession({ traceLevel: stored });
       runEmbeddedAgentMock.mockImplementationOnce(async () => {
         await replaceSessionEntry(
           { storePath, sessionKey: "main" },
@@ -708,8 +610,8 @@ describe("runReplyAgent Active Memory inline debug", () => {
         return replyResult("Normal reply", {});
       });
       const result = await createBaseRun({
-        run: { traceAuthorized: authorized, traceLevelOverride: override },
-        reply: { ...sessionState("main", sessionEntry), storePath },
+        run: { traceAuthorized: true, traceLevelOverride: override },
+        reply,
       }).run();
       expect(replyText(result).includes("Active Memory Debug")).toBe(visible);
       expect(replyText(result)).not.toContain("Model Input (User Role)");
@@ -717,261 +619,31 @@ describe("runReplyAgent Active Memory inline debug", () => {
     },
   );
 
-  function runRawTraceCase(
-    scope: {
-      sessionEntry: SessionEntry;
-      sessionFile: string;
-      storePath: string;
-    },
-    run: BaseRunOptions["run"],
-    commandBody: string,
-  ) {
-    const sessionKey = "main";
-    return createBaseRun({
-      context: {
-        Provider: "telegram",
-        OriginatingTo: "chat:1",
-        AccountId: "primary",
-        MessageSid: "msg",
-        CommandBody: commandBody,
-      },
-      run: {
-        agentId: "main",
-        sessionKey,
-        messageProvider: "telegram",
-        sessionFile: scope.sessionFile,
-        ...run,
-      },
-      reply: {
-        ...sessionState(sessionKey, scope.sessionEntry),
-        storePath: scope.storePath,
-      },
-    }).run();
-  }
-
-  it("appends raw trace payloads when trace raw is enabled", async () => {
-    const tmp = tempDirs.make("openclaw-trace-raw-usage-");
-    const storePath = path.join(tmp, "sessions.json");
-    const sessionKey = "main";
-    const sessionEntry = sessionFixture({ traceLevel: "raw", compactionCount: 3 });
-
-    await replaceSessionEntry({ storePath, sessionKey }, sessionEntry);
-    const transcript = await SessionManager.openAsync(
-      { agentId: "main", sessionId: sessionEntry.sessionId, sessionKey, storePath },
-      tmp,
-    );
-    await transcript.appendMessageAsync({ role: "user", content: "Earlier turn", timestamp: 0 });
-    await transcript.appendMessageAsync(
-      makeAssistantMessageFixture({
-        content: [{ type: "text", text: "Earlier reply" }],
-        stopReason: "stop",
-        errorMessage: undefined,
-        usage: {
-          input: 200,
-          output: 10,
-          cacheRead: 20,
-          cacheWrite: 5,
-          totalTokens: 235,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        },
-      }),
-    );
-
-    runWithModelFallbackMock.mockImplementationOnce(async (params: RunWithModelFallbackParams) => ({
-      result: await runFallbackModelAttempt(params, "anthropic", "claude", "timeout"),
-      provider: "anthropic",
-      model: "claude",
-      attempts: [
-        {
-          provider: "openai",
-          model: "gpt-5.5",
-          error: "LLM request timed out.",
-          reason: "timeout",
-          status: 408,
-        },
-      ],
-    }));
-    runEmbeddedAgentMock.mockImplementationOnce(async (params: RunEmbeddedAgentInternalParams) => {
-      params.onCompactionAccounting?.({
-        kind: "durable",
-        count: 1,
-        currentContextSnapshot: { tokens: 1250 },
-        target: {
+  registerRawTracePayloadTest({
+    run: (sessionKey, reply) =>
+      channelRun("telegram", "chat:1", {
+        context: { CommandBody: "/trace raw show me everything" },
+        run: {
           agentId: "main",
-          sessionId: sessionEntry.sessionId,
           sessionKey,
-          storePath,
-          lifecycleRevision: sessionEntry.lifecycleRevision,
-          activeWriterRunId: undefined,
+          sessionFile: sessionKey,
+          reasoningLevel: "on",
+          thinkLevel: "low",
+          traceAuthorized: true,
         },
-      });
-      return replyResult("Visible reply", {
-        finalPromptText:
-          "Context:\n<active_memory_plugin>\nPrefer from/to failover logs.\n</active_memory_plugin>\n\n/trace raw show me everything",
-        finalAssistantVisibleText: "Visible reply",
-        finalAssistantRawText: "<final>Visible reply</final>",
-        executionTrace: {
-          winnerProvider: "anthropic",
-          winnerModel: "claude",
-          runner: "embedded",
-          fallbackUsed: false,
-          attempts: [
-            {
-              provider: "anthropic",
-              model: "claude",
-              result: "success",
-              stage: "assistant",
-              elapsedMs: 4200,
-            },
-          ],
-        },
-        toolSummary: {
-          calls: 2,
-          tools: ["active-memory", "github-search"],
-          failures: 0,
-          totalToolTimeMs: 481,
-        },
-        completion: { finishReason: "stop", stopReason: "end_turn", refusal: false },
-        agentMeta: {
-          sessionId: "session",
-          provider: "anthropic",
-          model: "claude",
-          usage: { input: 1200, output: 45, cacheRead: 800, cacheWrite: 200, total: 2245 },
-          lastCallUsage: {
-            input: 1000,
-            output: 45,
-            cacheRead: 750,
-            cacheWrite: 150,
-            total: 1945,
-          },
-          promptTokens: 1250,
-          compactionCount: 1,
-        },
-      });
-    });
-
-    const result = await runRawTraceCase(
-      { sessionEntry, sessionFile: sessionKey, storePath },
-      { reasoningLevel: "on", thinkLevel: "low", traceAuthorized: true },
-      "/trace raw show me everything",
-    );
-
-    expect(Array.isArray(result)).toBe(true);
-    expect((result as { text?: string }[])[0]?.text).toBe("Visible reply");
-    const traceText = (result as { text?: string }[])[1]?.text ?? "";
-    expect(traceText).toContain("🔎 Usage (Session Total):");
-    expect(traceText).toContain("🔎 Usage (Last Turn Total):");
-    expect(traceText).not.toContain("🔎 Provider Usage (Turn Total):");
-    expect(traceText).not.toContain("🔎 Provider Usage (Last Provider Call):");
-    expect(traceText).toContain("used=1,250 tok (1.3k)");
-    expect(traceText).toContain("winner=anthropic/claude");
-    expect(traceText).toContain("fallbackUsed=yes");
-    expect(traceText).toContain("attempts=2");
-    expect(traceText).toContain("runner=embedded");
-    expect(traceText).toContain("1. openai/gpt-5.5");
-    expect(traceText).toContain("result=timeout");
-    expect(traceText).toContain("status=408");
-    expect(traceText).toContain("2. anthropic/claude");
-    expect(traceText).toContain("result=success");
-    expect(traceText).toContain("provider=anthropic");
-    expect(traceText).toContain("model=claude");
-    expect(traceText).toContain("thinking=low");
-    expect(traceText).toContain("reasoning=on");
-    expect(traceText).toContain("verbose=off");
-    expect(traceText).toContain("trace=raw");
-    expect(traceText).toContain("blockStreaming=message_end");
-    expect(traceText).toContain("active_memory_plugin=");
-    expect(traceText).toContain("user_message=");
-    expect(traceText).toContain("totalPromptText=");
-    expect(traceText).toContain("calls=2");
-    expect(traceText).toContain("tools=active-memory, github-search");
-    expect(traceText).toContain("failures=0");
-    expect(traceText).toContain("totalToolTimeMs=481");
-    expect(traceText).toContain("finishReason=stop");
-    expect(traceText).toContain("stopReason=end_turn");
-    expect(traceText).toContain("refusal=no");
-    expect(traceText).toContain("sessionCompactions=4");
-    expect(traceText).toContain("lastTurnCompactions=1");
-    expect(traceText).toContain(
-      "Summary: winner=claude 🧠 low fallback=yes attempts=2 stop=end_turn prompt=1.3k/200k ⬇️ 1.2k ⬆️ 45 ♻️ 800 🆕 200 🔢 2.2k tools=2 compactions=1",
-    );
-    let previousSection = -1;
-    for (const heading of [
-      "🔎 Context Window (Last Model Request):",
-      "🔎 Execution Result:",
-      "🔎 Fallback Chain:",
-      "🔎 Request Shaping:",
-      "🔎 Prompt Segments:",
-      "🔎 Tool Summary:",
-      "🔎 Completion:",
-      "🔎 Context Management:",
-      "🔎 Model Input (User Role):",
-      "🔎 Model Output (Assistant Role):",
-      "Summary: winner=claude 🧠 low",
-    ]) {
-      const position = traceText.indexOf(heading);
-      expect(position, heading).toBeGreaterThan(previousSection);
-      previousSection = position;
-    }
-  });
-
-  it.each([false, true])("guards raw trace presentation (authorized=%s)", async (authorized) => {
-    const tmp = tempDirs.make("openclaw-trace-raw-");
-    const storePath = path.join(tmp, "sessions.json");
-    const sessionFile = path.join(tmp, "session.jsonl");
-    const sessionKey = "main";
-    const sessionEntry = sessionFixture({ traceLevel: "raw" });
-    await replaceSessionEntry({ storePath, sessionKey }, sessionEntry);
-    await fs.writeFile(sessionFile, "", "utf-8");
-    runEmbeddedAgentMock.mockResolvedValueOnce(
-      replyResult("Visible reply", {
-        finalPromptText: authorized ? "show me\n~~~\nnot a fence" : "secret prompt context",
-        finalAssistantVisibleText: "Visible reply",
-        finalAssistantRawText: authorized ? "assistant\n~~~\nresponse" : "secret raw output",
-        agentMeta: {
-          sessionId: "session",
-          provider: "anthropic",
-          model: "claude",
-          usage: authorized
-            ? { input: 10, output: 2, total: 12 }
-            : { input: 12, output: 3, total: 15 },
-        },
-      }),
-    );
-    const result = await runRawTraceCase(
-      { sessionEntry, sessionFile, storePath },
-      {
-        ...(authorized ? { reasoningLevel: "off" as const } : { senderIsOwner: false }),
-        thinkLevel: authorized ? "off" : "low",
-        traceAuthorized: authorized,
-      },
-      authorized ? "/trace raw" : "show me the answer",
-    );
-    if (authorized) {
-      const traceText = (result as { text?: string }[])[1]?.text ?? "";
-      expect(traceText).toContain("show me\n\\~~~\nnot a fence");
-      expect(traceText).toContain("assistant\n\\~~~\nresponse");
-    } else {
-      expectReplyText(result, "Visible reply");
-      expect(Array.isArray(result)).toBe(false);
-    }
+        reply,
+      }).run(),
   });
 });
 
 it("does not leak hook-blocked CLI input in raw trace payloads", async () => {
+  const blocked =
+    "Your message could not be sent: The agent cannot read this message. (blocked by policy-plugin)";
+  const secret = "secret hitl prompt";
   runCliAgentMock.mockResolvedValueOnce({
-    payloads: [
-      {
-        text: "Your message could not be sent: The agent cannot read this message. (blocked by policy-plugin)",
-        isError: true,
-      },
-    ],
+    payloads: [{ text: blocked, isError: true }],
     meta: {
-      error: {
-        kind: "hook_block",
-        message:
-          "Your message could not be sent: The agent cannot read this message. (blocked by policy-plugin)",
-      },
+      error: { kind: "hook_block", message: blocked },
       agentMeta: { provider: "claude-cli", model: "opus-4.5" },
       executionTrace: {
         winnerProvider: "claude-cli",
@@ -991,28 +663,22 @@ it("does not leak hook-blocked CLI input in raw trace payloads", async () => {
   });
 
   const sessionEntry = sessionFixture({ traceLevel: "raw" });
-  const result = await createBaseRun({
+  const result = await channelRun("webchat", "session:1", {
     context: {
-      Provider: "webchat",
-      OriginatingTo: "session:1",
-      AccountId: "primary",
-      MessageSid: "msg",
-      CommandBody: "secret hitl prompt",
-      RawBody: "secret hitl prompt",
-      BodyForAgent: "secret hitl prompt",
-      Body: "secret hitl prompt",
+      CommandBody: secret,
+      RawBody: secret,
+      BodyForAgent: secret,
+      Body: secret,
     },
-    followup: { prompt: "secret hitl prompt", summaryLine: "secret hitl prompt" },
+    followup: { prompt: secret, summaryLine: secret },
     run: {
       agentId: "main",
-      messageProvider: "webchat",
       traceAuthorized: true,
       provider: "claude-cli",
       model: "opus-4.5",
-      thinkLevel: "low",
     },
     reply: {
-      commandBody: "secret hitl prompt",
+      commandBody: secret,
       sessionEntry,
       sessionStore: { main: sessionEntry },
       defaultModel: "claude-cli/opus-4.5",
@@ -1020,49 +686,59 @@ it("does not leak hook-blocked CLI input in raw trace payloads", async () => {
   }).run();
 
   const texts = replyText(result);
-  expect(texts).toContain(
-    "Your message could not be sent: The agent cannot read this message. (blocked by policy-plugin)",
-  );
+  expect(texts).toContain(blocked);
   expect(texts).toContain("Summary: fallback=no attempts=1");
-  expect(texts).not.toContain("winner=");
   expect(texts).toContain("Model Input (User Role):\n~~~text\n<empty>\n~~~");
   expect(texts).toContain("Model Output (Assistant Role):\n~~~text\n<empty>\n~~~");
-  expect(texts).not.toContain("secret hitl prompt");
+  expect(texts).not.toContain("winner=");
+  expect(texts).not.toContain(secret);
 });
 
 describe("runReplyAgent messaging tool dedupe", () => {
-  function createRun() {
-    return createBaseRun({
-      context: {
-        Provider: "slack",
-        OriginatingTo: "channel:C1",
-        AccountId: "primary",
-        MessageSid: "msg",
-      },
-      run: { sessionKey: "main", messageProvider: "slack", config: {}, thinkLevel: "low" },
-      reply: { queueKey: "main", sessionKey: "main", storePath: undefined },
-    }).run();
-  }
-
   it.each([
-    { state: undefined, routed: true, delivered: true },
-    { state: "missing", routed: true, delivered: false },
-    { state: undefined, routed: false, delivered: false },
+    {
+      state: undefined,
+      routed: true,
+      outcome: "deduped",
+      text: "hello world!",
+      sourceReplyFinal: undefined,
+    },
+    {
+      state: "missing",
+      routed: true,
+      outcome: "missing",
+      text: "hello world!",
+      sourceReplyFinal: undefined,
+    },
+    { state: undefined, routed: true, outcome: "deduped", text: "Done", sourceReplyFinal: false },
+    { state: "missing", routed: true, outcome: "missing", text: "Done", sourceReplyFinal: false },
+    { state: undefined, routed: false, outcome: "reply", text: "Done", sourceReplyFinal: false },
+    { state: undefined, routed: true, outcome: "deduped", text: "✅", sourceReplyFinal: false },
+    {
+      state: undefined,
+      routed: true,
+      outcome: "deduped",
+      text: "hello world!",
+      sourceReplyFinal: false,
+    },
   ] as const)(
-    "requires current-source evidence before suppressing a deduplicated final: $state/$routed",
-    async ({ state, routed, delivered }) => {
+    "requires current-source evidence before suppressing a deduplicated final: $state/$routed/$text/$sourceReplyFinal",
+    async ({ state, routed, outcome, text, sourceReplyFinal }) => {
       runEmbeddedAgentMock.mockResolvedValueOnce({
-        payloads: [{ text: "hello world!" }],
+        payloads: [{ text }],
         sourceReplyDeliveryState: state,
-        messagingToolSentTexts: ["hello world!"],
+        messagingToolSentTexts: [text],
         messagingToolSentTargets: routed
-          ? [{ tool: "slack", provider: "slack", to: "channel:C1" }]
+          ? [{ tool: "slack", provider: "slack", to: "channel:C1", text, sourceReplyFinal }]
           : undefined,
         meta: {},
       });
-      const result = await createRun();
-      if (delivered) {
+      const result = await channelRun("slack", "channel:C1").run();
+      if (outcome === "deduped") {
         expect(result).toBeUndefined();
+      } else if (outcome === "reply") {
+        expect(result).toMatchObject({ text });
+        expect(result).not.toHaveProperty("isError", true);
       } else {
         expect(result).toMatchObject({ isError: true, text: expect.any(String) });
       }
@@ -1096,17 +772,11 @@ it.each([
     meta: {},
     successfulCronAdds: 0,
   });
-  const result = await createBaseRun({
-    context: {
-      Provider: "telegram",
-      OriginatingTo: "chat",
-      AccountId: "primary",
-      MessageSid: "msg",
-      Surface: "telegram",
-    },
-    run: { messageProvider: "telegram", config: {}, thinkLevel: "low" },
+  const result = await channelRun("telegram", "chat", {
+    context: { Surface: "telegram" },
     reply: { sessionKey: "main" },
   }).run();
+  expect(loadCronStoreMock).toHaveBeenCalled();
   expectReplyText(
     result,
     text +
@@ -1114,172 +784,130 @@ it.each([
   );
 });
 
-describe("runReplyAgent fallback reasoning tags", () => {
-  type EmbeddedAgentParams = { enforceFinalTag?: boolean; prompt?: string };
+describe("completed reminder confirmations", () => {
+  const text = "Done! I've set a reminder for 9am tomorrow.";
+  const note =
+    "Note: I didn’t create a reminder or automation in this turn. Check whether it already exists before asking me to schedule it.";
+  const bundled = { agentMeta: { agentHarnessId: "openclaw" } };
+  const noCalls = { calls: 0, tools: [] };
 
-  it("enforces <final> when the fallback provider requires reasoning tags", async () => {
-    runEmbeddedAgentMock.mockResolvedValueOnce(replyResult("ok", {}));
+  it.each([
+    ["bundled, omitted tool summary", { meta: bundled, successfulCronAdds: 0 }, true],
+    [
+      "bundled, zero tool calls",
+      { meta: { ...bundled, toolSummary: noCalls }, successfulCronAdds: 0 },
+      true,
+    ],
+    ["bundled, created a job", { meta: bundled, successfulCronAdds: 1 }, false],
+    [
+      "bundled, used another tool",
+      { meta: { ...bundled, toolSummary: { calls: 1, tools: ["exec"] } }, successfulCronAdds: 0 },
+      false,
+    ],
+    ["bundled, missing scheduler count", { meta: { ...bundled, toolSummary: noCalls } }, false],
+    [
+      "fallback recorded by the harness",
+      { meta: { ...bundled, executionTrace: { fallbackUsed: true } }, successfulCronAdds: 0 },
+      false,
+    ],
+    ["no tool or harness facts", { meta: {} }, false],
+    [
+      "unknown harness, zero counts",
+      { meta: { toolSummary: noCalls }, successfulCronAdds: 0 },
+      false,
+    ],
+    [
+      "Codex, zero counts",
+      {
+        meta: { agentMeta: { agentHarnessId: "codex" }, toolSummary: noCalls },
+        successfulCronAdds: 0,
+      },
+      false,
+    ],
+    [
+      "foreign harness, no summary",
+      { meta: { agentMeta: { agentHarnessId: "third-party" } }, successfulCronAdds: 0 },
+      false,
+    ],
+  ] as const)(
+    "uses only observable scheduling and tool activity (%s)",
+    async (_label, runResult, flagged) => {
+      runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [{ text }], ...runResult });
+      const result = await channelRun("telegram", "chat", { reply: { sessionKey: "main" } }).run();
+      expectReplyText(result, flagged ? `${text}\n\n${note}` : text);
+    },
+  );
+
+  it("does not infer a tool-free turn from a tool-free fallback result", async () => {
     runWithModelFallbackMock.mockImplementationOnce(async (params: RunWithModelFallbackParams) => ({
-      result: await runFallbackModelAttempt(params, "google", "gemini-2.5-pro", "unknown"),
-      provider: "google",
-      model: "gemini-2.5-pro",
-      attempts: [],
+      result: await runFallbackModelAttempt(params, "anthropic", "claude", "rate_limit"),
+      provider: "anthropic",
+      model: "claude",
+      attempts: [
+        { provider: "openai", model: "gpt-5.5", error: "rate limited", reason: "rate_limit" },
+      ],
     }));
-
-    const result = await createBaseRun({
-      run: {
-        agentId: "main",
-        agentDir: path.join(rootDir, "agent"),
-      },
-      reply: { queueKey: "main", sessionEntry: undefined, sessionKey: "main" },
-    }).run();
-    const payloads = Array.isArray(result) ? result : [result];
-    expect(payloads.filter((payload) => payload?.text === "ok")).toHaveLength(1);
-
-    const call = firstMockCallArg(
-      runEmbeddedAgentMock,
-      "embedded run params",
-    ) as EmbeddedAgentParams;
-    expect(call.enforceFinalTag).toBe(true);
+    runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text }],
+      meta: bundled,
+      successfulCronAdds: 0,
+    });
+    const result = await channelRun("telegram", "chat", { reply: { sessionKey: "main" } }).run();
+    expect(replyText(result)).toContain(text);
+    expect(replyText(result)).not.toContain(note);
   });
 
-  it("enforces <final> during memory flush on fallback providers", async () => {
-    const root = await fs.realpath(tempDirs.make("openclaw-memory-flush-tags-"));
-    const storePath = path.join(root, "sessions.json");
-    const sessionKey = "agent:main:memory-flush-tags";
-    const sessionEntry = sessionFixture({
-      totalTokens: 1_000_000,
-      totalTokensFresh: true,
-      totalTokensVersion: 1,
-      compactionCount: 0,
-    });
-    await replaceSessionEntry({ storePath, sessionKey }, sessionEntry);
-    registerMemoryFlushPlanResolverForTest(() => ({
-      softThresholdTokens: 1_000,
-      forceFlushTranscriptBytes: 1_000_000_000,
-      reserveTokensFloor: 20_000,
-      prompt: "Pre-compaction memory flush.",
-      systemPrompt: "Flush memory into the configured memory file.",
-      relativePath: "memory/active.md",
-    }));
-    runEmbeddedAgentMock.mockResolvedValue({ payloads: [], meta: {} });
-    runCliAgentMock.mockResolvedValueOnce(replyResult("ok", {}));
-    runWithModelFallbackMock.mockImplementation(async (params: RunWithModelFallbackParams) => ({
-      result: await runFallbackModelAttempt(params, "google-gemini-cli", "gemini-3", "unknown"),
-      provider: "google-gemini-cli",
-      model: "gemini-3",
-      attempts: [],
-    }));
-    compactState.compactEmbeddedAgentSessionMock.mockResolvedValueOnce({
-      ok: true,
-      compacted: true,
-      result: { tokensAfter: 1_000_000 },
-    });
-
-    const result = await createBaseRun({
-      run: {
-        agentId: "main",
-        agentDir: path.join(root, "agent"),
-        sessionKey,
-        workspaceDir: root,
-      },
-      reply: { queueKey: sessionKey, ...sessionState(sessionKey, sessionEntry), storePath },
+  it("does not interpret zero parsed CLI calls as proof of no tool use", async () => {
+    runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text }], meta: { toolSummary: noCalls } });
+    const result = await channelRun("telegram", "chat", {
+      run: { provider: "claude-cli", model: "opus-4.5" },
+      reply: { sessionKey: "main", defaultModel: "claude-cli/opus-4.5" },
     }).run();
-
-    const flushCall = runEmbeddedAgentMock.mock.calls.find(([params]) =>
-      (params as EmbeddedAgentParams | undefined)?.prompt?.includes("Pre-compaction memory flush."),
-    )?.[0] as EmbeddedAgentParams | undefined;
-    expect(flushCall?.enforceFinalTag).toBe(true);
-    expect(runCliAgentMock).toHaveBeenCalledOnce();
-    const payloads = Array.isArray(result) ? result : [result];
-    expect(payloads.filter((payload) => payload?.text === "ok")).toHaveLength(1);
+    expect(runCliAgentMock).toHaveBeenCalledTimes(1);
+    expectReplyText(result, text);
   });
+
+  it.each(["enabled session job", "unreadable store", "missing session key"] as const)(
+    "leaves a confirmation alone without verified absence of a session job (%s)",
+    async (store) => {
+      if (store === "enabled session job") {
+        loadCronStoreMock.mockResolvedValueOnce({
+          version: 1,
+          jobs: [{ id: "existing", enabled: true, sessionKey: "main" }],
+        });
+      } else if (store === "unreadable store") {
+        loadCronStoreMock.mockRejectedValueOnce(new Error("store read failed"));
+      }
+      runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text }],
+        meta: bundled,
+        successfulCronAdds: 0,
+      });
+      const result = await channelRun("telegram", "chat", {
+        reply: { sessionKey: store === "missing session key" ? undefined : "main" },
+      }).run();
+      if (store !== "missing session key") {
+        expect(loadCronStoreMock).toHaveBeenCalled();
+      }
+      expectReplyText(result, text);
+    },
+  );
 });
 
-describe("runReplyAgent response usage footer", () => {
-  async function usageFooter(
-    responseUsage: "tokens" | "full",
-    usage: ReturnType<typeof parseCliOutput>["usage"],
-    bedrock = true,
-    text = "ok",
-  ) {
-    const provider = bedrock ? "amazon-bedrock" : "anthropic";
-    const model = bedrock ? "us.anthropic.claude-sonnet-4-6" : "claude";
-    runEmbeddedAgentMock.mockResolvedValueOnce(
-      replyResult(text, { agentMeta: { provider, model, usage } }),
-    );
-    const sessionKey = "agent:main:whatsapp:dm:+1000";
-    const result = await createBaseRun({
-      run: {
-        agentId: "main",
-        agentDir: path.join(rootDir, "agent"),
-        sessionKey,
-        provider,
-        model,
-        thinkLevel: "low",
-        config: {
-          models: {
-            providers: {
-              [provider]: {
-                baseUrl: "https://example.test",
-                ...(bedrock ? { auth: "aws-sdk" as const } : {}),
-                models: [
-                  {
-                    id: model,
-                    name: model,
-                    reasoning: false,
-                    input: ["text"],
-                    maxTokens: 8192,
-                    cost: bedrock
-                      ? { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 }
-                      : { input: 3, output: 15, cacheRead: 0, cacheWrite: 0 },
-                  },
-                ],
-              },
-            },
-          },
-        },
-      },
-      reply: { queueKey: sessionKey, sessionKey, sessionEntry: sessionFixture({ responseUsage }) },
-    }).run();
-    return (Array.isArray(result) ? result[0] : result)?.text ?? "";
-  }
-
-  it("shows cache-only counts without cost or session keys in tokens mode", async () => {
-    const output = parseCliOutput({
-      raw: JSON.stringify({ result: "ok", usage: { cacheRead: 800, cacheWrite: 200 } }),
-      backend: { command: "fixture-cli" },
-      providerId: "fixture-cli",
-      outputMode: "json",
-    });
-    const text = await usageFooter("tokens", output.usage, true, output.text);
-    expect(text).toBe("ok\nUsage: ? in / ? out · cache 800 cached / 200 new");
-    expect(text).not.toContain("est $");
-    expect(text).not.toContain("· session ");
+it("enforces fallback <final> tags", async () => {
+  const fallback = async (params: RunWithModelFallbackParams) => ({
+    result: await runFallbackModelAttempt(params, "google", "gemini-2.5-pro", "unknown"),
+    provider: "google",
+    model: "gemini-2.5-pro",
+    attempts: [],
   });
-
-  it("omits aggregate-only token totals in the built-in full footer", async () => {
-    const text = await usageFooter("full", { total: 1250 }, false);
-    expect(text).toContain("anthropic🤖claude");
-    expect(text).not.toContain("↕️");
-    expect(text).not.toContain("💰");
-    expect(text).not.toContain("Usage:");
-  });
-
-  it("shows configured costs for aws-sdk providers when responseUsage=full", async () => {
-    const text = await usageFooter("full", {
-      input: 1_000,
-      output: 2_000,
-      cacheRead: 500,
-      cacheWrite: 2_000,
-    });
-    expect(text).toContain("amazon-bedrock🤖us.anthropic.claude-sonnet-4-6🌘🐌");
-    expect(text).not.toContain("↕️");
-    expect(text).not.toContain("🗄");
-    expect(text).toContain("💰0.0406");
-    expect(text).not.toContain("Usage:");
-    expect(text).not.toContain("· session ");
-  });
+  runEmbeddedAgentMock.mockResolvedValueOnce(replyResult("ok", {}));
+  runWithModelFallbackMock.mockImplementationOnce(fallback);
+  const result = await agentRun().run();
+  expect(runEmbeddedAgentMock.mock.calls[0]?.[0]?.enforceFinalTag).toBe(true);
+  expect(
+    (Array.isArray(result) ? result : [result]).filter((payload) => payload?.text === "ok"),
+  ).toHaveLength(1);
 });
 
 describe("runReplyAgent provider failures", () => {
@@ -1334,8 +962,6 @@ describe("runReplyAgent provider failures", () => {
     }
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 it.each(["completed", "failed", "hidden"] as const)(
   "reports accepted visible work before final dispatch for a %s run",

@@ -3,11 +3,18 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { isEmbeddedRunHandleCompacting } from "../agents/embedded-agent-runner/runs.probes.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
-import { diagnosticLogger as diag, logSessionStateChange } from "../logging/diagnostic-runtime.js";
+import { logSessionStateChange } from "../logging/diagnostic-runtime.js";
+import {
+  isDiagnosticSessionStateCurrent,
+  peekDiagnosticSessionState,
+  type SessionRef,
+  type SessionStateValue,
+} from "../logging/diagnostic-session-state.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { assertTurnAdmission } from "./session-controller.admission-rule.js";
 import {
   REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+  AmbiguousSessionControllerError,
   ReplyRunAlreadyActiveError,
   type ReplyBackendHandle,
   type ReplyOperation,
@@ -21,9 +28,11 @@ import {
 import {
   getSessionControllerEntryForOperation,
   isCurrentSessionControllerOperation,
+  reportSessionControllerAmbiguity,
 } from "./session-controller.identity.js";
 import * as controllerStorage from "./session-controller.storage.js";
 import { sessionTargetOwnersMatch, type SessionTarget } from "./session-controller.target.js";
+import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 export {
   sessionControllers,
@@ -67,14 +76,7 @@ export function findSessionControllerEntries(
       (!target || !entry.target || sessionTargetOwnersMatch(entry.target, target)) &&
       aliases.some((alias) => entry.aliases.has(alias)),
   );
-  if (matches.length > 1) {
-    diag.warn(
-      `ambiguous session controller identity: sessionKey=${key.trim()} entryIds=${matches
-        .map((entry) => entry.id)
-        .toSorted()
-        .join(",")}`,
-    );
-  }
+  reportSessionControllerAmbiguity("sessionKey", normalizedKey, matches, target);
   return matches;
 }
 export function findSessionControllerEntry(
@@ -157,6 +159,13 @@ export function refreshSessionControllerEntryAliases(entry: SessionControllerEnt
   for (const alias of entry.aliases) {
     addSessionControllerEntryAlias(entry, alias);
   }
+  if (
+    (entry.active || entry.mailbox?.entries.some((input) => input.custody.rpcAccepted)) &&
+    (entry.aliases.size !== previousAliases.size ||
+      [...entry.aliases].some((alias) => !previousAliases.has(alias)))
+  ) {
+    notifyGatewayWorkMetricsChanged(new Set([...previousAliases, ...entry.aliases]));
+  }
 }
 function unindexSessionControllerAliases(entry: SessionControllerEntry, aliases: Set<string>) {
   for (const alias of aliases) {
@@ -192,7 +201,7 @@ export function getSessionControllerEntry(
     if (matches.some((entry) => entry.active)) {
       throw new ReplyRunAlreadyActiveError(canonicalKey);
     }
-    throw new Error("Session controller identity requires a physical store scope");
+    throw new AmbiguousSessionControllerError(matches);
   }
   let entry = matches[0];
   if (!entry) {
@@ -381,8 +390,21 @@ export function isReplyOperationPreBackendPhase(phase: ReplyOperationPhase): boo
 }
 
 export function markReplyOperationExecutionStarted(operation: ReplyOperation): void {
+  if (controllerStorage.executionStartedOperations.has(operation)) {
+    return;
+  }
   controllerStorage.executionStartedOperations.add(operation);
-  notifyGatewayWorkMetricsChanged();
+  const entry = controllerStorage.controllerEntryByOperation.get(operation);
+  if (entry) {
+    notifyGatewayWorkMetricsChanged(entry.aliases);
+  }
+  // Roster liveness must not wait for transcript preparation or first model activity.
+  emitSessionLifecycleEvent({
+    sessionKey: operation.key,
+    agentId: operation.agentId,
+    reason: "agent.run.started",
+    scope: "runtime",
+  });
 }
 export function hasReplyOperationExecutionStarted(operation: ReplyOperation): boolean {
   return controllerStorage.executionStartedOperations.has(operation);
@@ -397,8 +419,10 @@ export function recordOperationBackendRunId(operation: ReplyOperation, runId: st
   controllerStorage.backendRunIdsByOperation.set(operation, runIds);
 }
 
-export function hasOperationBackendRunId(operation: ReplyOperation, runId: string): boolean {
-  return controllerStorage.backendRunIdsByOperation.get(operation)?.has(runId) === true;
+export function getOperationBackendRunIds(
+  operation: ReplyOperation,
+): ReadonlySet<string> | undefined {
+  return controllerStorage.backendRunIdsByOperation.get(operation);
 }
 
 export function getAttachedBackendAttachment(operation: ReplyOperation) {
@@ -547,8 +571,62 @@ export function clearReplyRunState(params: {
     reason: "reply_operation_ended",
     consumeQueuedTurn: false,
   });
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(entry.aliases);
   notifyReplyRunEnded(entry);
+}
+
+/** Repair only the projection; missing execution never releases retained writer or input custody. */
+export function reconcileSessionControllerDiagnosticState(
+  params: SessionRef & { stateGeneration?: number; expectedState?: SessionStateValue },
+): "idle" | "waiting" | undefined {
+  if (
+    params.stateGeneration === undefined ||
+    !isDiagnosticSessionStateCurrent({
+      ...params,
+      generation: params.stateGeneration,
+      state: params.expectedState,
+    })
+  ) {
+    return undefined;
+  }
+  const entries = [
+    ...new Set(
+      [params.sessionKey, params.sessionId].flatMap((key) =>
+        key ? findSessionControllerEntries(key) : [],
+      ),
+    ),
+  ];
+  if (entries.some((entry) => entry.active)) {
+    return undefined;
+  }
+  const observed = peekDiagnosticSessionState(params);
+  if (!observed) {
+    return undefined;
+  }
+  const state =
+    observed.queueDepth > 0 ||
+    entries.some(
+      (entry) =>
+        entry.attachment ||
+        entry.followupBarrier ||
+        entry.successorBarrier ||
+        entry.mailbox?.entries.length ||
+        entry.mailbox?.claim ||
+        entry.lifecycle,
+    )
+      ? "waiting"
+      : "idle";
+  logSessionStateChange({
+    ...params,
+    state,
+    reason: state === "waiting" ? "session_work_pending" : "stale_session_state_reconciled",
+    consumeQueuedTurn: false,
+  });
+  // Publish first: waking the mailbox may synchronously start a successor.
+  for (const entry of entries) {
+    entry.mailbox?.wake();
+  }
+  return state;
 }
 
 /** Incoming sources consult the same owner policy as the autonomous timer. */
@@ -577,8 +655,12 @@ export {
   getReplyOperationSessionTarget,
   acquireReplyOperationSessionActor,
   captureReplyOperationSessionReader,
-  acknowledgeReplySessionTransition,
 } from "./session-controller.session-reader.js";
+
+/** Release backend waiters after the final attempt, without releasing finalization ownership. */
+export function finishReplyOperationBackend(operation: ReplyOperation): void {
+  controllerStorage.backendReadyByOperation.get(operation)?.resolve();
+}
 
 /** Await this exact owner's current backend generation, including recovery startup. */
 export async function waitForReplyOperationBackend(
@@ -598,7 +680,7 @@ export async function waitForReplyOperationBackend(
   }
   const ready = controllerStorage.backendReadyByOperation.get(operation);
   if (ready) {
-    await racePromiseWithAbortSignal(ready, signal);
+    await racePromiseWithAbortSignal(ready.promise, signal);
   }
   return (
     controllerStorage.backendReadyByOperation.get(operation) === ready &&

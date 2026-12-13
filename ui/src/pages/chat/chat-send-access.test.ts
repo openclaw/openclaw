@@ -1,7 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 // @vitest-environment node
-import type { GatewaySessionRow } from "../../api/types.ts";
+import type { CyberAccessProgram, GatewaySessionRow } from "../../api/types.ts";
+import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   captureChatOutboxAdmission,
   readStoredOutboxStore,
@@ -15,7 +16,6 @@ import { findChatSendPayload, makeChatHost, requestCalls } from "./chat-host.tes
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import { listStoredChatOutboxes } from "./composer-persistence.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
@@ -42,54 +42,179 @@ function attachmentHost(overrides: NonNullable<Parameters<typeof makeChatHost>[0
 
 useChatSendBrowserFixture();
 
-it.each([
-  { hold: "access", connected: true, message: "keep this later draft" },
-  { hold: "access", connected: false, message: "keep this later draft" },
-  { hold: "recovery", connected: true, message: "later turn" },
-  { hold: "recovery", connected: true, message: "" },
-  { hold: "session", connected: true, message: "keep this draft" },
+it.each<{
+  selected?: CyberAccessProgram;
+  programs: CyberAccessProgram[];
+  expected: CyberAccessProgram;
+}>([
+  { selected: "daybreak_blue", programs: ["standard"], expected: "standard" },
+  { selected: "daybreak_red", programs: ["standard", "daybreak_blue"], expected: "daybreak_blue" },
+  { selected: "daybreak_blue", programs: ["standard", "daybreak_red"], expected: "standard" },
+  { programs: ["standard"], expected: "standard" },
 ])(
-  "retains the composer behind $hold (connected: $connected, text: $message)",
-  async ({ hold, connected, message }) => {
-    const earlierError = hold === "access" ? "Earlier request failed" : undefined;
-    const replyTarget =
-      hold === "session"
-        ? { messageId: "reply-1", sourceMessageId: "source-1", text: "original message" }
-        : null;
-    const { host, attachment } = attachmentHost({
-      connected,
-      sessionKey: hold === "session" ? "" : "agent:main",
-      chatMessage: message,
-      chatReplyTarget: replyTarget,
-      lastError: earlierError ?? null,
-      chatError: earlierError,
-      sessionsResult: sessions(sessionRow(hold === "access" ? accessError : null)),
+  "downgrades $selected Access before sending on $programs",
+  async ({ selected, programs, expected }) => {
+    const row = {
+      ...sessionRow(),
+      sessionId: "access-repair",
+      modelProvider: "openai",
+      model: "sample-model",
+      cyberAccessProgram: selected,
+    };
+    const host = makeChatHost({
+      chatMessage: "Complete this task",
+      currentSessionId: row.sessionId,
+      sessionsResult: sessions(row),
+      chatModelCatalog: [
+        {
+          id: row.model,
+          provider: row.modelProvider,
+          name: "Sample model",
+          available: true,
+          availableAccessPrograms: { cyber: programs },
+          cyberAccessProgramDefault: "daybreak_blue",
+        },
+      ],
+      requestHandlers: {
+        ...sendStarted,
+        "sessions.list": sessions({ ...row, cyberAccessProgram: expected }),
+        "sessions.patch": {
+          ok: true,
+          path: "",
+          key: row.key,
+          entry: { sessionId: row.sessionId, cyberAccessProgram: expected },
+        },
+      },
     });
-    const readiness =
-      hold === "recovery"
-        ? vi.spyOn(host.client!, "recoveryScopeReady", "get").mockReturnValue(false)
-        : undefined;
     await handleSendChat(host);
-    expect(host).toMatchObject({ chatMessage: message, chatQueue: [] });
-    expect(host.chatAttachments).toEqual([attachment]);
-    expect(getChatAttachmentDataUrl(attachment)).toBe(attachmentDataUrl);
-    expect(host.chatReplyTarget).toEqual(replyTarget);
-    expect(host.request).not.toHaveBeenCalled();
-    const error =
-      hold === "session"
-        ? "The active session is unavailable; refresh and try again."
-        : earlierError;
-    expect(host).toMatchObject({ chatError: error, lastError: error ?? null });
-    if (hold === "recovery") {
-      readiness!.mockReturnValue(true);
-      await handleSendChat(host);
-      expect(findChatSendPayload(host)).toMatchObject({
-        message,
-        attachments: [{ fileName: "brief.pdf" }],
-      });
-    }
+    const calls = host.request.mock.calls.filter(
+      ([method]) => method === "sessions.patch" || method === "chat.send",
+    );
+    expect(calls.map(([method]) => method)).toEqual(["sessions.patch", "chat.send"]);
+    expect(calls[0]?.[1]).toMatchObject({ key: row.key, cyberAccessProgram: expected });
+    expect(findChatSendPayload(host)).toMatchObject({ message: "Complete this task" });
   },
 );
+
+it.each(["standard", "daybreak_blue"] as const)(
+  "never escalates %s to daybreak_red before sending on a Red-only model",
+  async (selected) => {
+    const row = {
+      ...sessionRow(),
+      sessionId: "access-no-escalate",
+      modelProvider: "openai",
+      model: "sample-cyber",
+      cyberAccessProgram: selected,
+    };
+    const host = makeChatHost({
+      chatMessage: "Do not escalate",
+      currentSessionId: row.sessionId,
+      sessionsResult: sessions(row),
+      chatModelCatalog: [
+        {
+          id: row.model,
+          provider: row.modelProvider,
+          name: "Sample cyber",
+          available: true,
+          availableAccessPrograms: { cyber: ["daybreak_red"] },
+          cyberAccessProgramDefault: "standard",
+        },
+      ],
+      requestHandlers: sendStarted,
+    });
+    await handleSendChat(host);
+    expect(requestCalls(host.request, "sessions.patch")).toHaveLength(0);
+    expect(findChatSendPayload(host)).toMatchObject({ message: "Do not escalate" });
+  },
+);
+
+it("keeps a compatible Daybreak default inherited when sending", async () => {
+  const row = {
+    ...sessionRow(),
+    modelProvider: "openai",
+    model: "sample-model",
+  };
+  const host = makeChatHost({
+    chatMessage: "Use the configured default",
+    sessionsResult: sessions(row),
+    chatModelCatalog: [
+      {
+        id: row.model,
+        provider: row.modelProvider,
+        name: "Sample model",
+        available: true,
+        availableAccessPrograms: { cyber: ["standard", "daybreak_blue"] },
+        cyberAccessProgramDefault: "daybreak_blue",
+      },
+    ],
+    requestHandlers: sendStarted,
+  });
+
+  await handleSendChat(host);
+
+  expect(requestCalls(host.request, "sessions.patch")).toHaveLength(0);
+  expect(findChatSendPayload(host)).toMatchObject({ message: "Use the configured default" });
+});
+
+it.each(["access", "recovery", "session"])("retains the composer behind %s", async (hold) => {
+  const message = hold === "recovery" ? "" : "keep this draft";
+  const earlierError = hold === "access" ? "Earlier request failed" : undefined;
+  const replyTarget =
+    hold === "session"
+      ? { messageId: "reply-1", sourceMessageId: "source-1", text: "original message" }
+      : null;
+  const { host, attachment } = attachmentHost({
+    sessionKey: hold === "session" ? "" : "agent:main",
+    chatMessage: message,
+    chatReplyTarget: replyTarget,
+    lastError: earlierError ?? null,
+    chatError: earlierError,
+    sessionsResult: sessions(sessionRow(hold === "access" ? accessError : null)),
+  });
+  const readiness =
+    hold === "recovery"
+      ? vi.spyOn(host.client!, "recoveryScopeReady", "get").mockReturnValue(false)
+      : undefined;
+  await handleSendChat(host);
+  expect(host).toMatchObject({ chatMessage: message, chatQueue: [] });
+  expect(host.chatAttachments).toEqual([attachment]);
+  expect(getChatAttachmentDataUrl(attachment)).toBe(attachmentDataUrl);
+  expect(host.chatReplyTarget).toEqual(replyTarget);
+  expect(host.request).not.toHaveBeenCalled();
+  const error =
+    hold === "session" ? "Couldn’t open the active session. Refresh and try again." : earlierError;
+  expect([host.chatError, host.lastError]).toEqual([error, error ?? null]);
+  if (hold === "recovery") {
+    readiness!.mockReturnValue(true);
+    await handleSendChat(host);
+    expect(findChatSendPayload(host)).toMatchObject({
+      message,
+      attachments: [{ fileName: "brief.pdf" }],
+    });
+  }
+});
+
+it("keeps the draft until a cold Gateway connection establishes outbox ownership", async () => {
+  const message = "Send after the first connection";
+  const host = makeChatHost({
+    connected: false,
+    chatMessage: message,
+    requestHandlers: sendStarted,
+  });
+  const readiness = vi.spyOn(host.client!, "recoveryScopeReady", "get").mockReturnValue(false);
+  const scope = vi.spyOn(host.client!, "recoveryScope", "get").mockReturnValue("");
+
+  await handleSendChat(host);
+  expect(host).toMatchObject({ chatMessage: message, chatQueue: [], lastError: null });
+  expect(host.request).not.toHaveBeenCalled();
+
+  host.connected = true;
+  readiness.mockReturnValue(true);
+  scope.mockReturnValue("test-recovery-scope");
+  await handleSendChat(host);
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+  expect(findChatSendPayload(host)).toMatchObject({ message });
+});
 
 it.each([true, false])(
   "queues later text and attachments behind an initial turn (connected: %s)",
@@ -158,7 +283,6 @@ it.each(["initial-turn", "recovery-scope", "send-access"])(
       readiness.mockReturnValue(false);
     } else {
       host.sessions.captureReconcile()({ ...row, updatedAt: 2, sendDisabledReason: accessError });
-      expect(host.sessions.projectRows([row])[0]?.sendDisabledReason).toBe(accessError);
     }
     host.chatMessage = "newer draft";
     settingsPatch.resolve(true);
@@ -179,7 +303,7 @@ it.each(["initial-turn", "recovery-scope", "send-access"])(
     }
     if (hold === "recovery-scope") {
       expect(retained[0]?.sendError).toBe(
-        "Chat settings update was interrupted. Review and retry when ready.",
+        "Couldn’t update session settings. The update was interrupted. Review the settings before trying again.",
       );
       expect(host.chatQueue).toEqual([]);
       readiness.mockReturnValue(true);
@@ -243,7 +367,7 @@ it.each([true, false])(
   },
 );
 
-it.each(["scope missing", "scope revoked", "equivalent alias", "run started", "confirmed"])(
+it.each(["scope missing", "scope revoked", "equivalent alias", "run started"])(
   "sends reset through its FIFO owner when %s",
   async (outcome) => {
     const confirmation = createDeferred<boolean>();
@@ -288,7 +412,7 @@ it.each(["scope missing", "scope revoked", "equivalent alias", "run started", "c
     }
     await sending;
 
-    if (outcome === "equivalent alias" || outcome === "confirmed") {
+    if (outcome === "equivalent alias") {
       expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
       expect(findChatSendPayload(host)).toMatchObject({ message: "/reset now" });
     } else {
@@ -298,7 +422,7 @@ it.each(["scope missing", "scope revoked", "equivalent alias", "run started", "c
         sendState: outcome === "run started" ? "waiting-idle" : "failed",
       });
       if (outcome !== "run started") {
-        expect(host.lastError).toContain("operator.admin");
+        expect(host.lastError).toBe("You don’t have permission to do this.");
       }
     }
   },

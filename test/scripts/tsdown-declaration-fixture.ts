@@ -14,6 +14,7 @@ import {
   TSDOWN_PLUGIN_SDK_DTS_CONFIG_GROUPS,
 } from "../../scripts/lib/tsdown-config-groups.mts";
 import { resolveTsdownDeclarationGeneratorInputs } from "../../scripts/lib/tsdown-declaration-generator-inputs.mts";
+import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
 import { createCommandTest, type CommandFixture } from "../helpers/command-fixture.js";
 import { requireNodeTool } from "../helpers/node-toolchain.js";
 import { materializeDeclarationPackages } from "./declaration-fixture-packages.js";
@@ -207,6 +208,7 @@ export function createFixture(
   // validates the fixture's entire dependency topology before and after emit.
   for (const name of [
     ".bin",
+    "@babel/parser",
     "@openclaw/fs-safe",
     "@openclaw/proc-safe",
     "@silvia-odwyer/photon-node",
@@ -228,6 +230,13 @@ export function createFixture(
       "junction",
     );
   }
+  fs.symlinkSync(
+    fs.realpathSync(
+      path.join(sourceRoot, "extensions/code-mode-quickjs/node_modules/quickjs-wasi"),
+    ),
+    path.join(root, "node_modules/quickjs-wasi"),
+    "junction",
+  );
   materializeDeclarationPackages(root, groups === TSDOWN_UNIFIED_DTS_CONFIG_GROUPS);
   const write = createDeclarationFixtureWriter(root);
   write(
@@ -242,6 +251,13 @@ export function createFixture(
     fs.readFileSync(path.join(sourceRoot, "tsconfig.packages.json"), "utf8"),
   );
   fs.mkdirSync(path.join(root, "extensions"));
+  write(
+    "extensions/code-mode-quickjs/openclaw.plugin.json",
+    fs.readFileSync(
+      path.join(sourceRoot, "extensions/code-mode-quickjs/openclaw.plugin.json"),
+      "utf8",
+    ),
+  );
   const sources = resolveFixtureSources(extraEntrypoints);
   for (const source of sources) {
     write(source, fs.readFileSync(path.join(sourceRoot, source), "utf8"));
@@ -256,6 +272,8 @@ export function createFixture(
   // The full config resolves these runtime inputs before selecting declaration groups.
   for (const source of [
     "src/worker/worker-deploy-browser-runtime.ts",
+    "src/plugins/code-mode-executor.ts",
+    "extensions/code-mode-quickjs/src/executor.ts",
     "src/agents/utils/syntax-highlight.ts",
     "src/plugin-sdk/facade-runtime.ts",
     "extensions/browser/src/browser/playwright-core.runtime.ts",
@@ -439,8 +457,8 @@ export function runUnifiedWriter(
 
 export function treeHashes(root: string) {
   return Object.fromEntries(
-    fs
-      .readdirSync(root, { recursive: true, encoding: "utf8" })
+    listDirectoryTreeStrictSync(root)
+      .map((walkEntry) => walkEntry.relativePath)
       .filter((name) => fs.statSync(path.join(root, name)).isFile())
       .toSorted()
       .map((name) => [

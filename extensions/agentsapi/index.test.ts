@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import type { AgentHarness } from "openclaw/plugin-sdk/agent-harness";
 import {
   validateJsonSchemaValue,
   type JsonSchemaObject,
@@ -12,7 +11,8 @@ describe("Agents API environment metadata", () => {
   it.each([undefined, "openai_hosted", "self_hosted"] as const)(
     "projects only the configured hosted workspace: %s",
     (environment) => {
-      const registerAgentHarness = vi.fn<(harness: AgentHarness) => void>();
+      const registerAgentHarness =
+        vi.fn<ReturnType<typeof createTestPluginApi>["registerAgentHarness"]>();
       plugin.register(
         createTestPluginApi({
           id: "agentsapi",

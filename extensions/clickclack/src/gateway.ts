@@ -10,8 +10,8 @@ import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson, truncateCodePoints } from "openclaw/plugin-sdk/text-utility-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
+import { startWebSocketKeepalive } from "openclaw/plugin-sdk/websocket-runtime";
 import { resolveClickClackInboundAccess } from "./access.js";
-import { resolveClickClackAccount } from "./accounts.js";
 import {
   ClickClackHttpError,
   createClickClackClient,
@@ -110,10 +110,7 @@ async function resolveEventMessage(params: {
 export async function startClickClackGatewayAccount(
   ctx: ChannelGatewayContext<ResolvedClickClackAccount>,
 ) {
-  const configuredAccount = resolveClickClackAccount({
-    cfg: ctx.cfg,
-    accountId: ctx.account.accountId,
-  });
+  const configuredAccount = ctx.account;
   if (!configuredAccount.configured) {
     throw new Error(`ClickClack is not configured for account "${configuredAccount.accountId}"`);
   }
@@ -132,8 +129,7 @@ export async function startClickClackGatewayAccount(
   const processIncomingEvent = async (event: ClickClackEvent) => {
     const { abortSignal, cfg: config, log } = ctx;
     const botUserId = account.botUserId;
-    const buildContext = (ctx.channelRuntime as PluginRuntime["channel"] | undefined)?.inbound
-      .buildContext;
+    const buildContext = (ctx.channelRuntime as PluginRuntime["channel"]).inbound.buildContext;
     if (event.type !== "message.created" && event.type !== "thread.reply_created") {
       return;
     }
@@ -268,11 +264,13 @@ export async function startClickClackGatewayAccount(
         let loggedMessageFailure = false;
         let messageQueue = Promise.resolve();
         let removeAbortListener: (() => void) | undefined;
+        let stopKeepalive: (() => void) | undefined;
         const finishSocketCycle = () => {
           if (settled) {
             return;
           }
           settled = true;
+          stopKeepalive?.();
           removeAbortListener?.();
           removeAbortListener = undefined;
           resolve();
@@ -312,6 +310,16 @@ export async function startClickClackGatewayAccount(
         removeAbortListener = () => ctx.abortSignal.removeEventListener("abort", abort);
         socket.on("open", () => {
           ctx.setStatus(channelReadyPatch({ accountId: account.accountId }));
+          // A network path that dies without a FIN never emits close; the missed
+          // pong ends this cycle so the reconnect replays the backlog. Start on
+          // open: the helper stops for good if its first tick finds the socket
+          // still connecting.
+          stopKeepalive = startWebSocketKeepalive(socket, () => {
+            ctx.log?.warn?.(
+              `[${account.accountId}] ClickClack websocket heartbeat timed out; reconnecting`,
+            );
+            socket.terminate();
+          });
         });
         socket.on("message", (data) => {
           if (closing || settled) {

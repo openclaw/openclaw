@@ -126,10 +126,7 @@ working. Each entry points at the page that now holds the content.
 - <a id="transport-websocket-vs-sse" />[Transport (WebSocket vs SSE)](/providers/openai/advanced#transport-websocket-vs-sse)
 - <a id="fast-mode" />[Fast mode](/providers/openai/advanced#fast-mode)
 - <a id="openai-api-fast-mode-with-service-tier" />[OpenAI API Fast mode with service_tier](/providers/openai/advanced#openai-api-fast-mode-with-service-tier)
-- <a id="server-side-compaction-responses-api" />[Server-side compaction (Responses API)](/providers/openai/advanced#server-side-compaction-responses-api)
-- <a id="enable-explicitly" />[Enable explicitly](/providers/openai/advanced#enable-explicitly)
-- <a id="custom-threshold" />[Custom threshold](/providers/openai/advanced#custom-threshold)
-- <a id="disable" />[Disable](/providers/openai/advanced#disable)
+- <a id="saved-item-conflicts-responses-api" />[Saved item conflicts (Responses API)](/providers/openai/advanced#saved-item-conflicts-responses-api)
 - <a id="strict-agentic-gpt-mode" />[Strict-agentic GPT mode](/providers/openai/advanced#strict-agentic-gpt-mode)
 - <a id="native-vs-openai-compatible-routes" />[Native vs OpenAI-compatible routes](/providers/openai/advanced#native-vs-openai-compatible-routes)
 
@@ -183,10 +180,11 @@ selection remains locked; an incompatible subscription profile does not fall
 through to a different account.
 
 Boolean questions map to predicates; choices retain their string labels; score
-levels use zero-based rubric positions. A batch supports up to 200 questions,
+levels use zero-based rubric positions. A V2 batch supports up to 400 questions,
 with up to 255 alternatives per choice question. Larger requests return
 `unsupported-input` before credential resolution or an API call. Split independent
-questions into separate batches, or reduce the alternatives.
+questions into separate batches, or reduce the alternatives. Legacy V1 callers
+retain the host's 256-question limit; use `contractVersion: 2` for larger batches.
 
 The prepared V2 adapter accepts tagged text, JSON, or one inline PNG, JPEG, or
 WebP image up to 4 MiB, with optional text. It does not fetch remote image URLs.

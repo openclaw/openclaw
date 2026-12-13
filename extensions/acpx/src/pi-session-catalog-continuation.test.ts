@@ -18,9 +18,8 @@ vi.mock("openclaw/plugin-sdk/acp-runtime", async (importOriginal) => ({
   resolveAcpSessionAvailability: acpRuntimeMocks.resolveAcpSessionAvailability,
 }));
 
-vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>();
+vi.mock("#test/session-transcript-lock-runtime", async (importOriginal) => {
+  const actual = await importOriginal<object>();
   return {
     ...actual,
     withSessionTranscriptWrite: async (
@@ -137,6 +136,7 @@ describe("Pi session catalog continuation", () => {
     ]);
     expect(transcriptMocks.messages[0]?.["__openclaw"]).toEqual({
       mirrorOrigin: "pi-catalog-import",
+      catalogDisplay: { type: "userMessage" },
     });
 
     await createParams?.afterCreate?.(await createSessionEntry.mock.results[0]?.value);

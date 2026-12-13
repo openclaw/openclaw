@@ -1,7 +1,6 @@
-import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
-import { withWorktreeAllocationLease } from "./allocation.js";
 import { createWorktreeCapacityOwner } from "./capacity-owner.js";
 import { evictManagedWorktree } from "./eviction.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
@@ -11,27 +10,22 @@ import { makeWorktreeRecord } from "./service.test-support.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
-const inventory = vi.hoisted(
-  (): {
-    records: ManagedWorktreeRecord[];
-    live: Set<string>;
-    reasons: Map<string, WorktreeEvictionReason>;
-    failures: Set<string>;
-    evictions: string[];
-    commonDir: string | undefined;
-  } => ({
-    records: [],
-    live: new Set(),
-    reasons: new Map(),
-    failures: new Set(),
-    evictions: [],
-    commonDir: "/source/.git",
-  }),
-);
+const inventory = vi.hoisted(() => ({
+  records: new Array<ManagedWorktreeRecord>(),
+  live: new Set<string>(),
+  reasons: new Map<string, WorktreeEvictionReason>(),
+  failures: new Set<string>(),
+  evictions: new Array<string>(),
+  pendingCount: 0,
+  beforeScan: undefined as (() => Promise<void>) | undefined,
+  beforeEvict: undefined as ((id: string) => Promise<void>) | undefined,
+  unreadable: false,
+}));
 vi.mock("./registry-read.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./registry-read.js")>()),
   readRegistryWorktrees: async () => inventory.records,
   readLiveRegistryWorktreeIds: async () => inventory.records.map((item) => item.id),
+  readLiveWorktreeRunLeaseScopes: async () => [...inventory.live].map(worktreeRunLeaseScope),
   readWorktreeCleanupState: async () => ({
     records: inventory.records,
     leases: {
@@ -42,16 +36,17 @@ vi.mock("./registry-read.js", async (importOriginal) => ({
 }));
 vi.mock("./pending-slots.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./pending-slots.js")>()),
-  readWorktreeSlotCount: async () => inventory.records.length,
+  readWorktreeSlotCount: async () => inventory.records.length + inventory.pendingCount,
   readPendingWorktrees: async () => [],
 }));
 vi.mock("../../infra/git-worker.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/git-worker.js")>()),
   runGitWorkerOperation: vi.fn(async (operation: GitWorktreeOperation) => {
     if (operation.type === "worktree.eviction-repositories") {
+      await inventory.beforeScan?.();
       return operation.input.repoRoots.map((repoRoot) => ({
         repoRoot,
-        commonDir: inventory.commonDir,
+        commonDir: inventory.unreadable ? undefined : "/source/.git",
         heads: {},
       }));
     }
@@ -70,63 +65,48 @@ vi.mock("../../gateway/worktree-merged-heads.js", async (importOriginal) => ({
 }));
 vi.mock("./eviction.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./eviction.js")>()),
-  evictManagedWorktree: vi.fn(
-    async ({ record: victim, reason }: Parameters<typeof evictManagedWorktree>[0]) => {
-      inventory.evictions.push(`${victim.id}:${reason}`);
-      if (inventory.failures.has(victim.id)) {
-        throw new Error("synthetic removal failure");
-      }
-      inventory.records = inventory.records.filter((entry) => entry.id !== victim.id);
-      return reason;
-    },
-  ),
+  evictManagedWorktree: async ({
+    record: victim,
+    reason,
+  }: Parameters<typeof evictManagedWorktree>[0]) => {
+    await inventory.beforeEvict?.(victim.id);
+    inventory.evictions.push(`${victim.id}:${reason}`);
+    if (inventory.failures.has(victim.id)) {
+      throw new Error("synthetic removal failure");
+    }
+    inventory.records = inventory.records.filter((entry) => entry.id !== victim.id);
+    return reason;
+  },
 }));
 
 const tempDirs = useWorktreeStateRoots();
 let env: NodeJS.ProcessEnv;
 
-function record(
-  id: string,
-  lastActiveAt: number,
-  ownerKind: ManagedWorktreeRecord["ownerKind"] = "session",
-): ManagedWorktreeRecord {
-  return makeWorktreeRecord("/source", id, {
-    repoFingerprint: "repository",
+const record = (id: string, lastActiveAt: number) =>
+  makeWorktreeRecord("/source", id, {
     path: `/worktrees/${id}`,
-    branch: `openclaw/${id}`,
-    baseRef: "main",
-    ownerKind,
     ownerId: `owner-${id}`,
-    createdAt: 0,
     lastActiveAt,
   });
-}
 
 beforeEach(() => {
   const root = tempDirs.make("openclaw-worktree-capacity-");
-  env = {
-    ...process.env,
-    HOME: root,
-    OPENCLAW_HOME: path.join(root, ".openclaw"),
-    OPENCLAW_STATE_DIR: path.join(root, "state"),
-    OPENCLAW_CONFIG_PATH: path.join(root, "config.json"),
-    XDG_CONFIG_HOME: path.join(root, "config"),
-    XDG_DATA_HOME: path.join(root, "data"),
-    XDG_STATE_HOME: path.join(root, "xdg-state"),
-    XDG_CACHE_HOME: path.join(root, "cache"),
-  };
+  env = { ...process.env, OPENCLAW_STATE_DIR: root };
   inventory.records = [];
   inventory.live.clear();
   inventory.reasons.clear();
   inventory.failures.clear();
   inventory.evictions = [];
-  inventory.commonDir = "/source/.git";
+  inventory.pendingCount = 0;
+  inventory.beforeScan = undefined;
+  inventory.beforeEvict = undefined;
+  inventory.unreadable = false;
   vi.clearAllMocks();
 });
 
-const owner = (maxCount: number) =>
+const owner = (maxCount: number, environment = env) =>
   createWorktreeCapacityOwner({
-    env,
+    env: environment,
     getConfig: () => ({ worktreeMaxCount: maxCount }),
   });
 
@@ -144,30 +124,21 @@ async function cleanup(maxCount: number, progress = new WorktreeGcProgress()) {
 it("evicts merged, cumulative squash, then oldest protected manual work, retaining live owners", async () => {
   inventory.records = [
     record("live", 0),
-    { ...record("dirty-manual", 1, "manual"), gcProtection: "nested repository" },
+    { ...record("dirty-manual", 1), ownerKind: "manual", gcProtection: "nested repository" },
     record("squashed", 2),
     record("merged", 3),
   ];
   inventory.live.add("live");
   inventory.reasons.set("squashed", "squashed");
   inventory.reasons.set("merged", "merged");
-  const result = await cleanup(0);
-  expect(inventory.evictions).toEqual([
-    "merged:merged",
-    "squashed:squashed",
-    "dirty-manual:idle-age",
-  ]);
-  expect(result.removed).toEqual(["merged", "squashed", "dirty-manual"]);
-  expect(result).toMatchObject({
+  expect(await cleanup(0)).toMatchObject({
+    removed: ["merged", "squashed", "dirty-manual"],
     limitsSatisfied: false,
     protectionReasons: { "live-refused": 1 },
   });
-  inventory.records.push(record("live-second", 4), record("live-third", 5));
-  inventory.live.add("live-second");
-  inventory.live.add("live-third");
-  await expect(
-    withWorktreeAllocationLease({ env }, (guard) => owner(3).admit(guard)),
-  ).rejects.toThrow(/cap 3.*owner-live.*worktreeMaxCount/);
+  await expect(owner(1).withAllocation({ env }, (guard) => owner(1).admit(guard))).rejects.toThrow(
+    /cap 1.*owner-live.*worktreeMaxCount/,
+  );
 });
 
 it("does no Git classification below the cap and stops after freeing the requested slot", async () => {
@@ -175,7 +146,7 @@ it("does no Git classification below the cap and stops after freeing the request
   const progress = new WorktreeGcProgress();
   await cleanup(2, progress);
   expect(runGitWorkerOperation).not.toHaveBeenCalled();
-  expect(evictManagedWorktree).not.toHaveBeenCalled();
+  expect(inventory.evictions).toEqual([]);
   expect((await cleanup(1, progress)).removed).toEqual(["old"]);
   expect(inventory.records.map((item) => item.id)).toEqual(["new"]);
   expect(progress.result.limitsSatisfied).toBe(true);
@@ -186,24 +157,141 @@ it("does not repeat a failed victim while draining later allocation batches", as
   inventory.records = [record("blocked", 0), ...victims.map((id, index) => record(id, index + 1))];
   inventory.failures.add("blocked");
   const result = await cleanup(0);
-  expect(result.removed).toEqual(victims);
   expect(inventory.evictions).toEqual(["blocked", ...victims].map((id) => `${id}:idle-age`));
-  expect(result.failedCount).toBe(1);
-  expect(result.issues).toEqual([
-    {
-      id: "blocked",
-      stage: "limits",
-      outcome: "failed",
-      reason: expect.stringContaining("synthetic removal failure"),
-    },
-  ]);
-  expect(result.limitsSatisfied).toBe(false);
+  expect(result).toMatchObject({
+    removed: victims,
+    failedCount: 1,
+    limitsSatisfied: false,
+    issues: [
+      {
+        id: "blocked",
+        stage: "limits",
+        outcome: "failed",
+        reason: expect.stringContaining("synthetic removal failure"),
+      },
+    ],
+  });
 });
 
 it("keeps unreadable idle repositories eligible instead of inventing mutual dependencies", async () => {
   inventory.records = [record("unreadable-first", 1), record("unreadable-second", 2)];
-  inventory.commonDir = undefined;
-  const result = await cleanup(0);
-  expect(result.removed).toEqual(["unreadable-first", "unreadable-second"]);
-  expect(result.limitsSatisfied).toBe(true);
+  inventory.unreadable = true;
+  expect(await cleanup(0)).toMatchObject({
+    removed: ["unreadable-first", "unreadable-second"],
+    limitsSatisfied: true,
+  });
+});
+
+it("admits the first waiter before the next purge and shares the scan across independent callers", async ({
+  signal,
+}) => {
+  inventory.records = [
+    record("left-source", 0),
+    record("right-source", 1),
+    record("first-idle", 2),
+    record("second-idle", 3),
+    record("extra-idle", 4),
+  ];
+  // An unrelated producer owns a pending slot already. It keeps counting during this drain.
+  inventory.pendingCount = 1;
+  inventory.live.add("left-source");
+  inventory.live.add("right-source");
+  const scanned = createDeferred();
+  const release = createDeferred();
+  inventory.beforeScan = async () => {
+    scanned.resolve();
+    await release.promise;
+  };
+  const secondEviction = createDeferred();
+  const releaseSecond = createDeferred();
+  inventory.beforeEvict = async (id) => {
+    if (id === "second-idle") {
+      secondEviction.resolve();
+      await releaseSecond.promise;
+    }
+  };
+  const cancel = new AbortController();
+  const jobs: Promise<void>[] = [];
+  const allocate = (name: string, requestSignal = signal) => {
+    const environment = { ...env };
+    const capacity = owner(6, environment);
+    const contended = createDeferred();
+    let refused = false;
+    jobs.push(
+      capacity.withAllocation(
+        {
+          env: environment,
+          signal: requestSignal,
+          commitGuard: () => {
+            if (refused) {
+              contended.resolve();
+            }
+          },
+        },
+        async (guard) => {
+          try {
+            await capacity.admit(guard);
+          } catch (error) {
+            refused = true;
+            throw error;
+          }
+          inventory.records.push(record(name, 5));
+        },
+      ),
+    );
+    return contended.promise;
+  };
+  try {
+    void allocate("left");
+    await withinTest(scanned.promise, signal);
+    await withinTest(allocate("right"), signal);
+    await withinTest(allocate("canceled", AbortSignal.any([signal, cancel.signal])), signal);
+    const failure = expect(jobs[2]).rejects.toThrow("request canceled");
+    cancel.abort(new Error("request canceled"));
+    await withinTest(failure, signal);
+    expect(inventory.evictions).toEqual([]);
+    release.resolve();
+    await withinTest(secondEviction.promise, signal);
+    expect(inventory.records.filter((r) => r.id === "left" || r.id === "right")).toHaveLength(1);
+    expect(inventory.evictions).toEqual(["first-idle:idle-age"]);
+    releaseSecond.resolve();
+    await withinTest(Promise.all(jobs.slice(0, 2)), signal);
+  } finally {
+    release.resolve();
+    releaseSecond.resolve();
+    await Promise.allSettled(jobs);
+  }
+  expect(inventory.evictions).toEqual(["first-idle:idle-age", "second-idle:idle-age"]);
+  expect(inventory.records.map(({ id }) => id).toSorted()).toEqual([
+    "extra-idle",
+    "left",
+    "left-source",
+    "right",
+    "right-source",
+  ]);
+  expect(runGitWorkerOperation).toHaveBeenCalledExactlyOnceWith(
+    {
+      type: "worktree.eviction-repositories",
+      input: { repoRoots: ["/source"], includeHeads: false },
+    },
+    expect.anything(),
+  );
+});
+
+it("ranks only at high-water and preserves partial progress when leases block the low-water target", async () => {
+  const records = Array.from({ length: 32 }, (_, i) => record("checkout-" + i, i));
+  const protectedIds = records.slice(15).map(({ id }) => id);
+  inventory.records = records.slice(0, -1);
+  inventory.live = new Set(protectedIds);
+  expect(await cleanup(32)).toMatchObject({ removed: [], limitsSatisfied: true });
+  expect(runGitWorkerOperation).not.toHaveBeenCalled();
+
+  inventory.records = records;
+  const result = await cleanup(32);
+  expect(result).toMatchObject({
+    removed: Array.from({ length: 15 }, (_, i) => "checkout-" + i),
+    limitsSatisfied: true,
+    protectionReasons: { "live-refused": 17 },
+  });
+  expect(inventory.records.map(({ id }) => id)).toEqual(protectedIds);
 });

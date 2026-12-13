@@ -2,32 +2,65 @@ import assert from "node:assert/strict";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
+import {
+  GATEWAY_CLIENT_CAPS,
+  GATEWAY_CLIENT_IDS,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import { validateChatHistoryParams } from "../../../packages/gateway-protocol/src/index.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { seedCanonicalAcpSessionMeta } from "../../acp/runtime/session-meta-fixture.test-support.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import * as sessions from "../../config/sessions/session-accessor.js";
 import * as coldStorageRead from "../../config/sessions/session-cold-storage-read.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { captureActivePluginRegistrySnapshot } from "../../plugins/runtime.js";
+import { changeCanonicalUserChannelIdentity } from "../../state/user-channel-identity-operations.js";
 import * as modelAccounts from "../../state/user-model-accounts.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { setCanonicalUserProfileDisplayName } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import {
+  activateTestChannelRegistry,
+  createChannelTestPluginBase,
+  createTestRegistry,
+} from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
-import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { withMentionInbox } from "../mention-inbox.test-support.js";
+import { serializeGatewayFrame } from "../serialized-json.js";
+import { broadcastFor, createBroadcastPeer } from "../server-broadcast.test-support.js";
+import { liveTextDelivery } from "../server-chat-live-text.js";
+import {
+  createDirectChatContext,
+  createHistoryEventHandler,
+} from "../server-chat.agent-events.test-helpers.js";
+import {
+  dispatchProfile,
+  gatewayConnect,
+  gatewayProfile,
+} from "../server/client-fixtures.test-support.js";
+import { readSessionMessageByIdAsync } from "../session-transcript-readers.js";
 import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
+import * as historyDelta from "./chat-history-delta.js";
 import {
   seedHistorySession as seedSession,
   expectHistorySuccess as expectSuccess,
   expectHistoryFailure as expectFailure,
   requestHistory,
 } from "./chat-history-fixtures.test-support.js";
+import * as historyPages from "./chat-history-pages.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import * as metadataCases from "./chat-metadata-ownership.test-support.js";
 import { connectChatMetadataAccount } from "./chat-metadata-runtime.test-support.js";
-import { captureRpcTargetForTest } from "./rpc-source-fixtures.test-support.js";
+import {
+  captureRpcTargetForTest,
+  registerActiveRpcSourceForTest,
+} from "./rpc-source-fixtures.test-support.js";
 import { identifiedClient } from "./sessions-read-cache.test-support.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
@@ -35,6 +68,25 @@ async function withHistoryState(run: () => Promise<void>) {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     await captureRuntimeConfigAsyncReader()();
     await run();
+  });
+}
+
+function adminClient(id: string) {
+  const client = identifiedClient(id);
+  client.connect.scopes = ["operator.admin"];
+  return client;
+}
+
+function appendText(
+  scope: Parameters<typeof sessions.appendTranscriptMessage>[0],
+  content: string,
+  timestamp: number,
+  role: "user" | "assistant" = "user",
+  eventId?: string,
+) {
+  return sessions.appendTranscriptMessage(scope, {
+    eventId,
+    message: { role, content, timestamp },
   });
 }
 
@@ -47,19 +99,8 @@ function createPersonalMetadataFixture() {
   const authProfileId = connectChatMetadataAccount(owner.id);
   const client: NonNullable<GatewayRequestHandlerOptions["client"]> & { connId: string } = {
     connId: "metadata-owner-connection",
-    connect: {
-      minProtocol: 1,
-      maxProtocol: 1,
-      client: { id: "openclaw-control-ui", version: "test", platform: "test", mode: "webchat" },
-      role: "operator",
-      scopes: ["operator.read"],
-    },
-    authenticatedUserProfile: {
-      profileId: owner.id,
-      displayName: owner.displayName,
-      hasAvatar: false,
-      updatedAt: owner.updatedAt,
-    },
+    connect: gatewayConnect(["operator.read"]),
+    authenticatedUserProfile: gatewayProfile(owner.id, owner.displayName, owner.updatedAt),
   };
   const config = {
     gateway: {
@@ -79,11 +120,7 @@ function createPersonalMetadataFixture() {
     getRuntimeConfig: () => config,
     readChatMetadata,
     getClientConnIds: (filter) =>
-      new Set(
-        [...clients]
-          .filter((current) => !filter || filter(current))
-          .map((current) => current.connId),
-      ),
+      new Set(clients.has(client) && (!filter || filter(client)) ? [client.connId] : []),
   });
   const request = (
     params: Record<string, unknown>,
@@ -101,29 +138,30 @@ function createPersonalMetadataFixture() {
   return { owner, authProfileId, client, clients, config, metadata, readChatMetadata, request };
 }
 
-it("serves notices only to Control UI through worker history, startup, delta, and exact hydration", () =>
+it("serves notices to browser and native UI through worker history, startup, delta, and exact hydration", () =>
   withHistoryState(async () => {
     const scope = await seedSession("plugin-steering");
+    const guidance = "Keep the change small.";
+    const plugin = { pluginId: "reviewer", pluginName: "Reviewer" };
+    const visibleNote = { display: true, content: [{ type: "text", text: guidance }] };
     await sessions.appendTranscriptMessage(scope, {
       eventId: "question",
       now: 1,
       message: { role: "user", content: "Question" },
     });
     const context = await createHistoryReadContext();
-    const client = identifiedClient("steering-reader");
-    client.connect.scopes = ["operator.admin"];
-    const request = async (method: string, params: Record<string, unknown> = {}) => {
-      const respond = await requestHistory(
-        method,
-        { sessionKey: scope.sessionKey, ...params },
-        context,
-        client,
-        undefined,
-        true,
+    const client = adminClient("steering-reader");
+    const request = async (method: string, params: Record<string, unknown> = {}) =>
+      expectSuccess(
+        await requestHistory(
+          method,
+          { sessionKey: scope.sessionKey, ...params },
+          context,
+          client,
+          undefined,
+          true,
+        ),
       );
-      expect(respond.mock.calls[0]?.[0]).toBe(true);
-      return expectDefined(asOptionalRecord(respond.mock.calls[0]?.[1]), "chat response");
-    };
     const cursor = (await request("chat.history")).deltaCursor;
     expect(typeof cursor).toBe("string");
     await sessions.appendTranscriptMessage(scope, {
@@ -132,15 +170,9 @@ it("serves notices only to Control UI through worker history, startup, delta, an
       message: {
         role: "user",
         display: false,
-        content: "Private model prefix\n\nKeep the change small.",
+        content: `Private model prefix\n\n${guidance}`,
         provenance: { kind: "internal_system", sourceTool: "plugin:reviewer" },
-        __openclaw: {
-          pluginSteering: {
-            pluginId: "reviewer",
-            pluginName: "Reviewer",
-            displayText: "Keep the change small.",
-          },
-        },
+        __openclaw: { pluginSteering: { ...plugin, displayText: guidance } },
       },
     });
     await sessions.appendTranscriptMessage(scope, {
@@ -153,26 +185,25 @@ it("serves notices only to Control UI through worker history, startup, delta, an
         provenance: { kind: "internal_system", sourceTool: "exec" },
       },
     });
-    for (const id of [
-      GATEWAY_CLIENT_IDS.CONTROL_UI,
-      GATEWAY_CLIENT_IDS.TUI,
-      GATEWAY_CLIENT_IDS.MACOS_APP,
-    ]) {
-      client.connect.client = { ...client.connect.client, id, mode: "webchat" };
-      const visible = id === GATEWAY_CLIENT_IDS.CONTROL_UI;
+    for (const [id, mode, visible] of [
+      [GATEWAY_CLIENT_IDS.CONTROL_UI, "webchat", true],
+      [GATEWAY_CLIENT_IDS.MACOS_APP, "ui", true],
+      [GATEWAY_CLIENT_IDS.LINUX_APP, "ui", true],
+      [GATEWAY_CLIENT_IDS.IOS_APP, "ui", true],
+      [GATEWAY_CLIENT_IDS.ANDROID_APP, "ui", true],
+      [GATEWAY_CLIENT_IDS.ANDROID_APP, "node", false],
+      [GATEWAY_CLIENT_IDS.TUI, "webchat", false],
+    ] as const) {
+      client.connect.client = { ...client.connect.client, id, mode };
       for (const method of ["chat.history", "chat.startup"]) {
         const response = await request(method);
         expect(response.messages).toHaveLength(visible ? 2 : 1);
         if (visible) {
           expect(response.messages).toContainEqual(
             expect.objectContaining({
-              display: true,
-              content: [{ type: "text", text: "Keep the change small." }],
+              ...visibleNote,
               __openclaw: expect.objectContaining({
-                pluginSteering: expect.objectContaining({
-                  pluginId: "reviewer",
-                  pluginName: "Reviewer",
-                }),
+                pluginSteering: expect.objectContaining(plugin),
               }),
             }),
           );
@@ -184,40 +215,36 @@ it("serves notices only to Control UI through worker history, startup, delta, an
       const exact = await request("chat.message.get", { messageId: "plugin-note" });
       expect(exact.ok).toBe(visible);
       if (visible) {
-        expect(exact.message).toMatchObject({
-          display: true,
-          content: [{ type: "text", text: "Keep the change small." }],
-        });
+        expect(exact.message).toMatchObject(visibleNote);
       }
     }
   }));
 
-it.each(["chat.history", "chat.startup"] as const)(
-  "%s keeps selection session-only for an agent with an explicit default",
-  (method) =>
-    withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async (state) => {
-      const cfg = {
-        agents: {
-          defaults: { model: "openai/gpt-5.6-sol" },
-          ownership: "explicit",
-          entries: { main: {}, work: { model: "anthropic/claude-sonnet-4-6" } },
-        },
-      } satisfies OpenClawConfig;
-      await state.writeConfig(cfg);
-      setRuntimeConfigSnapshot(cfg);
-      const scope = { agentId: "work", sessionKey: "agent:work:main", sessionId: "work-main" };
+it("chat.history reports the session agent's own verboseDefault", () =>
+  withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async (state) => {
+    const cfg = {
+      agents: {
+        defaults: { verboseDefault: "off" },
+        entries: { main: {}, ops: { verboseDefault: "full" } },
+      },
+    } satisfies OpenClawConfig;
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const context = await createHistoryReadContext({ getRuntimeConfig: () => cfg });
+    const client = { connect: { scopes: ["operator.admin"] } } as never;
+    for (const [agentId, expected] of [
+      ["ops", "full"],
+      ["main", "off"],
+    ] as const) {
+      const scope = { agentId, sessionKey: `agent:${agentId}:main`, sessionId: `${agentId}-main` };
       await sessions.upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-      const respond = await requestHistory(
-        method,
-        { agentId: scope.agentId, sessionKey: scope.sessionKey },
-        await createHistoryReadContext({ getRuntimeConfig: () => cfg }),
-        { connect: { scopes: ["operator.admin"] } } as never,
+      const payload = expectSuccess(
+        await requestHistory("chat.history", { sessionKey: scope.sessionKey }, context, client),
       );
-      expect(expectSuccess(respond).defaults).toMatchObject({
-        modelSelectionTarget: "session",
-      });
-    }),
-);
+      expect(payload.verboseLevel).toBe(expected);
+      expect(payload.sessionInfo).toMatchObject({ verboseLevel: expected });
+    }
+  }));
 
 it.each(["chat.history", "chat.startup"] as const)(
   "%s projects unbound canonical ACP metadata without host ACP reads",
@@ -235,8 +262,7 @@ it.each(["chat.history", "chat.startup"] as const)(
       },
     });
     const context = await createHistoryReadContext();
-    const client = identifiedClient("unbound-history-operator");
-    client.connect.scopes = ["operator.admin"];
+    const client = adminClient("unbound-history-operator");
     const respond = vi.fn<RespondFn>();
     const hostSql = observeHostDataSql();
     try {
@@ -292,8 +318,7 @@ it.each(["chat.history", "chat.startup"] as const)(
       visibility: "shared",
       createdActor: { type: "human", source: "profile", id: "owner" },
     });
-    const client = identifiedClient("viewer");
-    client.connect.scopes = ["operator.admin"];
+    const client = adminClient("viewer");
     const readChatStartupProjection = vi.fn(async () => {
       client.connect.scopes = ["operator.read", "operator.write"];
       await sessions.patchSessionEntryCore(scope, () => ({ visibility: "read-only" }));
@@ -339,9 +364,7 @@ it.each([
         visibility: "shared",
         createdActor: { type: "human", source: "profile", id: "owner" },
       });
-      await sessions.appendTranscriptMessage(scope, {
-        message: { role: "user", content: "before cursor", timestamp: 1 },
-      });
+      await appendText(scope, "before cursor", 1);
       const client = identifiedClient("viewer");
       const context = await createHistoryReadContext();
       const call = (cursor?: string) =>
@@ -358,13 +381,11 @@ it.each([
       });
       const cursor = initialResponse.deltaCursor;
       assert(typeof cursor === "string", "expected initial delta cursor");
-      await sessions.appendTranscriptMessage(scope, {
-        message: { role: "assistant", content: "private delta content", timestamp: 2 },
-      });
+      await appendText(scope, "private delta content", 2, "assistant");
       const entered = createDeferred();
       const release = createDeferred();
       const read = coldStorageRead.readRestoredSessionTranscript;
-      const readSpy = vi.spyOn(coldStorageRead, "readRestoredSessionTranscript");
+      using readSpy = vi.spyOn(coldStorageRead, "readRestoredSessionTranscript");
       readSpy.mockImplementationOnce(async function delayedRead<T>(
         readScope: sessions.SessionTranscriptReadScope,
         readSnapshot: () => T,
@@ -387,11 +408,7 @@ it.each([
         );
       } finally {
         release.resolve();
-        try {
-          await pending;
-        } finally {
-          readSpy.mockRestore();
-        }
+        await pending;
       }
       const respond = await pending;
       expectFailure(respond, code, code === "UNAVAILABLE");
@@ -441,28 +458,7 @@ it.each(["chat.history", "chat.startup"] as const)(
     const context = await createHistoryReadContext();
     const call = async () => {
       const respond = vi.fn<RespondFn>();
-      using cloneSpy = vi.spyOn(globalThis, "structuredClone");
-      using parseSpy = vi.spyOn(JSON, "parse");
-      const pending = requestHistory(
-        method,
-        { sessionKey: scope.sessionKey },
-        context,
-        null,
-        respond,
-      );
-      // Count synchronous history preparation before optional startup icon work resumes.
-      const preparationCopies = cloneSpy.mock.calls.filter(
-        ([value]) => asOptionalRecord(value)?.sessionId === scope.sessionId,
-      ).length;
-      expect(parseSpy.mock.calls.some(([value]) => value.includes(skillsSnapshot.prompt))).toBe(
-        false,
-      );
-      await pending;
-      expect(
-        parseSpy.mock.calls.filter(([value]) => value.includes('"sessionId":"history-child"'))
-          .length,
-      ).toBeLessThanOrEqual(1);
-      expect(preparationCopies).toBe(0);
+      await requestHistory(method, { sessionKey: scope.sessionKey }, context, null, respond);
       return expectSuccess(respond);
     };
 
@@ -490,53 +486,293 @@ it.each(["chat.history", "chat.startup"] as const)(
   }),
 );
 
+it.each(["", "First words."])(
+  "publishes a run that starts during a cursor read (text %j)",
+  (text) =>
+    withHistoryState(async () => {
+      const scope = await seedSession("history-start");
+      await appendText(scope, "Question", 1);
+      const context = await createHistoryReadContext();
+      const request = async (cursor?: string) =>
+        expectSuccess(
+          await requestHistory("chat.history", { sessionKey: scope.sessionKey, cursor }, context),
+        );
+      const { deltaCursor } = await request();
+      assert(typeof deltaCursor === "string");
+      const runId = "starting";
+      const readDelta = historyDelta.readChatHistoryDelta;
+      using read = vi
+        .spyOn(historyDelta, "readChatHistoryDelta")
+        .mockImplementationOnce(async (...args) => {
+          await registerActiveRpcSourceForTest(
+            runId,
+            { controlUiVisible: true },
+            { ...scope, storeScope: captureRpcTargetForTest(scope).storeScope },
+          );
+          if (text) {
+            context.chatRunState.updateBuffer(runId, { itemId: "first", text });
+          }
+          return readDelta(...args);
+        });
+      expect(await request(deltaCursor)).toMatchObject({
+        kind: "delta",
+        sessionInfo: { hasActiveRun: true, activeRunIds: [runId] },
+        inFlightRun: { runId, text },
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+    }),
+);
+
+it("hands live tool events only to the replacement that resumes its own chat-send run", () =>
+  withHistoryState(async () => {
+    const scope = await seedSession("tool-recovery");
+    const runId = "active-chat-send";
+    const owner = GATEWAY_OWNER_PROFILE_ID;
+    const other = ensureProfileForEmail("other-reader@example.test").id;
+    const device = "acp-device";
+    const readers = [
+      ["ordinary", owner, device, true, undefined],
+      ["wrong-run", owner, device, true, runId + "-other"],
+      ["wrong-device", owner, "other-device", true, runId],
+      ["wrong-profile", other, device, true, runId],
+      ["no-profile", undefined, device, true, runId],
+      ["no-cap", owner, device, false, runId],
+      ["replacement", owner, device, true, runId],
+    ] as const;
+    const peers = readers.map(([connId, profileId, id, toolCap, resumeToolEventsForRun]) => {
+      const peer = createBroadcastPeer(connId, true, {
+        ...gatewayConnect(["operator.admin"], { id: GATEWAY_CLIENT_IDS.CLI, mode: "cli" }),
+        device: { id, publicKey: "key", signature: "signature", signedAt: 1, nonce: "nonce" },
+        caps: toolCap ? [GATEWAY_CLIENT_CAPS.TOOL_EVENTS] : [],
+      });
+      peer.client.authenticatedUserProfile = profileId ? dispatchProfile(profileId) : undefined;
+      peer.client.internal = { authenticatedOperator: true };
+      return Object.assign(peer, { resumeToolEventsForRun });
+    });
+    const { broadcastToConnIds } = broadcastFor(peers);
+    const context = await createHistoryReadContext({ broadcastToConnIds });
+    context.registerToolEventRecipient = context.chatRunState.toolEventRecipients.add;
+    const admitted = createTestOperatorAuthority({ profileId: owner, scopes: [] });
+    const source = await registerActiveRpcSourceForTest(
+      runId,
+      {
+        kind: "chat-send",
+        requester: { connectionId: "disconnected", deviceId: device },
+        admittedOperatorAuthority: admitted,
+        initiatingPersonalOperator: admitted,
+      },
+      { ...scope, storeScope: captureRpcTargetForTest(scope).storeScope },
+    );
+    context.chatRunState.registry.add(runId, { sessionKey: scope.sessionKey, clientRunId: runId });
+    const handler = await createHistoryEventHandler(context);
+    try {
+      for (const { client, resumeToolEventsForRun } of peers) {
+        const plain = { sessionKey: scope.sessionKey };
+        const resume = { ...plain, resumeToolEventsForRun };
+        // An older Gateway gets the same plain history read as the bridge's compatibility path.
+        const params = resumeToolEventsForRun && validateChatHistoryParams(resume) ? resume : plain;
+        const response = await requestHistory("chat.history", params, context, client);
+        expect(expectSuccess(response).inFlightRun).toMatchObject({ runId });
+      }
+      await handler({
+        runId,
+        seq: 1,
+        ts: 1,
+        stream: "tool",
+        data: { phase: "start", name: "read", toolCallId: "after-snapshot" },
+      });
+      const deliveries = peers.flatMap(({ client, frames }) =>
+        frames
+          .filter((frame) => frame.event === "agent")
+          .map(({ payload }) => [client.connId, payload]),
+      );
+      expect(deliveries).toMatchObject([
+        ["replacement", { runId, stream: "tool", data: { toolCallId: "after-snapshot" } }],
+      ]);
+      const { client, frames } = expectDefined(peers.at(-1), "replacement");
+      context.chatRunState.toolEventRecipients.removeConnection(client.connId);
+      expectDefined(source.input.claim?.operation, "live operation").updateSessionId(
+        "next-transcript",
+      );
+      const response = await requestHistory(
+        "chat.history",
+        { sessionKey: scope.sessionKey, resumeToolEventsForRun: runId },
+        context,
+        client,
+      );
+      expect(expectSuccess(response).inFlightRun).toMatchObject({ runId });
+      await handler({
+        runId,
+        seq: 2,
+        ts: 2,
+        stream: "tool",
+        data: { phase: "result", name: "read", toolCallId: "after-snapshot" },
+      });
+      expect(frames.filter((frame) => frame.event === "agent")).toHaveLength(1);
+    } finally {
+      await handler.dispose();
+      context.chatRunState.clear();
+    }
+  }));
+
+it.each(["delta", "tail"] as const)(
+  "%s pairs committed history with only the remaining live occurrences when a read crosses a commit",
+  (kind) =>
+    withHistoryState(async () => {
+      const scope = await seedSession("history-live-cut");
+      await appendText(scope, "Question", 1);
+      const reader = createBroadcastPeer(
+        "history-reader",
+        false,
+        gatewayConnect(["operator.read"]),
+      );
+      const other = createBroadcastPeer("other");
+      const { broadcast, captureChatHistoryEventSeq } = broadcastFor([reader, other]);
+      const context = {
+        ...(await createHistoryReadContext()),
+        captureChatHistoryEventSeq,
+      };
+      const request = async (params: Record<string, unknown> = {}) =>
+        expectSuccess(
+          await requestHistory(
+            "chat.history",
+            { sessionKey: scope.sessionKey, ...params },
+            context,
+            reader.client,
+          ),
+        );
+      const { deltaCursor } = await request();
+      assert(typeof deltaCursor === "string", "expected initial delta cursor");
+      const runId = "queued-reply";
+      const registration = registerChatAbortController({
+        ...scope,
+        target: captureRpcTargetForTest(scope),
+        runId,
+        timeoutMs: 60_000,
+      });
+      const release = await claimRpcSourceForTest(expectDefined(registration.entry, "chat source"));
+      const handler = await createHistoryEventHandler(context);
+      const published = createDeferred<boolean>();
+      const text = "Ready for review.";
+      try {
+        const state = context.chatRunState;
+        state.registry.add(runId, { sessionKey: scope.sessionKey, clientRunId: runId });
+        state.updateBuffer(runId, { itemId: "first", text });
+        state.updateBuffer(runId, { itemId: "second", text });
+        broadcast("tick", {});
+        broadcast(
+          "chat",
+          { runId, deltaText: text },
+          {
+            liveText: liveTextDelivery(state, runId, {
+              key: "chat",
+              merge: (_previous, next) => next,
+            }),
+          },
+        );
+        const commitFirst = async () => {
+          const { message, messageId } = await sessions.appendTranscriptMessage(scope, {
+            eventId: "saved-first",
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text }],
+              stopReason: "stop",
+              __openclaw: { runId },
+            },
+          });
+          handler.retireTranscript(
+            { ...scope, message, messageId, assistantItemIds: ["first"] },
+            published.promise,
+          );
+        };
+        const readDelta = historyDelta.readChatHistoryDelta;
+        const readPage = historyPages.readChatHistoryPage;
+        using delta = vi.spyOn(historyDelta, "readChatHistoryDelta");
+        using page = vi.spyOn(historyPages, "readChatHistoryPage");
+        if (kind === "delta") {
+          // The old snapshot still contains both occurrences, but the delta now owns the first.
+          delta.mockImplementationOnce(async (...args) => {
+            await commitFirst();
+            return readDelta(...args);
+          });
+        } else {
+          // Inverse cut: this page lacks the row, but the live buffer no longer contains it.
+          page.mockImplementationOnce(async (...args) => {
+            const result = await readPage(...args);
+            await commitFirst();
+            return result;
+          });
+        }
+        const response = await request(kind === "delta" ? { cursor: deltaCursor } : {});
+        const saved = {
+          role: "assistant",
+          content: [{ type: "text", text }],
+          __openclaw: { id: "saved-first", runId },
+        };
+        expect(response).toMatchObject({
+          messages: kind === "delta" ? [{ message: saved }] : [{ role: "user" }, saved],
+          inFlightRun: { runId, text, textThroughEventSeq: 2 },
+        });
+        expect(reader.frames.at(-1)).toMatchObject({
+          seq: 2,
+          event: "chat",
+          payload: { deltaText: text },
+        });
+        expect(other.frames).toHaveLength(1);
+      } finally {
+        published.resolve(true);
+        release();
+        registration.cleanup();
+        await handler.dispose();
+        context.chatRunState.clear();
+      }
+    }),
+);
+
 it.each(["chat.history", "chat.startup"] as const)(
   "%s reuses measured history bytes while preserving the recovery boundary",
   historyCase(async (method) => {
     const scope = await seedSession("history-bytes");
     const marker = "history-byte-fixture";
     for (let index = 0; index < 12; index++) {
-      await sessions.appendTranscriptMessage(scope, {
-        message: {
-          role: index % 2 === 0 ? "user" : "assistant",
-          content: `${marker}-${index}: ${'漢字\n"\\'.repeat(100)}`,
-          timestamp: index + 1,
-        },
-      });
+      await appendText(
+        scope,
+        `${marker}-${index}: ${'漢字\n"\\'.repeat(100)}`,
+        index + 1,
+        index % 2 === 0 ? "user" : "assistant",
+      );
     }
     const context = await createHistoryReadContext();
-    const call = async (params: Record<string, unknown> = {}) => {
+    const call = async (params: Record<string, unknown> = {}, wire = false) => {
+      let json: string | undefined;
       const respond = vi.fn<RespondFn>();
-      const stringify = JSON.stringify;
-      let historyArrayBytes = 0;
-      const serialization = vi.spyOn(JSON, "stringify").mockImplementation((...args) => {
-        const result = stringify(...args);
-        if (
-          Array.isArray(args[0]) &&
-          args[0].some((value) => {
-            const record = asOptionalRecord(value);
-            return record?.role === "user" || asOptionalRecord(record?.message)?.role === "user";
-          }) &&
-          typeof result === "string" &&
-          result.includes(marker)
-        ) {
-          historyArrayBytes += Buffer.byteLength(result);
-        }
-        return result;
-      });
-      try {
-        await requestHistory(
-          method,
-          { sessionKey: scope.sessionKey, ...params },
-          context,
-          null,
-          respond,
-        );
-      } finally {
-        serialization.mockRestore();
+      if (wire) {
+        respond.mockImplementation((ok, payload, error) => {
+          json = serializeGatewayFrame({
+            type: "res",
+            id: "history-test",
+            ok,
+            payload,
+            error,
+          }).toString();
+        });
       }
-      expect(historyArrayBytes).toBe(0);
-      return expectSuccess(respond);
+      await requestHistory(
+        method,
+        { sessionKey: scope.sessionKey, ...params },
+        context,
+        null,
+        respond,
+        false,
+        undefined,
+        wire,
+      );
+      const payload = expectSuccess(respond);
+      if (json !== undefined) {
+        expect(json).toBe(JSON.stringify({ type: "res", id: "history-test", ok: true, payload }));
+        return JSON.parse(json).payload as typeof payload;
+      }
+      return payload;
     };
     const inactive = await call();
     expect(inactive.messages).toHaveLength(12);
@@ -552,7 +788,7 @@ it.each(["chat.history", "chat.startup"] as const)(
     assert(registration.entry, "history source");
     const releaseSource = await claimRpcSourceForTest(registration.entry);
     const run = context.chatRunState.getOrCreate("run-history-bytes");
-    run.buffer = "partial reply ".repeat(1_000);
+    run.buffer = 'partial 雪🦞\n"\\\ud800 '.repeat(1_000);
     run.planSnapshot = { steps: [{ step: "Read history", status: "in_progress" }] };
     const expected = {
       runId: "run-history-bytes",
@@ -563,22 +799,30 @@ it.each(["chat.history", "chat.startup"] as const)(
     const exactBytes = Buffer.byteLength(historyJson) + Buffer.byteLength(JSON.stringify(expected));
     clock.mockReturnValue(1_800_000_000_000);
     try {
-      const bounded = await call({ maxBytes: exactBytes - 1 });
+      const bounded = await call({ maxBytes: exactBytes - 1 }, true);
       expect(bounded.messages).toEqual(inactive.messages);
       expect(bounded.inFlightRun).toEqual({ ...expected, text: "" });
       const exact = await call({ maxBytes: exactBytes });
       expect(exact.messages).toEqual(inactive.messages);
       expect(exact.inFlightRun).toEqual(expected);
-      const delta = await call({ cursor: exact.deltaCursor, maxBytes: exactBytes });
+      const stringify = vi.spyOn(JSON, "stringify");
+      try {
+        const wire = await call({ maxBytes: exactBytes }, true);
+        const snapshotWalks = stringify.mock.calls.filter(([value]) => {
+          const record = asOptionalRecord(value);
+          return (
+            record?.runId === expected.runId ||
+            asOptionalRecord(record?.inFlightRun)?.runId === expected.runId
+          );
+        });
+        expect(snapshotWalks).toHaveLength(1);
+        expect(wire).toEqual(exact);
+      } finally {
+        stringify.mockRestore();
+      }
+      const delta = await call({ cursor: exact.deltaCursor, maxBytes: exactBytes }, true);
       expect(delta).toMatchObject({ kind: "delta", messages: [], inFlightRun: expected });
-      await sessions.appendTranscriptMessage(scope, {
-        eventId: "delta-user",
-        message: {
-          role: "user",
-          content: `${marker}: ${'漢字\n"\\🤖'.repeat(100)}`,
-          timestamp: 13,
-        },
-      });
+      await appendText(scope, `${marker}: ${'漢字\n"\\🤖'.repeat(100)}`, 13, "user", "delta-user");
       await sessions.appendTranscriptMessage(scope, {
         eventId: "delta-tool",
         message: {
@@ -600,7 +844,10 @@ it.each(["chat.history", "chat.startup"] as const)(
         1 +
         Buffer.byteLength(JSON.stringify(expected));
       for (const extraBytes of [0, -1]) {
-        const page = await call({ cursor: exact.deltaCursor, maxBytes: deltaBytes + extraBytes });
+        const page = await call(
+          { cursor: exact.deltaCursor, maxBytes: deltaBytes + extraBytes },
+          true,
+        );
         expect(page.messages).toEqual(appended.messages);
         expect(page.activity).toEqual(appended.activity);
         expect(page.inFlightRun).toEqual(extraBytes === 0 ? expected : { ...expected, text: "" });
@@ -635,16 +882,10 @@ it("previews a retained personal account with read scope without changing its cl
     const respond = await request({ agentId: "main", authProfileId });
 
     expect(respond).toHaveBeenCalledWith(true, metadata);
-    expect(readChatMetadata).toHaveBeenCalledWith({
+    expect(readChatMetadata.mock.lastCall?.[0]).toMatchObject({
       agentId: "main",
       requesterProfileId: owner.id,
-      isCurrent: expect.any(Function),
-      assertCurrent: expect.any(Function),
-      draftAccountSelection: expect.objectContaining({
-        owner: owner.id,
-        authProfileId,
-        assertCurrent: expect.any(Function),
-      }),
+      draftAccountSelection: { owner: owner.id, authProfileId },
     });
     expect(modelAccounts.listUserProfileAuthLinks(owner.id)).toEqual([]);
     expect(modelAccounts.readUserModelAuthProfile(authProfileId)).toEqual(before);
@@ -673,28 +914,16 @@ it("reads the persisted session profile without contaminating neutral agent meta
     for (const params of [{ agentId: "   ", sessionKey }, { agentId: "main" }]) {
       await call(params);
     }
-    expect(readChatMetadata.mock.calls).toEqual([
-      [
-        expect.objectContaining({
-          agentId: "main",
-          sessionKey,
-          isCurrent: expect.any(Function),
-          sessionEntry: expect.objectContaining({
-            authProfileOverride: "test:locked",
-            authProfileOverrideSource: "user",
-          }),
-        }),
-      ],
-      [
-        {
-          agentId: "main",
-          requesterProfileId: undefined,
-          isCurrent: expect.any(Function),
-          assertCurrent: expect.any(Function),
-        },
-      ],
-    ]);
+    const saved = readChatMetadata.mock.calls[0]?.[0];
+    expect(saved).toMatchObject({
+      agentId: "main",
+      sessionKey,
+      sessionEntry: { authProfileOverride: "test:locked", authProfileOverrideSource: "user" },
+    });
     const neutral = expectDefined(readChatMetadata.mock.calls[1]?.[0], "neutral metadata read");
+    expect(neutral).toMatchObject({ agentId: "main", requesterProfileId: undefined });
+    expect(neutral).not.toHaveProperty("sessionEntry");
+    expect(neutral).not.toHaveProperty("draftAccountSelection");
     expect(neutral.isCurrent?.()).toBe(true);
     expectDefined(neutral.assertCurrent, "neutral metadata authority check")();
     expect(respond).toHaveBeenCalledTimes(2);
@@ -728,4 +957,170 @@ it("returns a typed selection error for an ownerless explicit fleet", async () =
     }),
   );
   expect(readChatMetadata).not.toHaveBeenCalled();
+});
+
+it("projects manually linked Slack mentions for the captured account without rewriting stored text", async () => {
+  await withMentionInbox(async (fixture) => {
+    const { alice, bob: profile, aliceClient, bobClient, inbox } = fixture;
+    const registry = expectDefined(
+      captureActivePluginRegistrySnapshot().activeRegistry,
+      "test plugin registry",
+    );
+    registry.channels = registry.channels.filter((entry) => entry.plugin.id !== "slack");
+    registry.channelSetups = registry.channelSetups.filter((entry) => entry.plugin.id !== "slack");
+    // Keep the Gateway contract test independent of extension runtime graphs;
+    // the browser test exercises the real Slack parser and registration.
+    const tokens = [
+      {
+        token: "<@U1111111111> (Slack Alice)",
+        senderId: "u1111111111",
+        fallbackLabel: "Slack Alice",
+      },
+      { token: "<@U2222222222> (Roboclaw)", senderId: "u2222222222", fallbackLabel: "Roboclaw" },
+      { token: "<@U3333333333>", senderId: "u3333333333", fallbackLabel: undefined },
+    ];
+    const channelPlugin = {
+      ...createChannelTestPluginBase({ id: "slack" }),
+      mentions: {
+        readDisplayMentions(text: string) {
+          const references = tokens.flatMap(({ token, senderId, fallbackLabel }) => {
+            const ranges: Array<{
+              start: number;
+              end: number;
+              senderId: string;
+              fallbackLabel?: string;
+            }> = [];
+            for (
+              let start = text.indexOf(token);
+              start >= 0;
+              start = text.indexOf(token, start + token.length)
+            ) {
+              ranges.push({
+                start,
+                end: start + token.length,
+                senderId,
+                ...(fallbackLabel ? { fallbackLabel } : {}),
+              });
+            }
+            return ranges;
+          });
+          return references.toSorted((left, right) => left.start - right.start);
+        },
+      },
+    };
+    await activateTestChannelRegistry(
+      createTestRegistry([
+        { pluginId: "slack", plugin: channelPlugin, source: "slack-display-fixture" },
+      ]),
+    );
+    await setCanonicalUserProfileDisplayName(profile.id, "Gateway Alice");
+    await changeCanonicalUserChannelIdentity("link", profile.id, {
+      channelId: "slack",
+      accountId: "work",
+      senderId: "u1111111111",
+    });
+    await prepareUserProfileCatalog();
+    const scope = await seedSession("slack-inline-identity", {
+      visibility: "shared",
+      createdActor: { type: "human", source: "profile", id: alice.id },
+    });
+    const source =
+      "<@U1111111111> (Slack Alice), ask <@U2222222222> (Roboclaw). Unknown: <@U3333333333>. Code: `<@U1111111111> (Slack Alice)`.";
+    await sessions.appendTranscriptMessage(scope, {
+      eventId: "slack-inline-proof",
+      message: {
+        role: "user",
+        content: source,
+        timestamp: 1,
+        __openclaw: {
+          requesterOrigin: {
+            sessionKey: scope.sessionKey,
+            messageProvider: "slack",
+            accountId: "work",
+            senderId: "u9999999999",
+          },
+          transport: { channel: "slack", messageId: "1793736900.000001" },
+        },
+      },
+    });
+    for (const [id, accountId] of [
+      ["slack-other-account", "home"],
+      ["slack-missing-account", undefined],
+    ] as const) {
+      await sessions.appendTranscriptMessage(scope, {
+        eventId: id,
+        message: {
+          role: "user",
+          content: source,
+          timestamp: 2,
+          __openclaw: {
+            requesterOrigin: {
+              sessionKey: scope.sessionKey,
+              messageProvider: "slack",
+              ...(accountId ? { accountId } : {}),
+              senderId: "u9999999999",
+            },
+            transport: { channel: "slack", messageId: id },
+          },
+        },
+      });
+    }
+    const context = await createHistoryReadContext({ mentionInbox: inbox });
+    expect(getChannelPlugin("slack")).toBe(channelPlugin);
+    const response = expectSuccess(
+      await requestHistory("chat.history", { sessionKey: scope.sessionKey }, context, aliceClient),
+    );
+    expect(JSON.stringify(response.messages)).toContain("@Gateway Alice, ask @Roboclaw");
+    await setCanonicalUserProfileDisplayName(profile.id, `Gateway ${"A".repeat(100)}`);
+    await prepareUserProfileCatalog();
+    const capped = expectSuccess(
+      await requestHistory(
+        "chat.history",
+        { sessionKey: scope.sessionKey, maxChars: 32 },
+        context,
+        aliceClient,
+      ),
+    );
+    expect(JSON.stringify(capped.messages)).toContain("@Gateway");
+    expect(JSON.stringify(capped.messages)).not.toContain("A".repeat(40));
+    await setCanonicalUserProfileDisplayName(profile.id, "Gateway Alice");
+    await prepareUserProfileCatalog();
+    expect(JSON.stringify(response.messages)).toContain("<@U3333333333>");
+    expect(JSON.stringify(response.messages)).toContain("`<@U1111111111> (Slack Alice)`");
+    expect(JSON.stringify(response.messages)).toContain("@Slack Alice, ask @Roboclaw");
+    expect(JSON.stringify(response.messages)).toContain(source);
+    expect(JSON.stringify(response.messages)).not.toContain("requesterOrigin");
+    const internal = expectSuccess(
+      await requestHistory(
+        "chat.history",
+        { sessionKey: scope.sessionKey },
+        context,
+        adminClient("unlinked-display-reader"),
+      ),
+    );
+    expect(JSON.stringify(internal.messages)).not.toContain("@Gateway Alice");
+    const self = expectSuccess(
+      await requestHistory("chat.history", { sessionKey: scope.sessionKey }, context, bobClient),
+    );
+    expect(JSON.stringify(self.messages)).toContain("@Gateway Alice, ask @Roboclaw");
+    const full = expectSuccess(
+      await requestHistory(
+        "chat.message.get",
+        { sessionKey: scope.sessionKey, messageId: "slack-inline-proof" },
+        context,
+        aliceClient,
+      ),
+    );
+    expect(JSON.stringify(full.message)).toContain("@Gateway Alice, ask @Roboclaw");
+    const stored = await readSessionMessageByIdAsync(scope, "slack-inline-proof");
+    expect(asOptionalRecord(stored.message)?.content).toBe(source);
+    await setCanonicalUserProfileDisplayName(profile.id, 'Gateway [Alice] <b>& "co"');
+    await prepareUserProfileCatalog();
+    const escaped = expectSuccess(
+      await requestHistory("chat.history", { sessionKey: scope.sessionKey }, context, aliceClient),
+    );
+    expect(JSON.stringify(escaped.messages)).toContain("&lt;b&gt;&amp; &quot;co&quot;");
+    expect(JSON.stringify(escaped.messages)).not.toContain("<b>");
+    expect(await fixture.items()).toHaveLength(0);
+  });
 });

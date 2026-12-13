@@ -1,15 +1,13 @@
 import { expect, it } from "vitest";
+import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import { createCommandError, formatCommandOutput, formatCommandResult } from "./command-error.js";
 import type { SpawnResult } from "./exec-result.js";
 
-const failure: SpawnResult = {
-  stdout: "",
-  stderr: "",
+const failure: SpawnResult = createCommandResult({
   code: 124,
-  signal: null,
   killed: true,
   termination: "timeout",
-};
+});
 
 function exited(overrides: Partial<SpawnResult>): SpawnResult {
   return { ...failure, code: 23, killed: false, termination: "exit", ...overrides };
@@ -94,4 +92,18 @@ it("does not widen the result stdout cap for a single stream", () => {
 it("keeps timeout ahead of an output-limit flag", () => {
   const error = errorFor({ ...failure, code: null, outputLimitExceeded: true });
   expect(error.message).toBe("setup failed (timed out after 3 seconds)");
+});
+
+it("omits stdout cut by its limit and keeps a tail after a nonzero exit", () => {
+  const stdout = "tracked/path\0".repeat(200);
+  expect(
+    errorFor({
+      ...exited({ stdout, stdoutTruncatedBytes: 64 }),
+      code: null,
+      outputLimitExceeded: true,
+    }).message,
+  ).toBe("setup failed (output limit exceeded)");
+  expect(errorFor(exited({ stdout: "build failed", stdoutTruncatedBytes: 64 })).message).toBe(
+    "setup failed (exit code 23):\nbuild failed",
+  );
 });

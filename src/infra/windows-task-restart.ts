@@ -29,7 +29,6 @@ export function relaunchGatewayScheduledTask(env: NodeJS.ProcessEnv = process.en
     resolvePreferredOpenClawTmpDir(),
     `openclaw-schtasks-restart-${randomUUID()}.cmd`,
   );
-  const quotedScriptPath = quoteCmdScriptArg(scriptPath);
   const restartLog = renderCmdRestartLogSetup({ ...process.env, ...env });
   try {
     const port = parseTcpPortFromArgs(process.argv) ?? parseTcpPort(env.OPENCLAW_GATEWAY_PORT);
@@ -111,7 +110,7 @@ export function relaunchGatewayScheduledTask(env: NodeJS.ProcessEnv = process.en
       'del "%~f0" >nul 2>&1',
     );
     // The script embeds host paths and the task name; cmd.exe decodes it with
-    // the console code page, so plain UTF-8 garbles CJK content (#107416).
+    // the console code page, so plain UTF-8 garbles CJK content.
     fs.writeFileSync(
       scriptPath,
       encodeWindowsLauncherScript({
@@ -120,16 +119,19 @@ export function relaunchGatewayScheduledTask(env: NodeJS.ProcessEnv = process.en
       }),
     );
     const cmdExePath = getWindowsCmdExePath();
-    const child = spawn(cmdExePath, ["/d", "/s", "/c", quotedScriptPath], {
+    // Expand the path once inside cmd's quotes, not through Node's native argv quoting.
+    const args = ["/d", "/s", "/v:off", "/c", '""%OPENCLAW_RESTART_SCRIPT%""'];
+    const child = spawn(cmdExePath, args, {
       detached: true,
+      env: { ...process.env, OPENCLAW_RESTART_SCRIPT: scriptPath },
       stdio: "ignore",
       windowsHide: true,
+      windowsVerbatimArguments: true,
     });
     child.unref();
     return {
       ok: true,
       method: "schtasks",
-      tried: [`schtasks /Run /TN "${taskName}"`, `${cmdExePath} /d /s /c ${quotedScriptPath}`],
     };
   } catch (err) {
     try {
@@ -141,7 +143,6 @@ export function relaunchGatewayScheduledTask(env: NodeJS.ProcessEnv = process.en
       ok: false,
       method: "schtasks",
       detail: formatErrorMessage(err),
-      tried: [`schtasks /Run /TN "${taskName}"`],
     };
   }
 }

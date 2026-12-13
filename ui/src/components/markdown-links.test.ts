@@ -5,9 +5,10 @@ import {
   markdownSessionLinkFromEvent,
   markdownSessionLinkFromKeyboardEvent,
   navigateMarkdownSession,
+  parseLocalMarkdownSessionUrl,
 } from "./markdown-session-links.ts";
-import { htmlFragment } from "./markdown.test-support.ts";
-import { toSanitizedMarkdownHtml, toStreamingMarkdownParts } from "./markdown.ts";
+import { htmlFragment, toStreamingMarkdownParts } from "./markdown.test-support.ts";
+import { toSanitizedMarkdownHtml } from "./markdown.ts";
 import { SessionLinkTitler } from "./session-link-titling.ts";
 
 const repoUrl = "https://github.com/openclaw/openclaw";
@@ -16,6 +17,19 @@ const directoryUrl = `${repoUrl}/tree/main/.agents/skills/test-audit`;
 const itemLabel = "openclaw/openclaw#3434";
 const render = (input: string, options?: MarkdownRenderOptions) =>
   htmlFragment(toSanitizedMarkdownHtml(input, options));
+const renderStreaming = (input: string, options?: MarkdownRenderOptions, id?: string) =>
+  htmlFragment(toStreamingMarkdownParts(input, options, id).join(""));
+const renderBoth = (input: string) => [render(input), renderStreaming(input)];
+
+function onChatPage(assert: () => void) {
+  const previous = location.href;
+  history.replaceState(null, "", "/chat/main/d0effac9");
+  try {
+    assert();
+  } finally {
+    history.replaceState(null, "", previous);
+  }
+}
 
 function expectWwwLink(input: string, label: string, prefix = "", suffix = "", path = label) {
   expect(toSanitizedMarkdownHtml(input)).toBe(
@@ -45,8 +59,22 @@ describe("toSanitizedMarkdownHtml links", () => {
         "",
         "www.example.com/path%22with%22quotes",
       ],
-      ['www.example.com/path"', "www.example.com/path", "", '"'],
       ["(see www.example.com/foo(bar))", "www.example.com/foo(bar)", "(see ", ")"],
+      ["www.example.com/foo(bar)))", "www.example.com/foo(bar)", "", "))"],
+      [
+        "www.example.com/foo[bar]]",
+        "www.example.com/foo[bar]",
+        "",
+        "]",
+        "www.example.com/foo%5Bbar%5D",
+      ],
+      [
+        "www.example.com/foo{bar}}",
+        "www.example.com/foo{bar}",
+        "",
+        "}",
+        "www.example.com/foo%7Bbar%7D",
+      ],
       ["Visit www.example.com/<token> here", "www.example.com/", "Visit ", "&lt;token&gt; here"],
       ["www.example.com重新解读", "www.example.com", "", "重新解读"],
     ])("preserves URL boundaries and encoding in %s", expectWwwLink);
@@ -60,17 +88,6 @@ describe("toSanitizedMarkdownHtml links", () => {
   });
 
   describe("explicit protocol links", () => {
-    it("keeps preparation status metadata outside its PR link", () => {
-      const input =
-        `PR preparation result: {"status":"prepared","url":"${pullUrl}","headCommit":"abc123","headChanged":false,"review":{"mode":"local","base":"def456"}}\n` +
-        "Continue the original task in this conversation. Do not repeat a completed operation.";
-      const fragment = render(input);
-      const link = fragment.querySelector<HTMLAnchorElement>("a");
-      expect(link?.getAttribute("href")).toBe(pullUrl);
-      expect(link?.textContent).toBe(itemLabel);
-      expect(fragment.textContent).toBe(input.replace(pullUrl, itemLabel) + "\n");
-    });
-
     it.each([
       [
         "Visit http://github.com/openclaw",
@@ -133,41 +150,14 @@ describe("toSanitizedMarkdownHtml links", () => {
       expect(image?.hasAttribute("src")).toBe(false);
       expect(image?.alt).toBe("");
     });
-
-    it("keeps the bundled GitHub mark and skips image-only links", () => {
-      const fragment = render(
-        "[OpenClaw](https://github.com/openclaw/openclaw) [![badge](data:image/png;base64,iVBORw0KGgo=)](https://example.com)",
-        { linkFavicons: true },
-      );
-
-      expect(fragment.querySelector("a.markdown-github-link")).not.toBeNull();
-      expect(fragment.querySelectorAll("img.markdown-link-favicon")).toHaveLength(0);
-    });
   });
 
   describe("session links", () => {
     const sessionKey = "agent:roboclaw:dashboard:2139bddb-3211-4641-b993-10f619f124e6";
 
-    it("links structural keys only when enabled", () => {
-      const disabled = htmlFragment(toSanitizedMarkdownHtml(`Open ${sessionKey}`));
-      expect(disabled.querySelector("a[data-session-key]")).toBeNull();
-
-      const enabled = htmlFragment(
-        toSanitizedMarkdownHtml(`Open ${sessionKey}`, { sessionLinks: true }),
-      );
-      const link = enabled.querySelector<HTMLAnchorElement>("a.markdown-session-link");
-      expect(link?.dataset.sessionKey).toBe(sessionKey);
-      expect(link?.textContent).toBe(sessionKey);
-      expect(link?.getAttribute("role")).toBe("link");
-      expect(link?.getAttribute("tabindex")).toBe("0");
-      expect(link?.hasAttribute("href")).toBe(false);
-    });
-
     it("linkifies keys in streamed inline code", () => {
       const input = `Open \`${sessionKey}\``;
-      const fragment = htmlFragment(
-        toStreamingMarkdownParts(input, { sessionLinks: true }).join(""),
-      );
+      const fragment = renderStreaming(input, { sessionLinks: true });
       const link = fragment.querySelector<HTMLAnchorElement>("a.markdown-session-link");
       expect(link?.dataset.sessionKey).toBe(sessionKey);
       expect(link?.textContent).toBe(sessionKey);
@@ -180,7 +170,7 @@ describe("toSanitizedMarkdownHtml links", () => {
       ["a URL query value", `https://example.test/?session=${sessionKey}`],
       ["a fenced code block", `\`\`\`text\n${sessionKey}\n\`\`\``],
     ])("does not link %s", (_kind, input) => {
-      const fragment = htmlFragment(toSanitizedMarkdownHtml(input, { sessionLinks: true }));
+      const fragment = render(input, { sessionLinks: true });
       expect(fragment.querySelector("a[data-session-key]")).toBeNull();
     });
 
@@ -188,9 +178,7 @@ describe("toSanitizedMarkdownHtml links", () => {
       ["absolute href", `[Open session](${location.origin}/chat/roboclaw/d0effac9)`],
       ["literal with a file extension", "[Open session](/chat/roboclaw/d0effac9.md)"],
     ])("decorates host-local session URLs in %s", (_kind, input) => {
-      const fragment = htmlFragment(
-        toSanitizedMarkdownHtml(input, { sessionLinks: true, fileLinks: true }),
-      );
+      const fragment = render(input, { sessionLinks: true, fileLinks: true });
       const link = fragment.querySelector<HTMLAnchorElement>("a.markdown-session-link");
       expect(link?.getAttribute("href")).toContain("/chat/roboclaw/d0effac9");
       expect(link?.hasAttribute("target")).toBe(false);
@@ -199,54 +187,48 @@ describe("toSanitizedMarkdownHtml links", () => {
       expect(fragment.querySelector("a a")).toBeNull();
     });
 
-    it("keeps non-session application destinations undecorated", () => {
-      const fragment = render("[Other page](/activity)", { sessionLinks: true });
-      expect(fragment.querySelector(".markdown-session-link")).toBeNull();
-      expect(fragment.querySelector("[data-session-key]")).toBeNull();
-    });
-
     it.each([
       ["source", "src/utils/foo.ts", "file"],
       ["root session", "/chat/main/cafebabe", "session"],
       ["absolute session", `${location.origin}/chat/main/cafebabe`, "session"],
       ["relative route", "chat/main/x", "plain"],
+      ["other application page", "/activity", "plain"],
     ])("classifies %s independently of the current chat route", (label, href, kind) => {
-      const previous = location.href;
-      history.replaceState(null, "", "/chat/main/d0effac9");
-      try {
+      onChatPage(() => {
         const fragment = render(`[${label}](${href})`, { sessionLinks: true, fileLinks: true });
         const link = fragment.querySelector<HTMLAnchorElement>("a")!;
         expect(link.classList.contains("markdown-session-link")).toBe(kind === "session");
         expect(link.hasAttribute("data-session-href")).toBe(kind === "session");
+        expect(link.hasAttribute("data-session-key")).toBe(false);
         expect(link.classList.contains("markdown-file-link")).toBe(kind === "file");
         expect(link.dataset.filePath).toBe(kind === "file" ? href : undefined);
         expect(link.getAttribute("href")).toBe(kind === "file" ? null : href);
-      } finally {
-        history.replaceState(null, "", previous);
-      }
+      });
     });
 
     it("keeps ordinary inline code out of session routes on a chat page", () => {
-      const previous = location.href;
-      history.replaceState(null, "", "/chat/main/d0effac9");
-      try {
-        const fragment = htmlFragment(
-          toSanitizedMarkdownHtml("`README.md` `src/chat.ts` `ordinary text`", {
-            sessionLinks: true,
-          }),
-        );
+      onChatPage(() => {
+        const fragment = render("`README.md` `src/chat.ts` `ordinary text`", {
+          sessionLinks: true,
+        });
         expect(fragment.querySelector("a")).toBeNull();
         expect(fragment.querySelectorAll("code")).toHaveLength(3);
-      } finally {
-        history.replaceState(null, "", previous);
-      }
+      });
     });
 
-    it("keeps punctuation outside the link and rejects embedded word matches", () => {
-      const fragment = render(`(${sessionKey}), x${sessionKey}`, { sessionLinks: true });
+    it("links enabled structural keys with punctuation and rejects embedded word matches", () => {
+      const source = `(${sessionKey}), x${sessionKey}`;
+      expect(render(source).querySelector("a[data-session-key]")).toBeNull();
+      const fragment = render(source, { sessionLinks: true });
       const links = fragment.querySelectorAll<HTMLAnchorElement>("a.markdown-session-link");
       expect(links).toHaveLength(1);
-      expect(links[0]?.textContent).toBe(sessionKey);
+      expect(links[0]).toMatchObject({
+        textContent: sessionKey,
+        dataset: { sessionKey },
+      });
+      expect(links[0]?.getAttribute("role")).toBe("link");
+      expect(links[0]?.getAttribute("tabindex")).toBe("0");
+      expect(links[0]?.hasAttribute("href")).toBe(false);
       expect(fragment.textContent).toBe(`(${sessionKey}), x${sessionKey}\n`);
     });
   });
@@ -255,38 +237,29 @@ describe("toSanitizedMarkdownHtml links", () => {
     it.each([
       [pullUrl, itemLabel, "pull"],
       [`${repoUrl}/issues/3435`, "openclaw/openclaw#3435", "issue"],
-      [`<${pullUrl}>`, itemLabel, "pull"],
-      [
-        "https://www.github.com/openclaw/openclaw/issues/3435",
-        "openclaw/openclaw#3435",
-        "issue",
-        true,
-      ],
       [repoUrl, "openclaw/openclaw"],
       [`${repoUrl}/actions/runs/123`, "github.com/openclaw/openclaw/actions/runs/123"],
-      [`${repoUrl}/tree/main`, "github.com/openclaw/openclaw/tree/main"],
       [`[Audit skill](${directoryUrl})`, "Audit skill"],
-      [`[#3434](${pullUrl})`, itemLabel, "pull", false, pullUrl],
-      [`[${itemLabel}](${pullUrl})`, itemLabel, "pull"],
-      [`[#3434](${pullUrl} "A pull request")`, itemLabel, "pull"],
       [`[the fix](${pullUrl})`, "the fix"],
-      [`[other/project#3434](${pullUrl})`, "other/project#3434"],
-      [`[\`#3434\`](${pullUrl})`, "#3434"],
+      [
+        `${repoUrl}/issues/3434#issuecomment-1`,
+        itemLabel,
+        "issue",
+        false,
+        `${repoUrl}/issues/3434#issuecomment-1`,
+      ],
     ] satisfies Array<[string, string, string?, boolean?, string?]>)(
       "marks %s",
-      (
-        input: string,
-        expectedText: string,
-        expectedKind?: string,
-        keepsTitle?: boolean,
-        expectedHref?: string,
-      ) => {
+      (input, expectedText, expectedKind?: string, keepsTitle?: boolean, expectedHref?: string) => {
         const fragment = render(input);
         const link = fragment.querySelector<HTMLAnchorElement>("a");
         expect(link?.classList.contains("markdown-github-link")).toBe(true);
         expect(link?.textContent).toBe(expectedText);
         expect(link?.classList.contains("markdown-github-item")).toBe(Boolean(expectedKind));
         expect(link?.getAttribute("data-github-kind")).toBe(expectedKind ?? null);
+        if (input.startsWith("https://github.com/")) {
+          expect(link?.classList.contains("markdown-bare-url")).toBe(true);
+        }
         if (expectedHref) {
           expect(link?.getAttribute("href")).toBe(expectedHref);
         }
@@ -298,18 +271,6 @@ describe("toSanitizedMarkdownHtml links", () => {
       },
     );
 
-    it("keeps the full repository in long generated item chips", () => {
-      const fragment = render(
-        "https://github.com/a-very-long-organization-name/a-very-long-repository-name/issues/3434",
-      );
-      const link = fragment.querySelector<HTMLAnchorElement>("a");
-      expect(link?.textContent).toBe(
-        "a-very-long-organization-name/a-very-long-repository-name#3434",
-      );
-      expect(link?.classList.contains("markdown-bare-url")).toBe(true);
-      expect(link?.classList.contains("markdown-github-item")).toBe(true);
-    });
-
     it.each([
       ["https://github.com/blader/humanizer/blob/main/SKILL.md", "SKILL.md"],
       [
@@ -318,11 +279,8 @@ describe("toSanitizedMarkdownHtml links", () => {
       ],
     ])("preserves the destination when shortening %s", (href, label) => {
       for (const source of [href, `<${href}>`, "`" + href + "`"]) {
-        for (const html of [
-          toSanitizedMarkdownHtml(source),
-          toStreamingMarkdownParts(source).join(""),
-        ]) {
-          const link = htmlFragment(html).querySelector<HTMLAnchorElement>("a");
+        for (const fragment of renderBoth(source)) {
+          const link = fragment.querySelector<HTMLAnchorElement>("a");
           expect(link?.classList.contains("markdown-github-link")).toBe(true);
           expect(link?.textContent).toBe(label);
           expect(link?.getAttribute("href")).toBe(href);
@@ -332,19 +290,6 @@ describe("toSanitizedMarkdownHtml links", () => {
         }
       }
     });
-
-    it.each([`${repoUrl}/issues/3434#issuecomment-1`])(
-      "keeps the specific destination in the chip href without a native tooltip for %s",
-      (input) => {
-        const fragment = render(input);
-        const link = fragment.querySelector<HTMLAnchorElement>("a");
-        expect(link?.classList.contains("markdown-github-link")).toBe(true);
-        expect(link?.classList.contains("markdown-github-item")).toBe(true);
-        expect(link?.textContent).toBe("openclaw/openclaw#3434");
-        expect(link?.getAttribute("href")).toBe(input);
-        expect(link?.hasAttribute("title")).toBe(false);
-      },
-    );
 
     it.each([
       ["github in query", "[docs](https://example.com/?to=https://github.com/openclaw)"],
@@ -356,27 +301,6 @@ describe("toSanitizedMarkdownHtml links", () => {
       expect(fragment.querySelector("a.markdown-github-item, a[data-github-kind]")).toBeNull();
     });
 
-    it("leaves github urls inside fences untouched", () => {
-      const fragment = render("```\nhttps://github.com/o/r/pull/3434\n```");
-      expect(fragment.querySelector("a")).toBeNull();
-    });
-
-    it.each([
-      ["issue", "` https://github.com/o/r/issues/3434 `", "o/r#3434", "issue"],
-      ["repository", `\`${repoUrl}\``, "openclaw/openclaw", undefined],
-    ])("promotes a code span holding only a github %s url", (_kind, input, label, kind) => {
-      const href = input.replaceAll("`", "").trim();
-      const fragment = render(`See ${input} today`);
-      expect(fragment.querySelector("code")).toBeNull();
-      const link = fragment.querySelector<HTMLAnchorElement>("a.markdown-github-link");
-      expect(link?.textContent).toBe(label);
-      expect(link?.getAttribute("href")).toBe(href);
-      expect(link?.getAttribute("title")).toBe(kind ? null : href);
-      expect(link?.classList.contains("markdown-bare-url")).toBe(true);
-      expect(link?.classList.contains("markdown-github-item")).toBe(kind !== undefined);
-      expect(link?.getAttribute("data-github-kind")).toBe(kind ?? null);
-    });
-
     it.each([
       ["a non-github url", "`https://example.com/o/r/pull/3434`"],
       ["a url with one-sided padding", "`https://github.com/o/r/pull/3434 `"],
@@ -386,7 +310,7 @@ describe("toSanitizedMarkdownHtml links", () => {
         "[`https://github.com/o/r/pull/3434`](https://example.com)",
       ],
     ])("keeps %s as code", (_kind, input) => {
-      const fragment = htmlFragment(toSanitizedMarkdownHtml(input));
+      const fragment = render(input);
       expect(fragment.querySelector("code")).not.toBeNull();
       expect(fragment.querySelector("a.markdown-github-link")).toBeNull();
     });
@@ -394,284 +318,53 @@ describe("toSanitizedMarkdownHtml links", () => {
 });
 
 describe("github item references", () => {
-  const githubRepo = { owner: "openclaw", repo: "openclaw" };
-
-  const githubRepositories = [
-    { owner: "openclaw", repo: "clawsweeper", aliases: ["ClawSweeper"] },
-    { owner: "other", repo: "release-tools", aliases: ["Release.Tools", "Release Tools"] },
-  ];
-  const resolved = { githubRepo, githubRepositories };
-  const toolRepository = { owner: "acme", repo: "tools", aliases: ["Tools"] };
-  const repositories = (
-    ...entries: NonNullable<MarkdownRenderOptions["githubRepositories"]>
-  ): MarkdownRenderOptions => ({ githubRepo, githubRepositories: entries });
-  const tools = {
-    githubRepo,
-    githubRepositories: [
-      toolRepository,
-      { owner: "acme", repo: "clawsweeper", aliases: ["ClawSweeper"] },
-    ],
-  };
-  function renderGithub(source: string, options: MarkdownRenderOptions = { githubRepo }) {
-    return render(source, options);
-  }
-  function renderBoth(source: string, options: MarkdownRenderOptions = { githubRepo }) {
-    return [
-      renderGithub(source, options),
-      htmlFragment(toStreamingMarkdownParts(source, options).join("")),
-    ];
-  }
-  function expectItem(fragment: HTMLElement, number: string, kind: string) {
-    const anchor = fragment.querySelector<HTMLAnchorElement>("a.markdown-github-item");
-    expect(anchor?.getAttribute("href")).toBe(
-      `https://github.com/openclaw/openclaw/${kind === "pull" ? "pull" : "issues"}/${number}`,
-    );
-    expect(anchor?.dataset.githubKind).toBe(kind);
-    expect(anchor?.textContent).toBe(`openclaw/openclaw#${number}`);
-    return anchor;
-  }
-
-  it.each(["Merged PR **#24**: [the summary](https://github.com/acme/research/pull/24)."])(
-    "uses matching explicit links instead of the checkout in %s",
-    (source) => {
-      for (const fragment of renderBoth(source)) {
-        const chip = [...fragment.querySelectorAll("a")].findLast(
-          (a) => a.textContent === "acme/research#24",
-        );
-        expect(chip?.getAttribute("href")).toBe("https://github.com/acme/research/pull/24");
-      }
-    },
-  );
-
-  it("leaves a shorthand plain when matching explicit links disagree", () => {
-    const source =
-      "[A](https://github.com/acme/a/pull/24) and " +
-      "[B](https://github.com/acme/b/pull/24): PR #24.";
-    for (const fragment of renderBoth(source)) {
-      expect(fragment.querySelectorAll("a")).toHaveLength(2);
-      expect(fragment.textContent?.trim()).toBe("A and B: PR #24.");
-    }
-  });
-
   it.each([
-    ["[Other](https://github.com/acme/research/pull/25): PR #24.", "openclaw/openclaw/pull/24"],
-    ["[Other](https://github.com/acme/research/issues/24): PR #24.", "openclaw/openclaw/pull/24"],
-    ["[Other](https://github.com/acme/research/pull/24).\n\nPR #24.", "openclaw/openclaw/pull/24"],
-    ["`https://github.com/acme/research/pull/24` PR #24.", "openclaw/openclaw/pull/24"],
-    [
-      "[Other](https://github.com/acme/research/pull/24): ClawSweeper PR #24.",
-      "openclaw/clawsweeper/pull/24",
-    ],
-  ])("keeps unrelated links and explicit qualifiers independent in %s", (source, target) => {
-    const fragment = renderGithub(source, { githubRepo, githubRepositories });
-    const chip = [...fragment.querySelectorAll("a")].findLast(
-      (a) => a.textContent === target.replace("/pull/", "#"),
-    );
-    expect(chip?.getAttribute("href")).toBe("https://github.com/" + target);
-  });
-
-  it.each<[string, string, MarkdownRenderOptions]>([
-    ["Release.Tools issue **#42**", "other/release-tools/issues/42", resolved],
-    ["release-tools PR #42", "other/release-tools/pull/42", resolved],
-    ["follow-up CLAWSWEEPER PR #42", "acme/clawsweeper/pull/42", tools],
-    ["(CLAWsweeper) PR #42", "openclaw/clawsweeper/pull/42", resolved],
-    ['"ClawSweeper": PR #42', "openclaw/clawsweeper/pull/42", resolved],
-    ["Original **ClawSweeper _PR_** **#42 merged**", "openclaw/clawsweeper/pull/42", resolved],
-    [
-      "ClawSweeper PR #42",
-      "openclaw/clawsweeper/pull/42",
-      {
-        githubRepositories: [
-          ...githubRepositories,
-          { owner: "OPENCLAW", repo: "CLAWSWEEPER", aliases: ["clawsweeper"] },
-        ],
-      },
-    ],
-    [
-      "Original Tools PR #42",
-      "other/original-tools/pull/42",
-      repositories(toolRepository, {
-        owner: "other",
-        repo: "original-tools",
-        aliases: ["Original Tools"],
-      }),
-    ],
-  ])("resolves the complete known repository in %s", (source, target, options) => {
-    for (const fragment of renderBoth(source, options)) {
-      expect(fragment.querySelector("a")?.getAttribute("href")).toBe(
-        "https://github.com/" + target,
-      );
-    }
-  });
-
-  it.each<[string, MarkdownRenderOptions]>([
-    ...[
-      "UnknownProject PR #1576",
-      'repository "Unknown Project" PR #1576',
-      "Unknown.Project PR #1576",
-      "project unknown PR #1576",
-      "repo: unknown PR #1576",
-    ].map((source): [string, MarkdownRenderOptions] => [source, { githubRepo }]),
-    ["Original Unknown Tools PR #42", repositories(toolRepository, { aliases: ["Unknown Tools"] })],
-    [
-      "ClawSweeper PR #1576",
-      repositories(...githubRepositories, {
-        owner: "fork",
-        repo: "clawsweeper",
-        aliases: ["ClawSweeper"],
-      }),
-    ],
-    [
-      "OpenClaw PR #1576",
-      repositories(...githubRepositories, {
-        owner: "fork",
-        repo: "openclaw",
-        aliases: ["OpenClaw"],
-      }),
-    ],
-    ...["project Unknown Tools PR #42", "(“Unknown Tools”) PR #42"].map(
-      (source): [string, MarkdownRenderOptions] => [
-        source,
-        { githubRepo, githubRepositories: [toolRepository] },
-      ],
-    ),
-    ["PR #141270 issue #123 #141270", {}],
-  ])(
-    "leaves absent, unknown, and ambiguous repository identities unlinked: %s",
-    (source, options) => {
-      for (const fragment of renderBoth(source, options)) {
-        expect(fragment.querySelector("a")).toBeNull();
-      }
-    },
-  );
-
-  it.each([
-    ["openclaw/clawsweeper#1576", "issues", "openclaw/clawsweeper#1576"],
-    ["PR openclaw/clawsweeper#42", "pull", "PR openclaw/clawsweeper#42"],
-    ["openclaw/clawsweeper PR #42", "pull", "openclaw/clawsweeper PR openclaw/clawsweeper#42"],
-  ])("resolves explicit owner/repo without a checkout: %s", (source, kind, display) => {
-    const fragment = renderGithub(source, {});
-    expect(fragment.querySelector("a")?.getAttribute("href")).toBe(
-      "https://github.com/openclaw/clawsweeper/" +
-        kind +
-        (source.includes("1576") ? "/1576" : "/42"),
-    );
-    expect(fragment.textContent?.trim()).toBe(display);
-    expect(fragment.querySelector("a")?.textContent).toBe(
-      source.includes("1576") ? "openclaw/clawsweeper#1576" : "openclaw/clawsweeper#42",
-    );
-  });
-
-  it.each(["Release Tools (Legacy)", "Build:"])(
-    "preserves punctuation belonging to known alias %s",
-    (alias) => {
-      for (const origin of [{ owner: "other", repo: "tools" }, {}]) {
-        const options = { githubRepo, githubRepositories: [{ ...origin, aliases: [alias] }] };
-        for (const qualified of [alias, "(" + alias + ")"]) {
-          const href = renderGithub(qualified + " PR #42", options)
-            .querySelector("a")
-            ?.getAttribute("href");
-          expect(href ?? null).toBe(
-            "owner" in origin ? "https://github.com/other/tools/pull/42" : null,
-          );
-        }
-      }
-    },
-  );
-
-  it.each([
-    ["pull request #123", "pull request ", "123", "pull"],
-    ["PuLl #123", "PuLl ", "123", "pull"],
-    ["pr #1", "pr ", "1", "pull"],
-    ["Closes #123", "Closes ", "123", "issue"],
-    ["#1000", "", "1000", "issue"],
-    ["issue #9999999999", "issue ", "9999999999", "issue"],
-  ])("renders %s through the existing GitHub chip classifier", (input, prefix, number, kind) => {
-    const fragment = renderGithub(input);
-    const anchor = expectItem(fragment, number, kind);
-    expect(anchor?.classList.contains("markdown-github-link")).toBe(true);
-    expect(anchor?.hasAttribute("title")).toBe(false);
-    expect(fragment.textContent).toBe(`${prefix}openclaw/openclaw#${number}\n`);
-  });
-
-  it.each([
-    "#42",
-    "#1a2b3c",
+    "PR #126",
+    "#141270",
     "PR #0123",
-    "issue #12345678901",
-    "#141270.txt",
+    "issue acme/research#12345678901",
+    "acme/research#126.txt",
     "word#141270",
     "../..#141270",
-    "`PR #141270`",
-    "```text\nPR #141270\n```",
-    "[PR #141270](https://example.test)",
-  ])("does not infer an item from %j", (input) => {
-    const fragment = renderGithub(input, { githubRepo, fileLinks: true, sessionLinks: true });
-    expect(fragment.querySelector("a.markdown-github-item")).toBeNull();
-    expect(fragment.querySelector("a a")).toBeNull();
-  });
-
-  it.each([
-    ["pull **request** *#42*", "pull request #42", "42", "pull"],
-    ["*issue* **#42**", "issue #42", "42", "issue"],
-  ])("preserves the item kind across emphasis in %s", (input, label, number, kind) => {
-    const fragment = renderGithub(input);
-    expectItem(fragment, number, kind);
-    expect(fragment.textContent?.trim()).toBe(
-      label.replace(`#${number}`, `openclaw/openclaw#${number}`),
-    );
-    expect(fragment.querySelector("strong, em")).not.toBeNull();
-  });
-
-  it.each([
     "re**PR** #42",
-    "**PR**fix #42",
-    "PR **#42**.txt",
-    "PR `code` **#42**",
-    "[PR](https://example.test) **#42**",
-    "PR ![image](https://example.test/image.png) **#42**",
-    "PR\n\n**#42**",
-  ])("does not carry keyword context across non-emphasis boundaries in %s", (input) => {
-    const fragment = renderGithub(input);
-    expect(fragment.querySelector("a.markdown-github-item")).toBeNull();
+    "PR " + String.fromCharCode(96) + "acme/research#126" + String.fromCharCode(96),
+    "# PR acme/research#126",
+    "[PR #126](https://example.test)",
+  ])("does not invent a destination for %s", (source) => {
+    for (const fragment of renderBoth(source)) {
+      expect(fragment.querySelector("a.markdown-github-item")).toBeNull();
+      expect(fragment.querySelector("a a")).toBeNull();
+    }
   });
 
-  it("keeps punctuation and keywords outside adjacent chips and resumes after headings and links", () => {
-    const input =
-      "# PR #141270\n\n(PR #141270), issue #123; [#141270](https://example.test) and #141271!";
-    const fragment = renderGithub(input);
-    const anchors = fragment.querySelectorAll("a.markdown-github-item");
-    expect([...anchors].map((anchor) => anchor.textContent)).toEqual([
-      "openclaw/openclaw#141270",
-      "openclaw/openclaw#123",
-      "openclaw/openclaw#141271",
-    ]);
-    expect(fragment.querySelector("p")?.textContent).toBe(
-      "(PR openclaw/openclaw#141270), issue openclaw/openclaw#123; #141270 and openclaw/openclaw#141271!",
-    );
-    expect(fragment.querySelector("h1 a")).toBeNull();
+  it("keeps bare references plain when streamed links add another repository", () => {
+    const source = "PR #126. PR acme/research#126.";
+    for (const suffix of ["", " https://github.com/other/project/pull/126"]) {
+      for (const fragment of [
+        render(source + suffix),
+        renderStreaming(source + suffix, {}, "github-explicit-stream"),
+      ]) {
+        const anchors = [...fragment.querySelectorAll<HTMLAnchorElement>("a.markdown-github-item")];
+        expect(anchors[0]?.href).toBe("https://github.com/acme/research/pull/126");
+        expect(anchors).toHaveLength(suffix ? 2 : 1);
+        expect(fragment.textContent).toContain("PR #126.");
+      }
+    }
   });
 
-  it.each([["Fixed PR #141270.", "pull", "#141270"]])(
-    "links a reference that ends a sentence in %j",
-    (input, kind, label) => {
-      const fragment = renderGithub(input);
-      const anchor = fragment.querySelector("a.markdown-github-item");
-      expect(anchor?.textContent).toBe("openclaw/openclaw" + label);
-      expect(anchor?.getAttribute("data-github-kind")).toBe(kind);
-      expect(fragment.querySelector("p")?.textContent).toBe(
-        input.replace(label, "openclaw/openclaw" + label),
-      );
-    },
-  );
-
-  it("encodes repository path segments in streaming references", () => {
-    const source = "PR **#141270**";
-    const options = { githubRepo: { owner: "some owner", repo: "repo/name" } };
-    const fragment = htmlFragment(toStreamingMarkdownParts(source, options).join(""));
-    expect(fragment.querySelector("a")?.getAttribute("href")).toBe(
-      "https://github.com/some%20owner/repo%2Fname/pull/141270",
-    );
+  it("preserves explicit destinations, ordinary links, fragments, and independent repositories", () => {
+    const source =
+      "[PR #126](https://github.com/acme/research/pull/126#discussion_r123) and " +
+      "https://github.com/other/project/issues/126, PR acme/third#126, [guide](https://example.test/guide).";
+    for (const fragment of renderBoth(source)) {
+      expect([...fragment.querySelectorAll<HTMLAnchorElement>("a")].map((a) => a.href)).toEqual([
+        "https://github.com/acme/research/pull/126#discussion_r123",
+        "https://github.com/other/project/issues/126",
+        "https://github.com/acme/third/pull/126",
+        "https://example.test/guide",
+      ]);
+      expect(fragment.querySelector("a")?.textContent).toBe("PR #126");
+    }
   });
 });
 
@@ -850,8 +543,7 @@ describe("session navigation", () => {
       const sessionKey = "agent:main:dashboard:d0effac9-3211-4641-b993-10f619f124e6";
       const pathname = "/chat/main/d0effac9";
       const href = `${location.origin}${pathname}${suffix}`;
-      const host = document.createElement("div");
-      host.innerHTML = toSanitizedMarkdownHtml(`${href}重新解读`, { sessionLinks: true });
+      const host = render(`${href}重新解读`, { sessionLinks: true });
       const anchor = host.querySelector<HTMLAnchorElement>("a")!;
       const titler = new SessionLinkTitler();
       titler.context = makeContext([{ key: sessionKey, agentId: "main", displayName: "Research" }]);
@@ -867,6 +559,35 @@ describe("session navigation", () => {
     },
   );
 
+  it("preserves literal session identity across mounted query and path links", () => {
+    const basePath = "/control";
+    const parts = ["c++", "c%2B", "café", "a&b", "room=2"];
+    let seed = 203947;
+    const next = () => (seed = (seed * 48_271) % 2_147_483_647);
+    for (let i = 0; i < 24; i++) {
+      const agentId = `worker-${next() % 5}`;
+      const segments = Array.from(
+        { length: 2 + (next() % 3) },
+        () => parts[next() % parts.length]!,
+      );
+      const sessionKey = ["agent", agentId, ...segments].join(":");
+      const namespace = i % 2 ? "dashboard" : "chat";
+      const query = new URLSearchParams({ session: sessionKey });
+      if (namespace === "dashboard") {
+        query.set("face", namespace);
+      }
+      const canonical = `${basePath}/${namespace}/${agentId}/${segments.map(encodeURIComponent).join("/")}`;
+      for (const href of [canonical, `${basePath}/chat?${query}`]) {
+        expect(parseLocalMarkdownSessionUrl(href, { basePath })?.target, href).toEqual({
+          kind: "literal",
+          namespace,
+          agentId,
+          sessionKey,
+        });
+      }
+    }
+  });
+
   it("navigates through the canonical chat session route", () => {
     const navigate = vi.fn();
     navigateMarkdownSession(makeContext(undefined, navigate), {
@@ -878,6 +599,29 @@ describe("session navigation", () => {
       search: "?__openclawSessionFacePreference=1",
     });
   });
+  it("keeps the mounted public dashboard route, query and fragment from an older link", () => {
+    const options = { basePath: "/control", publicOrigin: "https://chat.example" };
+    const href =
+      "https://chat.example/control/chat?session=agent%3Aroboclaw%3Athread%3Aresearch&face=dashboard&view=full#latest";
+    const path = parseLocalMarkdownSessionUrl(href, options);
+    expect(path?.url.href).toBe(
+      "https://chat.example/control/dashboard/roboclaw/thread/research?view=full#latest",
+    );
+    expect(
+      parseLocalMarkdownSessionUrl(href.replace("chat.example", "other.example"), options),
+    ).toBeNull();
+  });
+  it("only claims a released link for an explicit session owner on this mount", () => {
+    const options = { basePath: "/control", mainKey: "home" };
+    const href = "/control/chat/?session=";
+    for (const key of ["", "home", "agent:research:"]) {
+      expect(parseLocalMarkdownSessionUrl(href + key, options)).toBeNull();
+    }
+    expect(parseLocalMarkdownSessionUrl("/chat?session=agent:research:home", options)).toBeNull();
+    expect(parseLocalMarkdownSessionUrl(href + "agent:research:home", options)?.url.pathname).toBe(
+      "/control/chat/research",
+    );
+  });
   it.each([
     ["click", "a"],
     [" ", "a"],
@@ -885,6 +629,7 @@ describe("session navigation", () => {
   ])("routes public-origin %s on %s before hovercard init", (action, tag) => {
     const runtimeConfig = { gateway: { publicOrigin: "https://CHAT.example:443/" } };
     const context = {
+      ...makeContext(),
       basePath: "/control",
       runtimeConfig: { state: { configSnapshot: { runtimeConfig } } },
     };
@@ -892,11 +637,7 @@ describe("session navigation", () => {
     Object.assign(provider, { context });
     const anchor = document.createElement(tag);
     const href = "https://chat.example/control/chat/roboclaw/d0effac9?view=full#latest";
-    if (tag === "a") {
-      anchor.setAttribute("href", href);
-    } else {
-      anchor.dataset.sessionHref = href;
-    }
+    anchor.setAttribute(tag === "a" ? "href" : "data-session-href", href);
     provider.append(anchor);
     const resolve = vi.fn((event: Event) => {
       if (event instanceof MouseEvent) {

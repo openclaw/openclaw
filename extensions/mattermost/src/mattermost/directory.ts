@@ -55,7 +55,7 @@ export async function listMattermostDirectoryGroups(
   if (!clients.length) {
     return [];
   }
-  const q = normalizeLowercaseStringOrEmpty(params.query);
+  const q = normalizeLowercaseStringOrEmpty(params.query).normalize("NFC");
   const seenIds = new Set<string>();
   const entries: ChannelDirectoryEntry[] = [];
 
@@ -73,8 +73,8 @@ export async function listMattermostDirectoryGroups(
           continue;
         }
         if (q) {
-          const name = normalizeLowercaseStringOrEmpty(ch.name);
-          const display = normalizeLowercaseStringOrEmpty(ch.display_name);
+          const name = normalizeLowercaseStringOrEmpty(ch.name).normalize("NFC");
+          const display = normalizeLowercaseStringOrEmpty(ch.display_name).normalize("NFC");
           if (!name.includes(q) && !display.includes(q)) {
             continue;
           }
@@ -85,7 +85,7 @@ export async function listMattermostDirectoryGroups(
           // only private `P` / group `G` map to `group`. Emitting a blanket
           // `group` here mislabels public channels, so a name-resolved public
           // channel would fork a phantom `group:<id>` session on outbound
-          // routing (#95646).
+          // routing.
           kind:
             resolveMattermostTrustedChatKind({ channelType: ch.type }) === "group"
               ? ("group" as const)

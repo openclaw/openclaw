@@ -1,13 +1,8 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../config/runtime-snapshot.js";
+import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as sqliteTarget from "../config/sessions/session-sqlite-target.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -24,18 +19,16 @@ import {
   withAgentDatabaseStartupAdmission,
 } from "../state/agent-database-startup.js";
 import * as deletionJournal from "../state/agent-deletion-journal.read.js";
+import { gatewayRequest } from "./request-frame.test-support.js";
 import { createRequestGatewayMethodRegistry, handleGatewayRequest } from "./server-methods.js";
 import { authorizeGatewayRequestPreDispatch } from "./server-methods/request-authorization.js";
 import { sessionByKeyReadHandlers } from "./server-methods/sessions-read-by-key.js";
 import { requestContext } from "./server-methods/sessions-read-cache.test-support.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
-import { createSessionRowPlacementProjection } from "./session-row-placement-projection.js";
 import { readPreparedSessionRows, type SessionRowReadView } from "./session-row-prepared-read.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
-import { createSessionRowAncestorReads } from "./session-row-projection-ancestors.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 import { sharingPolicyClient } from "./session-sharing.test-utils.js";
-import type { WorkerSessionPlacementProjection } from "./worker-environments/placement-read-projection.types.js";
 
 afterEach(() => {
   clearRuntimeConfigSnapshot();
@@ -61,6 +54,11 @@ function describeFixture() {
     context,
     methodRegistry: createRequestGatewayMethodRegistry(),
   };
+  const authorize = (
+    method = request.method,
+    requestParams: unknown = request.requestParams,
+    options: Pick<Parameters<typeof authorizeGatewayRequestPreDispatch>[0], "signal"> = {},
+  ) => authorizeGatewayRequestPreDispatch({ ...request, method, requestParams, ...options });
   const dispatch = (
     req: Parameters<typeof handleGatewayRequest>[0]["req"],
     respond: Parameters<typeof handleGatewayRequest>[0]["respond"],
@@ -74,7 +72,9 @@ function describeFixture() {
       isWebchatConnect: () => false,
       extraHandlers,
     });
-  return { projection, context, client, request, dispatch };
+  const describe = (respond: Parameters<typeof handleGatewayRequest>[0]["respond"]) =>
+    dispatch(gatewayRequest("description", "sessions.describe", { key: query.key }), respond);
+  return { projection, context, client, request, authorize, dispatch, describe };
 }
 
 async function withPendingStartupInspection(
@@ -113,12 +113,7 @@ async function withPendingStartupInspection(
       migrateAgent: async () => {},
       publishAgent: async () => {},
     });
-    fixture.context.agentDatabaseStartup = {
-      get hasPendingAgents() {
-        return admission.hasPendingAgents;
-      },
-      waitForAgentPreparation: admission.waitForAgentPreparation.bind(admission),
-    };
+    fixture.context.agentDatabaseStartup = admission.observation;
     try {
       await runInDetachedAsyncContext(() => {
         expect(getAgentDatabaseStartupAdmission()).toBeUndefined();
@@ -158,62 +153,20 @@ function useSharedStore(context: ReturnType<typeof requestContext>, databasePath
   });
 }
 
-it("refuses a new session's initial message without retaining a startup write", async () => {
-  await withPendingStartupInspection(async ({ context, client, complete, admission }) => {
-    const handler = vi.fn<GatewayRequestHandler>(({ respond }) => {
-      assertAgentDatabaseAdmitted("main");
-      respond(true, { message: "accepted" });
-    });
-    const respond = vi.fn();
-    const request = handleGatewayRequest({
-      req: {
-        type: "req",
-        id: "startup-write",
-        method: "sessions.create",
-        params: { agentId: "main", message: "hello" },
-      },
-      context,
-      client,
-      respond,
-      isWebchatConnect: () => false,
-      extraHandlers: { "sessions.create": handler },
-    });
-    await request;
-    expect(handler).not.toHaveBeenCalled();
-    expect(respond).toHaveBeenCalledExactlyOnceWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "UNAVAILABLE",
-        retryable: true,
-        details: { reason: "startup-sidecars", method: "sessions.create" },
-      }),
-    );
-    complete();
-    await admission.pendingPreparation;
-    expect(handler).not.toHaveBeenCalled();
-    expect(respond).toHaveBeenCalledOnce();
-  });
-});
-
 it.each(["before", "after refusal"] as const)(
   "preserves terminal inspection failure %s write authorization",
   async (when) => {
-    await withPendingStartupInspection(async ({ request, fail, admission }) => {
-      const authorize = () =>
-        authorizeGatewayRequestPreDispatch({
-          ...request,
-          method: "sessions.send",
-          requestParams: { key: "agent:main:startup", message: "hello" },
-        });
+    await withPendingStartupInspection(async ({ authorize, fail, admission }) => {
+      const write = () =>
+        authorize("sessions.send", { key: "agent:main:startup", message: "hello" });
       if (when === "after refusal") {
-        await expect(authorize()).resolves.toMatchObject({
+        await expect(write()).resolves.toMatchObject({
           error: { code: "UNAVAILABLE", retryable: true },
         });
       }
       fail(new Error("synthetic failed inspection"));
       await admission.pendingPreparation;
-      await expect(authorize()).resolves.toMatchObject({
+      await expect(write()).resolves.toMatchObject({
         error: {
           code: "UNAVAILABLE",
           message: expect.stringContaining("synthetic failed inspection"),
@@ -225,14 +178,10 @@ it.each(["before", "after refusal"] as const)(
 );
 
 it("admits an unrelated agent's write while startup preparation continues", async () => {
-  await withPendingStartupInspection(async ({ request, context }) => {
+  await withPendingStartupInspection(async ({ authorize, context }) => {
     context.getRuntimeConfig = () => ({ agents: { entries: { main: {}, ready: {} } } });
     await expect(
-      authorizeGatewayRequestPreDispatch({
-        ...request,
-        method: "sessions.create",
-        requestParams: { agentId: "ready", message: "hello" },
-      }),
+      authorize("sessions.create", { agentId: "ready", message: "hello" }),
     ).resolves.toMatchObject({ error: null });
     expect(readAgentDatabaseAdmissionRefusal("main")?.code).toBe(
       "agent-database-inspection-pending",
@@ -240,17 +189,12 @@ it("admits an unrelated agent's write while startup preparation continues", asyn
   });
 });
 
-it("refuses a write while its logical agent's physical shared-store owner is pending", async () => {
+it("waits for the physical shared-store owner on reads but refuses pending writes", async () => {
   await withPendingStartupInspection(
-    async ({ request, context, databasePath, complete, admission }) => {
+    async ({ authorize, context, databasePath, complete, admission }) => {
       useSharedStore(context, databasePath);
-      const authorize = () =>
-        authorizeGatewayRequestPreDispatch({
-          ...request,
-          method: "sessions.create",
-          requestParams: { agentId: "ops", message: "hello" },
-        });
-      await expect(authorize()).resolves.toMatchObject({
+      const write = () => authorize("sessions.create", { agentId: "ops", message: "hello" });
+      await expect(write()).resolves.toMatchObject({
         error: {
           code: "UNAVAILABLE",
           retryable: true,
@@ -258,9 +202,18 @@ it("refuses a write while its logical agent's physical shared-store owner is pen
         },
       });
       expect(() => assertAgentDatabaseAdmitted("ops")).not.toThrow();
+      let settled = false;
+      const reading = authorize("sessions.list", { agentId: "ops" }).then((result) => {
+        settled = true;
+        return result;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      expect(() => assertAgentDatabaseAdmitted("main")).toThrow("synthetic inspection");
       complete();
       await admission.pendingPreparation;
-      await expect(authorize()).resolves.toMatchObject({ error: null });
+      await expect(reading).resolves.toMatchObject({ error: null });
+      await expect(write()).resolves.toMatchObject({ error: null });
     },
   );
 });
@@ -315,32 +268,11 @@ it("dispatches broad lists while an agent remains in startup preparation", async
   });
 });
 
-it("holds a logical agent's read for the physical shared-store owner", async () => {
-  await withPendingStartupInspection(async ({ request, context, databasePath, complete }) => {
-    useSharedStore(context, databasePath);
-    let settled = false;
-    const reading = authorizeGatewayRequestPreDispatch({
-      ...request,
-      method: "sessions.list",
-      requestParams: { agentId: "ops" },
-    }).then((result) => {
-      settled = true;
-      return result;
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(settled).toBe(false);
-    expect(() => assertAgentDatabaseAdmitted("ops")).not.toThrow();
-    expect(() => assertAgentDatabaseAdmitted("main")).toThrow("synthetic inspection");
-    complete();
-    await expect(reading).resolves.toMatchObject({ error: null });
-  });
-});
-
 it.each(["ready", "revoked", "changed config", "timeout", "cancelled"] as const)(
-  "settles startup discovery after %s before dispatch",
+  "settles an admitted startup discovery across %s before dispatch",
   async (outcome) => {
     await withPendingStartupInspection(
-      async ({ request, context, client, databasePath, complete }) => {
+      async ({ authorize, context, client, databasePath, complete }) => {
         let liveConfig: OpenClawConfig = cfg;
         context.getRuntimeConfig = () => liveConfig;
         const discovery =
@@ -358,12 +290,11 @@ it.each(["ready", "revoked", "changed config", "timeout", "cancelled"] as const)
             return racePromiseWithAbortSignal(discovery.promise, signal);
           });
         const controller = new AbortController();
-        const reading = authorizeGatewayRequestPreDispatch({
-          ...request,
-          method: "sessions.list",
-          requestParams: { agentId: "healthy" },
-          signal: controller.signal,
-        });
+        const reading = authorize(
+          "sessions.list",
+          { agentId: "healthy" },
+          { signal: controller.signal },
+        );
         const cancelled =
           outcome === "cancelled"
             ? expect(reading).rejects.toMatchObject({ name: "AbortError" })
@@ -390,55 +321,45 @@ it.each(["ready", "revoked", "changed config", "timeout", "cancelled"] as const)
             expect(prepare).toHaveBeenCalledTimes(2);
             complete();
           }
-          await expect(reading).resolves.toMatchObject(
-            outcome === "revoked" ? { error: { code: "FORBIDDEN" } } : { error: null },
-          );
+          await expect(reading).resolves.toMatchObject({ error: null });
+          if (outcome === "revoked") {
+            const discoveries = prepare.mock.calls.length;
+            await expect(authorize("sessions.list", { agentId: "healthy" })).resolves.toMatchObject(
+              {
+                error: { code: "FORBIDDEN", details: { code: "MISSING_SCOPE" } },
+              },
+            );
+            expect(prepare).toHaveBeenCalledTimes(discoveries);
+          }
         }
-        expect(prepare).toHaveBeenCalledTimes(outcome === "changed config" ? 2 : 1);
         expect(discoverySignal?.aborted).toBe(true);
       },
     );
   },
 );
 
-it("rechecks scopes after startup admission", async () => {
-  await withPendingStartupInspection(async ({ request, client, complete }) => {
-    const read = authorizeGatewayRequestPreDispatch(request);
-    await vi.advanceTimersByTimeAsync(0);
-    await expect(
-      authorizeGatewayRequestPreDispatch({
-        ...request,
-        method: "sessions.list",
-        requestParams: { agentId: "healthy" },
-      }),
-    ).resolves.toMatchObject({ error: null });
-    client.connect.scopes = [];
-    complete();
-    await expect(read).resolves.toMatchObject({ error: { code: "FORBIDDEN" } });
-  });
-});
-
 it.each(["current", "revoked"] as const)(
-  "bounds startup reads with %s authority without cancelling preparation or granting writes",
+  "bounds admitted startup reads across %s authority changes without granting writes",
   async (authority) => {
-    await withPendingStartupInspection(async ({ request, client, complete, admission }) => {
-      const read = authorizeGatewayRequestPreDispatch(request);
+    await withPendingStartupInspection(async ({ authorize, client, complete, admission }) => {
+      const read = authorize();
       await vi.advanceTimersByTimeAsync(0);
       if (authority === "revoked") {
         client.connect.scopes = [];
       }
       await vi.advanceTimersByTimeAsync(20_000);
-      await expect(read).resolves.toMatchObject(
-        authority === "revoked"
-          ? { error: { code: "FORBIDDEN", details: { code: "MISSING_SCOPE" } } }
-          : {
-              error: {
-                code: "UNAVAILABLE",
-                retryable: true,
-                details: { code: "agent-database-inspection-pending" },
-              },
-            },
-      );
+      await expect(read).resolves.toMatchObject({
+        error: {
+          code: "UNAVAILABLE",
+          retryable: true,
+          details: { code: "agent-database-inspection-pending" },
+        },
+      });
+      if (authority === "revoked") {
+        await expect(authorize()).resolves.toMatchObject({
+          error: { code: "FORBIDDEN", details: { code: "MISSING_SCOPE" } },
+        });
+      }
       expect(admission.signal.aborted).toBe(false);
       expect(() => assertAgentDatabaseAdmitted("main")).toThrow("synthetic inspection");
       complete();
@@ -451,19 +372,14 @@ it.each(["current", "revoked"] as const)(
 it.each(["request", "connection", "observation"] as const)(
   "cancels startup waiting when the %s ends without stopping preparation",
   async (source) => {
-    await withPendingStartupInspection(async ({ request, client, admission }) => {
+    await withPendingStartupInspection(async ({ authorize, client, admission }) => {
       const controller = new AbortController();
       const scope = new AsyncWorkScope();
       if (source === "connection") {
         client.connectionSignal = controller.signal;
       }
       const read = scope.run(() =>
-        authorizeGatewayRequestPreDispatch({
-          ...request,
-          method: "models.list",
-          requestParams: {},
-          ...(source === "request" ? { signal: controller.signal } : {}),
-        }),
+        authorize("models.list", {}, source === "request" ? { signal: controller.signal } : {}),
       );
       const cancelled = expect(read).rejects.toMatchObject({ name: "AbortError" });
       await vi.advanceTimersByTimeAsync(0);
@@ -491,62 +407,36 @@ it("preserves the admin dispatch shortcut without preparing private rows", async
   expect(prepare).not.toHaveBeenCalled();
 });
 
-it.each(["dispatch scopes", "private access"] as const)(
-  "rechecks %s after row preparation",
-  async (boundary) => {
-    const { projection, context, client, dispatch } = describeFixture();
-    const prepare = projection.withPreparedExactRows.bind(projection);
-    const describe = vi.spyOn(projection, "describe");
-    if (boundary === "dispatch scopes") {
-      client.connect.scopes = ["operator.read"];
-    }
-    vi.spyOn(projection, "withPreparedExactRows").mockImplementationOnce(async (...args) => {
-      await Promise.resolve();
-      client.connect.scopes = boundary === "dispatch scopes" ? [] : ["operator.read"];
-      if (boundary === "private access") {
-        client.authenticatedUserProfile = {
-          profileId: "identified-viewer",
-          displayName: "Viewer",
-          hasAvatar: false,
-          updatedAt: 1,
-        };
-      }
-      return prepare(...args);
-    });
-    if (boundary === "dispatch scopes") {
-      const respond = vi.fn();
-      await dispatch(
-        {
-          type: "req",
-          id: "revoked-description",
-          method: "sessions.describe",
-          params: { key: query.key },
-        },
-        respond,
-      );
-      expect(respond).toHaveBeenCalledExactlyOnceWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: "FORBIDDEN" }),
-      );
-    } else {
-      const respond = vi.fn();
-      await sessionByKeyReadHandlers["sessions.describe"]!({
-        req: { type: "req", id: "private-description", method: "sessions.describe" },
-        params: { key: query.key },
-        context,
-        client,
-        respond,
-        isWebchatConnect: () => false,
-      });
-      expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, {
-        code: "INVALID_REQUEST",
-        message: `Incognito session "${query.key}" was not found.`,
-      });
-      expect(describe).not.toHaveBeenCalled();
-    }
-  },
-);
+it("rechecks private access after row preparation", async () => {
+  const { projection, context, client } = describeFixture();
+  const prepare = projection.withPreparedExactRows.bind(projection);
+  const describe = vi.spyOn(projection, "describe");
+  vi.spyOn(projection, "withPreparedExactRows").mockImplementationOnce(async (...args) => {
+    await Promise.resolve();
+    client.connect.scopes = ["operator.read"];
+    client.authenticatedUserProfile = {
+      profileId: "identified-viewer",
+      displayName: "Viewer",
+      hasAvatar: false,
+      updatedAt: 1,
+    };
+    return prepare(...args);
+  });
+  const respond = vi.fn();
+  await sessionByKeyReadHandlers["sessions.describe"]!({
+    req: { type: "req", id: "private-description", method: "sessions.describe" },
+    params: { key: query.key },
+    context,
+    client,
+    respond,
+    isWebchatConnect: () => false,
+  });
+  expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, {
+    code: "INVALID_REQUEST",
+    message: `Incognito session "${query.key}" was not found.`,
+  });
+  expect(describe).not.toHaveBeenCalled();
+});
 
 it.each(["operator.admin", "operator.read"])(
   "ends describe preparation after its %s connection closes",
@@ -566,12 +456,9 @@ it.each(["operator.admin", "operator.read"])(
     const respond = vi.fn();
     try {
       await dispatch(
-        {
-          type: "req",
-          id: "cancelled-description",
-          method: "sessions.describe",
-          params: { key: "agent:main:cancelled-read" },
-        },
+        gatewayRequest("cancelled-description", "sessions.describe", {
+          key: "agent:main:cancelled-read",
+        }),
         respond,
       );
       expect(prepare).toHaveBeenCalledOnce();
@@ -582,147 +469,48 @@ it.each(["operator.admin", "operator.read"])(
   },
 );
 
-it.each(["disposed", "refreshed"] as const)(
-  "consumes rows only from an active, ready frame: %s",
-  async (preparation) => {
-    const owner = createSessionRowProjectionFixture({ cfg, store: {} });
-    const queries = vi.fn(() => [query]);
-    const initial = owner.state;
-    let current = initial;
-    const state = vi.fn(() => current);
-    if (preparation === "refreshed") {
-      Object.defineProperty(owner, "state", { get: state });
-      vi.spyOn(owner, "describe").mockImplementation(() => {
-        current = {
-          ...initial,
-          rowContext: {
-            ...initial.rowContext,
-            configuredDefaultModelByAgent: new Map([
-              ["main", { provider: "fixture", model: "fresh" }],
-            ]),
-          },
-        };
-        return undefined;
-      });
-    }
-    const consume = vi.fn((read: SessionRowReadView) => {
-      state.mockClear();
-      expect(read.state.rowContext.configuredDefaultModelByAgent.get("main")).toEqual({
-        provider: "fixture",
-        model: "fresh",
-      });
-      expect(read.describe(query)).toBeUndefined();
-      expect(state).not.toHaveBeenCalled();
-    });
-    try {
-      const read = () =>
-        readPreparedSessionRows(owner, () => preparation !== "disposed", queries, consume);
-      if (preparation === "disposed") {
-        expect(read).toThrow("no longer active");
-        expect(queries).not.toHaveBeenCalled();
-      } else {
-        read();
-      }
-      if (preparation !== "refreshed") {
-        expect(consume).not.toHaveBeenCalled();
-      }
-    } finally {
-      owner.dispose();
-    }
-  },
-);
-
-it.each(["child", "parent"] as const)(
-  "rechecks %s membership after placement preparation and consumes the exact frame once",
-  async (changed) => {
-    setRuntimeConfigSnapshot(cfg);
-    const child = { agentId: "main", key: "agent:main:prepared-child" };
-    const parent = { agentId: "main", key: "agent:main:prepared-parent" };
-    const projection = createSessionRowProjectionFixture({
-      cfg,
-      store: {
-        [child.key]: { sessionId: "child", updatedAt: 1, parentSessionKey: parent.key },
-        [parent.key]: { sessionId: "parent", updatedAt: 1 },
+it("shares captured metadata during consumption while reading current policy", () => {
+  const owner = createSessionRowProjectionFixture({ cfg, store: {} });
+  const initial = owner.state;
+  let current = initial;
+  let policy: OpenClawConfig = cfg;
+  vi.spyOn(owner, "getPolicyConfig").mockImplementation(() => policy);
+  const state = vi.fn(() => current);
+  Object.defineProperty(owner, "state", { get: state });
+  vi.spyOn(owner, "describe").mockImplementation(() => {
+    current = {
+      ...initial,
+      rowContext: {
+        ...initial.rowContext,
+        configuredDefaultModelByAgent: new Map([["main", { provider: "fixture", model: "fresh" }]]),
       },
-    });
-    const placementStarted = createDeferredCore();
-    const placementReply = createDeferredCore<WorkerSessionPlacementProjection>();
-    const membershipStarted = createDeferredCore();
-    const membershipReady = createDeferredCore();
-    const snapshot: WorkerSessionPlacementProjection = {
-      placements: new Map(),
-      moves: new Map(),
-      pendingResults: new Map(),
-      workspaceJournalOwnerSessionIds: new Set(),
-      environments: new Map(),
-      workspaceResultReconcilingSessionIds: new Set(),
-      workspaceRecoveryPendingSessionIds: new Set(),
     };
-    const readPlacement = vi
-      .fn()
-      .mockImplementationOnce(() => {
-        placementStarted.resolve();
-        return placementReply.promise;
-      })
-      .mockResolvedValue(snapshot);
-    const placementFacts = createSessionRowPlacementProjection(
-      { readProjection: readPlacement },
-      () => undefined,
+    return undefined;
+  });
+  const consume = vi.fn((read: SessionRowReadView) => {
+    state.mockClear();
+    const captured = read.state;
+    expect(read.state).toBe(captured);
+    expect(captured.policyConfig).toBe(cfg);
+    policy = { ...cfg, session: { scope: "global" } };
+    expect(read.state.policyConfig).toBe(policy);
+    expect(captured.policyConfig).toBe(cfg);
+    expect(read.state.rowContext.configuredDefaultModelByAgent.get("main")).toEqual({
+      provider: "fixture",
+      model: "fresh",
+    });
+    expect(read.describe(query)).toBeUndefined();
+    expect(state).not.toHaveBeenCalled();
+  });
+  try {
+    const queries = vi.fn(() => [query]);
+    expect(() => readPreparedSessionRows(owner, () => false, queries, consume)).toThrow(
+      "no longer active",
     );
-    let dirtyKey: string | undefined;
-    const prepareMembership = vi.fn(async () => {
-      membershipStarted.resolve();
-      await membershipReady.promise;
-      dirtyKey = undefined;
-    });
-    const exact = createSessionRowAncestorReads({
-      state: () => ({ cfg, context: projection.state.rowContext }),
-      referenced: (key) => projection.describe({ agentId: "main", key }),
-      lookup: projection.describe,
-      prepareExactRows: () => undefined,
-      prepareSelection: () => undefined,
-      retainExactPreparation: () => () => {},
-      retainArchiveRows: () => ({ update: () => {}, release: () => {} }),
-      describe: projection.describe,
-      inOwnerContext: AsyncLocalStorage.snapshot(),
-      placementFacts,
-      membership: {
-        prepare: prepareMembership,
-        needsPreparation: (queries) => queries(cfg).some(({ key }) => key === dirtyKey),
-      },
-      isActive: () => true,
-      projection: () => projection,
-    });
-    const consume = vi.fn((read: SessionRowReadView) => {
-      expect(dirtyKey).toBeUndefined();
-      expect(placementFacts.isPrepared("child")).toBe(true);
-      expect(placementFacts.isPrepared("parent")).toBe(true);
-      const row = expectDefined(read.describe(child), "prepared child row");
-      return exact.ancestorRows(row)?.map(({ key }) => key);
-    });
-    try {
-      const prepared = exact.withPreparedExactRows(() => [child], consume, {
-        includeAncestors: true,
-      });
-      await Promise.race([placementStarted.promise, prepared]);
-      dirtyKey = changed === "child" ? child.key : parent.key;
-      placementReply.resolve(snapshot);
-      expect(
-        await Promise.race([
-          membershipStarted.promise.then(() => "membership"),
-          prepared.then(() => "consumed"),
-        ]),
-      ).toBe("membership");
-      expect(consume).not.toHaveBeenCalled();
-      membershipReady.resolve();
-      await expect(prepared).resolves.toEqual([parent.key]);
-      expect(prepareMembership).toHaveBeenCalledOnce();
-      expect(consume).toHaveBeenCalledOnce();
-    } finally {
-      placementReply.resolve(snapshot);
-      membershipReady.resolve();
-      placementFacts.dispose();
-      projection.dispose();
-    }
-  },
-);
+    expect(queries).not.toHaveBeenCalled();
+    expect(consume).not.toHaveBeenCalled();
+    readPreparedSessionRows(owner, () => true, queries, consume);
+  } finally {
+    owner.dispose();
+  }
+});

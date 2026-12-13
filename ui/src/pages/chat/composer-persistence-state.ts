@@ -18,6 +18,7 @@ import {
 } from "../../lib/chat/outbox-store.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import type { DurableChatComposerSnapshot } from "./durable-composer-persistence.ts";
+import type { ChatDraftWithRecall } from "./input-history.ts";
 
 export type ChatComposerPersistStatus = "persisted" | "conflict" | "storage-failed";
 
@@ -26,15 +27,11 @@ export type ChatComposerPersistResult =
   | { status: "conflict" }
   | ({ status: "storage-failed" } & ChatComposerDraftRetry);
 
-export type StoredChatQueueReplacement = {
-  id: string;
-  expected: ChatQueueItem;
-};
-
 export type ChatComposerDraftRevisionState = ReturnType<typeof readDraftRevisionState>;
 
 export type StoredChatComposerSnapshot = {
   draft: string;
+  attachmentVersion?: string;
   mentions?: readonly HumanMention[];
   goalMode?: ChatGoalDraftMode;
   replyTarget?: ChatReplyTarget;
@@ -54,19 +51,18 @@ export type ChatComposerPersistOptions = {
   replyTarget?: ChatReplyTarget | null;
   draftRevision?: number;
   expectedDraftRevision?: number;
+  attachmentVersion?: string;
 };
 
-export type ChatComposerPersistenceState = ChatComposerScope & {
-  sessionKey: string;
-  chatMessage: string;
-  chatMentions?: readonly HumanMention[];
-  chatGoalDraftMode?: ChatGoalDraftMode | null;
-  chatReplyTarget?: ChatReplyTarget | null;
-  chatAttachments?: ChatAttachment[];
-  chatQueue: ChatQueueItem[];
-  lastError?: string | null;
-  chatError?: string | null;
-};
+export type ChatComposerPersistenceState = ChatComposerScope &
+  ChatDraftWithRecall & {
+    chatGoalDraftMode?: ChatGoalDraftMode | null;
+    chatReplyTarget?: ChatReplyTarget | null;
+    chatAttachments?: ChatAttachment[];
+    chatQueue: ChatQueueItem[];
+    lastError?: string | null;
+    chatError?: string | null;
+  };
 
 export type DurableChatComposerPersistenceState = ChatComposerPersistenceState & {
   selectedChatSessionIncognito: boolean;

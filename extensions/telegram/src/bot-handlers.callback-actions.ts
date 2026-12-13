@@ -79,12 +79,13 @@ export function createTelegramCallbackMessageActions(params: {
     } catch (editErr) {
       const errStr = String(editErr);
       if (errStr.includes("no text in the message")) {
+        // Preserve the original controls if Telegram rejects their replacement.
+        await replyToCallbackChat(text, editParams);
         try {
           await deleteCallbackMessage();
         } catch {
           await editCallbackButtons([]).catch(() => {});
         }
-        await replyToCallbackChat(text, editParams);
       } else if (!errStr.includes("message is not modified")) {
         throw editErr;
       }
@@ -148,20 +149,27 @@ export async function sendTelegramQuestionFeedback(params: {
 export async function handleTelegramQuestionCallback(params: {
   callback: TelegramQuestionCallback;
   cfg: ResolveQuestionParams["cfg"];
+  accountId: string;
   senderId: string;
   feedback: (text: string, mode: QuestionFeedbackMode) => Promise<unknown>;
-  resolveQuestion?: typeof questionGatewayRuntime.resolveOption;
 }): Promise<void> {
   try {
-    const result = await (params.resolveQuestion ?? questionGatewayRuntime.resolveOption)({
+    const result = await questionGatewayRuntime.resolveOption({
       cfg: params.cfg,
       questionId: params.callback.questionId,
       ...(params.callback.intent === "custom-input"
         ? { customInput: true }
         : { optionIndex: params.callback.optionIndex }),
-      senderId: params.senderId,
+      version: 2,
+      caller: { channelId: "telegram", accountId: params.accountId, senderId: params.senderId },
       clientDisplayName: "Telegram question",
     });
+    if (result.status === "denied") {
+      await params
+        .feedback("Only the person who started this turn can answer this question.", "retry")
+        .catch(() => {});
+      return;
+    }
     if (params.callback.intent === "custom-input") {
       const terminal = result.status === "already-terminal";
       await params.feedback(

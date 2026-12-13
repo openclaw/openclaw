@@ -16,14 +16,45 @@ reports that Doctor finished with plugin load errors. When an updater invokes
 Doctor, the same failures remain recorded warnings so an otherwise safe update
 can continue; rerun Doctor after resolving the reported cause.
 
+`--fix` (alias `--repair`) and `--yes` authorize safe migrations with closed or
+piped stdin, including with `--non-interactive`; a PTY is not required. Ambiguous
+ownership changes still need an operator decision. If config cannot be parsed or
+the database target cannot be resolved, Doctor exits `2` and names the blocker;
+no state migrations ran. Invalid config or required migrations left deferred at
+final validation exit `1`, with the rejected paths and next steps. A successful
+run with no pending work can still exit `0`.
+
 The CLI drains its shared-state database workers before exiting. Scripted callers
 must still check the process exit status: `Doctor complete.` records completion
 of the checks, but a subsequent crash remains a failed candidate-Doctor step
 during an update.
 
+Doctor checks every configured agent. Plugin metadata retained between workspace
+checks is bounded, so adding agents does not retain a full plugin inventory per agent.
+
+Healthy transcript history does not require stopping the Gateway just to record
+historical migration completion. Doctor defers that bookkeeping while any agent
+database is in use. History that actually needs repair still requires exclusive
+maintenance custody.
+
 SIGINT and SIGTERM cancel Doctor's preparation before it stops a Gateway or
 starts repairs. If repair already owns state, Doctor settles its admitted work
-and restores any service it stopped before exiting.
+and restores any service it stopped before exiting. Startup cancellation also
+aborts package-file reads and stops and joins prerequisite subprocesses. Doctor
+closes its owned resources, records the signal exit status, and lets Node exit
+naturally so V8 can finish worker cleanup safely.
+
+If a command-owned handle nobody closed keeps Doctor or `openclaw update repair`
+alive after its work has settled, stderr names the active resources 10 seconds
+later and, on Linux and macOS, the process ends with `SIGTERM` (exit status 143).
+That line means the command's work finished; include it in any bug report. On
+Windows the line is reported and the process keeps waiting.
+
+Before maintenance begins, package-root discovery, source-config loading, and
+Tailscale prerequisite inspection each have a 60-second asynchronous wait limit.
+A timeout names the phase and recommends `OPENCLAW_DEBUG=1 openclaw doctor --lint`
+and a Node diagnostic report. These limits cannot interrupt synchronous native I/O;
+capture a report on the affected host when the event loop itself is blocked.
 
 If a native SQLite snapshot request fails, Doctor exits with an error even when
 an optional check defers its work. Resolve the reported snapshot or filesystem
@@ -45,6 +76,8 @@ Doctor supports these postures:
 Use `openclaw doctor --json` when an operator or script wants the advisory Doctor report as JSON. It exits successfully after producing a report; inspect `ok` and `findings` for health state. Use explicit `openclaw doctor --lint --json` when CI should exit nonzero for findings at the selected severity threshold. Prefer `--fix` when a human operator wants Doctor to edit config or state.
 
 For read-only diagnosis, use `--lint` or bare `--json`. Ordinary `doctor`, including `doctor --non-interactive`, can copy legacy config and migrate state even without `--fix`. `--non-interactive` suppresses prompts, not writes.
+
+While an interactive Doctor question is waiting for your answer, Doctor pauses phase progress messages so the question and choices stay visible. Independent checks can continue; a repair that needs your consent still waits.
 
 Interactive `doctor` first checks shared schema compatibility and can offer a
 source update. If the update does not take over, Doctor checks all database
@@ -85,7 +118,14 @@ manual allowlist rules unchanged. Rerun affected workflows and choose
 Explicit repair stops the matching managed Gateway and checks Gateway, state,
 and agent-database ownership before taking read-only schema snapshots. It
 excludes other processes during repair, then restarts the same service once
-and verifies readiness. Policy refresh preserves the installed launcher and
+and verifies readiness. Doctor prints why it stopped the Gateway and, after the
+verified restart, how long it was stopped. While restoring the service, Doctor
+rechecks update admission at each restoration step, before each service-manager
+operation that changes the service (definition install, start or restart) and,
+on systemd, right before each start or restart command. It no longer rereads
+the update ledger at every read-only service-manager query; the service
+operation lock Doctor holds keeps other updaters from controlling the service
+meanwhile. Policy refresh preserves the installed launcher and
 environment. Separately, [eligible installation drift](/cli/doctor/recovery#gateway-service-recovery)
 in a previously running service is reconciled through the native installer.
 Automatic installation refresh covers installation-only drift; other operator
@@ -146,8 +186,34 @@ including profiles that were offline during the update. Preparation keeps existi
 identities and pairing tokens and captures a backup before retiring their old storage.
 Native clients can invoke the same operation with
 `openclaw doctor --client-credentials --repair --non-interactive`. This command only
-prepares the selected root's client credentials and required source schema. It does not
-run health checks or control services. Add `--json` for a completion report.
+prepares the selected root's client credentials, required source schema, and pending
+local service-runtime intent migration. Runtime pins retain their exact stored values;
+conflicting migration inputs stop preparation before the native app can select an old
+Gateway runtime against newer state. It does not run health checks or control
+services. Add `--json` for a completion report. The macOS app uses the
+`--client-credentials macos-identity` form only for a separate versioned SQLite
+identity source: it verifies shared-state ownership and migrates local credentials
+without selecting a remote database or preparing Gateway service pins.
+
+If a replacement host retains PostgreSQL state but loses `client/credentials.sqlite`,
+restore the matching credential backup when available. Without a backup, run:
+
+```bash
+openclaw doctor --fix
+```
+
+Doctor reports the missing local credentials and asks before creating new identities.
+Clients on this host get new identities and must re-pair. Paired remote devices
+keep working; their pairing records stay in PostgreSQL. Retained legacy identity
+and token JSON files remain retired. To accept the repair without prompting, use
+`openclaw doctor --fix --yes` (or `--repair --yes`). `--non-interactive` without
+`--yes` does not rebind identities; it reports `openclaw doctor --fix --yes` as the
+next step because this identity change is not a safe migration.
+
+Ordinary startup never rebinds automatically and points to `openclaw doctor --fix`.
+This repair applies only to an entirely absent local credential store with
+PostgreSQL state. It does not replace a present store or change SQLite recovery;
+mismatched, incomplete, unsafe, and corrupt local stores keep their existing refusals.
 
 Migration checks default to whole-database `quick_check`, full integrity checks
 for tables the migration rewrites or re-indexes, and foreign-key checks. Add
@@ -159,15 +225,19 @@ openclaw doctor --fix --full-integrity-check
 
 The default can miss an index/table mismatch in an untouched table. Explicit
 verification, recovery, and compaction keep their existing checks. See
-[migration integrity checks](/install/updating#migration-integrity-checks) for
+[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks) for
 the coverage and installed-updater boundary.
 
-Update-time Doctor runs startup-required repairs before optional inspections.
-When the installed updater supports post-restart inspections, Doctor moves
+Native release updates settle at Gateway readiness without running a post-activation
+Doctor subprocess. Run `openclaw doctor --lint` to inspect the running install.
+
+Legacy update-time Doctor runs startup-required repairs before optional inspections.
+When the installed legacy updater supports post-restart inspections, Doctor moves
 lint-backed, inspection-only checks out of the stopped Gateway window. The
 updater runs them after restart and saves their findings in the
-`post-activation doctor inspections` result step. Findings or an incomplete
-inspection remain advisory and do not fail an otherwise successful update.
+`post-activation doctor inspections` result step. Planned deferrals are progress,
+not warning findings. Findings or an incomplete inspection remain advisory and
+do not fail an otherwise successful update.
 Repairs, migrations, readiness gates, and checks without equivalent lint
 coverage keep their existing ordering. Older installed updaters keep the
 inspections in their original Doctor pass.
@@ -295,9 +365,10 @@ openclaw channels status --probe
 | `--no-workspace-suggestions`    | Disable workspace memory/search suggestions.                                                                                                                                                                                                          |
 | `--yes`                         | Accept defaults and enter repair maintenance without prompting.                                                                                                                                                                                       |
 | `--repair` / `--fix`            | Apply recommended repairs while coordinating maintenance with the matching managed Gateway (`--fix` is an alias). Refresh outdated Linux policy and reconcile eligible running-service installation drift; preserve stopped launchers and stop state. |
+| `--replace-model <json>`        | With `--fix` or `--repair`, explicitly replace a retiring Daybreak alias with a specific OpenAI model and Access program. Repeat for both aliases; see below.                                                                                         |
 | `--force`                       | Allow aggressive repair choices. Alone, remains guided; with `--fix`, `--repair`, or `--yes`, uses the same policy-refresh and installation-drift rules.                                                                                              |
 | `--non-interactive`             | Run without prompts; safe automatic migrations still apply. Combine with `--fix`, `--repair`, or `--yes` to enter repair maintenance.                                                                                                                 |
-| `--client-credentials`          | Prepare only client credentials and their required source schema. Requires `--repair` or `--fix` with `--non-interactive`; optionally accepts `--json`.                                                                                               |
+| `--client-credentials`          | Prepare client credentials, their required source schema, and pending local service-runtime intent migration. Requires `--repair` or `--fix` with `--non-interactive`; optionally accepts `--json`.                                                   |
 | `--generate-gateway-token`      | Generate and configure a gateway token.                                                                                                                                                                                                               |
 | `--allow-exec`                  | Allow doctor to execute configured `exec` SecretRefs while verifying secrets.                                                                                                                                                                         |
 | `--deep`                        | Scan system services for extra gateway installs; report recent Gateway supervisor restart handoffs.                                                                                                                                                   |
@@ -349,7 +420,9 @@ improvements**; refresh them before expiration to avoid an interruption. After
 an accepted OAuth refresh, Doctor reports the remaining credential state rather
 than the pre-refresh warning. Normal Doctor combines identical credential findings
 across checked stores and names stores only when the finding affects a subset.
-Read-only JSON and lint reports retain each store's path. See [OAuth](/concepts/oauth).
+On PostgreSQL, `doctor --repair` checks agent-local credentials even when no
+`auth.order` is configured. Read-only JSON and lint reports retain each store's
+path. See [OAuth](/concepts/oauth).
 
 Browser findings distinguish missing executables, launch prerequisites, and
 unsupported Chrome versions from optional setup. Healthy browser and manual
@@ -363,6 +436,18 @@ may request browser profile access. See [browser setup](/tools/browser/setup) an
 [browser troubleshooting](/tools/browser/troubleshooting).
 
 ### Auth migration recovery
+
+Doctor leaves a `models.json` key untouched instead of importing it when the
+shared auth store already provides an effective profile for that provider. The
+warning names the provider and shared profile. This preserves read-through auth
+without creating an agent-local credential that takes precedence over it.
+
+If an existing agent-local `<provider>:models-json` profile takes precedence over
+shared auth, Doctor preserves both credentials and reports the exact
+`openclaw models auth logout <profile-id> --agent <agent-id> --yes` command. Confirm
+the shared account is the one you want before running it. A profile name alone
+does not prove Doctor created the credential, so Doctor does not remove it
+automatically.
 
 Auth imports retain their original warning receipts and recovery copies. The
 final summary distinguishes the remaining work:
@@ -390,3 +475,45 @@ current account before retrying migration. Do not overwrite a current account
 or delete recovery data merely to clear a notice. For unavailable credentials,
 use the configured provider's `openclaw models auth login --provider <provider-id>`
 flow. Pre-June `oauth.json` requires the documented [2026.9.5 bridge upgrade](/install/updating#upgrading-very-old-versions).
+
+## Daybreak alias migration
+
+The Blue/Red aliases retire on October 28, 2026. Doctor does not infer their
+successors. First check the specific model IDs and Access programs approved for
+your account, then inventory the references:
+
+```bash
+openclaw doctor --lint --only openai/daybreak-alias-retirement
+```
+
+Use a JSON mapping with `--fix --replace-model`. For example, **only if your
+account supports this model and Blue Access**:
+
+```bash
+openclaw doctor --fix --replace-model '{"from":"openai/gpt-daybreak-blue-latest","to":"openai/gpt-6.1-sol","accessProgram":"daybreak_blue"}'
+```
+
+Repeat `--replace-model` for Red if needed. Both references must use the
+`openai/` provider; the source must be a retiring Blue/Red alias, and the
+target must not be either alias. Choose `standard`, `daybreak_blue`, or
+`daybreak_red` explicitly. This selects request behavior, not account entitlement.
+It neither changes account pins nor grants Daybreak access.
+
+Doctor saves the chosen target's model-scoped Access setting, then applies the
+normal guarded model-reference repair to config, unlocked saved sessions, and
+scheduled jobs. Model aliases, supported model settings, and account suffixes
+are retained on the replacement. The chosen Access program overrides the old
+alias's program; conflicting pre-existing target settings stop the migration.
+Existing model-policy and pinned-account safeguards still apply. Cyber failover's
+`mode` and `cooloffMs` settings are unchanged.
+
+Before retargeting config aliases, Doctor expands saved session and cron aliases
+to their original model IDs without changing their model, account, or Access
+choice. This makes a retry safe if the process stops after saving config. A locked
+alias or an incomplete store scan defers config retargeting; unlock the affected
+selection or restore store access and rerun the same command.
+
+Review the repair notes and rerun the read-only check. Locked sessions and
+references with unsupported accounts or model policies may need manual changes.
+The command uses Doctor's normal maintenance and backup workflow; it does not
+perform a live inference or entitlement probe.

@@ -7,6 +7,7 @@ import {
   PreparedModelRuntimeOwnerNotPublishedError,
 } from "../agents/prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
+import { requireKnownModelProvider } from "../commands/models/shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   cleanupPluginLoaderFixturesForTest,
@@ -15,15 +16,77 @@ import {
   writePlugin,
 } from "../plugins/loader.test-fixtures.js";
 import { waitForPluginCacheRetirement } from "../plugins/plugin-cache.js";
+import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { writeFixtureJsonSync } from "./cli-fixtures.test-support.js";
 import { checkTouchedTextModelRefs } from "./config-model-validation.js";
 
 const primary = "pin-alpha/exact-supported";
 const fallback = "pin-beta/exact-supported";
 const providerIds = ["pin-alpha", "pin-beta", "pin-unrelated"];
+
+function writeProvider(
+  state: OpenClawTestState,
+  id: string,
+  modelContexts: Record<string, number>,
+  options: {
+    aliases?: Record<string, string>;
+    runtimeAliases?: Record<string, string>;
+    checkCandidate?: boolean;
+  } = {},
+) {
+  const plugin = writePlugin({
+    id,
+    dir: state.path("plugins", id),
+    body: `
+const fs = require("node:fs");
+const id = ${JSON.stringify(id)};
+const modelContexts = ${JSON.stringify(modelContexts)};
+const runtimeAliases = ${JSON.stringify(options.runtimeAliases)};
+fs.writeFileSync(${JSON.stringify(state.path(`${id}.imported`))}, "loaded");
+module.exports = {
+  id,
+  register(api) {
+    ${options.checkCandidate ? `if (api.runtime.config.current().plugins.entries[id].enabled !== true) throw new Error("Model validation did not publish the candidate config");` : ""}
+    api.registerProvider({
+      id, label: id, auth: [],
+      ...(runtimeAliases ? { normalizeModelId({ modelId }) { return runtimeAliases[modelId]; } } : {}),
+      normalizeResolvedModel({ model }) {
+        fs.writeFileSync(${JSON.stringify(state.path(`${id}.resolved`))}, JSON.stringify({
+          provider: model.provider, id: model.id, contextWindow: model.contextWindow,
+        }));
+        return model;
+      },
+      resolveDynamicModel({ modelId }) {
+        if (modelId === "resolution-error") throw new Error("fixture dynamic resolution failed");
+        const contextWindow = modelContexts[modelId];
+        if (contextWindow === undefined) return undefined;
+        return {
+          id: modelId, name: modelId, provider: id, api: "openai-completions",
+          baseUrl: "https://provider.invalid/v1", reasoning: false, input: ["text"],
+          contextWindow, maxTokens: 4096,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        };
+      },
+    });
+  },
+};`,
+  });
+  writeFixtureJsonSync(path.join(plugin.dir, "openclaw.plugin.json"), {
+    id,
+    configSchema: { type: "object", additionalProperties: false, properties: {} },
+    providers: [id],
+    modelCatalog: { providers: { [id]: { models: [{ id: "catalog-model" }] } } },
+    ...(options.aliases
+      ? { modelIdNormalization: { providers: { [id]: { aliases: options.aliases } } } }
+      : {}),
+  });
+  return plugin;
+}
 
 async function clearRuntimeState() {
   await resetPreparedModelRuntimeSnapshotsForTest();
@@ -65,7 +128,7 @@ async function withProviderFixtures(
       const normalizationProvider = options.provider ?? "pin-alpha";
       const fixtureProviderIds = [normalizationProvider, "pin-beta", "pin-unrelated"];
       const plugins = fixtureProviderIds.map((id) => {
-        const modelContexts =
+        const modelContexts: Record<string, number> =
           id === normalizationProvider && (options.aliases || options.runtimeAliases)
             ? {
                 "exact-supported": 65536,
@@ -81,64 +144,7 @@ async function withProviderFixtures(
                   : {}),
               }
             : { "exact-supported": 32000 };
-        const plugin = writePlugin({
-          id,
-          dir: state.path("plugins", id),
-          body: `
-const fs = require("node:fs");
-const modelContexts = ${JSON.stringify(modelContexts)};
-const runtimeAliases = ${JSON.stringify(id === normalizationProvider ? options.runtimeAliases : undefined)};
-fs.writeFileSync(${JSON.stringify(state.path(`${id}.imported`))}, "loaded");
-module.exports = {
-  id: ${JSON.stringify(id)},
-  register(api) {
-    api.registerProvider({
-      id: ${JSON.stringify(id)},
-      label: ${JSON.stringify(id)},
-      auth: [],
-      ...(runtimeAliases ? { normalizeModelId({ modelId }) { return runtimeAliases[modelId]; } } : {}),
-      normalizeResolvedModel({ model }) {
-        fs.writeFileSync(${JSON.stringify(state.path(`${id}.resolved`))}, JSON.stringify({
-          provider: model.provider, id: model.id, contextWindow: model.contextWindow,
-        }));
-        return model;
-      },
-      resolveDynamicModel({ modelId }) {
-        if (modelId === "resolution-error") {
-          throw new Error("fixture dynamic resolution failed");
-        }
-        const contextWindow = modelContexts[modelId];
-        if (contextWindow === undefined) return undefined;
-        return {
-          id: modelId,
-          name: modelId,
-          provider: ${JSON.stringify(id)},
-          api: "openai-completions",
-          baseUrl: "https://provider.invalid/v1",
-          reasoning: false,
-          input: ["text"],
-          contextWindow,
-          maxTokens: 4096,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        };
-      },
-    });
-  },
-};`,
-        });
-        fs.writeFileSync(
-          path.join(plugin.dir, "openclaw.plugin.json"),
-          JSON.stringify({
-            id,
-            configSchema: { type: "object", additionalProperties: false, properties: {} },
-            providers: [id],
-            modelCatalog: { providers: { [id]: { models: [{ id: "catalog-model" }] } } },
-            ...(id === normalizationProvider && options.aliases
-              ? { modelIdNormalization: { providers: { [id]: { aliases: options.aliases } } } }
-              : {}),
-          }),
-        );
-        return plugin;
+        return writeProvider(state, id, modelContexts, id === normalizationProvider ? options : {});
       });
       const config: OpenClawConfig = {
         agents: {
@@ -328,6 +334,159 @@ describe("config model validation with provider runtime", () => {
       expect(result).toEqual({ refsChecked: 4, refsTotal: 4, errors: [] });
     });
   });
+
+  it.each([
+    ["on", true],
+    ["off by default", false],
+  ] as const)(
+    "leaves a harness-owned model id to its harness plugin only when it is on (%s), and refuses provider typos",
+    async (_state, enabled) => {
+      await withProviderFixtures(async ({ config, state, imported }) => {
+        const bundled = state.path("bundled");
+        const harness = writePlugin({
+          id: "harness-fixture",
+          dir: path.join(bundled, "harness-fixture"),
+          filename: "index.cjs",
+          body: `require("node:fs").writeFileSync(${JSON.stringify(state.path("acp-fixture.imported"))}, "loaded");
+module.exports = { id: "harness-fixture", register() {} };`,
+        });
+        writeFixtureJsonSync(path.join(harness.dir, "openclaw.plugin.json"), {
+          id: "harness-fixture",
+          configSchema: { type: "object", additionalProperties: false, properties: {} },
+          activation: { onAgentHarnesses: ["acp-fixture"] },
+        });
+        config.plugins!.allow = [];
+        if (enabled) {
+          config.plugins!.entries!["harness-fixture"] = { enabled: true };
+        }
+        const check = (model: string) =>
+          checkTouchedTextModelRefs({
+            config: {
+              ...structuredClone(config),
+              agents: { ...config.agents, defaults: { ...config.agents!.defaults, model } },
+            },
+            touchedPaths: [["agents", "defaults", "model"]],
+          });
+
+        await withEnvAsync(
+          { OPENCLAW_BUNDLED_PLUGINS_DIR: bundled, OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined },
+          async () => {
+            clearPluginMetadataLifecycleCaches();
+            expect((await check("acp-fixture/any-model")).errors).toHaveLength(enabled ? 0 : 1);
+            const models = () =>
+              requireKnownModelProvider(config, { provider: "acp-fixture", model: "any-model" });
+            if (enabled) {
+              expect(models().status).toBe("uncatalogued-provider");
+            } else {
+              expect(models).toThrow('Unknown model provider "acp-fixture"');
+            }
+            expect(imported("acp-fixture")).toBe(false);
+            expect((await check("pin-alpha/typo-model")).errors).toHaveLength(1);
+          },
+        );
+      });
+    },
+  );
+
+  it("publishes the candidate config before provider plugins register", async () => {
+    await withProviderFixtures(async ({ config, state }) => {
+      const id = "pin-config";
+      const plugin = writeProvider(
+        state,
+        id,
+        { "exact-supported": 32000 },
+        { checkCandidate: true },
+      );
+      config.plugins!.allow!.push(id);
+      config.plugins!.load!.paths!.push(plugin.file);
+      config.plugins!.entries![id] = { enabled: true };
+      config.agents!.defaults!.model = { primary: `${id}/exact-supported` };
+
+      const result = await checkTouchedTextModelRefs({
+        config,
+        touchedPaths: [["agents", "defaults", "model", "primary"]],
+      });
+
+      expect(result).toEqual({ refsChecked: 1, refsTotal: 1, errors: [] });
+    });
+  });
+
+  it.each([
+    { modelId: "native-only", runtime: "pin-native", declinesRoute: false, errors: [] },
+    {
+      modelId: "native-only",
+      runtime: "pin-native",
+      declinesRoute: true,
+      errors: ["Unknown model: pin-alpha/native-only"],
+    },
+    {
+      modelId: "native-unlisted",
+      runtime: "pin-native",
+      declinesRoute: false,
+      errors: ["Unknown model: pin-alpha/native-unlisted"],
+    },
+    {
+      modelId: "native-only",
+      runtime: "openclaw",
+      declinesRoute: false,
+      errors: ["Unknown model: pin-alpha/native-only"],
+    },
+  ])(
+    "validates $modelId on $runtime (declines route: $declinesRoute)",
+    async ({ modelId, runtime, declinesRoute, errors }) => {
+      await withProviderFixtures(async ({ config, state }) => {
+        const id = "pin-native";
+        const plugin = writePlugin({
+          id,
+          dir: state.path("plugins", id),
+          body: `module.exports = {
+  id: ${JSON.stringify(id)},
+  register(api) {
+    api.registerAgentHarness({
+      id: ${JSON.stringify(id)},
+      label: ${JSON.stringify(id)},
+      authBootstrap: "harness",
+      supports: () => (${JSON.stringify(
+        declinesRoute
+          ? { supported: false, reason: "fixture route", fallbackRuntime: "openclaw" }
+          : { supported: true },
+      )}),
+      runAttempt: async () => ({ ok: false, error: "unused" }),
+      loadModelCatalog: async () => [
+        { id: "native-only", name: "Native only", provider: "pin-alpha", nativeRuntime: ${JSON.stringify(id)} },
+      ],
+    });
+  },
+};`,
+        });
+        writeFixtureJsonSync(path.join(plugin.dir, "openclaw.plugin.json"), {
+          id,
+          configSchema: { type: "object", additionalProperties: false, properties: {} },
+          activation: { onAgentHarnesses: [id] },
+        });
+        config.plugins!.allow!.push(id);
+        config.plugins!.load!.paths!.push(plugin.file);
+        config.plugins!.entries![id] = { enabled: true };
+        const ref = `pin-alpha/${modelId}`;
+        config.agents!.defaults!.model = { primary: ref };
+        config.agents!.defaults!.models = {
+          "pin-alpha/harness-anchor": { agentRuntime: { id } },
+          [ref]: { agentRuntime: { id: runtime } },
+        };
+
+        const result = await checkTouchedTextModelRefs({
+          config,
+          touchedPaths: [["agents", "defaults", "model", "primary"]],
+        });
+
+        expect(result).toEqual({
+          refsChecked: 1,
+          refsTotal: 1,
+          errors: errors.map((error) => expect.stringContaining(error)),
+        });
+      });
+    },
+  );
 
   it.each(["disabled", "denied", "not allowed"] as const)(
     "rejects a %s provider even when an ambient registry has its hook",

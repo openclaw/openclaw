@@ -1,5 +1,8 @@
 import type { NodeWorkerBundleInstallInput } from "../../worker/node-bundle-install-protocol.js";
-import { createArtifactTransferService } from "./artifact-transfer-service.js";
+import {
+  createArtifactTransferService,
+  type ArtifactTransferCapability,
+} from "./artifact-transfer-service.js";
 import { workerBootstrapOperationTimeoutMs } from "./bootstrap-timeouts.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
 
@@ -13,10 +16,11 @@ export function createNodeWorkerBundleTransferService() {
       gatewayNamespace: string;
       artifact: WorkerBundleArtifact;
       bundlePrewarm?: 1;
+      prefetch?: 1;
       isAuthorized: () => boolean;
       signal?: AbortSignal;
-      onProgress?: (servedBytes: number) => void;
-      onInterrupted?: (servedBytes: number, reason: string) => void;
+      onProgress?: ArtifactTransferCapability["onProgress"];
+      onInterrupted?: ArtifactTransferCapability["onInterrupted"];
     }): { token: string; input: NodeWorkerBundleInstallInput } {
       // The caller's live-authority check owns the node binding.
       const { token } = transfer.prepare({
@@ -31,6 +35,7 @@ export function createNodeWorkerBundleTransferService() {
         input: {
           gatewayNamespace: params.gatewayNamespace,
           ...(params.bundlePrewarm ? { bundlePrewarm: params.bundlePrewarm } : {}),
+          ...(params.prefetch ? { prefetch: params.prefetch } : {}),
           build: {
             bundleHash: params.artifact.bundleHash,
             openclawVersion: params.artifact.openclawVersion,

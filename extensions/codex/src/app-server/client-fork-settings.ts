@@ -1,5 +1,7 @@
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
+import { resolveCodexToolResultMaxBytes } from "./config-layer-policy.js";
+import type { CodexConfigReadResponse } from "./protocol-control-plane.js";
 import type {
   CodexThreadForkParams,
   CodexThreadResumeParams,
@@ -25,6 +27,7 @@ type TurnSettings = Pick<
 
 type CodexThreadForkSettings = {
   thread: CodexThreadForkParams;
+  toolResultMaxBytes?: number;
   turn?: TurnSettings;
 };
 
@@ -49,10 +52,11 @@ export function forgetCodexClientForkSettings(
   }
 }
 
-export function recordCodexThreadForkSettings(
+export function recordThreadSettings(
   client: CodexAppServerClient,
   threadId: string,
   params: CodexThreadStartParams | CodexThreadResumeParams,
+  nativeConfig?: CodexConfigReadResponse,
 ): void {
   const settings = clients.get(client);
   // Loaded native resumes ignore startup overrides; retain the original prompt carrier.
@@ -77,12 +81,22 @@ export function recordCodexThreadForkSettings(
     ...(permissions !== undefined ? { permissions } : {}),
     ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
     ...(params.config !== undefined ? { config: params.config } : {}),
+    // A fork without a base restores the rollout's creation base, which a cold resume with a
+    // changed base does not rewrite (codex-rs/core/src/session/mod.rs, base priority order).
+    ...(params.baseInstructions !== undefined ? { baseInstructions: params.baseInstructions } : {}),
     ...(params.developerInstructions !== undefined
       ? { developerInstructions: params.developerInstructions }
       : {}),
   };
-  // Native history already owns base instructions and immutable dynamic declarations.
-  settings.set(threadId, { thread });
+  // Native history already owns immutable dynamic declarations.
+  settings.set(threadId, {
+    thread,
+    toolResultMaxBytes: resolveCodexToolResultMaxBytes(nativeConfig, params.config),
+  });
+}
+
+export function readCodexThreadToolResultMaxBytes(client: CodexAppServerClient, threadId: string) {
+  return clients.get(client)?.get(threadId)?.toolResultMaxBytes;
 }
 
 export function recordCodexTurnForkSettings(

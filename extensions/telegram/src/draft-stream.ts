@@ -148,6 +148,7 @@ export function createTelegramDraftStream(params: {
   let lastSentPreviewKey = "";
   let lastDeliveredText = "";
   let lastRequestedText = "";
+  let attemptedText = "";
   let lastRequestedPreview: TelegramDraftPreview | undefined;
   let pendingPlatformSendDispatch: (() => Promise<void>) | undefined;
   let pendingPlatformSendAuthorization: (() => void) | undefined;
@@ -200,6 +201,7 @@ export function createTelegramDraftStream(params: {
   const sendMessageTransportPreview = async (
     page: TelegramTextDeliveryPage,
     disableLinkPreview: boolean,
+    silent?: boolean,
   ): Promise<boolean> => {
     const linkPreviewParams = disableLinkPreview
       ? ({ link_preview_options: { is_disabled: true } } as const)
@@ -228,7 +230,10 @@ export function createTelegramDraftStream(params: {
       return true;
     }
     messageSendAttempted = true;
-    const sendMessageParams = reserveReplyTargetForSend();
+    const sendMessageParams = {
+      ...reserveReplyTargetForSend(),
+      ...(silent ? { disable_notification: true } : {}),
+    };
     let sent: Awaited<ReturnType<typeof sendTelegramDraftMessage>>;
     try {
       sent = await previewRequest(assertPlatformSendAuthorized, () =>
@@ -290,9 +295,9 @@ export function createTelegramDraftStream(params: {
   };
   const sendOrEditPlannedPage = async (
     page: TelegramTextDeliveryPage,
-    complete = false,
-    disableLinkPreview = params.linkPreview === false,
+    preview: TelegramDraftPreview,
   ): Promise<boolean> => {
+    const disableLinkPreview = preview.linkPreview === false || params.linkPreview === false;
     const renderedPreviewKey = JSON.stringify([
       page.sourceTextMode,
       page.sourceText,
@@ -306,7 +311,7 @@ export function createTelegramDraftStream(params: {
       typeof streamMessageId !== "number" &&
       minInitialChars != null &&
       !streamState.final &&
-      !complete &&
+      !preview.complete &&
       page.plainText.length < minInitialChars
     ) {
       return false;
@@ -321,7 +326,7 @@ export function createTelegramDraftStream(params: {
       }
     };
     try {
-      const sent = await sendMessageTransportPreview(page, disableLinkPreview);
+      const sent = await sendMessageTransportPreview(page, disableLinkPreview, preview.silent);
       if (sent) {
         settleAuthorization();
       }
@@ -425,6 +430,7 @@ export function createTelegramDraftStream(params: {
     if (!trimmed) {
       return false;
     }
+    attemptedText = trimmed;
     const fullPreview =
       lastRequestedPreview?.text === trimmed
         ? lastRequestedPreview
@@ -451,10 +457,9 @@ export function createTelegramDraftStream(params: {
     if (!firstPage) {
       return false;
     }
-    const disableLinkPreview = fullPreview.linkPreview === false || params.linkPreview === false;
     if (!streamState.final) {
       finalPagePlan = undefined;
-      const sent = await sendOrEditPlannedPage(firstPage, fullPreview.complete, disableLinkPreview);
+      const sent = await sendOrEditPlannedPage(firstPage, fullPreview);
       if (sent) {
         lastDeliveredText = pages.length === 1 ? trimmed : firstPage.plainText.trimEnd();
       }
@@ -469,7 +474,7 @@ export function createTelegramDraftStream(params: {
         retainCurrentPage();
         resetStreamToNewMessage("page");
       }
-      if (!(await sendOrEditPlannedPage(page, false, disableLinkPreview))) {
+      if (!(await sendOrEditPlannedPage(page, fullPreview))) {
         return false;
       }
       if (finalPagePlan !== activePlan) {
@@ -756,7 +761,10 @@ export function createTelegramDraftStream(params: {
     /** Reset internal state so the next update creates a new message instead of editing. */
     forceNewMessage: () => resetStreamToNewMessage("retain"),
     rotateToNewMessageDeferringDelete,
-    /** True when a preview sendMessage was attempted but the response was lost. */
-    sendMayHaveLanded: () => messageSendAttempted && typeof streamMessageId !== "number",
+    /** True when a lost sendMessage response may have delivered exactly this text. */
+    sendMayHaveLanded: (text: string) =>
+      messageSendAttempted &&
+      typeof streamMessageId !== "number" &&
+      attemptedText === text.trimEnd(),
   };
 }

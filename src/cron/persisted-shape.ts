@@ -7,9 +7,14 @@ import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { compileSafeRegex } from "../security/safe-regex.js";
 import { assertCronActiveHours } from "./active-hours.js";
 import { parseAbsoluteTimeMs } from "./parse.js";
+import {
+  isAutomationLastMeaningfulResult,
+  isCronCyberAccessProgram,
+} from "./persisted-validators.generated.js";
 import { decodePluginCommandSchedule } from "./plugin-command-schedule.js";
 import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "./plugin-command-schedule.types.js";
 import { isCronEventSchedule } from "./source-schedule.js";
+import { decodeCronStreamOperatorSource } from "./stream-operator-source.js";
 import { parseCronStreamSandboxTarget } from "./stream-sandbox-target.js";
 import type { CronJobState } from "./types.js";
 
@@ -52,6 +57,11 @@ export function assertCronJobStateTimestamps(state: Partial<CronJobState>): void
       "cron state.pluginCommandRuns is private launch accounting and cannot be authored",
     );
   }
+  if (Object.hasOwn(state, "pluginCommandBinding")) {
+    throw new Error(
+      "cron state.pluginCommandBinding is private restart continuity and cannot be authored",
+    );
+  }
   const invalidField = getInvalidCronJobStateTimestampField(state);
   if (invalidField) {
     throw new Error(
@@ -81,6 +91,13 @@ export function getInvalidPersistedCronJobReason(
   if (typeof id !== "string" || !id.trim()) {
     return "missing-id";
   }
+  const lastMeaningfulResult = asRecord(candidate.state).lastMeaningfulResult;
+  if (
+    lastMeaningfulResult !== undefined &&
+    !isAutomationLastMeaningfulResult(lastMeaningfulResult)
+  ) {
+    return "invalid-state";
+  }
   if (getInvalidCronJobStateTimestampField(candidate.state)) {
     return "invalid-state";
   }
@@ -90,6 +107,14 @@ export function getInvalidPersistedCronJobReason(
     } catch {
       return "invalid-plugin-command";
     }
+  }
+  if (
+    candidate.cyberAccessProgram !== undefined &&
+    (!isCronCyberAccessProgram(candidate.cyberAccessProgram) ||
+      (asRecord(candidate.payload).kind !== "agentTurn" &&
+        asRecord(candidate.payload).kind !== "accessAgentTurn"))
+  ) {
+    return "invalid-execution-policy";
   }
   if (candidate.idleOnly !== undefined && typeof candidate.idleOnly !== "boolean") {
     return "invalid-execution-policy";
@@ -139,6 +164,16 @@ export function getInvalidPersistedCronJobReason(
       !parseCronStreamSandboxTarget(candidate.streamSandbox))
   ) {
     return "invalid-schedule";
+  }
+  if (candidate.streamOperatorSource !== undefined) {
+    if (scheduleKind !== "stream" || candidate.streamSandbox !== undefined) {
+      return "invalid-execution-policy";
+    }
+    try {
+      decodeCronStreamOperatorSource(candidate.streamOperatorSource);
+    } catch {
+      return "invalid-execution-policy";
+    }
   }
   if (scheduleKind === "event" && !isCronEventSchedule(schedule)) {
     return "invalid-schedule";
@@ -226,7 +261,15 @@ export function getInvalidPersistedCronJobReason(
     return "missing-payload";
   }
   const payloadRecord = payload as Record<string, unknown>;
-  const payloadKind = payloadRecord.kind;
+  if (payloadRecord.kind === "accessAgentTurn" && candidate.cyberAccessProgram === undefined) {
+    return "invalid-execution-policy";
+  }
+  const payloadKind =
+    payloadRecord.kind === "accessAgentTurn"
+      ? "agentTurn"
+      : payloadRecord.kind === "operatorScript"
+        ? "script"
+        : payloadRecord.kind;
   if (payloadKind === "pluginCommand" || candidate.pluginCommand !== undefined) {
     // Stored form `pluginCommand`; the decoded runtime form is the reserved agentTurn sentinel.
     const stored =

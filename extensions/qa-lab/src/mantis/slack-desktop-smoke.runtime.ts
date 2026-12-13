@@ -1,10 +1,11 @@
 import path from "node:path";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeOptionalString as trimToValue } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { ensureRepoBoundDirectory, resolveRepoRelativeOutputDir } from "../cli-paths.js";
+import { ensureRepoBoundDirectory, resolveTimestampedQaOutputDir } from "../cli-paths.js";
 import { toQaError } from "../errors.js";
 import { resolveLiveTransportQaScenarioIds } from "../live-transports/shared/scenario-selection.js";
 import { createPhaseTimer, type MantisPhaseTimings } from "../mantis-phase-timer.runtime.js";
+import { QA_PROVIDER_SECRET_ENV_VARS } from "../providers/env.js";
 import {
   copyCrabboxArtifacts,
   type CommandRunner,
@@ -119,11 +120,6 @@ function normalizeHydrateMode(
   throw new Error(`Unsupported Mantis Slack desktop hydrate mode: ${value}`);
 }
 
-function defaultOutputDir(repoRoot: string, startedAt: Date) {
-  const stamp = startedAt.toISOString().replace(/[:.]/gu, "-");
-  return path.join(repoRoot, ".artifacts", "qa-e2e", "mantis", `slack-desktop-${stamp}`);
-}
-
 function renderReport(summary: MantisSlackDesktopSmokeSummary) {
   return renderMantisCrabboxReport({
     artifactRows: [
@@ -168,7 +164,7 @@ export async function runMantisSlackDesktopSmoke(
   const repoRoot = path.resolve(opts.repoRoot ?? process.cwd());
   const outputDir = await ensureRepoBoundDirectory(
     repoRoot,
-    resolveRepoRelativeOutputDir(repoRoot, opts.outputDir) ?? defaultOutputDir(repoRoot, startedAt),
+    resolveTimestampedQaOutputDir(repoRoot, opts.outputDir, startedAt, "mantis/slack-desktop"),
     "Mantis Slack desktop smoke output directory",
     { mode: 0o755 },
   );
@@ -264,7 +260,7 @@ export async function runMantisSlackDesktopSmoke(
 
   try {
     if (session.leaseId === undefined) {
-      await timer.timePhase("crabbox.warmup", () => session.acquire(market));
+      await timer.timePhase("crabbox.warmup", () => session.acquire(market, hydrateMode));
     }
     const inspected = await timer.timePhase("crabbox.inspect", () => session.inspect());
     const preparedCredentialEnv = await timer.timePhase("credentials.prepare", () =>
@@ -863,7 +859,24 @@ if [ ! -s "$out/slack-desktop-smoke.png" ]; then
 fi
 exit 0
 `;
-      await session.runShell(remoteScript, ["--no-hydrate", ...freshPrArgs]);
+      await session.runShell(remoteScript, [
+        "--no-hydrate",
+        ...freshPrArgs,
+        ...[
+          ...QA_PROVIDER_SECRET_ENV_VARS.filter((key) => key.startsWith("OPENCLAW_LIVE_")),
+          "OPENCLAW_LIVE_SETUP_TOKEN",
+          "OPENCLAW_QA_LIVE_ANTHROPIC_SETUP_TOKEN",
+          credentialRole === "ci"
+            ? "OPENCLAW_QA_CONVEX_SECRET_CI"
+            : "OPENCLAW_QA_CONVEX_SECRET_MAINTAINER",
+          "OPENCLAW_MANTIS_SLACK_BROWSER_PROFILE_DIR",
+          "OPENCLAW_MANTIS_SLACK_BOT_TOKEN",
+          "OPENCLAW_MANTIS_SLACK_APP_TOKEN",
+          "OPENCLAW_QA_SLACK_DRIVER_BOT_TOKEN",
+          "OPENCLAW_QA_SLACK_SUT_BOT_TOKEN",
+          "OPENCLAW_QA_SLACK_SUT_APP_TOKEN",
+        ].flatMap((key) => (trimToValue(env[key]) ? ["--allow-env", key] : [])),
+      ]);
       timer.recordPhase("crabbox.remote_run", remoteRunStartedAt, "pass");
     } catch (error) {
       timer.recordPhase("crabbox.remote_run", remoteRunStartedAt, "fail");
@@ -963,5 +976,3 @@ exit 0
     videoPath: summary.artifacts.videoPath,
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

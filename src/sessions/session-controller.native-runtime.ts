@@ -3,22 +3,30 @@ import {
   getActiveNativeAttempt,
   getEmbeddedRunAttachment,
   type ActiveEmbeddedRunAttachment,
-  type EmbeddedAgentQueueHandle,
 } from "../agents/embedded-agent-runner/run-state.js";
 import { diagnosticLogger as diag } from "../logging/diagnostic.js";
+import {
+  getSessionControllerEntryForOperation,
+  resolveReplyRunForCurrentSessionId,
+} from "./session-controller.identity.js";
+import { findSessionControllerOperationByRunId } from "./session-controller.queries.js";
 import {
   waitForReplyOperationOwnerSettlement,
   waitForReplyRunEndBySessionId,
 } from "./session-controller.settlement.js";
+import { getOperationBackendRunIds } from "./session-controller.state.js";
 
-/** Joins one captured native attempt without observing a same-ID successor. */
-export async function waitForSessionNativeAttemptEnd(
-  sessionId: string,
-  timeoutMs: number | null,
-  handle: EmbeddedAgentQueueHandle | undefined,
-): Promise<boolean> {
-  const registration = handle ? getEmbeddedRunAttachment(handle) : undefined;
-  return await waitForCapturedSessionNativeAttemptEnd(sessionId, timeoutMs, registration);
+function sessionClaimedByOtherRun(sessionId: string, runId: string): boolean {
+  const resolution = resolveReplyRunForCurrentSessionId(sessionId);
+  if (resolution.kind !== "one" || getOperationBackendRunIds(resolution.operation)?.has(runId)) {
+    return false;
+  }
+  const claim = getSessionControllerEntryForOperation(resolution.operation).mailbox?.claim;
+  const runIds =
+    claim?.operation === resolution.operation
+      ? claim.inputs.flatMap((input) => (input.protocolRunId ? [input.protocolRunId] : []))
+      : [];
+  return runIds.length > 0 && !runIds.includes(runId);
 }
 
 /** Starts bounded observation after an effect, retaining the producer captured before it. */
@@ -62,10 +70,18 @@ export async function waitForCapturedSessionNativeAttemptEnd(
 export async function waitForSessionRunEnd(
   sessionId: string,
   timeoutMs: number | null = 15_000,
+  runId?: string,
 ): Promise<boolean> {
+  const ownOperation = runId ? findSessionControllerOperationByRunId(runId) : undefined;
+  if (runId && !ownOperation && sessionClaimedByOtherRun(sessionId, runId)) {
+    return true;
+  }
   const handle = getActiveNativeAttempt(sessionId);
-  const operation = handle ? getEmbeddedRunAttachment(handle)?.operation : undefined;
-  const nativeSettlement = waitForSessionNativeAttemptEnd(sessionId, timeoutMs, handle);
+  const sessionAttachment = handle ? getEmbeddedRunAttachment(handle) : undefined;
+  const attachment =
+    ownOperation && sessionAttachment?.operation !== ownOperation ? undefined : sessionAttachment;
+  const operation = ownOperation ?? attachment?.operation;
+  const nativeSettlement = waitForCapturedSessionNativeAttemptEnd(sessionId, timeoutMs, attachment);
   const ownerSettlement = operation
     ? timeoutMs === null
       ? operation.ownerSettlement.then(() => true)

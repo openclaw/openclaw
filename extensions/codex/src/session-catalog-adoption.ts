@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import {
@@ -36,6 +37,9 @@ import {
 } from "./session-upstream-marker.js";
 
 const CODEX_SUPERVISION_SESSION_KEY_PREFIX = "harness:codex:supervision:";
+const loadSessionHistoryImport = createLazyRuntimeModule(
+  () => import("./app-server/session-history-import.js"),
+);
 type ContinuedCodexSession = {
   sessionKey: string;
   disposition: CodexSessionDisposition;
@@ -65,17 +69,9 @@ export function requireIdleThread(thread: CodexThread, action: "continue" | "arc
   );
 }
 
-function adoptionSessionKey(threadId: string, sourceHomeId?: string): string {
+export function adoptionSessionKey(threadId: string, sourceHomeId?: string): string {
   const source = sourceHomeId ? JSON.stringify([sourceHomeId, threadId]) : threadId;
   return sessionCatalogAdoptedSessionKey(CODEX_SUPERVISION_SESSION_KEY_PREFIX, source);
-}
-
-export function isAdoptionSessionKeyForThread(
-  sessionKey: string,
-  threadId: string,
-  sourceHomeId?: string,
-): boolean {
-  return adoptionSessionKeyRest(sessionKey) === adoptionSessionKey(threadId, sourceHomeId);
 }
 
 type CodexSupervisionMarker = { sourceThreadId: string; sourceHomeId?: string };
@@ -122,17 +118,21 @@ export async function listAdoptedSessionEntries(params: {
   runtime: PluginRuntime;
   sessionEntries?: SessionCatalogEntrySnapshot;
 }): Promise<Map<string, AdoptedSessionEntry>> {
-  function* candidates() {
+  const revision = params.sessionEntries?.revision;
+  const cached = revision ? adoptionCandidatesByRevision.get(revision) : undefined;
+  let prepared: AdoptionCandidate[];
+  if (cached && cached.config === params.config && cached.agentId === params.agentId) {
+    prepared = cached.candidates;
+  } else {
+    prepared = [];
     for (const { agentId, entry, sessionKey } of listSessionCatalogEntries({
       ...(params.agentId ? { agentId: params.agentId } : {}),
       config: params.config ?? {},
       runtime: params.runtime,
       sessionEntries: params.sessionEntries,
     })) {
-      const sessionKeyRest = adoptionSessionKeyRest(sessionKey);
       const marker = readCodexSupervisionMarker(entry);
       if (
-        !sessionKeyRest.startsWith(CODEX_SUPERVISION_SESSION_KEY_PREFIX) ||
         !marker ||
         entry.initializationPending === true ||
         entry.agentHarnessId !== "codex" ||
@@ -141,26 +141,19 @@ export async function listAdoptedSessionEntries(params: {
         continue;
       }
       const sessionId = entry.sessionId?.trim();
-      if (!sessionId) {
+      const sessionKeyRest = adoptionSessionKeyRest(sessionKey);
+      if (!sessionId || !sessionKeyRest.startsWith(CODEX_SUPERVISION_SESSION_KEY_PREFIX)) {
         continue;
       }
-      yield {
+      prepared.push({
         agentId,
         sessionKey,
         sessionKeyRest,
         sessionId,
         marker,
         identity: sessionBindingIdentity({ sessionId, sessionKey, config: params.config }),
-      };
+      });
     }
-  }
-  const revision = params.sessionEntries?.revision;
-  const cached = revision ? adoptionCandidatesByRevision.get(revision) : undefined;
-  let prepared: AdoptionCandidate[];
-  if (cached && cached.config === params.config && cached.agentId === params.agentId) {
-    prepared = cached.candidates;
-  } else {
-    prepared = [...candidates()];
     if (revision) {
       adoptionCandidatesByRevision.set(revision, {
         config: params.config,
@@ -302,7 +295,7 @@ async function continueLocalCodexSessionInner(
         sourceThreadId: sourceThread.id,
         ...(params.sourceHomeId ? { sourceHomeId: params.sourceHomeId } : {}),
       };
-      const { createImportedCodexSession } = await import("./app-server/session-history-import.js");
+      const { createImportedCodexSession } = await loadSessionHistoryImport();
       const created = await createImportedCodexSession({
         runtime: params.api.runtime,
         bindingStore: params.bindingStore,

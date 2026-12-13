@@ -38,18 +38,35 @@ export type PostgresSchemaFragment = {
   dependencies: readonly string[];
   activation: "first-use" | "version-additive";
 };
+export type PostgresTextSearchVersion = 1 | 2 | 3;
+
 type PostgresSchemaDefinition = {
   postgres: string;
   postgresFragments?: readonly PostgresSchemaFragment[];
+  /** Exact alternate eager DDL for a predecessor built with and without one column. */
+  postgresWithoutOptionalColumn?: { table: string; column: string; sql: string };
+  /** Historical schemas default to the original vector decoder. */
+  postgresVectorDecoderVersion?: 1 | 2;
+  /** Version 2 adds the stored binary candidate projection; historical schemas stay exact. */
+  postgresVectorSearchVersion?: 1 | 2;
+  /** v2 splits punctuation; v3 adds a locale-independent case-folded full-text index. */
+  postgresTextSearchVersion?: PostgresTextSearchVersion;
 };
 export type StoreSchema = {
   id: string;
   version: number;
+  /** Reader floor a store created at this version records; absent is the version. */
+  minReader?: number;
   sqlite: string;
   postgres?: string;
   /** Consecutive destinations carry generated DDL for both sides of the migration. */
   postgresMigrations?: readonly {
     version: number;
+    /**
+     * Explicit lower floor for a step safe for every reader at or above it; absent is strict.
+     * A step never lowers the floor a store already records.
+     */
+    minReader?: number;
     sql: string;
     fromSchema: PostgresSchemaDefinition;
     schema: PostgresSchemaDefinition;
@@ -57,6 +74,12 @@ export type StoreSchema = {
     backup?: PortDescriptor;
   }[];
   postgresFragments?: readonly PostgresSchemaFragment[];
+  postgresWithoutOptionalColumn?: PostgresSchemaDefinition["postgresWithoutOptionalColumn"];
+  /** Historical schemas default to the original vector decoder. */
+  postgresVectorDecoderVersion?: 1 | 2;
+  /** Version 2 adds the stored binary candidate projection; historical schemas stay exact. */
+  postgresVectorSearchVersion?: 1 | 2;
+  postgresTextSearchVersion?: PostgresTextSearchVersion;
   search?: SearchSchema;
   /** Persisted, owner-registered derived search definitions. */
   searchExtensions?: Record<string, SearchSchema>;
@@ -69,8 +92,12 @@ export type AdmittedStore = {
   openSqlite: () => void;
   storeId?: string;
   namespace?: string;
-  /** Owner-specific data extraction inside the validated source migration transaction. */
-  beforeMigrate?: (database: EngineConnection, fromVersion: number) => void;
+  /** Source tables are verified inside this transaction, before runtime admission exists. */
+  beforeMigrate?: (
+    database: EngineConnection,
+    fromVersion: number,
+    sourceTables: ReadonlySet<string>,
+  ) => void;
 };
 type TransactionRecipes<Connection extends SqlConnection> = {
   write<T>(connection: Connection, operation: () => T): T;

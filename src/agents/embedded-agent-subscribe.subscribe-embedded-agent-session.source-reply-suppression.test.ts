@@ -180,6 +180,16 @@ describe("subscribeEmbeddedAgentSession", () => {
     },
   );
 
+  it("delivers a final that repeats a message-tool send inside new text", async () => {
+    const { emit, onBlockReply } = createBlockReplyHarness("message_end");
+    await emitMessageToolLifecycle(emit, "Deploy started, checking logs now");
+    const final = 'Sent "Deploy started, checking logs now". Logs clean.';
+    emitAssistantMessageEnd(emit, final);
+    await vi.waitFor(() => {
+      expect(onBlockReply.mock.calls.map(([payload]) => payload?.text)).toEqual([final]);
+    });
+  });
+
   it("suppresses a distinct automatic final after confirmed current-source thread delivery", async () => {
     const { emit, onBlockReply, subscription } = createBlockReplyHarness("message_end", {
       sourceReplyDeliveryMode: "automatic",
@@ -362,7 +372,7 @@ describe("subscribeEmbeddedAgentSession", () => {
     },
   );
 
-  it("does not count a partial progress send as a completed source-progress batch", async () => {
+  it("does not count a partial progress send as final delivery", async () => {
     const { emit, subscription, receipt } = createBlockReplyHarness(
       "message_end",
       {
@@ -393,7 +403,6 @@ describe("subscribeEmbeddedAgentSession", () => {
     emitAssistantMessageEnd(emit, "", { stopReason: "stop" });
     await subscription.waitForPendingEvents();
 
-    expect(subscription.endsWithSourceProgress()).toBe(false);
     expect(subscription.getSourceReplyDeliveryState()).toBe("missing");
   });
 

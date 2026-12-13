@@ -5,6 +5,8 @@ import { parsePermissiveBooleanToken } from "./arg-utils.mts";
 import { resolveExplicitVitestMode } from "./vitest-cli-mode.mts";
 import { resolveLocalVitestEnv } from "./vitest-local-scheduling.mts";
 
+const VITEST_NO_OUTPUT_TIMEOUT_ENV_KEY = "OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS";
+
 function parsePositiveInt(value: string | undefined): number | null {
   const text = value?.trim();
   if (!text || !/^\d+$/u.test(text)) {
@@ -14,21 +16,14 @@ function parsePositiveInt(value: string | undefined): number | null {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-function resolveExplicitVitestWorkerBudget(env: NodeJS.ProcessEnv): number | null {
-  return parsePositiveInt(env.OPENCLAW_VITEST_MAX_WORKERS ?? env.OPENCLAW_TEST_WORKERS);
-}
-
-function shouldApplyNativeWorkerBudget(env: NodeJS.ProcessEnv): boolean {
+function resolveNativeWorkerCount(env: NodeJS.ProcessEnv): string | null {
   if (env.RAYON_NUM_THREADS?.trim() && env.TOKIO_WORKER_THREADS?.trim()) {
-    return false;
+    return null;
   }
-  return (
-    env.OPENCLAW_TEST_PROJECTS_SERIAL === "1" || resolveExplicitVitestWorkerBudget(env) !== null
-  );
-}
-
-function resolveNativeWorkerCount(env: NodeJS.ProcessEnv): number {
-  return Math.min(resolveExplicitVitestWorkerBudget(env) ?? 1, 4);
+  const budget = parsePositiveInt(env.OPENCLAW_VITEST_MAX_WORKERS ?? env.OPENCLAW_TEST_WORKERS);
+  return env.OPENCLAW_TEST_PROJECTS_SERIAL === "1" || budget !== null
+    ? String(Math.min(budget ?? 1, 4))
+    : null;
 }
 
 /** Applies local Vitest scheduling and native worker budget env. */
@@ -40,11 +35,11 @@ export function resolveVitestProcessEnv(env: NodeJS.ProcessEnv = process.env): N
     LANG: "C.UTF-8",
     LC_ALL: "C.UTF-8",
   };
-  if (!shouldApplyNativeWorkerBudget(baseEnv)) {
+  const nativeWorkerCount = resolveNativeWorkerCount(baseEnv);
+  if (nativeWorkerCount === null) {
     return baseEnv;
   }
 
-  const nativeWorkerCount = String(resolveNativeWorkerCount(baseEnv));
   return {
     ...baseEnv,
     RAYON_NUM_THREADS: baseEnv.RAYON_NUM_THREADS?.trim() || nativeWorkerCount,
@@ -65,7 +60,6 @@ export function resolveSharedVitestCompilerEnv(
     "OPENCLAW_TEST_WORKERS",
     "OPENCLAW_VITEST_SHARD_NAME",
     "OPENCLAW_NODE_TEST_VITEST_ARGS_JSON",
-    "OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS",
     "OPENCLAW_VITEST_NO_OUTPUT_HEARTBEAT_MS",
   ]);
   // Compilation has one owner before any group requests it. Only scheduling
@@ -73,6 +67,17 @@ export function resolveSharedVitestCompilerEnv(
   for (const key of new Set(resolved.flatMap((env) => Object.keys(env)))) {
     const values = resolved.map((env) => env[key]);
     if (values.every((value) => value === shared[key])) {
+      continue;
+    }
+    // Each group keeps its watchdog. Their shared compiler must report real
+    // work often enough for the shortest enabled deadline.
+    if (key === VITEST_NO_OUTPUT_TIMEOUT_ENV_KEY) {
+      const deadlines = values.map(parsePositiveInt).filter((value) => value !== null);
+      if (deadlines.length > 0) {
+        shared[key] = String(Math.min(...deadlines));
+      } else {
+        delete shared[key];
+      }
       continue;
     }
     if (testOnlyKeys.has(key)) {
@@ -103,7 +108,6 @@ export const DEFAULT_VITEST_NO_OUTPUT_HEARTBEAT_MS = 30_000;
 export const DEFAULT_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS = 300_000;
 /** Extra-long watchdog timeout for broad configs that can stay silent on macOS. */
 const DEFAULT_EXTRA_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS = 2_400_000;
-const VITEST_NO_OUTPUT_TIMEOUT_ENV_KEY = "OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS";
 const VITEST_NO_OUTPUT_HEARTBEAT_ENV_KEY = "OPENCLAW_VITEST_NO_OUTPUT_HEARTBEAT_MS";
 const GATEWAY_VITEST_CONFIG = "test/vitest/vitest.gateway.config.ts";
 const VITEST_CONFIG_NO_OUTPUT_TIMEOUT_MS = new Map([
@@ -137,7 +141,7 @@ const VITEST_CONFIG_NO_OUTPUT_TIMEOUT_MS = new Map([
   ],
   ["test/vitest/vitest.infra.config.ts", DEFAULT_EXTRA_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS],
   // Largest extension shard: silent transform/import startup was measured at
-  // ~210s on a loaded macOS host, so the 120s default kills healthy runs (#123025).
+  // ~210s on a loaded macOS host, so the 120s default kills healthy runs.
   [
     "test/vitest/vitest.extension-discord.config.ts",
     DEFAULT_EXTRA_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS,
@@ -145,7 +149,7 @@ const VITEST_CONFIG_NO_OUTPUT_TIMEOUT_MS = new Map([
   // Codex extension shard: 168 serial files run ~6min total with silent
   // stretches beyond 300s under the default reporter (measured 61s import +
   // 293s testing while the worker burned ~95% CPU); the 300s CI window kills
-  // healthy runs and flips with incidental flake output (#125825).
+  // healthy runs and flips with incidental flake output.
   [
     "test/vitest/vitest.extension-codex.config.ts",
     DEFAULT_EXTRA_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS,
@@ -169,20 +173,6 @@ for (const owner of embeddedAgentVitestProjectOwners) {
     DEFAULT_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS,
   );
 }
-/**
- * Resolves default Node flags for Vitest, including the local Maglev opt-in.
- */
-export function resolveVitestNodeArgs(env: NodeJS.ProcessEnv = process.env): string[] {
-  // Node 24 can join a Sparkplug compiler at process.exit while that compiler
-  // waits for main-thread GC. Keep baseline compilation on the main thread.
-  return [
-    ...(parsePermissiveBooleanToken(env.OPENCLAW_VITEST_ENABLE_MAGLEV) === true
-      ? []
-      : ["--no-maglev"]),
-    "--no-concurrent-sparkplug",
-  ];
-}
-
 /**
  * Reads the explicit no-output watchdog timeout, if configured.
  */
@@ -221,8 +211,8 @@ export function resolveRunVitestSpawnEnv(
   // Per-config entries in VITEST_CONFIG_NO_OUTPUT_TIMEOUT_MS are measured
   // silence floors for healthy lanes; a global env value (CI sets one for
   // every shard) may widen a mapped lane's window but must not shrink it
-  // below its floor, or the watchdog kills legitimately quiet runs
-  // (#125825). Unmapped configs keep the env value verbatim.
+  // below its floor, or the watchdog kills legitimately quiet runs.
+  // Unmapped configs keep the env value verbatim.
   const configArg = resolveVitestConfigArg(argv);
   const configFloorMs = configArg === null ? null : resolveVitestConfigNoOutputTimeoutMs(configArg);
   // An explicitly disabled or unparsable env value (e.g. "0") stays verbatim.

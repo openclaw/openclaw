@@ -102,8 +102,6 @@ type NodeWorkerLaunchAdapterOptions = {
   getTransport: () => NodeWorkerSupervisorTransport | undefined;
   now?: () => number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
-  rpcTimeoutMs?: number;
-  cancellationTimeoutMs?: number;
 };
 
 type OperationDeadline = {
@@ -262,8 +260,6 @@ function createDeadline(params: {
 export function createNodeWorkerLaunchAdapter(options: NodeWorkerLaunchAdapterOptions) {
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? sleepWithAbort;
-  const rpcTimeoutMs = options.rpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS;
-  const cancellationTimeoutMs = options.cancellationTimeoutMs ?? DEFAULT_CANCELLATION_TIMEOUT_MS;
 
   const findNode = async (params: {
     transport: NodeWorkerSupervisorTransport;
@@ -326,7 +322,7 @@ export function createNodeWorkerLaunchAdapter(options: NodeWorkerLaunchAdapterOp
     // A second timer armed at the same expiry makes "retryable RPC timeout" versus
     // "terminal deadline" a scheduling race, and the retryable branch then funds another
     // attempt out of a residual budget too small to complete it.
-    const rpcBudgetMs = Math.min(rpcTimeoutMs, remainingMs);
+    const rpcBudgetMs = Math.min(DEFAULT_RPC_TIMEOUT_MS, remainingMs);
     const rpcController = rpcBudgetMs < remainingMs ? new AbortController() : undefined;
     const rpcTimer = rpcController
       ? setTimeout(() => rpcController.abort(new Error("node worker RPC timed out")), rpcBudgetMs)
@@ -422,7 +418,7 @@ export function createNodeWorkerLaunchAdapter(options: NodeWorkerLaunchAdapterOp
   }): Promise<TerminalNodeWorkerSupervisorReceipt> => {
     const deadline = createDeadline({
       now,
-      timeoutMs: cancellationTimeoutMs,
+      timeoutMs: DEFAULT_CANCELLATION_TIMEOUT_MS,
       signal: params.request.cancellationSignal,
       label: "node worker cancellation",
     });
@@ -474,6 +470,7 @@ export function createNodeWorkerLaunchAdapter(options: NodeWorkerLaunchAdapterOp
     const restartSignal = getGatewayRestartDrainSignal();
     // The tunnel owns the prepared descriptor; only negotiated launch options change here.
     const originalInput = { ...request.input };
+    const execAuthority = request.input.descriptor.assignment.toolAuthority.exec;
     let input = originalInput;
     const stableRequest = { ...request, input };
     let expected = expectedIdentity(input);
@@ -542,6 +539,24 @@ export function createNodeWorkerLaunchAdapter(options: NodeWorkerLaunchAdapterOp
                       input.idleRetention = true;
                     } else {
                       delete input.idleRetention;
+                    }
+                    // Retained older supervisors parse exec fields strictly. Preserve their
+                    // host safeguard until the node host, not just its worker bundle, updates.
+                    if (execAuthority?.memoryBoundary) {
+                      const { memoryBoundary: _memoryBoundary, ...hostAuthority } = execAuthority;
+                      input.descriptor = {
+                        ...input.descriptor,
+                        assignment: {
+                          ...input.descriptor.assignment,
+                          toolAuthority: {
+                            ...input.descriptor.assignment.toolAuthority,
+                            exec:
+                              node.workerHost.execMemoryBoundary === true
+                                ? execAuthority
+                                : hostAuthority,
+                          },
+                        },
+                      };
                     }
                     expected = expectedIdentity(input);
                   },

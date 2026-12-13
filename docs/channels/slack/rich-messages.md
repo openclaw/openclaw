@@ -10,6 +10,12 @@ sidebarTitle: "Charts, tables, and approvals"
 
 The Block Kit surfaces OpenClaw renders natively in Slack.
 
+When a reply includes both authored text and presentation blocks, OpenClaw
+avoids repeating text already represented by the rendered blocks. Authored
+Markdown uses the selected Slack account's formatting settings. Code whitespace
+and literal text remain distinct from styled text. Edits use the same comparison
+and preserve complete text when a presentation must fall back to one message.
+
 ## Native charts
 
 Slack's public [`data_visualization` Block Kit block](https://docs.slack.dev/reference/block-kit/blocks/data-visualization-block/)
@@ -181,7 +187,7 @@ does not have that event-owned workspace scope.
 This uses the same shared approval button surface as other channels. When `interactivity` is enabled in your Slack app settings, approval prompts render as Block Kit buttons directly in the conversation.
 When those buttons are present, they are the primary approval UX; OpenClaw
 should only include a manual `/approve` command when the tool result says chat
-approvals are unavailable or manual approval is the only path.
+approvals are unavailable or manual approval is the only path. If Slack may have received the card but its reply is lost, OpenClaw does not send a second prompt.
 
 Config path:
 

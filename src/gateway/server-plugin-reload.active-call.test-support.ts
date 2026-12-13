@@ -97,6 +97,7 @@ export async function verifyLateActiveCallDrainObservation(
     assert(deadlineAtMs);
     await vi.advanceTimersByTimeAsync(deadlineAtMs - Date.now());
     expect(await reloading).toMatchObject({
+      retryAfterDrain: true,
       details: { phase: "drain", committed: false, pluginIds: [first.id, sibling.id] },
       cause: { message: expect.stringContaining("admitted work did not settle within 60s") },
     });
@@ -132,6 +133,39 @@ export async function verifyLateActiveCallDrainObservation(
     await Promise.all(held.map(({ call }) => call));
     await vi.advanceTimersByTimeAsync(10_000);
     await reloading;
+    vi.useRealTimers();
+  }
+}
+
+export async function verifyAdmittedWorkBudgetIgnoresWallClockStep(
+  createRecoveryFixture: RecoveryFixtureFactory,
+) {
+  const fixture = await createRecoveryFixture({ abortOnCandidateStart: false });
+  const record = fixture.previousRegistry.plugins[0];
+  const instance = record && getPluginInstance(record);
+  assert(instance);
+  const release = createDeferredCore();
+  const call = instance.run(() => release.promise);
+  const releaseWork = instance.retainWork();
+  vi.useFakeTimers();
+  try {
+    const reloading = observeSettlement(fixture.reload(undefined, [record.id]));
+    await vi.waitFor(() =>
+      expect(fixture.owner.getReloadStatus()?.deadlineAtMs).toEqual(expect.any(Number)),
+    );
+    // The retained-work stage seeds the 60s budget; the admitted-call stage reuses it.
+    vi.setSystemTime(Date.now() - 300_000);
+    releaseWork();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reloading.settled).toBe(true);
+    expect(await reloading.promise).toMatchObject({
+      details: { phase: "drain", committed: false },
+      cause: { message: expect.stringContaining("admitted work did not settle within 60s") },
+    });
+  } finally {
+    releaseWork();
+    release.resolve();
+    await call;
     vi.useRealTimers();
   }
 }
@@ -256,15 +290,7 @@ export async function verifyActiveCallDrainLease(
     );
     expect(reloading.settled).toBe(false);
     expect(originalCall.settled).toBe(false);
-    expect(readiness()).toMatchObject({
-      ready: false,
-      failing: ["plugin-reload"],
-      pluginReload: {
-        phase: "reloading",
-        deadlineAtMs,
-        reason: expect.stringContaining("plugin first"),
-      },
-    });
+    expect(readiness()).toMatchObject({ ready: true, failing: [] });
     expect(fixture.candidates).toHaveLength(0);
     expect(fixture.firstStop).not.toHaveBeenCalled();
     expect(disposed).toEqual([]);

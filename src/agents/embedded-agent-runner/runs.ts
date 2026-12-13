@@ -26,15 +26,11 @@ import {
   type ReplyOperation,
   waitForReplyOperationOwnerSettlement,
 } from "../../sessions/session-controller.js";
-import {
-  waitForCapturedSessionNativeAttemptEnd,
-  waitForSessionNativeAttemptEnd,
-} from "../../sessions/session-controller.native-runtime.js";
+import { waitForCapturedSessionNativeAttemptEnd } from "../../sessions/session-controller.native-runtime.js";
 import {
   assertSessionControllerOperation,
   getAttachedBackend,
   getSessionControllerEntryForOperation,
-  getSessionControllerOperation,
   markReplyOperationExecutionStarted,
   readSessionControllerOperationState,
   resolveReplyRunForCurrentSessionId,
@@ -48,12 +44,10 @@ import {
   type SessionTarget,
 } from "../../sessions/session-controller.target.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { monotonicNow } from "../../shared/monotonic-time.js";
 import { settlesWithin } from "../../shared/settle-within.js";
 import { SessionControllerAdmissionRequiredError } from "../harness/errors.js";
-import {
-  createAgentRunDirectAbortError,
-  createAgentRunRestartAbortError,
-} from "../run-termination.js";
+import { createAgentRunRestartAbortError } from "../run-termination.js";
 import { resolveSessionPlacementForcedTerminalSettlement } from "../session-placement-forced-terminal-settlement.js";
 import { getGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
 import {
@@ -87,8 +81,6 @@ import { createEmbeddedRunsTestApi } from "./runs.test-cleanup.js";
 
 export type { EmbeddedAgentQueueHandle, EmbeddedAgentQueueMessageOptions } from "./run-state.js";
 export { claimPendingEmbeddedAgentQuestionAnswer } from "./runs.question-answer.js";
-
-export type EmbeddedRunTimeoutRecoveryMarker = AbandonedEmbeddedRun;
 
 type AbandonmentOwner = SessionControllerEntry | string;
 type AbandonmentQuery = {
@@ -179,58 +171,12 @@ export function markActiveEmbeddedRunAbandoned(params: {
 }
 
 export function resolveEmbeddedRunAbandonment(
-  params: AbandonmentQuery,
+  params: Omit<AbandonmentQuery, "sessionFile">,
 ): AbandonedEmbeddedRun["reason"] | undefined {
-  const query = { ...params, sessionFile: normalizeSessionFileRegistryKey(params.sessionFile) };
-  const matches = [...ABANDONED_EMBEDDED_RUNS].filter(
-    ([owner, abandoned]) =>
-      (!query.sessionFile || abandoned.sessionFile === query.sessionFile) &&
-      matchesAbandonment(owner, abandoned, query),
+  const matches = [...ABANDONED_EMBEDDED_RUNS].filter(([owner, abandoned]) =>
+    matchesAbandonment(owner, abandoned, params),
   );
   return matches.length === 1 ? matches[0]![1].reason : undefined;
-}
-
-/**
- * Temporarily releases terminal-timeout delivery suppression while a timed-out
- * attempt is performing an eligible compaction-and-retry recovery.
- */
-export function markEmbeddedRunRecoveringTimeout(params: {
-  sessionId: string;
-  runId?: string;
-  operation?: ReplyOperation;
-}): EmbeddedRunTimeoutRecoveryMarker | undefined {
-  const matches = params.operation
-    ? [ABANDONED_EMBEDDED_RUNS.get(getSessionControllerEntryForOperation(params.operation))]
-    : [...ABANDONED_EMBEDDED_RUNS.values()].filter(
-        (abandoned) =>
-          abandoned.sessionId === params.sessionId.trim() &&
-          (!abandoned.runId || abandoned.runId === params.runId?.trim()),
-      );
-  const abandoned = matches.length === 1 ? matches[0] : undefined;
-  if (
-    !abandoned ||
-    abandoned.sessionId !== params.sessionId.trim() ||
-    abandoned.reason !== "timeout" ||
-    (abandoned.runId && abandoned.runId !== params.runId?.trim())
-  ) {
-    return undefined;
-  }
-  abandoned.reason = "recovering_timeout";
-  return abandoned;
-}
-
-/** Restores terminal-timeout suppression when recovery cannot continue. */
-export function restoreEmbeddedRunTimeoutAbandonment(
-  marker: EmbeddedRunTimeoutRecoveryMarker,
-): boolean {
-  if (
-    marker.reason !== "recovering_timeout" ||
-    ![...ABANDONED_EMBEDDED_RUNS.values()].includes(marker)
-  ) {
-    return false;
-  }
-  marker.reason = "timeout";
-  return true;
 }
 
 function clearEmbeddedRunAbortability(handle: EmbeddedAgentQueueHandle): void {
@@ -246,9 +192,8 @@ function interruptSessionTurn(operation: ReplyOperation, reason?: "restart"): bo
   return stopSession({
     source: "interrupt",
     capture: captureSessionControllerStop({ operations: [operation] }),
-    // A direct run abort keeps its typed reason, so callers record it as a direct abort.
-    reason:
-      reason === "restart" ? createAgentRunRestartAbortError() : createAgentRunDirectAbortError(),
+    // Without a restart, the "interrupt" source supplies the typed direct abort it records.
+    reason: reason === "restart" ? createAgentRunRestartAbortError() : undefined,
     // The controller result distinguishes a committed abort from an observer failure.
     onError: () => "continue",
   }).aborted;
@@ -380,29 +325,6 @@ export function abortEmbeddedAgentRun(
   return replyAborted || aborted;
 }
 
-type EmbeddedHeartbeatPreemptionResult = "not-heartbeat" | "drained" | "timed-out";
-
-export async function preemptAndDrainEmbeddedHeartbeatRun(
-  sessionId: string,
-  timeoutMs: number,
-): Promise<EmbeddedHeartbeatPreemptionResult> {
-  const handle = getActiveNativeAttempt(sessionId);
-  if (!handle?.preemptByVisibleTurn) {
-    return "not-heartbeat";
-  }
-  const drainPromise = waitForSessionNativeAttemptEnd(sessionId, timeoutMs, handle);
-  try {
-    if (!handle.preemptByVisibleTurn()) {
-      return "not-heartbeat";
-    }
-  } catch (err) {
-    diag.warn(`heartbeat preemption failed: sessionId=${sessionId} err=${String(err)}`);
-  } finally {
-    notifyGatewayWorkMetricsChanged();
-  }
-  return (await drainPromise) ? "drained" : "timed-out";
-}
-
 export function prepareEmbeddedAgentRunCompletionClaim(
   sessionId: string,
   runId: string,
@@ -430,10 +352,9 @@ export function prepareEmbeddedAgentRunCompletionClaim(
   revokeCompletionClaim(sessionId, undefined, target);
   EMBEDDED_RUN_COMPLETION_CLAIMS.add(claim);
   const consume = (allowUnregistered: boolean): boolean => {
-    if (!EMBEDDED_RUN_COMPLETION_CLAIMS.has(claim)) {
+    if (!EMBEDDED_RUN_COMPLETION_CLAIMS.delete(claim)) {
       return false;
     }
-    EMBEDDED_RUN_COMPLETION_CLAIMS.delete(claim);
     if (!claim.promoted) {
       claim.settleRegistration(undefined);
     }
@@ -499,20 +420,6 @@ export function prepareEmbeddedAgentRunCompletionClaim(
 
 export function isEmbeddedAgentRunHandleActive(sessionId: string): boolean {
   return Boolean(getActiveNativeAttempt(sessionId));
-}
-
-/** @internal Exposed for unit tests only. */
-export function resolveActiveEmbeddedRunHandleSessionId(sessionKey: string): string | undefined {
-  const normalizedSessionKey = sessionKey.trim();
-  if (!normalizedSessionKey) {
-    return undefined;
-  }
-  // Logical aliases outlive turns; native lookup follows the exact registration key.
-  const operation = getSessionControllerOperation(normalizedSessionKey);
-  const registration = operation && getControllerEmbeddedAttachment(operation);
-  return registration?.sessionKey?.trim() === normalizedSessionKey
-    ? registration.sessionId
-    : undefined;
 }
 
 export type ActiveEmbeddedRunOwner = {
@@ -766,7 +673,7 @@ async function abortAndDrainCapturedEmbeddedAgentRun(
   registration: ActiveEmbeddedRunAttachment | undefined,
 ): Promise<AbortAndDrainEmbeddedAgentRunResult> {
   const settleMs = params.settleMs ?? 15_000;
-  const settleDeadline = Date.now() + resolveTimerTimeoutMs(settleMs, 100, 100);
+  const settleDeadline = monotonicNow() + resolveTimerTimeoutMs(settleMs, 100, 100);
   const handle = registration?.handle;
   let aborted = false;
   if (params.reason === "stuck_recovery" && operation) {
@@ -807,7 +714,7 @@ async function abortAndDrainCapturedEmbeddedAgentRun(
       diag.warn(`abort failed: sessionId=${params.sessionId} err=${String(err)}`);
     }
   }
-  const remainingMs = Math.max(0, settleDeadline - Date.now());
+  const remainingMs = Math.max(0, settleDeadline - monotonicNow());
   const nativeSettlement = waitForCapturedSessionNativeAttemptEnd(
     params.sessionId,
     remainingMs,
@@ -1006,8 +913,9 @@ export function attachActiveEmbeddedRun(
   attachNativeAttempt(attachment);
   handle[embeddedRunCleanupAttachment] = attachment;
   if (watchdogAttempt && handle.ownsLiveness) {
-    const wait = watchdogAttempt.beginWait({
+    attachment.closeWatchdogWait = watchdogAttempt.beginWait({
       kind: "runtime_owned",
+      releaseStartsSemanticWindow: true,
       isCurrent: () => {
         if (
           getEmbeddedRunAttachment(handle) !== attachment ||
@@ -1018,8 +926,7 @@ export function attachActiveEmbeddedRun(
         toolAuthority?.assertActive();
         return handle.ownsLiveness?.() === true && !handle.isAborted?.() && !handle.isStopped?.();
       },
-    });
-    attachment.closeWatchdogWait = () => wait.close();
+    }).close;
   }
   if (operation) {
     if (toolAuthority?.sourceTurnId) {
@@ -1158,5 +1065,3 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
       createEmbeddedRunsTestApi(detachActiveEmbeddedRun),
   });
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

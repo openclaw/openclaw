@@ -9,11 +9,12 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
+import { createSocketInode } from "../helpers/socket-inode.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { writePackageTarball } from "./docker-all-harness.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const harness = process.cwd();
@@ -302,7 +303,13 @@ if (command === "apt-get") {
 
 describe("Docker E2E source and harness inputs", () => {
   posixIt.each<
-    [script: string, dockerfiles?: string[], harnessDockerfile?: boolean, reuse?: boolean]
+    [
+      script: string,
+      dockerfiles?: string[],
+      harnessDockerfile?: boolean,
+      reuse?: boolean,
+      useRegistry?: boolean,
+    ]
   >([
     ["docker-selected-plugins.sh", ["Dockerfile", "Dockerfile", "Dockerfile"]],
     [
@@ -310,7 +317,8 @@ describe("Docker E2E source and harness inputs", () => {
       ["scripts/e2e/plugin-binding-command-escape.Dockerfile"],
       true,
     ],
-    ["qr-import-docker.sh", ["scripts/e2e/Dockerfile.qr-import"], true],
+    ["qr-import-docker.sh", undefined, false, true],
+    ["qr-import-docker.sh", undefined, false, false, true],
     ["agents-delete-shared-workspace-docker.sh", ["Dockerfile"]],
     [
       "sandbox-browser-sidecar-docker.sh",
@@ -321,9 +329,11 @@ describe("Docker E2E source and harness inputs", () => {
     ["compose-setup.sh", undefined, false, true],
     ["cli-installer-distribution-docker.sh", undefined, false, true],
   ])(
-    "keeps candidate product inputs for %s",
-    async (script, dockerfiles, harnessDockerfile, reuse) => {
+    "keeps candidate product inputs for %s (case %#)",
+    async (script, dockerfiles, harnessDockerfile, reuse, useRegistry) => {
       const root = tempDirs.make("e2e-src-");
+      // Extensionless Node commands must not inherit the workspace module type.
+      writeFileSync(path.join(root, "package.json"), '{"type":"commonjs"}\n');
       const { at, dir, file, bin, log, env } = fixture(root);
       const target = dir("candidate source");
       file(
@@ -331,6 +341,13 @@ describe("Docker E2E source and harness inputs", () => {
         'HEALTHCHECK CMD ["node", "dist/docker-healthcheck.js"]\n',
       );
       const packageTgz = file("candidate.tgz", "fixture package bytes");
+      const registry = useRegistry ? dir("candidate registry") : undefined;
+      if (registry) {
+        file(
+          "candidate registry/prepublish-plugin-registry.json",
+          JSON.stringify({ sourceSha: "a".repeat(40), candidateVersion: "2026.12.6" }),
+        );
+      }
       const captureSource = script === "cli-installer-distribution-docker.sh";
       if (captureSource) {
         file("candidate source/scripts/install.sh", "#!/bin/bash\necho installer\n");
@@ -369,87 +386,91 @@ if (command === 'git') {
 `,
         );
       }
-      const socketPath = at("docker.sock");
-      const socket = createServer();
-      await new Promise<void>((resolve, reject) => {
-        socket.once("error", reject);
-        socket.listen(socketPath, resolve);
-      });
-      try {
-        const sourceEnv = {
-          PATH: bin,
-          HOME: at("capture-home"),
-          TMPDIR: root,
-          LANG: "C",
-          OPENCLAW_DOCKER_E2E_REPO_ROOT: target,
-          OPENCLAW_CURRENT_PACKAGE_TGZ: packageTgz,
-          OPENCLAW_SKIP_DOCKER_BUILD: "1",
-          OPENCLAW_DOCKER_E2E_REQUIRE_LOCAL_IMAGE: "1",
-          OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS: "2",
-          OPENCLAW_DOCKER_SOCKET: socketPath,
-        };
-        const result = captureSource
-          ? await runFixtureBash([e2e(script)], target, sourceEnv, 30_000)
-          : runBash(
-              [e2e(script)],
-              {
-                ...env,
-                OPENCLAW_DOCKER_E2E_REPO_ROOT: target,
-                OPENCLAW_CURRENT_PACKAGE_TGZ: packageTgz,
-                OPENCLAW_SKIP_DOCKER_BUILD: reuse ? "1" : "0",
-                OPENCLAW_DOCKER_SOCKET: socketPath,
-              },
-              target,
-            );
-        expect(result.status).not.toBe(0);
-        expect(result.stdout + result.stderr).toContain("fixture-stop at product input boundary");
-        const calls = readCommandCalls(log);
-        if (dockerfiles) {
-          const builds = calls.filter(
-            (call) =>
-              call.command === "docker" &&
-              (call.args[0] === "build" || call.args[0] === "buildx") &&
-              call.args.at(-1) === target,
+      const socketPath = createSocketInode(root, "docker.sock");
+      const sourceEnv = {
+        PATH: bin,
+        HOME: at("capture-home"),
+        TMPDIR: root,
+        LANG: "C",
+        OPENCLAW_DOCKER_E2E_REPO_ROOT: target,
+        OPENCLAW_CURRENT_PACKAGE_TGZ: packageTgz,
+        OPENCLAW_SKIP_DOCKER_BUILD: "1",
+        OPENCLAW_DOCKER_E2E_REQUIRE_LOCAL_IMAGE: "1",
+        OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS: "2",
+        OPENCLAW_DOCKER_SOCKET: socketPath,
+      };
+      const result = captureSource
+        ? await runFixtureBash([e2e(script)], target, sourceEnv, 30_000)
+        : runBash(
+            [e2e(script)],
+            {
+              ...env,
+              OPENCLAW_DOCKER_E2E_REPO_ROOT: target,
+              OPENCLAW_CURRENT_PACKAGE_TGZ: packageTgz,
+              OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: registry ?? "",
+              OPENCLAW_SKIP_DOCKER_BUILD: reuse ? "1" : "0",
+              OPENCLAW_DOCKER_SOCKET: socketPath,
+            },
+            target,
           );
-          expect(builds.map((build) => build.args[build.args.indexOf("-f") + 1])).toEqual(
-            dockerfiles.map((dockerfile) =>
-              path.join(harnessDockerfile ? harness : target, dockerfile),
-            ),
+      expect(result.status).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain("fixture-stop at product input boundary");
+      const calls = readCommandCalls(log);
+      if (dockerfiles) {
+        const builds = calls.filter(
+          (call) =>
+            call.command === "docker" &&
+            (call.args[0] === "build" || call.args[0] === "buildx") &&
+            call.args.at(-1) === target,
+        );
+        expect(builds.map((build) => build.args[build.args.indexOf("-f") + 1])).toEqual(
+          dockerfiles.map((dockerfile) =>
+            path.join(harnessDockerfile ? harness : target, dockerfile),
+          ),
+        );
+      } else if (script === "qr-import-docker.sh") {
+        const args = calls.find((call) => call.args[0] === "run")?.args ?? [];
+        expect(args).toContain(`${packageTgz}:/tmp/openclaw-current.tgz:ro`);
+        expect(args.filter((arg) => arg === "--entrypoint")).toHaveLength(1);
+        expect(args[args.indexOf("--entrypoint") + 1]).toBe(
+          registry ? "/opt/openclaw-e2e/scripts/e2e/lib/prepublish-plugin-registry.sh" : "bash",
+        );
+        if (registry) {
+          expect(args).toContain(`${registry}:/tmp/openclaw-prepublish-plugin-registry:ro`);
+          const buildArgs =
+            calls.find((call) => call.args[0] === "build" || call.args[0] === "buildx")?.args ?? [];
+          expect(buildArgs[buildArgs.indexOf("-f") + 1]).toBe(
+            path.join(harness, "scripts/e2e/Dockerfile"),
           );
-        } else if (script === "compose-setup.sh") {
-          expect(calls.find((call) => call.args[0] === "compose")?.args).toContain(
-            path.join(target, "docker-compose.yml"),
-          );
-        } else {
-          const gitCalls = calls.filter((call) => call.command === "git");
-          expect(gitCalls.map((call) => call.args.slice(0, 2))).toEqual([
-            ["-C", target],
-            ["-C", target],
-          ]);
-          expect(
-            calls.find((call) => call.args[0] === "run" && call.args.includes("-d"))
-              ?.installerSource,
-          ).toBe("#!/bin/bash\necho installer\n");
-          expect(existsSync(path.join(target, "dist"))).toBe(false);
-          const runs = calls.filter(
-            (call) =>
-              call.command === "docker" && call.args[0] === "run" && call.args.includes("-d"),
-          );
-          expect(runs).toHaveLength(2);
-          expect(runs.map((call) => call.args[call.args.indexOf("--name") + 1])).toEqual([
-            expect.stringMatching(/^openclaw-hosted-installer-proof-[0-9]+$/),
-            expect.stringMatching(/^openclaw-source-installer-proof-[0-9]+$/),
-          ]);
-          const sourceRun = runs[1];
-          if (!sourceRun) {
-            throw new Error("missing captured source container run");
-          }
-          await assertSourceBootstrapIsolation(sourceRun.args, root);
+          expect(buildArgs[buildArgs.indexOf("--target") + 1]).toBe("bare");
         }
-      } finally {
-        await new Promise<void>((resolve, reject) => {
-          socket.close((error) => (error ? reject(error) : resolve()));
-        });
+      } else if (script === "compose-setup.sh") {
+        expect(calls.find((call) => call.args[0] === "compose")?.args).toContain(
+          path.join(target, "docker-compose.yml"),
+        );
+      } else {
+        const gitCalls = calls.filter((call) => call.command === "git");
+        expect(gitCalls.map((call) => call.args.slice(0, 2))).toEqual([
+          ["-C", target],
+          ["-C", target],
+        ]);
+        expect(
+          calls.find((call) => call.args[0] === "run" && call.args.includes("-d"))?.installerSource,
+        ).toBe("#!/bin/bash\necho installer\n");
+        expect(existsSync(path.join(target, "dist"))).toBe(false);
+        const runs = calls.filter(
+          (call) => call.command === "docker" && call.args[0] === "run" && call.args.includes("-d"),
+        );
+        expect(runs).toHaveLength(2);
+        expect(runs.map((call) => call.args[call.args.indexOf("--name") + 1])).toEqual([
+          expect.stringMatching(/^openclaw-hosted-installer-proof-[0-9]+$/),
+          expect.stringMatching(/^openclaw-source-installer-proof-[0-9]+$/),
+        ]);
+        const sourceRun = runs[1];
+        if (!sourceRun) {
+          throw new Error("missing captured source container run");
+        }
+        await assertSourceBootstrapIsolation(sourceRun.args, root);
       }
     },
   );
@@ -467,9 +488,7 @@ if (command === 'git') {
   ])("preserves $runner proof settlement: $mode", ({ runner, mode, exit }) => {
     const root = tempDirs.make("e2e-wait-");
     const { at, file, bin, log, env } = fixture(root);
-    file("package/package.json", JSON.stringify({ name: "openclaw", version: "1.2.3" }));
-    const packageTgz = at("candidate.tgz");
-    expect(spawnSync("tar", ["-czf", packageTgz, "-C", root, "package"]).status).toBe(0);
+    const packageTgz = writePackageTarball(root, "openclaw", "1.2.3", "candidate.tgz");
     const commands = {
       git: `if [[ "$*" == *rev-parse* ]]; then printf '%040d\\n' 0; fi`,
       sleep: `printf 'sleep %s\\n' "$*" >> "$PROOF_TRACE"`,

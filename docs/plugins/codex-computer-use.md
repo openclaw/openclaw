@@ -113,7 +113,11 @@ Computer Use in and lets OpenClaw install or re-enable it before the turn:
 ```
 
 With this config, OpenClaw checks Codex app-server before each Codex-mode
-turn. If Computer Use is missing but Codex app-server has already discovered
+turn that has the native Codex tool surface. Turns without it, such as turns in an
+active [OpenClaw sandbox](/plugins/codex-harness-reference/approval-and-sandbox#approval-and-sandbox-modes),
+skip this readiness check and auto-install, so Computer Use setup cannot block them.
+Skipping the check does not disable a Computer Use plugin already installed in the
+Codex home. If Computer Use is missing but Codex app-server has already discovered
 an installable marketplace, OpenClaw asks Codex app-server to install or
 re-enable the plugin and reload MCP servers. Before starting an isolated
 Codex app-server on macOS, auto-install also provisions the official signed
@@ -166,7 +170,8 @@ With the default `strictReadiness: false`, startup does not create a temporary
 check thread or wait for a readiness tool call. Use `/codex computer-use status`
 to verify live desktop access, or enable `healthCheckEnabled` for periodic
 checks owned by the active app-server client. Set `strictReadiness: true` when
-every turn must wait for a successful live check before its thread starts.
+every turn that checks Computer Use must wait for a successful live check before
+its thread starts.
 Strict readiness failures are harness preflight failures, so model fallback
 does not repeat the same local readiness sequence for every Codex candidate.
 A candidate resolved to another harness remains eligible and enters that
@@ -243,10 +248,12 @@ command.
 `install` enables Codex app-server plugin support, optionally adds a
 configured marketplace source, installs or re-enables the configured plugin
 through Codex app-server, reloads MCP servers, and verifies that the MCP
-server exposes tools. Because installation changes trusted host resources,
-only an owner or an `operator.admin` Gateway client can run `install`. Other
-authorized senders can continue to use the read-only `status` command,
-including with overrides.
+server exposes tools.
+
+Only an owner or an `operator.admin` Gateway client can run
+`/codex computer-use`, including `status`. `status` reports the host's plugin,
+MCP server, and tool names and runs a live check on the host desktop, like the
+other host-wide `/codex` inspection commands.
 
 The explicit owner-authorized `install` command can recover the managed unified
 replacement even when the legacy `computer-use@openai-bundled` plugin is disabled.
@@ -276,6 +283,7 @@ marketplace fields choose where Codex should find `computer-use`.
 Fresh Codex homes may need a short moment to seed their official
 marketplaces. During install, OpenClaw polls `plugin/list` for up to
 `marketplaceDiscoveryTimeoutMs` milliseconds (default 60 seconds).
+This elapsed-time budget is unaffected by system-clock corrections.
 When Codex reports `features.plugins` as disabled, OpenClaw skips this discovery wait.
 
 If multiple known marketplaces contain Computer Use, OpenClaw prefers

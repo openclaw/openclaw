@@ -4,7 +4,7 @@ export const omitWireFields = (value: Record<string, unknown>, fields: string[])
   Object.fromEntries(Object.entries(value).filter(([key]) => !fields.includes(key)));
 
 export type WireApi = "openai-responses" | "openai-completions" | "anthropic-messages";
-type ToolCall = { id: string; name: string; itemId?: string };
+type ToolCall = { id: string; name: string; itemId?: string; args?: Record<string, unknown> };
 type WireRecord = Record<string, unknown>;
 const event = (type: string, fields: WireRecord = {}): WireRecord => ({ type, ...fields });
 type ModelSettings = NonNullable<
@@ -22,6 +22,7 @@ export function cacheRunnerConfig(params: {
   input: Array<"text" | "image">;
   tools: string[];
   modelSettings: ModelSettings;
+  contextWindow?: number;
 }): OpenClawConfig {
   const { api, provider, model, workspaceDir, pluginId, pluginDir, apiKey } = params;
   return {
@@ -47,7 +48,7 @@ export function cacheRunnerConfig(params: {
               api,
               reasoning: false,
               input: params.input,
-              contextWindow: 32_768,
+              contextWindow: params.contextWindow ?? 32_768,
               maxTokens: 1024,
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
             },
@@ -147,7 +148,7 @@ export function providerResponse(params: {
             index,
             id: call.id,
             type: "function",
-            function: { name: call.name, arguments: "{}" },
+            function: { name: call.name, arguments: JSON.stringify(call.args ?? {}) },
           })),
         }
       : { role: "assistant", content: text };

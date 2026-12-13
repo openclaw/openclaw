@@ -15,6 +15,12 @@ import type {
 export type ControlUiRegistration<T> = {
   key: `${string}/${string}`;
   pluginId: string;
+  /** Display name from the owning module descriptor. */
+  pluginName?: string;
+  /** Host-admitted passive SVG data URL from the owning plugin manifest. */
+  panelIcon?: string;
+  /** Host-admitted passive SVG data URL for this plugin's navigation entries. */
+  navigationIcon?: string;
   value: T;
   host: ControlUiHost;
   signal: AbortSignal;
@@ -27,7 +33,17 @@ export type ControlUiContributions = {
   actions: ControlUiAction;
   accessories: ControlUiAccessory;
   widgets: ControlUiWidget;
+  inlineViews: Parameters<ControlUiHost["ui"]["registerInlineView"]>[0];
+  noticeViews: Parameters<ControlUiHost["ui"]["registerNoticeView"]>[0];
   replacements: ControlUiReplacement;
+};
+
+/** A loaded Settings view with the setting IDs its manifest declares for it. */
+export type LoadedSettingsView<View> = {
+  view: View;
+  settings: import("../../../src/plugins/manifest-types.js").PluginManifestControlUiSettingsView["settings"];
+  signal: AbortSignal;
+  dispose: () => void;
 };
 
 // Application consumers use the registry contract; construction and activation
@@ -37,19 +53,19 @@ export type ControlUiPluginCapability = {
     (
       placement: import("../../../src/plugin-sdk/control-ui-settings.js").ControlUiSettingsView["placement"],
       signal: AbortSignal,
-    ): Promise<{
-      view: import("../../../src/plugin-sdk/control-ui-settings.js").ControlUiSettingsView;
-      signal: AbortSignal;
-      dispose: () => void;
-    }>;
+    ): Promise<
+      LoadedSettingsView<
+        import("../../../src/plugin-sdk/control-ui-settings.js").ControlUiSettingsView
+      >
+    >;
     (
       placement: import("../../../src/plugin-sdk/control-ui-settings.js").ControlUiChannelSettingsView["placement"],
       signal: AbortSignal,
-    ): Promise<{
-      view: import("../../../src/plugin-sdk/control-ui-settings.js").ControlUiChannelSettingsView;
-      signal: AbortSignal;
-      dispose: () => void;
-    }>;
+    ): Promise<
+      LoadedSettingsView<
+        import("../../../src/plugin-sdk/control-ui-settings.js").ControlUiChannelSettingsView
+      >
+    >;
   };
   readonly errors: readonly PluginControlUiDiagnostic[];
   readonly hasPlugins: boolean;
@@ -58,6 +74,7 @@ export type ControlUiPluginCapability = {
   readonly registryStatus: "pending" | "complete" | "failed";
   readonly canReload: boolean;
   isLoading: (pluginId: string) => boolean;
+  inlineViewLabel: (key: string) => string | undefined;
   reload: () => Promise<void>;
   refresh: () => Promise<void>;
   subscribe: (listener: () => void) => ControlUiDisposer;

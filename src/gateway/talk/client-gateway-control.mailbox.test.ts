@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { resetSessionControllerStateForTest } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { createChatRunState } from "../server-chat-state.js";
+import type { GatewayRequestContext } from "../server-methods/types.js";
 import { createControlFixture } from "./client-control-fixture.test-support.js";
 
 const { config, coreParams, mocks } = await vi.hoisted(
@@ -12,6 +13,7 @@ const { config, coreParams, mocks } = await vi.hoisted(
 
 // mock-isolation: Mailbox ordering uses fixture-owned run admission instead of the process-wide model and tool authority context.
 vi.mock("../../agents/admitted-run-context.js", () => ({
+  closeAdmittedRunDelegatedAuthority: vi.fn(),
   createOperationalRunInstanceRef: mocks.createOperationalRunInstanceRef,
   prepareAgentRunAdmission: mocks.prepareAgentRunAdmission,
 }));
@@ -19,9 +21,20 @@ vi.mock("../../agents/admitted-run-context.js", () => ({
 vi.mock("../../agents/embedded-agent.js", () => ({
   runEmbeddedAgent: mocks.runEmbeddedAgentCore,
 }));
+// mock-isolation: command-owner stand-in keeps the gated backend in control of mailbox ordering.
+vi.mock("../../agents/agent-command.js", async () => {
+  const { createTalkCommandOwnerStandIn } =
+    await import("./client-agent-runtime.command-owner.test-support.js");
+  return {
+    agentCommandFromGatewayIngress: createTalkCommandOwnerStandIn({
+      run: (params) => mocks.runEmbeddedAgentCore(params),
+      prepareAdmission: (params) => mocks.prepareAgentRunAdmission(params),
+    }),
+  };
+});
 vi.mock("../../talk/agent-consult-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../talk/agent-consult-runtime.js")>()),
-  consultRealtimeVoiceAgent: mocks.consultRealtimeVoiceAgent,
+  consultRealtimeVoiceAgentInSessionRuntime: mocks.consultRealtimeVoiceAgent,
 }));
 
 import { parseRealtimeVoiceAgentConsultArgs } from "../../talk/agent-consult-tool.js";
@@ -30,6 +43,7 @@ import {
   resetConsultFixture,
 } from "./client-gateway-control.agent-consult-fixture.test-support.js";
 import type { ConsultParams } from "./client-gateway-control.agent-consult.test-support.js";
+import { controlContext } from "./client-gateway-control.test-support.js";
 import { createTalkRunCancel } from "./realtime-run-control.js";
 
 const sessionTarget = {
@@ -61,7 +75,10 @@ function gate(backend = true) {
       { once: true },
     );
     await released.promise;
-    return { payloads: [] };
+    return {
+      payloads: [],
+      meta: { durationMs: 0, terminalReply: { disposition: "visible", text: "done" } },
+    };
   };
   if (backend) {
     mocks.runEmbeddedAgentCore.mockImplementationOnce(run);
@@ -69,9 +86,16 @@ function gate(backend = true) {
   return { started, release: () => released.resolve(), run };
 }
 
-function createOwner(flushTranscript: () => Promise<void> = async () => undefined) {
+function createOwner(
+  flushTranscript: () => Promise<void> = async () => undefined,
+  boundGateway = false,
+) {
+  const context: GatewayRequestContext = controlContext();
+  if (boundGateway) {
+    context.resolveGatewayContext = () => context;
+  }
   const runner = createConsultRunner({
-    context: { logGateway: { warn: vi.fn() } } as never,
+    context,
     sessionTarget,
     ownerConnId: "conn-talk",
     getVoiceSessionId: () => "voice-talk",
@@ -83,6 +107,7 @@ function createOwner(flushTranscript: () => Promise<void> = async () => undefine
     runToolAgentConsult: runner.runArgs,
     runAgentConsult: runner.runOwnedArgs,
     flushTranscript,
+    context,
   });
   owner.control.bindBridge(bridge);
   owner.activate();
@@ -106,8 +131,12 @@ function createOwner(flushTranscript: () => Promise<void> = async () => undefine
       }
       return { ...task, done };
     },
-    waitForResults: (count = 1) =>
-      vi.waitFor(() => expect(bridge.submitToolResult).toHaveBeenCalledTimes(count)),
+    expectResults: (...ids: string[]) =>
+      vi.waitFor(() =>
+        expect(bridge.submitToolResult.mock.calls).toEqual(
+          ids.map((id) => [id, { result: `answer: ${id}` }]),
+        ),
+      ),
   };
 }
 
@@ -115,8 +144,8 @@ let runSequence = 0;
 const startedRunIds: string[] = [];
 
 beforeEach(() => {
-  resetConsultFixture();
   mocks.runEmbeddedAgentCore.mockReset();
+  resetConsultFixture();
   order.length = 0;
   startedRunIds.length = 0;
   mocks.consultRealtimeVoiceAgent.mockImplementation(async (params: ConsultParams) => {
@@ -144,6 +173,26 @@ beforeEach(() => {
 
 afterEach(resetSessionControllerStateForTest);
 
+it("runs a Gateway-bound voice consult outside the request scope", async ({ signal }) => {
+  const { bridge, enqueue, owner, expectResults } = createOwner(undefined, true);
+  const earlyReply = createDeferred<never>();
+  bridge.submitToolResult.mockImplementationOnce(async (...args: unknown[]) => {
+    earlyReply.reject(
+      new Error(`Talk settled before its backend started: ${JSON.stringify(args[1])}`),
+    );
+  });
+  const task = enqueue("consult", "configure the Dial");
+  try {
+    await withinTest(Promise.race([task.started.promise, earlyReply.promise]), signal);
+    expect(order).toEqual(["configure the Dial"]);
+    task.release();
+    await expectResults("configure the Dial");
+  } finally {
+    task.release();
+    await owner.close();
+  }
+});
+
 it.each([
   ["consult", "consult", ["first", "second"]],
   ["channel", "consult", ["second"]],
@@ -152,7 +201,7 @@ it.each([
   "runs %s then %s FIFO across transcript flush",
   async (firstKind, secondKind, callIds) => {
     const flush = createDeferred();
-    const { bridge, enqueue, owner, waitForResults } = createOwner(() => flush.promise);
+    const { enqueue, owner, expectResults } = createOwner(() => flush.promise);
     const first = enqueue(firstKind, "first");
     const second = enqueue(secondKind, "second");
     flush.resolve();
@@ -166,11 +215,8 @@ it.each([
     expect(order).toEqual(["first", "second"]);
     second.release();
     await Promise.all([first.done, second.done]);
-    await waitForResults(callIds.length);
+    await expectResults(...callIds);
     expect(order).toEqual(["first", "second"]);
-    expect(bridge.submitToolResult.mock.calls).toEqual(
-      callIds.map((id) => [id, { result: `answer: ${id}` }]),
-    );
     await owner.close();
   },
 );
@@ -237,6 +283,10 @@ it("keeps an in-flight consult running across a preserveRuns transport replaceme
   replacement.consult("call-2", "next");
   await next.started.promise;
   next.release();
-  await replacement.waitForResults();
+  await vi.waitFor(() =>
+    expect(replacement.bridge.submitToolResult.mock.calls).toEqual([
+      ["call-2", { result: "answer: next" }],
+    ]),
+  );
   await replacement.owner.close();
 });

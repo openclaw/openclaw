@@ -7,6 +7,7 @@ import {
 import { vi } from "vitest";
 import type { OpenClawPluginApi } from "./api.js";
 import plugin from "./index.js";
+import { createMockSessionRuntime } from "./src/runtime.fast-context.test-support.js";
 
 export type VoiceCallTestTool = {
   parameters: unknown;
@@ -48,6 +49,8 @@ export function registerVoiceCall(
     logger?: OpenClawPluginApi["logger"];
     registrationMode?: OpenClawPluginApi["registrationMode"];
     startOnRegistration?: OpenClawPluginServiceContextV2;
+    /** Session rows the plugin reads through api.runtime.agent.session. */
+    sessionStore?: Record<string, unknown>;
   } = {},
 ) {
   let service: Parameters<OpenClawPluginApi["registerService"]>[0] | undefined;
@@ -65,6 +68,8 @@ export function registerVoiceCall(
       pluginConfig: params.config ?? { provider: "mock" },
       runtime: {
         tts: { textToSpeechTelephony: vi.fn() },
+        config: { current: () => ({}) },
+        agent: { session: createMockSessionRuntime(params.sessionStore ?? {}) },
       } as unknown as OpenClawPluginApi["runtime"],
       logger: params.logger ?? createVoiceCallLogger(),
       registerGatewayMethod: (method, handler, options) => {
@@ -91,7 +96,7 @@ export function registerVoiceCall(
       },
     }),
   );
-  if (!service || !toolFactory || !cli) {
+  if (service?.apiVersion !== 2 || !toolFactory || !cli) {
     throw new Error("Missing voice-call registration");
   }
   const factory = toolFactory;

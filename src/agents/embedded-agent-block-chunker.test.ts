@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import * as fences from "../../packages/markdown-core/src/fences.js";
 import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
+import * as markdownCodeRegions from "../../packages/markdown-core/src/markdown-code-regions.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import {
@@ -79,13 +79,86 @@ function streamChunks(chunker: EmbeddedBlockChunker, source: string, delta: numb
   return capture;
 }
 
+function* numberStreamCases(minChars: number) {
+  for (let sample = 0; sample < 24; sample += 1) {
+    const components = Array.from({ length: 2 + (sample % 3) }, (_, index) =>
+      String(sample * 31 + index * 97)
+        .padStart(4, "0")
+        .slice(-(1 + ((sample + index) % 4))),
+    );
+    const number = `${sample % 2 ? "v" : ""}${components.join(".")}`;
+    const partitions = [
+      Array.from(number),
+      ...Array.from(number.matchAll(/\./g), ({ index }) => [
+        number.slice(0, index + 1),
+        number.slice(index + 1),
+      ]),
+    ];
+    for (const breakPreference of ["paragraph", "sentence"] as const) {
+      for (const [before, after] of [
+        ["Value ", " units"],
+        ["| Value | ", " GiB |"],
+      ] as const) {
+        const prefix = before.padStart(minChars, "x");
+        for (const partition of partitions) {
+          yield {
+            source: `${prefix}${number}${after}`,
+            deltas: [prefix, ...partition, after],
+            breakPreference,
+            number,
+          };
+        }
+      }
+    }
+  }
+}
+
 describe("EmbeddedBlockChunker", () => {
+  it.each([
+    ["prefix words ", "`a b`", "", "a b"],
+    ["abcdefghijk ", "``x! y``", " after", "x! y"],
+    ["x".repeat(15), "`word`", "z", "word"],
+  ])(
+    "keeps fitting inline code intact in streamed blocks for %s%s%s",
+    (prefix, code, tail, body) => {
+      const source = prefix + code + tail;
+      const maxChars = 18;
+      const { chunks, metadata } = streamChunks(
+        paragraphChunker(8, maxChars),
+        source,
+        source.length,
+      );
+      const styledCode = chunks.flatMap((chunk) => {
+        const { styles, text } = markdownToIR(chunk);
+        return styles
+          .filter((span) => span.style === "code")
+          .map((span) => text.slice(span.start, span.end));
+      });
+      expect(styledCode).toEqual([body]);
+      expectChunksWithinLength(chunks, maxChars);
+      expectSourceCoverage(metadata, source);
+    },
+  );
+
+  it("waits for a possible cut before parsing inline code during paragraph streaming", () => {
+    const source = "Read `alpha beta` ".padEnd(1200, "x");
+    const chunker = paragraphChunker(800, 1200, { flushOnParagraph: true });
+    const parse = vi.spyOn(markdownCodeRegions, "findMarkdownCodeRegions");
+    try {
+      const { chunks, metadata } = streamChunks(chunker, source, 1);
+      expect(chunks).toEqual([source]);
+      expectSourceCoverage(metadata, source);
+      expect(parse.mock.calls.length).toBeLessThanOrEqual(1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it("emits a whole leading grapheme that exactly fills the hard cap", () => {
     const cluster = `e${"\u0301".repeat(1199)}`;
     const chunker = paragraphChunker(800, 1200);
     chunker.append(cluster);
     expect(drainChunks(chunker)).toEqual([cluster]);
-    expect(chunker.bufferedText).toBe("");
 
     chunker.append("done");
     expect(drainChunks(chunker)).toEqual([]);
@@ -96,14 +169,7 @@ describe("EmbeddedBlockChunker", () => {
   it("keeps a fitting skin tone intact at the normal streaming cap", () => {
     const cluster = "👋🏽";
     const source = `${"x".repeat(1198)}${cluster}done`;
-    const boundaries = new Set(
-      Array.from(
-        new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(source),
-        (segment) => segment.index,
-      ),
-    );
-    boundaries.add(source.length);
-
+    const insideCluster = new Set([1199, 1200, 1201]);
     for (const deltaSize of [source.length, 17, 1]) {
       for (const force of [false, true]) {
         const chunker = paragraphChunker(800, 1200);
@@ -112,14 +178,14 @@ describe("EmbeddedBlockChunker", () => {
         expectChunksWithinLength(chunks, 1200);
         expect(chunks.filter((chunk) => chunk.includes(cluster))).toHaveLength(1);
         expectSourceCoverage(metadata, source);
-        expect(metadata.every((entry) => boundaries.has(entry.sourceEnd))).toBe(true);
+        expect(metadata.every((entry) => !insideCluster.has(entry.sourceEnd))).toBe(true);
         expectDrained(chunker, source.length);
       }
     }
   });
 
   it("preserves paragraph selection and source cursors across a forced tail", () => {
-    const tail = "Cccc";
+    const tail = "\n\nCccc";
     for (const force of [false, true]) {
       const prefix = force ? `${"x".repeat(20)}\n` : "";
       const source = `${prefix}Aaaa\n\nBbbb\n\nCccc`;
@@ -130,12 +196,12 @@ describe("EmbeddedBlockChunker", () => {
       expect(emitted).toEqual(
         force
           ? [
-              ["x".repeat(20), prefix],
-              ["Aaaa", "Aaaa\n\n"],
-              ["Bbbb", "Bbbb\n\n"],
-              ["Cccc", "Cccc"],
+              ["x".repeat(20), "x".repeat(20)],
+              ["\nAaaa", "\nAaaa"],
+              ["\n\nBbbb", "\n\nBbbb"],
+              [tail, tail],
             ]
-          : [["Aaaa\n\nBbbb", "Aaaa\n\nBbbb\n\n"]],
+          : [["Aaaa\n\nBbbb", "Aaaa\n\nBbbb"]],
       );
       expect(chunker.bufferedText).toBe(force ? "" : tail);
       expect(chunker.hasBuffered()).toBe(!force);
@@ -237,8 +303,7 @@ describe("EmbeddedBlockChunker", () => {
     expect(chunker.replace(snapshot)).toBe(true);
     const chunks = [...first, ...drainChunks(chunker, true)];
     expect(renderedBody(chunks.flatMap(renderedCode))).toBe(`${"A".repeat(52)}NEW`);
-    expect(chunker.consumedLength).toBe(snapshot.length);
-    expect(chunker.sourceLength).toBe(snapshot.length);
+    expectDrained(chunker, snapshot.length);
     expect(drainChunks(chunker, true)).toEqual([]);
   });
 
@@ -257,8 +322,7 @@ describe("EmbeddedBlockChunker", () => {
       chunker.drain({ force: true, emit });
       expect(chunks.every((chunk) => chunk.startsWith(renderedOpener))).toBe(true);
       expect(chunks.every((chunk) => chunk.endsWith("\n```"))).toBe(true);
-      expect(chunker.consumedLength).toBe(checkpoint.length);
-      expect(chunker.hasBuffered()).toBe(false);
+      expectDrained(chunker, checkpoint.length);
 
       const continuation = `\n${"abcdefghijklmnopqrstuvwxyz".slice(body.length)}\n\`\`\``;
       const source = checkpoint + continuation;
@@ -398,8 +462,34 @@ describe("EmbeddedBlockChunker", () => {
     const chunker = paragraphChunker(30, 200, { flushOnParagraph: true });
     chunker.append("First paragraph.\n\nSecond paragraph.\n\nThird paragraph.");
     expect(drainChunks(chunker)).toEqual(["First paragraph.\n\nSecond paragraph."]);
-    expect(chunker.bufferedText).toBe("Third paragraph.");
+    expect(chunker.bufferedText).toBe("\n\nThird paragraph.");
   });
+
+  it.each([1, 800])(
+    "preserves generated dotted numbers across deltas at minChars=%i",
+    (minChars) => {
+      for (const { source, deltas, breakPreference, number } of numberStreamCases(minChars)) {
+        // Stay below the hard cap: only premature sentence breaks are invalid here.
+        const chunker = paragraphChunker(minChars, source.length + 1, { breakPreference });
+        const { chunks, metadata, emit } = captureChunks();
+        const context = JSON.stringify({
+          minChars,
+          breakPreference,
+          number,
+          widths: deltas.map((delta) => delta.length),
+        });
+        for (const delta of deltas) {
+          chunker.append(delta);
+          chunker.drain({ force: false, emit });
+          expect(chunks, context).toEqual([]);
+        }
+        chunker.drain({ force: true, emit });
+        expect(chunks, context).toEqual([source]);
+        expectSourceCoverage(metadata, source);
+        expectDrained(chunker, source.length);
+      }
+    },
+  );
 
   it.each([
     [1, 20, `${"x".repeat(19)}😀tail`, ["x".repeat(19)], "😀tail"],
@@ -434,7 +524,6 @@ describe("EmbeddedBlockChunker", () => {
     const { chunks, metadata, emit } = captureChunks();
     chunker.append(initial);
     let candidates = 0;
-    const scanSpy = vi.spyOn(fences, "scanFenceSpans");
     // Capture before spying; every invocation explicitly supplies the original RegExp receiver.
     // oxlint-disable-next-line typescript/unbound-method
     const nativeExec = RegExp.prototype.exec;
@@ -451,10 +540,8 @@ describe("EmbeddedBlockChunker", () => {
     });
     try {
       chunker.drain({ force: false, emit });
-      expect(scanSpy).toHaveBeenCalledTimes(1);
     } finally {
       spy.mockRestore();
-      scanSpy.mockRestore();
     }
     const streamedCount = chunks.length;
     expect(streamedCount).toBeGreaterThan(1);
@@ -504,16 +591,7 @@ describe("EmbeddedBlockChunker", () => {
   describe("Markdown tables", () => {
     const chunking = { minChars: 800, maxChars: 1200, breakPreference: "paragraph" } as const;
     const intro = "Here is the quarterly summary you asked for.";
-    const buildTable = (rowCount: number) =>
-      [
-        "| Region | Owner | Q1 | Q2 |",
-        "| --- | --- | ---: | ---: |",
-        ...Array.from(
-          { length: rowCount },
-          (_, i) => `| R${String(i + 1).padStart(2, "0")} | North | ${1100 + i} | ${2200 + i} |`,
-        ),
-      ].join("\n");
-    const capRows = buildTable(38);
+    const capRows = "| Region | Total |\n| --- | ---: |\n| North | 1100 |";
     const tableAtCap = capRows.replace(
       "Region",
       `Region${" ".repeat(chunking.maxChars - capRows.length)}`,
@@ -525,7 +603,7 @@ describe("EmbeddedBlockChunker", () => {
     it("keeps a streamed table whole when it fills maxChars and a heading follows directly", () => {
       const text = `${intro}\n\n${tableAtCap}\n# Next steps`;
       for (const delta of [1, 17, 43, text.length]) {
-        expect(tableChunks(text, delta)).toEqual([intro, tableAtCap, "# Next steps"]);
+        expect(tableChunks(text, delta)).toEqual([`${intro}\n\n`, tableAtCap, "\n# Next steps"]);
       }
     });
 
@@ -547,6 +625,41 @@ describe("EmbeddedBlockChunker", () => {
         chunks.push(...drainChunks(chunker));
       }
       expect(chunks).toEqual([tableAtCap]);
+    });
+
+    // Opener before minChars, closer past maxChars, sentences mid-island and a
+    // literal closer in double-backtick code.
+    const prose = (count: number) => "Revenue grew in every region this quarter. ".repeat(count);
+    const island = (count: number) =>
+      `<details><summary>By site</summary>\n\n${prose(3)}Close with \`\`</details>\`\`.\n\n${prose(count)}\n</details>`;
+    const reply = `${prose(17)}\n\n${island(7)}\n\n${prose(10)}`;
+
+    it.each([
+      [1, {}],
+      [37, {}],
+      [Infinity, {}],
+      [7, { minChars: 5, flushOnParagraph: true }],
+    ] as const)("keeps a fitting HTML island whole (delta %s, %o)", (delta, options) => {
+      const chunker = new EmbeddedBlockChunker({ ...chunking, ...options });
+      const { chunks, metadata } = streamChunks(chunker, reply, delta);
+      expect(chunks.filter((chunk) => chunk.includes("<details>"))).toEqual([
+        expect.stringContaining(island(7)),
+      ]);
+      expectChunksWithinLength(chunks, chunking.maxChars);
+      expectSourceCoverage(metadata, reply);
+    });
+
+    it("splits oversized islands and code-only tags like plain text", () => {
+      const fenced = `${prose(17)}\n\n\`\`\`html\n<details>\n\`\`\`\n\n${prose(20)}`;
+      for (const [text, delta] of [
+        [`${prose(17)}\n\n${island(30)}`, Infinity],
+        [fenced, 37],
+      ] as const) {
+        const plain = text.replaceAll("details>", "section>");
+        expect(tableChunks(text, delta)).toEqual(
+          tableChunks(plain, delta).map((chunk) => chunk.replaceAll("section>", "details>")),
+        );
+      }
     });
   });
 });

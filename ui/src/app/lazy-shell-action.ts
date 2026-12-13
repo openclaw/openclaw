@@ -9,6 +9,7 @@ import {
   DESKTOP_PANEL_TOGGLE_EVENT,
   KEYBOARD_SHORTCUTS_REQUEST_EVENT,
   TERMINAL_PANEL_TOGGLE_EVENT,
+  TERMINAL_PANEL_DOCK_BOTTOM_EVENT,
 } from "../components/panel-toggle-contract.ts";
 import { getSafeSessionStorage } from "../local-storage.ts";
 
@@ -19,6 +20,7 @@ const eventTypes = [
   DEBUG_OVERLAY_REQUEST_EVENT,
   KEYBOARD_SHORTCUTS_REQUEST_EVENT,
   TERMINAL_PANEL_TOGGLE_EVENT,
+  TERMINAL_PANEL_DOCK_BOTTOM_EVENT,
   BROWSER_PANEL_TOGGLE_EVENT,
   LINK_READER_PANEL_TOGGLE_EVENT,
   DESKTOP_PANEL_TOGGLE_EVENT,
@@ -70,7 +72,8 @@ export function persistLazyShellAction(event: LazyShellEvent): boolean {
     if (!storage) {
       return false;
     }
-    storage.setItem(STORAGE_KEY, JSON.stringify(event));
+    const { eventType, detail } = event;
+    storage.setItem(STORAGE_KEY, JSON.stringify({ eventType, detail }));
     return true;
   } catch {
     // Persistence is optional; clear the superseded action below and report failure.

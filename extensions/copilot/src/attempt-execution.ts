@@ -14,6 +14,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { normalizeAcceptedSessionSpawnResult } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { registerCopilotActiveRun } from "./attempt-active-run.js";
 import {
   deferBackgroundCompactionCleanup,
@@ -165,7 +166,6 @@ export async function runCopilotExecution(context: {
             externalAbort: true,
             messagesSnapshot: messages,
             promptError: undefined,
-            sdkSessionId: undefined,
           }),
         );
       }
@@ -177,7 +177,6 @@ export async function runCopilotExecution(context: {
             `[copilot-attempt] sandbox resolution failed: ${toCopilotError(error).message}`,
             error,
           ),
-          sdkSessionId: undefined,
         }),
       );
     }
@@ -192,7 +191,6 @@ export async function runCopilotExecution(context: {
           "sandbox_cwd_override_unsupported",
           "[copilot-attempt] cwd override is not supported for sandboxed Copilot runs; omit cwd or use the agent workspace as cwd",
         ),
-        sdkSessionId: undefined,
       }),
     );
   }
@@ -227,7 +225,6 @@ export async function runCopilotExecution(context: {
       createResult(input, {
         messagesSnapshot: messages,
         promptError: createPromptError("model_not_supported", toCopilotError(error).message, error),
-        sdkSessionId: undefined,
       }),
     );
   }
@@ -287,19 +284,22 @@ export async function runCopilotExecution(context: {
             if (acceptedSessionSpawn) {
               acceptedSessionSpawns.push(acceptedSessionSpawn);
             }
-            await runAgentHarnessAfterToolCallHook({
-              toolName,
-              toolCallId,
-              runId: input.runId,
-              agentId: sessionAgentId,
-              sessionId: input.sessionId,
-              sessionKey: hookContext.sessionKey,
-              channelId: hookContext.channelId,
-              startArgs: args,
-              ...(result !== undefined ? { result } : {}),
-              ...(error ? { error } : {}),
-              startedAt,
-            });
+            // A call this turn refused never ran; tool-call hooks do not observe it.
+            if (!completion.pureGate) {
+              await runAgentHarnessAfterToolCallHook({
+                toolName,
+                toolCallId,
+                runId: input.runId,
+                agentId: sessionAgentId,
+                sessionId: input.sessionId,
+                sessionKey: hookContext.sessionKey,
+                channelId: hookContext.channelId,
+                startArgs: args,
+                ...(result !== undefined ? { result } : {}),
+                ...(error ? { error } : {}),
+                startedAt,
+              });
+            }
           },
         });
         cleanupToolBridge = toolBridge.cleanup;
@@ -319,7 +319,6 @@ export async function runCopilotExecution(context: {
             `[copilot-attempt] tool-bridge construction failed: ${toCopilotError(error).message}`,
             error,
           ),
-          sdkSessionId: undefined,
         });
         return finishAttempt(result);
       }
@@ -400,6 +399,20 @@ export async function runCopilotExecution(context: {
       nativeSessionHistoryValidated = true;
     }
     sessionRef.current = session;
+    if (settledToolFinalization) {
+      const remote = session.rpc?.remote;
+      if (!remote) {
+        throw new Error("[copilot] SDK cannot disable remote export for finalization");
+      }
+      await raceWithTimeout(
+        () => remote.disable(),
+        input.timeoutMs,
+        () => {
+          throw new Error("[copilot] timed out disabling remote export for finalization");
+        },
+        { signal: params.abortSignal },
+      );
+    }
     sdkSessionId =
       readNonEmptyString(session.sessionId) ??
       readNonEmptyString(session.id) ??

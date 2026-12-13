@@ -6,6 +6,7 @@ import {
   sendDurableMessageBatch,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-roots";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { isSilentReplyText } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -15,7 +16,11 @@ import { openXAllowlist, XAllowlistChangedError } from "./allowlist.js";
 import { parseXPostEnvelope, type XPostEnvelope } from "./api.js";
 import { getXApi, getXTokenState } from "./client.js";
 import { runXEvents, waitForXBudgetReset, type XCursorState, type XEventStatus } from "./events.js";
-import { formatXSenderLine, resolveXGuestSettings } from "./guest-policy.js";
+import {
+  formatXSenderLine,
+  resolveXGuestSettings,
+  resolveXMentionSessionKey,
+} from "./guest-policy.js";
 import { openXGuestUsage, XGuestUsageUnavailableError } from "./guest-usage.js";
 import { getXGuestStatus, resolveXGuestContainmentError } from "./guests.js";
 import { createXPublicationPreparation, resolveXIngress, xMentionFacts } from "./ingress.js";
@@ -40,6 +45,8 @@ const REASON_LABELS: Record<XWithheldReason, string> = {
 type IngressPayload = { version: number; rawEvent: string };
 type Stats = XEventStatus & {
   droppedMentions: number;
+  lastConnectedAt: number | null;
+  lastDisconnect: { at: number } | null;
   lastDroppedAuthor?: string;
   guestModeBlockedReason?: string;
   guests?: Awaited<ReturnType<typeof getXGuestStatus>>;
@@ -51,13 +58,24 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
   const readConfig = createRuntimeConfigReader(ctx.cfg);
   const api = await getXApi(account.accountId, ctx.cfg);
   const log = core.logging.getChildLogger({ channel: "x", accountId: account.accountId });
-  const stats: Stats = { droppedMentions: 0 };
+  const stats: Stats = { droppedMentions: 0, lastConnectedAt: null, lastDisconnect: null };
   const guestUsage = openXGuestUsage(core);
   const publish = (next: Partial<Stats> = {}) => {
     if (next.message && next.message !== stats.message && !next.message.startsWith("X API ")) {
       log.info(next.message);
     }
+    if (next.streamConnected === true) {
+      stats.lastConnectedAt = Date.now();
+      stats.lastDisconnect = null;
+    } else if (next.streamConnected === false && stats.streamConnected === true) {
+      stats.lastDisconnect = { at: Date.now() };
+    }
     Object.assign(stats, next);
+    if (stats.eventMode === "poll") {
+      stats.lastDisconnect = null;
+    }
+    const connected =
+      !stats.terminalDisconnect && (stats.eventMode === "poll" || stats.streamConnected);
     ctx.setStatus({
       ...ctx.getStatus(),
       ...stats,
@@ -72,7 +90,12 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
         : {}),
       accountId: account.accountId,
       mode: stats.eventMode,
-      connected: stats.eventMode === "poll" || stats.streamConnected,
+      connected,
+      lifecycle: stats.terminalDisconnect
+        ? "blocked"
+        : stats.lastDisconnect
+          ? "recovering"
+          : "ready",
       tokenStatus: getXTokenState(account.accountId),
       lastInboundAt: stats.lastEventAt,
     });
@@ -240,6 +263,7 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
           initialAuthorization.tier === "guest"
             ? initialSettings.threadContextMaxPosts
             : (resolveXAccount(cfg, account.accountId).config.threadContext?.maxPosts ?? 50),
+        publicOnly: initialAuthorization.tier === "guest",
         signal: lifecycle.abortSignal,
       });
       cfg = readConfig();
@@ -249,11 +273,11 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
         accountId: account.accountId,
         peer: { kind: "group", id: post.conversation_id },
       });
-      // Guest mentions never reuse a maintainer's session permissions, root, or skill state.
-      const sessionKey =
-        initialAuthorization.tier === "guest"
-          ? `${route.sessionKey}:guest:${post.id}`
-          : route.sessionKey;
+      const sessionKey = resolveXMentionSessionKey(
+        route.sessionKey,
+        initialAuthorization.tier,
+        post.id,
+      );
       // Guests may start hidden helpers, never public visible work sessions.
       const publicationSnapshot =
         initialAuthorization.tier === "maintainer" &&
@@ -342,6 +366,7 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
       const author = thread.users.find((user) => user.id === post.author_id);
       const handle = author?.username ?? post.author_id;
       const ctxPayload = core.channel.inbound.buildContext({
+        channelContext: { chat: { botUsername: account.username } },
         channelIngress,
         access: {
           mentions: { ...xMentionFacts, requireMention: true, explicitlyMentionedBot: true },
@@ -391,8 +416,12 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
             chars.length > SUMMARY_MAX_CHARS
               ? chars.slice(0, SUMMARY_MAX_CHARS).join("") + "…"
               : redacted;
-          // Model-authored text must not ping the route's audience (for example @everyone).
-          const summary = clipped.replaceAll("@", "@\u200b") || "(no text)";
+          // The notice is display text, not a second reply with mentions or attachment directives.
+          const summary =
+            clipped
+              .replaceAll("@", "@\u200b")
+              .replace(/(?:\bMEDIA|file)(?=:)/giu, "$&\u200b")
+              .replace(/[![](?=\[)/gu, "$&\u200b") || "(no text)";
           const report = `X reply withheld (${REASON_LABELS[reason]}) for @${handle}: ${postUrl}\n${summary}`;
           let result: string;
           try {
@@ -483,14 +512,16 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
             if (!payload.text?.trim() && !payload.mediaUrl && !payload.mediaUrls?.length) {
               return { visibleReplySent: false };
             }
+            const deliveryCfg = readConfig();
             const sent = await sendXDelivery({
-              cfg: readConfig(),
+              cfg: deliveryCfg,
               accountId: account.accountId,
               to: `x:${post.id}`,
               text: payload.text ?? "",
               mediaUrl: payload.mediaUrl,
               mediaUrls: payload.mediaUrls,
               mediaLocalRoots: getAgentScopedMediaLocalRoots(cfg, route.agentId),
+              mediaAccess: resolveOutboundMediaAccessForConfig(deliveryCfg),
               mention: post,
               visibleWorkSessions: guest ? undefined : sessions,
               senderTier: authorization.tier,
@@ -546,6 +577,8 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
       signal: ctx.abortSignal,
       onStatus: publish,
       onWarning: (message) => log.warn(message),
+      onStreamTiming: (step, elapsedMs) =>
+        log.info(`activity stream timing step=${step} elapsedMs=${Math.round(elapsedMs)}`),
       getCursor: async () => (await cursor.lookup(account.accountId)) ?? {},
       setCursor: async (next) => {
         await cursor.register(

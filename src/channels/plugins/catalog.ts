@@ -105,16 +105,11 @@ function resolveOfficialCatalogPaths(options: CatalogOptions): string[] {
     return normalizeStringEntries(options.officialCatalogPaths);
   }
 
-  const packageRoots = uniqueStrings(
-    [
-      resolveOpenClawPackageRootSync({ cwd: process.cwd() }),
-      resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url }),
-    ].filter((entry): entry is string => Boolean(entry)),
-  );
-
-  const candidates = packageRoots.map((packageRoot) =>
-    path.join(packageRoot, OFFICIAL_CHANNEL_CATALOG_RELATIVE_PATH),
-  );
+  // Official metadata belongs to the running installation, not a cwd checkout.
+  const packageRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
+  const candidates = packageRoot
+    ? [path.join(packageRoot, OFFICIAL_CHANNEL_CATALOG_RELATIVE_PATH)]
+    : [];
 
   if (process.execPath) {
     const execDir = path.dirname(process.execPath);
@@ -304,16 +299,14 @@ export function buildChannelUiCatalog(plugins: Array<{ id: string; meta: Channel
   const labels: Record<string, string> = {};
   const detailLabels: Record<string, string> = {};
   const systemImages: Record<string, string> = {};
-  const byId: Record<string, ChannelUiMetaEntry> = {};
   for (const entry of entries) {
     labels[entry.id] = entry.label;
     detailLabels[entry.id] = entry.detailLabel;
     if (entry.systemImage) {
       systemImages[entry.id] = entry.systemImage;
     }
-    byId[entry.id] = entry;
   }
-  return { entries, order, labels, detailLabels, systemImages, byId };
+  return { entries, order, labels, detailLabels, systemImages };
 }
 
 /**

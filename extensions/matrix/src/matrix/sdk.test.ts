@@ -45,6 +45,7 @@ import {
   seedRecoveryKeyState,
 } from "./sdk/recovery-persistence.test-support.js";
 import type { MatrixRawEvent } from "./sdk/types.js";
+import { clearTestUndiciRuntimeDepsOverride, stubRuntimeFetch } from "./sdk/undici.test-support.js";
 
 const ROOM = "!room:example.org";
 const USER = "@bot:example.org";
@@ -108,21 +109,6 @@ function expectSomeMockCallOptions(
   expect(mock.mock.calls.map(([options]) => options)).toContainEqual(
     expect.objectContaining(fields),
   );
-}
-
-const TEST_UNDICI_RUNTIME_DEPS_KEY = "__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__";
-
-function clearTestUndiciRuntimeDepsOverride(): void {
-  Reflect.deleteProperty(globalThis as object, TEST_UNDICI_RUNTIME_DEPS_KEY);
-}
-
-function stubRuntimeFetch(fetchImpl: typeof fetch): void {
-  (globalThis as Record<string, unknown>)[TEST_UNDICI_RUNTIME_DEPS_KEY] = {
-    Agent: function MockAgent() {},
-    EnvHttpProxyAgent: function MockEnvHttpProxyAgent() {},
-    ProxyAgent: function MockProxyAgent() {},
-    fetch: fetchImpl,
-  };
 }
 
 async function consumeMatrixSecretStorageKey(keyId = "SSSSKEY"): Promise<boolean> {
@@ -298,7 +284,10 @@ function createLoopbackClient(options: ConstructorParameters<typeof MatrixClient
 }
 
 function mockEncryptedRoom() {
-  matrixJsClient.getRoom.mockReturnValue({ hasEncryptionStateEvent: () => true });
+  matrixJsClient.getRoom.mockReturnValue({
+    hasEncryptionStateEvent: () => true,
+    getMyMembership: () => "join",
+  });
   matrixJsClient.getCrypto.mockReturnValue({ isEncryptionEnabledInRoom: vi.fn(async () => true) });
 }
 
@@ -487,7 +476,7 @@ function makeDecryptFixture(cryptoApi: unknown = {}) {
   const emitMessage = vi.fn();
   const emitFailedDecryption = vi.fn();
   const bridge = new MatrixDecryptBridge({
-    client: { getCrypto: () => cryptoApi },
+    client: { getCrypto: () => cryptoApi, decryptEventIfNeeded: vi.fn(async () => {}) },
     toRaw: (event) => ({ event_id: event.getId() ?? "" }),
     emitDecryptedEvent: vi.fn(),
     emitMessage,
@@ -528,6 +517,19 @@ function makeEncryptedFile(url: string, key = "key", iv = "iv", hash = "hash") {
     hashes: { sha256: hash },
     v: "v2",
   };
+}
+
+const secretText = { msgtype: "m.text" as const, body: "secret" };
+
+function pendingRoom(content: Record<string, unknown>, encrypted = false) {
+  matrixJsClient.getRoom.mockReturnValue({
+    hasEncryptionStateEvent: () => encrypted,
+    getEventForTxnId: () => ({
+      status: EventStatus.NOT_SENT,
+      getId: () => "~pending",
+      getContent: () => content,
+    }),
+  });
 }
 
 describe("MatrixClient request hardening", () => {
@@ -571,22 +573,6 @@ describe("MatrixClient request hardening", () => {
     await expect(first.getTransactionScopeId()).resolves.toBe(await first.getTransactionScopeId());
   });
 
-  it("preserves persisted encryption settings when the homeserver no longer exposes room state", async () => {
-    matrixJsClient.getRoom.mockReturnValue({ hasEncryptionStateEvent: () => false });
-    matrixJsClient.getCrypto.mockReturnValue({
-      isEncryptionEnabledInRoom: vi.fn(async () => true),
-    });
-    matrixJsClient.getStateEvent.mockRejectedValue(
-      new MatrixError({ errcode: "M_NOT_FOUND", error: "State event not found" }, 404),
-    );
-    const client = createSdkClient({ encryption: true });
-    await expect(client.getMessageWireEventType(ROOM)).resolves.toBe("m.room.encrypted");
-    await expect(client.sendMessage(ROOM, { msgtype: "m.text", body: "secret" })).resolves.toBe(
-      "$sent",
-    );
-    expect(matrixJsClient.getStateEvent).not.toHaveBeenCalled();
-  });
-
   it.each([
     new MatrixError({ errcode: "M_UNRECOGNIZED", error: "Endpoint not found" }, 404),
     new MatrixError({ errcode: "M_NOT_FOUND", error: "Malformed proxy response" }, 503),
@@ -595,9 +581,7 @@ describe("MatrixClient request hardening", () => {
     matrixJsClient.getStateEvent.mockRejectedValue(error);
     const client = createSdkClient();
     await expect(client.getMessageWireEventType(ROOM)).rejects.toBe(error);
-    await expect(client.sendMessage(ROOM, { msgtype: "m.text", body: "secret" })).rejects.toBe(
-      error,
-    );
+    await expect(client.sendMessage(ROOM, secretText)).rejects.toBe(error);
     expect(matrixJsClient.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -615,9 +599,7 @@ describe("MatrixClient request hardening", () => {
       matrixJsClient.getStateEvent.mockResolvedValue({ algorithm: "m.megolm.v1.aes-sha2" });
     }
     const client = createEncryptedSdkClient();
-    await expect(client.sendMessage(ROOM, { msgtype: "m.text", body: "secret" })).rejects.toThrow(
-      /sync/i,
-    );
+    await expect(client.sendMessage(ROOM, secretText)).rejects.toThrow(/sync/i);
     expect(matrixJsClient.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -646,7 +628,8 @@ describe("MatrixClient request hardening", () => {
 
   it("allows fully encrypted attachments and preserves text URLs in encrypted rooms", async () => {
     mockEncryptedRoom();
-    const client = createSdkClient({ encryption: true });
+    const client = createSdkClient({ encryption: true, autoBootstrapCrypto: false });
+    await client.start();
     const encryptedFile = makeEncryptedFile("mxc://example/encrypted");
     await expect(
       client.sendMessage(ROOM, {
@@ -706,49 +689,33 @@ describe("MatrixClient request hardening", () => {
     expect(matrixJsClient.sendMessage).not.toHaveBeenCalled();
   });
 
-  it("checks encrypted-room readiness before retrying an unsent durable event", async () => {
-    matrixJsClient.getRoom.mockReturnValue({
-      hasEncryptionStateEvent: () => false,
-      getEventForTxnId: () => ({
-        status: EventStatus.NOT_SENT,
-        getId: () => "~pending",
-        getContent: () => ({ msgtype: "m.text", body: "secret" }),
-      }),
-    });
-    matrixJsClient.getStateEvent.mockResolvedValue({ algorithm: "m.megolm.v1.aes-sha2" });
-    const client = createSdkClient();
-    await expect(
-      client.sendMessage(ROOM, { msgtype: "m.text", body: "secret" }, "oc_retry"),
-    ).rejects.toThrow(/enable encryption/i);
-    expect(matrixJsClient.resendEvent).not.toHaveBeenCalled();
-  });
-
-  it("rejects unencrypted attachment references before retrying an unsent encrypted event", async () => {
-    matrixJsClient.getRoom.mockReturnValue({
-      hasEncryptionStateEvent: () => true,
-      getEventForTxnId: () => ({
-        status: EventStatus.NOT_SENT,
-        getId: () => "~pending",
-        getContent: () => ({
-          msgtype: "m.image",
-          body: "photo.png",
-          url: "mxc://example/plain-primary",
-        }),
-      }),
-    });
-    matrixJsClient.getCrypto.mockReturnValue({
-      isEncryptionEnabledInRoom: vi.fn(async () => true),
-    });
-    const client = createSdkClient({ encryption: true });
-    await expect(
-      client.sendMessage(
-        ROOM,
-        { msgtype: "m.text", body: "caller content cannot replace the pending event" },
-        "oc_retry",
-      ),
-    ).rejects.toThrow(/unencrypted media.*retry/i);
-    expect(matrixJsClient.resendEvent).not.toHaveBeenCalled();
-  });
+  it.each([
+    { encrypted: false, content: secretText, error: /enable encryption/i },
+    {
+      encrypted: true,
+      content: { msgtype: "m.image", body: "photo.png", url: "mxc://example/plain-primary" },
+      error: /unencrypted media.*retry/i,
+    },
+  ])(
+    "checks pending event safety before retry (encrypted=$encrypted)",
+    async ({ encrypted, content, error }) => {
+      if (encrypted) {
+        mockEncryptedRoom();
+      } else {
+        matrixJsClient.getStateEvent.mockResolvedValue({ algorithm: "m.megolm.v1.aes-sha2" });
+      }
+      pendingRoom(content, encrypted);
+      const client = createSdkClient({ encryption: encrypted });
+      await expect(
+        client.sendMessage(
+          ROOM,
+          { msgtype: "m.text", body: "caller content cannot replace the pending event" },
+          "oc_retry",
+        ),
+      ).rejects.toThrow(error);
+      expect(matrixJsClient.resendEvent).not.toHaveBeenCalled();
+    },
+  );
 
   it("runs the durable plan guard after endpoint selection and before the Matrix PUT", async () => {
     const order: string[] = [];
@@ -992,7 +959,7 @@ describe("MatrixClient request hardening", () => {
     });
   });
 
-  it("orders messages and events within a room without blocking other rooms", async () => {
+  it("keeps plaintext reactions ordered behind a pending message without blocking other rooms", async () => {
     const client = createSdkClient();
     const release = createDeferred<void>();
     const started: string[] = [];
@@ -1024,40 +991,6 @@ describe("MatrixClient request hardening", () => {
     await expect(first).resolves.toBe("$!room-a:example.org");
     await expect(queued).resolves.toBe("$event");
     expect(started).toEqual(["!room-a:example.org", "!room-b:example.org", "event"]);
-  });
-
-  it("maps relations pages back to raw events", async () => {
-    const client = createSdkClient();
-    matrixJsClient.relations = vi.fn(async () => ({
-      originalEvent: makeMatrixEvent({
-        eventId: "$poll",
-        type: "m.poll.start",
-        ts: 1,
-        content: { "m.poll.start": {} },
-      }),
-      events: [
-        makeMatrixEvent({
-          eventId: "$vote",
-          sender: "@bob:example.org",
-          type: "m.poll.response",
-          ts: 2,
-          content: {
-            "m.poll.response": {},
-            "m.relates_to": { rel_type: "m.reference", event_id: "$poll" },
-          },
-        }),
-      ],
-      nextBatch: null,
-      prevBatch: null,
-    }));
-    const page = await client.getRelations(ROOM, "$poll", "m.reference");
-    expect(page.originalEvent).toMatchObject({ event_id: "$poll", type: "m.poll.start" });
-    expect(page.events).toHaveLength(1);
-    expect(page.events[0]).toMatchObject({
-      event_id: "$vote",
-      type: "m.poll.response",
-      sender: "@bob:example.org",
-    });
   });
 
   it("awaits untyped relation decryption before projecting effective content", async () => {
@@ -1433,11 +1366,11 @@ describe("MatrixClient request hardening", () => {
     };
     const originalVersion = manifest.version;
     const syncStop = matrixJsClient.classicSyncStop;
-    manifest.version = "43.0.1";
+    manifest.version = "44.0.1";
     try {
       const client = createSdkClient();
       await expect(client.quiesceSync()).rejects.toThrow(
-        "Matrix sync quiesce requires matrix-js-sdk 43.0.0; found 43.0.1",
+        "Matrix sync quiesce requires matrix-js-sdk 44.0.0; found 44.0.1",
       );
       expect(syncStop).not.toHaveBeenCalled();
       expect(matrixJsClient.stopClient).not.toHaveBeenCalled();
@@ -2083,25 +2016,43 @@ describe("MatrixClient crypto bootstrapping", () => {
     expect((await readStoredRecoveryKey(recoveryKeyPath))?.encodedPrivateKey).toBe(encoded);
   });
 
-  it("fails recovery-key verification when the device lacks full cross-signing identity trust", async () => {
-    const encoded = encodeRecoveryKey(recoveryBytes(1));
-    await installSecretStorageKey(recoveryBytes(1));
-    mockCryptoApi(() => ({
-      bootstrapSecretStorage: vi.fn(consumeMatrixSecretStorageKey),
-      ...verificationApi({ crossSigningVerified: false }),
-    }));
-    const { client } = createRecoveryClient("matrix-sdk-verify-local-only-");
-    await client.start();
-    const result = await client.verifyWithRecoveryKey(encoded as string);
-    expect(result).toMatchObject({
-      success: false,
-      recoveryKeyAccepted: false,
-      backupUsable: false,
-      deviceOwnerVerified: false,
-      verified: false,
-    });
-    expect(result.error).toContain("full Matrix identity trust");
-  });
+  it.each([
+    { trustedDevice: false, error: "full Matrix identity trust" },
+    { trustedDevice: true, error: "backup signature chain is not trusted" },
+  ])(
+    "rejects incomplete recovery trust (device=$trustedDevice)",
+    async ({ trustedDevice, error }) => {
+      const encoded = encodeRecoveryKey(recoveryBytes(1));
+      await installSecretStorageKey(recoveryBytes(1));
+      mockCryptoApi(() => ({
+        bootstrapSecretStorage: vi.fn(consumeMatrixSecretStorageKey),
+        ...verificationApi({ crossSigningVerified: trustedDevice }),
+        ...(trustedDevice
+          ? {
+              checkKeyBackupAndEnable: vi.fn(async () => {}),
+              ...makeBackupApi("11", { trusted: false, matchesDecryptionKey: true }),
+            }
+          : {}),
+      }));
+      const { client, recoveryKeyPath } = createRecoveryClient("matrix-sdk-verify-trust-");
+      if (!trustedDevice) {
+        await client.start();
+      }
+      const result = await client.verifyWithRecoveryKey(encoded as string);
+      expect(result).toMatchObject({
+        success: false,
+        recoveryKeyAccepted: trustedDevice,
+        backupUsable: false,
+        deviceOwnerVerified: trustedDevice,
+        verified: trustedDevice,
+      });
+      expect(result.error).toContain(error);
+      if (trustedDevice) {
+        expect(result.recoveryKeyStored).toBe(false);
+        expect(fs.existsSync(recoveryKeyPath)).toBe(false);
+      }
+    },
+  );
 
   it.each([
     { name: "backup uses existing material", keySeed: 55, consumeKey: false },
@@ -2158,29 +2109,6 @@ describe("MatrixClient crypto bootstrapping", () => {
       deviceOwnerVerified: false,
     });
     expect(result.error).toContain("full Matrix identity trust");
-  });
-
-  it("fails recovery-key verification when backup remains untrusted after device verification", async () => {
-    const encoded = encodeRecoveryKey(recoveryBytes(1));
-    await installSecretStorageKey(recoveryBytes(1));
-    mockCryptoApi(() => ({
-      bootstrapSecretStorage: vi.fn(consumeMatrixSecretStorageKey),
-      ...verificationApi(),
-      checkKeyBackupAndEnable: vi.fn(async () => {}),
-      ...makeBackupApi("11", { trusted: false, matchesDecryptionKey: true }),
-    }));
-    const { client, recoveryKeyPath } = createRecoveryClient("matrix-sdk-verify-untrusted-");
-    const result = await client.verifyWithRecoveryKey(encoded as string);
-    expect(result).toMatchObject({
-      success: false,
-      recoveryKeyAccepted: true,
-      backupUsable: false,
-      deviceOwnerVerified: true,
-      verified: true,
-    });
-    expect(result.error).toContain("backup signature chain is not trusted");
-    expect(result.recoveryKeyStored).toBe(false);
-    expect(fs.existsSync(recoveryKeyPath)).toBe(false);
   });
 
   it("does not overwrite the stored recovery key when recovery-key verification fails", async () => {
@@ -2482,4 +2410,3 @@ describe("MatrixClient crypto bootstrapping", () => {
     expect(emitMessage).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

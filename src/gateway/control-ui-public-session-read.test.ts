@@ -1,13 +1,20 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createNoisyPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { createCanvasDocument } from "../canvas/documents.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import {
+  applySessionEntryLifecycleMutation,
+  commitReplySessionInitialization,
+  loadReplySessionInitializationSnapshot,
   loadSessionEntry,
   patchSessionEntryCore,
+  resetSessionEntryLifecycle,
   upsertSessionEntryCore,
+  waitForSessionTranscriptProjection,
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionPublicShare } from "../config/sessions/session-public-share.js";
@@ -15,6 +22,7 @@ import * as transcriptMatch from "../config/sessions/session-transcript-match.js
 import * as historyReaders from "../config/sessions/session-transcript-worker-readers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
+import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -98,11 +106,88 @@ async function seed(messages: unknown[], target = locator) {
       message: typeof content === "string" ? { role: "user", content } : content,
     })),
   ]);
+  await waitForSessionTranscriptProjection(target);
   projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
   await projection.ensureMaterialized();
 }
 
 describe("anonymous published session reader", () => {
+  it.each([
+    ["single", "clear", false],
+    ["batched", "clear", false],
+    ["reply", "clear", false],
+    ["single", "preserve-tail", true],
+    ["batched", "preserve-tail", true],
+    ["reply", "preserve-tail", true],
+    ["unchanged", "clear", true],
+  ] as const)("%s %s reset retains publication: %s", async (writer, context, active) => {
+    await withPublicTestState(async () => {
+      await seed(["Published before reset"]);
+      expect(await readPublicSessionShare(cfg, locator)).not.toBeNull();
+      const storePath = resolveDefaultSessionStorePath(locator.agentId);
+      const previous = expectDefined(loadSessionEntry(locator), "published session");
+      const sharingChanges: string[] = [];
+      const stop = onSessionLifecycleEvent((event) => {
+        if (event.reason === "sharing") {
+          sharingChanges.push(event.sessionKey);
+        }
+      });
+      const entry = {
+        ...(writer === "batched" || writer === "reply"
+          ? previous
+          : { sessionId: locator.sessionId }),
+        lifecycleRevision: "after-reset",
+        updatedAt: 2,
+      };
+      const resetBoundary = { context, reason: "reset" as const, cwd: "/synthetic/workspace" };
+      try {
+        if (writer === "reply") {
+          const scope = { ...locator, storePath };
+          const snapshot = await loadReplySessionInitializationSnapshot(scope);
+          const result = await commitReplySessionInitialization({
+            ...scope,
+            activeSessionKey: locator.sessionKey,
+            expectedRevision: snapshot.revision,
+            snapshotEntry: snapshot.currentEntry,
+            previousEntry: previous,
+            sessionEntry: entry,
+            resetBoundary,
+          });
+          if (!result.ok) {
+            throw new Error("Reply reset did not commit");
+          }
+          // The next reply write must not restore a grant from its returned snapshot.
+          await upsertSessionEntryCore(locator, result.sessionEntry);
+        } else if (writer === "batched") {
+          await applySessionEntryLifecycleMutation({
+            agentId: locator.agentId,
+            storePath,
+            skipMaintenance: true,
+            upserts: [{ sessionKey: locator.sessionKey, entry, resetBoundary }],
+          });
+        } else {
+          const result = await resetSessionEntryLifecycle({
+            agentId: locator.agentId,
+            storePath,
+            target: { canonicalKey: locator.sessionKey, storeKeys: [locator.sessionKey] },
+            resetBoundary,
+            buildNextEntry: ({ currentEntry }) =>
+              writer === "unchanged" ? expectDefined(currentEntry, "unchanged session") : entry,
+          });
+          // A caller merging the reset receipt into its snapshot must keep the clear.
+          await upsertSessionEntryCore(locator, { ...previous, ...result.nextEntry });
+        }
+        await currentProjection().ensureMaterialized();
+        expect(loadSessionEntry(locator)?.sessionId).toBe(locator.sessionId);
+        expect(isPublicSessionShareActive(cfg, locator)).toBe(active);
+        expect((await readPublicSessionShare(cfg, locator)) !== null).toBe(active);
+        expect(sharingChanges).toEqual(active ? [] : [locator.sessionKey]);
+      } finally {
+        stop();
+      }
+    });
+  });
+
   it("checks twenty warm publication readers without Gateway-thread SQLite", async () => {
     await withPublicTestState(async () => {
       await seed(["Public text"]);
@@ -199,11 +284,29 @@ describe("anonymous published session reader", () => {
 
   it("authorizes nested and top-level widget receipts only in the published generation", async () => {
     await withPublicTestState(async () => {
-      const details = (id: string) => ({
-        kind: "canvas",
-        presentation: { target: "assistant_message" },
-        view: { id, url: `/__openclaw__/canvas/documents/${id}/index.html` },
-      });
+      const documents = new Map<string, string>();
+      for (const name of [
+        "top-level-chart",
+        "nested-chart",
+        "hidden-chart",
+        "internal-chart",
+        "other-chart",
+      ]) {
+        const document = await createCanvasDocument({
+          html: `<p>${name}</p>`,
+          cspSandbox: "scripts",
+        });
+        documents.set(name, document.id);
+      }
+      const documentId = (name: string) => expectDefined(documents.get(name), "widget fixture ID");
+      const details = (name: string) => {
+        const id = documentId(name);
+        return {
+          kind: "canvas",
+          presentation: { target: "assistant_message" },
+          view: { id, url: `/__openclaw__/canvas/documents/${id}/index.html` },
+        };
+      };
       await seed([
         {
           role: "toolResult",
@@ -248,7 +351,10 @@ describe("anonymous published session reader", () => {
         },
       ]);
       const read = (docId: string, target = locator) =>
-        readPublicSessionWidget(cfg, target, { docId, projection: currentProjection() });
+        readPublicSessionWidget(cfg, target, {
+          docId: documentId(docId),
+          projection: currentProjection(),
+        });
       expect(await read("top-level-chart")).toBe(true);
       expect(await read("nested-chart")).toBe(true);
       expect(await read("hidden-chart")).toBe(false);
@@ -267,8 +373,7 @@ describe("anonymous published session reader", () => {
           ["internal-chart", 404],
           ["other-chart", 404],
         ] as const) {
-          await createCanvasDocument({ id: docId, html: `<p>${docId}</p>`, cspSandbox: "scripts" });
-          const token = await mintPublicSessionWidgetToken(locator, docId);
+          const token = await mintPublicSessionWidgetToken(locator, documentId(docId));
           const response = createResponse();
           await serveControlUiPublicSessionMedia({
             req: createRequest({
@@ -324,7 +429,11 @@ describe("anonymous published session reader", () => {
     await withPublicTestState(async () => {
       await seed([
         { role: "system", content: "Private system prelude" },
-        { role: "user", content: "Private runtime input", provenance: { kind: "internal" } },
+        {
+          role: "user",
+          content: "Private runtime input".repeat(512 * 1024),
+          provenance: { kind: "internal" },
+        },
         { role: "assistant", content: "Ready to help" },
         "Opening public request",
         ...Array.from({ length: 205 }, (_, index) => `Later request ${index}`),
@@ -444,7 +553,7 @@ describe("anonymous published session reader", () => {
               const readers = createReaders(...args);
               const readMembership = readers.readMembershipFacts;
               readers.readMembershipFacts = async (...input) => {
-                const result = await readMembership(...input);
+                const result = await readMembership.call(readers, ...input);
                 if (holdMembership) {
                   membershipRead.resolve();
                   await withinTest(releaseMembership.promise, signal);

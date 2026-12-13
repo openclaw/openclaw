@@ -20,12 +20,12 @@ import type { AgentHarness } from "../harness/types.js";
 import { resolveSandboxContext } from "./context.js";
 import {
   resolveSandboxRuntimeStatus,
+  readSandboxRuntimeStatusesForDelivery,
   resolvePreparedSandboxRuntimeStatus,
   resolveSandboxRuntimeStatusAsync,
   resolveSandboxRuntimeStatusesForPersistedSessions,
   type SandboxRuntimeStatusParams,
   withSandboxRuntimeStatusInWorker,
-  withSandboxRuntimeStatusesInWorker,
 } from "./runtime-status.js";
 
 const harness: AgentHarness = {
@@ -39,26 +39,31 @@ const harness: AgentHarness = {
 };
 afterEach(() => memorySessionActorOwners.reset());
 const enabledStatus = { sandboxed: true, sandboxRequired: false };
+const defaultConfig: OpenClawConfig = {
+  agents: { defaults: { sandbox: { mode: "all" } } },
+};
 
 function memoryPolicy(state: OpenClawTestState, suffix: string) {
   const sessionKey = `agent:main:dashboard:incognito-${suffix}`;
   const storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main", env: state.env });
-  const cfg: OpenClawConfig = {
-    agents: { defaults: { sandbox: { mode: "all" } } },
-    session: { store: storePath },
-  };
+  const request = { cfg: { ...defaultConfig, session: { store: storePath } }, sessionKey };
+  const scope = { agentId: "main", sessionKey, storePath, env: state.env };
+  const source = { env: state.env, cwd: state.env.OPENCLAW_STATE_DIR!, assertCurrent() {} };
   return {
-    request: { cfg, sessionKey },
+    request,
     storePath,
-    scope: { agentId: "main", sessionKey, storePath, env: state.env },
-    source: { env: state.env, cwd: state.env.OPENCLAW_STATE_DIR!, assertCurrent() {} },
+    scope,
+    source,
+    classify: () => resolveSandboxRuntimeStatus(request),
+    read: () => withSandboxRuntimeStatusInWorker(request, source, async (status) => status),
+    update: (entry: Parameters<typeof upsertSessionEntryCore>[1]) =>
+      upsertSessionEntryCore(scope, entry),
   };
 }
 
 it("classifies unbound memory policy and rejects execution after permission or sandbox changes", async () => {
   await withOpenClawTestState({ label: "memory-policy" }, async (state) => {
-    const { request, scope, source } = memoryPolicy(state, "policy");
-    const classify = () => resolveSandboxRuntimeStatus(request);
+    const { request, scope, source, classify, read, update } = memoryPolicy(state, "policy");
     const observe = observeHostDataSql();
     try {
       await replaceSessionEntry(scope, {
@@ -79,22 +84,16 @@ it("classifies unbound memory policy and rejects execution after permission or s
       };
       expect(classify().sandboxed).toBe(false);
       await expect(assertAgentHarnessExecutionEnvironment(harness, params)).resolves.toBe(true);
-      expect(
-        resolveSandboxRuntimeStatus({
-          ...request,
-          preparedSessionEntry: { sandbox: "required" },
-        }).sandboxRequired,
-      ).toBe(true);
-      await expect(
-        withSandboxRuntimeStatusesInWorker([request], source, (statuses) => statuses),
-      ).resolves.toMatchObject([{ sandboxed: false }]);
-      await upsertSessionEntryCore(scope, { permissionMode: "workspace" });
+      const prepared = { ...request, preparedSessionEntry: { sandbox: "required" as const } };
+      expect(resolveSandboxRuntimeStatus(prepared).sandboxRequired).toBe(true);
+      await expect(read()).resolves.toMatchObject({ sandboxed: false });
+      await update({ permissionMode: "workspace" });
       await expect(assertAgentHarnessExecutionEnvironment(harness, params)).rejects.toThrow(
         "requires Full access",
       );
       await expect(
         withSandboxRuntimeStatusInWorker(request, source, async () => {
-          await upsertSessionEntryCore(scope, { sandboxMode: undefined });
+          await update({ sandboxMode: undefined });
           return "prepared";
         }),
       ).rejects.toThrow("Session entry changed during read");
@@ -108,11 +107,9 @@ it("classifies unbound memory policy and rejects execution after permission or s
 
 it("classifies absent incognito sessions without allocating an owner", async () => {
   await withOpenClawTestState({ label: "memory-policy-absent" }, async (state) => {
-    const { request, storePath, source } = memoryPolicy(state, "absent");
-    expect(resolveSandboxRuntimeStatus(request)).toMatchObject(enabledStatus);
-    await expect(
-      withSandboxRuntimeStatusesInWorker([request], source, (statuses) => statuses),
-    ).resolves.toMatchObject([enabledStatus]);
+    const { classify, read, storePath } = memoryPolicy(state, "absent");
+    expect(classify()).toMatchObject(enabledStatus);
+    await expect(read()).resolves.toMatchObject(enabledStatus);
     expect(memorySessionActorOwners.read({ agentId: "main", path: storePath })).toBeUndefined();
   });
 });
@@ -162,9 +159,9 @@ it("reads current memory predecessor lineage and retires the scoped runtime read
 const optionalStatus = { sandboxed: false, sandboxRequired: false };
 const requiredStatus = { sandboxed: true, sandboxRequired: true };
 
-it("uses canonical classification identity in exact, batch, and context resolution", async () => {
+it("uses canonical classification identity in exact, persisted, and context resolution", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const cfg: OpenClawConfig = { agents: { defaults: { sandbox: { mode: "all" } } } };
+    const cfg = defaultConfig;
     setRuntimeConfigSnapshot(cfg);
     const optional = "agent:main:optional";
     const required = "agent:main:required";
@@ -183,7 +180,8 @@ it("uses canonical classification identity in exact, batch, and context resoluti
     }
     expect((await classify("optional")).sandboxed).toBe(false);
     expect(await classify(optional, required)).toMatchObject(requiredStatus);
-    expect(await classify(required, optional)).toMatchObject(optionalStatus);
+    // A policy key never relaxes the run session's own required sandbox.
+    expect(await classify(required, optional)).toMatchObject(requiredStatus);
     const [persisted] = await resolveSandboxRuntimeStatusesForPersistedSessions([
       { cfg, agentId: "main", env: state.env, sessionKeys: [optional, required] },
     ]);
@@ -193,17 +191,17 @@ it("uses canonical classification identity in exact, batch, and context resoluti
       { agentId: "main", sessionKey: native },
       { sessionId: "native", updatedAt: 1, sandbox: "required", sandboxMode: "off" },
     );
-    await expect(
-      withSandboxRuntimeStatusesInWorker(
-        ["optional", required, native].map((sessionKey) => ({
-          cfg,
-          agentId: "main",
-          sessionKey,
-        })),
-        { env: state.env, cwd: state.workspaceDir, assertCurrent() {} },
-        (statuses) => statuses,
-      ),
-    ).resolves.toMatchObject([optionalStatus, requiredStatus, requiredStatus]);
+    expect(await classify(native)).toMatchObject(requiredStatus);
+    const delivery = await readSandboxRuntimeStatusesForDelivery(
+      [required, optional, native].map((sessionKey) => ({
+        cfg,
+        sessionKey,
+        classificationSessionKey: optional,
+      })),
+      state.env,
+      () => {},
+    );
+    expect(delivery).toMatchObject([requiredStatus, optionalStatus, requiredStatus]);
     // An opted-out session must not start or prepare any sandbox backend.
     await expect(
       resolveSandboxContext({

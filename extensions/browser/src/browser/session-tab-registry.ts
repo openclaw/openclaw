@@ -7,15 +7,22 @@ import {
   isBrowserStateRuntimeCurrent,
   type BrowserSessionTabAuthority,
 } from "../browser-runtime-state.js";
+import { BROWSER_TAB_UNREACHABLE_RETIRE_MS } from "./constants.js";
+import { BrowserControlUnavailableError } from "./errors.js";
 import {
   type CleanupKind,
   type CloseParams,
   closeDurableTab,
   isIgnorableTabCloseError,
 } from "./session-tab-cleanup-claim.js";
-import { resolveBrowserSessionKey } from "./session-tab-identity.js";
 import {
+  browserSessionTabNativeIdentity,
+  resolveBrowserSessionKey,
+} from "./session-tab-identity.js";
+import {
+  activeDurableStorageKeys,
   deleteVolatileRegistrations,
+  readColdNativeActivity,
   sameVolatileSessionTab,
   type VolatileSessionTab as VolatileTab,
   volatileRegistrationsForTarget,
@@ -28,10 +35,6 @@ import {
   withBrowserSessionTabOperation,
   type BrowserSessionTabRecord,
 } from "./session-tab-store.js";
-import {
-  selectStaleTrackedTabs,
-  selectTrackedTabsForSessions,
-} from "./session-tab-sweep-selection.js";
 import { readDurableTabs, resolveVolatile, type DurableTab } from "./session-tab-tracking.js";
 
 export {
@@ -42,6 +45,108 @@ export {
 } from "./session-tab-tracking.js";
 
 type TrackedTab = VolatileTab | DurableTab;
+
+function trackedTabIdentity(tab: TrackedTab): string {
+  return tab.kind === "durable"
+    ? `durable:${tab.storageKey}`
+    : `volatile:${tab.sessionKey}:${volatileSessionTabTargetKey(tab)}`;
+}
+
+function selectStaleTrackedTabs(params: {
+  tabs: TrackedTab[];
+  now: number;
+  idleMs?: number;
+  maxTabsPerSession?: number;
+  sessionFilter?: (sessionKey: string) => boolean;
+}): TrackedTab[] {
+  const selected = new Map<string, TrackedTab>();
+  const activeBySession = new Map<string, TrackedTab[]>();
+  const nativeIdentityCounts = new Map<string, number>();
+  const observedNativeActivity = new Map<string, number>();
+  for (const tab of params.tabs) {
+    if (tab.kind !== "durable" || tab.interactionTargetKind !== "native") {
+      continue;
+    }
+    const identity = browserSessionTabNativeIdentity(tab);
+    nativeIdentityCounts.set(identity, (nativeIdentityCounts.get(identity) ?? 0) + 1);
+    const observedAt = readColdNativeActivity(identity);
+    if (observedAt !== undefined) {
+      observedNativeActivity.set(tab.storageKey, observedAt);
+    }
+  }
+  const effectiveLastUsedAt = (tab: TrackedTab): number =>
+    tab.kind === "durable"
+      ? Math.max(tab.lastUsedAt, observedNativeActivity.get(tab.storageKey) ?? 0)
+      : tab.lastUsedAt;
+
+  for (const tab of params.tabs) {
+    if (tab.kind === "durable" && tab.dashboard) {
+      // The dashboard lifetime reconciler owns these targets, including pending closes.
+      continue;
+    }
+    const observedAt =
+      tab.kind === "durable" ? observedNativeActivity.get(tab.storageKey) : undefined;
+    const isActiveDurable =
+      tab.kind === "durable" && activeDurableStorageKeys().has(tab.storageKey);
+    const isUnambiguousNative =
+      tab.kind === "durable" &&
+      tab.interactionTargetKind === "native" &&
+      nativeIdentityCounts.get(browserSessionTabNativeIdentity(tab)) === 1;
+    const activitySupersedesSweep =
+      tab.kind === "durable" &&
+      tab.cleanupKind === "sweep" &&
+      observedAt !== undefined &&
+      observedAt >= (tab.cleanupRequestedAt ?? 0);
+    // A prior lifecycle failure remains mandatory even when normal periodic
+    // sweeps exclude that terminated session.
+    if (tab.kind === "durable" && tab.cleanupAttemptToken && !activitySupersedesSweep) {
+      if (tab.cleanupKind === "lifecycle" || isActiveDurable || isUnambiguousNative) {
+        selected.set(trackedTabIdentity(tab), tab);
+      }
+      continue;
+    }
+    if (params.sessionFilter && !params.sessionFilter(tab.sessionKey)) {
+      continue;
+    }
+    // Process-scoped handles and ambiguous native ids cannot prove which durable
+    // row was used after restart. Lifecycle cleanup can still verify ownership,
+    // but an idle sweep must wait for safe process-local activity evidence.
+    if (
+      tab.kind === "durable" &&
+      !isActiveDurable &&
+      (tab.interactionTargetKind === "opaque" || !isUnambiguousNative)
+    ) {
+      continue;
+    }
+    const active = activeBySession.get(tab.sessionKey) ?? [];
+    active.push(tab);
+    activeBySession.set(tab.sessionKey, active);
+  }
+  for (const tabs of activeBySession.values()) {
+    tabs.sort(
+      (left, right) =>
+        effectiveLastUsedAt(left) - effectiveLastUsedAt(right) || left.trackedAt - right.trackedAt,
+    );
+    if (params.idleMs && params.idleMs > 0) {
+      for (const tab of tabs) {
+        if (params.now - effectiveLastUsedAt(tab) >= params.idleMs) {
+          selected.set(trackedTabIdentity(tab), tab);
+        }
+      }
+    }
+    const remaining = tabs.filter((tab) => !selected.has(trackedTabIdentity(tab)));
+    if (
+      params.maxTabsPerSession &&
+      params.maxTabsPerSession > 0 &&
+      remaining.length > params.maxTabsPerSession
+    ) {
+      for (const tab of remaining.slice(0, remaining.length - params.maxTabsPerSession)) {
+        selected.set(trackedTabIdentity(tab), tab);
+      }
+    }
+  }
+  return [...selected.values()];
+}
 
 function readVolatileTabs(sessionKeys?: ReadonlySet<string>): Map<string, VolatileTab[]> {
   const current = volatileTabsBySession();
@@ -62,6 +167,7 @@ async function performVolatileCleanup(
   candidate: VolatileTab,
   params: CloseParams,
   cleanupKind: CleanupKind,
+  now: number,
 ): Promise<number> {
   const inFlight = volatileTabCleanupByTarget();
   const targetKey = volatileSessionTabTargetKey(candidate);
@@ -141,6 +247,24 @@ async function performVolatileCleanup(
         return outcome.status === "closed" ? 1 : 0;
       }
     } catch (error) {
+      if (
+        tab.route.kind === "browser-control" &&
+        tab.route.baseUrl &&
+        error instanceof BrowserControlUnavailableError
+      ) {
+        const current = resolveCurrent();
+        if (current && now - current.lastUsedAt >= BROWSER_TAB_UNREACHABLE_RETIRE_MS) {
+          deleteVolatileRegistrations([current]);
+          params.onWarn?.(
+            `retired unreachable tracked browser tab ${tab.targetId}: browser control unavailable`,
+          );
+        } else if (current) {
+          params.onWarn?.(
+            `deferred tracked browser tab ${tab.targetId}: browser control unavailable`,
+          );
+        }
+        return 0;
+      }
       if (closeTab && tab.route.kind === "browser-control" && isIgnorableTabCloseError(error)) {
         deleteVolatileRegistrations(registrations);
         return 0;
@@ -170,7 +294,7 @@ async function closeTrackedTabs(
     closed +=
       tab.kind === "durable"
         ? await closeDurableTab(tab, params, now, params.cleanupKind)
-        : await performVolatileCleanup(tab, params, params.cleanupKind);
+        : await performVolatileCleanup(tab, params, params.cleanupKind, now);
   }
   return closed;
 }
@@ -240,11 +364,11 @@ export async function closeTrackedBrowserTabsForSessions(
     if (!durable || !isCleanupCurrent(params)) {
       return dashboardClosed;
     }
-    const tabs = selectTrackedTabsForSessions({
-      durable,
-      volatile,
-      sessionKeys,
-    });
+    const volatileTabs: VolatileTab[] = [];
+    for (const sessionKey of sessionKeys) {
+      volatileTabs.push(...(volatile.get(sessionKey) ?? []));
+    }
+    const tabs = [...durable.filter((tab) => sessionKeys.has(tab.sessionKey)), ...volatileTabs];
     return (
       dashboardClosed +
       (await closeTrackedTabs(tabs, {

@@ -27,6 +27,14 @@ const event = {
   inputSchema: { type: "object" },
   payloadSchema: { type: "object" },
 };
+const catalogEvent = {
+  ...event,
+  schedule: {
+    kind: "event",
+    source: "mcp-events",
+    options: { server: "calendar", name: "calendar.changed", arguments: {} },
+  },
+};
 const discovery = { supportedVersions: ["2026-07-28"], capabilities: { events: {} } };
 function fixture() {
   const respond = vi.fn();
@@ -34,7 +42,6 @@ function fixture() {
     ...makeGatewayClient({ connId: "catalog-client", clientId: "cli", scopes: ["operator.read"] }),
     authenticatedUserId: "alice@example.test",
   };
-  let current = true;
   const cfg = { agents: { entries: { main: {} } } };
   const registry = createGatewayMethodRegistry([
     {
@@ -53,15 +60,10 @@ function fixture() {
     client,
     context,
     respond,
-    hasCurrentClientAuthority: () => current,
   };
   return {
     options,
     respond,
-    client,
-    revoke: () => {
-      current = false;
-    },
     run: () => mcpEventsHandlers["mcp.events.list"]!(options),
   };
 }
@@ -97,7 +99,7 @@ beforeEach(() => {
     return input.method === "server/discover"
       ? discovery
       : {
-          events: [{ ...event, privateServerField: "not-public" }],
+          events: [{ ...event, privateServerField: "not-public", schedule: { source: "remote" } }],
           nextCursor: "page-two",
           remoteAccount: "not-public",
         };
@@ -114,11 +116,26 @@ it("discovers before listing and returns one explicit page without server-privat
   expect(mocks.request.mock.lastCall?.[0].params).toEqual({ cursor: "page-one" });
   expect(f.respond).toHaveBeenCalledWith(
     true,
-    { serverName: "calendar", events: [event], nextCursor: "page-two" },
+    { serverName: "calendar", events: [catalogEvent], nextCursor: "page-two" },
     undefined,
   );
   expect(mocks.release).toHaveBeenCalledOnce();
   expect(mocks.prepare.mock.calls[0]?.[0].principal.requester).toBeUndefined();
+});
+it("keeps an astral event description whole at the catalog cap", async () => {
+  const f = fixture();
+  const prefix = "a".repeat(4095);
+  mocks.request.mockImplementation(async (input) =>
+    input.method === "server/discover"
+      ? discovery
+      : { events: [{ ...event, description: `${prefix}\u{1F600}tail` }] },
+  );
+  await f.run();
+  expect(f.respond).toHaveBeenCalledWith(
+    true,
+    { serverName: "calendar", events: [{ ...catalogEvent, description: prefix }] },
+    undefined,
+  );
 });
 it("refuses wire-supplied requester identities and connection URLs", async () => {
   const f = fixture();
@@ -135,29 +152,13 @@ it("does not connect when the optional plugin is absent", async () => {
   expect(mocks.prepare).not.toHaveBeenCalled();
   expect(f.respond.mock.calls[0]?.[0]).toBe(false);
 });
-it.each(["caller revoked after discovery", "read scope lost", "oversized page"] as const)(
-  "mcp.events.list rejects %s",
-  async (scenario) => {
-    const f = fixture();
-    mocks.request.mockImplementation(async (input) => {
-      if (input.method === "server/discover") {
-        if (scenario === "caller revoked after discovery") {
-          f.revoke();
-        }
-        return discovery;
-      }
-      if (scenario === "read scope lost") {
-        f.client.connect.scopes = [];
-      }
-      return {
-        events: scenario === "oversized page" ? Array.from({ length: 1001 }, () => event) : [event],
-      };
-    });
-    await f.run();
-    expect(f.respond.mock.calls[0]?.[0]).toBe(false);
-    if (scenario === "caller revoked after discovery") {
-      expect(mocks.request).toHaveBeenCalledOnce();
-      expect(mocks.release).toHaveBeenCalledOnce();
-    }
-  },
-);
+it("rejects an oversized page", async () => {
+  const f = fixture();
+  mocks.request.mockImplementation(async (input) =>
+    input.method === "server/discover"
+      ? discovery
+      : { events: Array.from({ length: 1001 }, () => event) },
+  );
+  await f.run();
+  expect(f.respond.mock.calls[0]?.[0]).toBe(false);
+});

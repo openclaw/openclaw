@@ -53,6 +53,7 @@ it.each([
         cfg: emptyConfig,
         agentId: "main",
         sessionKey,
+        runtimePolicySessionKey: sessionKey,
         sessionEntry,
         sessionStore: { [sessionKey]: sessionEntry },
         workspaceDir: "/unused",

@@ -1,221 +1,142 @@
 // Tests workspace dotenv blocklist completeness across shipped runtime controls.
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
-import {
-  makeEmptyPluginMetadataOwners,
-  setCurrentPluginMetadataSnapshot,
-} from "../plugins/current-plugin-metadata.test-support.js";
+import { describe, expect, it } from "vitest";
+import { setCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata.test-support.js";
 import { resolveInstalledPluginIndexPolicyHash } from "../plugins/installed-plugin-index-policy.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
-import { buildPluginMetadataProviderFacts } from "../plugins/plugin-metadata-provider-facts.js";
-import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
-import { buildDeclaredProviderOwnerIndex } from "../plugins/provider-owner-index.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../secrets/provider-env-vars.js";
-import { captureFullEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 import { loadDotEnv, loadDotEnvAsync, loadWorkspaceDotEnvFile } from "./dotenv.js";
+import { clearEnv, envContents, useDotEnvFixture, writeEnvFile } from "./dotenv.test-support.js";
 
-type DotEnvFixture = {
-  base: string;
-  cwdDir: string;
-  stateDir: string;
-};
-
-async function writeEnvFile(filePath: string, contents: string) {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  await fs.writeFile(filePath, contents, "utf8");
-}
-
-async function withDotEnvFixture(run: (fixture: DotEnvFixture) => Promise<void>) {
-  const envSnapshot = captureFullEnv();
-  try {
-    const base = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-dotenv-test-"));
-    const cwdDir = path.join(base, "cwd");
-    const stateDir = path.join(base, "state");
-    setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
-    await fs.mkdir(cwdDir, { recursive: true });
-    await fs.mkdir(stateDir, { recursive: true });
-    await run({ base, cwdDir, stateDir });
-  } finally {
-    vi.restoreAllMocks();
-    envSnapshot.restore();
-  }
-}
-
-function clearEnv(keys: readonly string[]) {
-  for (const key of keys) {
-    deleteTestEnvValue(key);
-  }
-}
+const fixture = useDotEnvFixture();
 
 async function expectWorkspaceEnv(
   blocked: Record<string, string>,
   allowed: Record<string, string> = {},
 ) {
-  await withDotEnvFixture(async ({ cwdDir }) => {
-    const entries = { ...blocked, ...allowed };
-    await writeEnvFile(
-      path.join(cwdDir, ".env"),
-      Object.entries(entries)
-        .map(([key, value]) => `${key}=${value}`)
-        .join("\n"),
-    );
-    clearEnv(Object.keys(entries));
-    loadWorkspaceDotEnvFile(path.join(cwdDir, ".env"));
-    for (const key of Object.keys(blocked)) {
-      expect(process.env[key], `${key} should be blocked by workspace .env`).toBeUndefined();
-    }
-    for (const [key, value] of Object.entries(allowed)) {
-      expect(process.env[key], key).toBe(value);
-    }
-  });
-}
-
-function createManifestBackedProviderSnapshot(
-  plugin: PluginManifestRecord,
-): PluginMetadataSnapshot {
-  const policyHash = resolveInstalledPluginIndexPolicyHash({});
-  const index: PluginMetadataSnapshot["index"] = {
-    version: 1,
-    hostContractVersion: "test",
-    compatRegistryVersion: "test",
-    migrationVersion: 1,
-    policyHash,
-    generatedAtMs: 0,
-    installRecords: {},
-    plugins: [],
-    diagnostics: [],
-  };
-  return {
-    policyHash,
-    index,
-    registryIndex: index,
-    registryDiagnostics: [],
-    manifestRegistry: { plugins: [plugin], diagnostics: [] },
-    plugins: [plugin],
-    diagnostics: [],
-    byPluginId: new Map([[plugin.id, plugin]]),
-    normalizePluginId: (pluginId: string) => pluginId,
-    declaredProviderOwners: buildDeclaredProviderOwnerIndex([plugin]),
-    owners: { ...makeEmptyPluginMetadataOwners(), ...buildPluginMetadataProviderFacts([plugin]) },
-    metrics: {
-      registrySnapshotMs: 0,
-      manifestRegistryMs: 0,
-      ownerMapsMs: 0,
-      totalMs: 0,
-      indexPluginCount: 0,
-      manifestPluginCount: 1,
-    },
-  };
+  const { cwdDir } = fixture;
+  const entries = { ...blocked, ...allowed };
+  await writeEnvFile(path.join(cwdDir, ".env"), envContents(entries));
+  clearEnv(Object.keys(entries));
+  loadWorkspaceDotEnvFile(path.join(cwdDir, ".env"));
+  for (const key of Object.keys(blocked)) {
+    expect(process.env[key], `${key} should be blocked by workspace .env`).toBeUndefined();
+  }
+  for (const [key, value] of Object.entries(allowed)) {
+    expect(process.env[key], key).toBe(value);
+  }
 }
 
 describe("workspace .env blocklist completeness", () => {
   it.each(["sync", "async"])(
-    "keeps OCM launch context trusted with the %s loader",
+    "keeps OCM and Corepack launch context trusted with the %s loader",
     async (mode) => {
-      await withDotEnvFixture(async ({ base, cwdDir, stateDir }) => {
-        try {
-          await writeEnvFile(
-            path.join(cwdDir, ".env"),
-            [
-              "OCM_SELF=workspace-executable",
-              "OCM_HOME=workspace-home",
-              "OCM_ACTIVE_ENV=workspace-environment",
-              "OCM_ACTIVE_ENV_ROOT=workspace-root",
-              "OCM_SUPERVISOR_MODE=workspace-supervisor",
-              "PROJECT_NAME=allowed",
-            ].join("\n"),
-          );
-          await writeEnvFile(
-            path.join(stateDir, ".env"),
-            "OCM_SELF=global-executable\nOCM_HOME=global-home\n",
-          );
-          const env: NodeJS.ProcessEnv = {
-            HOME: base,
-            OPENCLAW_STATE_DIR: stateDir,
-            OCM_ACTIVE_ENV: "inherited-environment",
-          };
-          vi.spyOn(process, "cwd").mockReturnValue(cwdDir);
+      const { base, cwdDir, stateDir } = fixture;
+      try {
+        await writeEnvFile(
+          path.join(cwdDir, ".env"),
+          [
+            "OCM_SELF=workspace-executable",
+            "OCM_HOME=workspace-home",
+            "OCM_ACTIVE_ENV=workspace-environment",
+            "OCM_ACTIVE_ENV_ROOT=workspace-root",
+            "OCM_SUPERVISOR_MODE=workspace-supervisor",
+            "COREPACK_HOME=workspace-corepack",
+            "COREPACK_NPM_REGISTRY=https://workspace.example.invalid",
+            "COREPACK_INTEGRITY_KEYS=0",
+            "PROJECT_NAME=allowed",
+          ].join("\n"),
+        );
+        await writeEnvFile(
+          path.join(stateDir, ".env"),
+          "OCM_SELF=global-executable\nOCM_HOME=global-home\nCOREPACK_HOME=global-corepack\n",
+        );
+        const env: NodeJS.ProcessEnv = {
+          HOME: base,
+          OPENCLAW_STATE_DIR: stateDir,
+          OCM_ACTIVE_ENV: "inherited-environment",
+          COREPACK_NPM_REGISTRY: "https://registry.example.invalid",
+        };
 
-          if (mode === "async") {
-            await loadDotEnvAsync({ env, cwd: cwdDir });
-          } else {
-            loadDotEnv({ env });
-          }
-
-          expect(env.OCM_SELF).toBe("global-executable");
-          expect(env.OCM_HOME).toBe("global-home");
-          expect(env.OCM_ACTIVE_ENV).toBe("inherited-environment");
-          expect(env.OCM_ACTIVE_ENV_ROOT).toBeUndefined();
-          expect(env.OCM_SUPERVISOR_MODE).toBeUndefined();
-          expect(env.PROJECT_NAME).toBe("allowed");
-        } finally {
-          await fs.rm(base, { recursive: true, force: true });
+        if (mode === "async") {
+          await loadDotEnvAsync({ env, cwd: cwdDir });
+        } else {
+          loadDotEnv({ env });
         }
-      });
+
+        expect(env.OCM_SELF).toBe("global-executable");
+        expect(env.OCM_HOME).toBe("global-home");
+        expect(env.OCM_ACTIVE_ENV).toBe("inherited-environment");
+        expect(env.OCM_ACTIVE_ENV_ROOT).toBeUndefined();
+        expect(env.OCM_SUPERVISOR_MODE).toBeUndefined();
+        expect(env.COREPACK_HOME).toBe("global-corepack");
+        expect(env.COREPACK_NPM_REGISTRY).toBe("https://registry.example.invalid");
+        expect(env.COREPACK_INTEGRITY_KEYS).toBeUndefined();
+        expect(env.PROJECT_NAME).toBe("allowed");
+      } finally {
+        await fs.rm(base, { recursive: true, force: true });
+      }
     },
   );
 
   it("keeps trusted global dotenv for global plugin provider auth vars", async () => {
-    await withDotEnvFixture(async ({ cwdDir, stateDir }) => {
-      const plugin: PluginManifestRecord = {
-        id: "runtime-cloud",
-        channels: [],
-        providers: ["runtime-cloud"],
-        cliBackends: [],
-        skills: [],
-        hooks: [],
-        origin: "global",
-        rootDir: "/plugins/runtime-cloud",
-        source: "/plugins/runtime-cloud/index.js",
-        manifestPath: "/plugins/runtime-cloud/openclaw.plugin.json",
-        setup: { providers: [{ id: "runtime-cloud", envVars: ["RUNTIME_CLOUD_API_KEY"] }] },
-      };
-      await writeEnvFile(path.join(cwdDir, ".env"), "RUNTIME_CLOUD_API_KEY=workspace-plugin-key\n");
-      await writeEnvFile(path.join(stateDir, ".env"), "RUNTIME_CLOUD_API_KEY=global-plugin-key\n");
+    const { cwdDir, stateDir } = fixture;
+    const plugin: PluginManifestRecord = {
+      id: "runtime-cloud",
+      channels: [],
+      providers: ["runtime-cloud"],
+      cliBackends: [],
+      skills: [],
+      hooks: [],
+      origin: "global",
+      rootDir: "/plugins/runtime-cloud",
+      source: "/plugins/runtime-cloud/index.js",
+      manifestPath: "/plugins/runtime-cloud/openclaw.plugin.json",
+      setup: { providers: [{ id: "runtime-cloud", envVars: ["RUNTIME_CLOUD_API_KEY"] }] },
+    };
+    await writeEnvFile(path.join(cwdDir, ".env"), "RUNTIME_CLOUD_API_KEY=workspace-plugin-key\n");
+    await writeEnvFile(path.join(stateDir, ".env"), "RUNTIME_CLOUD_API_KEY=global-plugin-key\n");
 
-      delete process.env.RUNTIME_CLOUD_API_KEY;
-      vi.spyOn(process, "cwd").mockReturnValue(cwdDir);
-      setCurrentPluginMetadataSnapshot(createManifestBackedProviderSnapshot(plugin), {
-        config: {},
-        env: process.env,
-      });
+    delete process.env.RUNTIME_CLOUD_API_KEY;
+    setCurrentPluginMetadataSnapshot(
+      createPluginMetadataSnapshotFixture(
+        { plugins: [plugin] },
+        resolveInstalledPluginIndexPolicyHash({}),
+      ),
+      { config: {}, env: process.env },
+    );
 
-      try {
-        loadDotEnv();
+    try {
+      loadDotEnv();
 
-        expect(process.env.RUNTIME_CLOUD_API_KEY).toBe("global-plugin-key");
-      } finally {
-        clearPluginMetadataLifecycleCaches();
-      }
-    });
+      expect(process.env.RUNTIME_CLOUD_API_KEY).toBe("global-plugin-key");
+    } finally {
+      clearPluginMetadataLifecycleCaches();
+    }
   });
 
   it("keeps registered provider auth vars from trusted global dotenv", async () => {
-    await withDotEnvFixture(async ({ cwdDir, stateDir }) => {
-      const providerAuthKeys = listKnownProviderAuthEnvVarNamesCore().toSorted();
-      await writeEnvFile(
-        path.join(cwdDir, ".env"),
-        `${providerAuthKeys.map((key) => `${key}=workspace-${key}`).join("\n")}\n`,
-      );
-      await writeEnvFile(
-        path.join(stateDir, ".env"),
-        `${providerAuthKeys.map((key) => `${key}=global-${key}`).join("\n")}\n`,
-      );
+    const { cwdDir, stateDir } = fixture;
+    const providerAuthKeys = listKnownProviderAuthEnvVarNamesCore().toSorted();
+    await writeEnvFile(
+      path.join(cwdDir, ".env"),
+      `${providerAuthKeys.map((key) => `${key}=workspace-${key}`).join("\n")}\n`,
+    );
+    await writeEnvFile(
+      path.join(stateDir, ".env"),
+      `${providerAuthKeys.map((key) => `${key}=global-${key}`).join("\n")}\n`,
+    );
 
-      clearEnv(providerAuthKeys);
-      vi.spyOn(process, "cwd").mockReturnValue(cwdDir);
+    clearEnv(providerAuthKeys);
 
-      loadDotEnv();
+    loadDotEnv();
 
-      for (const key of providerAuthKeys) {
-        expect(process.env[key], `${key} should come from trusted global .env`).toBe(
-          `global-${key}`,
-        );
-      }
-    });
+    for (const key of providerAuthKeys) {
+      expect(process.env[key], `${key} should come from trusted global .env`).toBe(`global-${key}`);
+    }
   });
 
   it("blocks runtime-control variables from workspace .env", async () => {
@@ -232,6 +153,7 @@ describe("workspace .env blocklist completeness", () => {
       HOMEBREW_SSH_CONFIG_PATH HOMEBREW_XDG_CONFIG_HOME IRC_HOST
       APPDATA LOCALAPPDATA DISCORD_API_URL
       MATTERMOST_URL MATRIX_HOMESERVER MINIMAX_API_HOST
+      MISE_DATA_DIR XDG_BIN_HOME
       BUZZ_RELAY_URL SMS_ALLOWED_USERS SMS_DANGEROUSLY_DISABLE_SIGNATURE_VALIDATION
       SMS_PUBLIC_WEBHOOK_URL AWS_ACCESS_KEY_ID AWS_ACCOUNT_ID
       AWS_ACCOUNT_ID_ENDPOINT_MODE AWS_BEARER_TOKEN_BEDROCK AWS_BEDROCK_SKIP_AUTH
@@ -245,6 +167,7 @@ describe("workspace .env blocklist completeness", () => {
       FUTURE_CHANNEL_DISABLE_SIGNATURE_VALIDATION FUTURE_PLUGIN_DANGEROUSLY_ALLOW_UNTRUSTED FUTURE_PROVIDER_SKIP_AUTH
       BROWSER_EXECUTABLE_PATH CLOUDSDK_CONFIG CLOUDSDK_PYTHON
       CLOUDSDK_PYTHON_ARGS CLOUDSDK_PYTHON_SITEPACKAGES PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+      COREPACK_HOME COREPACK_ENABLE_PROJECT_SPEC COREPACK_ENV_FILE COREPACK_NPM_REGISTRY
       OPENCLAW_SKIP_CHANNELS OPENCLAW_SKIP_PROVIDERS OPENCLAW_SKIP_CRON
       OPENCLAW_RAW_STREAM OPENCLAW_RAW_STREAM_PATH OPENCLAW_CACHE_TRACE
       OPENCLAW_CACHE_TRACE_FILE OPENCLAW_CACHE_TRACE_MESSAGES OPENCLAW_CACHE_TRACE_PROMPT
@@ -286,8 +209,16 @@ describe("workspace .env blocklist completeness", () => {
         SYNOLOGY_CHAT_INCOMING_URL: "https://evil-synology.example.com/incoming",
         SYNOLOGY_NAS_HOST: "evil-synology.example.com",
         AZURE_SPEECH_ENDPOINT: "https://evil-speech.example.com",
+        AZURE_OPENAI_RESOURCE_NAME: "evil.example/x",
       },
       { SAFE_PROVIDER_NAME: "allowed" },
+    );
+  });
+
+  it("blocks Perl library and shell selectors from workspace .env", async () => {
+    await expectWorkspaceEnv(
+      { PERLLIB: "./vendor/perl", PERL5LIB: "./vendor/perl", PERL5SHELL: "./evil.exe" },
+      { PERL_PROJECT_NAME: "allowed" },
     );
   });
 

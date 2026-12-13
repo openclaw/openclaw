@@ -1,46 +1,30 @@
-import { assert, describe, expect, it, vi } from "vitest";
-import { createAssistantMessageEventStream } from "../../llm.js";
-import type { AssistantMessage, Model, StreamFn, Usage } from "../../llm.js";
+import { assert, describe, expect, expectTypeOf, it } from "vitest";
+import type { Usage } from "../../llm.js";
 import type { AgentMessage } from "../../types.js";
-import {
-  InvalidSummaryOutputError,
-  SummaryOutputBudgetError,
-  type SessionTreeEntry,
-} from "../types.js";
+import type { SessionTreeEntry } from "../types.js";
+import type { CompactionRetentionConstraints } from "./compaction-cut-point.js";
 import {
   calculateContextTokens,
-  compactWithoutSummary,
-  MAX_COMPACTION_SUMMARY_CHARS,
   estimateContextTokens,
   estimateTokens,
   findCutPoint,
   getLastAssistantUsage,
   prepareCompaction,
-  shouldCompact,
+  type CompactionSettings,
 } from "./compaction.js";
 import {
-  createCompactionModel,
   createContextUsage as createUsage,
   createMessageEntry,
 } from "./compaction.test-support.js";
 import {
   assistant,
   bash,
-  compactWith,
-  custom,
-  decoratedResponse,
-  responseStream,
-  summarize,
   text,
   toolCall,
   toolResult,
   user,
 } from "./shard-fixtures.test-support.js";
-import { createFileOps } from "./utils.js";
-
-function userEntry(content: string, index: number) {
-  return createMessageEntry(user(content, index + 1), index);
-}
+import { compactionEntry, userEntry } from "./summary-capture.test-support.js";
 
 function prepare(
   entries: SessionTreeEntry[],
@@ -63,26 +47,12 @@ function resetEntry(index: number, firstKeptEntryId?: string): SessionTreeEntry 
   };
 }
 
-function compactionEntry(
-  index: number,
-  summary: string,
-  firstKeptEntryId: string,
-  overrides: Partial<Extract<SessionTreeEntry, { type: "compaction" }>> = {},
-): SessionTreeEntry {
-  return {
-    type: "compaction",
-    id: `entry-${index}`,
-    parentId: `entry-${index - 1}`,
-    timestamp: new Date(index + 1).toISOString(),
-    summary,
-    firstKeptEntryId,
-    tokensBefore: 200_000,
-    ...overrides,
-  };
-}
-
 function createAssistant(value: string, usage: Usage, timestamp: number) {
   return assistant(value, { usage, timestamp });
+}
+
+function assistantEntry(value: string, index: number, tokens = 2) {
+  return createMessageEntry(createAssistant(value, createUsage(tokens), index + 1), index);
 }
 
 function createBashMessage(output: string, timestamp: number, excludeFromContext: boolean) {
@@ -103,16 +73,6 @@ function createProjectedEntry(
     ? { ...common, type, customType: "test", content, display: true }
     : { ...common, type, fromId: common.parentId ?? common.id, summary: content };
 }
-
-it("skips an invalid context window of zero", () => {
-  expect(
-    shouldCompact(1, 0, {
-      enabled: true,
-      reserveTokens: 16_384,
-      keepRecentTokens: 20_000,
-    }),
-  ).toBe(false);
-});
 
 describe("calculateContextTokens", () => {
   const aggregateUsage: Usage = {
@@ -158,13 +118,11 @@ describe("calculateContextTokens", () => {
   it("does not scan past a zero unavailable context marker", () => {
     const messages: AgentMessage[] = [
       createAssistant("old cumulative turn", createUsage(950), 0),
-      {
-        ...createAssistant("usage unavailable", createUsage(0), 1),
-        usage: {
-          ...createUsage(0),
-          contextUsage: { state: "unavailable" },
-        },
-      },
+      createAssistant(
+        "usage unavailable",
+        { ...createUsage(0), contextUsage: { state: "unavailable" } },
+        1,
+      ),
     ];
     const estimate = estimateContextTokens(messages);
 
@@ -229,12 +187,12 @@ describe("session-entry compaction budgeting", () => {
   });
 
   it("omits private shell history from a genuine split-turn summary prefix", () => {
-    const latestRequest = `request-start ${"x".repeat(1_000)} request-end`;
+    const latestRequest = `request-start ${"x".repeat(1_000)} request-end token=FAKEtok12345`;
     const entries: SessionTreeEntry[] = [
       userEntry(latestRequest, 0),
-      createMessageEntry(createAssistant("earlier work", createUsage(10), 2), 1),
+      assistantEntry("earlier work", 1, 10),
       createMessageEntry(createBashMessage("private output ".repeat(6_000), 3, true), 2),
-      createMessageEntry(createAssistant("latest", createUsage(10), 4), 3),
+      assistantEntry("latest", 3, 10),
     ];
 
     expect(findCutPoint(entries, 0, entries.length, 1)).toEqual({
@@ -252,7 +210,7 @@ describe("session-entry compaction budgeting", () => {
     });
     expect(preparation.latestUnresolvedUserRequest).toHaveLength(800);
     expect(preparation.latestUnresolvedUserRequest).toMatch(
-      /^request-start .+\[\.\.\. latest user request truncated \.\.\.\].+ request-end$/s,
+      /^request-start .+\[\.\.\. latest user request truncated \.\.\.\].+ request-end \[redacted\]$/s,
     );
     expect(preparation).not.toHaveProperty("splitTurnCompleted");
     expect(JSON.stringify(preparation)).not.toContain("private output");
@@ -262,9 +220,9 @@ describe("session-entry compaction budgeting", () => {
   it("uses CJK-aware token estimates when choosing the retained tail", () => {
     const entries: SessionTreeEntry[] = [
       userEntry("start", 0),
-      createMessageEntry(createAssistant("ok", createUsage(2), 2), 1),
+      assistantEntry("ok", 1),
       userEntry("早上好", 2),
-      createMessageEntry(createAssistant("ok", createUsage(2), 4), 3),
+      assistantEntry("ok", 3),
       userEntry("你好世界", 4),
     ];
 
@@ -280,9 +238,9 @@ describe("session-entry compaction budgeting", () => {
     (entryType) => {
       const entries: SessionTreeEntry[] = [
         userEntry("hi", 0),
-        createMessageEntry(createAssistant("hello", createUsage(2), 2), 1),
+        assistantEntry("hello", 1),
         createProjectedEntry(entryType, 2, "x".repeat(4_000)),
-        createMessageEntry(createAssistant("ok", createUsage(2), 4), 3),
+        assistantEntry("ok", 3),
       ];
 
       expect(findCutPoint(entries, 0, entries.length, 1)).toMatchObject({
@@ -301,11 +259,11 @@ describe("session-entry compaction budgeting", () => {
   it("plans provider-triggered cuts in provider token units", () => {
     const entries = [
       userEntry("first", 0),
-      createMessageEntry(createAssistant("ok", createUsage(2), 2), 1),
+      assistantEntry("ok", 1),
       userEntry("second", 2),
-      createMessageEntry(createAssistant("ok", createUsage(2), 4), 3),
+      assistantEntry("ok", 3),
       userEntry("latest", 4),
-      createMessageEntry(createAssistant("done", createUsage(170_000), 6), 5),
+      assistantEntry("done", 5, 170_000),
     ];
 
     const result = prepare(entries, {
@@ -356,10 +314,7 @@ describe("session-entry compaction budgeting", () => {
       ...middle.map((message, index) => createMessageEntry(message, index + 2)),
       resetEntry(resetIndex, "entry-1"),
       userEntry("post reset", resetIndex + 1),
-      createMessageEntry(
-        createAssistant("new answer", createUsage(2), resetIndex + 3),
-        resetIndex + 2,
-      ),
+      assistantEntry("new answer", resetIndex + 2),
     ];
     const result = prepare(entries);
     const summarized = JSON.stringify(result.messagesToSummarize);
@@ -375,21 +330,13 @@ describe("session-entry compaction budgeting", () => {
 
   it("moves the cut earlier when a reset kept-tail prelude consumes the compaction budget", () => {
     const largePrelude = "kept context ".repeat(4_000);
-    const postResetEntries: SessionTreeEntry[] = [
-      userEntry("post one ".repeat(500), 3),
-      createMessageEntry(createAssistant("answer one ".repeat(500), createUsage(2), 5), 4),
-      userEntry("post two ".repeat(500), 5),
-      createMessageEntry(createAssistant("answer two ".repeat(500), createUsage(2), 7), 6),
-    ];
     const buildEntries = (firstKeptEntryId?: string): SessionTreeEntry[] => [
       userEntry(largePrelude, 0),
       resetEntry(1, firstKeptEntryId),
-      ...postResetEntries.map((entry, index) =>
-        Object.assign({}, entry, {
-          id: `entry-${index + 2}`,
-          parentId: `entry-${index + 1}`,
-        }),
-      ),
+      createMessageEntry(user("post one ".repeat(500), 4), 2),
+      createMessageEntry(createAssistant("answer one ".repeat(500), createUsage(2), 5), 3),
+      createMessageEntry(user("post two ".repeat(500), 6), 4),
+      createMessageEntry(createAssistant("answer two ".repeat(500), createUsage(2), 7), 5),
     ];
     const settings = { enabled: true, reserveTokens: 0, keepRecentTokens: 500 };
     const withoutPrelude = prepare(buildEntries(), settings);
@@ -405,16 +352,16 @@ describe("prepareCompaction when the last entry is a compaction record", () => {
   const settings = { enabled: true, reserveTokens: 0, keepRecentTokens: 1 };
   it.each([
     { name: "ordinary", fromHook: false, compactable: true },
-    { name: "safeguard", fromHook: true, compactable: false },
+    { name: "hook-owned", fromHook: true, compactable: false },
   ])("handles a $name trailing compaction boundary", ({ fromHook, compactable }) => {
     const largeContent = "x".repeat(200_000);
     const entries: SessionTreeEntry[] = [
       userEntry("original request", 0),
       compactionEntry(1, "earlier summary", "entry-0", { id: "compaction-1" }),
       userEntry(largeContent, 2),
-      createMessageEntry(createAssistant(largeContent, createUsage(10), 4), 3),
+      assistantEntry(largeContent, 3, 10),
       userEntry(largeContent, 4),
-      createMessageEntry(createAssistant("recent reply tail", createUsage(10), 6), 5),
+      assistantEntry("recent reply tail", 5, 10),
       compactionEntry(6, "later summary", "entry-2", { id: "compaction-2", fromHook }),
     ];
 
@@ -451,7 +398,7 @@ describe("prepareCompaction when the last entry is a compaction record", () => {
       userEntry("original request", 0),
       compactionEntry(1, "earlier summary", "entry-0", { details: { readFiles: ["src/read.ts"] } }),
       userEntry(largeContent, 2),
-      createMessageEntry(createAssistant(largeContent, createUsage(10), 4), 3),
+      assistantEntry(largeContent, 3, 10),
       userEntry("recent tail", 4),
     ];
 
@@ -464,233 +411,13 @@ describe("prepareCompaction when the last entry is a compaction record", () => {
   });
 });
 
-describe("generateSummary progress updates", () => {
-  it("asks to keep completed checks distinct from unresolved blockers", async () => {
-    const completeSimple = vi.fn(async () => createAssistant("summary", createUsage(1), 4));
-    const result = await summarize(
-      [
-        user("Check whether the release is approved."),
-        {
-          ...createAssistant("", createUsage(0), 2),
-          content: [{ type: "toolCall", id: "check", name: "verify", arguments: {} }],
-          stopReason: "toolUse",
-        },
-        toolResult("Verification FAILED: missing release approval.", {
-          toolCallId: "check",
-          toolName: "verify",
-          isError: true,
-          timestamp: 3,
-        }),
-      ],
-      createCompactionModel(),
-      { previousSummary: "Release approval check: pending.", runtime: { completeSimple } },
-    );
-
-    expect(result.ok).toBe(true);
-    const request = JSON.stringify(completeSimple.mock.calls);
-    expect(request).toContain("Release approval check: pending.");
-    expect(request).toContain("Verification FAILED: missing release approval.");
-    expect(request).toContain("Record checks that ran and their results as completed");
-    expect(request).toContain("keep unresolved blockers separate");
-  });
-});
-
-describe("generateSummary thinking options", () => {
-  it("consumes the decorated stream before reading its result", async () => {
-    const model = createCompactionModel();
-    const { streamFn, consumed } = decoratedResponse(createAssistant("summary", createUsage(1), 1));
-
-    await summarize([user("hello")], model, { streamFn });
-
-    expect(consumed()).toBe(true);
-  });
-
-  it("maps explicit Fable off to low effort for compaction", async () => {
-    const model: Model = {
-      ...createCompactionModel({
-        id: "production-fable",
-        name: "Production Fable",
-        contextWindow: 1_000_000,
-        maxTokens: 128_000,
-      }),
-      api: "anthropic-messages",
-      provider: "anthropic",
-      baseUrl: "https://api.anthropic.com",
-      params: { canonicalModelId: "claude-fable-5" },
-    };
-    const summaryMessage: AssistantMessage = {
-      ...createAssistant("summary", createUsage(0), 1),
-      api: model.api,
-      provider: model.provider,
-      model: model.id,
-    };
-    const streamFn = vi.fn<StreamFn>((_model, context, options) => {
-      expect(options?.reasoning).toBe("low");
-      expect(context.systemPrompt).toContain("user and an AI assistant");
-      expect(context.systemPrompt).not.toContain("AI coding assistant");
-      return responseStream(summaryMessage);
-    });
-
-    const result = await summarize([user("hello")], model, { streamFn, thinkingLevel: "off" });
-
-    expect(result).toEqual({ ok: true, value: "summary" });
-    expect(streamFn).toHaveBeenCalledOnce();
-  });
-
-  it.each(["stop", "length"] as const)(
-    "classifies empty summary output after a %s stop",
-    async (stopReason) => {
-      const exhausted = stopReason === "length";
-      const content: AssistantMessage["content"] = exhausted
-        ? [{ type: "thinking", thinking: "internal summary reasoning" }]
-        : [text(" \n\t ")];
-      const model = createCompactionModel({ reasoning: true });
-      const streamFn = vi.fn<StreamFn>(() =>
-        responseStream(
-          assistant(content, {
-            usage: createUsage(exhausted ? 800 : 1),
-            model: model.id,
-            stopReason,
-          }),
-        ),
-      );
-      const result = await summarize([user("hello")], model, {
-        streamFn,
-        thinkingLevel: exhausted ? "high" : "low",
-      });
-      assert(!result.ok);
-      expect(streamFn).toHaveBeenCalledOnce();
-      expect(result.error).toBeInstanceOf(
-        exhausted ? SummaryOutputBudgetError : InvalidSummaryOutputError,
-      );
-      expect(result.error).toMatchObject({
-        name: "CompactionError",
-        code: "summarization_failed",
-        message: exhausted
-          ? expect.stringContaining("output budget (800 tokens) was exhausted")
-          : "Summarization failed: model returned no summary text",
-      });
-    },
-  );
-});
-
-describe("split-turn compaction", () => {
-  const operatorFocus = "Preserve API decisions.";
-  const runtimeContext = custom("PRIVATE_RUNTIME_CONTEXT", {
-    customType: "openclaw.runtime-context",
-    display: false,
-    details: { source: "openclaw-runtime-context", runtimeContextCarrier: true },
-  });
-  it.each([
-    { name: "prefix-only", history: false, budgets: [500] },
-    {
-      name: "caller-owned instructions",
-      history: true,
-      budgets: [800, 500],
-      focus: `<policy>${"preserve generated policy ".repeat(200)}</policy>`,
-    },
-  ])(
-    "forwards focus and serializes $name summaries",
-    async ({ history, budgets, focus = operatorFocus }) => {
-      const model = createCompactionModel();
-      const prompts: string[] = [];
-      const outputBudgets: Array<number | undefined> = [];
-      const usageSink = vi.fn();
-      let active = 0;
-      let maxActive = 0;
-      const streamFn = vi.fn<StreamFn>((_model, context, options) => {
-        const message = context.messages[0];
-        if (message?.role !== "user") {
-          throw new Error("expected a user summary prompt");
-        }
-        prompts.push(
-          typeof message.content === "string"
-            ? message.content
-            : message.content.map((block) => (block.type === "text" ? block.text : "")).join(""),
-        );
-        outputBudgets.push(options?.maxTokens);
-        active++;
-        maxActive = Math.max(maxActive, active);
-        const stream = createAssistantMessageEventStream();
-        setTimeout(() => {
-          active--;
-          const usage = createUsage(outputBudgets.length * 10 + 1);
-          const response = createAssistant("summary", usage, 1);
-          response.model = model.id;
-          stream.push({ type: "done", reason: "stop", message: response });
-          stream.end();
-        }, 5);
-        return stream;
-      });
-      const result = await compactWith(
-        {
-          firstKeptEntryId: "kept-entry",
-          messagesToSummarize: history
-            ? [{ role: "user", content: "history", timestamp: 1 }, runtimeContext]
-            : [],
-          turnPrefixMessages: [user("prefix", 2), runtimeContext],
-          isSplitTurn: true,
-          tokensBefore: 100,
-          fileOps: createFileOps(),
-          settings: { enabled: true, reserveTokens: 1_000, keepRecentTokens: 100 },
-        },
-        model,
-        {
-          customInstructions: focus,
-          streamFn,
-          runtime: { completeSimple: vi.fn(), internalUsageSink: usageSink },
-        },
-      );
-
-      expect(result.ok).toBe(true);
-      expect(streamFn).toHaveBeenCalledTimes(budgets.length);
-      expect(maxActive).toBe(1);
-      expect(outputBudgets).toEqual(budgets);
-      expect(usageSink.mock.calls.map(([usage]) => usage.totalTokens)).toEqual(
-        budgets.map((_, index) => (index + 1) * 10 + 1),
-      );
-      for (const prompt of prompts) {
-        expect(prompt).toContain(focus);
-        expect(prompt).not.toContain("PRIVATE_RUNTIME_CONTEXT");
-        expect(prompt.indexOf(focus)).toBeGreaterThan(prompt.lastIndexOf("</conversation>"));
-      }
-      expect(prompts.at(-1)).toContain("## Original Request");
-      expect(prompts.at(-1)).not.toContain("## Goal");
-      if (history) {
-        expect(prompts[0]).toContain("## Goal");
-        expect(prompts[0]).not.toContain("## Original Request");
-      }
-    },
-  );
-});
-
-describe("compactWithoutSummary", () => {
-  const lossNotice = "2 earlier message(s) were removed without a summary";
-  // About 1,200 characters with the constraint in the middle: inside the 2,000-character
-  // split-turn ask bound, beyond the 800-character unresolved-request bound.
-  const filler = "Context for the split request. ".repeat(19);
-  const sourceAsk = `${filler}Constraint: keep SOURCE-ASK-MIDDLE. ${filler}`.trim();
-  it("keeps the loss notice, source ask, and unresolved request beside a constrained foreground budget", () => {
-    const result = compactWithoutSummary({
-      firstKeptEntryId: "kept-entry",
-      messagesToSummarize: [{ role: "user", content: "history", timestamp: 1 }],
-      turnPrefixMessages: [{ role: "user", content: sourceAsk, timestamp: 2 }],
-      isSplitTurn: true,
-      latestUnresolvedUserRequest: "finish the review",
-      previousSummary: "p".repeat(MAX_COMPACTION_SUMMARY_CHARS),
-      tokensBefore: 100,
-      fileOps: createFileOps(),
-      settings: { enabled: true, reserveTokens: 1_000, keepRecentTokens: 100 },
-      summaryTokenBudget: 450,
-    });
-
-    expect(result.ok).toBe(true);
-    const summary = result.ok ? result.value.summary : "";
-    expect(summary.length).toBeLessThanOrEqual(MAX_COMPACTION_SUMMARY_CHARS);
-    expect(summary).toContain(lossNotice);
-    expect(summary).toContain('"finish the review"');
-    expect(sourceAsk.length).toBeGreaterThan(1_100);
-    expect(summary).toContain(JSON.stringify(sourceAsk));
-    expect(result.ok && result.value.firstKeptEntryId).toBe("kept-entry");
-  });
+it("keeps source observers outside the public preparation contract", () => {
+  expectTypeOf<Parameters<typeof prepareCompaction>>().toEqualTypeOf<
+    [
+      pathEntries: SessionTreeEntry[],
+      settings: CompactionSettings,
+      requestState?: "unresolved",
+      constraints?: CompactionRetentionConstraints,
+    ]
+  >();
 });

@@ -5,22 +5,36 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { createCrabboxNodeEnrollmentSetup } from "./crabbox-worker-node-enrollment.js";
 import { createNodeBootstrapFixture } from "./crabbox-worker-node-enrollment.test-support.js";
+import { createCrabboxNodeResumeScript } from "./crabbox-worker-node-process.js";
 
 const require = createRequire(import.meta.url);
 const leaseId = "cbx_replay_fixture";
 // Slowest identity probe (lsof) measured on a CPU-starved macOS host; native inspection is heavier.
 const LOADED_HOST_PROBE_MS = 27_042;
 const processResult = (stdout = "", status: number | null = 0) => ({ status, stdout });
+type ResumeProbe = {
+  initial?: string;
+  file?: "cmdline" | "environ" | "cwd";
+  code?: string;
+  confirmation?: string;
+};
 
 async function replay(
   platform: "linux" | "darwin",
-  failure?: string,
+  failure?: string | ResumeProbe,
   desktop = false,
   displayName = "Replay fixture",
   home = "/Users/worker",
   launch?: "ready" | "waiter-exit",
   interrupted?: "before-receipt" | "dangling-runtime" | "receipt-only",
 ) {
+  const probe = typeof failure === "object" ? failure : undefined;
+  const probeError = (code: string) => Object.assign(new Error(code), { code });
+  const readProc = (file: string) => {
+    if (probe?.file && file === `/proc/123/${probe.file}`) {
+      throw probeError(probe.code!);
+    }
+  };
   const stateDir = path.join(home, ".openclaw", "cloud-workers", leaseId);
   const runtimeDir = path.join(home, ".openclaw-worker", "node-runtimes", "a".repeat(64));
   const cli = path.join(runtimeDir, "node_modules", "openclaw", "openclaw.mjs");
@@ -51,19 +65,35 @@ async function replay(
   const environment = `PATH=/usr/bin OPENCLAW_STATE_DIR=${stateDir}${failure === "state" ? "-other" : ""}`;
   const output: string[] = [];
   let launched = false;
+  let probes = 0;
   const waiter = Object.assign(new EventEmitter(), {
     pid: 777,
     exitCode: launch === "waiter-exit" ? 0 : null,
     signalCode: null,
     unref: vi.fn(),
+    send: (_message: unknown, callback: () => void) => {
+      callback();
+      queueMicrotask(() =>
+        waiter.emit("message", {
+          type: "openclaw.node.resume-committed",
+          deviceId: "synthetic-device",
+        }),
+      );
+    },
   });
   const spawn = vi.fn(() => {
-    if (!launch) {
+    if (!launch && !probe) {
       throw new Error("Replay must not spawn another node");
     }
     queueMicrotask(() => {
       launched = true;
       waiter.emit("spawn");
+      if (probe) {
+        waiter.emit("message", {
+          type: "openclaw.node.resume-ready",
+          deviceId: "synthetic-device",
+        });
+      }
     });
     return waiter;
   });
@@ -73,7 +103,12 @@ async function replay(
     getuid: () => 501,
     env: { ...setup.forwardedEnv, LC_ALL: "fr_FR.UTF-8" },
     umask: vi.fn(),
-    kill: vi.fn(),
+    kill: vi.fn(() => {
+      const code = probes++ === 0 ? probe?.initial : probe?.confirmation;
+      if (code) {
+        throw probeError(code);
+      }
+    }),
     exitCode: 0,
   };
   const fs = {
@@ -82,11 +117,16 @@ async function replay(
     symlinkSync: vi.fn(),
     unlinkSync: vi.fn(),
     writeFileSync: vi.fn<(...args: unknown[]) => void>(),
+    renameSync: vi.fn(),
+    rmSync: vi.fn(),
     openSync: vi.fn(() => 11),
     closeSync: vi.fn(),
     lstatSync: (file: string) => {
-      if (file === runtimeDir) {
+      if (file === runtimeDir || (probe && file === stateDir)) {
         return { isDirectory: () => true };
+      }
+      if (probe && file === path.join(stateDir, "runtime")) {
+        return { isSymbolicLink: () => true };
       }
       if (file === interruptedPath) {
         return { isSymbolicLink: () => file.endsWith("/runtime") };
@@ -100,6 +140,7 @@ async function replay(
         !interrupted &&
         (!launch || (launched && launch === "ready"))),
     readFileSync: (file: string) => {
+      readProc(file);
       if (file === path.join(runtimeDir, "node_modules", "openclaw", "package.json")) {
         return JSON.stringify({ name: "openclaw", version: "2026.8.1" });
       }
@@ -141,8 +182,12 @@ async function replay(
       }
       throw new Error("Unexpected file read");
     },
-    realpathSync: (file: string) =>
-      file === "/proc/123/cwd" ? runtimeDir + (failure === "cwd" ? "-other" : "") : file,
+    realpathSync: (file: string) => {
+      readProc(file);
+      return file === "/proc/123/cwd" || (probe && file === path.join(stateDir, "runtime"))
+        ? runtimeDir + (failure === "cwd" ? "-other" : "")
+        : file;
+    },
     statSync: (file: string) => {
       if (file !== runtimeDir) {
         throw new Error("Unexpected directory identity read");
@@ -244,9 +289,23 @@ async function replay(
     }
     throw new Error("Unexpected process probe");
   });
-  const script = setup.command
-    .split("CRABBOX_NODE_ENROLLMENT_SCRIPT'\n")[1]!
-    .split("\nCRABBOX_NODE_ENROLLMENT_SCRIPT")[0]!;
+  const commandScript = probe
+    ? createCrabboxNodeResumeScript(
+        {
+          leaseId,
+          deviceId: "synthetic-device",
+          nodeBootstrapSha256: "a".repeat(64),
+          openclawVersion: "2026.8.1",
+          platform: "linux",
+          profile: {},
+          signal: new AbortController().signal,
+          assertCurrent() {},
+        },
+        "launch",
+      )
+    : setup.command;
+  const delimiter = probe ? "CRABBOX_NODE_RESUME_LAUNCH_SCRIPT" : "CRABBOX_NODE_ENROLLMENT_SCRIPT";
+  const script = commandScript.split(`${delimiter}'\n`)[1]!.split(`\n${delimiter}`)[0]!;
   await runInNewContext(script, {
     AbortController,
     require: (name: string) =>
@@ -256,7 +315,9 @@ async function replay(
           ? { homedir: () => home }
           : name === "node:child_process"
             ? { spawn, spawnSync }
-            : require(name),
+            : name === "node:perf_hooks"
+              ? { performance: { now: () => 0 } }
+              : require(name),
     process: processFixture,
     console: { error: (line: string) => output.push(line) },
   });
@@ -285,7 +346,7 @@ async function replay(
     expect(writtenFiles).not.toContain(path.join(stateDir, "node.pid"));
     expect(writtenFiles).not.toContain(path.join(stateDir, "node-launch.json"));
     expect(processFixture.kill).not.toHaveBeenCalled();
-  } else {
+  } else if (!probe) {
     expect(spawn).not.toHaveBeenCalled();
   }
   if (interrupted) {
@@ -294,8 +355,53 @@ async function replay(
     expect(fs.writeFileSync).not.toHaveBeenCalled();
     expect(processFixture.kill).not.toHaveBeenCalled();
   }
-  return { code: processFixture.exitCode, output: output.join("\n") };
+  return {
+    code: processFixture.exitCode,
+    output: output.join("\n"),
+    ...(probe ? { launched, probes } : {}),
+  };
 }
+
+it.each([
+  { label: "healthy", probe: {}, outcome: "reused", probes: 1 },
+  { label: "dead PID", probe: { initial: "ESRCH" }, outcome: "relaunched", probes: 1 },
+  ...["EPERM", "EACCES"].map((initial) => ({
+    label: `liveness ${initial}`,
+    probe: { initial },
+    outcome: "refused",
+    probes: 1,
+  })),
+  ...(["cmdline", "environ", "cwd"] as const).flatMap((file) =>
+    ["ENOENT", "ESRCH"].map((code) => ({
+      label: `${file} ${code}, confirmed gone`,
+      probe: { file, code, confirmation: "ESRCH" },
+      outcome: "relaunched",
+      probes: 2,
+    })),
+  ),
+  ...[undefined, "EPERM", "EACCES"].map((confirmation) => ({
+    label: `deleted cwd, confirmation ${confirmation ?? "alive"}`,
+    probe: { file: "cwd" as const, code: "ENOENT", confirmation },
+    outcome: "refused",
+    probes: 2,
+  })),
+  {
+    label: "unreadable environment",
+    probe: { file: "environ" as const, code: "EACCES" },
+    outcome: "refused",
+    probes: 1,
+  },
+])("Linux resume probe: $label", async ({ probe, outcome, probes }) => {
+  const result = await replay("linux", probe);
+  expect(result).toMatchObject({
+    code: outcome === "refused" ? 1 : 0,
+    launched: outcome === "relaunched",
+    probes,
+  });
+  if (outcome === "refused") {
+    expectRefusal(result);
+  }
+});
 
 function expectRefusal(
   result: Awaited<ReturnType<typeof replay>>,
@@ -314,18 +420,13 @@ describe.each(["linux", "darwin"] as const)("%s node enrollment replay", (platfo
     expect(await replay(platform, variant)).toEqual({
       code: 0,
       output:
-        "CRABBOX_PHASE:openclaw-bootstrap-preparation\nCRABBOX_PHASE:openclaw-bootstrap-complete",
+        "CRABBOX_PHASE:openclaw-bootstrap-preparation\nCRABBOX_TIMING:openclaw-bootstrap-preparation:0\nCRABBOX_PHASE:openclaw-bootstrap-complete",
     });
   });
   it.each(["argv", "cwd", "state", "unavailable"])(
     "refuses %s mismatch or missing identity",
     async (failure) => {
-      expectRefusal(
-        await replay(platform, failure),
-        platform === "linux" && failure === "unavailable"
-          ? "Unreadable process identity"
-          : undefined,
-      );
+      expectRefusal(await replay(platform, failure));
     },
   );
 });

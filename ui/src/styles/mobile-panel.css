@@ -1,0 +1,220 @@
+/* Shared visual primitives for mobile panels. Placement, gestures and actions stay with each host. */
+.sidebar-region--mobile-host,
+.oc-mobile-panel {
+  --mobile-sheet-radius: 26px;
+  --mobile-panel-surface: var(--popover);
+  --mobile-panel-backdrop: color-mix(in srgb, var(--overlay-palette-backdrop) 50%, transparent);
+}
+
+.chat-mobile-host,
+.oc-mobile-panel {
+  --mobile-list-surface: color-mix(in srgb, var(--popover) 95%, var(--text) 5%);
+  --mobile-list-radius: var(--radius-lg);
+  --mobile-list-lead: 18px;
+  --mobile-list-icon: 15px;
+  --mobile-list-gap: 10px;
+  --mobile-list-inset: 12px;
+}
+
+.sidebar-region--mobile-host > .chat-mobile-host > .chat-mobile-host__header,
+.oc-mobile-panel__header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 8px;
+}
+
+.chat-mobile-host__header .chat-mobile-host__circle,
+.oc-mobile-panel__circle {
+  display: grid;
+  place-items: center;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  color: var(--muted);
+  background: var(--bg-hover);
+}
+
+.chat-mobile-host__header .chat-mobile-host__circle:is(:hover, :focus-visible),
+.oc-mobile-panel__circle:is(:hover, :focus-visible) {
+  border-color: var(--border-hover);
+  color: var(--text-strong);
+}
+
+.chat-mobile-host__header .chat-mobile-host__circle svg,
+.oc-mobile-panel__circle svg {
+  width: 18px;
+  height: 18px;
+}
+
+.chat-mobile-host__header .chat-mobile-host__title,
+.oc-mobile-panel__title {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 500;
+  color: var(--text-strong);
+  overflow: hidden;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+
+.chat-details-mobile-root__group,
+.oc-mobile-panel__group {
+  min-width: 0;
+  border-radius: var(--mobile-list-radius);
+  background: var(--mobile-list-surface);
+}
+
+.chat-details-mobile-root__group > *,
+.oc-mobile-panel__group > * {
+  position: relative;
+}
+
+.chat-details-mobile-root__group > :first-child,
+.oc-mobile-panel__group > :first-child {
+  border-start-start-radius: var(--mobile-list-radius);
+  border-start-end-radius: var(--mobile-list-radius);
+}
+
+.chat-details-mobile-root__group > :last-child,
+.oc-mobile-panel__group > :last-child {
+  border-end-start-radius: var(--mobile-list-radius);
+  border-end-end-radius: var(--mobile-list-radius);
+}
+
+.chat-details-mobile-root__entry,
+.oc-mobile-panel__row {
+  display: flex;
+  align-items: center;
+  gap: var(--mobile-list-gap);
+  width: 100%;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px var(--mobile-list-inset);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  text-align: start;
+  cursor: var(--cursor-action);
+}
+
+@media (hover: hover) {
+  .chat-details-mobile-root__entry:hover,
+  .oc-mobile-panel__row:hover {
+    background: color-mix(in srgb, var(--text) 3%, transparent);
+  }
+}
+
+.chat-details-mobile-root__entry:active,
+.oc-mobile-panel__row:active {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.chat-details-mobile-root__entry:focus-visible,
+.oc-mobile-panel__row:focus-visible {
+  z-index: 1;
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.chat-details-mobile-root__entry:disabled,
+.oc-mobile-panel__row:disabled {
+  cursor: default;
+}
+
+.sidebar-file-mobile__button,
+.oc-mobile-panel__action {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: var(--cursor-action);
+  touch-action: manipulation;
+}
+
+.sidebar-file-mobile__button svg,
+.oc-mobile-panel__action svg {
+  width: 16px;
+  height: 16px;
+}
+
+.sidebar-file-mobile__button:hover:not(:disabled),
+.oc-mobile-panel__action:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.sidebar-file-mobile__button:focus-visible,
+.oc-mobile-panel__action:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.sidebar-file-mobile__button:disabled,
+.oc-mobile-panel__action:disabled {
+  opacity: var(--rail-header-action-disabled-opacity);
+  cursor: default;
+}
+
+.sidebar-file-mobile__capsule,
+.oc-mobile-panel__capsule {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  max-width: 100%;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-full);
+  background: var(--bg-hover);
+  color: var(--muted);
+  box-shadow: var(--shadow-sm);
+  pointer-events: auto;
+}
+
+.sidebar-file-mobile__divider,
+.oc-mobile-panel__divider {
+  flex: 0 0 1px;
+  width: 1px;
+  height: 18px;
+  margin-inline: 2px;
+  background: var(--border-strong);
+}
+
+.sidebar-file-mobile__text-action,
+.oc-mobile-panel__text-action {
+  width: auto;
+  padding-inline: var(--space-3);
+  font-size: var(--control-ui-text-md);
+}
+
+.sidebar-file-mobile__save,
+.sidebar-file-mobile__save:hover:not(:disabled),
+.oc-mobile-panel__save,
+.oc-mobile-panel__save:hover:not(:disabled) {
+  background: transparent;
+  color: var(--accent);
+}
+
+.sidebar-file-mobile__save:disabled,
+.oc-mobile-panel__save:disabled {
+  color: var(--muted);
+}

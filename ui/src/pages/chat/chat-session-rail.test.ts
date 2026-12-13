@@ -9,12 +9,8 @@ import { projectOwner } from "../../lib/reactive/projection.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
-  getChatAttachmentDataUrl,
-  registerChatAttachmentPayload,
-} from "./attachment-payload-store.ts";
-import {
   ChatSessionCompanionThreads,
-  requestSessionCompanionAnswer,
+  createSessionCompanionAsk,
 } from "./chat-session-companion.ts";
 import type { ChatSessionRailElement } from "./components/chat-session-rail.tsx";
 import { DirectDictationControl } from "./composer-direct-dictation.ts";
@@ -75,12 +71,12 @@ describe("ChatSessionCompanionThreads", () => {
     const request = vi.fn(async () => ({ answer: "Answer", ts: 1 }));
     const client = { request: request as GatewayBrowserClient["request"] };
 
-    await requestSessionCompanionAnswer(client, "one", "Question", "work");
+    await createSessionCompanionAsk(client, "work")("one", "Question");
 
     expect(request).toHaveBeenCalledExactlyOnceWith(
       "sessions.companion.ask",
       { sessionKey: "one", agentId: "work", question: "Question" },
-      { timeoutMs: 70_000 },
+      { timeoutMs: 310_000 },
     );
   });
 
@@ -111,15 +107,12 @@ describe("ChatSessionCompanionThreads", () => {
 
     const request = vi.fn(async () => ({ answer: "Answer", ts: 1 }));
     const client = { request: request as GatewayBrowserClient["request"] };
-    await requestSessionCompanionAnswer(
+    await createSessionCompanionAsk(
       client,
-      "one",
-      "Question",
       "work",
       undefined,
-      undefined,
       threads.view("one", "work").modelSelection,
-    );
+    )("one", "Question");
     expect(request).toHaveBeenCalledExactlyOnceWith(
       "sessions.companion.ask",
       {
@@ -129,7 +122,7 @@ describe("ChatSessionCompanionThreads", () => {
         thinkingLevel: "high",
         fastMode: false,
       },
-      { timeoutMs: 70_000 },
+      { timeoutMs: 310_000 },
     );
   });
 
@@ -140,7 +133,7 @@ describe("ChatSessionCompanionThreads", () => {
       ts: 1,
     }));
     const client = { request: request as GatewayBrowserClient["request"] };
-    await requestSessionCompanionAnswer(client, "one", "Regarding the selection", "work", [
+    await createSessionCompanionAsk(client, "work")("one", "Regarding the selection", [
       {
         id: "comment",
         mimeType: "text/plain",
@@ -161,7 +154,7 @@ describe("ChatSessionCompanionThreads", () => {
         question: "Regarding the selection",
         selectionContext: expect.stringContaining("User comment:\nWhy does this matter?"),
       },
-      { timeoutMs: 70_000 },
+      { timeoutMs: 310_000 },
     );
     expect(request.mock.calls[0]?.[1]).toEqual(
       expect.objectContaining({
@@ -225,22 +218,6 @@ describe("ChatSessionCompanionThreads", () => {
       { question: "What changed?", status: "answered", answer: "Earlier answer.", ts: 1 },
       { question: "What changed?", status: "answered", answer: "The fix committed.", ts: 4 },
     ]);
-  });
-
-  it("clears local state only after the reset RPC succeeds", async () => {
-    const threads = new ChatSessionCompanionThreads();
-    await threads.hydrate("one", async () => ({
-      exchanges: [{ question: "Q", answer: "A", ts: 1 }],
-    }));
-    await expect(
-      threads.reset("one", async () => {
-        throw new Error("offline");
-      }),
-    ).rejects.toThrow("offline");
-    expect(threads.view("one").turns).toHaveLength(1);
-
-    await threads.reset("one", async () => ({ ok: true as const }));
-    expect(threads.view("one").turns).toMatchObject([]);
   });
 
   it("retires one session without clearing unrelated companion state", () => {
@@ -377,7 +354,7 @@ describe("ChatSessionRailElement", () => {
 
   it.each([
     { phrases: [], expected: "" },
-    { phrases: ["Reviewing the workspace"], expected: "· Reviewing the workspace…" },
+    { phrases: ["Reviewing the workspace"], expected: "· Reviewing the workspace" },
   ])("uses the theme's pending-answer phrases: $phrases", async ({ phrases, expected }) => {
     const originalBranding = currentThemeBranding();
     setCurrentThemeBranding({ ...originalBranding, workingPhrases: phrases });
@@ -389,9 +366,8 @@ describe("ChatSessionRailElement", () => {
           draft: "",
         },
       });
-      const phrase = element.querySelector("openclaw-working-phrase")!;
-      await phrase.updateComplete;
-      expect(phrase.textContent?.replace(/\s+/g, " ").trim()).toBe(expected);
+      const text = () => element.querySelector("openclaw-working-phrase")?.textContent;
+      await waitForSolid(() => expect(text()?.replace(/\s+/g, " ").trim()).toBe(expected));
     } finally {
       setCurrentThemeBranding(originalBranding);
     }
@@ -450,9 +426,8 @@ describe("ChatSessionRailElement", () => {
       },
     });
     const textarea = element.querySelector("textarea")!;
-    await waitForSolid(() =>
-      expect(element.querySelector('button[aria-label="Delete comment"]')).not.toBeNull(),
-    );
+    await vi.dynamicImportSettled();
+    expect(element.querySelector('button[aria-label="Delete comment"]')).not.toBeNull();
     element.querySelector<HTMLButtonElement>('button[aria-label="Delete comment"]')!.click();
     expect(onAttachmentsChange).toHaveBeenCalledWith([]);
     expect(document.activeElement).toBe(textarea);
@@ -570,7 +545,7 @@ describe("ChatSessionRailElement", () => {
   });
 
   it.each([false, true])(
-    "uses an empty-question fallback only for images (image: %s)",
+    "submits attachments without a written question (image: %s)",
     async (image) => {
       const onSubmit = vi.fn();
       const element = await mount({
@@ -596,73 +571,17 @@ describe("ChatSessionRailElement", () => {
           ],
         },
       });
-      expect(element.querySelector<HTMLButtonElement>("button[type=submit]")?.disabled).toBe(
-        !image,
-      );
+      expect(element.querySelector<HTMLButtonElement>("button[type=submit]")?.disabled).toBe(false);
       element.querySelector("form")!.dispatchEvent(new SubmitEvent("submit", { bubbles: true }));
       element
         .querySelector("textarea")!
         .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      expect(onSubmit.mock.calls).toEqual(
-        image ? [["What does this image show?"], ["What does this image show?"]] : [],
-      );
+      const question = image
+        ? "What does this image show?"
+        : "Respond to the selected text and comments.";
+      expect(onSubmit.mock.calls).toEqual([[question], [question]]);
     },
   );
-
-  it("explains unsupported image input and retries the retained image only on user action", async () => {
-    const threads = new ChatSessionCompanionThreads();
-    threads.subscribe(() => {
-      element.companion = { ...threads.view("one") };
-    });
-    const image = registerChatAttachmentPayload({
-      attachment: { id: "retry-image", mimeType: "image/png", fileName: "retry.png" },
-      dataUrl: "data:image/png;base64,aW1hZ2U=",
-      file: new File(["image"], "retry.png", { type: "image/png" }),
-    });
-    const ask = vi
-      .fn()
-      .mockRejectedValueOnce(
-        Object.assign(new Error("Image input unsupported"), {
-          details: { reason: "image-input-unsupported" },
-          retryable: false,
-        }),
-      )
-      .mockResolvedValue({ answer: "The image is now visible.", ts: 123 });
-    let submitted: Promise<void> | undefined;
-    const element = await mount({
-      companion: threads.view("one"),
-      onSubmit: (turn) => {
-        submitted = threads.submit("one", turn, ask);
-      },
-    });
-    try {
-      threads.setAttachments("one", [image]);
-      await threads.submit("one", "Explain this image", ask);
-      await element.updateComplete;
-      expect(element.textContent).toContain(
-        "This Side chat model cannot read images. Choose an image-capable model, then retry.",
-      );
-      expect(element.textContent).not.toContain("No utility model is configured");
-      expect(ask).toHaveBeenCalledOnce();
-      expect(getChatAttachmentDataUrl(image)).not.toBeNull();
-      threads.setDraft("one", "Keep my next question");
-      await element.updateComplete;
-      const retry = element.querySelector<HTMLButtonElement>(".chat-session-rail__retry");
-      expect(retry).not.toBeNull();
-      expect(retry?.disabled).toBe(false);
-      retry!.click();
-      await submitted;
-      await element.updateComplete;
-      expect(ask).toHaveBeenCalledTimes(2);
-      expect(ask).toHaveBeenLastCalledWith("one", "Explain this image", [image]);
-      expect(element.textContent).toContain("The image is now visible.");
-      expect(element.querySelector(".chat-session-rail__retry")).toBeNull();
-      expect(threads.view("one").draft).toBe("Keep my next question");
-      expect(getChatAttachmentDataUrl(image)).toBeNull();
-    } finally {
-      threads.retire();
-    }
-  });
 
   it.each(["answered"] as const)(
     "keeps a follow-up editable while answering and retains it when %s",

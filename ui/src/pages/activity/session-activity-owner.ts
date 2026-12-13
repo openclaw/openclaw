@@ -1,8 +1,11 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { RouteLocation } from "@openclaw/uirouter";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { activityPersonFromPath, activityPersonLocation } from "../../app-route-paths.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import type { PresenceViewer } from "../../lib/presence-users.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { createSessionEventRefreshCoordinator } from "../../lib/sessions/event-refresh-coordinator.ts";
@@ -58,8 +61,9 @@ function summaryRevision(row: GatewaySessionRow): string {
 export function createSessionActivity(notify: () => void) {
   let currentResult: SessionsListResult | undefined;
   let currentError: string | undefined;
+  let forbidden = false;
   let incomplete = false;
-  let requestState: "idle" | "loading" | "retrying" = "idle";
+  let requestState: "idle" | "deferred" | "loading" | "retrying" = "idle";
   let currentClient: GatewayBrowserClient | null = null;
   let connected = false;
   let currentQueryKey: string | undefined;
@@ -67,8 +71,10 @@ export function createSessionActivity(notify: () => void) {
     | {
         controller: AbortController;
         completion: ReturnType<typeof createDeferredCore<void>>;
+        presentation: ReturnType<typeof createDeferredCore<void>>;
       }
     | undefined;
+  let read: { promise: Promise<void> } | undefined;
   let summaryPending: AbortController | undefined;
   const summaryAttempts = new Map<string, string>();
   const summaryRetries = new Set<string>();
@@ -118,6 +124,7 @@ export function createSessionActivity(notify: () => void) {
     clearTimeout(bucketRollover);
     bucketRollover = undefined;
     eventRefresh.reset();
+    pendingRequest?.presentation.resolve();
     pendingRequest?.controller.abort();
     pendingRequest = undefined;
     resetSummaries();
@@ -129,8 +136,10 @@ export function createSessionActivity(notify: () => void) {
 
   function resetQuery(): void {
     suspendRequests();
+    read = undefined;
     incomplete = false;
     currentError = undefined;
+    forbidden = false;
     currentClient = null;
     currentQueryKey = undefined;
     currentResult = undefined;
@@ -336,7 +345,16 @@ export function createSessionActivity(notify: () => void) {
   };
 
   function invalidate(payload?: unknown): void {
-    if (currentClient && currentFilters) {
+    if (connected && currentClient && currentFilters) {
+      const reason = asNullableRecord(payload)?.reason;
+      if (reason === "sharing" || reason === "profile-identity") {
+        // Authority changes supersede reads admitted before the change.
+        void load(currentClient, currentFilters, "authority");
+        return;
+      }
+      if (forbidden) {
+        return;
+      }
       const changes =
         currentFilters === "current"
           ? readCurrentWorkChanges(payload)
@@ -346,15 +364,22 @@ export function createSessionActivity(notify: () => void) {
         if (currentResult) {
           const next =
             currentFilters === "current"
-              ? reconcileCurrentWork(currentResult, changes)
+              ? reconcileCurrentWork(currentResult, changes, "event")
               : !currentFilters.personId && !currentFilters.query
                 ? reconcileSessionActivity(currentResult, changes, historyRows, ++historyRevision)
                 : undefined;
           if (next) {
-            currentResult = next.result;
             requiresRefresh = next.requiresRefresh;
-            incomplete ||= currentFilters === "current" && requiresRefresh;
-            notify();
+            const nextIncomplete = incomplete || (currentFilters === "current" && requiresRefresh);
+            if (
+              currentFilters !== "current" ||
+              next.result !== currentResult ||
+              nextIncomplete !== incomplete
+            ) {
+              currentResult = next.result;
+              incomplete = nextIncomplete;
+              notify();
+            }
           }
         }
         if (pendingRequest && currentFilters === "current") {
@@ -389,7 +414,9 @@ export function createSessionActivity(notify: () => void) {
           }
         }
         if (!requiresRefresh && !incomplete && !changesOverflowed) {
-          eventRefresh.scheduleFallback();
+          if (currentFilters !== "current") {
+            eventRefresh.scheduleFallback();
+          }
           return;
         }
       }
@@ -400,7 +427,7 @@ export function createSessionActivity(notify: () => void) {
   function load(
     client: GatewayBrowserClient | null,
     filters: ActivityQuery | null,
-    reason: "query" | "refresh" | "retry" = "query",
+    reason: "query" | "refresh" | "retry" | "authority" = "query",
     canEnsureSummaries = summariesAllowed,
     available = true,
   ): Promise<void> {
@@ -433,6 +460,7 @@ export function createSessionActivity(notify: () => void) {
             includePeople: true,
             activityPulseBoundaries: boundaries,
             excludeSubagents: true,
+            excludeSystem: true,
             includeActivitySummary: true,
             sortBy: "activity" as const,
             ...(filters.personId ? { involvingProfileId: filters.personId } : {}),
@@ -449,7 +477,13 @@ export function createSessionActivity(notify: () => void) {
     const sameQuery = currentClient === client && currentQueryKey === queryKey;
     const sameFilters =
       currentClient === client && JSON.stringify(currentFilters) === JSON.stringify(filters);
-    if (!available) {
+    // Keep a hidden authority catch-up through ordinary Gateway snapshots.
+    const deferRead =
+      available &&
+      !pageActive &&
+      (reason === "authority" ||
+        (sameFilters && requestState === "deferred" && reason !== "retry"));
+    if (!available || deferRead) {
       if (!sameFilters) {
         resetQuery();
         currentClient = client;
@@ -458,30 +492,48 @@ export function createSessionActivity(notify: () => void) {
       } else {
         suspendRequests();
       }
+      if (deferRead) {
+        connected = true;
+        requestState = "deferred";
+        forbidden = false;
+        eventRefresh.schedule();
+      }
       notify();
       return Promise.resolve();
     }
     const wasConnected = connected;
     connected = true;
+    // Moving pulse buckets do not change the selection to which a denial belongs.
+    if (sameFilters && forbidden && wasConnected && reason !== "retry" && reason !== "authority") {
+      return Promise.resolve();
+    }
     if (boundaries && typeof setTimeout === "function") {
       const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
       const rollover = Math.min(boundaries.at(-1)!, midnight);
       bucketRollover = setTimeout(() => eventRefresh.schedule(), rollover - now.getTime() + 1_000);
     }
-    if (sameQuery && pendingRequest && reason !== "retry") {
+    if (sameQuery && pendingRequest && reason !== "retry" && reason !== "authority") {
       if (reason === "refresh") {
         eventRefresh.schedule();
       }
       return pendingRequest.completion.promise;
     }
-    if (reason === "query" && sameQuery && wasConnected) {
+    if (reason === "query" && sameQuery && wasConnected && requestState !== "deferred") {
       void ensureSummaries();
       return Promise.resolve();
     }
+    pendingRequest?.presentation.resolve();
     pendingRequest?.controller.abort();
     eventRefresh.absorb();
-    const pending = { controller: new AbortController(), completion: createDeferredCore() };
+    const pending = {
+      controller: new AbortController(),
+      completion: createDeferredCore(),
+      presentation: createDeferredCore(),
+    };
     pendingRequest = pending;
+    read = pending.presentation;
+    // The owner can finish while no view is mounted; a later reader still sees the rejection.
+    void read.promise.catch(() => undefined);
     currentClient = client;
     currentQueryKey = queryKey;
     currentFilters = filters;
@@ -489,6 +541,7 @@ export function createSessionActivity(notify: () => void) {
     changesOverflowed = false;
     requestState = reason === "retry" ? "retrying" : "loading";
     currentError = undefined;
+    forbidden = false;
     if (!sameQuery) {
       historyRows.reset();
       resetSummaries();
@@ -505,7 +558,7 @@ export function createSessionActivity(notify: () => void) {
       .then((result) => {
         if (result && pendingRequest === pending) {
           if (filters === "current") {
-            const next = reconcileCurrentWork(result, pendingChanges);
+            const next = reconcileCurrentWork(result, pendingChanges, "list");
             incomplete = changesOverflowed || next.requiresRefresh;
             if (incomplete) {
               eventRefresh.schedule();
@@ -527,10 +580,20 @@ export function createSessionActivity(notify: () => void) {
       })
       .catch((error: unknown) => {
         if (pendingRequest === pending && !pending.controller.signal.aborted) {
+          if (error instanceof GatewayRequestError && error.gatewayCode === "FORBIDDEN") {
+            forbidden = true;
+            clearTimeout(bucketRollover);
+            bucketRollover = undefined;
+            eventRefresh.absorb();
+            currentResult = undefined;
+            historyRows.reset();
+            resetSummaries();
+          }
           if (filters === "current") {
             incomplete = false;
           }
-          currentError = error instanceof Error ? error.message : String(error);
+          currentError = formatUiError(error);
+          pending.presentation.reject(error);
         }
       })
       .finally(() => {
@@ -541,6 +604,7 @@ export function createSessionActivity(notify: () => void) {
           notify();
         }
         pending.completion.resolve();
+        pending.presentation.resolve();
       });
     return pending.completion.promise;
   }
@@ -556,6 +620,9 @@ export function createSessionActivity(notify: () => void) {
     return connected && (requestState !== "idle" || incomplete);
   }
   return {
+    get read() {
+      return read;
+    },
     get result() {
       return currentResult;
     },

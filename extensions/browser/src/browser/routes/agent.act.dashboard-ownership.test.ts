@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useBrowserDashboardTestHarness } from "../../browser-dashboard.test-harness.js";
 import type { BrowserActRequest } from "../client-actions.types.js";
@@ -74,11 +75,17 @@ vi.mock("../pw-session-connection.js", async (importOriginal) => ({
 // mock-isolation: Select synthetic action modules without loading a live browser connection.
 vi.mock("../pw-ai-module.js", () => ({
   getPwAiModule: async () => {
+    const currentDocument = {
+      getCurrentHistoryUrlViaPlaywright: async (
+        opts: Parameters<typeof import("../pw-session-connection.js").getPageForTargetId>[0],
+      ) => (await (await import("../pw-session-connection.js")).getPageForTargetId(opts)).url(),
+    };
     if (suite.mode === "transfers") {
       await transferPreparation.module();
       return {
         ...(await import("../pw-tools-core.interactions.content.js")),
         ...(await import("../pw-tools-core.downloads.js")),
+        ...currentDocument,
       };
     }
     if (suite.mode === "state") {
@@ -87,11 +94,13 @@ vi.mock("../pw-ai-module.js", () => ({
         ...(await import("../pw-tools-core.storage.js")),
         ...(await import("../pw-session-actions.js")),
         getPageForTargetId: sessionMocks().getPageForTargetId,
+        ...currentDocument,
       };
     }
     return {
       ...(await import("../pw-tools-core.interactions.execution.js")),
       ...(await import("../pw-tools-core.snapshot.js")),
+      ...currentDocument,
     };
   },
 }));
@@ -167,6 +176,14 @@ function batch(actions: BrowserActRequest[]): BrowserActRequest {
   return { kind: "batch", stopOnError: false, actions };
 }
 
+function expectRevoked(
+  response: ReturnType<typeof startRoute>["response"],
+  pattern = /dashboard/i,
+) {
+  expect(response.statusCode).toBeGreaterThanOrEqual(400);
+  expect(response.body).toMatchObject({ error: expect.stringMatching(pattern) });
+}
+
 function dashboardRoute(
   tab: BrowserTab,
   route: "/act" | "/navigate" = "/act",
@@ -239,10 +256,7 @@ describe("dashboard action ownership", () => {
     const { response } = running;
     await complete(running, revoke, async () => {
       expect(nextEffect).not.toHaveBeenCalled();
-      expect(response.statusCode).toBeGreaterThanOrEqual(400);
-      expect(response.body).toMatchObject({
-        error: expect.stringMatching(/dashboard|Dashboard/),
-      });
+      expectRevoked(response, /dashboard|Dashboard/);
     });
   });
 
@@ -266,16 +280,47 @@ describe("dashboard action ownership", () => {
       currentUrl = url;
       return null;
     });
+    const sessions: Array<EventEmitter & { detach: ReturnType<typeof vi.fn> }> = [];
+    let closed = false;
+    const closeListeners = new Set<() => void>();
     const page = {
       url: () => currentUrl,
       goto,
-      route: vi.fn(async () => {
-        preparations += 1;
-        if (preparations === (retry ? 2 : 1)) {
-          await ready.block();
+      isClosed: () => closed,
+      on: (event: string, listener: () => void) => {
+        if (event === "close") {
+          closeListeners.add(listener);
         }
+      },
+      off: (_event: string, listener: () => void) => {
+        closeListeners.delete(listener);
+      },
+      context: () => ({
+        newCDPSession: async () => {
+          const session = Object.assign(new EventEmitter(), {
+            send: vi.fn(async (method: string) => {
+              if (method === "Page.getFrameTree") {
+                return { frameTree: { frame: { id: "main" } } };
+              }
+              if (method === "Target.getTargetInfo") {
+                return { targetInfo: { targetId, title: tab.title } };
+              }
+              // Hold the actual document-fence preparation, including on a retried navigation.
+              // Interception stays on for the tab, so each attempt's claim starts tracking.
+              if (method === "Network.enable") {
+                preparations += 1;
+                if (preparations === (retry ? 2 : 1)) {
+                  await ready.block();
+                }
+              }
+              return {};
+            }),
+            detach: vi.fn(async () => {}),
+          });
+          sessions.push(session);
+          return session;
+        },
       }),
-      unroute: vi.fn(async () => {}),
     };
     setPwToolsCoreCurrentPage(page);
     const pwSession = await import("../pw-session.js");
@@ -296,11 +341,25 @@ describe("dashboard action ownership", () => {
         expect(page.url()).toBe(requestedUrl);
       } else {
         expect(goto).toHaveBeenCalledTimes(retry ? 1 : 0);
-        expect(response.statusCode).toBeGreaterThanOrEqual(400);
-        expect(response.body).toMatchObject({ error: expect.stringMatching(/dashboard/i) });
+        expectRevoked(response);
         expect(page.url()).toBe(dashboard.url);
       }
-      expect(page.unroute).toHaveBeenCalledTimes(retry ? 2 : 1);
+      expect(preparations).toBe(retry ? 2 : 1);
+      // The tab's document fence keeps one session for every attempt until the tab closes.
+      // Successful navigation also reads the selected target through a temporary CDP session.
+      const [fenceSession, ...temporary] = sessions;
+      expect(temporary).toHaveLength(revoke === "none" ? 1 : 0);
+      for (const session of temporary) {
+        expect(session.detach).toHaveBeenCalledOnce();
+        expect(session.eventNames()).toEqual([]);
+      }
+      expect(fenceSession?.detach).not.toHaveBeenCalled();
+      closed = true;
+      for (const listener of closeListeners) {
+        listener();
+      }
+      await vi.waitFor(() => expect(fenceSession?.detach).toHaveBeenCalledOnce());
+      expect(fenceSession?.eventNames()).toEqual([]);
     }).finally(() => gotoGuard.mockRestore());
   });
 });
@@ -369,19 +428,14 @@ describe("dashboard transfer authority", () => {
       });
       const running = startRoute(transferRoutes(tab).get(path), {
         body: { ...body, targetId },
-        ...(authority === "absent"
-          ? {}
-          : {
-              assertCurrent,
-            }),
+        ...(authority === "absent" ? {} : { assertCurrent }),
       });
       const { response } = running;
       await complete(running, authority === "Stop" ? "Stop" : "none", async () => {
         if (authority === "Stop") {
           expect(nativeEffect).not.toHaveBeenCalled();
           expect(waitForEvent).not.toHaveBeenCalled();
-          expect(response.statusCode).toBeGreaterThanOrEqual(400);
-          expect(response.body).toMatchObject({ error: expect.stringMatching(/dashboard/i) });
+          expectRevoked(response);
         } else {
           expect(response.statusCode).toBe(200);
           if (kind !== "download waiter") {
@@ -409,7 +463,7 @@ const mutations: Array<[string, Record<string, unknown>?, Preparation?, number?]
   ["/cookies/set", { cookie }],
   ["/cookies/set-many", { cookies: [cookie] }],
   ["/cookies/clear"],
-  ["/storage/:kind/set", { key: "theme", value: "dark" }],
+  ["/storage/:kind/set", { key: " theme ", value: " dark " }],
   ["/storage/:kind/clear"],
   ["/permissions/grant", { origin, permissions: ["audioCapture"] }],
   ["/permissions/grant", { origin, permissions: ["clipboardReadWrite"] }, "permission socket"],
@@ -427,7 +481,7 @@ function stateRoute(tab: BrowserTab, route: string, beforeFocus?: () => Promise<
       focusTab: createProfileSelectionOps({
         profile,
         runtime: { profile, running: null },
-        getCdpControlPolicy: () => undefined,
+        getCdpControlPolicy: () => ({}),
         listTabs,
         openTab: async () => {
           throw new Error("Unexpected profile operation");
@@ -506,7 +560,7 @@ describe("dashboard state authority", () => {
     browser.closeOwned.mockImplementation(closing.block);
     const beforeFocus = spec.preparation === "focus" ? ready.block : undefined;
     const running = startRoute(stateRoute(tab, spec.route, beforeFocus), {
-      params: { kind: "local" },
+      params: { kind: spec.route === "/storage/:kind/set" ? " session " : " local " },
       body: { ...spec.body, targetId },
       assertCurrent,
     });
@@ -514,10 +568,16 @@ describe("dashboard state authority", () => {
     await complete(running, spec.stop ? "Stop" : "none", async () => {
       expect(effect).toHaveBeenCalledTimes(spec.stop ? 0 : (spec.effects ?? 1));
       if (spec.stop) {
-        expect(response.statusCode).toBeGreaterThanOrEqual(400);
-        expect(response.body).toMatchObject({ error: expect.stringMatching(/dashboard/i) });
+        expectRevoked(response);
       } else {
         expect(response).toMatchObject({ statusCode: 200, body: { ok: true } });
+        if (spec.route === "/storage/:kind/set") {
+          expect(effect).toHaveBeenCalledWith(expect.any(Function), {
+            kind: "session",
+            key: " theme ",
+            value: " dark ",
+          });
+        }
       }
     });
   });

@@ -4,6 +4,7 @@ import type { CrabboxCommandRunner } from "./crabbox-worker-command.js";
 import {
   commandResult,
   createProviderTestHarness,
+  nodeEnrollmentFixture,
 } from "./crabbox-worker-provider.test-support.js";
 
 vi.mock("./crabbox-managed-binary.js", async (importOriginal) => ({
@@ -91,4 +92,107 @@ it("re-arms a pending heartbeat when inspection shortens the idle window", async
   await vi.advanceTimersByTimeAsync(3000);
   expect(heartbeat).toHaveBeenCalledTimes(2);
   await provider.destroy(lifecycleLease());
+});
+
+it.each(["lease_ended", "lease_expired", "cleanup_in_progress"])(
+  "retires a heartbeat after coordinator %s, even after an earlier warning",
+  async (error) => {
+    const { provider, heartbeat, warnings } = heartbeatFixture(async () => commandResult());
+    heartbeat
+      .mockResolvedValueOnce(commandResult({ code: 1, stderr: "temporarily unavailable" }))
+      .mockResolvedValueOnce(
+        commandResult({
+          code: 1,
+          stderr: `coordinator POST /v1/leases/${LEASE_ID}/heartbeat: http 409: ${JSON.stringify({ error, message: "lease cannot be renewed" })}`,
+        }),
+      );
+    await provider.inspect(lifecycleLease());
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(heartbeat).toHaveBeenCalledTimes(2);
+    expect(warnings).toHaveLength(2);
+    expect(warnings[1]).toContain(LEASE_ID);
+    expect(warnings[1]).toContain("stopped");
+    await vi.advanceTimersByTimeAsync(7 * 60_000);
+    expect(heartbeat).toHaveBeenCalledTimes(2);
+    expect(warnings).toHaveLength(2);
+
+    // A fresh active observation can register again only after the old entry is removed.
+    await provider.inspect(lifecycleLease());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(heartbeat).toHaveBeenCalledTimes(3);
+  },
+);
+
+it.each([
+  ["cbx_another", '{"error":"lease_ended"}'],
+  [LEASE_ID, '{"error":"lease_id_conflict","message":"not lease_ended"}'],
+  [LEASE_ID, '{"error":"lease_ended"'],
+])("keeps retrying an unconfirmed terminal response for %s: %s", async (id, body) => {
+  const { provider, heartbeat, warnings } = heartbeatFixture(async () =>
+    commandResult({
+      code: 1,
+      stderr: `coordinator POST /v1/leases/${id}/heartbeat: http 409: ${body}`,
+    }),
+  );
+  await provider.inspect(lifecycleLease());
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(heartbeat).toHaveBeenCalledTimes(2);
+  expect(warnings).toHaveLength(1);
+});
+
+it("refreshes Sandbox activity without requesting an idle policy replacement", async () => {
+  const { provider, heartbeat, warnings } = heartbeatFixture(
+    async (argv) =>
+      argv.includes("--idle-timeout")
+        ? commandResult({
+            code: 2,
+            stderr:
+              "provider=azure-sandbox does not support replacing the lease idle timeout while heartbeating",
+          })
+        : commandResult({
+            stdout: JSON.stringify({ id: LEASE_ID, provider: "azure-sandbox", state: "Running" }),
+          }),
+    () =>
+      inspectJson({
+        provider: "azure-sandbox",
+        serverId: "fixture-sandbox",
+        slug: "fixture-slug",
+        labels: {
+          crabbox_lease: LEASE_ID,
+          crabbox_attempt: "fixture-attempt",
+          crabbox_fingerprint: "fixture-fingerprint",
+        },
+      }),
+  );
+  const profile = { ...PROFILE, provider: "azure-sandbox", class: "small" };
+  try {
+    await provider.provision(profile, `provision:v2:${"0".repeat(64)}`, {
+      assertCurrent: () => {},
+      beginNodeEnrollment: async () => nodeEnrollmentFixture("fixture-setup-code", "Sandbox test"),
+      recordResourceReceipt: async () => {},
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(heartbeat).toHaveBeenCalledTimes(2);
+    expect(warnings).toEqual([]);
+    heartbeat.mockImplementationOnce(async () => commandResult({ code: 1, stderr: "unavailable" }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(warnings).toEqual([
+      "Crabbox heartbeat failed with exit code 1: unavailable; Sandbox idle activity is not being refreshed; OpenClaw will retry automatically; save your work if failures persist",
+    ]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(heartbeat).toHaveBeenCalledTimes(4);
+    expect(warnings).toHaveLength(1);
+    heartbeat.mockImplementationOnce(async () =>
+      commandResult({ code: 2, stderr: "provider=azure-sandbox does not support lease heartbeat" }),
+    );
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(heartbeat).toHaveBeenCalledTimes(5);
+    expect(warnings.at(-1)).toBe(
+      `Crabbox provider azure-sandbox does not support heartbeat for worker lease ${LEASE_ID}; Sandbox idle activity is not being refreshed; save your work if failures persist`,
+    );
+  } finally {
+    await provider.destroy({ leaseId: LEASE_ID, profile });
+    vi.useRealTimers();
+  }
 });

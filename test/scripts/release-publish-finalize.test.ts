@@ -33,9 +33,11 @@ function fixture({
 } = {}) {
   const root = tempDirs.make("release-publish-finalize-");
   const bin = join(root, "bin");
+  const outputPath = join(root, "output");
   mkdirSync(bin);
   writeFileSync(join(root, "calls"), "");
   writeFileSync(join(root, "summary"), "");
+  writeFileSync(outputPath, "");
   for (const binary of ["gh", "node", "git"]) {
     fixtureIO.writeExecutable(
       join(bin, binary),
@@ -66,6 +68,7 @@ for (const line of route[1]) console.log(line);
   const result = fixtureIO.runProcess("bash", ["-c", finalize], {
     PATH: `${bin}:${process.env.PATH}`,
     RUNNER_TEMP: root,
+    GITHUB_OUTPUT: outputPath,
     GITHUB_STEP_SUMMARY: join(root, "summary"),
     GITHUB_REPOSITORY: "openclaw/openclaw",
     GITHUB_REF_NAME: "main",
@@ -86,6 +89,7 @@ for (const line of route[1]) console.log(line);
     ...result,
     calls,
     nodeCalls: calls.filter(([binary]) => binary === "node"),
+    output: readFileSync(outputPath, "utf8"),
     summary: readFileSync(join(root, "summary"), "utf8"),
     evidence: existsSync(evidencePath)
       ? (fixtureIO.readJson(evidencePath) as Record<string, unknown>)
@@ -110,6 +114,7 @@ it.each([
     madeLatest,
   });
   expect(result.summary).toContain("GitHub release: already public; verified, not rewritten");
+  expect(result.output).toBe("");
   expect(result.nodeCalls).toEqual(
     madeLatest ? [expect.arrayContaining(["scripts/linux-updater-manifest.mjs", "carry"])] : [],
   );
@@ -126,6 +131,7 @@ it.each([
   const result = fixture(options);
   expect(result.status, result.stderr).toBe(0);
   expect(result.evidence).toEqual({ state: "finalized" });
+  expect(result.output).toBe(options.draft ? "newly_published=true\n" : "");
   expect(result.nodeCalls.map((args) => args[2])).toEqual(["carry", "verify", "finalize-core"]);
   expect(result.summary).not.toContain("already public");
 });

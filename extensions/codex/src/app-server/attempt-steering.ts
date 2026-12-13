@@ -8,14 +8,17 @@ import {
 import type { NativeSessionBindingAuthority } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { hasPromptImageInput } from "openclaw/plugin-sdk/session-transcript-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
   isCodexAppServerIndeterminateRequestCancellationError,
   isCodexAppServerIndeterminateTransportError,
   type CodexAppServerClient,
 } from "./client.js";
-import type { CodexUserInput } from "./protocol.js";
+import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
+import type { CodexAppServerRequestParams, CodexUserInput } from "./protocol.js";
 
 const CODEX_STEER_ALL_DEBOUNCE_MS = 500;
+const CODEX_STEER_TERMINAL_DRAIN_MS = 1_000;
 type AgentHarnessQueueMessageOptions = NonNullable<Parameters<typeof queueAgentHarnessMessage>[2]>;
 export type CodexSteeringPreparation = Parameters<
   NonNullable<NativeSessionBindingAuthority["withPreparedCurrent"]>
@@ -97,6 +100,7 @@ export type CodexSteeringQueueOptions = Pick<
   | "imageOrder"
   | "media"
   | "isInboundUserMessage"
+  | "isInboundUserReply"
   | "allowPendingUserInputAnswer"
   | "onQueueAccepted"
   | "onQueueSettled"
@@ -106,8 +110,16 @@ export type CodexSteeringQueueOptions = Pick<
 
 type CodexSteeringCommitItem = Pick<
   CodexSteeringQueueOptions,
-  "isInboundUserMessage" | "userTurnTranscriptRecorder"
+  "isInboundUserMessage" | "isInboundUserReply" | "userTurnTranscriptRecorder"
 >;
+
+function countTextCodePoints(text: string): number {
+  let chars = 0;
+  for (let offset = 0; offset < text.length; chars += 1) {
+    offset += text.codePointAt(offset)! > 0xffff ? 2 : 1;
+  }
+  return chars;
+}
 
 /**
  * Creates a queue that batches steer messages while still serializing
@@ -127,9 +139,11 @@ export function createCodexSteeringQueue(params: {
     options: CodexSteeringQueueOptions,
     assertCurrent: () => void,
   ) => Promise<{
-    input: CodexUserInput[];
+    buildInput: () => CodexUserInput[];
+    attachmentNote?: string;
     message: AgentMessage;
   }>;
+  onConsumed?: (items: readonly CodexSteeringCommitItem[]) => void;
   beforeSubmit?: (items: readonly CodexSteeringCommitItem[]) => Promise<void>;
 }) {
   type PendingSteerMessage = CodexSteeringQueueOptions & {
@@ -142,6 +156,7 @@ export function createCodexSteeringQueue(params: {
   };
   type PreparedSteerMessage = PendingSteerMessage & {
     prepared: Awaited<ReturnType<typeof params.prepareMessage>>;
+    submittedInput?: CodexUserInput[];
   };
   const acceptedMessages: AgentMessage[] = [];
   let batchedMessages: PendingSteerMessage[] = [];
@@ -153,6 +168,14 @@ export function createCodexSteeringQueue(params: {
   let sendChain: Promise<void> = Promise.resolve();
   let sealedError: Error | undefined;
   let closedError: Error | undefined;
+  let terminalDrain: ReturnType<typeof createDeferred<void>> | undefined;
+
+  const removeDispatchedBatch = (id: string) => {
+    dispatchedBatches.delete(id);
+    if (dispatchedBatches.size === 0) {
+      terminalDrain?.resolve();
+    }
+  };
 
   const assertActive = () => {
     const unavailableError = closedError ?? sealedError;
@@ -234,6 +257,7 @@ export function createCodexSteeringQueue(params: {
     for (const item of pendingMessages) {
       rejectItem(item, error);
     }
+    terminalDrain?.resolve();
   };
   const sealQueueAdmission = () => {
     if (sealedError || closedError) {
@@ -344,10 +368,11 @@ export function createCodexSteeringQueue(params: {
       if (!withCurrent) {
         dispatchedBatches.set(clientUserMessageId, liveItems);
       }
-      const request = {
+      let fitNotes = liveItems.some((item) => item.prepared.attachmentNote);
+      const request: CodexAppServerRequestParams<"turn/steer"> & { clientUserMessageId: string } = {
         threadId: params.threadId,
         expectedTurnId: params.turnId,
-        input: liveItems.flatMap((item) => item.prepared.input),
+        input: [],
         clientUserMessageId,
       };
       // turn/steer is an ack, but nothing guarantees the app-server answers it.
@@ -358,13 +383,36 @@ export function createCodexSteeringQueue(params: {
         timeoutMs: params.requestTimeoutMs,
         signal: params.signal,
         ...(withCurrent ? { withCurrent } : {}),
-        onIngressRejected: () => dispatchedBatches.delete(request.clientUserMessageId),
+        onIngressRejected: () => removeDispatchedBatch(request.clientUserMessageId),
         assertCurrent: () => {
           assertActive();
           // A later preparation or overload retry can revoke earlier items.
           // Rebuild only surviving material immediately before each physical write.
           liveItems = liveItems.filter(isCurrent);
-          request.input = liveItems.flatMap((item) => item.prepared.input);
+          request.input = liveItems.flatMap((item) => {
+            item.submittedInput ??= item.prepared.buildInput();
+            return item.submittedInput;
+          });
+          if (fitNotes) {
+            fitNotes = false;
+            let remaining = CODEX_TURN_START_TEXT_INPUT_MAX_CHARS;
+            for (const part of request.input) {
+              if (part.type === "text") {
+                remaining -= countTextCodePoints(part.text);
+              }
+            }
+            for (const item of liveItems) {
+              const note = item.prepared.attachmentNote;
+              const first = item.submittedInput?.[0];
+              if (note && first?.type === "text") {
+                const chars = countTextCodePoints(note) + 2;
+                if (chars <= remaining) {
+                  first.text += `\n\n${note}`;
+                  remaining -= chars;
+                }
+              }
+            }
+          }
           dispatchedBatches.set(request.clientUserMessageId, liveItems);
           if (liveItems.length === 0) {
             skippedRevokedBatch = true;
@@ -404,7 +452,7 @@ export function createCodexSteeringQueue(params: {
       }
     } catch (error) {
       if (clientUserMessageId) {
-        dispatchedBatches.delete(clientUserMessageId);
+        removeDispatchedBatch(clientUserMessageId);
       }
       if (skippedRevokedBatch) {
         return;
@@ -494,16 +542,33 @@ export function createCodexSteeringQueue(params: {
       if (!batch) {
         return false;
       }
-      dispatchedBatches.delete(clientUserMessageId);
+      removeDispatchedBatch(clientUserMessageId);
       clearTimeout(confirmationTimers.get(clientUserMessageId));
       confirmationTimers.delete(clientUserMessageId);
+      params.onConsumed?.(batch);
       for (const item of batch) {
         resolveItem(item);
       }
       return true;
     },
+    // Receipts can settle before a terminal tool's release check. Retain the
+    // submitted fact for this native turn, not just its still-pending batches.
+    hasSubmittedMessages: () => dispatchedBatches.size > 0 || acceptedMessages.length > 0,
     getAcceptedMessages: () => acceptedMessages.slice(),
     sealAdmission: sealQueueAdmission,
+    drainBeforeCancel() {
+      sealQueueAdmission();
+      if (closedError || dispatchedBatches.size === 0) {
+        cancelQueue();
+        return undefined;
+      }
+      // Codex records pending input after tool completion, before its next model request.
+      // Give that receipt a bounded chance to arrive before interrupt drops the input.
+      terminalDrain ??= createDeferred<void>();
+      return raceWithTimeout(terminalDrain.promise, CODEX_STEER_TERMINAL_DRAIN_MS, () => {}, {
+        ref: false,
+      }).then(cancelQueue);
+    },
     cancel: cancelQueue,
   };
 }

@@ -1,23 +1,33 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import type { RunExit } from "../process/supervisor/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
+import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { captureExecRequestCancellation } from "./bash-process-control.js";
 import { getFinishedSession, getSession, waitForExecScope } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createRunExit } from "./bash-tools.exec-runtime.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import { waitForPendingBridgeSettlement } from "./code-mode-state.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import {
   createCodeModeHarness,
   resetCodeModeTestState,
   resultDetails,
+  testing,
 } from "./code-mode.test-support.js";
+import { SESSIONS_YIELD_ABORT_REASON } from "./embedded-agent-runner/run/attempt-sessions-yield.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
-import { createAgentRunDirectAbortError } from "./run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "./run-termination.js";
 
 const supervisorMockState = vi.hoisted(() => ({
   onSpawn: undefined as (() => void) | undefined,
+  holdCancellation: false,
   finish: new Map<string, () => void>(),
   cancelled: [] as string[],
 }));
@@ -28,12 +38,12 @@ vi.mock("../process/supervisor/index.js", async (importOriginal) => {
   return {
     ...actual,
     getProcessSupervisor: () => ({
-      spawn: async (input: { runId?: string; timeoutMs?: number }) => {
+      spawn: async (input: { runId?: string }) => {
         supervisorMockState.onSpawn?.();
         const runId = input.runId ?? `mock-run-${++counter}`;
         const activity = { resultSettled: false, lastOutputAtMs: Date.now() };
         const completion = createDeferredCore<RunExit>();
-        const settle = (reason: "manual-cancel" | "overall-timeout" | "exit") => {
+        const settle = (reason: "manual-cancel" | "exit") => {
           if (activity.resultSettled) {
             return;
           }
@@ -42,15 +52,10 @@ vi.mock("../process/supervisor/index.js", async (importOriginal) => {
             createRunExit({
               reason,
               exitCode: reason === "exit" ? 0 : null,
-              durationMs: input.timeoutMs ?? 0,
-              timedOut: reason === "overall-timeout",
             }),
           );
         };
         supervisorMockState.finish.set(runId, () => settle("exit"));
-        if (input.timeoutMs !== undefined) {
-          setTimeout(() => settle("overall-timeout"), Math.max(50, input.timeoutMs));
-        }
         return {
           activity,
           runId,
@@ -59,7 +64,9 @@ vi.mock("../process/supervisor/index.js", async (importOriginal) => {
           wait: () => completion.promise,
           cancel: () => {
             supervisorMockState.cancelled.push(runId);
-            settle("manual-cancel");
+            if (!supervisorMockState.holdCancellation) {
+              settle("manual-cancel");
+            }
           },
         };
       },
@@ -87,21 +94,20 @@ vi.mock("./bash-tools.exec-host-node.js", async (importOriginal) => ({
   }),
 }));
 
-const BACKGROUND_HOLD_CMD =
-  process.platform === "win32" ? 'node -e "setTimeout(() => {}, 1000)"' : "exec sleep 1";
-const TEST_EXEC_DEFAULTS = {
-  host: "gateway",
-  security: "full",
-  ask: "off",
-  allowBackground: true,
-  notifyOnExit: false,
-} as const;
-const command = { command: BACKGROUND_HOLD_CMD, timeoutSeconds: 60 };
+const command = { command: "fixture-command", timeoutSeconds: 60 };
 function identity(runId: string, sessionKey: string, sessionId: string) {
   return { runId, sessionKey, sessionId, agentId: "main" };
 }
 const makeTool = (owner: Partial<ReturnType<typeof identity>>, scopeKey: string) =>
-  createLazyExecTool({ ...TEST_EXEC_DEFAULTS, ...owner, scopeKey });
+  createLazyExecTool({
+    host: "gateway",
+    security: "full",
+    ask: "off",
+    allowBackground: true,
+    notifyOnExit: false,
+    ...owner,
+    scopeKey,
+  });
 
 async function finishProcesses() {
   for (const finish of supervisorMockState.finish.values()) {
@@ -158,6 +164,7 @@ async function yieldExec(
 beforeEach(() => {
   vi.clearAllMocks();
   supervisorMockState.onSpawn = undefined;
+  supervisorMockState.holdCancellation = false;
   supervisorMockState.finish.clear();
   supervisorMockState.cancelled.length = 0;
 });
@@ -168,49 +175,140 @@ afterEach(async () => {
   await resetCodeModeTestState();
 });
 
-test.each([false, true])(
-  "invocation disposal preserves yielded exec until request Stop (owned=%s)",
-  async (owned) => {
-    vi.useFakeTimers();
-    const returned = createDeferredCore<string>();
-    const finishTurn = createDeferredCore();
-    const owner = identity("yielded-stop", "agent:main:yielded-stop", "yielded-session");
-    const request = new AbortController();
-    const invocation = new AbortController();
-    const execute = async () => {
-      const tool = makeTool(owned ? owner : {}, owner.sessionKey);
-      const args = { ...command, yieldMs: 10 };
-      returned.resolve(await yieldExec(tool, "ordinary-command", args, invocation.signal));
-      await finishTurn.promise;
-    };
-    const running = owned
-      ? withExecRequestTurn({ identity: owner, abortSignal: request.signal }, execute)
-      : execute();
+test("a new message ends a foreground exec wait and leaves the command running", async () => {
+  const owner = identity("steer-now", "agent:main:steer-now", "steer-now-session");
+  const runAbort = new AbortController();
+  const callAbort = new AbortController();
+  const spawned = createDeferredCore();
+  supervisorMockState.onSpawn = () => spawned.resolve();
+  const tool = wrapToolWithAbortSignal(makeTool(owner, owner.sessionKey), runAbort.signal);
+  const pending = tool.execute("foreground", { ...command, awaitResults: true }, callAbort.signal);
+  try {
+    await spawned.promise;
+    callAbort.abort(new ToolInterruptedByUser());
+    const sessionId = runningSession(resultDetails(await pending));
+    expect(runAbort.signal.aborted).toBe(false);
+    expect(supervisorMockState.cancelled).toEqual([]);
+    expect(getSession(sessionId)?.backgrounded).toBe(true);
+  } finally {
+    for (const finish of supervisorMockState.finish.values()) {
+      finish();
+    }
+    await waitForExecScope(owner.sessionKey);
+  }
+});
+
+test.each([
+  ["finish", SESSIONS_YIELD_ABORT_REASON],
+  ["request stop", SESSIONS_YIELD_ABORT_REASON],
+  ["call stop", createAgentRunDirectAbortError("rpc")],
+  ["handoff without process", SESSIONS_YIELD_ABORT_REASON],
+  ["caller copy of handoff", { ...SESSIONS_YIELD_ABORT_REASON }],
+] as const)("a parked pending exec handles %s", async (outcome, reason) => {
+  const owner = identity("parked-exec", "agent:main:parked-exec", "parked-exec-session");
+  const request = new AbortController();
+  const invocation = new AbortController();
+  await withExecRequestTurn({ identity: owner, abortSignal: request.signal }, async () => {
+    const spawned = createDeferredCore();
+    supervisorMockState.onSpawn = () => spawned.resolve();
+    const harness = createCodeModeHarness({ abortSignal: invocation.signal });
+    const tools = [...harness.tools, makeTool(owner, owner.sessionKey)];
+    if (outcome !== "handoff without process") {
+      tools.push(createProcessTool({ scopeKey: owner.sessionKey }));
+    }
+    applyCodeModeCatalog({ ...harness.ctx, tools });
+    const result = harness.tools[0]!.execute(
+      "park-command",
+      {
+        code: `const pending = exec(${JSON.stringify({ ...command, yieldMs: 15_000 })}); await yield_control(); return await pending;`,
+        awaitResults: false,
+      },
+      invocation.signal,
+    );
     try {
-      const sessionId = await returned.promise;
-      invocation.abort();
+      await spawned.promise;
+      const parked = resultDetails(await result);
+      expect(parked.status).toBe("waiting");
+      const pending = testing.activeRuns.get(String(parked.runId))?.pending ?? [];
+      expect(pending.some((entry) => entry.method === "callValue" && !entry.settled)).toBe(true);
+      const sessionId = [...supervisorMockState.finish.keys()][0]!;
+      expect(getSession(sessionId)?.backgrounded).toBe(false);
+      invocation.abort(reason);
+      await waitForPendingBridgeSettlement(pending, {
+        kind: "draining",
+        requiredRequestIds: pending.map((entry) => entry.id),
+      });
+      if (outcome !== "finish" && outcome !== "request stop") {
+        expect(supervisorMockState.cancelled).toEqual([sessionId]);
+        await waitForExecScope(owner.sessionKey);
+        expect(getSession(sessionId)).toBeUndefined();
+        return;
+      }
       expect(supervisorMockState.cancelled).toEqual([]);
-      if (owned) {
-        request.abort(createAgentRunDirectAbortError());
+      expect(getSession(sessionId)?.backgrounded).toBe(true);
+      if (outcome === "request stop") {
+        request.abort(createAgentRunDirectAbortError("rpc"));
       } else {
         supervisorMockState.finish.get(sessionId)?.();
       }
-      finishTurn.resolve();
-      await running;
       await waitForExecScope(owner.sessionKey);
-      expect(supervisorMockState.cancelled).toEqual(owned ? [sessionId] : []);
-      expect(getFinishedSession(sessionId)).toMatchObject({
-        exited: true,
-        exitReason: owned ? "manual-cancel" : "exit",
-      });
+      expect(getFinishedSession(sessionId)?.exitReason).toBe(
+        outcome === "finish" ? "exit" : "manual-cancel",
+      );
     } finally {
-      finishTurn.resolve();
-      await finishProcesses();
-      await running;
+      for (const finish of supervisorMockState.finish.values()) {
+        finish();
+      }
+      await result;
       await waitForExecScope(owner.sessionKey);
     }
-  },
-);
+  });
+});
+
+test.each([
+  { owned: false, reason: "unowned", abort: () => createAgentRunDirectAbortError("rpc") },
+  { owned: true, reason: "Stop", abort: () => createAgentRunDirectAbortError("rpc") },
+  { owned: true, reason: "restart", abort: createAgentRunRestartAbortError },
+])("invocation disposal preserves yielded exec until request $reason", async ({ owned, abort }) => {
+  vi.useFakeTimers();
+  const returned = createDeferredCore<string>();
+  const finishTurn = createDeferredCore();
+  const owner = identity("yielded-stop", "agent:main:yielded-stop", "yielded-session");
+  const request = new AbortController();
+  const invocation = new AbortController();
+  const execute = async () => {
+    const tool = makeTool(owned ? owner : {}, owner.sessionKey);
+    const args = { ...command, yieldMs: 10 };
+    returned.resolve(await yieldExec(tool, "ordinary-command", args, invocation.signal));
+    await finishTurn.promise;
+  };
+  const running = owned
+    ? withExecRequestTurn({ identity: owner, abortSignal: request.signal }, execute)
+    : execute();
+  try {
+    const sessionId = await returned.promise;
+    invocation.abort();
+    expect(supervisorMockState.cancelled).toEqual([]);
+    if (owned) {
+      request.abort(abort());
+    } else {
+      supervisorMockState.finish.get(sessionId)?.();
+    }
+    finishTurn.resolve();
+    expect(supervisorMockState.cancelled).toEqual(owned ? [sessionId] : []);
+    await running;
+    await waitForExecScope(owner.sessionKey);
+    expect(getFinishedSession(sessionId)).toMatchObject({
+      exited: true,
+      exitReason: owned ? "manual-cancel" : "exit",
+    });
+  } finally {
+    finishTurn.resolve();
+    await finishProcesses();
+    await running;
+    await waitForExecScope(owner.sessionKey);
+  }
+});
 
 test.each([false, true])(
   "request Stop preserves tool disposal, services and new requests (Code Mode=%s)",
@@ -221,20 +319,15 @@ test.each([false, true])(
     const toolLifetime = new AbortController();
     async function launch(runId: string, independent = false) {
       const owner = identity(runId, sessionKey, "request-stop-session");
-      return withExecRequestTurn(
-        {
-          identity: owner,
-          abortSignal: source.signal,
-        },
-        () =>
-          yieldExec(
-            makeTool(owner, sessionKey),
-            runId,
-            { ...command, ...(independent ? { background: true } : { yieldMs: 10 }) },
-            toolLifetime.signal,
-            codeMode,
-            sessionKey,
-          ),
+      return withExecRequestTurn({ identity: owner, abortSignal: source.signal }, () =>
+        yieldExec(
+          makeTool(owner, sessionKey),
+          runId,
+          { ...command, ...(independent ? { background: true } : { yieldMs: 10 }) },
+          toolLifetime.signal,
+          codeMode,
+          sessionKey,
+        ),
       );
     }
     const ordinary = await launch("original");
@@ -243,8 +336,6 @@ test.each([false, true])(
       identity("original", sessionKey, "request-stop-session"),
     );
     const next = await launch("new-human-request");
-    // All foreground calls and the original turn have finished successfully.
-    // Disposing their tool generation is not an explicit request cancellation.
     toolLifetime.abort();
     expect(supervisorMockState.cancelled).toEqual([]);
     try {
@@ -267,3 +358,40 @@ test.each([false, true])(
     }
   },
 );
+
+test("access loss stops only the named person's independent service", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+  const sessionKey = "agent:main:service-access-loss";
+  const launch = async (runId: string, profileId: string) => {
+    const owner = {
+      ...identity(runId, sessionKey, "service-access-session"),
+      initiatingPersonalOperator: createTestOperatorAuthority({ profileId, scopes: [] }),
+    };
+    return withExecRequestTurn({ identity: owner }, () =>
+      yieldExec(
+        makeTool(owner, sessionKey),
+        runId,
+        { ...command, background: true },
+        new AbortController().signal,
+      ),
+    );
+  };
+  const selected = await launch("service-selected", "selected");
+  const unrelated = await launch("service-unrelated", "unrelated");
+  try {
+    expect(captureExecRequestCancellation({ runId: "service-selected" }).cancel()).toBe(false);
+    const stopped = captureExecRequestCancellation(
+      {},
+      (requester) => requester.initiatingPersonalOperator?.profileId === "selected",
+      { includeIndependentServices: true },
+    );
+    expect(stopped.cancel()).toBe(true);
+    await stopped.settle();
+    expect(supervisorMockState.cancelled).toEqual([selected]);
+    expect(getFinishedSession(selected)).toMatchObject({ exitReason: "manual-cancel" });
+    expect(getSession(unrelated)?.exited).toBe(false);
+  } finally {
+    await finishProcesses();
+    await waitForExecScope(sessionKey);
+  }
+});

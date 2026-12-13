@@ -4,7 +4,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
-import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { captureRuntimeConfigAsyncReader, readConfigFileSnapshot } from "../config/config.js";
 import { defaultRuntime } from "../runtime.js";
 import { runSecurityAuditCore } from "../security/audit.js";
 import { fixSecurityFootguns } from "../security/fix.js";
@@ -87,12 +87,16 @@ export function registerSecurityCli(program: Command) {
           "Invalid --auth password: pass --password <password> for audit auth override.",
         );
       }
-      const auditGatewayAuthOverride = authMode
+      const auditGatewayAuthOverride: Parameters<
+        typeof runSecurityAuditCore
+      >[0]["auditGatewayAuthOverride"] = authMode
         ? { mode: authMode, ...(token ? { token } : {}), ...(password ? { password } : {}) }
         : undefined;
       const fixResult = opts.fix ? await fixSecurityFootguns() : null;
 
-      const sourceConfig = await captureRuntimeConfigAsyncReader()();
+      const sourceConfig = fixResult?.configWritten
+        ? (await readConfigFileSnapshot()).config
+        : await captureRuntimeConfigAsyncReader()();
       const { resolvedConfig: cfg, diagnostics: secretDiagnostics } =
         await resolveCommandSecretRefsViaGateway({
           config: sourceConfig,
@@ -105,7 +109,6 @@ export function registerSecurityCli(program: Command) {
         sourceConfig,
         deep: Boolean(opts.deep),
         includeFilesystem: true,
-        includeChannelSecurity: true,
         deepProbeAuth:
           token || password
             ? {

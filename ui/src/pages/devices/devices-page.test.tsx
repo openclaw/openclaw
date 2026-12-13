@@ -5,17 +5,19 @@ import { getQueriesForElement } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway.ts";
 import type { PresenceEntry } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import {
   beginConfigRead,
   invalidateConfigConnection,
+  setConfigSnapshot,
 } from "../../lib/config/config-state-model.ts";
 import {
   deviceSystemInfo,
   deviceDesktopEnvironments,
 } from "../../test-helpers/devices-fixtures.ts";
+import { getDeviceSettingsRow, openDeviceDisclosures } from "../../test-helpers/devices-view.tsx";
+import { missingReadScopeErrorFixture } from "../../test-helpers/gateway-client.ts";
 import { waitForRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -41,11 +43,17 @@ const ROTATED_TOKEN = "rotated-operator-token";
 describe("DevicesPage gateway lifecycle", () => {
   setupDevicesPageFixtures();
 
-  it("names the page with a level-one heading", () => {
-    const page = mountPage(gatewayFixture(gatewaySnapshot(clientFor().client)));
-    expect(
-      getQueriesForElement(page.container).getByRole("heading", { level: 1 }).textContent,
-    ).toBe("Devices");
+  it("waits for the first inventory before painting policy sections below it", async () => {
+    const page = mountPage(
+      gatewayFixture(gatewaySnapshot(clientFor().client, true, [], ["operator.admin"])),
+      { nodes: [{ nodeId: "office", displayName: "Office Mac" }] },
+      null,
+    );
+    expect(page.container.querySelectorAll(".settings-loading-skeleton")).toHaveLength(1);
+    expect(page.container.textContent).not.toContain(t("devices.binding.execNodeBinding"));
+    page.refreshPresentation();
+    await waitForSolid(() => expect(page.container.textContent).toContain("Office Mac"));
+    expect(page.container.textContent).toContain(t("devices.binding.execNodeBinding"));
   });
 
   it("keeps inventory usable and retires a held approval read on Gateway replacement", async () => {
@@ -60,17 +68,20 @@ describe("DevicesPage gateway lifecycle", () => {
       nodes: [{ nodeId: "available", displayName: "Available node" }],
     });
     await waitForSolid(() => expect(page.container.textContent).toContain("Available node"));
-    expect(page.container.querySelector('select[aria-label="Mode"]')).toBeNull();
-    expect(button(page.container, t("common.loading")).disabled).toBe(true);
+    expect(page.container.querySelector('select[aria-label="Security"]')).toBeNull();
+    expect(
+      page.container.querySelector(`[role="status"][aria-label="${t("common.loading")}"]`),
+    ).not.toBeNull();
     expect(request.mock.calls.filter(([method]) => method === policyMethod)).toHaveLength(1);
 
     const replacement = clientFor();
     page.replaceGateway(
       gatewayFixture(gatewaySnapshot(replacement.client, true, [], ["operator.admin"])),
     );
-    await waitForSolid(() =>
-      expect(page.container.querySelector('select[aria-label="Mode"]')).not.toBeNull(),
-    );
+    await waitForSolid(() => {
+      openDeviceDisclosures(page.container);
+      expect(page.container.querySelector('select[aria-label="Security"]')).not.toBeNull();
+    });
     pending.reject(new Error("Retired read"));
     await waitForSolid(() => expect(page.container.textContent).not.toContain("Retired read"));
   });
@@ -106,9 +117,9 @@ describe("DevicesPage gateway lifecycle", () => {
       page.publishConfig();
       const queries = getQueriesForElement(page.container);
       await waitForSolid(() =>
-        expect(queries.getByRole("combobox", { name: "Node" })).toHaveProperty("disabled", false),
+        expect(queries.getByRole("combobox", { name: "Device" })).toHaveProperty("disabled", false),
       );
-      const binding = queries.getByRole("combobox", { name: "Node" });
+      const binding = queries.getByRole("combobox", { name: "Device" });
       if (reason === "reconnect") {
         invalidateConfigConnection(page.config);
         fixture.emitSnapshot({ ...snapshot, phase: "reconnecting", hello: null });
@@ -122,7 +133,7 @@ describe("DevicesPage gateway lifecycle", () => {
       read.completion.resolve({ ok: false, error: "Config failed" });
       page.publishConfig();
       await waitForSolid(() => {
-        expect(queries.getByRole("combobox", { name: "Node" })).toBe(binding);
+        expect(queries.getByRole("combobox", { name: "Device" })).toBe(binding);
         expect(binding).toHaveProperty("value", "draft-node");
         expect(binding).toHaveProperty("disabled", false);
         expect(page.config.configFormDirty).toBe(true);
@@ -149,11 +160,28 @@ describe("DevicesPage gateway lifecycle", () => {
   });
 
   it("retains inventory and an edited approval policy through a same-client reconnect", async () => {
-    const { client } = clientFor();
+    const host = {
+      security: "deny",
+      ask: "off",
+      askFallback: "deny",
+      autoAllowSkills: false,
+    } as const;
+    const { client } = clientFor(
+      vi.fn(async (method: string) =>
+        method === "exec.approvals.get"
+          ? {
+              hash: "new-base",
+              file: { version: 1 },
+              resolvedDefaults: { ...host, security: "full" },
+            }
+          : responseFor(method),
+      ),
+    );
     const snapshot = gatewaySnapshot(client, true, [], ["operator.admin"]);
     const fixture = gatewayFixture(snapshot);
     const page = mountPage(fixture, {
       nodes: [{ nodeId: "retained", displayName: "Retained Mac" }],
+      gatewayHostDefaults: host,
       execApprovalsSnapshot: {
         path: "/synthetic/exec-approvals.json",
         exists: true,
@@ -162,10 +190,21 @@ describe("DevicesPage gateway lifecycle", () => {
       },
       execApprovalsForm: { version: 1, defaults: { security: "deny" } },
     });
-    await waitForSolid(() =>
-      expect(page.container.querySelector('select[aria-label="Mode"]')).not.toBeNull(),
-    );
-    const policy = page.container.querySelector<HTMLSelectElement>('select[aria-label="Mode"]')!;
+    const gatewayDefault = () =>
+      getDeviceSettingsRow(page.container, "Gateway command defaults").querySelector(
+        ".settings-row__control",
+      )?.textContent;
+    setConfigSnapshot(page.config, { valid: true, config: {} });
+    page.publishConfig();
+    await waitForSolid(() => expect(gatewayDefault()).toBe("Deny"));
+    await waitForSolid(() => {
+      openDeviceDisclosures(page.container);
+      expect(page.container.querySelector('select[aria-label="Security"]')).not.toBeNull();
+    });
+    openDeviceDisclosures(page.container);
+    const policy = page.container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Security"]',
+    )!;
     expect(policy).not.toBeNull();
     policy.value = "allowlist";
     policy.dispatchEvent(new Event("change", { bubbles: true }));
@@ -174,27 +213,30 @@ describe("DevicesPage gateway lifecycle", () => {
     page.publishConfig();
     await waitForSolid(() =>
       expect(
-        page.container.querySelector<HTMLSelectElement>('select[aria-label="Node"]')?.value,
+        page.container.querySelector<HTMLSelectElement>('select[aria-label="Device"]')?.value,
       ).toBe("draft-node"),
     );
     invalidateConfigConnection(page.config);
     fixture.emitSnapshot({ ...snapshot, phase: "reconnecting", hello: null });
     expect(page.container.textContent).toContain("Retained Mac");
     expect(
-      page.container.querySelector<HTMLSelectElement>('select[aria-label="Mode"]')?.value,
+      page.container.querySelector<HTMLSelectElement>('select[aria-label="Security"]')?.value,
     ).toBe("allowlist");
     expect(button(page.container, "Save").disabled).toBe(true);
     expect(
-      page.container.querySelector<HTMLSelectElement>('select[aria-label="Node"]')?.value,
+      page.container.querySelector<HTMLSelectElement>('select[aria-label="Device"]')?.value,
     ).toBe("draft-node");
     fixture.emitSnapshot(snapshot);
+    setConfigSnapshot(page.config, { valid: true, config: {} });
+    page.publishConfig();
+    await waitForSolid(() => expect(gatewayDefault()).toBe("Full"));
     expect(
-      page.container.querySelector<HTMLSelectElement>('select[aria-label="Mode"]')?.value,
+      page.container.querySelector<HTMLSelectElement>('select[aria-label="Security"]')?.value,
     ).toBe("allowlist");
     page.replaceGateway(gatewayFixture(gatewaySnapshot(null, false)));
     await waitForSolid(() => {
       expect(page.container.textContent).not.toContain("Retained Mac");
-      expect(page.container.querySelector('select[aria-label="Mode"]')).toBeNull();
+      expect(page.container.querySelector('select[aria-label="Security"]')).toBeNull();
     });
   });
 
@@ -285,6 +327,7 @@ describe("DevicesPage gateway lifecycle", () => {
     await vi.waitFor(() =>
       expect(page.container.textContent?.includes("Gateway host")).toBe(scenario.read),
     );
+    openDeviceDisclosures(page.container);
     await Promise.resolve();
     flush();
     for (const methodName of ["system-presence", "node.list"]) {
@@ -333,15 +376,7 @@ describe("DevicesPage gateway lifecycle", () => {
     const { client, request } = clientFor(
       vi.fn(async (method: string) => {
         if (method === "system.info") {
-          throw new GatewayRequestError({
-            code: "FORBIDDEN",
-            message: "permission denied",
-            details: {
-              code: "MISSING_SCOPE",
-              missingScope: "operator.read",
-              requiredScopes: ["operator.read"],
-            },
-          });
+          throw missingReadScopeErrorFixture();
         }
         return responseFor(method);
       }),
@@ -402,11 +437,12 @@ describe("DevicesPage gateway lifecycle", () => {
         } else {
           page.replaceGateway(gatewayFixture(snapshot));
         }
-        await vi.waitFor(() =>
+        await vi.waitFor(() => {
+          openDeviceDisclosures(page.container);
           expect(page.container.querySelector(".device-resource--load")?.textContent).toContain(
             "8.0",
-          ),
-        );
+          );
+        });
       }
       systemInfo.resolve(deviceSystemInfo);
       environments.resolve({ environments: deviceDesktopEnvironments });
@@ -468,52 +504,57 @@ describe("DevicesPage gateway lifecycle", () => {
     },
   );
 
-  it("shows a skeleton for an event refresh of an already-loaded empty inventory", async () => {
+  it("keeps the accepted empty inventory visible until a pairing event refresh settles", async () => {
     const completion = createDeferred<unknown>();
-    let holdPairing = false;
-    const { client } = clientFor(
+    const { client, request } = clientFor(
       vi.fn(async (method: string) =>
-        holdPairing && method === "device.pair.list" ? completion.promise : responseFor(method),
+        method === "device.pair.list" ? completion.promise : responseFor(method),
       ),
     );
     const fixture = gatewayFixture(gatewaySnapshot(client));
     const page = mountPage(fixture, { devicesList: { paired: [], pending: [] } });
-    await waitForSolid(() =>
-      expect(page.container.querySelector(".settings-loading-skeleton")).toBeNull(),
-    );
-    holdPairing = true;
-    fixture.emitEvent("device.pair.requested", {});
-    await waitForSolid(() =>
-      expect(page.container.querySelectorAll(".settings-loading-skeleton")).toHaveLength(1),
-    );
-    completion.resolve({ paired: [], pending: [] });
-    await waitForSolid(() =>
-      expect(page.container.querySelector(".settings-loading-skeleton")).toBeNull(),
-    );
+    const empty = t("devices.inventory.empty");
+    await waitForSolid(() => expect(page.container.textContent).toContain(empty));
+    fixture.emitEvent("device.pair.resolved", {});
+    expect(request).toHaveBeenCalledWith("device.pair.list", {});
+    expect(page.container.textContent).toContain(empty);
+    completion.resolve({
+      paired: [{ deviceId: "studio", displayName: "Studio Mac" }],
+      pending: [],
+    });
+    await waitForSolid(() => expect(page.container.textContent).toContain("Studio Mac"));
+    expect(page.container.textContent).not.toContain(empty);
   });
 
-  it("keeps initial and event-driven pairing and exec-approval loads gated by scopes", async () => {
-    const { client, request } = clientFor();
-    const fixture = gatewayFixture(
-      gatewaySnapshot(
-        client,
-        true,
-        ["node.list", "device.pair.list", "exec.approvals.get"],
-        ["operator.read"],
-      ),
-    );
-    const page = mountPage(fixture);
-    await vi.waitFor(() => expect(request).toHaveBeenCalledWith("node.list", {}));
-    fixture.emitEvent("presence", {
-      presence: [{ instanceId: "browser-1", ts: 2_000, reason: "connect" }],
-    });
-    fixture.emitEvent("device.pair.changed", {});
-    await Promise.resolve();
-    flush();
-    expect(request.mock.calls.map(([method]) => method)).not.toContain("device.pair.list");
-    expect(request.mock.calls.map(([method]) => method)).not.toContain("exec.approvals.get");
-    expect(button(page.container, t("devices.pairing.button")).disabled).toBe(true);
-  });
+  it.each([true, false, undefined])(
+    "keeps pairing and command approvals gated with admin ceiling %s",
+    async (roleAllowsAdmin) => {
+      const { client, request } = clientFor();
+      const fixture = gatewayFixture(
+        gatewaySnapshot(
+          client,
+          true,
+          ["node.list", "device.pair.list", "exec.approvals.get"],
+          ["operator.read"],
+          roleAllowsAdmin,
+        ),
+      );
+      const page = mountPage(fixture);
+      await vi.waitFor(() => expect(request).toHaveBeenCalledWith("node.list", {}));
+      fixture.emitEvent("presence", {
+        presence: [{ instanceId: "browser-1", ts: 2_000, reason: "connect" }],
+      });
+      fixture.emitEvent("device.pair.changed", {});
+      expect(page.container.textContent).toContain(
+        roleAllowsAdmin === true ? "this browser needs approval" : "only admins can change them",
+      );
+      await Promise.resolve();
+      flush();
+      expect(request.mock.calls.map(([method]) => method)).not.toContain("device.pair.list");
+      expect(request.mock.calls.map(([method]) => method)).not.toContain("exec.approvals.get");
+      expect(button(page.container, t("devices.pairing.button")).disabled).toBe(true);
+    },
+  );
 
   it.each([
     { name: "node disconnects", role: "node", nodeRoles: ["node"], operatorRoles: ["operator"] },
@@ -722,8 +763,9 @@ describe("DevicesPage gateway lifecycle", () => {
       button(page.container, t("devices.inventory.revoke")).click();
       const { dialog } = await waitForRenderedModalDialog(document.body);
       expect(dialog.getAttribute("aria-label")).toBe(
-        t("devices.inventory.revokePromptTitle", { role: "operator" }),
+        t("devices.inventory.revokeNamedPromptTitle", { name: "MacBook Pro" }),
       );
+      expect(dialog.textContent).toContain(t("devices.inventory.deviceId", { id: "device-1" }));
       request.mockClear();
       if (transition === "connection resets") {
         page.fixture.emitSnapshot(gatewaySnapshot(page.client, false));
@@ -817,17 +859,17 @@ describe("DevicesPage gateway lifecycle", () => {
     expect(dialog.getAttribute("aria-label")).toBe(
       t("devices.inventory.rotateWithheldTitle", { device: "MacBook Pro" }),
     );
-    expect(document.body.textContent).toContain(t("devices.inventory.rotateWithheldNext"));
+    expect(document.body.textContent).toContain("The previous token no longer works.");
+    expect(document.body.textContent).not.toContain("nothing else to do");
     expect(document.body.querySelector(".secret-reveal__callout")?.textContent).toContain(
       t("devices.inventory.rotateWithheldException"),
     );
-    expect(document.body.querySelector(".secret-reveal__status")).not.toBeNull();
     expect(document.body.querySelector(".secret-reveal__note")?.textContent).toContain(
-      t("devices.inventory.rotateWithheldNote"),
+      "The new token isn’t shown here because it belongs to another device.",
     );
     expect(document.body.querySelector(".secret-reveal__code")).toBeNull();
-    expect(document.body.querySelector(".chat-copy-btn")).toBeNull();
-    expect(dialogButton(t("common.close")).className).toBe("btn secret-reveal__dismiss");
+    expect(document.body.querySelector("openclaw-modal-dialog .chat-copy-btn")).toBeNull();
+    expect(dialogButton(t("common.close")).className).toBe("btn");
     dialogButton(t("common.close")).click();
     await expectNoModal();
   });

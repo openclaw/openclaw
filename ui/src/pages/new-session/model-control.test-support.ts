@@ -1,8 +1,10 @@
 import { expect, onTestFinished, vi } from "vitest";
 import type { GatewayAgentRow, ModelCatalogEntry } from "../../api/types.ts";
+import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
 import type { ApplicationContext, ApplicationGateway } from "../../app/context.ts";
 import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
 import { modelCatalogEventInvalidation } from "../../lib/model-catalog-cache.ts";
+import { installModelPickerLayout } from "../../test-helpers/model-picker-layout.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { NewSessionModelControlView } from "./model-control-view.tsx";
@@ -58,8 +60,18 @@ export function contextWith(
       source: "defaults",
     },
   };
+  const settingsAgentSelection = createAgentSelectionCapability(
+    {
+      connection: { gatewayUrl: "ws://fixture" },
+      snapshot: { assistantAgentId: "main" },
+      subscribe: () => () => {},
+    },
+    { state: { agentsList: null }, subscribe: () => () => {} },
+  );
+  onTestFinished(() => settingsAgentSelection.dispose());
   const context = {
     navigate,
+    settingsAgentSelection,
     agents: { subscribe: subscribe(ownerListeners.agents) },
     config: { subscribe: subscribe(ownerListeners.config), current: {} },
     gateway: {
@@ -68,7 +80,10 @@ export function contextWith(
       snapshot: {
         phase: "connected",
         client: { request },
-        hello: { features: { methods: featureMethods } },
+        hello: {
+          features: { methods: featureMethods },
+          auth: { role: "operator", scopes: ["operator.admin"] },
+        },
       },
     },
     sessions: {
@@ -89,6 +104,7 @@ export function renderControl(
     thinkingDefault: "medium",
   },
 ) {
+  installModelPickerLayout();
   const props: ViewProps = {
     control,
     options: { ...(agent ? { agent } : {}), agentId, context, sending: false },
@@ -125,5 +141,5 @@ export async function waitForModelControl(...params: Parameters<typeof renderCon
   await waitForSolid(() =>
     expect(container.querySelector(".chat-controls__model-menu")).not.toBeNull(),
   );
-  return container;
+  return renderControl(...params);
 }

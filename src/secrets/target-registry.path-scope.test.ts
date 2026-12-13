@@ -37,7 +37,7 @@ function plugin(id: string, channels: string[] = []): PluginManifestRecord {
     channels,
     origin: "config",
     rootDir: `/plugins/${id}`,
-    configContracts: { secretInputs: { paths: [{ path: "token" }] } },
+    configContracts: { secretInputs: { paths: [{ path: "token" }, { path: "token" }] } },
   });
 }
 
@@ -116,6 +116,10 @@ describe("secret target path ownership", () => {
     ["gateway", "mode"],
     ["models", "providers", "example", "baseUrl"],
     ["agents", "defaults", "workspace"],
+    ...["identityFile", "certificateFile", "knownHostsFile"].flatMap((field) => [
+      ["agents", "defaults", "sandbox", "ssh", field],
+      ["agents", "entries", "worker", "sandbox", "ssh", field],
+    ]),
     ["plugins", "enabled"],
     ["plugins", "entries", "example.plugin", "enabled"],
     ["gateway", "auth", "mode"],
@@ -127,6 +131,23 @@ describe("secret target path ownership", () => {
     query.listSecretTargetRegistryEntries({ configPath: segments });
     expectUndiscovered(mocks.metadata, mocks.channel, mocks.channelRecord);
   });
+
+  it.each(["identityData", "certificateData", "knownHostsData"])(
+    "resolves SSH %s for audit, configure and migration at both scopes",
+    (field) => {
+      for (const prefix of ["agents.defaults", "agents.entries.*"]) {
+        const type = `${prefix}.sandbox.ssh.${field}`;
+        const segments = type.replace("*", "worker").split(".");
+        expect(resolvePlan(type, segments)?.entry).toMatchObject({
+          id: type,
+          includeInAudit: true,
+          includeInConfigure: true,
+          includeInPlan: true,
+        });
+      }
+      expectUndiscovered(mocks.metadata, mocks.channel, mocks.channelRecord);
+    },
+  );
 
   it("resolves core and auth-profile paths without plugin metadata", () => {
     expectPath("gateway.auth.token");
@@ -178,7 +199,7 @@ describe("secret target path ownership", () => {
     ]);
   });
 
-  it("loads only the selected plugin's manifest targets, preserving literal IDs", () => {
+  it("deduplicates the selected plugin's manifest targets, preserving literal IDs", () => {
     const segments = ["plugins", "entries", "example.plugin", "config", "token"];
     expect(resolvePath(segments)?.pathSegments).toEqual(segments);
     expect(

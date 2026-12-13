@@ -8,7 +8,6 @@ import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { createHostSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
-import { createCronToolSchema } from "./cron-tool-schema.js";
 import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -22,26 +21,61 @@ vi.mock("./in-process-gateway.js", async (importOriginal) => ({
 }));
 
 const caller = { agentId: "main", sessionKey: "agent:main:host-owned" };
+
+it("does not prescribe switching to a bound session", () => {
+  expect(createGitHubPublishTool().description).not.toMatch(
+    /Select an existing bound session|separately authorize supported binding\/adoption/,
+  );
+});
 const publication = {
   requestId: "publication-1",
   status: "requested" as const,
   message: "Publication was accepted.",
 };
-function setup(actionsAvailable = false) {
+function setup() {
   const callGateway = vi
     .mocked(callInProcessGatewayTool)
     .mockReset()
     .mockResolvedValue(publication);
-  const tool = createGitHubPublishTool({
-    actionsAvailable,
-  });
+  const tool = createGitHubPublishTool();
   const execute = (args: unknown, id = "choice") =>
     withGatewayToolCallerIdentity(caller, () => tool.execute(id, args));
   return { callGateway, tool, execute };
 }
 
+it("offers issue creation without workspace publication, but not in observation-only mode", async () => {
+  const input = { action: "create_issue", title: "Report", body: "Details" };
+  const tool = createGitHubPublishTool({ publicationAvailable: false });
+  expect(Value.Check(tool.parameters, input)).toBe(true);
+  expect(Value.Check(createGitHubPublishTool({ observationOnly: true }).parameters, input)).toBe(
+    false,
+  );
+  const { callGateway } = setup();
+  await withGatewayToolCallerIdentity(caller, () => tool.execute("issue", input));
+  expect(callGateway).toHaveBeenCalledWith("sessions.github.action", {
+    sessionKey: caller.sessionKey,
+    agentId: caller.agentId,
+    ...input,
+  });
+  await expect(
+    withGatewayToolCallerIdentity(caller, () =>
+      tool.execute("issue", { ...input, publishingSessionKey: "other" }),
+    ),
+  ).rejects.toThrow(/only/);
+  expect(callGateway).toHaveBeenCalledTimes(1);
+});
+
+it("does not execute inventory previews even with a current Gateway caller", async () => {
+  const { callGateway } = setup();
+  const tool = createGitHubPublishTool({ preview: true });
+  await expect(
+    withGatewayToolCallerIdentity(caller, () => tool.execute("preview", { action: "readiness" })),
+  ).rejects.toThrow("GitHub tool previews cannot execute actions");
+  expect(callGateway).not.toHaveBeenCalled();
+});
+
 it("applies deployment action limits when publication and operator actions are available", () => {
-  const [tool] = applyGatewayToolPolicy([createGitHubPublishTool({ actionsAvailable: true })], {
+  const [tool] = applyGatewayToolPolicy([createGitHubPublishTool()], {
     tools: {
       gatewayPolicy: {
         allow: ["github_publish"],
@@ -60,7 +94,7 @@ it("applies deployment action limits when publication and operator actions are a
   for (const definition of [
     githubPublishToolDefinition,
     createGitHubPublishTool(),
-    createGitHubPublishTool({ publicationAvailable: false, actionsAvailable: true }),
+    createGitHubPublishTool({ publicationAvailable: false }),
   ]) {
     const [allowed] = applyGatewayToolPolicy([definition], {
       tools: {
@@ -182,50 +216,44 @@ it.each<{
     evidence: false,
   },
 ])("offers only supported sandbox actions for $name", ({ sandbox, prepare, refresh, evidence }) => {
-  for (const actionsAvailable of [false, true]) {
-    const tool = createGitHubPublishTool({
-      sandbox: sandbox === null ? null : publicationSandbox(sandbox),
-      actionsAvailable,
-    });
-    for (const [action, offered, properties] of [
-      ["prepare_pr", prepare, []],
-      ["refresh_base", refresh, ["conflictsResolved", "baseCommit"]],
-      ["upload_evidence", evidence, ["evidence"]],
-    ] as const) {
-      expect(Value.Check(tool.parameters, { action }), action).toBe(offered);
-      for (const property of properties) {
-        if (offered) {
-          expect(tool.parameters).toHaveProperty(`properties.${property}`);
-        } else {
-          expect(tool.parameters).not.toHaveProperty(`properties.${property}`);
-        }
-        expect(tool.description.includes(property), property).toBe(offered);
+  const tool = createGitHubPublishTool({
+    sandbox: sandbox === null ? null : publicationSandbox(sandbox),
+  });
+  for (const [action, offered, properties] of [
+    ["prepare_pr", prepare, []],
+    ["refresh_base", refresh, ["conflictsResolved", "baseCommit"]],
+    ["upload_evidence", evidence, ["evidence"]],
+  ] as const) {
+    expect(Value.Check(tool.parameters, { action }), action).toBe(offered);
+    for (const property of properties) {
+      if (offered) {
+        expect(tool.parameters).toHaveProperty(`properties.${property}`);
+      } else {
+        expect(tool.parameters).not.toHaveProperty(`properties.${property}`);
       }
-      expect(tool.description.includes(action), action).toBe(offered);
+      expect(tool.description.includes(property), property).toBe(offered);
     }
-    if (!refresh) {
-      expect(tool.description).not.toMatch(/refresh/i);
-    }
-    expect(Value.Check(tool.parameters, {})).toBe(true);
-    expect(
-      Value.Check(tool.parameters, {
-        action: "inspect_pr",
-        pullRequestUrl: "https://github.com/example/repository/pull/1",
-      }),
-    ).toBe(true);
-    for (const action of ["publish", "edit", "ready", "request_review"]) {
-      expect(Value.Check(tool.parameters, { action }), action).toBe(true);
-    }
-    for (const action of ["inspect", "merge", "close"]) {
-      expect(Value.Check(tool.parameters, { action }), action).toBe(actionsAvailable);
-    }
-    expect(
-      Value.Check(tool.parameters, { action: "ready", publishingSessionKey: "agent:main:child" }),
-    ).toBe(actionsAvailable);
-    const description = tool.description;
-    finalizeAgentToolAvailability([tool]);
-    expect(tool.description).toBe(description);
+    expect(tool.description.includes(action), action).toBe(offered);
   }
+  expect(Value.Check(tool.parameters, {})).toBe(true);
+  expect(
+    Value.Check(tool.parameters, {
+      action: "inspect_pr",
+      pullRequestUrl: "https://github.com/example/repository/pull/1",
+    }),
+  ).toBe(true);
+  for (const action of ["readiness", "publish", "edit", "ready", "request_review"]) {
+    expect(Value.Check(tool.parameters, { action }), action).toBe(true);
+  }
+  for (const action of ["inspect", "merge", "close"]) {
+    expect(Value.Check(tool.parameters, { action }), action).toBe(true);
+  }
+  expect(
+    Value.Check(tool.parameters, { action: "ready", publishingSessionKey: "agent:main:child" }),
+  ).toBe(true);
+  const description = tool.description;
+  finalizeAgentToolAvailability([tool]);
+  expect(tool.description).toBe(description);
 });
 
 it.each([
@@ -237,7 +265,7 @@ it.each([
   "request_review",
   "upload_evidence",
 ])("rejects draft on %s without changing PR state", async (action) => {
-  const { callGateway, execute } = setup(true);
+  const { callGateway, execute } = setup();
   await expect(execute({ action, draft: false })).rejects.toThrow(
     "draft only selects the state when publishing a new PR",
   );
@@ -245,9 +273,14 @@ it.each([
 });
 
 // Unbound sandboxed conversations yield first; github-publish-tool.handoff.test.ts owns that path.
-it.each(["managed-worktree"] as const)(
-  "dispatches preparation with its current %s sandbox before owner qualification",
-  async (workspaceSource) => {
+it.each([
+  {},
+  { conflictsResolved: false },
+  { conflictsResolved: true, expectedHeadCommit: "a".repeat(40) },
+])(
+  "dispatches preparation with its current sandbox and acknowledgement %j before owner qualification",
+  async (acknowledgement) => {
+    const workspaceSource = "managed-worktree";
     const sandbox = publicationSandbox({ workspaceSource });
     const callGateway = vi
       .mocked(callInProcessGatewayTool)
@@ -260,6 +293,7 @@ it.each(["managed-worktree"] as const)(
     const input = {
       action: "prepare_pr",
       pullRequestUrl: "https://github.com/example/repository/pull/1",
+      ...acknowledgement,
     };
     expect(Value.Check(tool.parameters, input)).toBe(workspaceSource === "managed-worktree");
     await withGatewayToolCallerIdentity(caller, () => tool.execute("prepare", input));
@@ -271,7 +305,7 @@ it.each(["managed-worktree"] as const)(
   },
 );
 
-it("offers current-PR preparation without privileged actions", () => {
+it("offers current-PR preparation and lists actions gated by the Gateway", () => {
   const tool = createGitHubPublishTool({ sandbox: publicationSandbox() });
   const check = (args: unknown, valid = true) =>
     expect(Value.Check(tool.parameters, args)).toBe(valid);
@@ -300,48 +334,91 @@ it("offers current-PR preparation without privileged actions", () => {
   });
   check({ action: "edit", title: "New title", expectedTitle: "Old title" });
   for (const action of ["inspect", "merge", "close"]) {
-    check({ action }, false);
+    check({ action });
   }
-  for (const action of ["ready", "edit"]) {
-    check({ action, publishingSessionKey: "another" }, false);
-  }
-  expect(tool.description).toContain("omit action to append accepted changes to the original PR");
+  check({ action: "ready", publishingSessionKey: "another" });
+  check({ action: "edit", publishingSessionKey: "another" });
+  expect(tool.description).toContain("- prepare_pr: continue an existing PR by pullRequestUrl.");
   expect(tool.description).not.toContain("Imported source publication is not available");
-  expect(tool.description).toContain("used only when creating a PR");
-  expect(tool.description).toContain("retain requestId, finish the turn and await its result here");
-  expect(tool.description).toContain("do not submit another publication to recover it");
-  expect(tool.description).toContain("Edit never synchronizes, stages, commits or pushes");
   const actionOnly = createGitHubPublishTool({
     publicationAvailable: false,
-    actionsAvailable: true,
   });
   expect(Value.Check(actionOnly.parameters, { action: "edit" })).toBe(false);
   expect(Value.Check(actionOnly.parameters, prepare)).toBe(false);
 });
 
-it.each(["available", "absent", "self-scoped", "denied"] as const)(
-  "offers a scheduled continuation only with %s automation creation",
-  (availability) => {
-    const publish = createGitHubPublishTool();
-    const automations = {
-      name: "automations",
-      description: "Schedule work",
-      parameters: createCronToolSchema({ selfRemoveOnly: availability === "self-scoped" }),
-    };
-    finalizeAgentToolAvailability(
-      [publish, ...(availability === "absent" ? [] : [automations])],
-      availability === "denied" ? { toolExecutionAllow: ["github_publish"] } : undefined,
-    );
-    if (availability === "available") {
-      expect(publish.description).toContain(
-        'automations: at + agentTurn + sessionTarget "session:<this session key from Runtime>"',
-      );
-    } else {
-      expect(publish.description).not.toContain("automations:");
-      expect(publish.description).toContain("a scheduled continuation is unavailable");
+it("keeps the definition short and delivers each procedure in the result that needs it", async () => {
+  for (const [options, max] of [
+    [{}, 800],
+    [{ publicationAvailable: false }, 600],
+    [{ observationOnly: true }, 300],
+  ] as const) {
+    expect(createGitHubPublishTool(options).description.length).toBeLessThanOrEqual(max);
+  }
+  const { callGateway, execute } = setup();
+  const next = async (args: unknown) => {
+    const [block] = (await execute(args)).content;
+    return block?.type === "text" ? String(JSON.parse(block.text).next ?? "") : "";
+  };
+  const published = await execute({ title: "Change" });
+  expect(published.details).toEqual(publication);
+  expect(await next({ title: "Change" })).toContain(
+    "retain requestId, finish the turn and await its result here; do not submit another publication",
+  );
+  callGateway.mockResolvedValue({ status: "failed", requestId: "r", error: "no" });
+  expect(await next({ title: "Change" })).toBe("");
+  callGateway.mockResolvedValue({
+    headCommit: "a".repeat(40),
+    custody: { kind: "bound_workspace" },
+  });
+  for (const [args, guidance] of [
+    [{ action: "edit" }, "send this headCommit as expectedHeadCommit"],
+    [{ action: "edit", title: "New", expectedTitle: "T" }, "read again with edit"],
+    [{ action: "request_review" }, 'Only "@clawsweeper re-review" was posted'],
+    [{ action: "inspect" }, "full operator write access, after review and required checks pass"],
+    [{ action: "readiness" }, "never resubmit it"],
+  ] as const) {
+    expect(await next(args), args.action).toContain(guidance);
+  }
+
+  const pullRequest = {
+    url: "https://github.com/example/repository/pull/1",
+    repository: "example/repository",
+    branch: "feature",
+  };
+  const state = {
+    publishingSessionKey: caller.sessionKey,
+    state: "open",
+    headCommit: "a".repeat(40),
+    mergeCommit: null,
+    mergeable: true,
+    mergeState: "clean",
+  };
+  const publishedReceipt = {
+    ...pullRequest,
+    status: "published",
+    requestId: publication.requestId,
+    headCommit: state.headCommit,
+  };
+  for (const [selector, target, expected] of [
+    [{ pullRequestUrl: pullRequest.url }, { pullRequest }, "same pullRequestUrl without requestId"],
+    [{}, { pullRequest }, "workspace PR without requestId"],
+    [{}, { publication: publishedReceipt }, "publication.requestId as requestId"],
+  ] as const) {
+    callGateway.mockResolvedValue({ ...state, ...target });
+    for (const action of ["inspect", "edit"]) {
+      expect(await next({ action, ...selector })).toContain(expected);
     }
-  },
-);
+    if (!("pullRequestUrl" in selector)) {
+      const child = await next({
+        action: "inspect",
+        publishingSessionKey: "agent:main:subagent:child",
+      });
+      expect(child).toContain(expected);
+      expect(child).toContain("same publishingSessionKey");
+    }
+  }
+});
 
 it.each(["responseId", "turnId"] as const)(
   "scopes reused call IDs by %s and keeps replays stable across runs",
@@ -409,3 +486,64 @@ it.each([undefined, false, true])(
     });
   },
 );
+
+it("retains original receipt observation without offering or invoking authenticated actions", async () => {
+  const { callGateway } = setup();
+  const requestId = "a1111111-1111-4111-8111-111111111111";
+  const receipt = {
+    policy: { read: "admitted", write: "unknown" },
+    custody: { kind: "qualified", source: "worktree" },
+    target: { kind: "unknown", reason: "not-qualified" },
+    request: { kind: "observed", selection: "exact", receipt: { status: "requested", requestId } },
+    remedies: [{ kind: "observe_request", requestId }],
+  };
+  callGateway.mockResolvedValue(receipt);
+  const tool = createGitHubPublishTool({ observationOnly: true });
+  const execute = (args: unknown) =>
+    withGatewayToolCallerIdentity(caller, () => tool.execute("observe", args));
+  const observation = { action: "readiness", requestId };
+  expect(Value.Check(tool.parameters, observation)).toBe(true);
+  expect(Value.Check(tool.parameters, { action: "publish" })).toBe(false);
+  expect(Value.Check(tool.parameters, {})).toBe(false);
+  expect((await execute(observation)).details).toEqual(receipt);
+  expect(callGateway).toHaveBeenCalledExactlyOnceWith("sessions.github.readiness", {
+    ...caller,
+    requestId,
+  });
+  await expect(execute({ action: "publish" })).rejects.toThrow("Only publication readiness");
+  expect(callGateway).toHaveBeenCalledTimes(1);
+});
+
+it("names placeholder fields instead of blaming the host", async () => {
+  const { callGateway, execute, tool } = setup();
+  const readiness = tool.description.split("\n").find((line) => line.startsWith("- readiness:"));
+  expect(readiness).toMatch(/only.*publishingSessionKey.*requestId/);
+  const placeholders = { title: "x", body: "", workspacePath: "/tmp" };
+  await expect(execute({ action: "readiness", ...placeholders })).rejects.toThrow(
+    "workspacePath is accepted only with action publish. Send only the fields readiness needs",
+  );
+  await expect(execute({ action: "readiness", title: "x", body: "" })).rejects.toThrow(
+    "remove title, body",
+  );
+  await expect(
+    execute({ action: "inspect_pr", pullRequestUrl: "https://github.com/o/r/pull/1", body: "" }),
+  ).rejects.toThrow("remove body");
+  expect(callGateway).not.toHaveBeenCalled();
+});
+
+it("tells an unbound conversation how to publish, but not when reading a child", async () => {
+  const { callGateway, execute } = setup();
+  const unbound = {
+    policy: { read: "admitted", write: "unknown" },
+    custody: { kind: "unbound_workspace" },
+    target: { kind: "unknown", reason: "not-qualified" },
+    request: { kind: "none", selection: "current" },
+    remedies: [],
+  };
+  callGateway.mockResolvedValue(unbound);
+  const own = (await execute({ action: "readiness" })).details as { next?: string };
+  expect(own.next).toContain("publish with workspacePath");
+  const child = (await execute({ action: "readiness", publishingSessionKey: "agent:main:child" }))
+    .details;
+  expect(child).toEqual(unbound);
+});

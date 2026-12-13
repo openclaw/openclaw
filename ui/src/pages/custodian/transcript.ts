@@ -11,7 +11,7 @@ import {
   createPanelRefreshStatus,
   failPanelRefresh,
   type PanelRefreshStatus,
-} from "../../components/panel-refresh-status.ts";
+} from "../../components/panel-refresh-status-state.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
@@ -87,6 +87,45 @@ export function retireCustodianQuestions(
   return answered;
 }
 
+export async function dismissCustodianQuestion(
+  owner: {
+    messages: readonly CustodianMessage[];
+    dismissedQuestions: Set<string>;
+    readonly canSend: boolean;
+    readonly operationEpoch: number;
+    exitSetup(): void;
+    send(text: string, display: string, questionReply: boolean): Promise<string>;
+  },
+  message: CustodianMessage,
+  publish: () => void,
+): Promise<void> {
+  const question = message.question;
+  if (!question) {
+    return;
+  }
+  if (question.skipAction === "exit") {
+    owner.exitSetup();
+    return;
+  }
+  if (!owner.canSend || !owner.messages.includes(message)) {
+    return;
+  }
+  const key = `${message.id}:${question.id}`;
+  const pending = owner.send(
+    question.isOther ? t("optionCard.skip") : "cancel",
+    t("optionCard.skip"),
+    true,
+  );
+  const epoch = owner.operationEpoch;
+  owner.dismissedQuestions.add(key);
+  publish();
+  // An uncertain send must not offer a duplicate answer; rejoin resolves the live prompt.
+  if ((await pending) === "rejected" && owner.operationEpoch === epoch) {
+    owner.dismissedQuestions.delete(key);
+    publish();
+  }
+}
+
 export function custodianErrorMessage(error: unknown): string {
   return formatUiError(error, t("custodian.requestFailed"));
 }
@@ -118,6 +157,8 @@ export class CustodianTranscriptLoader {
     client: GatewayBrowserClient;
     epoch: number;
     promise: Promise<CustodianTranscriptResult>;
+    completion: Promise<PanelRefreshStatus>;
+    settle: () => void;
   } | null = null;
 
   constructor(
@@ -127,6 +168,10 @@ export class CustodianTranscriptLoader {
 
   get refreshing(): boolean {
     return this.inFlight !== null;
+  }
+
+  get completion(): Promise<PanelRefreshStatus> | null {
+    return this.inFlight?.completion ?? null;
   }
 
   deferRecovery(): void {
@@ -174,6 +219,7 @@ export class CustodianTranscriptLoader {
   invalidate(): void {
     // Normal turns invalidate reads, but keep the intent to recover once idle.
     this.generation += 1;
+    this.inFlight?.settle();
     this.inFlight = null;
   }
 
@@ -196,7 +242,9 @@ export class CustodianTranscriptLoader {
     const generation = ++this.generation;
     this.status = beginPanelRefresh(this.status, { clearError: false });
     const promise = readCustodianTranscript(client);
-    this.inFlight = { client, epoch, promise };
+    const { promise: completion, resolve } = Promise.withResolvers<PanelRefreshStatus>();
+    const receipt = { client, epoch, promise, completion, settle: () => resolve(this.status) };
+    this.inFlight = receipt;
     this.onStatusChange();
     try {
       const result = await promise;
@@ -208,6 +256,7 @@ export class CustodianTranscriptLoader {
         : failPanelRefresh(this.status, result.error, this.getGatewaySnapshot());
       return result;
     } finally {
+      receipt.settle();
       if (this.inFlight?.promise === promise) {
         this.inFlight = null;
         this.onStatusChange();

@@ -6,12 +6,15 @@ import { expect, it } from "vitest";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createDeferred } from "../../../test/helpers/promise.ts";
+import { GatewaySessionRowEvents } from "../api/gateway-session-row-events.ts";
 import type { SessionsListResult } from "../api/types.ts";
+import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
+import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
 import {
-  callGateway,
+  connectChatGateway,
   createChatGatewayInstance,
   gatewayChatUrl,
 } from "./chat-real-gateway.test-support.ts";
@@ -27,6 +30,7 @@ type SessionDescriptor = {
   status?: string;
 };
 type EventPayload = {
+  auth?: { method?: string };
   kind?: string;
   sessionKey?: string;
   sessionId?: string;
@@ -42,37 +46,45 @@ type EventPayload = {
   data?: { phase?: string };
   session?: SessionDescriptor;
   sessions?: SessionDescriptor[];
-  ok?: boolean;
-  aborted?: boolean;
-  runIds?: string[];
   sessionInfo?: SessionDescriptor;
 };
 type Frame = {
   type: string;
   id?: string;
   ok?: boolean;
-  error?: { code?: string; message?: string };
   method?: string;
   params?: Record<string, unknown>;
   event?: string;
-  seq?: number;
   payload?: EventPayload;
 };
 let artifactDir: string;
 let instance: OpenClawTestInstance;
+let client: Awaited<ReturnType<typeof connectChatGateway>>;
 let provider: Awaited<ReturnType<typeof startProvider>>;
 async function startProvider() {
   const completion = createDeferred();
   const handlers = new Set<Promise<void>>();
+  const origin = performance.now();
+  const dispatchMs: Partial<
+    Record<"send" | "started" | "headers" | "body" | "waitEnded" | "closed", number>
+  > = {};
+  const mark = (phase: keyof typeof dispatchMs) => {
+    dispatchMs[phase] ??= Math.round(performance.now() - origin);
+  };
   let requests = 0;
   let stopping = false;
   const server = createServer((request, response) => {
     const handler = (async () => {
+      const isResponsesPost = request.method === "POST" && request.url === "/v1/responses";
+      if (isResponsesPost) {
+        mark("headers");
+      }
       await finished(request.resume());
-      if (request.method !== "POST" || request.url !== "/v1/responses") {
+      if (!isResponsesPost) {
         response.writeHead(404).end();
         return;
       }
+      mark("body");
       requests += 1;
       await completion.promise;
       if (stopping || response.destroyed) {
@@ -103,6 +115,8 @@ async function startProvider() {
     throw new Error("Provider did not bind a TCP port");
   }
   return {
+    dispatchMs,
+    mark,
     port: address.port,
     requests: () => requests,
     release() {
@@ -117,6 +131,8 @@ async function startProvider() {
       server.closeAllConnections();
       await Promise.all(handlers);
       await closed;
+      mark("closed");
+      console.info("[stop-finished-run] dispatchMs", JSON.stringify(dispatchMs));
     },
   };
 }
@@ -124,6 +140,14 @@ async function startProvider() {
 const suite = createControlUiE2eSuite({
   name: "Chat Stop after a real Gateway finished the run",
   startServerBeforeBrowser: true,
+  resources: {
+    async run(signal) {
+      client = await connectChatGateway(instance, signal);
+    },
+    async close() {
+      await client?.stopAndWait();
+    },
+  },
   async startServer() {
     artifactDir = createControlUiE2eArtifactDir("stop-finished-run");
     provider = await startProvider();
@@ -177,11 +201,8 @@ suite.define(() => {
         let dropped = 0;
         let delayTerminalDescriptors = true;
         const deferredDescriptors: Array<() => void> = [];
-        const call = async (method: string, params: Record<string, unknown>) => {
-          return JSON.parse(await callGateway(instance, method, params));
-        };
         const sessionRow = async () => {
-          const result: SessionsListResult = await call("sessions.list", {
+          const result = await client.request<SessionsListResult>("sessions.list", {
             agentId: "main",
             limit: 50,
           });
@@ -232,7 +253,7 @@ suite.define(() => {
           }
           return false;
         };
-        await call("sessions.create", {
+        await client.request("sessions.create", {
           key: sessionKey,
           agentId: "main",
           label: "Stop finished run",
@@ -241,6 +262,7 @@ suite.define(() => {
         await suite.withPage(
           { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
           async ({ page }) => {
+            recordControlUiE2eFailureFacts(page, { dispatchMs: provider.dispatchMs });
             await page.addInitScript(() => {
               localStorage.setItem(
                 "openclaw:control-ui:community-invite:v2",
@@ -250,6 +272,7 @@ suite.define(() => {
             await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
               sockets += 1;
               const server = socket.connectToServer();
+              const rowEvents = new GatewaySessionRowEvents();
               socket.onMessage((message) => {
                 const raw = message.toString();
                 const frame: Frame = JSON.parse(raw);
@@ -271,6 +294,7 @@ suite.define(() => {
                         "UNQUALIFIED: unexpected additional chat send or missing exact run identity",
                       );
                     }
+                    provider.mark("send");
                     runId = captured;
                     capturedSessionId = requestedSessionId;
                     knownRunIds.add(captured);
@@ -280,9 +304,27 @@ suite.define(() => {
               });
               server.onMessage((message) => {
                 const raw = message.toString();
-                const frame: Frame = JSON.parse(raw);
+                const wireFrame: Frame = JSON.parse(raw);
+                // Withhold logical notifications without dropping wire compression baselines.
+                const projected =
+                  wireFrame.type === "event" &&
+                  (wireFrame.event === "sessions.changed" || wireFrame.event === "session.message")
+                    ? rowEvents.project({ ...wireFrame, event: wireFrame.event })
+                    : null;
+                if (projected?.missingBaseline) {
+                  throw new Error("UNQUALIFIED: fixture lost a Gateway session row baseline");
+                }
+                const frame: Frame = projected?.event ?? wireFrame;
+                const forwarded = projected ? JSON.stringify(frame) : message;
                 const request = frame.id ? pending.get(frame.id) : undefined;
                 if (frame.type === "res") {
+                  if (
+                    request?.method === "chat.send" &&
+                    frame.ok &&
+                    frame.payload?.status === "started"
+                  ) {
+                    provider.mark("started");
+                  }
                   received.push(frame);
                 }
                 if (shouldWithholdNotification(frame)) {
@@ -300,7 +342,7 @@ suite.define(() => {
                       pending.delete(frame.id);
                     }
                     delivered.push(frame);
-                    socket.send(message);
+                    socket.send(forwarded);
                   };
                   const session = frame.payload?.session;
                   const historySession = frame.payload?.sessionInfo;
@@ -341,16 +383,7 @@ suite.define(() => {
             const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
             const browserState = () =>
               pane.evaluate((element) => {
-                const state = (
-                  element as HTMLElement & {
-                    state: {
-                      sessionKey: string;
-                      chatRunId: string | null;
-                      chatSending: boolean;
-                      chatLoading: boolean;
-                    };
-                  }
-                ).state;
+                const state = (element as HTMLElement & { state: ChatPageHost }).state;
                 return {
                   sessionKey: state.sessionKey,
                   runId: state.chatRunId,
@@ -361,10 +394,17 @@ suite.define(() => {
             await page.goto(url.href);
             await enterControlUiSession(page);
             await waitForControlUiGatewayReady(page);
+            // The dashboard pairs first. Only the durable device connection can own the chat.
+            const logins = sent
+              .filter((frame) => frame.method === "connect")
+              .map(
+                ({ id }) => received.find((res) => res.ok && res.id === id)?.payload?.auth?.method,
+              );
+            expect(logins).toEqual(["bootstrap-token", "device-token"]);
             const composer = page.getByRole("textbox", { name: "Chat composer", exact: true });
             await composer.fill("Finish this fixture turn.");
             await page.getByRole("button", { name: "Send message", exact: true }).click();
-            const stop = page.getByRole("button", { name: "Stop generating", exact: true });
+            const stop = page.getByRole("button", { name: "Stop", exact: true });
             await stop.waitFor({ state: "visible" });
             const send = sent.find((frame) => frame.method === "chat.send");
             const sessionId = send?.params?.sessionId;
@@ -374,7 +414,11 @@ suite.define(() => {
             await expect
               .poll(() => received.find((frame) => frame.id === send.id), { timeout: 15_000 })
               .toMatchObject({ ok: true, payload: { runId, status: "started" } });
-            await expect.poll(() => provider.requests(), { timeout: 15_000 }).toBe(1);
+            try {
+              await expect.poll(() => provider.requests(), { timeout: 15_000 }).toBe(1);
+            } finally {
+              provider.mark("waitEnded");
+            }
             await expect.poll(browserState, { timeout: 15_000 }).toMatchObject({
               sessionKey,
               runId,
@@ -423,7 +467,7 @@ suite.define(() => {
                 { timeout: 15_000 },
               )
               .toBe(0);
-            expect(sockets).toBe(1);
+            expect(sockets).toBe(logins.length);
             withholdCompletionNotifications = true;
             provider.release();
             await expect
@@ -451,8 +495,8 @@ suite.define(() => {
               },
               "UNQUALIFIED: terminal Gateway run must still be owned by the connected browser",
             ).toEqual({
-              sockets: 1,
-              connects: 1,
+              sockets: logins.length,
+              connects: logins.length,
               providerRequests: 1,
               deliveredDelta: true,
               ownedRun: runId,
@@ -475,7 +519,7 @@ suite.define(() => {
             await expect
               .poll(() => received.find((frame) => frame.id === abort.id), { timeout: 10_000 })
               .toMatchObject({ ok: true, payload: { ok: true, aborted: false, runIds: [] } });
-            expect(sockets, "UNQUALIFIED: browser reconnected during Stop").toBe(1);
+            expect(sockets, "UNQUALIFIED: browser reconnected during Stop").toBe(logins.length);
             await expect
               .poll(async () => (await browserState()).runId, {
                 timeout: 10_000,
@@ -513,11 +557,14 @@ suite.define(() => {
             await page
               .getByRole("button", { name: "Send message", exact: true })
               .waitFor({ state: "visible" });
-            await page.screenshot({ path: path.join(artifactDir, "03-send-restored.png") });
-            expect(sockets).toBe(1);
-            expect(sent.filter((frame) => frame.method === "connect")).toHaveLength(1);
+            expect(
+              await page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase),
+            ).toBe("connected");
+            expect(sockets).toBe(logins.length);
+            expect(sent.filter((frame) => frame.method === "connect")).toHaveLength(logins.length);
             expect(sent.filter((frame) => frame.method === "chat.abort")).toHaveLength(1);
             expect(await composer.inputValue()).toBe("Next draft");
+            await page.screenshot({ path: path.join(artifactDir, "03-send-restored.png") });
           },
         );
       },

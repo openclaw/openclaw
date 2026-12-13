@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -167,6 +168,14 @@ export async function dispatchSharedRead(
           // Row preparation may advance its own publication. Config/access fences
           // still belong to admission, and encoding may itself execute toJSON.
           entry.publishRows();
+          const activityExpiresAt =
+            options.req.method === "sessions.list"
+              ? asOptionalRecord(response[1])?.activityExpiresAt
+              : undefined;
+          if (typeof activityExpiresAt === "number" && Number.isFinite(activityExpiresAt)) {
+            // Session activity stays valid through the inclusive deadline.
+            entry.expires = Math.min(entry.expires, activityExpiresAt + 1);
+          }
           const payload = new SerializedJsonPayload(response[1]);
           retainGatewayRpcResponseDiagnostics(options.req.method, response[1], payload);
           response[1] = payload;

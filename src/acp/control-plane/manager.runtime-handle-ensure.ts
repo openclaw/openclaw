@@ -47,7 +47,10 @@ import {
 
 export async function ensureManagerRuntimeHandle(
   params: Parameters<EnsureManagerRuntimeHandle>[0] & {
-    deps: Pick<AcpSessionManagerDeps, "requireRuntimeBackend" | "loadSessionEntryAsync">;
+    deps: Pick<
+      AcpSessionManagerDeps,
+      "requireRuntimeBackend" | "resolveRuntimeBackendOwner" | "loadSessionEntryAsync"
+    >;
     runtimeHandles: ManagerRuntimeHandleCache;
     writeSessionMeta: WriteManagerSessionMeta;
   },
@@ -96,7 +99,7 @@ export async function ensureManagerRuntimeHandle(
   };
   assertCurrent();
   const agent =
-    normalizeText(params.meta.agent) || resolveAcpAgentFromSessionKey(params.sessionKey, "main");
+    normalizeText(params.meta.agent) || resolveAcpAgentFromSessionKey(params.sessionKey);
   const mode = params.meta.mode;
   const runtimeOptions = resolveRuntimeOptionsFromMeta(params.meta);
   const { cwd, model, thinking } = runtimeOptions;
@@ -108,58 +111,51 @@ export async function ensureManagerRuntimeHandle(
   ).trim();
   const backend = params.deps.requireRuntimeBackend(configuredBackend || undefined);
   const runtime = backend.runtime;
+  const ownerPluginId = params.deps.resolveRuntimeBackendOwner(backend);
   assertAcpRuntimeOwnerSupport(runtime, params);
-  const cached = params.runtimeHandles.get(params);
+  const cached = params.runtimeHandles.get(params, true);
+  let eviction;
   if (cached) {
-    const backendMatches = !configuredBackend || cached.backend === configuredBackend;
-    const agentMatches = cached.agent === agent;
-    const modeMatches = cached.mode === mode;
-    const cwdMatches = (cached.cwd ?? "") === (cwd ?? "");
-    const handleMatchesMeta = params.runtimeHandles.handleMatchesMeta({
-      handle: cached.handle,
-      meta: params.meta,
-    });
+    const compatible =
+      (!configuredBackend || cached.backend === configuredBackend) &&
+      cached.agent === agent &&
+      cached.mode === mode &&
+      (cached.cwd ?? "") === (cwd ?? "") &&
+      (cached.retired ||
+        (cached.runtime === runtime &&
+          params.runtimeHandles.handleMatchesMeta({ handle: cached.handle, meta: params.meta })));
     const reusable =
-      backendMatches &&
-      agentMatches &&
-      modeMatches &&
-      cwdMatches &&
-      cached.runtime === runtime &&
-      handleMatchesMeta &&
-      (await params.runtimeHandles.isReusable({
-        sessionKey: params.sessionKey,
-        runtime: cached.runtime,
-        handle: cached.handle,
-      }));
+      compatible && (cached.retired ? "stale" : await params.runtimeHandles.isReusable(cached));
     assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
     params.assertActive?.();
     if (expectedControlBinding || params.readAcpControl?.()) {
       await assertControlBindingCurrent();
     }
-    if (reusable) {
+    if (reusable === true) {
       assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
-      return {
-        runtime: cached.runtime,
-        handle: cached.handle,
-        meta: params.meta,
-      };
+      return { runtime, handle: cached.handle, meta: params.meta, ownerPluginId, agent };
     }
-    await params.runtimeHandles.close({
-      assertActive: params.assertActive,
-      sessionKey: params.sessionKey,
-      agentId: params.agentId,
-      reason: "runtime-handle-replaced",
-      expectedHandle: cached.handle,
-    });
+    if (reusable === "stale") {
+      params.runtimeHandles.clear(params, true);
+    } else {
+      await params.runtimeHandles.close({
+        ...params,
+        reason: "runtime-handle-replaced",
+        expectedHandle: cached.handle,
+      });
+    }
+    if (compatible) {
+      eviction = cached.eviction;
+    }
     assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
   }
 
   const previousMeta = params.meta;
+  const reusePersisted =
+    previousMeta.backend === backend.id && !params.resolveCurrentRecord && !eviction;
   const persistedIdentity = resolveSessionIdentityFromMeta(previousMeta);
-  // Identifiers belong to their persisted backend; a new backend may recover its own named session.
-  const backendOwnsPreviousIdentity = previousMeta.backend === backend.id;
-  const previousIdentity = backendOwnsPreviousIdentity ? persistedIdentity : undefined;
-  const persistedHandle = backendOwnsPreviousIdentity
+  const previousIdentity = reusePersisted ? persistedIdentity : undefined;
+  const persistedHandle = reusePersisted
     ? persistedAcpRuntimeHandle(params, previousMeta)
     : undefined;
   let identityForEnsure = previousIdentity;
@@ -367,12 +363,14 @@ export async function ensureManagerRuntimeHandle(
       agent,
       mode,
       cwd: effectiveCwd,
-      appliedControlSignature: undefined,
+      eviction,
     });
     return {
       runtime,
       handle: nextHandle,
       meta: nextMeta,
+      ownerPluginId,
+      agent,
     };
   } catch (error) {
     // Ensure can reopen backend-owned state; task/binding loss grants no right to discard it.

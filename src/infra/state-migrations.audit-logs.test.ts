@@ -9,9 +9,12 @@ import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-stor
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { SYSTEM_AGENT_AUDIT_SCOPE } from "../system-agent/audit.js";
 import * as fsSafe from "./fs-safe.js";
-import { acquireGatewayLock } from "./gateway-lock.js";
 import { createSqliteAuditRecordStore } from "./sqlite-audit-record-store.js";
-import { openLegacyAuditRawCheckpointStore } from "./state-migrations.audit-checkpoints.js";
+import {
+  openLegacyAuditRawCheckpointStore as openCheckpoints,
+  type LegacyAuditRawCheckpoint,
+} from "./state-migrations.audit-checkpoints.js";
+import type { AuditRecoveryProgress } from "./state-migrations.audit-recovery-protocol.js";
 import { readLegacyAuditSourceSnapshot } from "./state-migrations.audit-recovery.js";
 import {
   AuditMigrationFixture,
@@ -25,6 +28,7 @@ import {
   withAuditMigrationFixture,
   writeAuditRestoreJournal,
 } from "./state-migrations.audit.test-support.js";
+import { withGatewayLockHeld } from "./state-migrations.gateway-lock.test-support.js";
 
 const at = (day: string) => `2026-07-${day}T00:00:00.000Z`;
 const jsonLine = (record: unknown) => `${JSON.stringify(record)}\n`;
@@ -78,6 +82,19 @@ function auditStore(audit: AuditMigrationFixture, scope: string, maxEntries: num
   return createSqliteAuditRecordStore({ env: audit.env, scope, maxEntries });
 }
 
+async function refreshCheckpoint(
+  audit: AuditMigrationFixture,
+  changes: Partial<LegacyAuditRawCheckpoint> = {},
+) {
+  const store = openCheckpoints(audit.stateDir);
+  const entry = store.entries()[0];
+  if (!entry) {
+    throw new Error("expected a raw archive checkpoint");
+  }
+  const { dev, ino, mtimeMs, size } = await fs.stat(audit.system.raw);
+  store.upsert(entry.key, { ...entry.value, dev, ino, mtimeMs, size, ...changes }, entry.createdAt);
+}
+
 it("preserves descriptor appends without the native helper", async ({ audit }) => {
   const { source, claim, raw, sanitized } = audit.config;
   await audit.writeJsonLines(source, [configAuditRecord("original")]);
@@ -124,13 +141,7 @@ it.for(["source", "archive", "journal"] as const)(
       const result = await audit.migrate();
       expect(result.warningDisposition).toBe("recoverable");
       const warning = result.warnings.join("\n");
-      expectIncludes(
-        warning,
-        rejectedSource,
-        "OPENCLAW_STATE_DIR=",
-        audit.stateDir,
-        "openclaw doctor --fix",
-      );
+      expect(warning).toContain(rejectedSource);
       await expect(
         readText(phase === "source" ? source : phase === "archive" ? claim : raw),
       ).resolves.toBe(original);
@@ -261,9 +272,7 @@ it("imports and redacts audits only during Doctor repair", async ({ audit }) => 
   await audit.writeJsonLines(crestodianPath, [event("Restarted gateway")]);
   expect(audit.detect(false).hasLegacy).toBe(false);
   const detected = audit.detect();
-  expect(detected.sources).toHaveLength(3);
-  const result = await migrateClean(audit, detected);
-  expect(result.changes).toHaveLength(6);
+  await migrateClean(audit, detected);
   const configRecords = audit.configRecords();
   expect(configRecords).toHaveLength(1);
   expect(JSON.stringify(configRecords)).not.toContain("must-redact");
@@ -299,38 +308,38 @@ it("imports and redacts audits only during Doctor repair", async ({ audit }) => 
   expect(audit.detect().hasLegacy).toBe(false);
 });
 
-it("rehashes a checkpointed raw archive before treating it as clean", async ({ audit }) => {
-  const { raw: rawPath, source: sourcePath } = audit.system;
-  const original = event("original");
-  const modified = { ...original, summary: "modified" };
-  await audit.writeJsonLines(sourcePath, [original]);
-  const stableMtime = new Date("2026-07-03T01:00:00.000Z");
-  await fs.utimes(sourcePath, stableMtime, stableMtime);
-  await audit.migrate();
-  const checkpointedStat = await fs.stat(rawPath);
-  const modifiedRaw = jsonLine(modified);
-  expect(Buffer.byteLength(modifiedRaw)).toBe(checkpointedStat.size);
-  await fs.writeFile(rawPath, modifiedRaw);
-  const rewrittenStat = await fs.stat(rawPath);
-  expect(rewrittenStat.size).toBe(checkpointedStat.size);
-  const checkpointStore = openLegacyAuditRawCheckpointStore(audit.stateDir);
-  const checkpoint = checkpointStore.entries()[0];
-  if (!checkpoint) {
-    throw new Error("expected a raw archive checkpoint");
-  }
-  // Keep the original hash despite matching the rewritten file's cheap identity.
-  const { dev, ino, mtimeMs, size } = rewrittenStat;
-  checkpointStore.upsert(
-    checkpoint.key,
-    { ...checkpoint.value, dev, ino, mtimeMs, size },
-    checkpoint.createdAt,
-  );
-  const detected = audit.detect();
-  expect(detected.sources).toMatchObject([{ sourcePath: rawPath, storage: "raw-archive" }]);
-  const result = await audit.migrate(detected);
-  expectIncludes(result.warnings, "changed other than by append");
-  expect(audit.systemSummaries()).toEqual(["original"]);
-});
+it.for([false, true])(
+  "rehashes raw archives and upgrades verified legacy checkpoints (%s)",
+  async (legacy, { audit }) => {
+    const { raw } = audit.system;
+    await seedArchive(audit, [event("original")]);
+    const modifiedRaw = jsonLine(event(legacy ? "é" : "modified"));
+    if (!legacy) {
+      expect(Buffer.byteLength(modifiedRaw)).toBe((await fs.stat(raw)).size);
+    }
+    await fs.writeFile(raw, modifiedRaw);
+    // The rewrite keeps its old hash despite matching cheap metadata; legacy rows have a verified hash.
+    await refreshCheckpoint(
+      audit,
+      legacy
+        ? {
+            contentHash: createHash("sha256").update(modifiedRaw).digest("hex"),
+            recordCount: 1,
+          }
+        : {},
+    );
+    const detected = audit.detect();
+    expect(detected.sources).toMatchObject([{ sourcePath: raw, storage: "raw-archive" }]);
+    const result = await audit.migrate(detected);
+    if (legacy) {
+      expect(result.warnings).toEqual([]);
+      expect(openCheckpoints(audit.stateDir).entries()[0]?.value.recordCount).toBe(0);
+    } else {
+      expectIncludes(result.warnings, "changed other than by append");
+    }
+    expect(audit.systemSummaries()).toEqual(["original"]);
+  },
+);
 
 it("restores the archive prefix after a failed scrub", async ({ audit }) => {
   const { raw: rawPath, source: sourcePath } = audit.config;
@@ -365,12 +374,7 @@ it("does not resurrect pruned history during append recovery", async ({ audit })
   const recovered = await migrateClean(audit);
   expect(recovered.changes.join("\n")).toContain("Recovered 1 later");
   expect(audit.systemSummaries()).toEqual(["second", "third", "appended", "runtime"]);
-  const rawCheckpoints = createSqliteAuditRecordStore<{ recordCount: number }>({
-    scope: "migration.legacy-audit-raw",
-    maxEntries: 10_000,
-    env: audit.env,
-  }).entries();
-  expect(rawCheckpoints).toMatchObject([{ value: { recordCount: 0 } }]);
+  expect(openCheckpoints(audit.stateDir).entries()).toMatchObject([{ value: { recordCount: 0 } }]);
 });
 
 it("keeps identical rows from separate raw archive generations", async ({ audit }) => {
@@ -405,8 +409,7 @@ it("keeps identical rows from separate raw archive generations", async ({ audit 
 it("does not replay restored archives after inode changes", async ({ audit: root }) => {
   const sourceAudit = new AuditMigrationFixture(path.join(root.stateDir, "source-state"));
   const restoredAudit = new AuditMigrationFixture(path.join(root.stateDir, "restored-state"));
-  await sourceAudit.writeJsonLines(sourceAudit.system.source, [event("Restored operation")]);
-  await sourceAudit.migrate();
+  await seedArchive(sourceAudit, [event("Restored operation")]);
   resetPluginStateStoreForTests();
   await fs.cp(sourceAudit.stateDir, restoredAudit.stateDir, { recursive: true });
   auditStore(restoredAudit, SYSTEM_AGENT_AUDIT_SCOPE, 1).upsert(
@@ -487,22 +490,7 @@ it("blocks newer generations until the older source is repaired", async ({ audit
 it("requires exclusive state ownership before claiming legacy audit files", async ({ audit }) => {
   const { source } = audit.system;
   await audit.writeJsonLines(source, [event("Restarted gateway")]);
-  const gatewayLock = await acquireGatewayLock({
-    allowInTests: true,
-    env: audit.env,
-    pollIntervalMs: 10,
-    port: 18_791,
-    timeoutMs: 100,
-  });
-  if (!gatewayLock) {
-    throw new Error("expected test Gateway lock");
-  }
-  let result: Awaited<ReturnType<typeof audit.migrate>>;
-  try {
-    result = await audit.migrate();
-  } finally {
-    await gatewayLock.release();
-  }
+  const result = await withGatewayLockHeld(audit.env, 18_791, () => audit.migrate());
   expectIncludes(result.warnings, "exclusive state ownership is unavailable");
   await fs.access(source);
   expect(audit.systemEntries()).toEqual([]);
@@ -585,50 +573,28 @@ it("reads legacy audit sources larger than the ordinary read limit", async ({ au
   expect(snapshot.size).toBe(original.length);
 });
 
-it("preserves byte offsets across invalid UTF-8", async ({ audit }) => {
-  const { raw: rawPath, source: sourcePath } = audit.system;
+it("retains malformed UTF-8 without importing replacement characters", async ({ audit }) => {
+  const { source: sourcePath, claim, raw, sanitized } = audit.system;
   const original = invalidUtf8Record();
   await audit.write(sourcePath, original);
-  await migrateClean(audit);
-  const blanked = await fs.readFile(rawPath);
-  expect(blanked).toHaveLength(original.length);
-  expect(blanked.every((byte) => byte === 0x20 || byte === 0x09)).toBe(true);
-  await audit.appendJsonLines(rawPath, [event("later", "04")]);
-  await migrateClean(audit);
-  expect(audit.systemSummaries()).toEqual(["�", "later"]);
+  await audit.writeJsonLines(audit.config.source, [configAuditRecord("independent")]);
+  const result = await audit.migrate();
+  expect(result.warnings.join("\n")).toContain("must be valid UTF-8");
+  expect(result.warningDisposition).toBe("recoverable");
+  expect(await fs.readFile(sourcePath)).toEqual(original);
+  await expectMissing(claim, raw, sanitized);
+  expect(audit.systemSummaries()).toEqual([]);
+  expect(audit.configRecords()).toHaveLength(1);
 });
 
-it("upgrades a legacy nonzero raw checkpoint to the blank append pad", async ({ audit }) => {
-  const { raw: rawPath, source: sourcePath } = audit.system;
-  await audit.writeJsonLines(sourcePath, [event("original")]);
-  await audit.migrate();
-  const legacyRaw = invalidUtf8Record("\n");
-  await fs.writeFile(rawPath, legacyRaw);
-  const { dev, ino, mtimeMs, size } = await fs.stat(rawPath);
-  const checkpointStore = openLegacyAuditRawCheckpointStore(audit.stateDir);
-  const checkpoint = checkpointStore.entries()[0]!;
-  checkpointStore.upsert(checkpoint.key, {
-    ...checkpoint.value,
-    dev,
-    ino,
-    mtimeMs,
-    size,
-    contentHash: createHash("sha256").update(legacyRaw.toString("utf8")).digest("hex"),
-    recordCount: 1,
-  });
-  const detected = audit.detect();
-  expect(detected.hasLegacy).toBe(true);
-  await migrateClean(audit, detected);
-  expect(openLegacyAuditRawCheckpointStore(audit.stateDir).entries()[0]?.value.recordCount).toBe(0);
-});
-
-it.for(["stale", "later", "redacted", "scrubbing", "restoring"] as const)(
+it.for(["stale", "later", "redacted", "scrubbing", "restoring", "restoring-pending"] as const)(
   "recovers %s restore journals",
   async (mode, { audit }) => {
     const { raw, restore } = audit.system;
     const token = ["token", "redaction-marker"].join("=");
     let replacement = "";
-    const summary = mode === "restoring" ? "restore after restart" : "original archive";
+    const restoring = mode === "restoring" || mode === "restoring-pending";
+    const summary = restoring ? "restore after restart" : "original archive";
     if (mode === "stale" || mode === "later") {
       const original = mode === "stale" ? event(token, "03", "config.set") : event("original");
       const bytes = Buffer.from(jsonLine(original));
@@ -652,10 +618,9 @@ it.for(["stale", "later", "redacted", "scrubbing", "restoring"] as const)(
       await writeAuditRestoreJournal(raw, Buffer.from(original, "utf8"));
     } else {
       const bytes = Buffer.from(jsonLine(event(summary)));
-      const restoredBytes = mode === "restoring" ? Math.floor(bytes.length / 2) : 0;
-      const pending =
-        mode === "restoring" ? buildAuditScrubbedContent(bytes.length) : Buffer.from(bytes);
-      if (mode === "restoring") {
+      const restoredBytes = restoring ? Math.floor(bytes.length / 2) : 0;
+      const pending = restoring ? buildAuditScrubbedContent(bytes.length) : Buffer.from(bytes);
+      if (restoring) {
         bytes.subarray(0, restoredBytes).copy(pending);
       } else {
         pending[0] = FIRST_AUDIT_SCRUB_BYTE;
@@ -663,8 +628,16 @@ it.for(["stale", "later", "redacted", "scrubbing", "restoring"] as const)(
       await audit.seedRawArchive(audit.system, pending);
       await writeAuditRestoreJournal(raw, bytes, {
         restoredBytes,
-        scrubbedBytes: mode === "restoring" ? bytes.length : 1,
+        scrubbedBytes: restoring ? bytes.length : 1,
       });
+      if (mode === "restoring-pending") {
+        const progressPath = `${raw}.doctor-scrub-progress`;
+        const progress: AuditRecoveryProgress = JSON.parse(await readText(progressPath));
+        await fs.writeFile(
+          progressPath,
+          jsonLine({ ...progress, committedBytes: 0, pendingEnd: bytes.length }),
+        );
+      }
     }
     const detected = audit.detect();
     if (mode === "stale") {

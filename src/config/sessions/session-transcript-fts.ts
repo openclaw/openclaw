@@ -1,7 +1,8 @@
-import { sql, type RawBuilder } from "kysely";
+import { sql, type Expression, type Kysely, type RawBuilder, type SqlBool } from "kysely";
 import { admitStoreSearch } from "../../infra/database-engine/adapters.js";
 import {
   executeSqliteQuerySync,
+  getCompileOnlyPostgresKysely,
   getNodeSqliteKysely,
   prepareSqliteQuerySync,
   sqliteStringSet,
@@ -43,7 +44,42 @@ export function withPostgresSessionTranscriptFtsRows(
   sessionId: string,
   source: RawBuilder<SessionTranscriptFtsSourceRow>,
 ) {
-  return getNodeSqliteKysely<TranscriptFtsDatabase>(db)
+  return buildPostgresSessionTranscriptFtsRows(
+    getNodeSqliteKysely<TranscriptFtsDatabase>(db),
+    sessionId,
+    source,
+  );
+}
+
+/**
+ * One statement writes a bounded batch for callers that run on an asynchronous PostgreSQL
+ * connection (the offline port). Identities and content share the transcript owner's allocation.
+ */
+export function compilePostgresSessionTranscriptFtsBatch(
+  sessionId: string,
+  entries: readonly TranscriptFtsEntry[],
+) {
+  return buildPostgresSessionTranscriptFtsRows(
+    getCompileOnlyPostgresKysely<TranscriptFtsDatabase>(),
+    sessionId,
+    /* kysely-allow-raw: A bounded VALUES relation carries entry order with the content. */
+    sql<SessionTranscriptFtsSourceRow>`(values ${sql.join(
+      entries.map(
+        (entry, index) =>
+          sql`(${sql.lit(index)}, ${entry.messageId}, ${entry.text}, ${entry.role}, ${entry.timestamp})`,
+      ),
+    )})`,
+  )
+    .selectNoFrom(sql.lit(1).as("written"))
+    .compile();
+}
+
+function buildPostgresSessionTranscriptFtsRows(
+  kysely: Kysely<TranscriptFtsDatabase>,
+  sessionId: string,
+  source: RawBuilder<SessionTranscriptFtsSourceRow>,
+) {
+  return kysely
     .with("entries(position, message_id, text, role, timestamp)", () => source)
     .with(
       (cte) => cte("ids").materialized(),
@@ -131,7 +167,11 @@ export function withPostgresSessionTranscriptFtsRows(
 }
 
 /** Insert both projection records in the caller's synchronous write transaction. */
-export function createSessionTranscriptFtsInserter(db: EngineConnection, sessionId: string) {
+export function createSessionTranscriptFtsInserter(
+  db: EngineConnection,
+  sessionId: string,
+  condition?: Expression<SqlBool>,
+) {
   const kysely = getNodeSqliteKysely<TranscriptFtsDatabase>(db);
   const postgres = isPostgresSqlConnection(db);
   const search = postgres ? undefined : admitStoreSearch(db, agentTranscriptSearchSchema);
@@ -145,7 +185,10 @@ export function createSessionTranscriptFtsInserter(db: EngineConnection, session
         /* kysely-allow-raw: A bounded VALUES relation carries entry order with the content. */
         sql<SessionTranscriptFtsSourceRow>`(values ${sql.join(indexes.map((index) => sql`(${sql.lit(index)}, ${parameter((rows) => rows[index]!.messageId)}, ${parameter((rows) => rows[index]!.text)}, ${parameter((rows) => rows[index]!.role)}, ${parameter((rows) => rows[index]!.timestamp)})`))})`;
       if (postgres) {
-        return withPostgresSessionTranscriptFtsRows(db, sessionId, source).selectNoFrom(
+        const admitted = condition
+          ? /* kysely-allow-raw: filter the bound VALUES input before allocating either identity or content. */ sql<SessionTranscriptFtsSourceRow>`(select * from ${source} as input where ${condition})`
+          : source;
+        return withPostgresSessionTranscriptFtsRows(db, sessionId, admitted).selectNoFrom(
           sql.lit(1).as("written"),
         );
       }
@@ -189,17 +232,40 @@ export function createSessionTranscriptFtsInserter(db: EngineConnection, session
     }
     const insertIdentities = prepareSqliteQuerySync<readonly TranscriptFtsEntry[]>(
       db,
-      (parameter) =>
-        kysely.insertInto("session_transcript_fts_rows").values(
+      (parameter) => {
+        if (condition) {
+          return kysely
+            .with(
+              "input(position, message_id)",
+              () =>
+                /* kysely-allow-raw: bounded FTS identities are the VALUES input to the conditional insert. */
+                sql<{
+                  position: number;
+                  message_id: string | null;
+                }>`(values ${sql.join(indexes.map((i) => sql`(${sql.lit(i)}, ${parameter((entries) => entries[i]!.messageId)})`))})`,
+            )
+            .insertInto("session_transcript_fts_rows")
+            .columns(["session_id", "message_id"])
+            .expression((q) =>
+              q
+                .selectFrom("input")
+                .select((eb) => [eb.val(sessionId).as("session_id"), "message_id"])
+                .where(condition)
+                .orderBy("position"),
+            );
+        }
+        return kysely.insertInto("session_transcript_fts_rows").values(
           indexes.map((index) => ({
             session_id: sessionId,
             message_id: parameter((entries) => entries[index]!.messageId),
           })),
-        ),
+        );
+      },
     );
     return (entries: readonly TranscriptFtsEntry[]) => {
-      insertIdentities(entries);
-      insertContent(entries);
+      if (insertIdentities(entries).numAffectedRows !== 0n) {
+        insertContent(entries);
+      }
     };
   };
   const inserts = new Map<number, ReturnType<typeof prepare>>();
@@ -219,7 +285,11 @@ export function createSessionTranscriptFtsInserter(db: EngineConnection, session
 export function deleteSessionTranscriptFtsRowsInTransaction(
   db: EngineConnection,
   sessionIds: string | readonly string[],
-  options: { messageIds?: readonly string[]; maxRows?: number } = {},
+  options: {
+    messageIds?: readonly string[];
+    maxRows?: number;
+    condition?: Expression<SqlBool>;
+  } = {},
 ): number {
   const kysely = getNodeSqliteKysely<TranscriptFtsDatabase>(db);
   let selected = kysely.selectFrom("session_transcript_fts_rows").select("id");
@@ -236,6 +306,9 @@ export function deleteSessionTranscriptFtsRowsInTransaction(
   }
   if (options.maxRows !== undefined) {
     selected = selected.limit(options.maxRows);
+  }
+  if (options.condition) {
+    selected = selected.where(options.condition);
   }
   return Number(
     withSqliteDatabaseWriteScope(

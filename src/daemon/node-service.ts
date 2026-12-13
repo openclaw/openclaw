@@ -1,4 +1,5 @@
 import {
+  NODE_SERVICE_DESCRIPTION,
   NODE_SERVICE_KIND,
   resolveGatewayProfileSuffix,
   resolveNodeServiceIdentityEnvironment,
@@ -21,6 +22,7 @@ function withNodeInstallEnv(args: GatewayServiceInstallArgs): GatewayServiceInst
   const identity = resolveNodeServiceIdentityEnvironment(args.env);
   return {
     ...args,
+    description: args.description ?? NODE_SERVICE_DESCRIPTION,
     env: { ...args.env, ...identity },
     environment: { ...args.environment, ...identity },
   };
@@ -30,13 +32,15 @@ export function resolveNodeService(): GatewayService {
   const base = resolveGatewayService("node");
   const { hasInstalledDefinition, isAbsent, readDefinitionMutationCapability } = base;
   const owned = <
-    T extends { env: Record<string, string | undefined>; beforeMutation?: () => Promise<void> },
+    T extends {
+      env: Record<string, string | undefined>;
+      beforeMutation?: () => void | Promise<void>;
+    },
   >(
     args: T,
   ) => ({
     ...args,
     beforeMutation: async () => {
-      await args.beforeMutation?.();
       const command = await base.readCommand(args.env);
       const kind = command?.environment?.OPENCLAW_SERVICE_KIND?.trim();
       // A profile's node name can also name another profile's legacy Gateway.
@@ -50,6 +54,8 @@ export function resolveNodeService(): GatewayService {
           `${command.sourcePath ?? "The selected service"} is not an OpenClaw node service. Node commands left it unchanged; move the conflicting service before managing this node.`,
         );
       }
+      // The caller's hook may replace files the service runs, so it follows this admission.
+      await args.beforeMutation?.();
     },
   });
   return {

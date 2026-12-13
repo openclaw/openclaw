@@ -1,11 +1,22 @@
 import { createMemo, Errored, For, isPending, Loading, onSettled } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
+import { isComposingKeyboardEvent, recordCompositionEnd } from "../../lib/ime.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { nativeListener } from "../../lib/solid-native-listener.ts";
-import type { PlaceBrowserOptions } from "./place-browser.ts";
+import { PickerSkeleton } from "./picker.tsx";
+import type { PlaceBrowserState } from "./place-browser-state.ts";
 export function PlaceBrowser(props: {
-  params: PlaceBrowserOptions;
+  params: {
+    browser: PlaceBrowserState;
+    id: string;
+    label: string;
+    registerProjectPath: string | null;
+    onBack: () => void;
+    onRegisterProject: (path: string) => void;
+    onClose: () => void;
+    onApplyFolder: (path: string) => void;
+  };
   registeringProject: boolean;
   pathRef?: (node: HTMLInputElement) => void;
 }) {
@@ -22,11 +33,6 @@ export function PlaceBrowser(props: {
       }
     });
   });
-  const loadingStatus = () => (
-    <span class="new-session-page__browser-loading" role="status">
-      {t("common.loading")}
-    </span>
-  );
   const view = createMemo(() => ({
     ...props.params.browser.view(),
     highlighted: props.params.browser.highlightedEntry(),
@@ -48,7 +54,6 @@ export function PlaceBrowser(props: {
         <button
           type="button"
           class="new-session-page__browser-nav"
-          title={t("newSession.browserUp")}
           aria-label={t("newSession.browserUp")}
           ref={nativeListener("click", () => {
             if (props.params.browser.listing?.parent) {
@@ -77,7 +82,11 @@ export function PlaceBrowser(props: {
           value={props.params.browser.draft}
           onInput={(event) => props.params.browser.setDraft(event.currentTarget.value)}
           ref={(node) => props.pathRef?.(node)}
+          onCompositionEnd={recordCompositionEnd}
           onKeyDown={(event) => {
+            if (isComposingKeyboardEvent(event)) {
+              return;
+            }
             switch (event.key) {
               case "ArrowDown":
               case "ArrowUp":
@@ -102,13 +111,9 @@ export function PlaceBrowser(props: {
             }
           }}
         />
-        <Loading fallback={loadingStatus()}>
-          {isPending(listingRead) ? loadingStatus() : undefined}
-        </Loading>
         <button
           type="button"
           class="new-session-page__browser-nav"
-          title={t("common.close")}
           aria-label={t("common.close")}
           ref={nativeListener("click", () => props.params.onClose())}
         >
@@ -137,6 +142,9 @@ export function PlaceBrowser(props: {
         id={`${props.params.id}-list`}
         aria-label={t("newSession.folder")}
       >
+        <Loading fallback={<PickerSkeleton />}>
+          {isPending(listingRead) ? <PickerSkeleton /> : undefined}
+        </Loading>
         {view().empty !== "none" ? (
           <div class="new-session-page__browser-empty">
             {t(

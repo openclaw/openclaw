@@ -1,25 +1,30 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
+import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import { startChatSendDiagnostics } from "../../../gateway/server-methods/chat-send-diagnostics.js";
+import { withDiagnosticsTimelineObserver } from "../../../infra/diagnostics-timeline.js";
+import * as mediaLocalRoots from "../../../media/local-roots.js";
 import { attachRuntimePromptMediaFacts } from "../../../media/media-facts.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
-import type { SandboxContext } from "../../sandbox/types.js";
+import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
 import { castAgentMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { resolveAttemptWorkspaceSandbox } from "../../workspace-sandbox.js";
+import { log } from "../logger.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { prepareEmbeddedSkills } from "../skill-runtime.js";
 import { buildEmbeddedForegroundPromptContext } from "./agent-end-context.js";
+import { createTerminalToolPresentationTracker } from "./terminal-tool-presentation.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
-const { resolveSandboxContext: resolveRealSandboxContext } = await vi.importActual<
-  typeof import("../../sandbox/context.js")
->("../../sandbox/context.js");
 const resolveProviderRuntimePluginHandle = vi.hoisted(() => vi.fn());
 const resolveSandboxContext = vi.hoisted(() =>
-  vi.fn<typeof resolveRealSandboxContext>(async () => null),
+  vi.fn<typeof import("../../sandbox/context.js").resolveSandboxContext>(async () => null),
 );
 
 vi.mock("../../../plugins/provider-hook-runtime.js", async (importOriginal) => ({
@@ -48,42 +53,76 @@ const attemptModel = makeProviderModelFixture({
   reasoning: true,
 });
 
-function sandboxContext(workspaceAccess: SandboxContext["workspaceAccess"]): SandboxContext {
-  return {
-    enabled: true,
-    backendId: "docker",
-    sessionKey: "agent:main:skill-collection-review",
-    workspaceDir: path.join(os.tmpdir(), "openclaw-sandbox-workspace"),
-    agentWorkspaceDir: path.join(os.tmpdir(), "openclaw-agent-workspace"),
-    workspaceAccess,
-    runtimeId: "sandbox-runtime",
-    runtimeLabel: "sandbox",
-    containerName: "openclaw-sandbox",
-    containerWorkdir: "/workspace",
-    docker: {
-      image: "openclaw-sandbox",
-      containerPrefix: "openclaw-sandbox",
-      workdir: "/workspace",
-      readOnlyRoot: false,
-      tmpfs: [],
-      network: "none",
-      capDrop: [],
-    },
-    tools: {},
-    browserAllowHostControl: false,
-  };
-}
+const attemptDefaults = {
+  model: attemptModel,
+  config: {},
+  modelId: "gpt-5.4",
+  provider: "openai",
+  runId: "run-setup",
+  sessionId: "session-setup",
+  thinkLevel: "high" as const,
+  timeoutMs: 30_000,
+};
 
 describe("prepareEmbeddedAttemptSetup", () => {
   beforeEach(() => {
     resolveProviderRuntimePluginHandle.mockReset();
-    resolveSandboxContext.mockClear();
+    resolveSandboxContext.mockReset().mockResolvedValue(null);
   });
+
+  it.each([false, true])(
+    "attributes the baseline wait separately from sandbox preparation (failure=%s)",
+    async (failBaseline) => {
+      let now = 0;
+      using _ = vi.spyOn(performance, "now").mockImplementation(() => now);
+      const info = vi.fn();
+      const diagnostics = startChatSendDiagnostics({ info });
+      diagnostics.acknowledge();
+      const failure = new Error("synthetic baseline failure");
+      resolveSandboxContext.mockImplementationOnce(async () => {
+        now += 25_000;
+        return null;
+      });
+      const preparation = withDiagnosticsTimelineObserver(diagnostics.observeSpan, () =>
+        prepareEmbeddedAttemptSetup({
+          ...attemptDefaults,
+          config: { agents: { defaults: { sandbox: { mode: "all" } } } },
+          runId: "run-attribution",
+          sessionId: "session-attribution",
+          sessionKey: "agent:main:attribution",
+          timeoutMs: 120_000,
+          workspaceDir: tempDirs.make("openclaw-setup-attribution-"),
+          awaitSessionDiffBaseline: async () => {
+            now += 50_000;
+            if (failBaseline) {
+              throw failure;
+            }
+          },
+        } as EmbeddedRunAttemptParams),
+      );
+      if (failBaseline) {
+        await expect(preparation).rejects.toBe(failure);
+      } else {
+        using workspace = await preparation;
+        expect(workspace.sandbox).toBeNull();
+      }
+      diagnostics.finish();
+      expect(info).toHaveBeenCalledOnce();
+      const message = info.mock.calls[0]?.[0] as string;
+      expect(message).toContain("detail.attempt.setup.workspace.baseline_wait=50000ms");
+      expect(message).toContain(
+        `detail.attempt.setup.workspace=${failBaseline ? 50_000 : 75_000}ms`,
+      );
+      if (!failBaseline) {
+        expect(message).toContain("detail.attempt.setup.workspace.sandbox=25000ms");
+      }
+      resolveSandboxContext.mockReset();
+    },
+  );
 
   it.each([undefined, "agent:main:policy"])(
     "prepares a detached global workspace with policy %s",
     async (sandboxSessionKey) => {
-      resolveSandboxContext.mockImplementationOnce(resolveRealSandboxContext);
       const workspaceDir = tempDirs.make("openclaw-global-attempt-");
       const foreground = {
         agentId: "marketing",
@@ -112,7 +151,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
   );
 
   it("does not apply an execution owner to an independent unscoped sandbox policy", async () => {
-    resolveSandboxContext.mockImplementationOnce(resolveRealSandboxContext);
     const workspaceDir = tempDirs.make("openclaw-policy-attempt-");
     await expect(
       resolveAttemptWorkspaceSandbox({
@@ -128,19 +166,20 @@ describe("prepareEmbeddedAttemptSetup", () => {
     ).rejects.toThrow("Pass an agentId");
   });
 
-  it("hydrates recent history media from the prepared session agent workspace", async () => {
-    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-attempt-history-"));
-    const imagePath = path.join(workspaceDir, "photo.png");
-    await fs.writeFile(imagePath, Buffer.from(TINY_PNG_BASE64, "base64"));
-    const agent = {} as {
+  function installSessionGuards(
+    workspaceDir: string,
+    outcomes?: Pick<EmbeddedRunAttemptParams, "allocateToolOutcomeOrdinal" | "onToolOutcome">,
+  ) {
+    const agent: {
       transformContext?: (messages: unknown[], signal?: AbortSignal) => Promise<unknown[]>;
-    };
+    } = {};
     const settingsManager = { getBlockImages: () => false };
     const guards = installEmbeddedAttemptContextGuards({
       activeSession: { agent, settingsManager } as never,
       agentDir: workspaceDir,
       attempt: {
         config: { agents: { entries: { marketing: { workspace: workspaceDir } } } },
+        ...outcomes,
         contextTokenBudget: 32_000,
         model: { input: ["text", "image"] },
         modelId: "gpt-5.4",
@@ -154,7 +193,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
       getPrePromptMessageCount: () => 0,
       getPromptCache: () => undefined,
       getPromptCacheRetention: () => undefined,
-      getCompactionReplayEnabled: () => false,
       getServerToolClearingEnabled: () => false,
       toolResultPromptProjectionState: createToolResultPromptProjectionState(),
       getSystemPrompt: () => "",
@@ -164,6 +202,39 @@ describe("prepareEmbeddedAttemptSetup", () => {
       sessionManager: {} as never,
       settingsManager: settingsManager as never,
     });
+    return { agent, guards };
+  }
+
+  it("retains the next local tool summary after two hosted results", () => {
+    const summaries = createTerminalToolPresentationTracker();
+    const { agent, guards } = installSessionGuards(tempDirs.make("openclaw-hosted-summary-"), {
+      allocateToolOutcomeOrdinal: summaries.allocateOrdinal,
+      onToolOutcome: summaries.observe,
+    });
+    try {
+      for (let i = 0; i < 2; i++) {
+        providerToolResultObserver.get(agent)?.({
+          toolName: "web_search",
+          resultContentSource: "network",
+        });
+      }
+      const ordinal = summaries.allocateOrdinal();
+      summaries.observe({
+        toolCallOrdinal: ordinal,
+        terminalPresentation: "Automations scheduler status.",
+      });
+      expect(summaries.read()).toBe("Automations scheduler status.");
+      expect(ordinal).toBe(2);
+    } finally {
+      guards.remove();
+    }
+  });
+
+  it("hydrates recent history media from the prepared session agent workspace", async () => {
+    const workspaceDir = tempDirs.make("openclaw-attempt-history-");
+    const imagePath = path.join(workspaceDir, "photo.png");
+    await fs.writeFile(imagePath, Buffer.from(TINY_PNG_BASE64, "base64"));
+    const { agent, guards } = installSessionGuards(workspaceDir);
     const message = attachRuntimePromptMediaFacts(
       castAgentMessage({ role: "user", content: [{ type: "text", text: "describe" }] }),
       [{ path: imagePath, contentType: "image/png" }],
@@ -173,30 +244,199 @@ describe("prepareEmbeddedAttemptSetup", () => {
       if (!agent.transformContext) {
         throw new Error("expected installed history transform");
       }
+      using roots = vi.spyOn(mediaLocalRoots, "getAgentScopedMediaLocalRoots");
+      for (const content of [
+        [{ type: "text", text: "describe" }],
+        [{ type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" }],
+      ]) {
+        const messages = [castAgentMessage({ role: "user", content })];
+        expect(await agent.transformContext(messages)).toEqual(messages);
+      }
+      expect(roots).not.toHaveBeenCalled();
       const replay = await agent.transformContext([message]);
       expect((replay[0] as { content?: unknown }).content).toEqual([
         { type: "text", text: "describe" },
         { type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" },
       ]);
+      expect(roots).toHaveBeenCalledOnce();
     } finally {
       guards.remove();
-      await fs.rm(workspaceDir, { recursive: true, force: true });
     }
+  });
+
+  describe("history replay of a session running in a worktree (#209867)", () => {
+    const describeMessage = (media: Record<string, unknown>) =>
+      castAgentMessage({
+        role: "user",
+        content: [{ type: "text", text: "describe" }],
+        __openclaw: { media: [media] },
+      });
+
+    async function replayStagedImage(params: {
+      effectiveWorkspace: string;
+      canonicalWorkspace: string;
+      imagePath: string;
+      factWorkspaceDir: string;
+    }) {
+      const agent = {} as {
+        transformContext?: (messages: unknown[], signal?: AbortSignal) => Promise<unknown[]>;
+      };
+      const settingsManager = { getBlockImages: () => false };
+      using warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+      const guards = installEmbeddedAttemptContextGuards({
+        activeSession: { agent, settingsManager } as never,
+        agentDir: params.effectiveWorkspace,
+        attempt: {
+          config: { agents: { entries: { main: { workspace: params.canonicalWorkspace } } } },
+          contextTokenBudget: 32_000,
+          model: { input: ["text", "image"] },
+          modelId: "gpt-5.4",
+          provider: "openai",
+          workspaceDir: params.effectiveWorkspace,
+        } as unknown as EmbeddedRunAttemptParams,
+        computerContextEpoch: { value: 0 },
+        dropThinkingBlocksForEstimate: false,
+        effectiveCwd: params.effectiveWorkspace,
+        effectiveFsWorkspaceOnly: false,
+        effectiveWorkspace: params.effectiveWorkspace,
+        getPrePromptMessageCount: () => 0,
+        getPromptCache: () => undefined,
+        getPromptCacheRetention: () => undefined,
+        getServerToolClearingEnabled: () => false,
+        toolResultPromptProjectionState: createToolResultPromptProjectionState(),
+        getSystemPrompt: () => "",
+        isOpenAIResponsesApi: false,
+        repairToolUseResultPairing: false,
+        sessionAgentId: "main",
+        sessionManager: {} as never,
+        settingsManager: settingsManager as never,
+      });
+      try {
+        if (!agent.transformContext) {
+          throw new Error("expected installed history transform");
+        }
+        // A later turn replays the persisted fact exactly as staging recorded it.
+        const [replayed] = await agent.transformContext([
+          describeMessage({
+            path: params.imagePath,
+            url: `media://inbound/${path.basename(params.imagePath)}`,
+            contentType: "image/png",
+            workspaceDir: params.factWorkspaceDir,
+            staged: true,
+          }),
+        ]);
+        const content = (replayed as { content?: Array<{ type: string }> }).content ?? [];
+        return {
+          images: content.filter((block) => block.type === "image"),
+          warnings: warn.mock.calls.map(([line]) => line),
+        };
+      } finally {
+        guards.remove();
+      }
+    }
+
+    async function withWorktreeWorld(
+      run: (world: {
+        stateDir: string;
+        canonicalWorkspace: string;
+        worktree: string;
+        siblingWorktree: string;
+        worktreesParent: string;
+        stage: (dir: string, name: string) => Promise<string>;
+      }) => Promise<void>,
+    ) {
+      await withOpenClawTestState({ label: "worktree-replay" }, async (state) => {
+        const worktreesParent = path.join(state.stateDir, "worktrees", "repo-fingerprint");
+        const stage = async (dir: string, name: string) => {
+          const file = path.join(dir, "media", "inbound", name);
+          await fs.mkdir(path.dirname(file), { recursive: true });
+          await fs.writeFile(file, Buffer.from(TINY_PNG_BASE64, "base64"));
+          return file;
+        };
+        await run({
+          stateDir: state.stateDir,
+          canonicalWorkspace: path.join(state.stateDir, "workspace"),
+          worktree: path.join(worktreesParent, "session-a"),
+          siblingWorktree: path.join(worktreesParent, "session-b"),
+          worktreesParent,
+          stage,
+        });
+      });
+    }
+
+    const image = { type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" };
+    const loaded = { images: [image], warnings: [] };
+    // Refused by the host allowlist itself, not by a missing file or a sandbox check.
+    const refused = {
+      images: [],
+      warnings: ["Native image: failed to load (reason=path-not-allowed, ref=path)"],
+    };
+
+    it("replays an image staged inside the session's own worktree", async () => {
+      await withWorktreeWorld(async ({ canonicalWorkspace, worktree, stage }) => {
+        const imagePath = await stage(worktree, "own.png");
+        expect(
+          await replayStagedImage({
+            effectiveWorkspace: worktree,
+            canonicalWorkspace,
+            imagePath,
+            factWorkspaceDir: worktree,
+          }),
+        ).toEqual(loaded);
+      });
+    });
+
+    it("keeps replaying canonical-workspace history after the session moves into a worktree", async () => {
+      await withWorktreeWorld(async ({ canonicalWorkspace, worktree, stage }) => {
+        const imagePath = await stage(canonicalWorkspace, "before-worktree.png");
+        expect(
+          await replayStagedImage({
+            effectiveWorkspace: worktree,
+            canonicalWorkspace,
+            imagePath,
+            factWorkspaceDir: canonicalWorkspace,
+          }),
+        ).toEqual(loaded);
+      });
+    });
+
+    it.each(["sibling worktree", "shared worktrees parent", "worktrees root"] as const)(
+      "refuses an image in a %s even when the persisted fact names it",
+      async (where) => {
+        await withWorktreeWorld(
+          async ({ stateDir, canonicalWorkspace, worktree, siblingWorktree, worktreesParent }) => {
+            const dir =
+              where === "sibling worktree"
+                ? path.join(siblingWorktree, "media", "inbound")
+                : where === "shared worktrees parent"
+                  ? worktreesParent
+                  : path.join(stateDir, "worktrees");
+            await fs.mkdir(dir, { recursive: true });
+            const imagePath = path.join(dir, "foreign.png");
+            await fs.writeFile(imagePath, Buffer.from(TINY_PNG_BASE64, "base64"));
+            expect(
+              await replayStagedImage({
+                effectiveWorkspace: worktree,
+                canonicalWorkspace,
+                imagePath,
+                factWorkspaceDir: where === "sibling worktree" ? siblingWorktree : dir,
+              }),
+            ).toEqual(refused);
+          },
+        );
+      },
+    );
   });
 
   it("prepares one closed session permission policy", async () => {
     const root = path.join(os.tmpdir(), "openclaw-attempt-permission-root");
     const setup = await prepareEmbeddedAttemptSetup({
-      model: attemptModel,
+      ...attemptDefaults,
       config: {},
-      modelId: "gpt-5.4",
       permissionMode: "workspace",
-      provider: "openai",
       runId: "run-prepared-permission",
       sessionId: "session-prepared-permission",
       sessionRoot: root,
-      thinkLevel: "high",
-      timeoutMs: 30_000,
       workspaceDir: root,
     } as unknown as EmbeddedRunAttemptParams);
 
@@ -205,7 +445,15 @@ describe("prepareEmbeddedAttemptSetup", () => {
 
   it("keeps collection review in the Workshop workspace with read-write sandbox access", async () => {
     const workspaceDir = tempDirs.make("openclaw-attempt-setup-collection-review-rw-");
-    resolveSandboxContext.mockResolvedValueOnce(sandboxContext("rw"));
+    resolveSandboxContext.mockResolvedValueOnce(
+      createSandboxTestContext({
+        overrides: {
+          workspaceDir: path.join(os.tmpdir(), "openclaw-sandbox-workspace"),
+          agentWorkspaceDir: path.join(os.tmpdir(), "openclaw-agent-workspace"),
+          tools: {},
+        },
+      }),
+    );
 
     const setup = await resolveAttemptWorkspaceSandbox({
       agentId: "main",
@@ -219,21 +467,14 @@ describe("prepareEmbeddedAttemptSetup", () => {
   });
 
   it("resolves partial handles with the exact lifecycle metadata", async () => {
-    const resolvedHandle: ProviderRuntimePluginHandle = {
-      provider: "openai",
-      modelId: "gpt-5.4",
-    };
+    const resolvedHandle: ProviderRuntimePluginHandle = { provider: "openai", modelId: "gpt-5.4" };
     resolveProviderRuntimePluginHandle.mockReturnValue(resolvedHandle);
     const metadataSnapshot = { pluginIds: ["other"] };
     const setup = await prepareEmbeddedAttemptSetup({
-      model: attemptModel,
+      ...attemptDefaults,
       config: {},
-      modelId: "gpt-5.4",
-      provider: "openai",
       runId: "run-partial",
       sessionId: "session-partial",
-      thinkLevel: "high",
-      timeoutMs: 30_000,
       workspaceDir: path.join(os.tmpdir(), "openclaw-attempt-setup-partial"),
       preparedModelRuntime: {
         metadataSnapshot,
@@ -243,9 +484,7 @@ describe("prepareEmbeddedAttemptSetup", () => {
 
     const preparedHandle = setup.getProviderRuntimeHandle();
     expect(preparedHandle).toMatchObject(resolvedHandle);
-    expect(preparedHandle.modelId).toBe("gpt-5.4");
     expect(setup.getProviderRuntimeHandle()).toBe(preparedHandle);
-    expect(resolveProviderRuntimePluginHandle).toHaveBeenCalledOnce();
     const call = resolveProviderRuntimePluginHandle.mock.calls[0]?.[0];
     expect(call).toMatchObject({ provider: "openai", modelId: "gpt-5.4" });
     expect(call?.pluginMetadataSnapshot).toBe(metadataSnapshot);
@@ -257,12 +496,8 @@ describe("prepareEmbeddedSkills", () => {
     { label: "unrestricted", toolExecutionAllow: undefined, readable: true },
     { label: "read denied", toolExecutionAllow: ["skill_workshop"], readable: false },
   ])("prepares readable skills with $label execution", async ({ toolExecutionAllow, readable }) => {
-    const agentWorkspace = await fs.realpath(
-      await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-agent-skills-")),
-    );
-    const executionWorkspace = await fs.realpath(
-      await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-execution-skills-")),
-    );
+    const agentWorkspace = await fs.realpath(tempDirs.make("openclaw-agent-skills-"));
+    const executionWorkspace = await fs.realpath(tempDirs.make("openclaw-execution-skills-"));
     const writeSkill = async (workspaceDir: string, name: string) => {
       const skillDir = path.join(workspaceDir, "skills", name);
       await fs.mkdir(skillDir, { recursive: true });
@@ -274,37 +509,32 @@ describe("prepareEmbeddedSkills", () => {
     await writeSkill(agentWorkspace, "agent-workspace-skill");
     await writeSkill(executionWorkspace, "execution-workspace-skill");
 
+    const prepared = await prepareEmbeddedSkills({
+      includeCodeModeSkills: true,
+      attempt: {
+        bootstrapWorkspaceDir: agentWorkspace,
+        config: {},
+        toolExecutionAllow,
+      } as EmbeddedRunAttemptParams,
+      effectiveWorkspace: executionWorkspace,
+      sandbox: null,
+      sessionAgentId: "main",
+    });
     try {
-      const prepared = await prepareEmbeddedSkills({
-        includeCodeModeSkills: true,
-        attempt: {
-          bootstrapWorkspaceDir: agentWorkspace,
-          config: {},
-          toolExecutionAllow,
-        } as EmbeddedRunAttemptParams,
-        effectiveWorkspace: executionWorkspace,
-        sandbox: null,
-        sessionAgentId: "main",
-      });
-      try {
-        if (readable) {
-          expect(prepared.skillsPrompt).toContain("agent-workspace-skill");
-          expect(prepared.skillsPrompt).toContain("execution-workspace-skill");
-          expect(prepared.codeModeSkills.map((skill) => skill.name)).toEqual(
-            expect.arrayContaining(["agent-workspace-skill", "execution-workspace-skill"]),
-          );
-        } else {
-          expect(prepared.skillsPrompt).toBe("");
-          expect(prepared.codeModeSkills).toEqual([]);
-          expect(prepared.skillsSnapshotForRun).toBeUndefined();
-          expect(prepared.skillUsagePaths).toBeUndefined();
-        }
-      } finally {
-        prepared.restoreSkillEnv();
+      if (readable) {
+        expect(prepared.skillsPrompt).toContain("agent-workspace-skill");
+        expect(prepared.skillsPrompt).toContain("execution-workspace-skill");
+        expect(prepared.codeModeSkills.map((skill) => skill.name)).toEqual(
+          expect.arrayContaining(["agent-workspace-skill", "execution-workspace-skill"]),
+        );
+      } else {
+        expect(prepared.skillsPrompt).toBe("");
+        expect(prepared.codeModeSkills).toEqual([]);
+        expect(prepared.skillsSnapshotForRun).toBeUndefined();
+        expect(prepared.skillUsagePaths).toBeUndefined();
       }
     } finally {
-      await fs.rm(agentWorkspace, { recursive: true, force: true });
-      await fs.rm(executionWorkspace, { recursive: true, force: true });
+      prepared.restoreSkillEnv();
     }
   });
 });

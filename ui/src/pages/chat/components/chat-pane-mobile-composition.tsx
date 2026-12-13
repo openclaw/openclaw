@@ -16,57 +16,50 @@ import {
   isStaleChunkImportError,
   retryStaleChunkReloadWhenReachable,
 } from "../../../app/stale-chunk-reload.ts";
-import {
-  SHELL_NAV_DRAWER_TOGGLE_EVENT,
-  type ShellNavDrawerToggleDetail,
-} from "../../../components/command-palette-contract.ts";
 import type { SessionPlacementPresentation } from "../../../components/session-placement-move-dialog.tsx";
-import { Icon } from "../../../components/solid/icon.tsx";
 import { LazyViewError } from "../../../components/solid/lazy-view-error.tsx";
 import { closeMenusWithin } from "../../../components/solid/menu.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { isSessionTitlePending } from "../../../lib/session-display.ts";
-import { ContentPresentation } from "../../../lib/solid/presentation.ts";
+import { createMediaQuery } from "../../../lib/reactive/platform.ts";
 import type { MobileHostDestination } from "../chat-mobile-host.ts";
-import { companionClearAction } from "../chat-pane-embedded-view.tsx";
+import { hasOfflineChatDevice, showsChatMachineMenu } from "../chat-pane-placement.ts";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
-import { chatPaneLayoutModel, ChatPaneLayoutHeaderActions } from "./chat-header-panel-actions.tsx";
-import type { HeaderSessionMenuPage } from "./chat-header-session-menu-mobile.tsx";
+import type {
+  HeaderMenuPresentationActions,
+  HeaderSessionMenuMobileHost,
+} from "./chat-header-session-menu-mobile.tsx";
 import { ChatHeaderSessionMenu } from "./chat-header-session-menu.tsx";
-import { ChatMobilePeopleGrid } from "./chat-mobile-people-grid.tsx";
 import type { ChatPaneHeaderProps } from "./chat-pane-header.types.ts";
-import { ChatPaneMobileHeader } from "./chat-pane-mobile-header.tsx";
 import {
-  createChatMachinePresentation,
-  type ChatPanePlacementProps,
-} from "./chat-pane-placement.tsx";
-import type { HeaderMenuSessionAction } from "./chat-quick-action.tsx";
-import { createChatSessionSharingMobileAdapter } from "./chat-session-sharing-mobile-adapter.tsx";
-import "./chat-pane-mobile-composition.css";
-import { ChatSessionSharingOptions } from "./chat-session-sharing-options.tsx";
+  ChatPaneMobileChrome,
+  type MobileHeaderSlots,
+} from "./chat-pane-mobile-chrome.runtime.tsx";
+import type { ChatPanePlacementProps } from "./chat-pane-placement.tsx";
+import { canManageChatSessionSharing } from "./chat-session-sharing-shared.tsx";
+// The route retains its sharing stylesheet while optional People content loads separately.
+import "../../../styles/chat/sharing-mobile.css";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
 /** Composition only: destinations and resources remain owned by the pane's native host. */
 export function ChatPaneMobileComposition(props: {
   header: ChatPaneHeaderProps;
-  project?: Element;
-  details: Component<{ placement: ChatPanePlacementProps; onOpenMachine: () => void }>;
-  notice: Element;
-  fallback: (
+  details: Component<{ placement?: ChatPanePlacementProps; onOpenMachine: () => void }>;
+  renderHeader: (
     sessionMenu: Element,
     machineName: () => string | undefined,
     details: Element,
+    slots: MobileHeaderSlots,
   ) => Element;
 }) {
   let disposed = false;
   // The destination's first visit mounts its content under this retained header owner.
   const retainPage = (render: () => Element) => {
     const opened = createMemo<boolean>(
-      (previous) => previous === true || host()?.destination.page?.render === page,
+      (previous) => previous === true || activePageRender() === page,
     );
     const content = (
       <Show when={opened()}>
@@ -114,8 +107,8 @@ export function ChatPaneMobileComposition(props: {
     }
     return page;
   };
-  const ChatMobilePeopleBody = lazy(() => import("./chat-mobile-people.tsx"), {
-    export: "ChatMobilePeopleBody",
+  const ChatPaneMobilePeople = lazy(() => import("./chat-mobile-people.tsx"), {
+    export: "ChatPaneMobilePeople",
   });
   const ChatMachine = lazy(() => import("./chat-machine.tsx"), { export: "ChatMachine" });
   const ChatSessionSharingMobile = lazy(() => import("./chat-session-sharing-mobile.tsx"), {
@@ -125,7 +118,9 @@ export function ChatPaneMobileComposition(props: {
     export: "ChatSessionAccessMobile",
   });
   const host = () => props.header.detailsControl?.mobileHost;
+  const activePageRender = createMemo(() => host()?.destination.page?.render);
   const mobile = () => Boolean(props.header.mergedChrome && host());
+  const compactActions = createMediaQuery("(max-width: 349px)");
   const panePresented = usePanePresentation(() => props.header.presented);
   const presented = () => mobile() && panePresented();
   let chromeRoot: HTMLDivElement | undefined;
@@ -159,9 +154,11 @@ export function ChatPaneMobileComposition(props: {
   const Details = dynamic(() => props.details);
   // The component identity and its DOM stay retained across mobile and desktop placement.
   const details = (
-    <Details placement={placement} onOpenMachine={() => host()?.navigate(machinePage)} />
+    <Details
+      placement={showsChatMachineMenu(placement.session) ? placement : undefined}
+      onOpenMachine={() => host()?.navigate(machinePage)}
+    />
   );
-  const machine = createChatMachinePresentation(placement);
   let actionsMenu: HTMLElementTagNameMap["openclaw-chat-header-session-menu"] | undefined;
   const registerActionsMenu = (element: NonNullable<typeof actionsMenu>) => {
     actionsMenu = element;
@@ -173,94 +170,60 @@ export function ChatPaneMobileComposition(props: {
   };
   const actionSource = () => actionsMenu?.readTrigger();
   const peopleId = () => `${props.header.paneId}-mobile-people`;
-  const labels = {
-    get people() {
-      return t("chat.sessionHeader.people");
-    },
-    get viewingNow() {
-      return t("activityFeed.viewingNow");
-    },
-    get creator() {
-      return t("chat.sessionSharing.creator");
-    },
-    get owner() {
-      return t("chat.sessionSharing.owner");
-    },
-    get participants() {
-      return t("chat.sessionHeader.peopleParticipants");
-    },
-    get mention() {
-      return t("chat.sessionHeader.mention");
-    },
-    mentionPerson: (name: string) => t("chat.sessionHeader.mentionPerson", { name }),
-    morePeople: (count: number) => t("chat.sessionHeader.morePeople", { count: String(count) }),
+  const sharingAvailable = () => {
+    const session = sharing()?.session;
+    return Boolean(session && canManageChatSessionSharing(session));
   };
-  const adapter = createChatSessionSharingMobileAdapter(sharing, {
-    onOpenSharing: () => host()?.navigate(sharingPage, actionSource()),
-    onOpenAccess: () => host()?.navigate(accessPage),
-    onApplied: () => host()?.navigate(sharingPage),
-    accessTarget: () =>
-      presented() && host()?.open && !host()?.suspended && host()?.destination === accessPage
-        ? accessPage
-        : undefined,
-  });
+  const openSharing = () => {
+    const current = sharing();
+    if (!sharingAvailable() || current?.openDisabledReason) {
+      return;
+    }
+    current?.onOpen();
+    const target = host();
+    target?.navigate(
+      sharingPage,
+      target.open && target.destination === people ? undefined : actionSource(),
+    );
+  };
+  const createAdapter = createMemo(
+    async () => {
+      const { createChatSessionSharingMobileAdapter } =
+        await import("./chat-session-sharing-mobile-adapter.ts");
+      return createChatSessionSharingMobileAdapter;
+    },
+    { lazy: true },
+  );
+  // Retained destination content keeps this presentation alive after its first use.
+  const adapter = createMemo(
+    () => {
+      return createAdapter()(sharing, {
+        onOpenSharing: openSharing,
+        onOpenAccess: () => host()?.navigate(accessPage),
+        onApplied: () => host()?.navigate(sharingPage),
+        accessTarget: () =>
+          presented() && host()?.open && !host()?.suspended && host()?.destination === accessPage
+            ? accessPage
+            : undefined,
+      });
+    },
+    { lazy: true },
+  );
   const people: MobileHostDestination = {
     area: "details",
     backTo: { area: "details" },
     page: {
       key: "people",
       get title() {
-        return labels.people;
+        return t("chat.sessionHeader.people");
       },
       render: retainPage(() => (
-        <div id={peopleId()}>
-          <Show when={props.header.mobilePeopleMentions?.status === "loading"}>
-            <PanelLoadingSkeleton variant="file-list" label={t("common.loading")} compact />
-          </Show>
-          <Show
-            when={
-              props.header.mobilePeopleMentions?.status === "error" ||
-              props.header.mobilePeopleMentions?.status === "unavailable" ||
-              props.header.mobilePeopleMentions?.status === "insert-rejected"
-            }
-          >
-            <p role="alert">
-              {props.header.mobilePeopleMentions?.status === "insert-rejected"
-                ? t("chat.sessionHeader.mentionRejected")
-                : (props.header.mobilePeopleMentions?.error ?? t("chat.mentions.unavailable"))}
-              <button
-                type="button"
-                class="btn btn--ghost"
-                onClick={() => void props.header.mobilePeopleMentions?.request()}
-              >
-                {t("common.retry")}
-              </button>
-            </p>
-          </Show>
-          <Show when={props.header.mobilePeopleMentions?.truncated}>
-            <p role="status">{t("chat.sessionHeader.mentionsTruncated")}</p>
-          </Show>
-          <Show when={props.header.mobilePeople}>
-            {(data) => (
-              <ChatMobilePeopleBody
-                people={data()}
-                labels={labels}
-                onMention={(person) => {
-                  if (props.header.mobilePeopleMentions?.insert(person.profileId)) {
-                    // Native close restores its source synchronously; the queued
-                    // composer focus runs afterwards. Do not add another focus task.
-                    host()?.close();
-                  }
-                }}
-                sharingOptions={
-                  <Show when={adapter.available}>
-                    <ChatSessionSharingOptions {...adapter.options} />
-                  </Show>
-                }
-              />
-            )}
-          </Show>
-        </div>
+        <ChatPaneMobilePeople
+          header={props.header}
+          controls={peopleId()}
+          onClose={() => host()?.close()}
+          onOpenSharing={openSharing}
+        />
       )),
     },
   };
@@ -278,7 +241,7 @@ export function ChatPaneMobileComposition(props: {
       get title() {
         return t("chat.sessionSharing.sharingOptions");
       },
-      render: retainPage(() => <ChatSessionSharingMobile {...adapter.sharing} />),
+      render: retainPage(() => <ChatSessionSharingMobile {...adapter().sharing} />),
     },
   };
   const accessPage: MobileHostDestination = {
@@ -289,7 +252,7 @@ export function ChatPaneMobileComposition(props: {
       get title() {
         return t("chat.sessionSharing.sessionAccess");
       },
-      render: retainPage(() => <ChatSessionAccessMobile {...adapter.access} />),
+      render: retainPage(() => <ChatSessionAccessMobile {...adapter().access} />),
     },
   };
   const machinePage: MobileHostDestination = {
@@ -376,93 +339,30 @@ export function ChatPaneMobileComposition(props: {
     disposed = true;
     moveRequest()?.cancel();
   });
-  const layoutProps = merge(
-    () => props.header,
-    () => ({ mobile: props.header.mergedChrome }),
-  );
-  const layoutModel = createMemo(() => chatPaneLayoutModel(layoutProps));
-  const layoutActions = () => layoutModel().allActions;
-  // Desktop View keeps only session-pane closure; panel controls belong to their frames.
-  const desktopViewActions = () =>
-    layoutModel().actions.filter((action) => action.id === "close-pane");
-  const desktopSessionActions = (): HeaderMenuSessionAction[] => [
-    ...(props.header.sessionMenuAction?.sessionActions ?? []),
-    ...(!props.header.mergedChrome
-      ? layoutModel().actions.flatMap((action) =>
-          action.id === "open-split-view" && action.kind !== "status" ? [action] : [],
-        )
-      : []),
-  ];
-  const clearSideChat = createMemo(() => {
-    const model = layoutModel();
-    const source = model.sideHeaderActionView ?? model.mainHeaderActionView;
-    return source ? companionClearAction(source) : undefined;
-  });
-  const nativeActions = createMemo((): HeaderMenuSessionAction[] => [
-    ...(clearSideChat() ? [clearSideChat()!] : []),
-    ...(props.header.runAction
-      ? [
-          {
-            id: "stop-running-subagent",
-            label: t("chat.runControls.stopGenerating"),
-            icon: "stop" as const,
-            onActivate: () => props.header.runAction?.onAbort(),
-          },
-        ]
-      : []),
-    ...(props.header.sessionMenuAction?.sessionActions ?? []),
-    ...(machine()?.showPlacementMenu
-      ? [
-          {
-            id: "header-machine",
-            label: t("sessionsView.placementFactMachine"),
-            icon: "monitor" as const,
-            onActivate: () => host()?.navigate(machinePage, actionSource()),
-          },
-        ]
-      : []),
-    ...(props.header.agent
-      ? [
-          {
-            id: "header-agent-settings",
-            label: t("agentChip.namedSettings", { name: props.header.agent.name }),
-            icon: "settings" as const,
-            onActivate: () => {
-              if (props.header.agent) {
-                props.header.onOpenAgentSettings?.(props.header.agent.id);
-              }
-            },
-          },
-        ]
-      : []),
-    ...(adapter.available && (!props.header.mobilePeople?.header.length || incognito())
-      ? [
-          {
-            id: "header-sharing",
-            label: t("chat.sessionSharing.sharingOptions"),
-            icon: "users" as const,
-            onActivate: () => {
-              adapter.options.onOpen();
-            },
-          },
-        ]
-      : []),
-  ]);
-  const adaptMenuPage = (page: HeaderSessionMenuPage): MobileHostDestination => ({
-    area: "details",
-    transient: true,
-    page,
-    backTo: page.backTo
-      ? adaptMenuPage(page.backTo)
-      : page.key === "session-advanced"
-        ? { area: "details" }
+  const readPresentationActions = (): HeaderMenuPresentationActions => {
+    if (!mobile()) {
+      return { kind: "desktop", header: props.header };
+    }
+    return {
+      kind: "mobile",
+      header: props.header,
+      compact: compactActions(),
+      commands: sessionCommandsAvailable(),
+      trigger: actionSource,
+      panels: () => host()?.reveal(actionSource()),
+      machine: showsChatMachineMenu(placement.session)
+        ? () => host()?.navigate(machinePage, actionSource())
         : undefined,
-  });
-  const menuHost = {
-    open: (page: HeaderSessionMenuPage, source: HTMLElement) =>
-      host()?.navigate(adaptMenuPage(page), source),
+      sharing:
+        sharingAvailable() && (!props.header.mobilePeople?.header.length || incognito())
+          ? openSharing
+          : undefined,
+    };
+  };
+  const menuHost: HeaderSessionMenuMobileHost = {
+    open: (destination, source) => host()?.navigate(destination, source),
     close: () => host()?.close(),
-    isCurrent: (page: HeaderSessionMenuPage) => {
+    isCurrent: (page) => {
       const current = host();
       return Boolean(
         presented() && current?.open && !current.suspended && current.destination.page === page,
@@ -474,168 +374,92 @@ export function ChatPaneMobileComposition(props: {
   );
   // One native menu also serves desktop/native-command callers. Its page roots
   // outlive the placement of the trigger in either header.
+  const sessionCommandsAvailable = () =>
+    !mobile() ||
+    !props.header.gatewayStatus?.kind ||
+    props.header.gatewayStatus.kind === "connected";
+  // Keep the trigger mounted as metadata arrives or the connection changes so keyboard focus survives.
+  const sessionMenuAction = () =>
+    sessionCommandsAvailable() ? props.header.sessionMenuAction : undefined;
   const sessionMenu = (
     <Show
       when={
-        (mobile()
-          ? !props.header.gatewayStatus?.kind || props.header.gatewayStatus.kind === "connected"
-          : props.header.gatewayStatus?.kind !== "offline" &&
-            props.header.gatewayStatus?.kind !== "reconnecting") &&
-        (props.header.sessionMenuAction ||
-          (!mobile() &&
-            !props.header.actionsDisabled &&
-            (desktopSessionActions().length > 0 || desktopViewActions().length > 0)))
+        mobile() ||
+        props.header.sessionMenuAction ||
+        (!props.header.actionsDisabled &&
+          (props.header.onClosePane ||
+            (!props.header.mergedChrome && props.header.onOpenSplitView)))
       }
     >
       <span>
-        <Show
-          when={props.header.sessionMenuAction}
-          fallback={
-            <ChatHeaderSessionMenu
-              ref={elementRef(registerActionsMenu)}
-              paneTitle={props.header.title}
-              mobile={false}
-              sessionActions={desktopSessionActions()}
-              viewActions={desktopViewActions()}
-            />
-          }
-        >
-          {(menu) => (
-            <ChatHeaderSessionMenu
-              ref={elementRef(registerActionsMenu)}
-              {...menu()}
-              sessionActions={mobile() ? nativeActions() : desktopSessionActions()}
-              viewActions={mobile() ? layoutActions() : desktopViewActions()}
-              viewContent={
-                mobile() ? (
-                  <ChatPaneLayoutHeaderActions
-                    model={layoutModel()}
-                    omitMain={props.header.panelActionDestinations?.main}
-                    omitSide={props.header.panelActionDestinations?.side}
-                  />
-                ) : undefined
-              }
-              onAction={(action) => {
-                // Session keys can repeat across panes; retain the originating pane identity.
-                if (mobile() && action.kind === "move-session") {
-                  openMove();
-                } else if (
-                  !mobile() &&
-                  action.kind === "split-right" &&
-                  props.header.onSplitRight
-                ) {
-                  props.header.onSplitRight(props.header.paneId);
-                } else if (!mobile() && action.kind === "split-below" && props.header.onSplitDown) {
-                  props.header.onSplitDown(props.header.paneId);
-                } else {
-                  menu().onAction(action);
-                }
-              }}
-              mobile={mobile() || menu().mobile}
-              mobileHost={mobile() ? menuHost : undefined}
-              mobilePageOpen={actionsPageOpen()}
-            />
-          )}
-        </Show>
+        <ChatHeaderSessionMenu
+          ref={elementRef(registerActionsMenu)}
+          {...sessionMenuAction()}
+          paneTitle={sessionMenuAction() ? undefined : props.header.title}
+          readPresentationActions={readPresentationActions}
+          onAction={(action) => {
+            // Session keys can repeat across panes; retain the originating pane identity.
+            if (mobile() && action.kind === "move-session") {
+              openMove();
+            } else if (!mobile() && action.kind === "split-right" && props.header.onSplitRight) {
+              props.header.onSplitRight(props.header.paneId);
+            } else if (!mobile() && action.kind === "split-below" && props.header.onSplitDown) {
+              props.header.onSplitDown(props.header.paneId);
+            } else {
+              const handler = sessionMenuAction()?.onAction;
+              return handler ? handler(action) : false;
+            }
+          }}
+          mobile={mobile() || sessionMenuAction()?.mobile}
+          mobileHost={mobile() ? menuHost : undefined}
+          mobilePageOpen={actionsPageOpen()}
+        />
       </span>
     </Show>
   );
+  // The first mobile frame needs this header’s height and focus targets.
   // The host retains page JSX across viewport changes. Keep its owner (including
   // the native session menu's page roots) mounted while its chrome is parked.
   const chrome = (
-    <ContentPresentation value={presented}>
-      <div
-        ref={(element) => {
-          chromeRoot = element;
-        }}
-        hidden={!mobile()}
-        inert={!presented()}
-        aria-hidden={mobile() ? undefined : "true"}
-        style={{ display: mobile() ? "contents" : "none" }}
-      >
-        <ChatPaneMobileHeader
-          active={mobile()}
-          onHeaderRef={props.header.onHeaderRef}
-          title={props.header.title}
-          titlePending={
-            props.header.titlePending ??
-            (!props.header.catalog &&
-              isSessionTitlePending(props.header.session?.key ?? "", props.header.session))
-          }
-          project={props.project}
-          publicAccess={props.header.publicAccessIndicator}
-          incognito={incognito()}
-          navDrawerOpen={props.header.navDrawerOpen ?? false}
-          onToggleNavigation={(source) =>
-            window.dispatchEvent(
-              new CustomEvent<ShellNavDrawerToggleDetail>(SHELL_NAV_DRAWER_TOGGLE_EVENT, {
-                detail: { trigger: source },
-              }),
-            )
-          }
-          onOpenDetails={(source) => props.header.onOpenDetails?.(source)}
-          onOpenPanels={(source) => host()?.reveal(source)}
-          panelsOpen={Boolean(host()?.open && !host()?.suspended)}
-          navigationIcon={<Icon name="sessionMenu" />}
-          panelsIcon={<Icon name="sessionPanels" />}
-          onOpenDashboard={props.header.onOpenDashboard}
-          notice={
-            props.header.gatewayStatus?.kind && props.header.gatewayStatus.kind !== "connected"
-              ? {
-                  kind: "gateway",
-                  status: props.header.gatewayStatus.kind,
-                  onRetry: props.header.gatewayStatus.onRetry,
-                }
-              : machine()?.deviceOffline && machineName()
-                ? {
-                    kind: "device-offline",
-                    deviceName: machineName()!,
-                    onOpenMachine: (source) => host()?.navigate(machinePage, source),
-                  }
-                : undefined
-          }
-          people={
-            <Show when={!incognito() && props.header.mobilePeople?.header.length}>
-              <ChatMobilePeopleGrid
-                people={props.header.mobilePeople!}
-                label={labels.people}
-                morePeople={labels.morePeople}
-                controls={peopleId()}
-                expanded={Boolean(
-                  host()?.open && !host()?.suspended && host()?.destination === people,
-                )}
-                onOpen={(source) => {
-                  const current = host();
-                  if (!current) {
-                    return;
-                  }
-                  // Set native expansion before revealing the destination, in the same synchronous intent.
-                  // A closed host has no visible dock to reserve behind the expanded page.
-                  if (current.mode !== "expanded") {
-                    const shell = current.detailsMount?.closest<HTMLElement>(".chat-mobile-host");
-                    current.toggleExpanded(
-                      current.open && !current.suspended
-                        ? (shell?.getBoundingClientRect().height ?? 0)
-                        : 0,
-                    );
-                  }
-                  current.navigate(people, source);
-                }}
-              />
-            </Show>
-          }
-          actions={<Show when={mobile()}>{sessionMenu}</Show>}
-        />
-        <Show when={mobile()}>{details}</Show>
-        <Show when={mobile()}>{props.notice}</Show>
-      </div>
-    </ContentPresentation>
+    <ChatPaneMobileChrome
+      header={props.header}
+      render={(slots) => props.renderHeader(sessionMenu, machineName, details, slots)}
+      mobile={mobile()}
+      presented={presented()}
+      incognito={incognito()}
+      compactActions={compactActions()}
+      deviceOffline={hasOfflineChatDevice(placement.session)}
+      machineName={machineName()}
+      peopleControls={peopleId()}
+      peopleLabel={t("chat.sessionHeader.people")}
+      morePeople={(count) => t("chat.sessionHeader.morePeople", { count: String(count) })}
+      peopleExpanded={Boolean(host()?.open && !host()?.suspended && host()?.destination === people)}
+      onChromeRef={(element) => {
+        chromeRoot = element;
+      }}
+      onOpenMachine={(source) => host()?.navigate(machinePage, source)}
+      onOpenPeople={(source) => {
+        const current = host();
+        if (!current) {
+          return;
+        }
+        // Set native expansion before revealing the destination, in the same synchronous intent.
+        // A closed host has no visible dock to reserve behind the expanded page.
+        if (current.mode !== "expanded") {
+          const shell = current.detailsMount?.closest<HTMLElement>(".chat-mobile-host");
+          current.toggleExpanded(
+            current.open && !current.suspended ? (shell?.getBoundingClientRect().height ?? 0) : 0,
+          );
+        }
+        current.navigate(people, source);
+      }}
+    />
   );
   return (
     <>
-      <Show when={!presented()}>
-        {(_parked) => {
-          onSettled(() => {
+      <Show when={panePresented() ? (mobile() ? "phone" : "desktop") : "parked"} keyed>
+        {(_surface) => {
+          onSettled(() => () => {
             if (chromeRoot) {
               closeMenusWithin(chromeRoot);
             }
@@ -656,7 +480,6 @@ export function ChatPaneMobileComposition(props: {
         }}
       </Show>
       {chrome}
-      <Show when={!mobile()}>{props.fallback(sessionMenu, machineName, details)}</Show>
     </>
   );
 }

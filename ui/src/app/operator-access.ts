@@ -1,6 +1,10 @@
 import { roleScopesAllow } from "../../../src/shared/operator-scope-compat.js";
 import type { GatewaySessionRow } from "../api/types.ts";
-import { canCallGatewayMethod, canPresentGatewayMethod } from "../lib/gateway-methods.ts";
+import {
+  canCallGatewayMethod,
+  canPresentGatewayMethod,
+  isGatewayMethodAdvertised,
+} from "../lib/gateway-methods.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
 
 type OperatorAuth = {
@@ -8,17 +12,15 @@ type OperatorAuth = {
   scopes?: readonly string[];
   sessionCap?: NonNullable<ApplicationGatewaySnapshot["hello"]>["auth"]["sessionCap"];
 } | null;
-type OperatorScope =
-  | "operator.read"
-  | "operator.sessions.read"
-  | "operator.write"
-  | "operator.admin"
-  | "operator.pairing"
-  | "operator.approvals";
-
 function hasOperatorScope(
   auth: OperatorAuth,
-  requestedScope: OperatorScope,
+  requestedScope:
+    | "operator.read"
+    | "operator.sessions.read"
+    | "operator.write"
+    | "operator.admin"
+    | "operator.pairing"
+    | "operator.approvals",
   missingAuthHasAccess: boolean,
 ): boolean {
   if (!auth) {
@@ -69,6 +71,8 @@ export function hasOperatorApprovalsAccess(auth: OperatorAuth): boolean {
   return hasOperatorScope(auth, "operator.approvals", false);
 }
 
+export { isRestrictedSessionGuest } from "../../../src/shared/operator-scope-compat.js";
+
 export function hasOperatorSelfReadAccess(auth: OperatorAuth): boolean {
   return hasOperatorReadAccess(auth) || hasOperatorScope(auth, "operator.sessions.read", true);
 }
@@ -106,4 +110,32 @@ export function canReactToSession(
   return visibility === "shared"
     ? cap !== "view" && cap !== "suggest"
     : visibility === "suggest" && cap !== "view";
+}
+
+/** Recipient-local invitation evidence; creator/admin controls remain unchanged. */
+export function invitedSessionAccess(
+  session: Pick<GatewaySessionRow, "sharingRole" | "invitedAccess"> | undefined,
+) {
+  return session?.sharingRole === "member" || session?.sharingRole === "viewer"
+    ? session.invitedAccess
+    : undefined;
+}
+
+export function canSuggestInSession(
+  snapshot: Pick<ApplicationGatewaySnapshot, "hello">,
+  session: Pick<GatewaySessionRow, "sharingRole" | "visibility" | "invitedAccess"> | undefined,
+  options: { multiIdentity: boolean; archived: boolean },
+) {
+  const invitation = invitedSessionAccess(session);
+  return (
+    !options.archived &&
+    (invitation !== undefined
+      ? invitation === "suggest"
+      : options.multiIdentity &&
+        hasOperatorWriteAccess(snapshot.hello?.auth ?? null) &&
+        session?.visibility === "suggest" &&
+        session.sharingRole === "viewer") &&
+    isGatewayMethodAdvertised(snapshot, "session.suggestions.add") === true &&
+    isGatewayMethodAdvertised(snapshot, "session.suggestions.list") === true
+  );
 }

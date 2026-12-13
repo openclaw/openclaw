@@ -11,6 +11,7 @@ import {
   completeEmbeddedAttemptResult,
   type EmbeddedRunAttemptWithReceiptEvidence,
 } from "./attempt-result.js";
+import { createSettledStreamResult } from "./attempt-stream.test-helpers.js";
 import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 import { createEmbeddedRunLaneController } from "./lane-controller.js";
 import type { prepareTerminalWithSettledTurnFinalization } from "./settled-turn-finalization.js";
@@ -117,7 +118,7 @@ export function createSettledFinalizationTestInput(
       resolvedToolResultFormat: "markdown",
     },
     finalization: {
-      preparedAttempt: { ...runParams },
+      preparedAttempt: { ...runParams, thinkLevel: "off" },
       harness: {
         id: "test-harness",
         label: "Test harness",
@@ -141,22 +142,13 @@ export function projectSettledProviderFailureAttempt(
     throw new Error("Missing failed assistant");
   }
   const transcript = { sessionIdUsed: base.sessionIdUsed, messagesSnapshot: base.messagesSnapshot };
-  const settled: Parameters<typeof completeEmbeddedAttemptResult>[1] = {
-    promptError: null,
-    promptErrorSource: null,
-    timedOutDuringCompaction: false,
-    compactionOccurredThisAttempt: false,
+  const settled: Parameters<typeof completeEmbeddedAttemptResult>[1] = createSettledStreamResult({
     ...transcript,
     lastAssistant: assistant,
     currentAttemptAssistant: assistant,
     currentAttemptCompletedAssistant: assistant,
-    successfulNestedToolNames: [],
-    attemptUsage: undefined,
-    lastCallUsage: undefined,
-    promptCache: undefined,
-  };
+  });
   const prompt: Parameters<typeof completeEmbeddedAttemptResult>[2] = {
-    preflightRecovery: undefined,
     contextBudgetStatus: undefined,
     yieldAborted: false,
     ...transcript,
@@ -184,7 +176,6 @@ export function projectSettledProviderFailureAttempt(
     getMessagingToolSourceReplyPayloads: () => [],
     getSourceReplyDelivered: () => undefined,
     getSourceReplyDeliveryState: () => undefined,
-    endsWithSourceProgress: () => false,
     getPendingToolMediaReply: () => undefined,
     getToolAutoDeliveryMediaUrls: () => [],
     getReplayState: () => ({ replayInvalid: false, hadPotentialSideEffects: true }),
@@ -212,6 +203,7 @@ export function projectSettledProviderFailureAttempt(
       bootstrap: { bootstrapPromptWarning: {} },
       systemPrompt: {},
       sessionRuntime: {
+        transport: { effectiveExtraParams: {} },
         agentSession: {
           clientToolCallSlots: [],
           hasDeliveredSourceReply: () => false,
@@ -220,7 +212,7 @@ export function projectSettledProviderFailureAttempt(
         state: {},
       },
     },
-    preparedStreamRuntime: { stream: { subscription } },
+    preparedStreamRuntime: { stream: { subscription, getFinalPresentation: () => undefined } },
   };
   return completeEmbeddedAttemptResult(input as never, settled, prompt);
 }

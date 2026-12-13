@@ -13,6 +13,7 @@ import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook
 import { applyExtraParamsToAgent } from "./embedded-agent-runner/extra-params.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import type { StreamFn } from "./runtime/index.js";
+import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const requests = vi.hoisted(() => [] as unknown[]);
 vi.mock("openai", () => ({
@@ -26,18 +27,14 @@ vi.mock("openai", () => ({
   },
 }));
 
-const model: Model<"openai-responses"> = {
+const model: Model<"openai-responses"> = makeProviderModelFixture({
   id: "speed-fixture",
   name: "Speed fixture",
   provider: "openai",
   api: "openai-responses",
   baseUrl: "https://api.openai.com/v1",
-  reasoning: false,
-  input: ["text"],
   contextWindow: 1_050_000,
-  maxTokens: 4096,
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-};
+});
 
 const selections = [
   [false, "default"],
@@ -96,19 +93,14 @@ async function captureRequest(
   return requests.at(-1);
 }
 
-async function checkSpeeds(cfg: OpenClawConfig, inherited?: string, key?: string, compact = false) {
+async function checkSpeeds(cfg: OpenClawConfig, inherited?: string, key?: string) {
   for (const [mode, tier] of [[undefined, inherited], ...selections] as const) {
     if (tier === undefined) {
       continue;
     }
     const override = key ? { [key]: mode } : undefined;
     const payload = await captureRequest(cfg, key ? true : mode, override);
-    const threshold = tier === "ultrafast" ? 260_000 : 735_000;
-    const compaction = { type: "compaction", compact_threshold: threshold };
-    expect(payload).toMatchObject({
-      service_tier: tier,
-      ...(compact ? { context_management: [compaction] } : {}),
-    });
+    expect(payload).toMatchObject({ service_tier: tier });
   }
 }
 
@@ -121,7 +113,7 @@ describe("fast-mode request assembly", () => {
           params: { [key === "serviceTier" ? "service_tier" : "serviceTier"]: "priority" },
           models: models({ [key]: tier }),
         });
-        await checkSpeeds(cfg, tier, undefined, true);
+        await checkSpeeds(cfg, tier);
       }
     },
   );

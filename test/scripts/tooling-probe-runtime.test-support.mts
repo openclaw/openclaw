@@ -18,6 +18,12 @@ export const toolingProbeRuntimeEntrypoints = {
     sourceExtension: ".mts",
     distWorkerPath: "scripts/lib/build-identity.js",
   },
+  ciFailedTests: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "../../scripts/ci-failed-tests",
+    sourceExtension: ".mts",
+    distWorkerPath: "legacy-finalizer/scripts/ci-failed-tests.js",
+  },
   ciRefitTestTimings: {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "../../scripts/ci-refit-test-timings",

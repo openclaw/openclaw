@@ -3,8 +3,10 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { commandResult } from "../agents/github-identity.test-support.js";
 import { parseRemoteWorkspaceManifestEnvelope } from "../gateway/worker-environments/workspace-hash-memo.js";
-import { parseWorkerWorkspaceManifest } from "../gateway/worker-environments/workspace-manifest.js";
+import { useAgedWorkspaceHashClock } from "../gateway/worker-environments/workspace-hash-memo.test-support.js";
+import { computeWorkspaceManifest } from "../gateway/worker-environments/workspace-manifest-worker.js";
 import { REMOTE_WORKSPACE_MANIFEST_JS } from "../gateway/worker-environments/workspace-sync-scripts.js";
 import * as gitExec from "../infra/git-exec.js";
 import * as exec from "../process/exec.js";
@@ -18,16 +20,16 @@ import {
   manifestFixture,
   writeManifest,
 } from "./node-worker-transfer-client.fixture.test-support.js";
-import {
-  captureManifest,
-  nodeWorkspaceManifestCapture,
-  runNodeWorkspaceManifestCapture,
-} from "./node-worker-workspace-commands.js";
+import { captureManifest, readWorkspaceManifest } from "./node-worker-workspace-commands.js";
 import { NodeWorkerWorkspaceRuntime } from "./node-worker-workspace.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+useAgedWorkspaceHashClock();
 const command = ["node", "-e", REMOTE_WORKSPACE_MANIFEST_JS];
 afterEach(() => vi.restoreAllMocks());
+
+const rejectChild = () =>
+  vi.spyOn(exec, "runCommandWithTimeout").mockRejectedValue(new Error("unexpected child"));
 
 async function fixture() {
   const home = tempDirs.make("node-manifest-capture-");
@@ -47,17 +49,22 @@ async function fixture() {
   });
   await fs.mkdir(workspaceDir, { recursive: true });
   const argv = (args = ["", "all", "memo-v1"]) => [...command, workspaceDir, ...args];
+  const capture = (args?: string[], signal?: AbortSignal, input = args ? undefined : "[]") =>
+    runtime.exec(
+      parseNodeWorkerWorkspaceExecInput(JSON.stringify({ ...identity, argv: argv(args), input })),
+      signal,
+    );
   return {
     home,
     runtime,
     identity,
-    argv: argv(),
     workspaceDir,
-    capture: (args?: string[], signal?: AbortSignal) =>
-      runtime.exec(
-        { ...identity, argv: argv(args), ...(args === undefined ? { input: "[]" } : {}) },
-        signal,
-      ),
+    capture,
+    manifest: async (memo = "[]") => {
+      const result = await capture(undefined, undefined, memo);
+      expect(result).toMatchObject({ code: 0, termination: "exit", workspaceDir });
+      return parseRemoteWorkspaceManifestEnvelope(result.stdout);
+    },
     runStandalone: (args = ["", "all"], homeDir = home) =>
       exec.runCommandWithTimeout([process.execPath, ...argv(args).slice(1)], {
         baseEnv: { ...process.env, HOME: homeDir },
@@ -67,20 +74,60 @@ async function fixture() {
 }
 
 describe("resident node manifest capture", () => {
-  it("captures, memoizes, and detects small edits through parsed workspace exec without spawning", async () => {
-    const { runtime, identity, workspaceDir, argv } = await fixture();
-    const spawn = vi
-      .spyOn(exec, "runCommandWithTimeout")
-      .mockRejectedValue(new Error("unexpected child"));
+  it("reuses an exact eligible witness without a file-hash memo and notices edits and new paths", async () => {
+    const { home, workspaceDir } = await fixture();
+    await exec.runExec("git", ["-C", workspaceDir, "init", "--quiet"]);
     const file = path.join(workspaceDir, "file.txt");
     await fs.writeFile(file, "before");
-    const capture = async (memo = "[]") => {
-      const result = await runtime.exec(
-        parseNodeWorkerWorkspaceExecInput(JSON.stringify({ ...identity, argv, input: memo })),
+    const capture = async (maxHashMemoBytes = 2) =>
+      parseRemoteWorkspaceManifestEnvelope(
+        await computeWorkspaceManifest({
+          type: "workspace.manifest.remote-capture",
+          input: {
+            argv: [workspaceDir, "a".repeat(40), "eligible", "memo-v1"],
+            home,
+            memo: "[]",
+            maxHashMemoBytes,
+          },
+        }),
       );
-      expect(result).toMatchObject({ code: 0, termination: "exit", workspaceDir });
-      return parseRemoteWorkspaceManifestEnvelope(result.stdout);
-    };
+    const first = await capture();
+    expect(first.memo).toEqual([]);
+    expect(first.metrics.contentHashCount).toBe(1);
+    const unchanged = await capture();
+    expect(unchanged.manifestRef).toBe(first.manifestRef);
+    expect(unchanged.metrics.contentHashCount).toBe(0);
+    const widerMemo = await capture(8192);
+    expect(widerMemo.manifestRef).toBe(first.manifestRef);
+    expect(widerMemo.memo).toHaveLength(1);
+    const narrowMemo = await capture();
+    expect(narrowMemo.manifestRef).toBe(first.manifestRef);
+    expect(narrowMemo.memo).toEqual([]);
+    expect((await capture()).metrics.contentHashCount).toBe(0);
+    const before = await fs.stat(file);
+    await fs.writeFile(file, "after!");
+    await fs.utimes(file, before.atime, before.mtime);
+    const edited = await capture();
+    expect(edited.manifestRef).not.toBe(first.manifestRef);
+    expect(edited.metrics.contentHashCount).toBe(1);
+    await fs.writeFile(path.join(workspaceDir, "new.txt"), "new input");
+    const added = await capture();
+    expect(added.manifestRef).not.toBe(edited.manifestRef);
+    await fs.rm(file);
+    const removed = await capture();
+    expect(removed.manifestRef).not.toBe(added.manifestRef);
+    // Git selection can change without changing any workspace stat identity.
+    const excludes = path.join(home, "external-excludes");
+    await fs.writeFile(excludes, "new.txt\n");
+    await exec.runExec("git", ["-C", workspaceDir, "config", "core.excludesFile", excludes]);
+    expect((await capture()).manifestRef).not.toBe(removed.manifestRef);
+  });
+
+  it("captures, memoizes, and detects small edits through parsed workspace exec without spawning", async () => {
+    const { manifest: capture, workspaceDir } = await fixture();
+    rejectChild();
+    const file = path.join(workspaceDir, "file.txt");
+    await fs.writeFile(file, "before");
     const first = await capture();
     expect(first.metrics.contentHashCount).toBe(1);
     const second = await capture(JSON.stringify(first.memo));
@@ -92,7 +139,6 @@ describe("resident node manifest capture", () => {
     expect(changed.metrics.contentHashCount).toBe(1);
     await fs.rm(file);
     expect((await capture(JSON.stringify(changed.memo))).manifestRef).not.toBe(changed.manifestRef);
-    expect(spawn).not.toHaveBeenCalled();
   });
 
   it("uses the same canonical bytes for transfer capture and the standalone transport", async () => {
@@ -105,6 +151,7 @@ describe("resident node manifest capture", () => {
     const { manifestRef: emptyRef } = manifestFixture();
     const memo = new Map<string, string>();
     const native = await captureManifest({
+      mode: "all",
       workspaceDir,
       manifestHome: home,
       baseCommit: null,
@@ -116,11 +163,14 @@ describe("resident node manifest capture", () => {
     expect(memo.size).toBe(1);
     for (const maxHashMemoBytes of [2, 8192, 2]) {
       const captured = parseRemoteWorkspaceManifestEnvelope(
-        await runNodeWorkspaceManifestCapture({
-          argv: [workspaceDir, "", "all", "memo-v1"],
-          home,
-          memo: "[]",
-          maxHashMemoBytes,
+        await computeWorkspaceManifest({
+          type: "workspace.manifest.remote-capture",
+          input: {
+            argv: [workspaceDir, "", "all", "memo-v1"],
+            home,
+            memo: "[]",
+            maxHashMemoBytes,
+          },
         }),
       );
       expect(captured.manifestRef).toBe(native);
@@ -139,64 +189,78 @@ describe("resident node manifest capture", () => {
     }
   });
 
-  it("keeps Git eligibility and prior ignored paths identical without a manifest child", async () => {
+  it("keeps initial Git admission distinct from authored checkpoint results without a manifest child", async () => {
     const { capture, workspaceDir, runStandalone } = await fixture();
     const homeDir = path.dirname(workspaceDir);
     const baseCommit = "a".repeat(40);
-    await fs.writeFile(path.join(workspaceDir, ".gitignore"), "*.ignored\n");
+    await fs.writeFile(path.join(workspaceDir, ".gitignore"), "*.ignored\ndist/\n.artifacts/\n");
     await fs.writeFile(path.join(workspaceDir, "keep.ignored"), "retained");
-    await fs.writeFile(path.join(workspaceDir, "skip.ignored"), "excluded");
+    await fs.writeFile(path.join(workspaceDir, "new.ignored"), "private");
+    await fs.mkdir(path.join(workspaceDir, ".artifacts"));
+    await fs.writeFile(path.join(workspaceDir, ".artifacts", "proof.txt"), "authored");
     await fs.writeFile(path.join(workspaceDir, "new.txt"), "new");
     expect(
       (await exec.runCommandWithTimeout(["git", "init", "-q", workspaceDir], { timeoutMs: 10_000 }))
         .code,
     ).toBe(0);
+    await fs.mkdir(path.join(workspaceDir, "dist"));
+    await fs.writeFile(path.join(workspaceDir, "dist", "output.js"), "generated");
+    const initial = await runStandalone([baseCommit, "eligible"], homeDir);
+    expect(initial.code, initial.stderr).toBe(0);
+    expect(
+      (await readWorkspaceManifest(homeDir, initial.stdout.trim())).manifest.entries.map(
+        (entry) => entry.path,
+      ),
+    ).toEqual([".gitignore", "new.txt"]);
     const { rawManifest } = manifestFixture([fileEntry("keep.ignored", Buffer.from("retained"))], {
       baseCommit,
     });
     const digest = await writeManifest(homeDir, rawManifest);
-    const manifestDir = path.join(homeDir, ".openclaw-worker", "manifests");
-    const args = [baseCommit, "eligible", digest];
+    const eligible = await runStandalone([baseCommit, "eligible", digest], homeDir);
+    expect(eligible.code, eligible.stderr).toBe(0);
+    expect(
+      (await readWorkspaceManifest(homeDir, eligible.stdout.trim())).manifest.entries.map(
+        (entry) => entry.path,
+      ),
+    ).toEqual([".gitignore", "keep.ignored", "new.txt"]);
+    const args = [baseCommit, "all", digest];
     const child = await runStandalone(args, homeDir);
     expect(child.code, child.stderr).toBe(0);
-    const spawn = vi
-      .spyOn(exec, "runCommandWithTimeout")
-      .mockRejectedValue(new Error("unexpected manifest child"));
+    rejectChild();
     const native = await capture(args);
     expect(native.stdout).toBe(child.stdout);
-    expect(spawn).not.toHaveBeenCalled();
-    const captured = parseWorkerWorkspaceManifest(
-      await fs.readFile(path.join(manifestDir, `${native.stdout.trim().slice(7)}.json`), "utf8"),
-      native.stdout.trim(),
-    );
-    expect(captured.entries.map((entry) => entry.path)).toEqual([
+    const { manifest } = await readWorkspaceManifest(homeDir, native.stdout.trim());
+    expect(manifest.entries.map((entry) => entry.path)).toEqual([
+      ".artifacts/proof.txt",
       ".gitignore",
       "keep.ignored",
       "new.txt",
     ]);
   });
 
-  it("retains child execution for changed programs and different workspace paths", () => {
-    const argv = ["node", "-e", REMOTE_WORKSPACE_MANIFEST_JS, "/workspace", "", "all", "memo-v1"];
-    expect(nodeWorkspaceManifestCapture(argv, "/workspace")).toBeDefined();
-    expect(nodeWorkspaceManifestCapture(argv, "/other")).toBeUndefined();
-    expect(
-      nodeWorkspaceManifestCapture(argv.with(2, `${REMOTE_WORKSPACE_MANIFEST_JS}\n`), "/workspace"),
-    ).toBeUndefined();
-    expect(
-      nodeWorkspaceManifestCapture(argv.with(4, "a".repeat(40)).with(5, "eligible"), "/workspace"),
-    ).toBeDefined();
+  it("keeps changed programs on the child path and rejects other workspaces", async () => {
+    const { runtime, identity, workspaceDir } = await fixture();
+    const child = rejectChild();
+    const argv = [...command, workspaceDir, "", "all", "memo-v1"];
+    await expect(
+      runtime.exec({ ...identity, argv: argv.with(2, `${REMOTE_WORKSPACE_MANIFEST_JS}\n`) }),
+    ).rejects.toThrow("unexpected child");
+    expect(child).toHaveBeenCalledOnce();
+    await expect(
+      runtime.exec({ ...identity, argv: argv.with(3, path.dirname(workspaceDir)) }),
+    ).rejects.toThrow("outside its workspace");
+    expect(child).toHaveBeenCalledOnce();
   });
 
   it("keeps the workspace environment and joins a cancelled Git read before releasing capture", async () => {
-    const { home, workspaceDir } = await fixture();
+    const { workspaceDir, capture: captureWorkspace } = await fixture();
+    const home = path.dirname(workspaceDir);
     const entered = createDeferredCore();
     const release = createDeferredCore();
     const controller = new AbortController();
     vi.spyOn(gitExec, "executeGitCommandBuffered").mockImplementation(
-      async (cwd, args, options) => {
+      async (cwd, _args, options) => {
         expect(cwd).toBe(workspaceDir);
-        expect(args[0]).toBe("ls-files");
         expect(options).toMatchObject({
           baseEnv: { HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" },
           signal: expect.any(AbortSignal),
@@ -204,23 +268,11 @@ describe("resident node manifest capture", () => {
         });
         entered.resolve();
         await release.promise;
-        return {
-          stdout: Buffer.alloc(0),
-          stderr: Buffer.alloc(0),
-          code: 0,
-          signal: null,
-          killed: false,
-          termination: "exit",
-        };
+        return commandResult();
       },
     );
     let settled = false;
-    const capture = runNodeWorkspaceManifestCapture({
-      argv: [workspaceDir, "a".repeat(40), "eligible"],
-      home,
-      maxHashMemoBytes: 60 * 1024,
-      signal: controller.signal,
-    })
+    const capture = captureWorkspace(["a".repeat(40), "eligible"], controller.signal)
       .catch((error: unknown) => error)
       .finally(() => {
         settled = true;

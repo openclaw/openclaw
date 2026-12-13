@@ -112,23 +112,20 @@ function cloneManifestCatalogCost(cost: ModelCatalogCost): ModelDefinitionConfig
 
 function buildManifestCatalogModelInput(
   model: ModelCatalogModel,
-  filterDocument = false,
+  allowEmptyInput = false,
 ): ModelDefinitionConfig["input"] {
-  if (!filterDocument && model.input?.includes("document")) {
+  const input = model.input?.filter((item) => item !== "document");
+  if (!allowEmptyInput && input?.length === 0) {
     throw new Error(
       `Manifest modelCatalog row ${model.id} uses unsupported runtime input document`,
     );
   }
-  return (
-    model.input?.filter((item): item is "text" | "image" | "video" => item !== "document") ?? [
-      "text",
-    ]
-  );
+  return input ?? ["text"];
 }
 
 function buildManifestCatalogModel(
   model: ModelCatalogModel,
-  options: { providerId?: string; filterDocument?: boolean } = {},
+  options: { providerId?: string; allowEmptyInput?: boolean } = {},
 ): ModelDefinitionConfig & Pick<ModelCatalogModel, "contextWindows" | "contextWindowDefault"> {
   if (model.contextWindow === undefined) {
     throw new Error(`Manifest modelCatalog row ${model.id} is missing contextWindow`);
@@ -145,7 +142,7 @@ function buildManifestCatalogModel(
     ...(model.api ? { api: model.api } : {}),
     ...(model.baseUrl ? { baseUrl: model.baseUrl } : {}),
     reasoning: model.reasoning ?? false,
-    input: buildManifestCatalogModelInput(model, options.filterDocument),
+    input: buildManifestCatalogModelInput(model, options.allowEmptyInput),
     cost: cloneManifestCatalogCost(model.cost ?? {}),
     contextWindow: model.contextWindow,
     ...(model.contextWindows
@@ -154,6 +151,7 @@ function buildManifestCatalogModel(
     ...(model.contextWindowDefault ? { contextWindowDefault: model.contextWindowDefault } : {}),
     ...(model.contextTokens !== undefined ? { contextTokens: model.contextTokens } : {}),
     ...(model.parameterCount !== undefined ? { parameterCount: model.parameterCount } : {}),
+    ...(model.family ? { family: model.family } : {}),
     maxTokens: model.maxTokens,
     ...(model.thinkingLevelMap ? { thinkingLevelMap: { ...model.thinkingLevelMap } } : {}),
     ...(model.headers ? { headers: { ...model.headers } } : {}),
@@ -194,7 +192,10 @@ export function buildManifestModelProviderConfig(params: {
     ...(catalog.api ? { api: catalog.api } : {}),
     ...(catalog.headers ? { headers: { ...catalog.headers } } : {}),
     models: catalog.models.map((model) =>
-      buildManifestCatalogModel(model, { providerId: params.providerId }),
+      buildManifestCatalogModel(
+        catalog.family && !model.family ? { ...model, family: catalog.family } : model,
+        { providerId: params.providerId },
+      ),
     ),
   };
 }
@@ -210,7 +211,7 @@ export function buildEffectiveManifestProviderConfig(
   const models = rows.flatMap((row) =>
     !row.contextWindow || !row.maxTokens
       ? []
-      : [buildManifestCatalogModel(row, { filterDocument: true })],
+      : [buildManifestCatalogModel(row, { allowEmptyInput: true })],
   );
   return models.length > 0 ? { baseUrl: firstRow.baseUrl, api: firstRow.api, models } : undefined;
 }
@@ -276,6 +277,7 @@ export function buildManifestProviderCatalogFamily(params: {
           input: [...entry.input],
           contextWindow: entry.contextWindow,
           ...(entry.parameterCount !== undefined ? { parameterCount: entry.parameterCount } : {}),
+          ...(entry.family ? { family: entry.family } : {}),
         })),
       ),
   };

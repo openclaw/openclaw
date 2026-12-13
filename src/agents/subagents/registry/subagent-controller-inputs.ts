@@ -6,16 +6,23 @@ import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.j
 import { subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { buildRequesterSettleWakeIdentity } from "./subagent-requester-settle-identity.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+
+const SUBAGENT_COMPLETION_SOURCE_PREFIX = "subagent-completion:";
 
 /** The stable reservation ID of a run's individual completion input. */
 export const subagentCompletionSourceId = (entry: SubagentRunRecord) =>
-  `subagent-completion:${entry.runId}:${entry.generation ?? 0}`;
+  `${SUBAGENT_COMPLETION_SOURCE_PREFIX}${entry.runId}:${entry.generation ?? 0}`;
+
+/** Classify a reserved input before its FollowupRun carries completion provenance. */
+export const isSubagentCompletionSourceId = (sourceTurnId: string | undefined): boolean =>
+  sourceTurnId?.startsWith(SUBAGENT_COMPLETION_SOURCE_PREFIX) === true;
 
 /** Exact membership is required: sibling IDs and earlier yield generations are distinct inputs. */
 function* subagentControllerInputs(entry: SubagentRunRecord) {
   const completionId = subagentCompletionSourceId(entry);
   const wake = entry.requesterSettleWake;
-  const pause = entry.pauseReason === "sessions_yield" && Boolean(wake?.pauseNotice);
+  const pause = isSubagentPausedByYield(entry) && Boolean(wake?.pauseNotice);
   const batchRunIds = (pause ? [entry.runId] : wake?.batchRunIds)?.filter((runId) => {
     const member = runId === entry.runId ? entry : subagentRuns.get(runId);
     return (
@@ -72,11 +79,19 @@ export const hasSubagentControllerInput = (entry: SubagentRunRecord): boolean =>
 
 /** Claimed turns revalidate at execution; retire only this obligation's unclaimed inputs. */
 export function retireSubagentControllerInputs(entry: SubagentRunRecord): void {
-  for (const input of subagentControllerInputs(entry)) {
-    if (!input.claim) {
-      abortSessionControllerInput(input, new Error("Subagent obligation retired"));
+  captureSubagentControllerInputRetirement(entry)();
+}
+
+/** Capture before settlement removes the frozen membership used to identify its reservations. */
+export function captureSubagentControllerInputRetirement(entry: SubagentRunRecord): () => void {
+  const inputs = [...subagentControllerInputs(entry)];
+  return () => {
+    for (const input of inputs) {
+      if (!input.claim) {
+        abortSessionControllerInput(input, new Error("Subagent obligation retired"));
+      }
     }
-  }
+  };
 }
 
 /** A terminal individual delivery releases its reservation, not the requester's owed cohort. */

@@ -6,10 +6,14 @@ import {
 } from "openclaw/plugin-sdk/channel-actions";
 import { createChannelProgressDraftCompositor } from "openclaw/plugin-sdk/channel-outbound";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveDiscordAccount } from "../accounts.js";
+import { prepareDiscordOutboundText } from "../outbound-text.js";
 import * as discordMessagingActionRuntime from "../send.js";
 import { buildDiscordTextChunks } from "../send.shared.js";
 import { resolveDiscordChannelId } from "../target-parsing.js";
 import type { DiscordMessagingActionContext } from "./runtime.messaging.shared.js";
+
+const appliedMutation = Symbol.for("openclaw.messageAction.appliedMutation");
 
 function parseDiscordMessageLink(link: string) {
   const match = link
@@ -45,9 +49,13 @@ export async function handleDiscordMessageManagementAction(ctx: DiscordMessaging
             channelId,
             ctx.withOpts(),
           )
-        : (await discordMessagingActionRuntime.listPinsDiscord(channelId, ctx.withOpts())).map(
-            (pin) => ctx.normalizeMessage(pin),
-          );
+        : (
+            await discordMessagingActionRuntime.listPinsDiscord(
+              channelId,
+              ctx.withOpts(),
+              readPositiveIntegerParam(ctx.params, "limit"),
+            )
+          ).map((pin) => ctx.normalizeMessage(pin));
       return jsonResult({ ok: true, [gate]: value });
     }
     case "fetchMessage": {
@@ -132,11 +140,17 @@ export async function handleDiscordMessageManagementAction(ctx: DiscordMessaging
               maxLinesPerMessage: Number.MAX_SAFE_INTEGER,
             },
           )[0] ?? "")
-        : readStringParam(ctx.params, "content", {
-            required: true,
-            allowEmpty: true,
-            trim: false,
-          });
+        : prepareDiscordOutboundText(
+            readStringParam(ctx.params, "content", {
+              required: true,
+              allowEmpty: true,
+              trim: false,
+            }),
+            {
+              cfg: ctx.cfg,
+              account: resolveDiscordAccount({ cfg: ctx.cfg, accountId: ctx.accountId }),
+            },
+          ).textWithMentions;
       await ctx.assertReadTargetAllowed({ channelId });
       const message = await discordMessagingActionRuntime.editMessageDiscord(
         channelId,
@@ -144,7 +158,14 @@ export async function handleDiscordMessageManagementAction(ctx: DiscordMessaging
         { content, ...(snapshot ? { allowedMentions: { parse: [] } } : {}) },
         ctx.withOpts(),
       );
-      return jsonResult({ ok: true, message });
+      return Object.assign(jsonResult({ ok: true, message }), {
+        [appliedMutation]: {
+          channelId: message.channel_id,
+          messageId: message.id,
+          accountId: ctx.resolvedAccountId,
+          text: message.content,
+        },
+      });
     }
     case "deleteMessage":
     case "pinMessage":
@@ -164,7 +185,12 @@ export async function handleDiscordMessageManagementAction(ctx: DiscordMessaging
           ? discordMessagingActionRuntime.pinMessageDiscord
           : discordMessagingActionRuntime.unpinMessageDiscord;
       await mutate(channelId, messageId, ctx.withOpts());
-      return jsonResult({ ok: true });
+      const result = jsonResult({ ok: true });
+      return deleting
+        ? Object.assign(result, {
+            [appliedMutation]: { channelId, messageId, accountId: ctx.resolvedAccountId },
+          })
+        : result;
     }
     case "searchMessages": {
       if (!ctx.isActionEnabled("search")) {

@@ -6,13 +6,15 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import { communicationEntryBinding } from "../../sessions/communication-admission.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { writeSessionUsageSourceFacts } from "../../state/openclaw-agent-session-usage-schema.js";
 import { readSessionActivitySummary } from "./activity-summary.js";
-import type { ConversationRouteContext } from "./conversation-route-context.js";
 import { prepareLegacyAcpMigrationSourcesForEntryWrite } from "./session-accessor.sqlite-acp-provenance.js";
+import { prepareSessionArchiveUndoWrite } from "./session-accessor.sqlite-archive-undo.js";
 import { conversationPublication } from "./session-accessor.sqlite-conversation-publication.js";
 import {
   linkSessionConversation,
   prepareConversationIdentities,
+  prepareRetainedSessionConversationForWrite,
   prepareSessionConversationForWrite,
   upsertConversationIdentities,
 } from "./session-accessor.sqlite-conversation.js";
@@ -32,35 +34,42 @@ import {
   buildSessionEntryWindowUpsert,
   getSessionEntryWriteQueries,
 } from "./session-accessor.sqlite-entry-write-queries.js";
+import type {
+  SessionEntryWriteOptions,
+  PreparedSessionEntryWrite,
+} from "./session-accessor.sqlite-entry-write.types.js";
 import { advanceSessionEntryMaintenanceAgeFact } from "./session-accessor.sqlite-maintenance-age.js";
 import { clearSessionCollaborationForKey } from "./session-accessor.sqlite-node-artifacts.js";
 import { prepareSessionEntryWindowRow } from "./session-accessor.sqlite-provenance.js";
-import { bindSessionNode, bindSessionRoot } from "./session-accessor.sqlite-session-row.js";
+import {
+  bindSessionNode,
+  bindSessionRoot,
+  bindSessionUsageSourceFacts,
+} from "./session-accessor.sqlite-session-row.js";
 import { hasValidSessionEntryIdentity } from "./session-accessor.sqlite-status.js";
+import { readCommittedShellReceipts } from "./session-accessor.sqlite-transcript-identity.js";
 import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sqlite-transcript-watermark.js";
+import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
 import {
   readSessionActorTransactionState,
   replaceSessionActorStoredEntry,
 } from "./session-actor-transaction.js";
+import { markCanonicalSessionValidationPending } from "./session-canonical-key.js";
 import {
   assertCanonicalSessionEntryLineageWrite,
   assertCanonicalSessionKeyWrite,
   canonicalSessionKeyMigrationRequiredError,
-  markCanonicalSessionValidationPending,
-} from "./session-canonical-key.js";
-import { validateCanonicalSessionRow } from "./session-canonical-row.js";
+  validateCanonicalSessionRow,
+} from "./session-canonical-row.js";
 import { normalizeSessionEntryTimestamp } from "./session-entry-json.js";
 import {
   splitSessionEntrySnapshots,
   writeSessionEntrySnapshots,
 } from "./session-entry-snapshots.js";
-import type { SessionEntryWindowFacts } from "./session-entry-window.types.js";
 import { applySessionEntryWritePolicy } from "./session-entry-write-policy.js";
-import {
-  createSessionEntryWriteRow,
-  type SessionEntryWritePostimage,
-  type SessionEntryWritePostimages,
-} from "./session-entry-write-postimage.js";
+import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
+import { createSessionEntryWriteRow } from "./session-entry-write-postimage.js";
+import { sessionMemberSideTableFacts } from "./session-member-access-facts.js";
 import { resolveSessionPublicShare } from "./session-public-share.js";
 import {
   readStagedSessionTranscriptUpdatedAt,
@@ -77,29 +86,23 @@ function prepareSessionEntryWrite(
   database: OpenClawAgentDatabase,
   sessionKey: string,
   entry: SessionEntry,
-  options: {
-    allowStoredAliases?: boolean;
-    /** Only the personal involvement owner may replace this logical-node state. */
-    profileInvolvement?: SessionEntry["profileInvolvement"];
-    /** Only the provider review owner may replace a generation-bound pause. */
-    providerReviewMutation?: boolean;
-    /** Canonical row revalidated in this write transaction; null proves absence. */
-    canonicalPreviousEntry?: SessionEntry | null;
-    /** Raw canonical columns from the same transaction, for exact no-op comparison. */
-    canonicalPreviousRow?: ResolvedSessionEntryRow["row"];
-    canonicalPreviousWindow?: SessionEntryWindowFacts;
-    canonicalPreviousSideTables?: SessionEntryWritePostimage["sideTables"];
-    postimages?: SessionEntryWritePostimages;
-    consumePendingReset?: boolean;
-    /** A rehome can bind historical windows to an otherwise unchanged target. */
-    publishConversationBinding?: boolean;
-    preserveNodeSuggestions?: boolean;
-    previousEntry?: SessionEntry | null;
-    observeConversation?: boolean;
-    routeContext?: ConversationRouteContext | null;
-  } = {},
-) {
-  const actor = readSessionActorTransactionState(database, { sessionKey });
+  options?: SessionEntryWriteOptions,
+): PreparedSessionEntryWrite;
+function prepareSessionEntryWrite(
+  database: OpenClawAgentDatabase,
+  sessionKey: string,
+  entry: SessionEntry,
+  options: SessionEntryWriteOptions,
+  actorPreparation: SessionActorStoredState,
+): PreparedSessionEntryWrite | undefined;
+function prepareSessionEntryWrite(
+  database: OpenClawAgentDatabase,
+  sessionKey: string,
+  entry: SessionEntry,
+  options: SessionEntryWriteOptions = {},
+  actorPreparation?: SessionActorStoredState,
+): PreparedSessionEntryWrite | undefined {
+  const actor = actorPreparation ?? readSessionActorTransactionState(database, { sessionKey });
   if (actor && sessionKey !== actor.hot.target.sessionKey) {
     throw new Error("Session actor cannot write a lookup sibling");
   }
@@ -144,7 +147,7 @@ function prepareSessionEntryWrite(
     canonicalFacts?.sideTables ??
     (actor
       ? {
-          memberIdsJson: JSON.stringify(actor.hot.members.map((member) => member.identityId)),
+          ...sessionMemberSideTableFacts(actor.hot.members),
           hasBoard: actor.hasBoard,
         }
       : canonicalPreviousEntry === undefined
@@ -162,8 +165,40 @@ function prepareSessionEntryWrite(
     options,
   );
   normalizedEntry = normalized.entry;
+  const shell = normalizedEntry.pendingShellCalls;
+  if (options.shellCallMutation && shell) {
+    // Only a committed result bearing the host's private receipt key settles a call.
+    // Reconcile inside this transaction so a crash between result append and cleanup is harmless.
+    const settled = readCommittedShellReceipts(
+      database,
+      normalizedEntry.sessionId,
+      shell.calls.map((call) => call.key),
+    );
+    const calls = shell.calls.filter((call) => !settled.has(call.key));
+    if (calls.length > 64) {
+      throw new Error(
+        "Too many shell commands are awaiting a saved result; the new command was not started.",
+      );
+    }
+    normalizedEntry = {
+      ...normalizedEntry,
+      pendingShellCalls: calls.length ? { ...shell, calls } : undefined,
+    };
+  }
+  const archiveUndo = prepareSessionArchiveUndoWrite({
+    database,
+    sessionKey,
+    previous: canonicalPreviousEntry,
+    next: normalizedEntry,
+    options,
+    actorPreparation: actorPreparation !== undefined,
+  });
+  if (archiveUndo === "requires-transaction") {
+    return undefined;
+  }
   // Public/plugin projections omit this server-owned field. Same-session replacements
   // retain publication; only an explicit field clear or a new session id revokes it.
+  // Manual reset commits clear the field while retaining the transcript id.
   if (
     !Object.hasOwn(normalizedEntry, "publicShare") &&
     canonicalPreviousEntry?.sessionId === normalizedEntry.sessionId
@@ -185,7 +220,16 @@ function prepareSessionEntryWrite(
   );
   const persisted = splitSessionEntrySnapshots(canonicalEntry, {
     previousEntry: canonicalPreviousEntry,
+    previousRow: options.allowStoredAliases ? undefined : canonicalPreviousRow,
   });
+  if (
+    actorPreparation &&
+    (canonicalPreviousEntry?.sessionId !== normalizedEntry.sessionId ||
+      canonicalPreviousEntry.lifecycleRevision !== normalizedEntry.lifecycleRevision ||
+      persisted.snapshotsChanged)
+  ) {
+    return undefined;
+  }
   const legacySources = prepareLegacyAcpMigrationSourcesForEntryWrite(
     database,
     sessionKey,
@@ -193,6 +237,9 @@ function prepareSessionEntryWrite(
     canonicalPreviousEntry,
     canonicalPreviousRow,
   );
+  if (actorPreparation && "legacy_acp_migration_json" in legacySources) {
+    return undefined;
+  }
   const sessionNode = {
     ...bindSessionNode({
       entry: canonicalEntry,
@@ -202,6 +249,13 @@ function prepareSessionEntryWrite(
     }),
     ...legacySources,
   };
+  // Usage sources keep the session facts they are reported under; new sources take them
+  // from the entry when the usage writer adds them.
+  const usageFacts = bindSessionUsageSourceFacts(sessionKey, canonicalEntry);
+  const usageFactsChanged =
+    canonicalPreviousEntry !== undefined &&
+    JSON.stringify(usageFacts) !==
+      JSON.stringify(bindSessionUsageSourceFacts(sessionKey, canonicalPreviousEntry));
   const previousColumns = new Map(Object.entries(canonicalPreviousRow ?? {}));
   const nodeChanged =
     options.allowStoredAliases === true ||
@@ -230,7 +284,7 @@ function prepareSessionEntryWrite(
     () => {
       const boundSessionRoot = bindSessionRoot({ entry: normalizedEntry, sessionKey, updatedAt });
       const preparedWindow = options.canonicalPreviousWindow ?? canonicalFacts?.window;
-      const { conversation, primaryConversationId } = prepareSessionConversationForWrite({
+      const conversationInput = {
         database,
         entry: normalizedEntry,
         previousEntry,
@@ -239,7 +293,15 @@ function prepareSessionEntryWrite(
         observeConversation: options.observeConversation || options.allowStoredAliases,
         ...(options.routeContext !== undefined ? { routeContext: options.routeContext } : {}),
         sessionScope: boundSessionRoot.session_scope,
-      });
+      };
+      const retainedConversation = actorPreparation
+        ? prepareRetainedSessionConversationForWrite(conversationInput)
+        : undefined;
+      if (actorPreparation && !retainedConversation) {
+        return undefined;
+      }
+      const { conversation, primaryConversationId } =
+        retainedConversation ?? prepareSessionConversationForWrite(conversationInput);
       const retainWindowOwner = canonicalPreviousEntry?.sessionId === normalizedEntry.sessionId;
       const window = prepareSessionEntryWindowRow({
         boundSessionRow: { ...boundSessionRoot, primary_conversation_id: primaryConversationId },
@@ -252,6 +314,9 @@ function prepareSessionEntryWrite(
           ? undefined
           : readStagedSessionTranscriptUpdatedAt(database, normalizedEntry.sessionId),
       });
+      if (actorPreparation && window.changed) {
+        return undefined;
+      }
       const queries = getSessionEntryWriteQueries(database.db);
       const withLegacySources = "legacy_acp_migration_json" in legacySources;
       // The child key consumes the node's RETURNING row, including on first creation.
@@ -260,7 +325,7 @@ function prepareSessionEntryWrite(
         nodeChanged &&
         persisted.snapshotsChanged &&
         !persisted.snapshotsRemoved &&
-        persisted.snapshots.length > 0
+        persisted.snapshotUpserts.length > 0
           ? queries.postgres?.nodeWithSnapshots
           : undefined;
       const writeNodeWithWindow =
@@ -297,7 +362,7 @@ function prepareSessionEntryWrite(
                   }
                   if (writeNodeWithSnapshots) {
                     writeNodeWithSnapshots(
-                      { node: sessionNode, snapshots: persisted.snapshots },
+                      { node: sessionNode, snapshots: persisted.snapshotUpserts },
                       withLegacySources,
                     );
                   } else if (writeNodeWithWindow) {
@@ -325,6 +390,9 @@ function prepareSessionEntryWrite(
                       ? queries.retainWindow
                       : queries.claimWindow;
                     writeWindow(window.row);
+                  }
+                  if (usageFactsChanged) {
+                    writeSessionUsageSourceFacts(database.db, sessionKey, usageFacts);
                   }
                   if (conversation) {
                     linkSessionConversation({
@@ -472,7 +540,12 @@ function prepareSessionEntryWrite(
               ...canonicalPreviousSideTables,
               ...(canonicalPreviousEntry &&
               canonicalPreviousEntry.sessionId !== normalizedEntry.sessionId
-                ? { memberIdsJson: "[]" }
+                ? {
+                    memberIdsJson: "[]",
+                    ...(canonicalPreviousSideTables.memberAccessJson
+                      ? { memberAccessJson: undefined }
+                      : {}),
+                  }
                 : {}),
             },
           });
@@ -503,6 +576,54 @@ function prepareSessionEntryWrite(
   );
 }
 
+/** Certify a resident actor's one native effect using the ordinary entry writer's policy. */
+export function prepareSessionActorEntryWrite(
+  database: OpenClawAgentDatabase,
+  state: SessionActorStoredState,
+  next: SessionEntry,
+) {
+  const sessionKey = state.hot.target.sessionKey;
+  const previous = state.hot.entry;
+  const selected = state.entryRows.get(sessionKey);
+  if (!previous || !selected || !state.window || state.window.session_id !== previous.sessionId) {
+    return { kind: "requires-transaction" as const };
+  }
+  const prepared = prepareSessionEntryWrite(
+    database,
+    sessionKey,
+    next,
+    {
+      canonicalPreviousEntry: previous,
+      canonicalPreviousRow: selected.row,
+      canonicalPreviousWindow: { sessionId: previous.sessionId, row: state.window },
+      previousEntry: previous,
+    },
+    state,
+  );
+  if (!prepared) {
+    return { kind: "requires-transaction" as const };
+  }
+  if (!prepared.node) {
+    return { kind: "unchanged" as const };
+  }
+  const node = prepared.node;
+  const terminal = getSessionEntryWriteQueries(database.db).terminalNode;
+  if (!terminal) {
+    return { kind: "requires-transaction" as const };
+  }
+  return {
+    kind: "single-node" as const,
+    database: terminal.database,
+    publish: () => prepared.publish(undefined),
+    write: () =>
+      withSqliteDatabaseWriteScope(
+        database.db,
+        [sessionKey, sqliteSessionIdWriteScope(previous.sessionId)],
+        () => terminal.write(node),
+      ),
+  };
+}
+
 export function writeSessionEntry(
   database: OpenClawAgentDatabase,
   sessionKey: string,
@@ -523,7 +644,7 @@ export function writeArchivedSessionEntries(
   }[],
   postimages?: SessionEntryWritePostimages,
 ): SessionEntry[] {
-  type Prepared = ReturnType<typeof prepareSessionEntryWrite>;
+  type Prepared = PreparedSessionEntryWrite;
   const written = new Map<string, SessionEntry>();
   const pendingWindows = new Map<string, Prepared["windowPostimage"]>();
   let batch: Prepared[] = [];

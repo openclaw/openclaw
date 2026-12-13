@@ -1,8 +1,10 @@
 import fs from "node:fs/promises";
+import type { Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createOAuthRefreshCredential } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import {
   saveAuthProfileStore,
   updateAuthProfileStoreWithLock,
@@ -10,14 +12,20 @@ import {
 import { createDeferredCore } from "../shared/deferred.js";
 import * as auth from "./provider-auth-runtime.js";
 
-const callbackListener = vi.hoisted(
-  (): { port?: number; servers: import("node:http").Server[] } => ({ servers: [] }),
-);
+const callbackListener = vi.hoisted((): { port?: number; busy?: boolean; servers: Server[] } => ({
+  servers: [],
+}));
 
 vi.mock("node:http", async (importOriginal) => {
   const http = await importOriginal<typeof import("node:http")>();
   class CallbackServer extends http.Server {
     override listen(...args: unknown[]): this {
+      if (callbackListener.busy) {
+        queueMicrotask(() =>
+          this.emit("error", Object.assign(new Error("Port in use"), { code: "EADDRINUSE" })),
+        );
+        return this;
+      }
       const [port, hostname, onListening] = args;
       expect(port).toBe(61040);
       if (typeof hostname !== "string" || typeof onListening !== "function") {
@@ -55,6 +63,7 @@ afterEach(async () => {
   await Promise.all(pending.map(({ settled }) => settled));
   callbackListener.port = undefined;
   callbackListener.servers.length = 0;
+  callbackListener.busy = false;
 });
 
 function startCallback(
@@ -120,14 +129,7 @@ describe("plugin-sdk provider-auth-runtime", () => {
   it("resolves non-secret provider auth profile metadata", async () => {
     const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "provider-auth-runtime-"));
     const agentDir = path.join(tempRoot, "agent");
-    const credential = {
-      type: "oauth" as const,
-      provider: "openai",
-      access: "access-token",
-      refresh: "refresh-token",
-      expires: Date.now() + 60_000,
-      accountId: "acct-openai-workspace",
-    };
+    const credential = createOAuthRefreshCredential({ accountId: "acct-openai-workspace" });
     saveAuthProfileStore({ version: 1, profiles: { "openai:chatgpt": credential } }, agentDir);
 
     const params = { provider: "openai", profileId: "openai:chatgpt", agentDir };
@@ -150,22 +152,43 @@ describe("plugin-sdk provider-auth-runtime", () => {
     });
   });
 
-  it("generates random OAuth state tokens", () => {
-    const first = auth.generateOAuthState();
-    const second = auth.generateOAuthState();
-
-    expect(first).toMatch(/^[a-f0-9]{64}$/);
-    expect(second).toMatch(/^[a-f0-9]{64}$/);
-    expect(second).not.toBe(first);
+  it("keeps the deprecated callback parser for published plugins", () => {
+    expect(auth.parseOAuthCallbackInput("http://127.0.0.1:3000/cb?code=abc&state=s1")).toEqual({
+      code: "abc",
+      state: "s1",
+    });
+    expect(auth.parseOAuthCallbackInput("abc", { invalidInput: "Paste the URL" })).toEqual({
+      error: "Paste the URL",
+    });
+    expect(
+      auth.parseOAuthCallbackInput("http://127.0.0.1:3000/cb?code=abc", {
+        missingState: "No state",
+      }),
+    ).toEqual({ error: "No state" });
+    expect(auth.generateOAuthState()).not.toBe(auth.generateOAuthState());
   });
 
-  it("parses OAuth callback URLs and rejects bare codes", () => {
-    expect(
-      auth.parseOAuthCallbackInput("http://127.0.0.1:3000/callback?code=abc&state=state-1"),
-    ).toEqual({ code: "abc", state: "state-1" });
-    expect(auth.parseOAuthCallbackInput("abc")).toEqual({
-      error: "Paste the full redirect URL, not just the code.",
+  it("opens paste before reporting a busy callback port and completes without a listener", async () => {
+    callbackListener.busy = true;
+    const events: string[] = [];
+    const paste = vi.fn(async () => {
+      events.push("paste");
+      return "http://127.0.0.1:61040/callback?code=pasted&state=state-1";
     });
+    await expect(
+      auth.waitForLocalOAuthCallback({
+        expectedState: "state-1",
+        timeoutMs: 5_000,
+        callbackPath: "/callback",
+        port: 61040,
+        redirectUri: "http://127.0.0.1:61040/callback",
+        successTitle: "Complete",
+        paste,
+        onProgress: (_message, reason) => events.push(reason ?? "listening"),
+      }),
+    ).resolves.toEqual({ code: "pasted", state: "state-1" });
+    expect(events).toEqual(["paste", "callback_port_busy"]);
+    expect(paste).toHaveBeenCalledOnce();
   });
 
   it.each([

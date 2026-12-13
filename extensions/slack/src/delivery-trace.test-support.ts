@@ -6,6 +6,7 @@ import {
   type WireRecorder,
   type DeliveryTraceDispatch,
 } from "openclaw/plugin-sdk/channel-contract-testing";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { expect } from "vitest";
 import { markSlackStreamsStopped } from "./streaming.js";
 
@@ -52,27 +53,23 @@ export function createSlackTsNormalizer(): TraceNormalizer {
 
 export function collectSlackWireTexts(events: readonly TraceEvent[]): string[] {
   return events.flatMap((event) => {
-    if (event.dir !== "out" || !event.data || typeof event.data !== "object") {
+    const record = asOptionalRecord(asOptionalRecord(event.data)?.payload);
+    if (event.dir !== "out" || !record) {
       return [];
     }
-    const payload = (event.data as { payload?: unknown }).payload;
-    if (!payload || typeof payload !== "object") {
-      return [];
-    }
-    const record = payload as Record<string, unknown>;
     const chunks = Array.isArray(record.chunks) ? record.chunks : [];
     return [
       record.text,
       record.markdown_text,
-      ...chunks.map((chunk: unknown) =>
-        chunk && typeof chunk === "object" ? (chunk as { text?: unknown }).text : undefined,
-      ),
+      ...chunks.map((chunk: unknown) => asOptionalRecord(chunk)?.text),
     ].filter((text): text is string => typeof text === "string" && text.length > 0);
   });
 }
 
 export async function assertSlackSteeringTransportTrace(params: {
   stoppedBySlack: boolean;
+  clarificationThreadTs?: string;
+  nextMessageTs: () => string;
   channelId: string;
   inboundTs: string;
   setup: TraceSetup;
@@ -83,7 +80,7 @@ export async function assertSlackSteeringTransportTrace(params: {
     await import("./monitor/events/system-event-test-harness.js");
   const { registerSlackMessageEvents } = await import("./monitor/events/messages.js");
   const ingress = createSlackSystemEventTestHarness({ channelType: "channel" });
-  registerSlackMessageEvents({ ctx: ingress.ctx, handleSlackMessage: async () => {} });
+  registerSlackMessageEvents({ ctx: ingress.ctx, handleSlackMessage: async () => false });
   const handleHumanMessage = ingress.getHandler("message");
   expect(handleHumanMessage).toBeDefined();
   let firstStreamTs: string | undefined;
@@ -93,6 +90,7 @@ export async function assertSlackSteeringTransportTrace(params: {
       steps: [
         { kind: "reply-start" },
         { kind: "tool-progress", name: "inspect", phase: "start" },
+        { kind: "advance", ms: 2000 },
         { kind: "final", text: "Final below the later human message." },
         { kind: "idle" },
       ],
@@ -116,7 +114,8 @@ export async function assertSlackSteeringTransportTrace(params: {
               channel_type: "channel",
               user: "U_SECOND",
               text: "Later human message",
-              ts: "1767225602.000100",
+              thread_ts: params.clarificationThreadTs,
+              ts: params.nextMessageTs(),
             },
             body: { api_app_id: "A_TRACE" },
           });
@@ -144,13 +143,17 @@ export async function assertSlackSteeringTransportTrace(params: {
     expect(methods.indexOf("chat.stopStream")).toBeLessThan(
       methods.lastIndexOf("chat.startStream"),
     );
-    expect(collectSlackWireTexts(events).join("\n")).toContain("Final below");
+    const replacement = methods.lastIndexOf("chat.startStream");
+    expect(collectSlackWireTexts(out.slice(0, replacement)).join("\n")).not.toContain(
+      "Final below",
+    );
+    expect(collectSlackWireTexts(out.slice(replacement)).join("\n")).toContain("Final below");
   }
   params.assertNoRuntimeError();
 }
 
 /** Records the real SDK's serialized request, replacing only external HTTP. */
-function createSlackHttpRecorder() {
+export function createSlackHttpRecorder() {
   const requests: Array<{ method: string; body: URLSearchParams; ts: string }> = [];
   let nextMessage = 0;
   const client = new WebClient("xoxb-synthetic-progress", {
@@ -172,6 +175,15 @@ function createSlackHttpRecorder() {
         }
         case "users.info":
           return Response.json({ ok: true, user: { team_id: "T0TRACE" } });
+        case "conversations.replies": {
+          const root = requests.find(
+            (r) => r.method === "chat.postMessage" && r.ts === body.get("ts"),
+          );
+          return Response.json({
+            ok: true,
+            messages: root ? [{ ts: root.ts, user: "B1", text: root.body.get("text") }] : [],
+          });
+        }
         case "chat.delete":
         case "reactions.add":
         case "reactions.remove":
@@ -222,12 +234,10 @@ export async function assertSlackProgressMentionHttpTrace(params: {
     const parsed = JSON.parse(blocks) as Array<{ text?: { text?: string } }>;
     return parsed.map((block) => block.text?.text ?? "").join("\n");
   };
-  const first = writes.find(
-    ({ method, body }) => method === "chat.postMessage" && readText(body).includes("FIRST"),
-  );
-  const second = writes.find(
-    ({ method, body }) => method === "chat.update" && readText(body).includes("SECOND"),
-  );
+  const findWrite = (api: string, marker: string) =>
+    writes.find(({ method, body }) => method === api && readText(body).includes(marker));
+  const first = findWrite("chat.postMessage", "FIRST");
+  const second = findWrite("chat.update", "SECOND");
   expect(first).toBeDefined();
   expect(second).toBeDefined();
   expect(second?.body.get("ts")).toBe(first?.ts);

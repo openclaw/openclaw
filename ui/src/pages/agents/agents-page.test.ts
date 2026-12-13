@@ -2,7 +2,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   AgentsFilesListResult,
   CronJob,
@@ -11,7 +11,6 @@ import type {
   SkillStatusReport,
 } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { createAgentCapability } from "../../lib/agents/index.ts";
 import type { AgentsPanel } from "../../lib/agents/panels.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
@@ -23,6 +22,7 @@ import {
   agentsRouteData,
   emitCatalogChanged,
   gateway,
+  ownedAgentsContext,
   pageContext,
   emitGatewaySnapshot,
   settingsSelection,
@@ -59,6 +59,11 @@ function mountPage(
   return { page, context, currentGateway };
 }
 
+async function mountOwnedPage(client: GatewayBrowserClient, panel: AgentsPanel) {
+  const context = await ownedAgentsContext(gateway(snapshot(client)));
+  return mountPage(client, panel, context);
+}
+
 function refreshPanel(page: ReturnType<typeof createAgentsPage>) {
   if (page.read().readData().agentsPanel === "cron") {
     page.read().cron.onRefresh();
@@ -79,7 +84,8 @@ function cronJob(id: string, agentId?: string): CronJob {
     sessionTarget: "main",
     wakeMode: "next-heartbeat",
     payload: { kind: "systemEvent", text: "ping" },
-  } as CronJob;
+    state: {},
+  };
 }
 
 function cronListResponse(
@@ -88,7 +94,7 @@ function cronListResponse(
 ): CronJobsListResult {
   const total = options.total ?? jobs.length;
   const offset = options.offset ?? 0;
-  const limit = options.limit ?? 50;
+  const limit = options.limit ?? 200;
   const nextOffset = offset + jobs.length;
   const hasMore = nextOffset < total;
   return {
@@ -153,6 +159,7 @@ describe("AgentsPage gateway lifecycle", () => {
       },
     } as unknown as ApplicationContext;
     const { page } = mountPage(client, "overview", configured);
+    vi.mocked(configured.runtimeConfig.ensureLoaded).mockClear();
 
     const settingDefault = page.read().onSetDefault("research");
     expect(configured.runtimeConfig.ensureLoaded).toHaveBeenCalledOnce();
@@ -239,44 +246,18 @@ describe("AgentsPage gateway lifecycle", () => {
     await issued?.result;
   });
 
-  it("does not refresh the agent roster after a rejected config save", async () => {
+  it("re-reads config along with the roster on page Refresh", async () => {
     const client = createTestGatewayClient(vi.fn(async () => ({ models: [] })));
     const agents = agentsCapability(async () => files("main", "unused"));
     const refreshList = vi.fn(async () => agentsList);
     agents.refreshList = refreshList;
-    const save = vi.fn(async () => false);
+    const refresh = vi.fn(async () => undefined);
     const context = pageContext(gateway(snapshot(client)), agents);
-    Object.assign(context.runtimeConfig, { save });
+    Object.assign(context.runtimeConfig, { refresh });
     const { page } = mountPage(client, "overview", context);
-    context.runtimeConfig.state.lastError = "Synthetic config save refused";
-    await page.read().onConfigSave();
-    expect(save).toHaveBeenCalledOnce();
-    expect(refreshList).not.toHaveBeenCalled();
-    expect(page.read().config.lastError).toBe("Synthetic config save refused");
-  });
-
-  it("keeps config save completion pending through the agent roster refresh", async () => {
-    const saved = deferred<boolean>();
-    const roster = deferred<typeof agentsList>();
-    const client = createTestGatewayClient(vi.fn(async () => ({ models: [] })));
-    const agents = agentsCapability(async () => files("main", "unused"));
-    agents.refreshList = vi.fn(() => roster.promise);
-    const context = pageContext(gateway(snapshot(client)), agents);
-    Object.assign(context.runtimeConfig, { save: () => saved.promise });
-    const { page } = mountPage(client, "overview", context);
-    let completed = false;
-    const completion = page
-      .read()
-      .onConfigSave()
-      .then(() => {
-        completed = true;
-      });
-    saved.resolve(true);
-    await waitForFast(() => expect(agents.refreshList).toHaveBeenCalledOnce());
-    expect(completed).toBe(false);
-    roster.resolve(agentsList);
-    await completion;
-    expect(completed).toBe(true);
+    page.read().onRefresh();
+    expect(refreshList).toHaveBeenCalledOnce();
+    expect(refresh).toHaveBeenCalledWith({ background: true });
   });
 
   it("loads the selected agent's configured model catalog once for the overview model picker", async () => {
@@ -332,44 +313,43 @@ describe("AgentsPage gateway lifecycle", () => {
     });
   });
 
-  it.each([false, true])(
-    "keeps returned choices and reports catalog failure until recovery (retained rows: %s)",
-    async (hasRows) => {
-      const models = hasRows ? [{ id: "current", name: "Current model", provider: "fixture" }] : [];
-      const request = vi
-        .fn()
-        .mockResolvedValueOnce({
-          models: [{ id: "old", name: "Old model", provider: "fixture" }],
-        })
-        .mockResolvedValueOnce({ models, refreshFailed: true })
-        .mockResolvedValueOnce({ models: [] });
-      const { page, currentGateway } = mountPage(createTestGatewayClient(request));
+  it("reports an empty failed catalog until recovery", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ models: [{ id: "old", name: "Old model", provider: "fixture" }] })
+      .mockResolvedValueOnce({ models: [], refreshFailed: true })
+      .mockResolvedValueOnce({ models: [] });
+    const { page, currentGateway } = mountPage(createTestGatewayClient(request));
 
-      refreshPanel(page);
-      await waitForFast(() => expect(page.read().overview.modelCatalog[0]?.id).toBe("old"));
-      emitCatalogChanged(currentGateway);
-      await waitForFast(async () =>
-        expect(page.read().readData().chatModelCatalogRead).rejects.toThrow(
-          hasRows
-            ? "Some models could not be refreshed. Open Models to try again."
-            : "Models unavailable",
-        ),
-      );
-      expect(page.read().overview.modelCatalog).toEqual(models);
+    refreshPanel(page);
+    await waitForFast(() => expect(page.read().overview.modelCatalog[0]?.id).toBe("old"));
+    emitCatalogChanged(currentGateway);
+    await waitForFast(async () =>
+      expect(page.read().readData().chatModelCatalogRead).rejects.toThrow("Models unavailable"),
+    );
 
-      page.read().overview.onModelCatalogOpen?.();
-      await waitForFast(async () =>
-        expect(page.read().readData().chatModelCatalogRead).resolves.toBeUndefined(),
-      );
-      expect(page.read().overview.modelCatalog).toEqual([]);
-      expect(request.mock.calls.map(([method, params]) => ({ method, params }))).toEqual(
-        Array.from({ length: 3 }, () => ({
-          method: "models.list",
-          params: { agentId: "main", view: "configured" },
-        })),
-      );
-    },
-  );
+    page.read().overview.onModelCatalogOpen?.();
+    await waitForFast(async () =>
+      expect(page.read().readData().chatModelCatalogRead).resolves.toBeUndefined(),
+    );
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps returned choices without a notice when one provider's refresh fails", async () => {
+    const models = [{ id: "current", name: "Current model", provider: "fixture" }];
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ models: [{ id: "old", name: "Old model", provider: "fixture" }] })
+      .mockResolvedValueOnce({ models, refreshFailed: true });
+    const { page, currentGateway } = mountPage(createTestGatewayClient(request));
+
+    refreshPanel(page);
+    await waitForFast(() => expect(page.read().overview.modelCatalog[0]?.id).toBe("old"));
+    emitCatalogChanged(currentGateway);
+    await waitForFast(() => expect(page.read().overview.modelCatalog).toEqual(models));
+    await expect(page.read().readData().chatModelCatalogRead).resolves.toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
 
   it("rejects a stale default-agent catalog after switching to a worker agent", async () => {
     const defaultModels = [
@@ -436,43 +416,67 @@ describe("AgentsPage gateway lifecycle", () => {
       const oldModels = [{ id: "old", name: "Old Model", alias: "opus", provider: "anthropic" }];
       const nextModels = [{ id: "new", name: "Opus 4.8", alias: "opus", provider: "anthropic" }];
       const oldResult = deferred<{ models: ModelCatalogEntry[] }>();
-      const client = new GatewayBrowserClient({ url: "ws://gateway.test" });
-      const nextClient = new GatewayBrowserClient({ url: "ws://gateway.test" });
-      const oldRequest = vi
-        .spyOn(client, "request")
-        .mockReturnValueOnce(oldResult.promise)
-        .mockResolvedValue({ models: nextModels });
-      const nextRequest = vi.spyOn(nextClient, "request").mockResolvedValue({ models: nextModels });
-      const initial = mountPage(client);
+      let oldModelReads = 0;
+      const oldRequest = vi.fn((method: string) => {
+        if (method === "agents.list") {
+          return Promise.resolve(agentsList);
+        }
+        if (method === "models.list") {
+          return oldModelReads++ === 0
+            ? oldResult.promise
+            : Promise.resolve({ models: nextModels });
+        }
+        throw new Error(`Unexpected gateway method: ${method}`);
+      });
+      const nextRequest = vi.fn(async (method: string) => {
+        if (method === "agents.list") {
+          return agentsList;
+        }
+        if (method === "models.list") {
+          return { models: nextModels };
+        }
+        throw new Error(`Unexpected gateway method: ${method}`);
+      });
+      const client = createTestGatewayClient(oldRequest);
+      const nextClient = createTestGatewayClient(nextRequest);
+      const initial = await mountOwnedPage(client, "overview");
       let page = initial.page;
       const currentGateway = initial.currentGateway;
 
-      refreshPanel(page);
-      if (replacement === "publication") {
-        emitCatalogChanged(currentGateway);
-      } else {
-        if (replacement === "reconnect") {
-          emitGatewaySnapshot(currentGateway, snapshot(client, false));
-        }
-        if (replacement === "gateway source") {
-          page.dispose();
-          ({ page } = mountPage(client));
-        } else {
-          emitGatewaySnapshot(
-            currentGateway,
-            snapshot(replacement === "client" ? nextClient : client),
-          );
-        }
+      try {
         refreshPanel(page);
+        if (replacement === "publication") {
+          emitCatalogChanged(currentGateway);
+        } else {
+          if (replacement === "reconnect") {
+            emitGatewaySnapshot(currentGateway, snapshot(client, false));
+          }
+          if (replacement === "gateway source") {
+            page.dispose();
+            ({ page } = await mountOwnedPage(client, "overview"));
+          } else {
+            emitGatewaySnapshot(
+              currentGateway,
+              snapshot(replacement === "client" ? nextClient : client),
+            );
+          }
+          refreshPanel(page);
+        }
+
+        await waitForFast(() => expect(page.read().overview.modelCatalog).toEqual(nextModels));
+        oldResult.resolve({ models: oldModels });
+        await oldResult.promise;
+        await Promise.resolve();
+
+        expect(page.read().overview.modelCatalog).toEqual(nextModels);
+        expect(
+          [...oldRequest.mock.calls, ...nextRequest.mock.calls].filter(
+            ([method]) => method === "models.list",
+          ),
+        ).toHaveLength(2);
+      } finally {
+        oldResult.resolve({ models: oldModels });
       }
-
-      await waitForFast(() => expect(page.read().overview.modelCatalog).toEqual(nextModels));
-      oldResult.resolve({ models: oldModels });
-      await oldResult.promise;
-      await Promise.resolve();
-
-      expect(page.read().overview.modelCatalog).toEqual(nextModels);
-      expect(oldRequest.mock.calls.length + nextRequest.mock.calls.length).toBe(2);
     },
   );
 
@@ -558,10 +562,13 @@ describe("AgentsPage gateway lifecycle", () => {
       }
       if (method === "cron.list") {
         const scoped = params?.agentId === "main";
-        return cronListResponse(scoped ? [implicitDefaultJob] : unrelatedJobs, {
-          total: scoped ? 1 : 51,
-          limit: params?.limit,
-        });
+        return cronListResponse(
+          scoped ? [implicitDefaultJob] : [implicitDefaultJob, ...unrelatedJobs],
+          {
+            total: scoped ? 1 : 51,
+            limit: params?.limit,
+          },
+        );
       }
       throw new Error(`Unexpected gateway method: ${method}`);
     });
@@ -582,38 +589,36 @@ describe("AgentsPage gateway lifecycle", () => {
     });
     expect(request).toHaveBeenCalledWith(
       "cron.list",
-      expect.objectContaining({ agentId: "main", limit: 50, offset: 0 }),
+      expect.objectContaining({
+        agentId: "main",
+        limit: 200,
+        offset: 0,
+        enabled: "all",
+        sortBy: "name",
+      }),
+      { signal: expect.any(AbortSignal) },
     );
-    expect(request).toHaveBeenCalledWith(
-      "cron.list",
-      expect.objectContaining({ agentId: "main", limit: 1, enabled: "enabled" }),
-    );
+    expect(request.mock.calls.filter(([method]) => method === "cron.list")).toHaveLength(1);
   });
 
   it("loads the selected agent's remaining cron jobs after preserving the first-page total", async () => {
-    const jobs = Array.from({ length: 50 }, (_, index) => cronJob(`main-${index}`, "main"));
-    const lastJob = cronJob("main-50", "main");
-    const request = vi.fn(
-      async (method: string, params?: { agentId?: string; limit?: number; offset?: number }) => {
-        if (method === "cron.status") {
-          return { enabled: true, jobs: 80, nextWakeAtMs: null };
-        }
-        if (params?.limit === 1) {
-          return cronListResponse([jobs[0]!], { total: 51, limit: 1 });
-        }
-        if (params?.offset === 50) {
-          return cronListResponse([lastJob], { total: 51, offset: 50 });
-        }
-        return cronListResponse(jobs, { total: 51 });
-      },
+    const jobs = Array.from({ length: 50 }, (_, index) =>
+      cronJob(`main-${String(index).padStart(2, "0")}`, "main"),
     );
+    const lastJob = cronJob("main-50", "main");
+    const request = vi.fn(async (method: string) => {
+      if (method === "cron.status") {
+        return { enabled: true, jobs: 80, nextWakeAtMs: null };
+      }
+      return cronListResponse([...jobs, lastJob]);
+    });
     const client = { request } as unknown as GatewayBrowserClient;
     const { page } = mountPage(client, "cron");
 
     refreshPanel(page);
 
     await waitForFast(() => {
-      expect(page.read().readData().cron.cronJobs).toHaveLength(50);
+      expect(page.read().readData().cron.cronJobs).toEqual(jobs);
       expect(page.read().readData().cron.cronJobsTotal).toBe(51);
       expect(page.read().readData().cron.cronScopedTotal).toBe(51);
     });
@@ -622,15 +627,12 @@ describe("AgentsPage gateway lifecycle", () => {
     page.read().cron.onLoadMore();
     await waitForFast(() => expect(page.read().readData().cron.cronJobs).toHaveLength(51));
 
-    expect(page.read().readData().cron.cronJobs).toHaveLength(51);
+    expect(page.read().readData().cron.cronJobs).toEqual([...jobs, lastJob]);
     expect(page.read().readData().cron.cronJobs.at(-1)).toEqual(lastJob);
     expect(page.read().readData().cron.cronJobsTotal).toBe(51);
     expect(page.read().readData().cron.cronScopedTotal).toBe(51);
     expect(page.read().readData().cron.cronJobsHasMore).toBe(false);
-    expect(request).toHaveBeenCalledWith(
-      "cron.list",
-      expect.objectContaining({ agentId: "main", limit: 50, offset: 50 }),
-    );
+    expect(request.mock.calls.filter(([method]) => method === "cron.list")).toHaveLength(1);
   });
 
   it("reloads cron jobs when the selected agent changes", async () => {
@@ -651,20 +653,21 @@ describe("AgentsPage gateway lifecycle", () => {
     expect(page.read().readData().cron.cronJobs).toEqual([]);
 
     await waitForFast(() => expect(page.read().readData().cron.cronJobs[0]?.id).toBe("other-job"));
-    expect(request).toHaveBeenCalledWith(
-      "cron.list",
-      expect.objectContaining({ agentId: "other" }),
-    );
+    expect(
+      request.mock.calls
+        .filter(([method]) => method === "cron.list")
+        .map(([, params]) => params?.agentId),
+    ).toEqual(["main", "other"]);
   });
 
   it("keeps an in-flight scoped cron request attached to a same-client gateway snapshot", async () => {
     const job = cronJob("same-client-job", "main");
     const pendingJobs = deferred<CronJobsListResult>();
-    const request = vi.fn((method: string, params?: { limit?: number }) => {
+    const request = vi.fn((method: string) => {
       if (method === "cron.status") {
         return Promise.resolve({ enabled: true, jobs: 1, nextWakeAtMs: null });
       }
-      if (params?.limit === 50) {
+      if (method === "cron.list") {
         return pendingJobs.promise;
       }
       return Promise.resolve(cronListResponse([job]));
@@ -676,11 +679,7 @@ describe("AgentsPage gateway lifecycle", () => {
     await waitForFast(() => expect(page.read().readData().cron.cronLoading).toBe(true));
     emitGatewaySnapshot(currentGateway, snapshot(client));
     expect(page.read().readData().cron.cronLoading).toBe(true);
-    expect(
-      request.mock.calls.filter(
-        ([method, params]) => method === "cron.list" && params?.limit === 50,
-      ),
-    ).toHaveLength(1);
+    expect(request.mock.calls.filter(([method]) => method === "cron.list")).toHaveLength(1);
 
     pendingJobs.resolve(cronListResponse([job]));
     await waitForFast(() => {
@@ -692,11 +691,11 @@ describe("AgentsPage gateway lifecycle", () => {
   it("immediately publishes cron loading and ignores a second refresh while the first is pending", async () => {
     const job = cronJob("double-refresh-job", "main");
     const pendingJobs = deferred<CronJobsListResult>();
-    const request = vi.fn((method: string, params?: { limit?: number }) => {
+    const request = vi.fn((method: string) => {
       if (method === "cron.status") {
         return Promise.resolve({ enabled: true, jobs: 1, nextWakeAtMs: null });
       }
-      if (params?.limit === 50) {
+      if (method === "cron.list") {
         return pendingJobs.promise;
       }
       return Promise.resolve(cronListResponse([job]));
@@ -705,11 +704,7 @@ describe("AgentsPage gateway lifecycle", () => {
     const { page } = mountPage(client, "cron");
     expect(page.read().readData().cron.cronLoading).toBe(true);
     page.read().cron.onRefresh();
-    expect(
-      request.mock.calls.filter(
-        ([method, params]) => method === "cron.list" && params?.limit === 50,
-      ),
-    ).toHaveLength(1);
+    expect(request.mock.calls.filter(([method]) => method === "cron.list")).toHaveLength(1);
 
     pendingJobs.resolve(cronListResponse([job]));
     await waitForFast(() => expect(page.read().readData().cron.cronLoading).toBe(false));
@@ -718,22 +713,44 @@ describe("AgentsPage gateway lifecycle", () => {
     expect(page.read().readData().cron.cronJobs).toEqual([job]);
   });
 
-  it("preserves matching initial route data, then resets it on provider replacement", () => {
+  it("reads the current owner roster and hydrates only its selection across provider replacement", async () => {
     const client = {} as GatewayBrowserClient;
     const currentGateway = gateway(snapshot(client, false));
-    const selection = settingsSelection(agentsList);
     const agents = agentsCapability(async () => files("main", "unused"));
-    agents.state.agentsList = null;
+    agents.state.agentsList = {
+      ...agentsList,
+      agents: [
+        ...agentsList.agents,
+        { id: "research", name: "Research" },
+        { id: "ordinary-looking-id", kind: "system" },
+      ],
+    };
+    const selection = settingsSelection(agents.state.agentsList);
     const route = agentsRouteData(currentGateway, agentsList, "main", selection);
     const context = { ...pageContext(currentGateway, agents), settingsAgentSelection: selection };
+    const ensureIdentities = vi.fn<ApplicationContext["agentIdentity"]["ensure"]>(async () => {});
+    context.agentIdentity.ensure = ensureIdentities;
     const page = createAgentsPage(context, route);
-    expect(page.read().readData().agentsList).toBe(agentsList);
+    expect(page.read().readData().agentsList).toBe(agents.state.agentsList);
     expect(page.read().selectedAgentId).toBe("main");
+    expect(new Set(ensureIdentities.mock.calls.flatMap(([ids]) => ids))).toEqual(new Set(["main"]));
+
+    ensureIdentities.mockClear();
+    selection.set("research");
+    await waitForFast(() => {
+      expect(page.read().selectedAgentId).toBe("research");
+      expect(new Set(ensureIdentities.mock.calls.flatMap(([ids]) => ids))).toEqual(
+        new Set(["research"]),
+      );
+    });
 
     page.dispose();
+    const replacementAgents = agentsCapability(async () => files("main", "unused"));
+    replacementAgents.state.agentsList = null;
     const replacement = createAgentsPage(
       {
         ...context,
+        agents: replacementAgents,
         gateway: gateway(snapshot(client, false)),
         settingsAgentSelection: settingsSelection(null, null),
       },
@@ -743,7 +760,7 @@ describe("AgentsPage gateway lifecycle", () => {
     expect(replacement.read().selectedAgentId).toBeNull();
   });
 
-  it("rejects preloaded data after a same-client gateway source replacement", async () => {
+  it("loads the current owner after a same-client gateway source replacement", async () => {
     const client = {} as GatewayBrowserClient;
     const preloadedSnapshot = snapshot(client);
     const preloadedGateway = gateway(preloadedSnapshot);
@@ -757,41 +774,6 @@ describe("AgentsPage gateway lifecycle", () => {
     await Promise.resolve();
     expect(page.read().readData().agentsList).toBeNull();
     expect(ensureList).toHaveBeenCalledOnce();
-  });
-
-  it("does not let an old-client file load overwrite a replacement load", async () => {
-    const first = deferred<AgentsFilesListResult>();
-    const second = deferred<AgentsFilesListResult>();
-    let fileReads = 0;
-    const request = vi.fn(async (method: string) => {
-      if (method === "agents.list") {
-        return agentsList;
-      }
-      if (method === "agents.files.list") {
-        return ++fileReads === 1 ? first.promise : second.promise;
-      }
-      throw new Error(`Unexpected request: ${method}`);
-    });
-    const oldClient = createTestGatewayClient(request);
-    const nextClient = createTestGatewayClient(request);
-    const currentGateway = gateway(snapshot(oldClient));
-    const agents = createAgentCapability(currentGateway);
-    await agents.ensureList();
-    const { page } = mountPage(oldClient, "files", { gateway: currentGateway, agents });
-    try {
-      emitGatewaySnapshot(currentGateway, snapshot(nextClient));
-      await waitForFast(() => expect(fileReads).toBe(2));
-
-      first.resolve(files("main", "old"));
-      await first.promise;
-      await Promise.resolve();
-      expect(page.read().readData().agentFilesList).toBeNull();
-      second.resolve(files("main", "new"));
-      await waitForFast(() => expect(page.read().readData().agentFilesList?.workspace).toBe("new"));
-    } finally {
-      page.dispose();
-      agents.dispose();
-    }
   });
 
   it("selects and loads AGENTS.md when the file list opens", async () => {
@@ -819,36 +801,40 @@ describe("AgentsPage gateway lifecycle", () => {
     });
   });
 
-  it("retries an in-flight panel load after a same-client disconnect", async () => {
-    const first = deferred<AgentsFilesListResult>();
-    const second = deferred<AgentsFilesListResult>();
-    const cached = { name: "cached.md", path: "/synthetic/cached.md", missing: false };
-    let fileReads = 0;
-    const request = vi.fn(async (method: string) => {
-      if (method === "agents.list") {
-        return agentsList;
+  it.each(["client replacement", "same-client reconnect"] as const)(
+    "retries an in-flight file list and rejects the stale result after %s",
+    async (change) => {
+      const first = deferred<AgentsFilesListResult>();
+      const second = deferred<AgentsFilesListResult>();
+      const cached = { name: "cached.md", path: "/synthetic/cached.md", missing: false };
+      let fileReads = 0;
+      const request = vi.fn(async (method: string) => {
+        if (method === "agents.list") {
+          return agentsList;
+        }
+        if (method === "agents.files.list") {
+          return ++fileReads === 1 ? first.promise : second.promise;
+        }
+        if (change === "same-client reconnect" && method === "agents.files.get") {
+          return { file: { ...cached, content: "keep" } };
+        }
+        throw new Error(`Unexpected request: ${method}`);
+      });
+      const client = createTestGatewayClient(request);
+      const { page, currentGateway } = await mountOwnedPage(client, "files");
+      if (change === "same-client reconnect") {
+        await page.read().agentFiles.onSelectFile("cached.md");
+        await waitForFast(() =>
+          expect(agentFileValues(page.read().readData(), "content")).toEqual({
+            "cached.md": "keep",
+          }),
+        );
+        emitGatewaySnapshot(currentGateway, snapshot(client, false));
+        expect(agentFileValues(page.read().readData(), "content")).toEqual({ "cached.md": "keep" });
+        emitGatewaySnapshot(currentGateway, snapshot(client));
+      } else {
+        emitGatewaySnapshot(currentGateway, snapshot(createTestGatewayClient(request)));
       }
-      if (method === "agents.files.list") {
-        return ++fileReads === 1 ? first.promise : second.promise;
-      }
-      if (method === "agents.files.get") {
-        return { file: { ...cached, content: "keep" } };
-      }
-      throw new Error(`Unexpected request: ${method}`);
-    });
-    const client = createTestGatewayClient(request);
-    const currentGateway = gateway(snapshot(client));
-    const agents = createAgentCapability(currentGateway);
-    await agents.ensureList();
-    const { page } = mountPage(client, "files", { gateway: currentGateway, agents });
-    try {
-      page.read().agentFiles.onSelectFile("cached.md");
-      await waitForFast(() =>
-        expect(agentFileValues(page.read().readData(), "content")).toEqual({ "cached.md": "keep" }),
-      );
-      emitGatewaySnapshot(currentGateway, snapshot(client, false));
-      expect(agentFileValues(page.read().readData(), "content")).toEqual({ "cached.md": "keep" });
-      emitGatewaySnapshot(currentGateway, snapshot(client));
       await waitForFast(() => expect(fileReads).toBe(2));
 
       first.resolve(files("main", "old"));
@@ -857,11 +843,8 @@ describe("AgentsPage gateway lifecycle", () => {
       expect(page.read().readData().agentFilesList).toBeNull();
       second.resolve(files("main", "new"));
       await waitForFast(() => expect(page.read().readData().agentFilesList?.workspace).toBe("new"));
-    } finally {
-      page.dispose();
-      agents.dispose();
-    }
-  });
+    },
+  );
 
   it("rejects a file result from a replaced agents capability", async () => {
     const oldFiles = deferred<AgentsFilesListResult>();

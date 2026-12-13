@@ -7,6 +7,7 @@ import {
   createChannelIngressQueueForTests,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
+import type * as RoutingModule from "openclaw/plugin-sdk/routing";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import type { ResolvedGoogleChatAccount } from "./accounts.js";
@@ -185,6 +186,111 @@ function messageFields(body: string) {
   return { body, bodyForAgent: body, rawBody: body, commandBody: body };
 }
 
+it.each([
+  {
+    name: "a Format-menu hyperlink",
+    text: "Please inspect Moon Jelly Manual.",
+    formattedText: "Please inspect <https://example.invalid/moon-jelly|Moon Jelly Manual>.",
+    expectedRaw: "Please inspect Moon Jelly Manual.",
+    expectedAgent:
+      "Please inspect Moon Jelly Manual.\n\n<https://example.invalid/moon-jelly|Moon Jelly Manual>",
+  },
+  {
+    name: "hyperlinks after removing the app mention",
+    text: "@App compare Manual and Manual",
+    argumentText: " compare Manual and Manual ",
+    formattedText:
+      "<users/app> compare <https://example.invalid/first|Manual> and <https://example.invalid/second|Manual>",
+    expectedRaw: "compare Manual and Manual",
+    expectedAgent:
+      "compare Manual and Manual\n\n<https://example.invalid/first|Manual>\n<https://example.invalid/second|Manual>",
+  },
+  {
+    name: "hyperlink metadata without changing command arguments",
+    text: "@App /compact consult Moon Jelly Manual",
+    argumentText: " /compact consult Moon Jelly Manual ",
+    formattedText:
+      "<users/app> /compact consult <https://example.invalid/moon-jelly|Moon Jelly Manual>",
+    expectedRaw: "/compact consult Moon Jelly Manual",
+    expectedAgent:
+      "/compact consult Moon Jelly Manual\n\n<https://example.invalid/moon-jelly|Moon Jelly Manual>",
+  },
+  {
+    name: "plain text without formattedText",
+    text: "  ordinary text  ",
+    expectedRaw: "ordinary text",
+    expectedAgent: "ordinary text",
+  },
+  {
+    name: "mention-stripped text without hyperlinks",
+    text: "@App hello",
+    argumentText: " hello ",
+    formattedText: "<users/app> *hello*",
+    expectedRaw: "hello",
+    expectedAgent: "hello",
+  },
+  {
+    name: "a plain URL with native auto-link formatting",
+    text: "See https://example.invalid/moon-jelly",
+    formattedText: "See <https://example.invalid/moon-jelly>",
+    expectedRaw: "See https://example.invalid/moon-jelly",
+    expectedAgent: "See https://example.invalid/moon-jelly",
+  },
+  {
+    name: "link markup already present in the selected text",
+    text: "See <https://example.invalid/moon-jelly|Manual>",
+    formattedText: "See <https://example.invalid/moon-jelly|Manual>",
+    expectedRaw: "See <https://example.invalid/moon-jelly|Manual>",
+    expectedAgent: "See <https://example.invalid/moon-jelly|Manual>",
+  },
+])("preserves inbound text for $name", async (fixture) => {
+  const { buildContext, dispatch, runTurn } = createHarness();
+  const message = {
+    name: "spaces/fixture/messages/links",
+    sender: { name: "users/fixture", type: "HUMAN" },
+    text: fixture.text,
+    argumentText: fixture.argumentText,
+    formattedText: fixture.formattedText,
+  };
+  await dispatch({
+    type: "MESSAGE",
+    space: { name: "spaces/fixture", spaceType: "DIRECT_MESSAGE" },
+    message,
+  });
+
+  expect(buildContext).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      message: {
+        body: fixture.expectedAgent,
+        bodyForAgent: fixture.expectedAgent,
+        rawBody: fixture.expectedRaw,
+        commandBody: fixture.expectedRaw,
+      },
+    }),
+  );
+  expect(readGoogleChatTestIngest(runTurn)).toMatchObject({
+    rawText: fixture.expectedRaw,
+    textForAgent: fixture.expectedAgent,
+    textForCommands: fixture.expectedRaw,
+  });
+  expect(accessMocks.applyGoogleChatInboundAccessPolicy).toHaveBeenCalledWith(
+    expect.objectContaining({ rawBody: fixture.expectedRaw }),
+  );
+});
+
+it("keeps an explicitly empty argumentText from becoming a turn via formattedText", async () => {
+  const { dispatch, runTurn } = createHarness();
+  const message = {
+    name: "spaces/fixture/messages/empty",
+    sender: { name: "users/fixture", type: "HUMAN" },
+    text: "@App",
+    argumentText: "",
+    formattedText: "<users/app>",
+  };
+  await dispatch({ type: "MESSAGE", space: { name: "spaces/fixture", type: "DM" }, message });
+  expect(runTurn).not.toHaveBeenCalled();
+});
+
 it("suppresses bot loops before creating typing messages", async () => {
   const eventTimeMs = Date.parse("2026-03-22T00:00:00.000Z");
   const accountId = `bot-loop-typing-${eventTimeMs}`;
@@ -225,54 +331,66 @@ it("suppresses bot loops before creating typing messages", async () => {
   expect(runTurn).not.toHaveBeenCalled();
 });
 
-it.each([1, 9])(
-  "downloads only the first file and accounts for %i additional attachments",
-  async (additionalCount) => {
-    const { buildContext, dispatch, runTurn, saveMediaBuffer } = createHarness();
-    apiMocks.downloadGoogleChatMedia.mockResolvedValue({
-      buffer: Buffer.from("image"),
-      contentType: "image/png",
-    });
-    await dispatch({
-      id: "downloaded",
-      attachments: [
-        attachment("first", "image/png", "first.png"),
-        ...Array.from({ length: additionalCount }, (_, index) => attachment(`additional-${index}`)),
-      ],
-    });
+it("downloads every file in source order and preserves metadata-only positions", async () => {
+  const { buildContext, dispatch, runTurn, saveMediaBuffer } = createHarness();
+  apiMocks.downloadGoogleChatMedia
+    .mockResolvedValueOnce({ buffer: Buffer.from("image"), contentType: "image/png" })
+    .mockResolvedValueOnce({ buffer: Buffer.from("document"), contentType: "application/pdf" });
+  saveMediaBuffer
+    .mockResolvedValueOnce({ path: "/tmp/first.png", contentType: "image/png" })
+    .mockResolvedValueOnce({ path: "/tmp/second.pdf", contentType: "application/pdf" });
+  await dispatch({
+    id: "downloaded",
+    attachments: [
+      attachment("first", "image/png", "first.png"),
+      { contentType: "text/plain" },
+      attachment("second", "application/pdf", "second.pdf"),
+      { contentType: "text/plain" },
+    ],
+  });
 
-    expect(accessMocks.applyGoogleChatInboundAccessPolicy).toHaveBeenCalledWith(
-      expect.objectContaining({ rawBody: "" }),
-    );
-    expect(saveMediaBuffer).toHaveBeenCalledOnce();
-    expect(apiMocks.downloadGoogleChatMedia).toHaveBeenCalledExactlyOnceWith({
-      account: expect.objectContaining({ accountId: "work" }),
-      resourceName: "media/first",
-      maxBytes: 10 * 1024 * 1024,
-    });
-    const expectedBody = `[Google Chat: ${additionalCount} additional ${additionalCount === 1 ? "attachment was" : "attachments were"} not processed; only the first attachment is supported]`;
-    expect(buildContext).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: messageFields(expectedBody),
-        media: [
-          expect.objectContaining({
-            path: "/tmp/googlechat-first.png",
-            url: "/tmp/googlechat-first.png",
-            contentType: "image/png",
-          }),
-          ...Array.from({ length: additionalCount }, () =>
-            expect.objectContaining({ contentType: "application/pdf" }),
-          ),
-        ],
-      }),
-    );
-    expect(readGoogleChatTestIngest(runTurn)).toMatchObject({
-      rawText: expectedBody,
-      textForAgent: expectedBody,
-      textForCommands: expectedBody,
-    });
-  },
-);
+  expect(
+    apiMocks.downloadGoogleChatMedia.mock.calls.map(([params]) => params.resourceName),
+  ).toEqual(["media/first", "media/second"]);
+  const notice =
+    "[Google Chat attachment unavailable: unsupported attachment source; upload the file directly]";
+  expect(buildContext).toHaveBeenCalledWith(
+    expect.objectContaining({
+      message: messageFields(notice),
+      media: [
+        expect.objectContaining({ path: "/tmp/first.png", contentType: "image/png" }),
+        expect.objectContaining({ contentType: "text/plain" }),
+        expect.objectContaining({ path: "/tmp/second.pdf", contentType: "application/pdf" }),
+        expect.objectContaining({ contentType: "text/plain" }),
+      ],
+    }),
+  );
+  expect(readGoogleChatTestIngest(runTurn)).toMatchObject({ textForAgent: notice });
+});
+
+it("continues after oversized files and emits their notice once", async () => {
+  const { dispatch, runTurn, saveMediaBuffer } = createHarness();
+  const runtime = createRuntimeSpies();
+  const oversized = new MediaFetchError("max_bytes", "exceeds max bytes");
+  apiMocks.downloadGoogleChatMedia
+    .mockRejectedValueOnce(oversized)
+    .mockRejectedValueOnce(oversized)
+    .mockResolvedValueOnce({ buffer: Buffer.from("image"), contentType: "image/png" });
+  await dispatch(
+    {
+      id: "oversized-first",
+      attachments: [attachment("large-1"), attachment("large-2"), attachment("small", "image/png")],
+    },
+    { runtime },
+  );
+
+  expect(apiMocks.downloadGoogleChatMedia).toHaveBeenCalledTimes(3);
+  expect(saveMediaBuffer).toHaveBeenCalledOnce();
+  expect(readGoogleChatTestIngest(runTurn)).toMatchObject({
+    textForAgent: "[Google Chat attachment too large; maximum 10 MB]",
+  });
+  expect(runtime.error).toHaveBeenCalledOnce();
+});
 
 it("honors an inbound media cap below one MiB", async () => {
   const { dispatch, runTurn, saveMediaBuffer } = createHarness();
@@ -347,15 +465,19 @@ it.each([
   expect(readGoogleChatTestIngest(runTurn)).toMatchObject({ textForAgent: expectedBody });
 });
 
-it("keeps a transient fetch failure retryable", async () => {
-  const error = new MediaFetchError("fetch_failed", "socket reset");
+it.each([
+  new MediaFetchError("fetch_failed", "socket reset"),
+  new GoogleChatApiError(403, "Google Chat API 403: Forbidden"),
+])("keeps an unclassified fetch failure retryable: $name", async (error) => {
   const { dispatch, runTurn } = createHarness();
-  apiMocks.downloadGoogleChatMedia.mockRejectedValue(error);
+  apiMocks.downloadGoogleChatMedia
+    .mockResolvedValueOnce({ buffer: Buffer.from("image"), contentType: "image/png" })
+    .mockRejectedValueOnce(error);
   await expect(
     dispatch({
       id: "retryable",
       text: "please summarize this",
-      attachments: [attachment("retryable")],
+      attachments: [attachment("available", "image/png"), attachment("retryable")],
     }),
   ).rejects.toBe(error);
   expect(runTurn).not.toHaveBeenCalled();
@@ -385,11 +507,18 @@ it.each([
     const { buildContext, dispatch, runTurn } = createHarness();
     const runtime = createRuntimeSpies();
     const receivedBodies: string[] = [];
-    apiMocks.downloadGoogleChatMedia.mockRejectedValueOnce(error);
+    const receivedMedia: unknown[] = [];
+    apiMocks.downloadGoogleChatMedia
+      .mockResolvedValueOnce({ buffer: Buffer.from("image"), contentType: "image/png" })
+      .mockRejectedValueOnce(error);
     runTurn.mockImplementation(
       async (params: { turnAdoptionLifecycle?: GoogleChatIngressLifecycle }) => {
-        const context = buildContext.mock.calls.at(-1)?.[0] as { message: { rawBody: string } };
+        const context = buildContext.mock.calls.at(-1)?.[0] as {
+          message: { rawBody: string };
+          media?: unknown;
+        };
         receivedBodies.push(context.message.rawBody);
+        receivedMedia.push(context.media);
         await params.turnAdoptionLifecycle?.onAdopted();
       },
     );
@@ -403,7 +532,7 @@ it.each([
     const first = makeEvent({
       id: failure,
       text: "first caption",
-      attachments: [attachment(failure)],
+      attachments: [attachment("available", "image/png"), attachment(failure)],
     });
     const second = makeEvent({ id: "follow-up", text: "next message" });
 
@@ -415,6 +544,10 @@ it.each([
       await ingress.waitForIdle();
 
       expect(receivedBodies).toEqual([`first caption\n\n${notice}`, "next message"]);
+      expect(receivedMedia[0]).toEqual([
+        expect.objectContaining({ path: "/tmp/googlechat-first.png", contentType: "image/png" }),
+        expect.objectContaining({ contentType: "application/pdf" }),
+      ]);
       expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining(notice));
       expect(await queue.listPending({ limit: "all" })).toEqual([]);
       expect(await queue.listClaims()).toEqual([]);
@@ -480,6 +613,62 @@ it("forwards bot sender status to the inbound context when allowBots is true", a
 
   expect(buildContext).toHaveBeenCalledWith(
     expect.objectContaining({ sender: expect.objectContaining({ isBot: true }) }),
+  );
+});
+
+it.each([
+  {
+    name: "a DM to the agent bound to its sender",
+    space: { name: "spaces/guestDm", type: "DM" },
+    sender: "users/222",
+    expected: { agentId: "guest", sessionKey: "agent:guest:main" },
+  },
+  {
+    name: "a DM to the agent bound to its space ahead of the sender's",
+    space: { name: "spaces/roomDm", type: "DM" },
+    sender: "users/222",
+    expected: { agentId: "room", sessionKey: "agent:room:main" },
+  },
+  {
+    name: "another sender's DM to the channel-wide agent",
+    space: { name: "spaces/otherDm", type: "DM" },
+    sender: "users/333",
+    expected: { agentId: "main", sessionKey: "agent:main:main" },
+  },
+  {
+    name: "a space message past its sender's direct binding",
+    space: { name: "spaces/team", type: "ROOM" },
+    sender: "users/222",
+    expected: { agentId: "main", sessionKey: "agent:main:googlechat:group:spaces/team" },
+  },
+])("routes $name", async ({ space, sender, expected }) => {
+  const { resolveAgentRoute } = await vi.importActual<typeof RoutingModule>(
+    "openclaw/plugin-sdk/routing",
+  );
+  inboundMocks.resolveAgentRoute.mockImplementation(resolveAgentRoute);
+  const { buildContext, dispatch } = createHarness();
+  const match = { channel: "googlechat", accountId: "*" };
+  await dispatch(
+    { id: "bound", text: "hello", space, sender: { name: sender, type: "HUMAN" } },
+    {
+      config: {
+        agents: { ownership: "explicit", entries: { main: {}, guest: {}, room: {} } },
+        bindings: [
+          { agentId: "guest", match: { ...match, peer: { kind: "direct", id: "users/222" } } },
+          { agentId: "room", match: { ...match, peer: { kind: "direct", id: "spaces/roomDm" } } },
+          { agentId: "main", match },
+        ],
+      },
+    },
+  );
+
+  expect(buildContext).toHaveBeenCalledWith(
+    expect.objectContaining({
+      route: expect.objectContaining({
+        agentId: expected.agentId,
+        routeSessionKey: expected.sessionKey,
+      }),
+    }),
   );
 });
 

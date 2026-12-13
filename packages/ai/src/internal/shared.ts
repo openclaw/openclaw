@@ -5,14 +5,19 @@ export { serializeModelRequestBody } from "../transports/model-request-body.js";
 export * from "../providers/tool-result-text.js";
 export { hasMediaPayload, isImageWithMediaPayload } from "../media-payload.js";
 export * from "../providers/transform-messages.js";
+export { projectLegacyRuntimeContextMessage } from "../transcript-transform.js";
 export * from "../replay-turn-classification.js";
-export { createDiagnosticRecord, isCredentialFieldName } from "../utils/credential-redaction.js";
+export { boundToolCallArgumentsForReplay } from "../tool-arguments-replay.js";
+export {
+  projectPreparedDiagnosticValue,
+  isCredentialFieldName,
+} from "../utils/credential-redaction.js";
+export { resolveCompactionThreshold } from "../utils/compaction-threshold.js";
 export { projectProviderError } from "../utils/provider-error.js";
 export { matchesContextOverflowMessage } from "../utils/overflow.js";
 export * from "../utils/prompt-cache-stability.js";
 export * from "../utils/sanitize-unicode.js";
 export * from "../utils/system-prompt-cache-boundary.js";
-export * from "../utils/tls-certificate-errors.js";
 export { projectCopilotRequestFacts } from "../providers/github-copilot-request-facts.js";
 
-export { preparedRequestSuffix } from "../provider-options.js";
+export { preparedRequestSuffix, providerToolResultObserver } from "../provider-options.js";

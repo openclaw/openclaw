@@ -10,7 +10,11 @@ import {
 } from "../call-brief.js";
 import { resolveVoiceCallEffectiveConfig, resolveVoiceCallSessionKey } from "../config.js";
 import { TerminalStates, type CallRecord, type EndReason, type NormalizedEvent } from "../types.js";
-import { buildCallbackMetadata, findRecentOutboundCallback } from "./callbacks.js";
+import {
+  buildCallbackMetadata,
+  callbacksAdmitted,
+  findRecentOutboundCallback,
+} from "./callbacks.js";
 import type { CallManagerContext } from "./context.js";
 import { finalizeCall } from "./lifecycle.js";
 import { findCall } from "./lookup.js";
@@ -33,12 +37,16 @@ export type ProcessEventResult =
       waiterResolved: boolean;
     };
 
-function shouldAcceptInbound(
+/** Decides whether a call may be live under the current config: at its first webhook and on restore. */
+export function isCallAdmitted(
   config: CallManagerContext["config"],
-  from: string | undefined,
+  call: { direction?: CallRecord["direction"]; from?: string; isCallback: boolean },
 ): boolean {
+  // Outbound calls come from the Gateway or from whoever controls the webhook URL.
+  if (call.direction !== "inbound" || (call.isCallback && callbacksAdmitted(config))) {
+    return true;
+  }
   const { inboundPolicy: policy, allowFrom } = config;
-
   switch (policy) {
     case "disabled":
       log.info("Inbound call rejected: policy is disabled");
@@ -50,14 +58,16 @@ function shouldAcceptInbound(
 
     case "allowlist":
     case "pairing": {
-      const normalized = normalizePhoneNumber(from);
+      const normalized = normalizePhoneNumber(call.from);
       if (!normalized) {
         log.info("Inbound call rejected: missing caller ID");
         return false;
       }
       const allowed = isAllowlistedCaller(normalized, allowFrom);
       const status = allowed ? "accepted" : "rejected";
-      log.info(`Inbound call ${status}: caller=${redactIdentifier(from)} allowlisted=${allowed}`);
+      log.info(
+        `Inbound call ${status}: caller=${redactIdentifier(call.from)} allowlisted=${allowed}`,
+      );
       return allowed;
     }
 
@@ -229,16 +239,14 @@ async function processEventInQueue(
   // true inbound calls and externally-initiated outbound-api calls (e.g. calls
   // placed directly via the Twilio REST API pointing at our webhook URL).
   if (!call && providerCallId && event.direction) {
-    // Apply inbound policy for true inbound calls; external outbound-api calls
-    // are implicitly trusted because the caller controls the webhook URL.
     const callback =
-      event.direction === "inbound" && ctx.config.realtime.enabled
-        ? await findRecentOutboundCallback(ctx, event.from)
-        : undefined;
+      event.direction === "inbound" ? await findRecentOutboundCallback(ctx, event.from) : undefined;
     if (
-      event.direction === "inbound" &&
-      !callback &&
-      !shouldAcceptInbound(ctx.config, event.from)
+      !isCallAdmitted(ctx.config, {
+        direction: event.direction,
+        from: event.from,
+        isCallback: callback !== undefined,
+      })
     ) {
       const pid = providerCallId;
       if (!ctx.provider) {
@@ -498,7 +506,7 @@ async function processEventInQueue(
       prepareLiveDurationTimer();
       transitionState(activeCall, "speaking");
       if (event.type === "call.assistant-speech" && event.transcript.trim()) {
-        addTranscriptEntry(activeCall, "bot", event.transcript);
+        addTranscriptEntry(activeCall, "bot", event.transcript, event.timestamp);
       }
       break;
 
@@ -510,7 +518,7 @@ async function processEventInQueue(
           result = { kind: "ignored" };
           break;
         }
-        addTranscriptEntry(activeCall, "user", event.transcript);
+        addTranscriptEntry(activeCall, "user", event.transcript, event.timestamp);
         const speechResult: Extract<ProcessEventResult, { kind: "final-speech" }> = {
           kind: "final-speech",
           call,

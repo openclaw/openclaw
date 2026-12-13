@@ -34,6 +34,8 @@ import {
   installScriptedRfbServer,
 } from "./desktop-rfb-test-support.ts";
 
+const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
+
 const suite = createControlUiE2eSuite({
   name: "chat sidebar cold-open invariant",
   startServerBeforeBrowser: true,
@@ -84,7 +86,17 @@ const OBSERVE = "desktop.observe";
 const requestCount = (gateway: Awaited<ReturnType<typeof installMockGateway>>, method: string) =>
   expect.poll(async () => (await gateway.getRequests(method)).length);
 
-function coldOpenScenario(populated = false): ControlUiMockGatewayScenario {
+const populatedDesktop = {
+  id: "worker-desktop-1",
+  type: "worker",
+  status: "available",
+  desktop: true,
+};
+
+function coldOpenScenario(
+  populated = false,
+  processName = "Build application",
+): ControlUiMockGatewayScenario {
   const rows = <T>(...values: T[]) => (populated ? values : []);
   const root = populated ? "/tmp/checkout" : "/tmp/plain-workspace";
   const files = rows({
@@ -112,7 +124,18 @@ function coldOpenScenario(populated = false): ControlUiMockGatewayScenario {
     ...(populated
       ? {
           sessions: [
-            { key: "agent:main:main", kind: "direct", label: "Main", updatedAt: 1 },
+            {
+              key: "agent:main:main",
+              sessionId: "main-session",
+              kind: "direct",
+              label: "Main",
+              updatedAt: 1,
+              totalTokens: 2000,
+              totalTokensFresh: true,
+              contextTokens: 100000,
+              // Backing Desktop data means the session names its desktop.
+              placement: { state: "active", environmentId: populatedDesktop.id },
+            },
             {
               key: "agent:main:subagent:panel-content",
               kind: "direct",
@@ -131,7 +154,7 @@ function coldOpenScenario(populated = false): ControlUiMockGatewayScenario {
         processes: rows({
           processId: "process-1",
           instanceId: "incarnation-1",
-          name: "Build application",
+          name: processName,
           status: "running",
           startedAt: 1,
           tail: "Compiling",
@@ -144,14 +167,8 @@ function coldOpenScenario(populated = false): ControlUiMockGatewayScenario {
           ? populatedBrowser("browser", "OpenClaw", "https://example.test/")
           : [browserTabs(false)],
       },
-      "environments.list": {
-        environments: rows({
-          id: "worker-desktop-1",
-          type: "worker",
-          status: "available",
-          desktop: true,
-        }),
-      },
+      "environments.list": { environments: rows(populatedDesktop) },
+      ...(populated ? { [INVENTORY]: populatedDesktop } : {}),
       "session.discussion.info": {
         state: "open",
         ...(populated
@@ -319,13 +336,14 @@ async function readSlotColdOpenOutcome(
     } finally {
       held?.release();
     }
+
     if (label === "Processes") {
       const processes = page.locator("openclaw-chat-processes-panel");
       await processes
         .getByText(
           expectedOutcome === "content"
             ? "Build application"
-            : "No background processes in this conversation.",
+            : "No background processes in this session yet.",
           { exact: true },
         )
         .waitFor();
@@ -343,7 +361,7 @@ async function readSlotColdOpenOutcome(
           true,
         );
       } else {
-        await subagents.getByText("No subagents in this conversation.", { exact: true }).waitFor();
+        await subagents.getByText("No subagents yet.", { exact: true }).waitFor();
       }
     }
     if (label === "Side chat" && !expectedOutcome) {
@@ -371,6 +389,42 @@ async function readSlotColdOpenOutcome(
 }
 
 suite.define(() => {
+  it("shows the end of a long command name in a desktop Processes panel", async () => {
+    await suite.withPage(
+      { viewport: { width: 1180, height: 820 }, hasTouch: true },
+      async ({ page }) => {
+        const name =
+          "/workspace/coastal-survey/release-tools/field-equipment-calibration/portable-monitoring-station/bin/verify-sampling-manifest";
+        const choices = await openColdSidebar(page, coldOpenScenario(true, name));
+        await choices.filter({ hasText: "Processes" }).click();
+        const panel = page.locator("openclaw-chat-processes-panel");
+        const open = panel.getByRole("button", { name, exact: true });
+        await open.press("Enter");
+        const title = panel.locator(".chat-processes__detail-name");
+        expect(await title.textContent()).toBe(name);
+        expect(await title.getAttribute("title")).toBe(name);
+        const compact = await title.evaluate((el) => {
+          const text = el.querySelector("bdi")!.firstChild!;
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          const lines = new Set(Array.from(range.getClientRects(), (rect) => rect.top));
+          range.setStart(text, text.textContent!.lastIndexOf("/") + 1);
+          const executable = range.getBoundingClientRect();
+          const column = el.getBoundingClientRect();
+          return (
+            lines.size === 1 &&
+            executable.left >= column.left - 1 &&
+            executable.right <= column.right + 1
+          );
+        });
+        expect(compact).toBe(true);
+        await panel.getByText("Compiling", { exact: true }).waitFor();
+        await panel.getByRole("button", { name: "Back to processes" }).press("Enter");
+        expect(await open.evaluate((el) => el === document.activeElement)).toBe(true);
+      },
+    );
+  });
+
   it("closes a projected-empty side panel when a hidden board tab remains persisted", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       await seedHiddenBoardSlot(page);
@@ -446,6 +500,7 @@ suite.define(() => {
           body: { targetId: "blacksmith-tab", type: "png" },
           method: "POST",
           path: "/screenshot",
+          query: { operatorInput: false },
           tabScope: { sessionKey: "agent:main:main" },
         });
 
@@ -533,7 +588,9 @@ suite.define(() => {
       await clickSidebarTab(page, "Desktop");
       await gateway.waitForRequest(INVENTORY);
       await desktop.getByText("Connecting to desktop…", { exact: true }).waitFor();
-      await page.screenshot({ path: path.join(artifactDir, "unified-loading.png") });
+      if (captureUiProof) {
+        await page.screenshot({ path: path.join(artifactDir, "unified-loading.png") });
+      }
       await gateway.resolveDeferred(INVENTORY, retainedDesktopEnvironment);
       await canvas.waitFor({ state: "visible" });
       await expect.poll(rfb.events).toEqual(["authenticated:1"]);
@@ -547,7 +604,9 @@ suite.define(() => {
           ),
         )
         .toEqual([24, 180, 160, 255]);
-      await page.screenshot({ path: path.join(artifactDir, "connected.png") });
+      if (captureUiProof) {
+        await page.screenshot({ path: path.join(artifactDir, "connected.png") });
+      }
       const originalCanvas = await canvas.elementHandle();
       const inventoryCount = (await gateway.getRequests(INVENTORY)).length;
       const observeCount = (await gateway.getRequests(OBSERVE)).length;
@@ -823,11 +882,18 @@ suite.define(() => {
         expect(outcome.heading, `${label} identifies its empty state`).not.toBe("");
         expect(outcome.description, `${label} explains its empty state`).not.toBe("");
       }
-      if (label === "Processes") {
+      if (label === "Subagents") {
+        expect(outcome).toEqual({
+          outcome: "generic-empty",
+          heading: "Subagents",
+          description: "No subagents yet.",
+          emptyStateOffersAction: false,
+        });
+      } else if (label === "Processes") {
         expect(outcome).toEqual({
           outcome: "generic-empty",
           heading: "No processes",
-          description: "No background processes in this conversation.",
+          description: "No background processes in this session yet.",
           emptyStateOffersAction: false,
         });
       } else if (label === "Discussion") {

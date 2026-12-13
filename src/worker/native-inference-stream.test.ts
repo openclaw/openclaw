@@ -1,10 +1,17 @@
-import { expect, it } from "vitest";
+import { createServer } from "node:http";
+import { expect, it, onTestFinished } from "vitest";
+import type { WorkerModelEvent } from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
+import {
+  closeHttpServer,
+  listenLoopback,
+} from "../../test/helpers/gateway-integration-fixtures.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
 import type { AssistantMessage, AssistantMessageEvent, ToolCall } from "../llm/types.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
 import { createNativeInferenceStreamGuard } from "./native-inference-stream.js";
+import { buildNativeRuntimeFetch } from "./native-runtime-transport.js";
 import type { NativeRuntimeResolved } from "./native-runtime.js";
 const secret = "synthetic-sensitive-value";
 const secretPrefix = secret.slice(0, 12),
@@ -25,6 +32,10 @@ function message(content: AssistantMessage["content"]): AssistantMessage {
   });
 }
 function native(credential = secret): NativeRuntimeResolved {
+  const minSize = credential.length <= 16 ? 1 : 8;
+  const prefixes = Array.from({ length: Math.max(0, credential.length - minSize) }, (_, index) =>
+    credential.slice(0, minSize + index),
+  );
   return {
     model,
     workspacePath: "/fixture",
@@ -40,18 +51,8 @@ function native(credential = secret): NativeRuntimeResolved {
         throw new Error("credential reflection");
       }
     },
-    hasCredentialPrefix: (value) => {
-      if (typeof value !== "string") {
-        return false;
-      }
-      const minSize = credential.length <= 16 ? 1 : 8;
-      for (let size = credential.length - 1; size >= minSize && size > 0; size--) {
-        if (value.endsWith(credential.slice(0, size))) {
-          return true;
-        }
-      }
-      return false;
-    },
+    hasCredentialPrefix: (value) =>
+      typeof value === "string" && prefixes.some((prefix) => value.endsWith(prefix)),
   };
 }
 async function collect(stream: ReturnType<ReturnType<typeof createNativeInferenceStreamGuard>>) {
@@ -285,7 +286,8 @@ it("coalesces cumulative held tool previews before applying the byte limit", asy
 it.each([false, true])(
   "sanitizes credential-bearing provider startup failure (async=%s)",
   async (asyncFailure) => {
-    const guard = createNativeInferenceStreamGuard(native());
+    const observations: WorkerModelEvent[] = [];
+    const guard = createNativeInferenceStreamGuard(native(), (event) => observations.push(event));
     const result = await collect(
       guard(() => {
         if (asyncFailure) {
@@ -299,6 +301,8 @@ it.each([false, true])(
       stopReason: "error",
       errorMessage: "Runtime-local inference failed its output boundary",
     });
+    expect(observations.map((event) => event.stage)).toEqual(["started", "failed"]);
+    expect(JSON.stringify(observations)).not.toContain(secret);
   },
 );
 it.each(["id", "name"] as const)(
@@ -405,4 +409,56 @@ it("does not retain a rejected credential prefix across provider responses", asy
   next.end();
   const result = await collect(guard(() => next));
   expect(result.message.stopReason).toBe("stop");
+});
+
+it.each(["aborted", "stop"] as const)(
+  "keeps provider outcome %s after an observer throws",
+  async (stopReason) => {
+    const stages: string[] = [];
+    const guard = createNativeInferenceStreamGuard(native(), (event) => {
+      stages.push(event.stage);
+      if (event.stage === "started") {
+        throw new Error(secret);
+      }
+    });
+    const source = createAssistantMessageEventStream();
+    const final = { ...message([]), stopReason };
+    source.end(final);
+    expect((await collect(guard(() => source))).message).toEqual(final);
+    expect(stages).toEqual(["started", stopReason === "aborted" ? "cancelled" : "succeeded"]);
+  },
+);
+
+it("reports only the failed inference POST, without request data", async () => {
+  let requests = 0;
+  const server = createServer((req, res) => {
+    requests++;
+    if (req.method === "POST" && req.url?.startsWith("/v1/chat/completions?")) {
+      req.socket.destroy();
+    } else {
+      res.end("ok");
+    }
+  });
+  const baseUrl = (await listenLoopback(server)) + "/v1";
+  onTestFinished(() => closeHttpServer(server));
+  const runtime = { ...native(), model: { ...model, baseUrl } };
+  const fetcher = buildNativeRuntimeFetch(runtime.model);
+  const records: WorkerModelEvent[] = [];
+  const guard = createNativeInferenceStreamGuard(runtime, (event) => records.push(event));
+  const url = baseUrl + "/chat/completions";
+  const stream = guard(async () => {
+    await (await fetcher(url)).text();
+    await (await fetcher(baseUrl + "/token-count", { method: "POST" })).text();
+    await fetcher(url + "?tag=" + secret, { method: "POST", body: secret });
+    throw new Error("Expected a disconnect");
+  });
+  expect((await collect(stream)).message.stopReason).toBe("error");
+  expect(requests).toBe(3);
+  const modelCallId = records[0]?.modelCallId;
+  expect(records).toEqual([
+    { modelCallId, stage: "started" },
+    { modelCallId, stage: "attempt", attempt: 1, transportError: true },
+    { modelCallId, stage: "failed" },
+  ]);
+  expect(JSON.stringify(records)).not.toContain(secret);
 });

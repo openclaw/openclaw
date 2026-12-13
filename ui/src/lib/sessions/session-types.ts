@@ -27,19 +27,13 @@ export type SessionState = {
   loading: boolean;
   error: string | null;
   startupPending?: boolean;
-  deletedSessions: readonly SessionDeletionFact[];
+  deletedSessions: readonly { key: string; agentId?: string; retireBeforeRevision: number }[];
   /** Gateway-owned custom group catalog in display order. */
   groups: readonly string[];
   /** New Session defaults associated with each gateway-owned group. */
   groupSettings: readonly SessionGroupSettings[];
   /** Gateway-owned sidebar section order; pinned is intentionally absent. */
   sectionOrder: readonly string[];
-};
-
-type SessionDeletionFact = {
-  key: string;
-  agentId?: string;
-  retireBeforeRevision: number;
 };
 
 export type SessionGroupMutationResult = "completed" | "stale";
@@ -51,13 +45,13 @@ export type SessionListOptions = SchemaContract<
     | "source"
     | "activityPulseBoundaries"
     | "activeOnly"
+    | "snoozedOnly"
     | "requireLastInteraction"
     | "sortBy"
     | "includeActivitySummary"
     | "label"
     | "projectId"
     | "workspaceDir"
-    | "group"
     | "pinned"
     | "creatorId"
     | "profileRelation"
@@ -67,6 +61,7 @@ export type SessionListOptions = SchemaContract<
   >
 > & {
   source?: SessionsListParams["source"];
+  backgroundOnly?: boolean;
   /** Physical read size for a managed window that needs every page enriched. */
   pageSize?: number;
   archivedFilter?: SessionArchivedFilter;
@@ -91,17 +86,17 @@ export type SessionListSnapshot = Pick<
 > & {
   /** Outcome of the latest settled managed-list read, including suppressed availability errors. */
   readSucceeded?: boolean;
+  /** A typed temporary list failure leaves the sibling child window usable. */
+  retryableError?: boolean;
   /** Accepted server-window membership before local visibility and generation filters. */
   pagination?: Pick<SessionsListResult, "totalCount" | "hasMore" | "nextOffset"> & {
+    /** Gateway sample time when this read covered the prefix from offset zero. */
+    prefixSampledAt?: number;
     count: number;
   };
 };
 
 export type SessionRowTarget = Readonly<{ key: string; agentId: string }>;
-
-type SessionRowReadOutcome =
-  | { status: "current"; row: GatewaySessionRow | null }
-  | { status: "retired" };
 
 export type SessionRowObservation = {
   readonly row: GatewaySessionRow | null;
@@ -109,7 +104,9 @@ export type SessionRowObservation = {
   /** False until this owner accepts a row or confirms its absence. */
   readonly hasObserved: boolean;
   isCurrent: () => boolean;
-  captureReconcile: () => (row: GatewaySessionRow | undefined) => SessionRowReadOutcome;
+  captureReconcile: () => (
+    row: GatewaySessionRow | undefined,
+  ) => { status: "current"; row: GatewaySessionRow | null } | { status: "retired" };
   dispose: () => void;
 };
 
@@ -136,10 +133,13 @@ export type SessionDeleteTarget = SessionDeleteOptions & {
   key: string;
 };
 
-export type SessionDeleteOutcome = Pick<SessionsDeleteResult, "deleted" | "worktreePreserved">;
+export type SessionDeleteOutcome = Pick<SessionsDeleteResult, "deleted" | "worktreePreserved"> & {
+  queued?: true;
+};
 
 export type SessionDeleteBatchResult = {
   deleted: string[];
+  queued?: string[];
   errors: { target: SessionDeleteTarget; error: unknown }[];
   preservedWorktrees: PreservedSessionWorktree[];
 };
@@ -148,7 +148,7 @@ export type SessionCompactResult = {
   ok?: boolean;
   compacted?: boolean;
   reason?: string;
-  result?: { tokensBefore?: number; tokensAfter?: number };
+  result?: { tokensBefore?: number; tokensAfter?: number; details?: { pending?: boolean } };
 };
 
 export type SessionResetOptions = {

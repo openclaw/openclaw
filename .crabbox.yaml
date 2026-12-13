@@ -1,13 +1,17 @@
 profile: openclaw-check
-# Default OpenClaw remote proof to Blacksmith Testbox through Crabbox: the
-# delegated CI environment owns checkout/hydration and leases reliably.
+# The OpenClaw wrapper selects Boat's 8-vCPU / 16-GB size for new leases.
+# Native Crabbox retains standard (4 vCPU / 8 GB); other providers keep their size.
 # Use `--provider aws` for direct AWS runner proof; `--provider azure` spends
 # the Azure-backed credit account (its coordinator has stalled under load).
-provider: blacksmith-testbox
+provider: boat
 class: standard
+asciiBox:
+  noEnv: true
+  noSnapshots: true
+  visibility: private
 capacity:
-  # Class/capacity apply only to direct VM providers (`--provider aws|azure`);
-  # delegated Blacksmith runs ignore them. Keep explicit on-demand capacity
+  # Capacity policy applies to direct AWS/Azure VMs; Boat sizes use class.
+  # Keep explicit on-demand capacity
   # instead of low-priority spot, whose regional quota is too small for broad
   # maintainer proof or parallel Crabbox lanes.
   market: on-demand
@@ -28,7 +32,7 @@ actions:
   ephemeral: true
 blacksmith:
   org: openclaw
-  # Routine remote proof uses 16-class; high-memory proof opts in by workflow.
+  # Explicit Testbox proof uses 4 vCPUs; high-memory proof opts in by workflow.
   workflow: .github/workflows/ci-check-testbox.yml
   job: check
   ref: main
@@ -36,6 +40,8 @@ cache:
   pnpm: true
   npm: true
   git: true
+  # Optional volumes apply only to providers with cache-volume support.
+  # Boat uses its lease-local disk and the hydration workflow's store fallback.
   volumes:
     - name: pnpm
       key: openclaw-linux-node24-pnpm
@@ -72,7 +78,99 @@ env:
   allow:
     - CI
     - NODE_OPTIONS
-    - OPENCLAW_*
+    # Shared test and build controls.
+    - OPENCLAW_BUILD_PRIVATE_QA
+    - OPENCLAW_E2E_SKIP_BUILD
+    - OPENCLAW_E2E_USE_PREBUILT_DIST
+    - OPENCLAW_E2E_VERBOSE
+    - OPENCLAW_E2E_WORKERS
+    - OPENCLAW_NODE_TEST_PLAN_CONTINUE_ON_FAILURE
+    - OPENCLAW_TESTBOX
+    - OPENCLAW_TESTBOX_REMOTE_RUN
+    - OPENCLAW_TEST_PROJECTS_PARALLEL
+    - OPENCLAW_TEST_PROJECTS_SERIAL
+    - OPENCLAW_TEST_WORKERS
+    - OPENCLAW_VITEST_MAX_WORKERS
+    - OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS
+    - OPENCLAW_VITEST_RUNTIME
+    # QA Lab and credential-lease controls.
+    - OPENCLAW_QA_CONVEX_ENDPOINT_PREFIX
+    - OPENCLAW_QA_CONVEX_SITE_URL
+    - OPENCLAW_QA_CREDENTIAL_ACQUIRE_TIMEOUT_MS
+    - OPENCLAW_QA_CREDENTIAL_HEARTBEAT_INTERVAL_MS
+    - OPENCLAW_QA_CREDENTIAL_HTTP_TIMEOUT_MS
+    - OPENCLAW_QA_CREDENTIAL_LEASE_TTL_MS
+    - OPENCLAW_QA_CREDENTIAL_OWNER_ID
+    - OPENCLAW_QA_CREDENTIAL_PAYLOAD_MAX_BYTES
+    - OPENCLAW_QA_CREDENTIAL_PAYLOAD_MAX_CHUNKS
+    - OPENCLAW_QA_CREDENTIAL_ROLE
+    - OPENCLAW_QA_CREDENTIAL_SOURCE
+    - OPENCLAW_QA_FORCE_RUNTIME
+    - OPENCLAW_QA_GATEWAY_HEAP_CHECKPOINTS
+    - OPENCLAW_QA_KEEP_TEMP
+    - OPENCLAW_QA_REDACT_PUBLIC_METADATA
+    - OPENCLAW_QA_SUITE_CONCURRENCY
+    - OPENCLAW_QA_SUITE_PROGRESS
+    - OPENCLAW_QA_SUITE_WORKER_START_STAGGER_MS
+    - OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS
+    # Live model selection and budgets.
+    - OPENCLAW_LIVE_GATEWAY
+    - OPENCLAW_LIVE_GATEWAY_HEARTBEAT_MS
+    - OPENCLAW_LIVE_GATEWAY_MAX_MODELS
+    - OPENCLAW_LIVE_GATEWAY_MODELS
+    - OPENCLAW_LIVE_GATEWAY_MODEL_TIMEOUT_MS
+    - OPENCLAW_LIVE_GATEWAY_PROVIDERS
+    - OPENCLAW_LIVE_GATEWAY_SETUP_TIMEOUT_MS
+    - OPENCLAW_LIVE_GATEWAY_SMOKE
+    - OPENCLAW_LIVE_GATEWAY_STEP_TIMEOUT_MS
+    - OPENCLAW_LIVE_GATEWAY_THINKING
+    - OPENCLAW_LIVE_HEARTBEAT_MS
+    - OPENCLAW_LIVE_MAX_MODELS
+    - OPENCLAW_LIVE_MODELS
+    - OPENCLAW_LIVE_MODELS_JSON_TIMEOUT_MS
+    - OPENCLAW_LIVE_MODEL_CONCURRENCY
+    - OPENCLAW_LIVE_MODEL_FILE_PROBE
+    - OPENCLAW_LIVE_MODEL_IMAGE_PROBE
+    - OPENCLAW_LIVE_MODEL_TIMEOUT_MS
+    - OPENCLAW_LIVE_PROVIDERS
+    - OPENCLAW_LIVE_REQUIRE_PROFILE_KEYS
+    - OPENCLAW_LIVE_SETUP_TIMEOUT_MS
+    - OPENCLAW_LIVE_SETUP_TOKEN_MODEL
+    - OPENCLAW_LIVE_SETUP_TOKEN_PROFILE
+    - OPENCLAW_QA_LIVE_ANTHROPIC_SETUP_TOKEN_PROFILE
+    - OPENCLAW_LIVE_TEST
+    - OPENCLAW_LIVE_TEST_QUIET
+    - OPENCLAW_LIVE_TEST_TIMEOUT_MS
+    - OPENCLAW_LIVE_WRAPPER_HEARTBEAT_MS
+    # Docker E2E selection and resource budgets.
+    - OPENCLAW_DOCKER_ALL_BUILD
+    - OPENCLAW_DOCKER_ALL_CHUNK
+    - OPENCLAW_DOCKER_ALL_DOCKER_LIMIT
+    - OPENCLAW_DOCKER_ALL_DRY_RUN
+    - OPENCLAW_DOCKER_ALL_FAIL_FAST
+    - OPENCLAW_DOCKER_ALL_INCLUDE_OPENWEBUI
+    - OPENCLAW_DOCKER_ALL_LANES
+    - OPENCLAW_DOCKER_ALL_LANE_TIMEOUT_MS
+    - OPENCLAW_DOCKER_ALL_LIVE_LIMIT
+    - OPENCLAW_DOCKER_ALL_LIVE_MODE
+    - OPENCLAW_DOCKER_ALL_NPM_LIMIT
+    - OPENCLAW_DOCKER_ALL_PARALLELISM
+    - OPENCLAW_DOCKER_ALL_PREFLIGHT
+    - OPENCLAW_DOCKER_ALL_PROFILE
+    - OPENCLAW_DOCKER_ALL_RELEASE_PROFILE
+    - OPENCLAW_DOCKER_ALL_SERVICE_LIMIT
+    - OPENCLAW_DOCKER_ALL_START_STAGGER_MS
+    - OPENCLAW_DOCKER_ALL_TAIL_PARALLELISM
+    - OPENCLAW_DOCKER_ALL_WEIGHT_LIMIT
+    - OPENCLAW_E2E_COMMAND_TIMEOUT
+    - OPENCLAW_E2E_GIT_CHANNEL_TIMEOUT
+    - OPENCLAW_E2E_NPM_INSTALL_TIMEOUT
+    - OPENCLAW_SKIP_DOCKER_BUILD
+    # Mantis guest controls.
+    - OPENCLAW_MANTIS_REMOTE_COMMAND_TIMEOUT_SECONDS
+    - OPENCLAW_QA_SLACK_APPROVAL_CHECKPOINT_TIMEOUT_MS
+    - OPENCLAW_QA_SLACK_CHANNEL_ID
+    - OPENCLAW_QA_SLACK_TEAM_ID
 ssh:
   user: crabbox
   # Azure coordinator leases expose SSH on 22. The run wrapper can fall back
@@ -80,10 +178,9 @@ ssh:
   port: "22"
 jobs:
   prewarm:
-    provider: azure
+    provider: boat
     target: linux
-    class: standard
-    type: Standard_D4ads_v6
+    class: fast
     market: on-demand
     ttl: 4h
     idleTimeout: 90m
@@ -99,10 +196,9 @@ jobs:
     command: "true"
     stop: never
   changed:
-    provider: azure
+    provider: boat
     target: linux
-    class: standard
-    type: Standard_D4ads_v6
+    class: fast
     market: on-demand
     ttl: 4h
     idleTimeout: 90m
@@ -125,20 +221,4 @@ jobs:
         fi
       fi
       env CI=1 corepack pnpm check --timed
-    stop: always
-  testbox-changed:
-    provider: blacksmith-testbox
-    target: linux
-    idleTimeout: 15m
-    hydrate:
-      actions: false
-    actions:
-      workflow: .github/workflows/ci-check-testbox.yml
-      job: check
-      ref: main
-    shell: true
-    command: |
-      export CI=1
-      corepack pnpm install --frozen-lockfile >&2 || exit $?
-      env OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1 OPENCLAW_CHANGED_LANES_RAW_SYNC=1 corepack pnpm check:changed
     stop: always

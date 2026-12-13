@@ -4,35 +4,51 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as sqlite from "../infra/node-sqlite.js";
+import {
+  readSqliteCleanCloseSeal,
+  writeSqliteCleanCloseSeal,
+} from "../infra/sqlite-clean-close-seal.js";
 import { readSqliteDatabaseIntegrityVerification } from "../infra/sqlite-database-admission.js";
 import * as integrityWorker from "../infra/sqlite-integrity-worker.js";
 import { inspectScopedMigrationSnapshot } from "../infra/sqlite-migration-scoped-snapshot.js";
+import * as readOnlyWorker from "../infra/sqlite-readonly-worker.js";
 import { prepareAgentDatabaseMigrationDiscovery } from "../infra/state-migrations.media-persistence-targets.js";
 import { migrateLegacyMediaPersistence } from "../infra/state-migrations.media-persistence.js";
+import { readUpdateDatabaseGenerations } from "../infra/update-database-generations.js";
+import { createUpdateDoctorDatabaseWriteCapture } from "../infra/update-doctor-result.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { withAgentDatabaseMaintenanceLease } from "../state/openclaw-agent-db-maintenance-lease.js";
 import * as agentSchema from "../state/openclaw-agent-db-schema.js";
 import { getOpenClawAgentDatabaseValidationForTransfer } from "../state/openclaw-agent-db-validation-cache.js";
-import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawAgentDatabasesForTest,
+  openOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db.js";
+import { getOpenClawAgentMigrationSchema } from "../state/openclaw-agent-schema-history.js";
+import { OPENCLAW_AGENT_SCHEMA_V24_SQL } from "../state/openclaw-agent-schema-v24.test-support.js";
+import { OPENCLAW_AGENT_SCHEMA_V26_SQL } from "../state/openclaw-agent-schema-v25.test-support.js";
 import { preflightOpenClawDatabaseSchemas } from "../state/openclaw-database-preflight.js";
-import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
-import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { sqliteDatabaseSealSchemaFor } from "../state/openclaw-database-seal-schema.js";
+import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { ensureGitHubPublicationSchema } from "../state/openclaw-state-db-schema-additive.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
+import { restorePreTemplateStateIdentifiersForTest } from "../state/openclaw-state-schema.test-support.js";
 import { resolveSchemaMigrationBackupTables } from "../state/schema-migration-backup-scope.js";
 import { assertSqliteMigrationScopePreserved } from "../state/sqlite-migration-scope.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { assertDoctorMaintenanceReady } from "./doctor-maintenance-inspection.js";
 import { restoreDoctorMigrationBackup } from "./doctor-migration-backup-restore.js";
 import { prepareDoctorDatabaseMigrations } from "./doctor-schema-migrations.js";
+import { withMaintenance } from "./doctor-schema-migrations.test-support.js";
 
-function openLegacyDatabase(pathname: string, version = 26, agentId = "main") {
+function openLegacyDatabase(pathname: string, version: 24 | 26 = 26, agentId = "main") {
   fs.mkdirSync(path.dirname(pathname), { recursive: true });
   const database = new DatabaseSync(pathname);
-  database.exec(
-    fs.readFileSync(
-      new URL(`../../test/fixtures/sqlite/openclaw-agent-schema-v${version}.sql`, import.meta.url),
-      "utf8",
-    ),
-  );
+  database.exec(version === 24 ? OPENCLAW_AGENT_SCHEMA_V24_SQL : OPENCLAW_AGENT_SCHEMA_V26_SQL);
   database.exec(`PRAGMA user_version = ${version}`);
   database
     .prepare(`INSERT INTO schema_meta
@@ -63,17 +79,142 @@ function migrationParams(
   };
 }
 
-async function withMaintenance<T>(run: () => Promise<T>) {
-  const maintenance = createOpenClawDatabaseMaintenanceScope({
-    schemaMaintenance: true,
-    assertOwnerCurrent: () => {},
+it("attributes version and additive schema preparation before admitting retained readers", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const sharedPath = openOpenClawStateDatabase({ env: state.env }).path;
+    await closeOpenClawStateDatabaseAsync();
+    const pathname = state.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
+    {
+      using database = openLegacyDatabase(pathname);
+      database.exec("PRAGMA journal_mode = WAL; ALTER TABLE session_nodes DROP COLUMN project_id");
+    }
+    const warnings: string[] = [];
+    const generations = readUpdateDatabaseGenerations([sharedPath, pathname]);
+    const capture = createUpdateDoctorDatabaseWriteCapture(generations, {
+      env: state.env,
+      signal: new AbortController().signal,
+      warn: (message) => warnings.push(message),
+    })!;
+    await withMaintenance(async () => {
+      await capture.admit();
+      await capture.run(async () => {
+        const synchronous = vi.spyOn(readOnlyWorker, "runSqliteReadOnlyWorkerSync");
+        try {
+          const result = await prepareDoctorDatabaseMigrations(
+            migrationParams(state.env, [
+              {
+                kind: "agent",
+                agentId: "main",
+                path: pathname,
+                foundVersion: 26,
+                supportedVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
+              },
+            ]),
+          );
+          expect(result.warnings).toEqual([]);
+          expect(
+            synchronous.mock.calls.filter(
+              ([source]) => source === pathname || source === sharedPath,
+            ),
+          ).toEqual([]);
+        } finally {
+          synchronous.mockRestore();
+        }
+        using reader = new DatabaseSync(pathname, { readOnly: true });
+        expect(reader.prepare("SELECT project_id FROM session_nodes").all()).toEqual([]);
+        const admitted = openOpenClawAgentDatabase({
+          agentId: "main",
+          path: pathname,
+          env: state.env,
+        });
+        expect(admitted.db.prepare("SELECT project_id FROM session_nodes").all()).toEqual([]);
+        await closeOpenClawAgentDatabasesAsync();
+      });
+      await capture.settle();
+    });
+    expect(warnings).toEqual([]);
+    expect(capture.receipt).toMatchObject({ unchanged: true, fromGenerations: generations });
   });
-  try {
-    return await maintenance.run(run);
-  } finally {
-    await maintenance.close();
-  }
-}
+});
+
+it.each(["sealed", "wal", "expired", "failed", "restored"] as const)(
+  "keeps a clean-close seal's full verification only across a committed Doctor version step (%s)",
+  async (source) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      // Donor facts from a current clean close; only their full-verification entry is carried.
+      const donor = openOpenClawAgentDatabase({ agentId: "donor", env: state.env }).path;
+      closeOpenClawAgentDatabasesForTest();
+      await closeOpenClawStateDatabaseAsync();
+      const seal = readSqliteCleanCloseSeal(donor, fs.statSync(donor, { bigint: true }))!;
+      const verifiedAt =
+        source === "expired" ? Date.now() - 8 * 24 * 60 * 60 * 1_000 : seal.verifiedAt;
+      const migration = {
+        kind: "agent" as const,
+        agentId: "main",
+        path: state.statePath("agents", "main", "agent", "openclaw-agent.sqlite"),
+        foundVersion: 26,
+        supportedVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
+      };
+      const broken = {
+        ...migration,
+        agentId: "broken",
+        path: state.statePath("agents", "broken", "agent", "openclaw-agent.sqlite"),
+      };
+      const migrations = source === "restored" ? [migration, broken] : [migration];
+      for (const target of migrations) {
+        using database = openLegacyDatabase(target.path, 26, target.agentId);
+        // Every migration table supports scoped recovery without pending-input storage.
+        database.exec("DROP TABLE session_pending_inputs");
+        if (target === broken || source === "failed") {
+          // Valid SQLite that the real version runner refuses.
+          database.exec("ALTER TABLE context_engine_turn_outbox DROP COLUMN last_error");
+        }
+      }
+      // The prior release's clean close of these v26 bytes.
+      writeSqliteCleanCloseSeal(
+        migration.path,
+        "prior",
+        fs.statSync(migration.path, { bigint: true }),
+        {
+          verifiedAt,
+          facts: String(seal.facts)
+            .replace(/"userVersion":\d+/u, '"userVersion":26')
+            .replace(
+              `["sqlite.full-verification",false,${seal.verifiedAt}]`,
+              `["sqlite.full-verification",false,${verifiedAt}]`,
+            ),
+          identity: { ...sqliteDatabaseSealSchemaFor("agent")!.identity, schema: "prior" },
+        },
+      );
+      if (source === "wal") {
+        // Frames the seal does not cover: the prior process did not checkpoint cleanly.
+        fs.writeFileSync(`${migration.path}-wal`, "uncheckpointed");
+      }
+      await withMaintenance(async () => {
+        const prepared = prepareDoctorDatabaseMigrations(migrationParams(state.env, migrations));
+        if (source === "sealed" || source === "wal" || source === "expired") {
+          expect((await prepared).warnings).toEqual([]);
+        } else {
+          await expect(prepared).rejects.toThrow(/context_engine_turn_outbox|last_error/);
+        }
+      });
+      if (source === "restored") {
+        const archive = fs
+          .readdirSync(path.dirname(migration.path))
+          .find((name) => name.endsWith(".scoped.bak"))!;
+        await restoreDoctorMigrationBackup({
+          sourcePath: migration.path,
+          backupPath: path.join(path.dirname(migration.path), archive),
+          env: state.env,
+        });
+      }
+      // Backup revokes the source seal; only a committed step on these bytes keeps its time.
+      expect(readSqliteDatabaseIntegrityVerification(migration.path)).toEqual(
+        source === "sealed" ? { verifiedAt } : undefined,
+      );
+    });
+  },
+);
 
 it.each([
   { version: 24, check: undefined },
@@ -199,11 +340,15 @@ it.each([
         return database;
       });
       const worker = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
+      const syncWorker = vi.spyOn(integrityWorker, "runSqliteIntegrityCheckInWorkerSync");
       const additiveSchema = vi.spyOn(agentSchema, "ensureOpenClawAgentSchema");
       const liveFullChecks = () =>
         localFullChecks +
         worker.mock.calls.filter((call) => call[0] === pathname && call[5]?.check !== "quick")
-          .length;
+          .length +
+        syncWorker.mock.calls.filter(
+          ([call]) => call.databaseLabel === pathname && call.check !== "quick",
+        ).length;
       try {
         await withMaintenance(async () => {
           const preparedDiscovery = prepareAgentDatabaseMigrationDiscovery({
@@ -226,7 +371,11 @@ it.each([
           preparedDiscovery.versionMigrations = result.versionMigrations;
           additiveSchema.mockClear();
           expect(
-            await migrateLegacyMediaPersistence({ env: state.env, preparedDiscovery }),
+            await migrateLegacyMediaPersistence({
+              env: state.env,
+              preparedDiscovery,
+              integrityCheck: update ? undefined : check,
+            }),
           ).toMatchObject({ warnings: [] });
           expect(additiveSchema).toHaveBeenCalledTimes(update ? 0 : 1);
           const verification = readSqliteDatabaseIntegrityVerification(pathname);
@@ -250,8 +399,8 @@ it.each([
               .prepare("SELECT value_json FROM cache_entries WHERE scope = 'retained'")
               .get(),
           ).toEqual({ value_json: '"preserved"' });
-          expect(liveFullChecks()).toBe(1);
-          expect(readSqliteDatabaseIntegrityVerification(pathname)).toBeDefined();
+          expect(liveFullChecks()).toBe(verifiedLiveSource ? 1 : 0);
+          expect(readSqliteDatabaseIntegrityVerification(pathname)).toEqual(verification);
         });
       } finally {
         vi.restoreAllMocks();
@@ -310,7 +459,11 @@ it("bounds the version phase and restores a committed member when a later migrat
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const pathname = state.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
     using database = openLegacyDatabase(pathname);
+    // Before optional pending-input first use, every present migration table
+    // supports scoped recovery; present AUTOINCREMENT storage needs a full image.
+    expect(database.prepare("SELECT * FROM session_pending_inputs").all()).toEqual([]);
     database.exec(`
+      DROP TABLE session_pending_inputs;
       INSERT INTO context_engine_turn_outbox
         (rowid, advancement_key, engine_id, session_id, payload_json, created_at)
       VALUES (40, 'z-first', 'test', 'history', '{"state":"ready"}', 1),
@@ -348,9 +501,11 @@ it("bounds the version phase and restores a committed member when a later migrat
     };
     {
       using broken = openLegacyDatabase(failedMigration.path, 26, "broken");
+      expect(broken.prepare("SELECT * FROM session_pending_inputs").all()).toEqual([]);
       // Valid SQLite, but an unsupported outbox shape makes the real version
       // runner fail after the first member has committed.
       broken.exec(`
+        DROP TABLE session_pending_inputs;
         ALTER TABLE context_engine_turn_outbox DROP COLUMN last_error;
       `);
     }
@@ -372,6 +527,11 @@ it("bounds the version phase and restores a committed member when a later migrat
     expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(
       OPENCLAW_AGENT_SCHEMA_VERSION,
     );
+    expect(
+      database
+        .prepare("SELECT name FROM sqlite_schema WHERE name = 'session_pending_inputs'")
+        .all(),
+    ).toEqual([]);
     {
       using broken = new DatabaseSync(failedMigration.path, { readOnly: true });
       expect(broken.prepare("PRAGMA user_version").get()?.user_version).toBe(26);
@@ -443,6 +603,10 @@ it("preserves orphan history before admitting a group of scoped version migratio
     }));
     for (const migration of migrations) {
       using database = openLegacyDatabase(migration.path, 26, migration.agentId);
+      // Exercise current-target scoped migrations before optional pending-input
+      // first use, without discarding any accepted input or seeded history.
+      expect(database.prepare("SELECT * FROM session_pending_inputs").all()).toEqual([]);
+      database.exec("DROP TABLE session_pending_inputs");
       database.exec("PRAGMA foreign_keys = OFF;");
       database.exec(`
         INSERT INTO context_engine_turn_outbox
@@ -485,6 +649,11 @@ it("preserves orphan history before admitting a group of scoped version migratio
         OPENCLAW_AGENT_SCHEMA_VERSION,
       );
       expect(database.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      expect(
+        database
+          .prepare("SELECT name FROM sqlite_schema WHERE name = 'session_pending_inputs'")
+          .all(),
+      ).toEqual([]);
       expect(fs.readdirSync(path.dirname(migration.path))).toEqual(
         expect.arrayContaining([expect.stringMatching(/\.scoped\.bak$/)]),
       );
@@ -511,3 +680,109 @@ it("preserves orphan history before admitting a group of scoped version migratio
     expect(readHistory(backup)).toEqual(original);
   });
 });
+
+it.each([
+  { versionPhase: true, drift: false },
+  { versionPhase: false, drift: false },
+  { versionPhase: false, drift: true },
+])(
+  "prepares shared state before agent writes (versionPhase=$versionPhase, drift=$drift)",
+  async ({ versionPhase, drift }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const shared = openOpenClawStateDatabase({ env: state.env });
+      ensureGitHubPublicationSchema(shared.db);
+      const sharedPath = shared.path;
+      await closeOpenClawStateDatabaseAsync();
+      {
+        using database = new DatabaseSync(sharedPath);
+        database.exec("ALTER TABLE github_publication_requests DROP COLUMN draft");
+        if (versionPhase) {
+          // The v34 source predates Template names; workspace CAS tables stay absent.
+          restorePreTemplateStateIdentifiersForTest(database);
+          database.exec(
+            "PRAGMA user_version = 34; UPDATE schema_meta SET schema_version = 34 WHERE meta_key = 'primary'",
+          );
+        }
+        if (drift) {
+          database.exec(
+            "ALTER TABLE github_publication_requests RENAME COLUMN branch TO unknown_branch",
+          );
+        }
+      }
+      const pathname = state.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
+      fs.mkdirSync(path.dirname(pathname), { recursive: true });
+      const agentVersion = versionPhase ? 26 : OPENCLAW_AGENT_SCHEMA_VERSION;
+      {
+        using database = new DatabaseSync(pathname);
+        database.exec(getOpenClawAgentMigrationSchema(agentVersion));
+        database.exec("PRAGMA user_version = " + agentVersion);
+        database
+          .prepare(
+            "INSERT INTO schema_meta(meta_key,role,schema_version,agent_id,created_at,updated_at) VALUES ('primary','agent',?,'main',1,1)",
+          )
+          .run(agentVersion);
+        database.exec("ALTER TABLE session_nodes DROP COLUMN project_id");
+      }
+      const originalAgent = fs.readFileSync(pathname);
+      const generations = readUpdateDatabaseGenerations([sharedPath, pathname]);
+      const capture = versionPhase
+        ? undefined
+        : createUpdateDoctorDatabaseWriteCapture(generations, {
+            env: state.env,
+            signal: new AbortController().signal,
+            warn: () => {},
+          });
+      await withMaintenance(async () => {
+        await capture?.admit();
+        const prepare = () =>
+          prepareDoctorDatabaseMigrations({
+            env: state.env,
+            pendingDatabasePaths: versionPhase ? [sharedPath, pathname] : [],
+            pendingMigrations: versionPhase
+              ? [
+                  {
+                    kind: "state",
+                    path: sharedPath,
+                    foundVersion: 34,
+                    supportedVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+                  },
+                  {
+                    kind: "agent",
+                    path: pathname,
+                    foundVersion: 26,
+                    supportedVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
+                  },
+                ]
+              : [],
+            databasePaths: [pathname],
+            agentDatabaseTargets: [
+              { agentId: "main", path: pathname, realPath: pathname, source: "disk" },
+            ],
+          });
+        const preparation = capture ? capture.run(prepare) : prepare();
+        if (drift) {
+          await expect(preparation).rejects.toThrow(/github_publication_requests|unknown_branch/);
+        } else {
+          expect((await preparation).warnings).toEqual([]);
+        }
+        await capture?.settle();
+      });
+      if (drift) {
+        expect(fs.readFileSync(pathname)).toEqual(originalAgent);
+      } else {
+        using agent = new DatabaseSync(pathname, { readOnly: true });
+        expect(agent.prepare("PRAGMA user_version").get()?.user_version).toBe(
+          OPENCLAW_AGENT_SCHEMA_VERSION,
+        );
+        if (!versionPhase) {
+          expect(agent.prepare("SELECT project_id FROM session_nodes").all()).toEqual([]);
+        }
+        using database = new DatabaseSync(sharedPath, { readOnly: true });
+        expect(database.prepare("SELECT draft FROM github_publication_requests").all()).toEqual([]);
+        if (capture) {
+          expect(capture.receipt).toMatchObject({ unchanged: true, fromGenerations: generations });
+        }
+      }
+    });
+  },
+);

@@ -28,13 +28,14 @@ import {
 } from "../../config/runtime-write-application.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { redactToolDetail } from "../../logging/redact.js";
 import {
   captureGatewayRootWorkAdmissionContinuationScope,
   runWithGatewayDetachedWorkContinuation,
 } from "../../process/gateway-work-admission.js";
 import { normalizeAgentIdStrict } from "../../routing/session-key.js";
 import { resolveUserPath } from "../../utils.js";
-import { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { reviveAgentDatabasesAfterConfigCommit } from "../server-reload-agent-databases.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { startSlowRequestDiagnostics } from "../slow-request-diagnostics.js";
@@ -55,7 +56,6 @@ import {
   buildIdentityMarkdownOrRespondUnsafe,
   writeWorkspaceFileOrRespond,
 } from "./agents-files.js";
-import { agentListHandler } from "./agents-list.js";
 import {
   prepareAgentOnboarding,
   completeAgentOnboarding,
@@ -85,11 +85,30 @@ function createAgentConfigApplication(respond: RespondFn) {
       if (outcome === "applied") {
         return true;
       }
-      const message = `Agent configuration was saved but its application to the active Gateway was not confirmed (${outcome}); run config.get, then apply the saved config or restart the Gateway.`;
-      if (onUnconfirmed) {
-        onUnconfirmed(message);
+      // A busy plugin reload holds every saved change, including ones that need no reload.
+      // The reloader retries on its own, so name the wait instead of asking for a restart.
+      let failure;
+      if (typeof outcome === "object") {
+        const deferred = {
+          ...outcome,
+          reason: redactToolDetail(outcome.reason),
+          appliesWhen: redactToolDetail(outcome.appliesWhen),
+        };
+        failure = errorShape(
+          ErrorCodes.UNAVAILABLE,
+          `Agent configuration saved but deferred: ${deferred.reason} ${deferred.appliesWhen}`,
+          { details: { application: deferred } },
+        );
       } else {
-        respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, message));
+        failure = errorShape(
+          ErrorCodes.UNAVAILABLE,
+          `Agent configuration was saved but its application to the active Gateway was not confirmed (${outcome}); run config.get, then apply the saved config or restart the Gateway.`,
+        );
+      }
+      if (onUnconfirmed) {
+        onUnconfirmed(failure.message);
+      } else {
+        respond(false, undefined, failure);
       }
       return false;
     },
@@ -98,7 +117,6 @@ function createAgentConfigApplication(respond: RespondFn) {
 
 export const agentsHandlers: GatewayRequestHandlers = {
   "agents.avatar.generate": agentAvatarGenerateHandler,
-  "agents.list": agentListHandler,
   "agents.create": async (options) => {
     const { params, respond, client, context } = options;
     using diagnostics = startSlowRequestDiagnostics<
@@ -153,9 +171,14 @@ export const agentsHandlers: GatewayRequestHandlers = {
           avatar: params.avatar,
           beforePersistentApply: () => {
             assertOwnerCurrent?.();
-            preparation?.assertCurrent();
+            preparation?.assertAuthorityCurrent();
           },
-          ...(preparation ? { expectedConfigHash: preparation.expectedConfigHash } : {}),
+          ...(preparation
+            ? {
+                expectedConfigHash: preparation.expectedConfigHash,
+                assertBeforePublish: preparation.assertCurrent,
+              }
+            : {}),
           assertIdentityInputAllowed: captureGatewayClientUploadCommitGuard({
             method: "agents.create",
             requestParams: params,
@@ -198,14 +221,14 @@ export const agentsHandlers: GatewayRequestHandlers = {
               }),
               error: applicationError,
             }
-          : await completeAgentOnboarding(options, result.agentId, result.name)
+          : await completeAgentOnboarding(options, result.agentId)
         : undefined;
       let onboardingOperatorAuthority:
-        | Awaited<ReturnType<typeof captureGatewayOperatorRunAuthority>>
+        | Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>
         | undefined;
       if (onboarding?.status === "completed" && client) {
         try {
-          onboardingOperatorAuthority = await captureGatewayOperatorRunAuthority({
+          onboardingOperatorAuthority = await prepareGatewayOperatorRunAuthority({
             client,
             context,
             hasCurrentClientAuthority: options.hasCurrentClientAuthority,
@@ -456,7 +479,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
           result,
           errorShape(
             ErrorCodes.UNAVAILABLE,
-            `Agent "${agentId}" was removed from configuration, but deletion cleanup is still pending: ${failures.join("; ")}. Resolve the cleanup failure, then retry agents.delete.`,
+            `Agent "${agentId}" is no longer configured, but deletion cleanup is still pending: ${failures.join("; ")}. Resolve the cleanup failure, then retry agents.delete.`,
           ),
         );
         return;

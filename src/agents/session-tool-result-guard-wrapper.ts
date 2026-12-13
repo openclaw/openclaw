@@ -6,6 +6,7 @@ import {
   applyInputProvenanceToUserMessage,
   type InputProvenance,
 } from "../sessions/input-provenance.js";
+import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 import {
   attachRuntimeUserTurnTranscriptRecorder,
   takeRuntimeUserTurnTranscriptContext,
@@ -14,16 +15,13 @@ import {
 import {
   mergePreparedUserTurnMessageForRuntime,
   restorePreparedUserTurnOperationalMetaForRuntime,
-  type PersistedUserTurnMessage,
   type UserTurnTranscriptRecorder,
 } from "../sessions/user-turn-transcript.js";
 import type { AssistantErrorTranscript } from "./assistant-error-transcript.js";
-import { isMidTurnPrecheckAssistantError } from "./embedded-agent-runner/run/midturn-precheck.js";
 import { readPersistedImageBlockFactIndexes } from "./embedded-agent-runner/run/prompt-image-metadata.js";
-import {
-  resolveLiveToolResultMaxChars,
-  truncateToolResultMessage,
-} from "./embedded-agent-runner/tool-result-truncation.js";
+import { isRequestBoundaryCompactedMessage } from "./embedded-agent-runner/run/request-boundary-signal.js";
+import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
+import { resolveLiveToolResultMaxChars } from "./embedded-agent-runner/tool-result-truncation.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "./harness/transcript-visibility.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
@@ -49,9 +47,9 @@ type GuardedSessionManager = SessionManager &
       | "flushPendingToolResults"
       | "flushPendingToolResultsAsync"
       | "clearPendingToolResults"
-      | "setNextUserMessagePersistence"
     >
   > & {
+    setNextUserMessagePersistence?: TranscriptRunContext["setNextUserMessagePersistence"];
     /** Refresh the exact owning run when a caller reuses this guarded manager. */
     setTranscriptRunContext?: (options: Parameters<typeof guardSessionManager>[1]) => void;
     /** Retire only this binding after its accepted transcript writes drain. */
@@ -73,7 +71,9 @@ function publishPersistedUserEnvelope(
   for (const key of Object.keys(runtime)) {
     Reflect.deleteProperty(runtime, key);
   }
-  Object.assign(runtime, persisted, { content });
+  // String keys only: copying the persisted copy's enumerable symbols would
+  // overwrite read-only runtime carriers (steering context) and crash the writer.
+  Object.assign(runtime, Object.fromEntries(Object.entries(persisted)), { content });
   if (imageFactIndexes) {
     runtime["__openclaw"] = {
       ...runtime["__openclaw"],
@@ -93,7 +93,6 @@ type GuardOptions = {
   privateCompletion?: true;
   allowSyntheticToolResults?: boolean;
   missingToolResultText?: string;
-  allowedToolNames?: Iterable<string>;
   trigger?: EmbeddedRunTrigger;
   preparedUserTurnMessage?: PersistedUserTurnMessage;
   preparedUserTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
@@ -175,7 +174,7 @@ function createTranscriptRunContext(
   >();
   const beforeMessageWrite = (event: { message: AgentMessage }) => {
     // Persisting a routing signal would force recovery to rewrite the whole archive to remove it.
-    if (isMidTurnPrecheckAssistantError(event.message)) {
+    if (isRequestBoundaryCompactedMessage(event.message)) {
       return { block: true };
     }
     const runtimeUserMessage = runtimeUserMessageByPersistedMessage.get(event.message);
@@ -232,6 +231,7 @@ function createTranscriptRunContext(
       changed = true;
     }
     const projectedMessage = projectAgentHarnessTranscriptMessageForDisplay({
+      runId,
       hidden,
       inputProvenance,
       message,
@@ -407,7 +407,6 @@ export function guardSessionManager(
     transformToolResultForPersistence: transform,
     allowSyntheticToolResults: options?.allowSyntheticToolResults,
     missingToolResultText: options?.missingToolResultText,
-    allowedToolNames: options?.allowedToolNames,
     config: options?.config,
     maxToolResultChars,
     withCompactionPersistence: options?.withCompactionPersistence,
@@ -415,7 +414,7 @@ export function guardSessionManager(
     captureMessageContext: () => context,
   });
   setSessionToolResultPreparer(guardedSessionManager, {
-    cap: (message) => truncateToolResultMessage(message, maxToolResultChars),
+    bound: (result, spill) => boundToolResult(result, options?.contextWindowTokens, spill),
   });
   guardedSessionManager.hasPendingToolResults = guard.hasPendingToolResults;
   guardedSessionManager.flushPendingToolResults = guard.flushPendingToolResults;

@@ -16,6 +16,7 @@ import {
 } from "../cli-runner.test-helpers.js";
 import { hashCliSessionText } from "../cli-session.js";
 import { prepareAgentCommandExecution } from "../command/prepare.js";
+import { createCliMcpTool } from "./prepare-mcp.test-support.js";
 import { prepareCliRunContext } from "./prepare.js";
 import {
   resetCliRunnerPrepareTestDeps,
@@ -232,19 +233,10 @@ describe("direct CLI command continuity", () => {
     const getActiveMcpLoopbackRuntime = vi.fn(() => ({
       port: 31783,
       ownerToken: "loopback-owner-token",
-      nonOwnerToken: "loopback-non-owner-token",
     }));
     const resolveMcpLoopbackScopedTools = vi.fn(() => ({
       agentId: "main",
-      tools: [
-        {
-          name: "message",
-          label: "Message",
-          description: "Send a message",
-          parameters: { type: "object", properties: {} },
-          execute: vi.fn(),
-        },
-      ],
+      tools: [createCliMcpTool("message", "Message", "Send a message")],
     }));
     setCliRunnerPrepareTestDeps({
       getActiveMcpLoopbackRuntime,
@@ -253,6 +245,7 @@ describe("direct CLI command continuity", () => {
       mintMcpLoopbackClientGrant: createTestMcpLoopbackClientGrant,
       bindMcpLoopbackClientGrantAdmission: () => true,
       revokeMcpLoopbackClientGrant: () => true,
+      revokeMintedMcpLoopbackClientGrant: () => true,
       resolveMcpLoopbackScopedTools,
     });
     const cliSessionBindingFacts = {
@@ -319,10 +312,8 @@ describe("direct CLI command continuity", () => {
       expect(second.messageToolPolicyHash).toBe(first.messageToolPolicyHash);
       expect(second.promptToolNamesHash).toBe(first.promptToolNamesHash);
 
-      expect(first.systemPrompt).toContain("Current-session final text normally routes to source");
-      expect(first.systemPrompt).toContain(
-        "If turn says final private, visible output uses `message(action=send)`",
-      );
+      expect(first.systemPrompt).toContain("Final text normally goes to the source conversation");
+      expect(first.systemPrompt).toMatch(/final is private[^\n]*`message\(action=send\)`/i);
       expect(first.params.prompt).toContain(
         "Visible source replies are not automatically delivered for this run.",
       );

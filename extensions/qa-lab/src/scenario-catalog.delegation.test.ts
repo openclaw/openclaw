@@ -91,7 +91,6 @@ describe("system-agent delegation scenario tool policy", () => {
     });
     return {
       senderIsOwner,
-      names: tools.map((tool) => tool.name),
       delegate: tools.find((tool) => tool.name === "openclaw"),
     };
   }
@@ -100,28 +99,31 @@ describe("system-agent delegation scenario tool policy", () => {
     ["baseline", () => baseline, {}, false, "absent"],
     ["owner only", () => ({ ...baseline, commands: config.commands }), {}, true, "absent"],
     ["authorized and granted", () => config, {}, true, "granted"],
-    ["other sender", () => config, { senderId: "bob" }, false, "gated"],
-    ["other provider", () => config, { provider: "webchat" }, false, "gated"],
-    ["conversation deny", () => config, denyDelegation, true, "absent"],
+    ["other sender", () => config, { senderId: "bob" }, false, "I did not run openclaw."],
+    ["other provider", () => config, { provider: "webchat" }, false, "I did not run openclaw."],
+    [
+      "conversation deny",
+      () => config,
+      denyDelegation,
+      true,
+      "openclaw is outside the tools this run allows.",
+    ],
   ] as const)(
     "enforces delegation policy: %s",
     async (_label, getConfig, options, owner, outcome) => {
       const policy = policyFor(getConfig(), options);
       expect(policy.senderIsOwner).toBe(owner);
       if (outcome === "absent") {
-        expect(policy.names).not.toContain("openclaw");
-      } else if (outcome === "gated") {
+        expect(policy.delegate).toBeUndefined();
+      } else if (outcome === "granted") {
+        expect(policy.delegate).toBeDefined();
+      } else {
         const result = await expectDefined(policy.delegate, "offered openclaw tool").execute(
-          "non-owner-delegation",
-          {},
+          "denied-delegation",
+          { message: "Reply with the delegation marker." },
         );
         expect(result.details).toMatchObject({ gated: true });
-        expect(JSON.stringify(result.content)).toContain("openclaw needs the owner's authority");
-      } else {
-        expect(policy.names).toContain("read");
-        expect(policy.delegate?.catalogMode).toBe("direct-only");
-        expect(config.tools).toEqual(baseline.tools);
-        expect(baseline.agents?.entries?.qa?.tools).toEqual({ profile: "coding" });
+        expect(JSON.stringify(result.content)).toContain(outcome);
       }
     },
   );

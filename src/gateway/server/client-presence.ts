@@ -1,5 +1,7 @@
 import type { PresenceEntry } from "../../../packages/gateway-protocol/src/schema/snapshot.js";
+import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import { upsertPresence } from "../../infra/system-presence.js";
+import { isRestrictedSessionGuest } from "../../shared/operator-scope-compat.js";
 import { presenceUserKey } from "../../shared/presence-user.js";
 import { buildAuthenticatedPresenceUser } from "../authenticated-presence-user.js";
 import { WEBSOCKET_OPEN_READY_STATE } from "../server-constants.js";
@@ -23,6 +25,60 @@ function presenceIdentity(client: GatewayWsClient): string | undefined {
       : undefined;
 }
 
+/** Classify from the admitted role, not the scopes this particular device requested. */
+export function resolveClientPresenceGuest(
+  role: GatewayOperatorRoleDefinition | undefined,
+): boolean | undefined {
+  return role
+    ? isRestrictedSessionGuest({ scopes: role.scopes, sessionCap: role.sessions.others })
+    : undefined;
+}
+
+/** Stage the initial row until the connection hello commits its presence. */
+export function stageClientPresence(client: GatewayWsClient): void {
+  if (client.presenceKey) {
+    upsertPresence(
+      client.presenceKey,
+      { ...buildClientPresence(client), reason: "connect" },
+      { pending: true },
+    );
+  }
+}
+
+/** Rebuild evicted rows from their live owner, including explicit clears of old facts. */
+export function buildClientPresence(
+  client: GatewayWsClient,
+  observedAt = Date.now(),
+): PresenceEntry {
+  const { connect } = client;
+  const role = connect.role ?? "operator";
+  return {
+    connectionId: client.connId,
+    deviceId: connect.device?.id,
+    instanceId:
+      role === "node"
+        ? (connect.device?.id ?? connect.client.instanceId)
+        : connect.client.instanceId,
+    host: connect.client.displayName ?? connect.client.id,
+    clientId: connect.client.id,
+    version: connect.client.version,
+    platform: connect.client.platform,
+    deviceFamily: connect.client.deviceFamily,
+    modelIdentifier: connect.client.modelIdentifier,
+    timeZone: connect.client.timeZone,
+    mode: connect.client.mode,
+    ip: client.internal?.isLocalClient ? undefined : client.clientIp,
+    roles: [role],
+    scopes: connect.scopes,
+    user: presenceIdentity(client) ? buildAuthenticatedPresenceUser(client) : undefined,
+    watchedSessions: client.watchedSessions?.length ? [...client.watchedSessions] : undefined,
+    onlineSince: client.personPresence?.onlineSince,
+    lastActivityAt: client.personPresence?.lastActivityAt,
+    connectionLastActivityAt: client.connectionLastActivityAt,
+    ts: observedAt,
+  };
+}
+
 /** Current transport facts are complete even when the legacy beacon cache evicts a row. */
 export function snapshotClientPresence(
   clients: ReadonlySet<GatewayWsClient>,
@@ -30,30 +86,7 @@ export function snapshotClientPresence(
 ): PresenceEntry[] {
   return [...clients]
     .filter((client) => client.presenceKey && isLiveClient(client))
-    .map((client) => {
-      const entry: PresenceEntry = {
-        connectionId: client.connId,
-        deviceId: client.connect.device?.id,
-        instanceId: client.connect.client.instanceId,
-        host: client.connect.client.displayName ?? client.connect.client.id,
-        clientId: client.connect.client.id,
-        platform: client.connect.client.platform,
-        deviceFamily: client.connect.client.deviceFamily,
-        timeZone: client.connect.client.timeZone,
-        ip: client.internal?.isLocalClient ? undefined : client.clientIp,
-        roles: [client.connect.role ?? "operator"],
-        user: presenceIdentity(client) ? buildAuthenticatedPresenceUser(client) : undefined,
-        connectionLastActivityAt: client.connectionLastActivityAt,
-        ts: observedAt,
-      };
-      if (client.personPresence) {
-        entry.onlineSince = client.personPresence.onlineSince;
-        if (client.personPresence.lastActivityAt !== undefined) {
-          entry.lastActivityAt = client.personPresence.lastActivityAt;
-        }
-      }
-      return entry;
-    });
+    .map((client) => buildClientPresence(client, observedAt));
 }
 
 /** Reconciles live identity/timing and returns whether a presence snapshot is needed. */
@@ -91,7 +124,6 @@ export function refreshClientPresence(
     activityAt === undefined ||
     timing?.lastActivityAt === undefined ||
     publication?.identity !== identity ||
-    activityAt < publication.at ||
     activityAt - publication.at >= ACTIVITY_BROADCAST_INTERVAL_MS;
   if (timing && activityAt !== undefined) {
     timing.lastActivityAt = activityAt;
@@ -111,14 +143,7 @@ export function refreshClientPresence(
     if (nextPublication) {
       activityPublications.set(peer, nextPublication);
     }
-    upsertPresence(peer.presenceKey!, {
-      connectionId: peer.connId,
-      clientId: peer.connect.client.id,
-      mode: peer.connect.client.mode,
-      user: buildAuthenticatedPresenceUser(peer),
-      ...peer.personPresence,
-      connectionLastActivityAt: peer.connectionLastActivityAt,
-    });
+    upsertPresence(peer.presenceKey!, buildClientPresence(peer));
   }
   return publish;
 }

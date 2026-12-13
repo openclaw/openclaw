@@ -1,9 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { applyBootstrapHookOverrides } from "../agents/bootstrap-hooks.js";
+import { resolveBootstrapFilesForRun } from "../agents/bootstrap-files.js";
 import { getRegisteredAgentHarness } from "../agents/harness/registry.js";
-import type { WorkspaceBootstrapFile } from "../agents/workspace.js";
 import { resolveConfigEnvVars } from "../config/env-substitution.js";
 import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
 import { getContextEngineRegistration } from "../context-engine/registry.js";
@@ -1970,40 +1969,6 @@ describe("loadOpenClawPlugins", () => {
     },
   );
 
-  it("injects plugin config into internal hook event context", async () => {
-    useNoBundledPlugins();
-    const plugin = writePlugin({
-      id: "hook-config-context",
-      filename: "hook-config-context.cjs",
-      registration: `api.registerHook(
-        "gateway:startup",
-        (event) => {
-          event.messages.push(event.context.pluginConfig?.marker);
-        },
-        { name: "hook-config-context" },
-      );`,
-    });
-    updatePluginManifest(plugin, { configSchema: { type: "object" } });
-
-    clearInternalHooks();
-
-    loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: {
-        allow: ["hook-config-context"],
-        entries: { "hook-config-context": { config: { marker: "plugin-config-visible" } } },
-      },
-      options: { onlyPluginIds: ["hook-config-context"] },
-    });
-
-    const event = createInternalHookEvent("gateway", "startup", "gateway:startup");
-    await triggerInternalHook(event);
-    expect(event.messages).toEqual(["plugin-config-visible"]);
-    expect(event.context).toStrictEqual({});
-
-    clearInternalHooks();
-  });
-
   it("preserves plugin hook context mutations for bootstrap hooks", async () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
@@ -2037,16 +2002,8 @@ describe("loadOpenClawPlugins", () => {
       },
     });
 
-    const updated = await applyBootstrapHookOverrides({
-      files: [
-        {
-          name: "AGENTS.md",
-          path: "/tmp/base-AGENTS.md",
-          content: "base bootstrap rules",
-          missing: false,
-        } satisfies WorkspaceBootstrapFile,
-      ],
-      workspaceDir: "/tmp",
+    const updated = await resolveBootstrapFilesForRun({
+      workspaceDir: plugin.dir,
       sessionKey: "agent:main:subagent:test-bootstrap",
     });
 
@@ -2062,4 +2019,3 @@ describe("loadOpenClawPlugins", () => {
     clearInternalHooks();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

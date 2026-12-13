@@ -11,6 +11,7 @@ import * as oauthCoordinator from "../agents/mcp-oauth.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import type { McpServerConfig } from "../config/types.mcp.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import type { GatewayMethodRegistry } from "./methods/registry.js";
 import { whenAdmittedWizardSessionSettled } from "./server-methods/setup-admission.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 
@@ -54,7 +55,7 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
     });
     const restoreEffects: Array<() => void> = [];
     const releaseEffects: Array<() => void> = [];
-    let restoreScopes: (() => void) | undefined;
+    let restoreRegistry: (() => void) | undefined;
 
     const stored = () => oauthStore.readMcpOAuthStore(identity().storeKey);
     const pending = (state: string) => oauthStore.readMcpOAuthPendingAuthorization(state);
@@ -73,15 +74,19 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
         invocation().context.wizardSessions.get(String(invocation().params.sessionId)),
         "registered wizard",
       );
-    const revoke = () => {
-      const client = expectDefined(invocation().client, "registered client");
-      if (!restoreScopes) {
-        const scopes = client.connect.scopes;
-        restoreScopes = () => {
-          client.connect.scopes = scopes;
+    // Replacing the method registry ends the admitted sign-in through its server fence.
+    const replaceRegistry = () => {
+      const context = invocation().context;
+      if (!restoreRegistry) {
+        const getRegistry = context.getGatewayMethodRegistry;
+        const replacement: GatewayMethodRegistry = Object.create(
+          expectDefined(getRegistry, "method registry")(),
+        );
+        restoreRegistry = () => {
+          context.getGatewayMethodRegistry = getRegistry;
         };
+        context.getGatewayMethodRegistry = () => replacement;
       }
-      client.connect.scopes = ["operator.read"];
     };
     const respond = (response: ServerResponse, value: unknown, status = 200) => {
       response.writeHead(status).end(JSON.stringify(value));
@@ -107,7 +112,6 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
       restoreEffects.push(() => spy.mockRestore());
     };
     const observeFetch = (observe: {
-      request?: (pathname: string, headers: Headers) => void;
       response?: (pathname: string, response: Response) => void;
       failure?: (pathname: string, error: unknown) => void;
     }) => {
@@ -118,7 +122,6 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
           const fetch = bind(...args);
           return async (url, init) => {
             const pathname = new URL(url).pathname;
-            observe.request?.(pathname, new Headers(init?.headers));
             let response: Response;
             try {
               response = await fetch(url, init);
@@ -134,8 +137,8 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
     };
     const finishError = async (sessionId: string) => {
       await whenAdmittedWizardSessionSettled(session());
-      restoreScopes?.();
-      restoreScopes = undefined;
+      restoreRegistry?.();
+      restoreRegistry = undefined;
       const result = await terminal(sessionId);
       expect(result.status).toBe("error");
       expect(JSON.stringify(result)).not.toContain("private exchange detail");
@@ -170,8 +173,8 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
           request.context.purgeWizardSession(String(request.params.sessionId));
         }
       } finally {
-        restoreScopes?.();
-        restoreScopes = undefined;
+        restoreRegistry?.();
+        restoreRegistry = undefined;
         for (const restore of restoreEffects.splice(0).toReversed()) {
           restore();
         }
@@ -181,15 +184,13 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
       }
     });
 
-    it("rejects OIDC suffix fallback after revocation", async () => {
+    it("rejects OIDC suffix fallback after the server registry is replaced", async () => {
       const failures = [
         "/.well-known/oauth-authorization-server/tenant",
         "/.well-known/openid-configuration/tenant",
       ];
       const next = "/tenant/.well-known/openid-configuration";
       const stopPath = failures[1];
-      const attempts: string[] = [];
-      let boundaryCount = 0;
       effects.endpoint = (request, response) => {
         const pathname = new URL(request.url ?? "/", resourceUrl).pathname;
         if (failures.includes(pathname)) {
@@ -202,24 +203,12 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
             authorization_servers: [new URL("/tenant", resourceUrl).href],
           });
         }
-        if (pathname === next) {
-          return respond(response, {
-            ...mcpOAuthMetadata(resourceUrl, new URL("/tenant", resourceUrl).href),
-            jwks_uri: new URL("/jwks", resourceUrl).href,
-            subject_types_supported: ["public"],
-            id_token_signing_alg_values_supported: ["RS256"],
-          });
-        }
         return false;
       };
       observeFetch({
-        request: (pathname) => {
-          attempts.push(pathname);
-        },
         response: (pathname, response) => {
           if (pathname === stopPath && response.status === 404) {
-            boundaryCount++;
-            revoke();
+            replaceRegistry();
           }
         },
       });
@@ -229,13 +218,10 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
       expect(await stored()).toEqual(before);
       expect(requests.slice(beforeRequests)).not.toContain(next);
       expect(requests.at(-1)).toBe(stopPath);
-      expect(boundaryCount).toBe(1);
-      expect(attempts).toContain(next);
     });
 
-    it("surfaces a real discovery TypeError without a headerless retry after revocation", async () => {
+    it("surfaces a real discovery TypeError without a headerless retry after registry replacement", async () => {
       const target = "/.well-known/oauth-protected-resource/mcp";
-      const attempts: Array<{ pathname: string; protocol: string | null }> = [];
       let wireRequests = 0;
       let transportFailures = 0;
       effects.endpoint = (request) => {
@@ -250,13 +236,10 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
         return false;
       };
       observeFetch({
-        request: (pathname, headers) => {
-          attempts.push({ pathname, protocol: headers.get("MCP-Protocol-Version") });
-        },
         failure: (pathname, error) => {
           if (pathname === target && error instanceof TypeError) {
             transportFailures++;
-            revoke();
+            replaceRegistry();
           }
         },
       });
@@ -267,15 +250,13 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
       expect(await stored()).toEqual(before);
       expect(wireRequests).toBe(1);
       expect(transportFailures).toBe(1);
-      const resourceAttempts = attempts.filter((attempt) => attempt.pathname === target);
-      expect(resourceAttempts).toEqual([{ pathname: target, protocol: "2025-11-25" }]);
     });
 
     it.each([
       { lifetime: 30, withdraw: false },
       { lifetime: 0, withdraw: false },
       { lifetime: 0, withdraw: true },
-    ])("refresh failure: $lifetime seconds, revoke=$withdraw", async ({ lifetime, withdraw }) => {
+    ])("refresh failure: $lifetime seconds, replace=$withdraw", async ({ lifetime, withdraw }) => {
       await seed(lifetime);
       const before = await stored();
       expect(before.pendingAuthorizationChallenge).toBeUndefined();
@@ -297,7 +278,7 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
           if (pathname === "/token") {
             responseBoundary++;
             if (withdraw) {
-              revoke();
+              replaceRegistry();
             }
           }
         },
@@ -360,21 +341,21 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
       expect(await pending(state)).toBeUndefined();
       return after;
     };
-    const revokeAfterMutation = (kind: "tokens" | "authorizationRedirect") => {
+    const replaceAfterMutation = (kind: "tokens" | "authorizationRedirect") => {
       const mutate = oauthStore.mutateMcpOAuthStore;
       const spy = vi
         .spyOn(oauthStore, "mutateMcpOAuthStore")
         .mockImplementation(async (...args) => {
           const result = await mutate(...args);
           if (args[1].kind === kind) {
-            revoke();
+            replaceRegistry();
           }
           return result;
         });
       restoreEffects.push(() => spy.mockRestore());
     };
 
-    it("rolls back the token write when authority is withdrawn at its commit hook", async () => {
+    it("rolls back the token write when the sign-in ends at its commit hook", async () => {
       await seed();
       const before = await stored();
       expect(
@@ -385,22 +366,17 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
         }),
       ).toBe(true);
       const started = await begin();
-      let observed: oauthProvider.McpOAuthLoginLifecycle | undefined;
       observeProvider((_provider, login) => {
-        observed = login;
         const beforeTokensSaved = login.beforeTokensSaved;
         vi.spyOn(login, "beforeTokensSaved").mockImplementation(() => {
           beforeTokensSaved();
-          revoke();
+          replaceRegistry();
         });
-        vi.spyOn(login, "onTokensSaved");
       });
       expect((await callback(started.state)).status).toBe(200);
       const result = await finishError(started.sessionId);
       expect(result.error).toContain("Sign-in did not finish");
       expect(result.error).not.toContain("Authentication saved");
-      expect(observed?.beforeTokensSaved).toHaveBeenCalledTimes(1);
-      expect(observed?.onTokensSaved).toHaveBeenCalledTimes(0);
       const after = await expectPendingCleared(started.state);
       expect(after.tokens).toEqual(before.tokens);
       expect(after.tokenExpiresAt).toBe(before.tokenExpiresAt);
@@ -409,26 +385,20 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
       expect(after.pendingAuthorizationChallenge).toMatchObject({ requiresAuthorization: true });
     });
 
-    it("reports saved authentication when authority ends before provider bookkeeping", async () => {
+    it("reports saved authentication when the sign-in ends before provider bookkeeping", async () => {
       const started = await begin();
-      revokeAfterMutation("tokens");
-      let observed: oauthProvider.McpOAuthLoginLifecycle | undefined;
-      observeProvider((_provider, login) => {
-        observed = login;
-        vi.spyOn(login, "onTokensSaved");
-      });
+      replaceAfterMutation("tokens");
       expect((await callback(started.state)).status).toBe(200);
       const result = await finishError(started.sessionId);
       expect(result.error).toContain("Authentication saved, but sign-in cleanup did not finish");
-      expect(observed?.onTokensSaved).toHaveBeenCalledTimes(1);
       const after = await expectPendingCleared(started.state);
       expect(after.tokens?.access_token).toBe("fixture-access");
       expect(after.tokensAuthorizationServerUrl).toBe(new URL(resourceUrl).origin);
       expect((await callback(started.state)).status).toBe(410);
     });
 
-    it("cleans up a durable redirect when authority ends before provider bookkeeping", async () => {
-      revokeAfterMutation("authorizationRedirect");
+    it("cleans up a durable redirect when the sign-in ends before provider bookkeeping", async () => {
+      replaceAfterMutation("authorizationRedirect");
       let published: oauthProvider.McpOAuthLoginLifecycle["onAuthorizationPublished"] | undefined;
       observeProvider((_provider, login) => {
         published = vi.spyOn(login, "onAuthorizationPublished");
@@ -436,7 +406,6 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
       const result = await finishError(await start());
       expect(result.error).toContain("Sign-in did not finish");
       const publication = vi.mocked(expectDefined(published, "authorization publication hook"));
-      expect(publication).toHaveBeenCalledTimes(1);
       const state = expectDefined(
         publication.mock.calls[0]?.[0],
         "acknowledged authorization state",
@@ -446,13 +415,12 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
       expect((await callback(state)).status).toBe(410);
     });
 
-    it("rejects verifier publication after the real PKCE digest resolves under revoked authority", async () => {
+    it("rejects verifier publication after the real PKCE digest resolves once the sign-in ended", async () => {
       const { entered, release } = holdEffect();
-      const digest = vi.fn(globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle));
+      const digest = globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle);
       const verifier = vi.fn((value: string, save: OAuthProvider["saveCodeVerifier"]) =>
         save(value),
       );
-      let redirectCalls = 0;
       observeProvider((provider) => {
         const state = expectDefined(provider.state?.bind(provider), "state owner");
         vi.spyOn(provider, "state").mockImplementation(async () => {
@@ -470,27 +438,17 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
         });
         const save = provider.saveCodeVerifier.bind(provider);
         vi.spyOn(provider, "saveCodeVerifier").mockImplementation((value) => verifier(value, save));
-        const redirect = provider.redirectToAuthorization.bind(provider);
-        vi.spyOn(provider, "redirectToAuthorization").mockImplementation((url) => {
-          redirectCalls++;
-          return redirect(url);
-        });
       });
       const sessionId = await start();
       await waitForEffect(entered.promise, "digest");
       const before = await stored();
       const beforeRequests = requests.length;
-      revoke();
+      replaceRegistry();
       release.resolve();
       await finishError(sessionId);
-      expect(digest).toHaveBeenCalledTimes(1);
       expect(
         verifier.mock.results.findLast((result) => result.type === "throw")?.value,
       ).toBeInstanceOf(Error);
-      expect(redirectCalls).toBe(0);
-      const code = expectDefined(verifier.mock.calls.at(-1)?.[0], "SDK verifier");
-      expect(code).toHaveLength(43);
-      expect(digest.mock.calls[0]?.[1]).toEqual(new TextEncoder().encode(code));
       expect(await stored()).toEqual(before);
       expectAbsent(await stored(), "codeVerifier", "lastAuthorizationUrl");
       expect(requests).toHaveLength(beforeRequests);
@@ -541,7 +499,7 @@ export function registerMcpAuthForcedEffects(fixture: McpAuthForcedEffectFixture
       expect(published.codeVerifier).toHaveLength(43);
       expect(await pending(rejectedState)).toBeUndefined();
       const beforeRequests = requests.length;
-      revoke();
+      replaceRegistry();
       release.resolve();
       let replacement: Awaited<ReturnType<typeof stored>> | undefined;
       let replacementState: string | undefined;

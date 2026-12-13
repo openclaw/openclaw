@@ -1,10 +1,9 @@
 /* @vitest-environment jsdom */
 
-import { expect, it, vi } from "vitest";
-import { focusChatComposerFromPrintableKeydown } from "../pages/chat/chat-pane-shared.ts";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { focusChatComposerFromKeydown } from "../pages/chat/chat-pane-shared.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import {
-  containers,
   menuItem,
   menuItemLabels,
   mountMenu,
@@ -15,7 +14,7 @@ import {
 import { createSessionOwnerMenuHarness } from "../test-helpers/session-owner-menu.ts";
 import { createSolidApplicationContextProvider } from "../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
-import { EMPTY_SESSION_MENU_DATA } from "./session-menu-actions.ts";
+import { EMPTY_SESSION_MENU_DATA } from "./session-menu-data.ts";
 import { SessionMenu, type SessionMenuAction } from "./session-menu-solid.tsx";
 
 function press(target: EventTarget, key: string, composed = false) {
@@ -35,28 +34,21 @@ async function reopen(host: Awaited<ReturnType<typeof mountMenu>>, coordinate = 
 
 it("keeps advertised native menu shortcuts ahead of composer autotype", async () => {
   const actions: SessionMenuAction[] = [];
-  const host = await mountMenu({
-    groups: ["Research", "Personal"],
-    onAction: (action) => actions.push(action),
-  });
+  const host = await mountMenu({ onAction: (action) => actions.push(action) });
   const root = host.parentElement!;
   const composer = root.appendChild(document.createElement("div"));
   composer.className = "agent-chat__composer-combobox";
   const input = composer.appendChild(document.createElement("textarea"));
-  const capture = (event: KeyboardEvent) =>
-    focusChatComposerFromPrintableKeydown(root, event, input);
+  const capture = (event: KeyboardEvent) => focusChatComposerFromKeydown(root, event, input);
   document.addEventListener("keydown", capture, true);
   try {
-    const expected: SessionMenuAction[] = [
-      { kind: "toggle-archived" },
-      { kind: "move-to-group", category: "Research" },
-    ];
-    for (const [index, key] of ["a", "1"].entries()) {
+    const expected: SessionMenuAction[] = [{ kind: "toggle-archived" }, { kind: "fork" }];
+    for (const [index, key] of ["a", "f"].entries()) {
       if (index) {
         await reopen(host);
       }
-      const target = index ? await openSubmenu(host, "Move to group") : host;
-      focusAndPress(menuItem(target, index ? "Personal" : "Pin session"), key, true);
+      const target = index ? await openSubmenu(host, "Advanced") : host;
+      focusAndPress(menuItem(target, index ? "Fork session" : "Pin session"), key, true);
       await waitForSolid(() => expect(actions).toEqual(expected.slice(0, index + 1)));
       expect(document.activeElement).not.toBe(input);
     }
@@ -112,28 +104,27 @@ it("preserves focus and owner search with the Solid application provider", async
   const owner = menuItem(host, "Assign to…");
   const ownerPanel = await openSubmenu(host, "Assign to…");
   await waitForSolid(() => expect(owner.getAttribute("aria-expanded")).toBe("true"));
+  await waitForSolid(() => expect(ownerPanel.querySelector('input[type="search"]')).not.toBeNull());
   const search = ownerPanel.querySelector<HTMLInputElement>('input[type="search"]')!;
   search.value = "Research";
   search.dispatchEvent(new InputEvent("input", { bubbles: true }));
   await waitForSolid(() => expect(menuItemLabels(owner)).toEqual(["Research"]));
   search.focus();
   host.session = { ...host.session, unread: true };
-  host.work = { pullRequestUrl: "https://example.test/pull/1", worktreePath: null };
   await settleSessionMenu(host);
-  await waitForSolid(() => expect(menuItemLabels(host)).toContain("Open PR"));
+  await waitForSolid(() => expect(menuItemLabels(host)).toContain("Mark as read"));
   expect(menuItem(host, "Assign to…")).toBe(owner);
   expect(owner.getAttribute("aria-expanded")).toBe("true");
   expect(menuPanel(owner)).toBe(ownerPanel);
   expect(ownerPanel.querySelector('input[type="search"]')).toBe(search);
   expect(document.activeElement).toBe(search);
   expect(search).toMatchObject({ value: "Research" });
-  expect(menuItemLabels(host)).toContain("Mark as read");
 });
 
 it("ignores a stale native toggle after reopening the same session", async () => {
   const onClose = vi.fn();
   const trigger = document.body.appendChild(document.createElement("button"));
-  containers.push(trigger);
+  onTestFinished(() => trigger.remove());
   const menu = await mountMenu({ onClose, trigger });
   const stalePanel = menuPanel(menu);
   const advanced = menuItem(menu, "Advanced");

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
+import type { ImageGenerationProvider, ImageGenerationRequest } from "./provider-types.js";
 import { generateImage, type GenerateImageParams } from "./runtime.js";
-import type { ImageGenerationProvider, ImageGenerationRequest } from "./types.js";
 
 type ImageGenerationRuntimeDeps = NonNullable<Parameters<typeof generateImage>[1]>;
 type Geometry = NonNullable<ImageGenerationProvider["capabilities"]["geometry"]>;
@@ -120,11 +121,6 @@ describe("image-generation runtime", () => {
   it("applies inferred resolution only to compatible fallback candidates", async () => {
     const seenResolutions: Array<string | undefined> = [];
     let unavailableProvider = "";
-    const refs = {
-      google: "google/gemini-3-pro-image-preview",
-      fal: "fal/google/nano-banana-2-lite",
-      openai: "openai/gpt-image-1",
-    };
     function resolutionProvider(
       id: string,
       supportsResolution: boolean,
@@ -147,19 +143,18 @@ describe("image-generation runtime", () => {
     providers = [
       resolutionProvider("openai", false),
       resolutionProvider("google", true),
-      resolutionProvider("fal", true, { "google/nano-banana-2-lite": [] }),
+      resolutionProvider("fal", true, { image: [] }),
     ];
     for (const [primary, fallback, unavailable, winner, expected] of [
-      [refs.google, refs.fal, "google", "fal", ["2K", undefined]],
-      [refs.fal, refs.google, "fal", "google", [undefined, "2K"]],
-      [refs.openai, refs.google, "openai", "google", [undefined, "2K"]],
-      [refs.openai, undefined, "", "openai", [undefined]],
+      ["google/image", "fal/image", "google", "fal", ["2K", undefined]],
+      ["fal/image", "google/image", "fal", "google", [undefined, "2K"]],
+      ["openai/image", "google/image", "openai", "google", [undefined, "2K"]],
+      ["openai/image", undefined, "", "openai", [undefined]],
     ] as const) {
       unavailableProvider = unavailable;
       seenResolutions.length = 0;
       const result = await runGenerateImage({
         cfg: imageConfig(primary, fallback ? [fallback] : []),
-        prompt: "edit this image",
         inferredResolution: "2K",
         inputImages: [referenceImage],
       });
@@ -190,13 +185,11 @@ describe("image-generation runtime", () => {
         return { images: imageResult.images };
       },
     });
-
     const result = await runGenerateImage({
       cfg: imageConfig("fal/xai/grok-imagine-image", ["fal/google/nano-banana-2-lite"]),
       prompt: "combine references",
       inputImages: Array.from({ length: 14 }, () => referenceImage),
     });
-
     expect(result.model).toBe("google/nano-banana-2-lite");
     expect(attemptedModels).toEqual(["google/nano-banana-2-lite"]);
     expect(result.attempts).toEqual([
@@ -258,7 +251,6 @@ describe("image-generation runtime", () => {
 
     const result = await runGenerateImage({
       cfg: imageConfig("canvas/flexible-image"),
-      prompt: "preserve the requested image geometry",
       aspectRatio: "9:16",
       inputImages: [referenceImage],
     });
@@ -269,6 +261,20 @@ describe("image-generation runtime", () => {
       applied: "1152x2048",
       derivedFrom: "aspectRatio",
     });
+  });
+
+  it("compares returned dimensions against the preset sent by the provider", async () => {
+    const buffer = createSolidPngBuffer(3, 2, { r: 255, g: 0, b: 0 });
+    useProvider("canvas", {
+      capabilities: geometryCapabilities(undefined, { supportsSize: true }),
+      generateImage: async () => ({
+        images: [{ buffer, mimeType: "image/png" }],
+        metadata: { requestedSize: "6x4", normalizedSize: "3x2" },
+      }),
+    });
+    const result = await runGenerateImage({ modelOverride: "canvas/image", size: "6x4" });
+    expect(result.ignoredOverrides).toEqual([]);
+    expect(result.normalization?.size).toEqual({ requested: "6x4", applied: "3x2" });
   });
 
   it("uses model-specific geometry lists before provider normalization", async () => {
@@ -299,6 +305,23 @@ describe("image-generation runtime", () => {
       aspectRatio: "20:9",
       resolution: "2K",
     });
+  });
+
+  it("ignores an explicit resolution for a model with no resolutions", async () => {
+    useProvider("minimax", {
+      capabilities: geometryCapabilities(
+        { resolutions: [], resolutionsByModel: { "image-hd": ["1K", "4K"] } },
+        { supportsResolution: true },
+      ),
+    });
+
+    const result = await runGenerateImage({
+      cfg: imageConfig("minimax/image-01"),
+      resolution: "4K",
+    });
+
+    expect(seenRequest?.resolution).toBeUndefined();
+    expect(result.ignoredOverrides).toEqual([{ key: "resolution", value: "4K" }]);
   });
 
   const legacyOutput: ImageGenerationProvider["capabilities"]["output"] = {

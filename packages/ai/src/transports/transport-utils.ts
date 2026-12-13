@@ -1,4 +1,4 @@
-import type { Model } from "@openclaw/llm-core";
+import type { Model, ModelRequestHeaders } from "@openclaw/llm-core";
 import { consumeResponseBytes } from "@openclaw/normalization-core";
 import { raceWithTimeout } from "../../../retry/src/index.js";
 import { getAiTransportHost } from "../host.js";
@@ -24,8 +24,11 @@ export function resolveModelHeaderSentinels<TModel extends Model>(model: TModel)
   if (!model.headers) {
     return model;
   }
-  let headers: Record<string, string> | undefined;
+  let headers: ModelRequestHeaders | undefined;
   for (const [name, value] of Object.entries(model.headers)) {
+    if (value === null) {
+      continue;
+    }
     const resolved = getAiTransportHost().resolveSecretSentinel(value);
     if (resolved !== value) {
       headers ??= { ...model.headers };
@@ -50,11 +53,12 @@ export function isCodeModeModelVisibleToolName(
   return visibleToolNames.has(name);
 }
 
-const ANTHROPIC_MESSAGES_ERROR_BODY_MAX_BYTES = 8 * 1024;
-const ANTHROPIC_MESSAGES_ERROR_BODY_READ_IDLE_TIMEOUT_MS = 10_000;
+const PROVIDER_ERROR_BODY_MAX_BYTES = 8 * 1024;
+const PROVIDER_ERROR_BODY_READ_IDLE_TIMEOUT_MS = 10_000;
 
-export async function readAnthropicMessagesErrorSnippet(
+export async function readProviderErrorSnippet(
   response: Response,
+  provider: string,
 ): Promise<string | undefined> {
   const reader = response.body?.getReader();
   if (!reader) {
@@ -65,12 +69,12 @@ export async function readAnthropicMessagesErrorSnippet(
   let truncated = false;
   try {
     const result = await consumeResponseBytes({
-      maxBytes: ANTHROPIC_MESSAGES_ERROR_BODY_MAX_BYTES,
+      maxBytes: PROVIDER_ERROR_BODY_MAX_BYTES,
       stopAtLimit: true,
       read: () =>
-        raceWithTimeout(reader.read(), ANTHROPIC_MESSAGES_ERROR_BODY_READ_IDLE_TIMEOUT_MS, () => {
+        raceWithTimeout(reader.read(), PROVIDER_ERROR_BODY_READ_IDLE_TIMEOUT_MS, () => {
           throw new Error(
-            `Anthropic Messages error response stalled: no data received for ${ANTHROPIC_MESSAGES_ERROR_BODY_READ_IDLE_TIMEOUT_MS}ms`,
+            `${provider} error response stalled: no data received for ${PROVIDER_ERROR_BODY_READ_IDLE_TIMEOUT_MS}ms`,
           );
         }),
       onChunk: (chunk) => chunks.push(chunk),
@@ -79,7 +83,7 @@ export async function readAnthropicMessagesErrorSnippet(
         void reader.cancel().catch(() => undefined);
       },
     });
-    bytes = Math.min(result.size, ANTHROPIC_MESSAGES_ERROR_BODY_MAX_BYTES);
+    bytes = Math.min(result.size, PROVIDER_ERROR_BODY_MAX_BYTES);
     truncated = result.truncated;
   } catch (error) {
     void reader.cancel(error).catch(() => undefined);
@@ -93,9 +97,9 @@ export async function readAnthropicMessagesErrorSnippet(
     merged.set(chunk, offset);
     offset += chunk.length;
   }
-  const collapsed = new TextDecoder().decode(merged).replace(/\s+/g, " ").trim();
-  if (!collapsed) {
+  const text = new TextDecoder().decode(merged).trim();
+  if (!text) {
     return undefined;
   }
-  return truncated ? `${collapsed}…` : collapsed;
+  return truncated ? `${text}…` : text;
 }

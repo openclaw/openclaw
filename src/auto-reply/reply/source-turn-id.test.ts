@@ -76,7 +76,7 @@ describe("buildChannelSourceTurnId", () => {
   it("does not mint channel source-turn ids for internal-origin ingress", () => {
     // Gateway chat.send stamps the internal channel as the ingress provider and
     // keys the persisted user turn by run id; minting a channel id there would
-    // trip the source-keyed admission guard (live regression via #108283).
+    // trip the source-keyed admission guard.
     expect(shouldMintChannelSourceTurnId("webchat")).toBe(false);
     expect(shouldMintChannelSourceTurnId("telegram")).toBe(true);
     expect(shouldMintChannelSourceTurnId(undefined)).toBe(true);

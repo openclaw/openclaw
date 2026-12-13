@@ -1,21 +1,13 @@
 /** @jsxImportSource @solidjs/web */
 import { asDateTimestampMs } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { createMemo, For } from "solid-js";
-import { icons } from "../../components/icons.tsx";
+import { createMemo, For, Show } from "solid-js";
 import { t } from "../../i18n/index.ts";
+import type { createElementRefs } from "../../lib/element-refs.ts";
 import { getCardAlerts, visibleCardAlerts } from "../../lib/workboard/card-alerts.ts";
-import {
-  getWorkboardDependencyState,
-  getWorkboardLifecycle,
-  type WorkboardCard,
-} from "../../lib/workboard/index.ts";
-import {
-  getCardActionState,
-  CardAction,
-  CardMoveControl,
-  OpenSessionCardAction,
-  StartExecutionButton,
-} from "./view-card-actions.tsx";
+import { getWorkboardDependencyState } from "../../lib/workboard/card-state.ts";
+import { getWorkboardLifecycle } from "../../lib/workboard/lifecycle.ts";
+import type { WorkboardCard } from "../../lib/workboard/types.ts";
+import { getCardActionState, CardMoveControl } from "./view-card-actions.tsx";
 import {
   CardAlertView,
   CardUpdatedTime,
@@ -24,9 +16,9 @@ import {
   CardCounts,
   CardSession,
 } from "./view-card-content.tsx";
-import { openCardDetails, workboardCardDetailDrawerId } from "./view-card-details.tsx";
-import type { WorkboardProps } from "./view-helpers.tsx";
-import { closeWorkboardPopoverOnAction, workboardPopoverRef } from "./view-popover.ts";
+import { selectCardDetails, workboardCardDetailDrawerId } from "./view-card-details.tsx";
+import { equalCardActions, WorkboardCardMenuTrigger } from "./view-card-menu.tsx";
+import { workboardViewState, type WorkboardProps } from "./view-helpers.tsx";
 import { getSessionStatus } from "./view-session-status.tsx";
 function isCardActionTarget(event: Event): boolean {
   return event.target instanceof Element
@@ -38,14 +30,21 @@ export function WorkboardCardView(input: {
   workboard: WorkboardProps;
   card: WorkboardCard;
   surface: WorkboardCardSurface;
+  cardRefs?: ReturnType<typeof createElementRefs<HTMLElement>>;
 }) {
-  const action = createMemo(() => {
-    void input.workboard.revision;
-    return getCardActionState(input.workboard, input.card);
-  });
+  const state = workboardViewState(() => input.workboard);
+  const action = createMemo(
+    () => {
+      void input.workboard.revision;
+      return getCardActionState(input.workboard, input.card);
+    },
+    {
+      equals: equalCardActions,
+    },
+  );
   const widget = createMemo(() => input.surface === "widget");
   const dependencies = createMemo(() =>
-    getWorkboardDependencyState(input.card, action().state.cards, !action().state.nextCursor),
+    getWorkboardDependencyState(input.card, state().cards, !state().nextCursor),
   );
   const lifecycle = createMemo(() =>
     getWorkboardLifecycle(input.card, input.workboard.sessions, input.workboard.sessionResolution),
@@ -64,10 +63,7 @@ export function WorkboardCardView(input: {
         : undefined,
     ),
   );
-  const showDetails = () => {
-    openCardDetails(action().state, input.card);
-    input.workboard.onRequestUpdate?.();
-  };
+  const showDetails = () => selectCardDetails(input.workboard, input.card.id);
   const MoveAction = () => (
     <>
       {!action().archived && (action().writable || widget()) ? (
@@ -82,116 +78,39 @@ export function WorkboardCardView(input: {
       ) : null}
     </>
   );
-  const selected = createMemo(() => action().state.selectedCardIds.has(input.card.id));
+  const selected = createMemo(() => state().selectedCardIds.has(input.card.id));
+  const dragged = createMemo(() => state().draggedCardId === input.card.id);
+  const detailOpen = createMemo(() => state().detailCardId === input.card.id);
+  const draggable = createMemo(
+    () =>
+      action().writable &&
+      !action().archived &&
+      !action().busy &&
+      !state().dispatching &&
+      !state().nextCursor,
+  );
   const alertDescriptionId = createMemo(
     () => `workboard-card-alert-${input.surface}-${input.card.id}`,
   );
   const selectable = createMemo(() => !widget() && action().writable && !action().archived);
-  const selectionMode = createMemo(() => selectable() && action().state.selectedCardIds.size > 0);
+  const selectionMode = createMemo(() => selectable() && state().selectedCardIds.size > 0);
   const toggleSelection = () => {
-    if (!selectable() || action().busy || action().state.dispatching) {
+    if (!selectable() || action().busy || state().dispatching) {
       return;
     }
-    if (action().state.selectedCardIds.has(input.card.id)) {
-      action().state.selectedCardIds.delete(input.card.id);
+    if (state().selectedCardIds.has(input.card.id)) {
+      state().selectedCardIds.delete(input.card.id);
     } else {
-      action().state.selectedCardIds.add(input.card.id);
+      state().selectedCardIds.add(input.card.id);
     }
     input.workboard.onRequestUpdate?.();
   };
   const ActionsMenu = () => (
-    <>
-      {!widget() && (action().writable || action().linkedSessionKey) ? (
-        <div class="workboard-card__action-menu">
-          <button
-            type="button"
-            class="workboard-card__menu-trigger"
-            aria-label={t("workboard.cardActions")}
-            aria-haspopup="dialog"
-            aria-expanded="false"
-            popovertarget={`workboard-card-menu-${input.card.id}`}
-          >
-            {icons.moreHorizontal}
-          </button>
-          <div
-            id={`workboard-card-menu-${input.card.id}`}
-            popover="auto"
-            role="dialog"
-            aria-label={t("workboard.cardActions")}
-            class="workboard-card__action-menu-panel"
-            ref={workboardPopoverRef("end")}
-            onClick={closeWorkboardPopoverOnAction}
-          >
-            <div class="workboard-card__menu-group">
-              <button
-                class="btn"
-                type="button"
-                aria-label={t("workboard.viewDetails")}
-                aria-haspopup="dialog"
-                aria-expanded={action().state.detailCardId === input.card.id ? "true" : "false"}
-                aria-controls={workboardCardDetailDrawerId}
-                onClick={showDetails}
-              >
-                {icons.eye}
-                <span>{t("workboard.viewDetails")}</span>
-              </button>{" "}
-              {action().writable && !action().archived ? (
-                <CardAction kind="edit" workboard={input.workboard} card={input.card} />
-              ) : null}
-            </div>
-            {action().showStartControls ||
-            action().sessionTarget ||
-            (action().writable && action().linkedSessionKey && action().live) ? (
-              <div class="workboard-card__menu-group">
-                {action().showStartControls ? (
-                  <StartExecutionButton
-                    workboard={input.workboard}
-                    card={input.card}
-                    engine={null}
-                    mode="autonomous"
-                  />
-                ) : null}{" "}
-                <OpenSessionCardAction
-                  workboard={input.workboard}
-                  session={action().sessionTarget}
-                />{" "}
-                {action().writable && action().linkedSessionKey && action().live ? (
-                  <CardAction
-                    kind="stop"
-                    workboard={input.workboard}
-                    card={input.card}
-                    busy={action().busy}
-                  />
-                ) : null}
-              </div>
-            ) : null}
-            {!(!action().archived && (action().writable || widget())) ? null : (
-              <div class="workboard-card__menu-status">
-                <span>{t("workboard.moveTo")}</span>
-                <MoveAction />
-              </div>
-            )}
-            {action().writable ? (
-              <div class="workboard-card__menu-group">
-                <CardAction
-                  kind="archive"
-                  workboard={input.workboard}
-                  card={input.card}
-                  busy={action().busy}
-                  archived={action().archived}
-                />{" "}
-                <CardAction
-                  kind="delete"
-                  workboard={input.workboard}
-                  card={input.card}
-                  busy={action().busy}
-                />
-              </div>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-    </>
+    <Show when={!widget() && (action().writable || action().linkedSessionKey)}>
+      <div class="workboard-card__action-menu">
+        <WorkboardCardMenuTrigger cardId={input.card.id} />
+      </div>
+    </Show>
   );
   const ListContents = () => (
     <>
@@ -202,25 +121,17 @@ export function WorkboardCardView(input: {
           </div>
           <div class="workboard-list-row__identity">
             <div class="workboard-list-row__title">
-              <h3
-                class="workboard-truncate"
-                title={[input.card.title, input.card.notes].filter(Boolean).join("\n\n")}
-              >
+              <h3 class="workboard-truncate" aria-description={input.card.notes || undefined}>
                 {input.card.title}
               </h3>
               {input.card.labels.length ? (
                 <div class="workboard-card__labels">
                   <For each={input.card.labels.slice(0, 1)} keyed={(label) => label}>
-                    {(label) => (
-                      <span class="workboard-chip workboard-truncate" title={label()}>
-                        {label()}
-                      </span>
-                    )}
+                    {(label) => <span class="workboard-chip workboard-truncate">{label()}</span>}
                   </For>
                   {input.card.labels.length > 1 ? (
                     <span
                       class="workboard-chip"
-                      title={input.card.labels.slice(1).join(", ")}
                       aria-label={t("workboard.cardMoreLabels", {
                         count: String(input.card.labels.length - 1),
                         labels: input.card.labels.slice(1).join(", "),
@@ -264,13 +175,14 @@ export function WorkboardCardView(input: {
   );
   return (
     <article
+      ref={input.cardRefs?.ref(() => input.card.id)}
       class={[
         "workboard-card",
         input.surface === "list" ? "workboard-card--list" : "",
         `priority-${input.card.priority}`,
         action().busy ? "workboard-card--busy" : "",
         action().archived ? "workboard-card--archived" : "",
-        action().state.draggedCardId === input.card.id ? "workboard-card--dragging" : "",
+        dragged() ? "workboard-card--dragging" : "",
         selected() ? "workboard-card--selected" : "",
         widget() ? "workboard-card--widget" : "workboard-card--openable",
       ]}
@@ -279,30 +191,23 @@ export function WorkboardCardView(input: {
       aria-pressed={selectionMode() ? (selected() ? "true" : "false") : undefined}
       aria-describedby={alerts().length ? alertDescriptionId() : undefined}
       aria-keyshortcuts={selectable() ? "Shift+Enter Shift+Space" : undefined}
-      title={
-        widget() || !selectionMode()
-          ? undefined
-          : t(selected() ? "workboard.deselectCard" : "workboard.selectCard", {
-              title: input.card.title,
-            })
-      }
       aria-haspopup={widget() || selectionMode() ? undefined : "dialog"}
-      aria-expanded={
-        widget() || selectionMode()
-          ? undefined
-          : action().state.detailCardId === input.card.id
-            ? "true"
-            : "false"
-      }
+      aria-expanded={widget() || selectionMode() ? undefined : detailOpen() ? "true" : "false"}
       aria-controls={widget() || selectionMode() ? undefined : workboardCardDetailDrawerId}
-      draggable={
-        action().writable &&
-        !action().archived &&
-        !action().state.dispatching &&
-        !action().state.nextCursor
-          ? "true"
-          : "false"
-      }
+      draggable={draggable() ? "true" : "false"}
+      onBlur={(event) => {
+        if (event.target !== event.currentTarget || event.relatedTarget || !input.cardRefs) {
+          return;
+        }
+        const previous = event.currentTarget;
+        const id = input.card.id;
+        // A lane change remounts the focused tile. Never pull focus back from another control.
+        requestAnimationFrame(() => {
+          if (!previous.isConnected && document.activeElement === document.body) {
+            input.cardRefs?.get(id)?.focus({ preventScroll: true });
+          }
+        });
+      }}
       onMouseDown={(event) => {
         if (event.button === 0 && event.shiftKey && selectable() && !isCardActionTarget(event)) {
           event.preventDefault();
@@ -330,18 +235,13 @@ export function WorkboardCardView(input: {
         event.preventDefault();
       }}
       onDragStart={(event) => {
-        if (
-          !action().writable ||
-          action().archived ||
-          action().state.dispatching ||
-          action().state.nextCursor
-        ) {
+        if (!draggable()) {
           event.preventDefault();
           return;
         }
-        action().state.draggedCardId = input.card.id;
-        action().state.dragOverStatus = null;
-        action().state.dragBeforeCardId = null;
+        state().draggedCardId = input.card.id;
+        state().dragOverStatus = null;
+        state().dragBeforeCardId = null;
         if (event.dataTransfer) {
           event.dataTransfer.effectAllowed = "move";
           event.dataTransfer.setData("text/plain", input.card.id);
@@ -356,9 +256,9 @@ export function WorkboardCardView(input: {
         input.workboard.onRequestUpdate?.();
       }}
       onDragEnd={() => {
-        action().state.draggedCardId = null;
-        action().state.dragOverStatus = null;
-        action().state.dragBeforeCardId = null;
+        state().draggedCardId = null;
+        state().dragOverStatus = null;
+        state().dragBeforeCardId = null;
         input.workboard.onRequestUpdate?.();
       }}
     >
@@ -368,9 +268,7 @@ export function WorkboardCardView(input: {
         <>
           {" "}
           <header class="workboard-card__title">
-            <h3 class="workboard-truncate-two" title={input.card.title}>
-              {input.card.title}
-            </h3>
+            <h3 class="workboard-truncate-two">{input.card.title}</h3>
             <div class="workboard-card__header-actions">
               <ActionsMenu />
             </div>

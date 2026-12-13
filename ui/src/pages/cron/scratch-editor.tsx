@@ -1,3 +1,4 @@
+import { readMissingScopeError } from "@openclaw/gateway-client/browser";
 import {
   action,
   affects,
@@ -7,15 +8,17 @@ import {
   createStore,
   Errored,
   isPending,
-  latest,
   Loading,
   onSettled,
   refresh,
   Show,
 } from "solid-js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { CronScratchGetResult, CronScratchSetResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { ErrorDetails } from "../../components/config-error.tsx";
+import { Icon } from "../../components/solid/icon.tsx";
 import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -105,10 +108,13 @@ function ScratchFields(props: {
     conflict: false,
     redacted: false,
   });
-  const [readReceipt, setReadReceipt] = createSignal<Promise<void>>();
-  const read = createMemo(() => readReceipt());
+  const [receipt, setReceipt] = createSignal<{
+    completion: Promise<void>;
+    failureCopy: "loadFailed" | "reloadFailed" | "saveUnconfirmed" | "removeUnconfirmed";
+  }>();
+  const read = createMemo(() => receipt()?.completion);
   const readResult = () => {
-    latest(read);
+    read();
     return null;
   };
   let pending = false;
@@ -126,21 +132,14 @@ function ScratchFields(props: {
     retired: Promise<void>,
     ownsPresentation: () => boolean,
   ) {
-    try {
-      if (ownsPresentation()) {
-        setSaving(true);
-        affects(snapshotRead);
-      }
-      yield Promise.race([result, retired]);
-      if (ownsPresentation()) {
-        yield refresh(snapshotRead);
-      }
-    } catch (error) {
-      if (ownsPresentation()) {
-        setView((state) => {
-          state.message = formatUiError(error);
-        });
-      }
+    if (ownsPresentation()) {
+      setSaving(true);
+      affects(snapshotRead);
+    }
+    // The completion reader presents failures; this action only owns saving.
+    yield Promise.race([result.catch(() => undefined), retired]);
+    if (ownsPresentation()) {
+      yield refresh(snapshotRead);
     }
   });
 
@@ -184,13 +183,10 @@ function ScratchFields(props: {
     }
     // Guard duplicate admission synchronously; signals publish on the next Solid flush.
     pending = true;
-    if (isSave) {
-      setReadReceipt(undefined);
-    }
     setView((state) => {
       state.message = "";
     });
-    return (async () => {
+    const completion = (async () => {
       try {
         const result = isSave
           ? await client.request<CronScratchSetResult>("cron.scratch.set", {
@@ -228,30 +224,40 @@ function ScratchFields(props: {
         });
       } catch (error) {
         if (isCurrent()) {
-          if (!isSave) {
-            throw error;
-          }
-          setView((state) => {
-            state.message = formatUiError(error);
-          });
+          throw error;
         }
       } finally {
         pending = false;
       }
     })();
+    void setReceipt({
+      completion,
+      failureCopy: isSave
+        ? content === null
+          ? "removeUnconfirmed"
+          : "saveUnconfirmed"
+        : snapshot
+          ? "reloadFailed"
+          : "loadFailed",
+    });
+    // A retired or disposed editor may no longer consume its completion.
+    void completion.catch(() => undefined);
+    return completion;
   }
 
   function loadScratch() {
     if (!pending && isCurrent()) {
-      void setReadReceipt(request());
+      void request();
     }
   }
 
   return (
     <Loading>
-      <section class="settings-section">
-        <details>
-          <summary class="settings-section__heading">{t("cron.scratch.title")}</summary>
+      <details class="cron-scratch">
+        <summary class="cron-advanced__summary">
+          {t("cron.scratch.title")} <Icon name="chevronDown" />
+        </summary>
+        <section class="settings-section">
           <p class="settings-section__desc">{t("cron.scratch.help")}</p>
           <button
             type="button"
@@ -309,22 +315,42 @@ function ScratchFields(props: {
               {t("cron.scratch.clear")}
             </button>
           </Show>
-          <Errored
-            fallback={(error) => (
-              <p class="cron-help" role="status">
-                {formatUiError(error())}
-              </p>
-            )}
-          >
-            {readResult()}
-          </Errored>
+          <Loading on={receipt()}>
+            <Errored
+              fallback={(error) => {
+                const recovery = createMemo(() => {
+                  const failure = error();
+                  const copy = receipt()?.failureCopy;
+                  return copy &&
+                    failure instanceof GatewayRequestError &&
+                    failure.gatewayCode === "UNAVAILABLE" &&
+                    !readMissingScopeError(failure)
+                    ? t(`cron.scratch.${copy}`)
+                    : undefined;
+                });
+                const diagnostic = createMemo(() => formatUiError(error()));
+                return (
+                  <>
+                    <p class="cron-help" role="status">
+                      {recovery() ?? diagnostic()}
+                    </p>
+                    <Show when={recovery()}>
+                      <ErrorDetails error={diagnostic()} />
+                    </Show>
+                  </>
+                );
+              }}
+            >
+              {readResult()}
+            </Errored>
+          </Loading>
           <Show when={view.message}>
             <p class="cron-help" role="status">
               {view.message}
             </p>
           </Show>
-        </details>
-      </section>
+        </section>
+      </details>
     </Loading>
   );
 }

@@ -7,12 +7,10 @@ import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import type { UsageSummary } from "../infra/provider-usage.types.js";
 import { createCompatibilityNotice } from "../plugins/status.test-fixtures.js";
 import { defaultRuntime } from "../runtime.js";
-import { VERSION } from "../version.js";
 import { createUnreachableGatewayProbe } from "./gateway-status/test-support.js";
 import { statusJsonCommand } from "./status-json.js";
 import type { StatusUsageSummaryOptions } from "./status-usage.runtime.js";
 import { statusCommand } from "./status.command.js";
-import { createStatusGatewayProbeBudget } from "./status.gateway-probe-budget.js";
 import type { StatusScanOverviewResult } from "./status.scan-overview.js";
 import type { StatusScanResult } from "./status.scan-result.js";
 import type { scanStatus } from "./status.scan.js";
@@ -214,73 +212,20 @@ describe("status commands", () => {
         sourceConfig: config,
         gatewayMode: "local",
         gatewayReachable: false,
-        gatewayProbe: createUnreachableGatewayProbe("ws://127.0.0.1:18789", "timeout"),
+        gatewayProbe: null,
         gatewaySelf: null,
         gatewayProbeAuth: {},
         gatewayProbeAuthWarning: undefined,
         gatewayConnection: {
           url: "ws://127.0.0.1:18789",
-          urlSource: "local loopback",
+          urlSource: "",
           message: "Gateway target: ws://127.0.0.1:18789",
         },
         memory: null,
-        memoryPlugin: { enabled: true, slot: "memory-core" },
         pluginCompatibility: [],
-        channels: {
-          rows: [
-            { id: "whatsapp", label: "WhatsApp", enabled: true, state: "ok", detail: "linked" },
-            {
-              id: "signal",
-              label: "Signal",
-              enabled: true,
-              state: "warn",
-              detail: "gateway warning",
-            },
-          ],
-          details: [],
-        },
-        channelIssues: [
-          {
-            channel: "signal",
-            accountId: "default",
-            kind: "runtime",
-            message: "signal-cli unreachable",
-          },
-        ],
       }),
     );
-    const summary = structuredClone(currentScan.summary);
-    const update = structuredClone(currentScan.update);
-    currentScan.gatewayConnection.urlSource = "";
-    currentScan.summary.queuedSystemEvents = [];
-    currentScan.summary.heartbeat.agents = [];
-    for (const row of currentScan.summary.sessions.recent) {
-      delete row.runtime;
-      row.configuredModel = null;
-      row.selectedModel = null;
-    }
-    const git = currentScan.update.git;
-    if (!git) {
-      throw new Error("missing git fixture");
-    }
-    Object.assign(git, { behind: 0, tag: null });
-    currentScan.update.registry = { latestVersion: VERSION };
-    mocks.scan.mockResolvedValue({
-      ...currentScan,
-      gatewayProbe: null,
-      gatewaySelf: { host: "gateway", version: "1.2.3" },
-      channels: { rows: [], details: [] },
-      channelIssues: [],
-      memoryPlugin: { enabled: false, slot: null, reason: "fixture" },
-      summary,
-      update,
-      agentStatus: {
-        ...currentScan.agentStatus,
-        bootstrapPendingCount: 0,
-        totalSessions: 0,
-        agents: [],
-      },
-    });
+    mocks.scan.mockResolvedValue(currentScan);
     mocks.gatewayService.mockReturnValue(runningService());
     mocks.nodeService.mockReturnValue(runningService("node"));
   });
@@ -300,13 +245,12 @@ describe("status commands", () => {
           summary: { critical: 0, warn: 0, info: 0 },
           findings: [],
         });
-        const scan = await mocks.scan(createStatusGatewayProbeBudget());
         const remoteConfig: OpenClawConfig = {
           ...config,
           gateway: { mode: "remote", remote: { url: "wss://gateway.example.com" } },
         };
         mocks.scan.mockImplementation(async (opts) => ({
-          ...scan,
+          ...currentScan,
           cfg: remoteConfig,
           sourceConfig: remoteConfig,
           ...(await resolveGatewayProbeSnapshot({
@@ -398,10 +342,9 @@ describe("status commands", () => {
   ])("$name", async ({ args, summary, agentId, line, timeoutMs = 60_000, elapsedMs = 0 }) => {
     if (elapsedMs) {
       const clock = vi.spyOn(performance, "now");
-      const scan = await mocks.scan(createStatusGatewayProbeBudget(timeoutMs));
       mocks.scan.mockImplementation(async () => {
         clock.mockReturnValue(elapsedMs);
-        return scan;
+        return currentScan;
       });
     }
     mocks.usage.mockResolvedValue(summary ?? summaries.default);
@@ -435,9 +378,12 @@ describe("status commands", () => {
     }
   });
 
-  it.each(["JSON", "text", "failing deep health"])(
+  it.each(["JSON", "text", "container text", "failing deep health"])(
     "reports present config diagnostics in %s output",
     async (mode) => {
+      if (mode === "container text") {
+        vi.stubEnv("OPENCLAW_CONTAINER_HINT", "staging");
+      }
       setScan({ configDiagnostics: diagnostics, gatewayReachable: mode !== "JSON" });
       if (mode === "failing deep health") {
         mocks.callGateway.mockRejectedValueOnce(new Error("gateway health unavailable"));
@@ -451,18 +397,23 @@ describe("status commands", () => {
         );
       } else {
         mocks.callGateway.mockResolvedValueOnce(healthyGateway());
-        const text = await runStatusOutput({ deep: true });
-        for (const expected of [
-          "Critical",
-          "Warning",
-          "Fix: Repair",
-          "Config diagnostics:",
-          "Config file is invalid: /tmp/openclaw.json",
-          "gateway.port: invalid",
-          "openclaw --profile isolated doctor --fix",
-        ]) {
+        const text = stripAnsi(await runStatusOutput({ deep: true }));
+        for (const expected of ["Critical", "Warning", "Fix: Repair"]) {
           expect(text).toContain(expected);
         }
+        const repairCommand =
+          mode === "container text"
+            ? "openclaw --container staging doctor --fix"
+            : "openclaw --profile isolated doctor --fix";
+        expect(text).toContain(
+          [
+            "Config diagnostics:",
+            "- Config file is invalid: /tmp/openclaw.json",
+            "- gateway.port: invalid",
+            `- Fix: ${repairCommand}`,
+            "",
+          ].join("\n"),
+        );
       }
       setScan({ configDiagnostics: null });
       if (mode === "JSON") {
@@ -478,15 +429,37 @@ describe("status commands", () => {
   it("prints verbose session cache details and compatibility warnings", async () => {
     const recent = currentScan.summary.sessions.recent.map((row) => ({
       ...row,
-      inputTokens: 2000,
+      inputTokens: 500,
       outputTokens: 3000,
       cacheRead: 2000,
-      cacheWrite: 1000,
+      cacheWrite: 500,
       totalTokens: 5000,
+      contextTokens: 10000,
       percentUsed: 50,
     }));
     setScan({
       summary: { ...currentScan.summary, sessions: { ...currentScan.summary.sessions, recent } },
+      channels: {
+        rows: [
+          { id: "whatsapp", label: "WhatsApp", enabled: true, state: "ok", detail: "linked" },
+          {
+            id: "signal",
+            label: "Signal",
+            enabled: true,
+            state: "warn",
+            detail: "gateway warning",
+          },
+        ],
+        details: [],
+      },
+      channelIssues: [
+        {
+          channel: "signal",
+          accountId: "default",
+          kind: "runtime",
+          message: "signal-cli unreachable",
+        },
+      ],
       pluginCompatibility: [
         createCompatibilityNotice({ pluginId: "legacy-plugin", code: "hook-only" }),
       ],
@@ -497,10 +470,11 @@ describe("status commands", () => {
       "WhatsApp",
       "signal-cli unreachable",
       "Sessions",
-      "50%",
-      "40% cached",
-      "40% hit",
+      "5.0k/10k (50%)",
+      "67% cached",
+      "67% hit",
       "read 2.0k",
+      "write 500",
       "legacy-plugin is hook-only",
       "Skipped in fast status",
     ]) {
@@ -509,26 +483,25 @@ describe("status commands", () => {
     expect(mocks.audit).not.toHaveBeenCalled();
   });
 
-  it("uses prompt-side denominators for legacy cached sessions", async () => {
-    for (const [inputTokens, cacheRead, cacheWrite, totalTokens, expected, forbidden] of [
-      [undefined, 1200, 0, 1000, "100% cached", "120% cached"],
-      [500, 2000, 500, 5000, "67% cached", "40% cached"],
-    ] as const) {
-      setScan({
-        summary: {
-          ...currentScan.summary,
-          sessions: {
-            ...currentScan.summary.sessions,
-            recent: currentScan.summary.sessions.recent.map((row) =>
-              Object.assign({}, row, { inputTokens, cacheRead, cacheWrite, totalTokens }),
-            ),
-          },
+  it("bounds the cache rate for legacy sessions with undersized totals", async () => {
+    setScan({
+      summary: {
+        ...currentScan.summary,
+        sessions: {
+          ...currentScan.summary.sessions,
+          recent: currentScan.summary.sessions.recent.map((row) => ({
+            ...row,
+            inputTokens: undefined,
+            cacheRead: 1200,
+            cacheWrite: 0,
+            totalTokens: 1000,
+          })),
         },
-      });
-      const text = await runStatusOutput();
-      expect(text).toContain(expected);
-      expect(text).not.toContain(forbidden);
-    }
+      },
+    });
+    const text = await runStatusOutput();
+    expect(text).toContain("100% cached");
+    expect(text).not.toContain("120% cached");
   });
 
   it("shows node-only gateway info when no local gateway service is installed", async () => {

@@ -2,12 +2,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createExitThrowingRuntime, createWizardPrompter } from "../../test/helpers/auth-wizard.js";
 import type { ChannelPluginCatalogEntry } from "../channels/plugins/catalog.js";
-import type { ChannelSetupWizardAdapter } from "../channels/plugins/setup-wizard-types.js";
+import type {
+  ChannelSetupWizard,
+  ChannelSetupWizardAdapter,
+} from "../channels/plugins/setup-wizard-types.js";
 import {
   ensureChannelSetupPluginInstalled,
   loadChannelSetupPluginRegistrySnapshotForChannel,
 } from "../commands/channel-setup/plugin-install.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { makeCatalogEntry, makeMeta } from "../flows/channel-setup.test-helpers.js";
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
@@ -77,20 +81,12 @@ function runSetupChannels(
 }
 
 function createMSTeamsCatalogEntry(): ChannelPluginCatalogEntry {
-  return {
-    id: "external-chat",
+  return makeCatalogEntry("external-chat", "External Chat", {
     pluginId: "@openclaw/external-chat-plugin",
-    meta: {
-      id: "external-chat",
-      label: "External Chat",
-      selectionLabel: "External Chat",
-      docsPath: "/channels/external-chat",
+    meta: makeMeta("external-chat", "External Chat", {
       blurb: "external chat channel",
-    },
-    install: {
-      npmSpec: "@openclaw/external-chat",
-    },
-  };
+    }),
+  });
 }
 
 function createMSTeamsPluginRegistryEntry(params?: { includeSetupWizard?: boolean }) {
@@ -214,7 +210,7 @@ describe("setupChannels", () => {
   });
 
   it.each<[string, boolean, boolean, string[] | undefined, string[] | undefined]>([
-    ["explicitly confirmed", true, true, undefined, ["discord:123456789012345678"]],
+    ["explicitly confirmed", true, true, undefined, ["account:discord:default:123456789012345678"]],
     ["skipped", false, false, undefined, undefined],
     ["declined at confirmation", true, false, undefined, undefined],
     ["already configured", true, true, ["telegram:existing-owner"], ["telegram:existing-owner"]],
@@ -242,13 +238,9 @@ describe("setupChannels", () => {
       );
       const prompter = createPrompter({
         select: vi.fn(async ({ message, options }: Parameters<WizardPrompter["select"]>[0]) => {
-          if (message === "Set up administration from your own chat account?") {
-            const label = configureOwner ? "Set up my operator account" : "Skip for now";
-            const option = options.find((entry) => entry.label === label);
-            if (!option) {
-              throw new Error(`missing owner setup choice: ${label}`);
-            }
-            return option.value;
+          const value = configureOwner ? "setup" : "skip";
+          if (options.some((entry) => entry.value === value)) {
+            return value;
           }
           throw new Error(`unexpected selection: ${message}`);
         }) as WizardPrompter["select"],
@@ -271,12 +263,10 @@ describe("setupChannels", () => {
       if (!owners) {
         const setupPrompt = vi
           .mocked(prompter.select)
-          .mock.calls.find(
-            ([prompt]) => prompt.message === "Set up administration from your own chat account?",
+          .mock.calls.find(([prompt]) =>
+            prompt.options.some(({ value }) => value === "setup"),
           )?.[0];
-        expect(
-          setupPrompt?.options.find((option) => option.value === setupPrompt.initialValue)?.label,
-        ).toBe("Skip for now");
+        expect(setupPrompt?.initialValue).toBe("skip");
       }
       if (owners || !configureOwner) {
         expect(prompter.text).not.toHaveBeenCalled();
@@ -290,7 +280,7 @@ describe("setupChannels", () => {
         expect(vi.mocked(prompter.text).mock.calls[0]?.[0].initialValue).toBeUndefined();
         expect(prompter.confirm).toHaveBeenCalledWith({
           message:
-            "This is my account: allow discord:123456789012345678 to administer this installation?",
+            "This is my account: allow account:discord:default:123456789012345678 to administer this installation?",
           initialValue: false,
         });
       }
@@ -356,14 +346,14 @@ describe("setupChannels", () => {
       ];
       const prompter = createPrompter({
         select: vi.fn(async ({ message, options }: Parameters<WizardPrompter["select"]>[0]) => {
-          if (message === "Select a channel") {
+          if (options.some(({ value }) => value === "__done__")) {
             return choices.shift();
           }
-          if (message === "Discord already configured. What do you want to do?") {
+          if (options.some(({ value }) => value === "update")) {
             return outcome === "removed" ? "delete" : "disable";
           }
-          if (message === "Set up administration from your own chat account?") {
-            return options.find((option) => option.label === "Set up my operator account")?.value;
+          if (options.some(({ value }) => value === "setup")) {
+            return "setup";
           }
           throw new Error(`unexpected selection: ${message}`);
         }) as WizardPrompter["select"],
@@ -390,20 +380,69 @@ describe("setupChannels", () => {
     },
   );
 
+  it.each([
+    ["first setup", { enabled: true }, false],
+    ["saved account", { enabled: true, token: "synthetic-token" }, true],
+  ] as const)(
+    "asks which account to set up only when one is saved: %s",
+    async (_name, discord, expectAccountPrompt) => {
+      setActivePluginRegistry(
+        createTestRegistry([
+          {
+            pluginId: "discord",
+            source: "test",
+            plugin: {
+              ...createChannelTestPluginBase({ id: "discord", label: "Discord" }),
+              setupWizard: {
+                channel: "discord",
+                status: {
+                  configuredLabel: "configured",
+                  unconfiguredLabel: "needs token",
+                  resolveConfigured: ({ cfg }) => Boolean(cfg.channels?.discord?.token),
+                },
+                credentials: [],
+              } satisfies ChannelSetupWizard,
+            },
+          },
+        ]),
+      );
+      const select = vi.fn(async ({ options }: Parameters<WizardPrompter["select"]>[0]) => {
+        if (options.some(({ value }) => value === "default")) {
+          return "default";
+        }
+        if (options.some(({ value }) => value === "update")) {
+          return "update";
+        }
+        return options.find((option) => option.value === "skip")?.value ?? "__done__";
+      }) as WizardPrompter["select"];
+      const prompter = createPrompter({ select });
+
+      await runSetupChannels({ channels: { discord } }, prompter, {
+        initialSelection: ["discord"],
+        finishAfterInitialSelection: true,
+        promptAccountIds: true,
+        skipDmPolicyPrompt: true,
+      });
+
+      const accountPrompts = vi
+        .mocked(select)
+        .mock.calls.filter(([prompt]) => prompt.options.some(({ value }) => value === "default"));
+      expect(accountPrompts).toHaveLength(expectAccountPrompt ? 1 : 0);
+    },
+  );
+
   it("keeps configured external plugin channels visible when the active registry starts empty", async () => {
     setActivePluginRegistry(createEmptyPluginRegistry());
     catalogMocks.listChannelPluginCatalogEntries.mockReturnValue([createMSTeamsCatalogEntry()]);
     mockMSTeamsRegistrySnapshot();
-    const select = vi.fn(async ({ message, options }: { message: string; options: unknown[] }) => {
-      if (message === "Select a channel") {
-        const entries = options as Array<{ value: string; hint?: string }>;
-        const msteams = entries.find((entry) => entry.value === "external-chat");
+    const select = vi.fn(async ({ options }: Parameters<WizardPrompter["select"]>[0]) => {
+      if (options.some(({ value }) => value === "__done__")) {
+        const msteams = options.find((entry) => entry.value === "external-chat");
         if (msteams === undefined) {
           throw new Error("expected Teams catalog entry");
         }
         expect(msteams.hint ?? "").not.toContain("plugin");
         expect(msteams.hint ?? "").not.toContain("install");
-        return "__done__";
       }
       return "__done__";
     });
@@ -446,8 +485,8 @@ describe("setupChannels", () => {
     catalogMocks.listChannelPluginCatalogEntries.mockReturnValue([createMSTeamsCatalogEntry()]);
 
     let channelSelectionCount = 0;
-    const select = vi.fn(async ({ message }: { message: string }) => {
-      if (message === "Select a channel") {
+    const select = vi.fn(async ({ options }: Parameters<WizardPrompter["select"]>[0]) => {
+      if (options.some(({ value }) => value === "__done__")) {
         channelSelectionCount += 1;
         return channelSelectionCount === 1 ? "external-chat" : "__done__";
       }
@@ -465,5 +504,39 @@ describe("setupChannels", () => {
     expect(ensureChannelSetupPluginInstalled).not.toHaveBeenCalled();
     expect(loadChannelSetupPluginRegistrySnapshotForChannel).not.toHaveBeenCalled();
     expect(multiselect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "a chosen channel", targeted: true },
+    { name: "the channel picker", targeted: false },
+  ])("compares channels only when setup starts from $name", async ({ targeted }) => {
+    registerDiscord({
+      channel: "discord",
+      getStatus: async () => ({ channel: "discord", configured: false, statusLines: [] }),
+      configure: async ({ cfg }) => ({
+        cfg: { ...cfg, channels: { discord: { token: "synthetic-token" } } },
+        accountId: "default",
+      }),
+    });
+    let picks = 0;
+    const prompter = createPrompter({
+      select: vi.fn(async ({ message }: { message: string }) => {
+        if (message === "Select a channel") {
+          picks += 1;
+          return picks === 1 ? "discord" : "__done__";
+        }
+        return "__skip__";
+      }) as unknown as WizardPrompter["select"],
+    });
+
+    await runSetupChannels({}, prompter, {
+      ...(targeted ? { initialSelection: ["discord"], finishAfterInitialSelection: true } : {}),
+      skipDmPolicyPrompt: true,
+    });
+
+    const titles = new Set(vi.mocked(prompter.note).mock.calls.map(([, title]) => title));
+    for (const title of ["How channels work", "Selected channels"]) {
+      expect(titles.has(title)).toBe(!targeted);
+    }
   });
 });

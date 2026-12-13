@@ -1,5 +1,5 @@
 import type { EngineConnection } from "../infra/sql-connection.js";
-import type { SqliteWalMaintenance } from "../infra/sqlite-wal.js";
+import type { SqliteWalHealth, SqliteWalMaintenance } from "../infra/sqlite-wal.js";
 import type {
   DatabaseFileIdentity,
   DatabasePathIdentity,
@@ -7,6 +7,11 @@ import type {
 import type { OpenClawStateDatabaseOptions } from "./openclaw-state-db-contract.js";
 
 export { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+export const AGENT_COLD_NAVIGATION_SCHEMA_VERSION = 39;
+export const AGENT_TEXT_SEARCH_SCHEMA_VERSION = 38;
+export const AGENT_COLD_ARCHIVE_CHUNKS_SCHEMA_VERSION = 37;
+export const AGENT_VECTOR_SEARCH_SCHEMA_VERSION = 33;
+export const AGENT_VECTOR_DECODER_SCHEMA_VERSION = 32;
 export const AGENT_MEMORY_REVISION_SCHEMA_VERSION = 31;
 export const AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION = 30;
 export const AGENT_INDEX_RETIREMENT_SCHEMA_VERSION = 29;
@@ -23,12 +28,27 @@ export const CANONICAL_SESSION_VALIDATION_SCHEMA_VERSION = 21;
 export { AGENT_DATABASE_PREFLIGHT_CONCURRENCY } from "../infra/worker-pool-sizing.js";
 // Bounds startup session reconciliation for large fleets without letting one slow store hold every slot.
 export const AGENT_DATABASE_PREPARATION_CONCURRENCY = 4;
+export const TRANSCRIPT_PLANNER_LEASE_PREFIX = "transcript-planner:";
 
 export type OpenClawAgentDatabase = {
   agentId: string;
   db: EngineConnection;
   path: string;
   walMaintenance: SqliteWalMaintenance;
+  closeTiming?: {
+    startedAt: number;
+    walStopMs?: number;
+    checkpointMs?: number;
+    nativeCloseMs?: number;
+    checkpoint?: {
+      alreadyClosed: boolean;
+      pathCurrent: boolean;
+      state?: SqliteWalHealth["state"];
+      logFrames?: number | null;
+      checkpointedFrames?: number | null;
+      walBytes?: number;
+    };
+  };
 };
 
 export type OpenClawAgentDatabaseOptions = OpenClawStateDatabaseOptions & {
@@ -45,6 +65,14 @@ export type OpenClawAgentDatabaseRepairAdmission = {
   expectedIdentity?: DatabaseFileIdentity;
   /** Live caller authority for native open and schema/registry admission mutations. */
   assertCurrent?: () => void;
+};
+
+export type AgentLeaseRowIdentity = {
+  leaseId: string;
+  agentId: string;
+  path: string;
+  ownerPid: number;
+  ownerStartTime: number | null;
 };
 
 /** Shared-state registry row describing an agent database seen by this process. */

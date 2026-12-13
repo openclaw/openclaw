@@ -19,6 +19,11 @@ describe("runtime config plugin activation", () => {
       },
     };
     const request = vi.fn<GatewayBrowserClient["request"]>();
+    const schema = {
+      schema: { type: "object" },
+      uiHints: {},
+      generatedAt: "2026-10-13T00:00:00Z",
+    };
     request.mockResolvedValueOnce({
       valid: false,
       hash: "saved",
@@ -27,12 +32,7 @@ describe("runtime config plugin activation", () => {
       resolved: {},
       config: {},
     });
-    request.mockResolvedValueOnce({
-      schema: { type: "object" },
-      uiHints: {},
-      version: "before",
-      generatedAt: "2026-10-13T00:00:00Z",
-    });
+    request.mockResolvedValueOnce({ ...schema, version: "before" });
     const { runtimeConfig, publish } = createConfigCapabilityHarness(request);
     await runtimeConfig.ensureLoaded();
     await runtimeConfig.ensureSchemaLoaded();
@@ -51,13 +51,9 @@ describe("runtime config plugin activation", () => {
       resolved: config,
       config,
     });
-    request.mockResolvedValueOnce({
-      schema: { type: "object" },
-      uiHints: {},
-      version: "active",
-      generatedAt: "2026-10-13T00:00:00Z",
-    });
+    request.mockResolvedValueOnce({ ...schema, version: "active" });
     publish(true, undefined, undefined, { generation: 1 });
+    expect(runtimeConfig.state.configLoading).toBe(false);
     await refreshed.promise;
     stop();
     expect(runtimeConfig.state.configSnapshot?.sourceConfig).toEqual(config);

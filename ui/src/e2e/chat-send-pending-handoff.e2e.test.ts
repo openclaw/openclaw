@@ -177,28 +177,47 @@ async function finishRunAndSettle(
   page: Page,
   gateway: MockGatewayControls,
   runId: string,
-  userEcho: Record<string, unknown>,
+  userEcho: { __openclaw: { id: string } },
+  options?: { releaseHeldHistory: true },
 ): Promise<FrameSample[]> {
-  const finalMessage = historyMessage("assistant", "Run complete.", { seq: 3 }, Date.now() + 1);
+  const finalMessageId = "pending-handoff-final-1";
+  const finalMessage = historyMessage(
+    "assistant",
+    "Run complete.",
+    { id: finalMessageId, seq: 3 },
+    Date.now() + 1,
+  );
   await gateway.setHistoryMessages([...BASE_HISTORY, userEcho, finalMessage]);
   // Count either terminal trigger's authoritative history read.
   const historyRequestsBeforeTerminal = (await gateway.getRequests("chat.history")).length;
-  await gateway.emitChatFinal({ runId, text: "Run complete." });
+  await gateway.emitGatewayEvent("chat", {
+    message: finalMessage,
+    runId,
+    sessionKey: "main",
+    state: "final",
+  });
+  if (options?.releaseHeldHistory) {
+    await gateway.waitForRequest("chat.history");
+    await gateway.resolveDeferred("chat.history");
+  }
   await page
     .locator(".chat-bubble")
     .getByText("Run complete.", { exact: true })
     .waitFor({ timeout: 10_000 });
-  await emitSessionMessage(gateway, finalMessage, "pending-handoff-final-1", 3, [], {
+  await emitSessionMessage(gateway, finalMessage, finalMessageId, 3, [], {
     clientRunId: runId,
   });
-  // Only loaded history can supply the authoritative data-entry-id.
+  // The persisted turn must still occupy exactly one row after the history read.
   await expect
     .poll(async () => (await gateway.getRequests("chat.history")).length, { timeout: 10_000 })
     .toBeGreaterThan(historyRequestsBeforeTerminal);
   await expect
-    .poll(() => page.locator(`.chat-bubble[data-entry-id="${USER_ECHO_ENTRY_ID}"]`).count(), {
-      timeout: 10_000,
-    })
+    .poll(
+      () => page.locator(`.chat-bubble[data-entry-id="${userEcho["__openclaw"].id}"]`).count(),
+      {
+        timeout: 10_000,
+      },
+    )
     .toBe(1);
   // Let a few more frames elapse so trailing samples cover the settled state.
   await page.waitForTimeout(500);
@@ -284,7 +303,7 @@ suite.define(() => {
         await gateway.setMethodResponse("chat.history", {
           cases: [
             {
-              match: { offset: 80 },
+              match: { cursor: "older-handoff" },
               response: {
                 ...historyPage,
                 messages: [ready, canonicalUser],
@@ -298,12 +317,13 @@ suite.define(() => {
                 messages: [tail],
                 hasMore: true,
                 nextOffset: 80,
+                olderCursor: "older-handoff",
                 inputReceipts: [],
               },
             },
           ],
         });
-        await gateway.deferNext("chat.history", { offset: 80 });
+        await gateway.deferNext("chat.history", { cursor: "older-handoff" });
         await gateway.emitGatewayEvent("chat", {
           sessionKey: "main",
           runId,
@@ -353,7 +373,7 @@ suite.define(() => {
         const thread = pane.locator(".chat-thread");
         await thread.hover();
         await page.mouse.wheel(0, -1_000_000);
-        await gateway.waitForRequest("chat.history", { match: { offset: 80 } });
+        await gateway.waitForRequest("chat.history", { match: { cursor: "older-handoff" } });
         await gateway.resolveDeferred("chat.history");
         await waitForChatScrollIdle(page);
         if (
@@ -402,6 +422,8 @@ suite.define(() => {
           agentModel: "openai/gpt-5.5",
           historyMessages: BASE_HISTORY,
           sessions: [{ key: "main", sessionId, label: "Synthetic PR landing" }],
+          // Reconnect refreshes can retire and reissue viewport-fill reads.
+          heldRequests: [{ method: "chat.history", match: { cursor: "older-handoff" } }],
         });
         const { runId } = await openChatAndSubmitProbe(page, gateway, {
           deferSend: true,
@@ -477,32 +499,27 @@ suite.define(() => {
           thinkingLevel: null,
           totalMessages: 605,
         };
-        const latestPage = { ...response, messages: recent, hasMore: true, nextOffset: 80 };
+        const latestPage = {
+          ...response,
+          messages: recent,
+          hasMore: true,
+          nextOffset: 80,
+          olderCursor: "older-handoff",
+        };
         await gateway.setMethodResponse("chat.startup", latestPage);
         await gateway.setMethodResponse("chat.history", {
           cases: [
             {
-              match: { inputRunIds: [runId], limit: 1000 },
-              response: {
-                ...response,
-                messages: history,
-                hasMore: false,
-                inputReceipts: [
-                  { runId, state: "consumed", consumedByEventId: USER_ECHO_ENTRY_ID },
-                ],
-              },
+              match: { cursor: "older-handoff" },
+              response: { ...response, messages: older, hasMore: false },
             },
-            { match: { offset: 80 }, response: { ...response, messages: older, hasMore: false } },
             { match: {}, response: latestPage },
           ],
         });
-        // Collapsed tool turns fit the viewport, so automatic history loading
-        // can begin immediately. Hold that response until after receipt recovery.
-        await gateway.deferNext("chat.history", { offset: 80 });
+        await gateway.setMethodResponse("chat.send", { runId, status: "ok", messageSeq: 489 });
         await gateway.setOnline(true);
-        await gateway.waitForRequest("chat.history", {
-          match: { inputRunIds: [runId], limit: 1000 },
-        });
+        const replay = await gateway.waitForRequest("chat.send", { after: 1 });
+        expect(replay.params).toMatchObject({ idempotencyKey: runId, message: prompt });
         await page.getByText(finalText, { exact: true }).waitFor();
         await expect.poll(() => page.locator(".chat-send-status").count()).toBe(0);
         await emitSessionMessage(gateway, finalMessage, "consumed-prompt-final", 605, [], {
@@ -516,8 +533,10 @@ suite.define(() => {
         await capture("consumed-prompt-latest-page.png");
         const userBubbles = page.locator(".chat-bubble").getByText(prompt, { exact: true });
         const latestPromptCount = await userBubbles.count();
-        await gateway.waitForRequest("chat.history", { match: { offset: 80 } });
-        await gateway.resolveDeferred("chat.history");
+        await gateway.waitForRequest("chat.history", { match: { cursor: "older-handoff" } });
+        await gateway.resolveDeferred("chat.history", undefined, {
+          match: { cursor: "older-handoff" },
+        });
         await waitForChatScrollIdle(page);
         const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
         await thread.hover();
@@ -529,7 +548,7 @@ suite.define(() => {
         expect(await userBubbles.count()).toBe(1);
         expect(await page.locator(".chat-send-status").count()).toBe(0);
         expect(await page.getByRole("button", { name: "Stop", exact: true }).count()).toBe(0);
-        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(2);
       },
     );
   });
@@ -563,7 +582,10 @@ suite.define(() => {
         await expect
           .poll(async () => (await gateway.getRequests("chat.history")).length)
           .toBeGreaterThan(historyRequestsBefore);
-        await page.getByText("Later history window.", { exact: true }).waitFor();
+        await page
+          .locator(".chat-bubble")
+          .getByText("Later history window.", { exact: true })
+          .waitFor();
         const probe = page.locator(".chat-bubble").getByText(PROBE_TEXT, { exact: true });
         await expect.poll(() => probe.count()).toBe(0);
         await capture("03-later-page.png");
@@ -593,6 +615,7 @@ suite.define(() => {
           deferSend: true,
           probeText: image ? IMAGE_PROBE_TEXT : PROBE_TEXT,
         });
+        const imageEntryId = `mock-user:${runId}`;
         const echo = userMessage(runId);
         if (image) {
           expect(sendParams.attachments?.[0]).toMatchObject({
@@ -605,11 +628,12 @@ suite.define(() => {
           expect((await readFrames(page)).some((frame) => frame.enteringBubbleCount === 1)).toBe(
             true,
           );
+          await gateway.deferNext("chat.history");
         } else {
           // The persisted user echo arrives before the send acknowledgement.
           await gateway.setHistoryMessages([...BASE_HISTORY, echo]);
           const historyCount = (await gateway.getRequests("chat.history")).length;
-          await emitSessionMessage(gateway, echo, "pending-handoff-echo-1", 2, [runId], {
+          await emitSessionMessage(gateway, echo, echo["__openclaw"].id, 2, [runId], {
             clientRunId: runId,
           });
           await expect
@@ -620,6 +644,10 @@ suite.define(() => {
           await page.waitForTimeout(300);
         }
         await gateway.resolveDeferred("chat.send");
+        if (image) {
+          // Let the live receipt land before history returns the same turn.
+          await page.locator(`.chat-bubble[data-entry-id="${imageEntryId}"]`).waitFor();
+        }
         const userEcho = image
           ? {
               ...echo,
@@ -632,10 +660,17 @@ suite.define(() => {
                   source: { type: "url", url: ONE_PIXEL_PNG_DATA_URL },
                 },
               ],
-              __openclaw: { ...echo["__openclaw"], runId: "queued-execution" },
+              // The default image ACK publishes this same persisted turn live.
+              __openclaw: { ...echo["__openclaw"], id: imageEntryId, runId: "queued-execution" },
             }
           : echo;
-        const frames = await finishRunAndSettle(page, gateway, runId, userEcho);
+        const frames = await finishRunAndSettle(
+          page,
+          gateway,
+          runId,
+          userEcho,
+          image ? { releaseHeldHistory: true } : undefined,
+        );
         expect(
           new Set(analyzeFrameContinuity(frames, image ? isHealthyImageFrame : undefined)).size,
         ).toBe(1);

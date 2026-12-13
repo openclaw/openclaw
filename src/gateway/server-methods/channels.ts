@@ -1,7 +1,6 @@
 import {
   type ChannelsStartParams,
   ErrorCodes,
-  errorShape,
   validateChannelsStartParams,
   validateChannelsStopParams,
   validateChannelsLogoutParams,
@@ -47,7 +46,7 @@ import {
   type ChannelAccountParams,
   resolveRuntimeAccountSnapshot,
 } from "./channels-account.js";
-import { respondUnavailableOnThrow } from "./response.js";
+import { respondError, respondUnavailableOnThrow } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type {
   GatewayRequestContext,
@@ -70,11 +69,7 @@ function resolveChannelOperationParams(params: {
   const rawChannel = rawParams.channel;
   const channelId = normalizeChannelId(rawChannel);
   if (!channelId) {
-    params.respond(
-      false,
-      undefined,
-      errorShape(ErrorCodes.INVALID_REQUEST, `invalid ${params.method} channel`),
-    );
+    respondError(params.respond, ErrorCodes.INVALID_REQUEST, `invalid ${params.method} channel`);
     return null;
   }
   const plugin = getChannelPlugin(channelId);
@@ -85,7 +80,7 @@ function resolveChannelOperationParams(params: {
         : params.method === "channels.stop"
           ? `unknown channel ${channelId}`
           : `channel ${channelId} does not support logout`;
-    params.respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
+    respondError(params.respond, ErrorCodes.INVALID_REQUEST, message);
     return null;
   }
   const unsupported =
@@ -95,13 +90,10 @@ function resolveChannelOperationParams(params: {
         ? "logout"
         : undefined;
   if (unsupported) {
-    params.respond(
-      false,
-      undefined,
-      errorShape(
-        ErrorCodes.INVALID_REQUEST,
-        `channel ${channelId} does not support ${unsupported}`,
-      ),
+    respondError(
+      params.respond,
+      ErrorCodes.INVALID_REQUEST,
+      `channel ${channelId} does not support ${unsupported}`,
     );
     return null;
   }
@@ -258,16 +250,26 @@ export const channelsHandlers: GatewayRequestHandlers = {
       left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
     );
     if (rawChannel !== undefined && !requestedChannel) {
-      respond(
-        false,
-        undefined,
-        errorShape(ErrorCodes.INVALID_REQUEST, `unknown channel: ${formatForLog(rawChannel)}`),
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        `unknown channel: ${formatForLog(rawChannel)}`,
       );
       return;
     }
+    const inventories = probe
+      ? undefined
+      : new Map<ChannelPlugin, { accountIds: ReadonlySet<string>; defaultAccountId: string }>();
     const runtime = context.getRuntimeSnapshot({
       channelId: requestedChannel,
       inspectAccounts: false,
+      onAccountInventory: inventories
+        ? (plugin, config, accountIds, defaultAccountId) => {
+            if (config === cfg) {
+              inventories.set(plugin, { accountIds, defaultAccountId });
+            }
+          }
+        : undefined,
     });
     const statusWarnings: string[] = [];
 
@@ -385,19 +387,21 @@ export const channelsHandlers: GatewayRequestHandlers = {
           resolvedAccounts: {},
         };
       }
-      const configuredAccountIds = plugin.config.listAccountIds(cfg);
-      const configuredAccountIdSet = new Set(configuredAccountIds);
+      let inventory = inventories?.get(plugin);
+      if (!inventory) {
+        const accountIds = plugin.config.listAccountIds(cfg);
+        inventory = {
+          accountIds: new Set(accountIds),
+          defaultAccountId: resolveChannelDefaultAccountId({ plugin, cfg, accountIds }),
+        };
+      }
+      const { accountIds: configuredAccountIdSet, defaultAccountId } = inventory;
       const accountIds = [
         ...new Set([
-          ...configuredAccountIds,
+          ...configuredAccountIdSet,
           ...Object.keys(runtime.channelAccounts[channelId] ?? {}),
         ]),
       ];
-      const defaultAccountId = resolveChannelDefaultAccountId({
-        plugin,
-        cfg,
-        accountIds: configuredAccountIds,
-      });
       const resolvedAccounts: Record<string, unknown> = {};
       const { results } = await runTasksWithConcurrency({
         tasks: accountIds.map(
@@ -598,10 +602,10 @@ export const channelsHandlers: GatewayRequestHandlers = {
     const requestAuthority = readGatewayRequestMutationAuthority(invocation);
     const snapshot = await readConfigFileSnapshot();
     if (!snapshot.valid) {
-      respond(
-        false,
-        undefined,
-        errorShape(ErrorCodes.INVALID_REQUEST, "config invalid; fix it before logging out"),
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "config invalid; fix it before logging out",
       );
       return;
     }

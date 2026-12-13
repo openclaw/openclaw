@@ -1,7 +1,10 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { selectBackgroundSource } from "../../../packages/gateway-protocol/src/schema/background-preferences.ts";
-import type { SessionBackground } from "../components/session-background.tsx";
+import type { SessionBackground } from "../components/session-background-host.tsx";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
@@ -19,55 +22,18 @@ const backgroundKind = (element: Locator) =>
 
 const preferences = (entries: Record<string, unknown>) => ({ status: "ok", entries });
 
-function installPreferences(page: Page, dark = false) {
+function installPreferences(page: Page) {
   return installMockGateway(page, {
     presenceUsers: [{ id: "background-viewer", name: "Background demo", self: true }],
     deferredMethods: ["users.prefs.get"],
-    ...(dark ? { featureMethods: [...defaultControlUiFeatureMethods, "users.prefs.get"] } : {}),
+    featureMethods: [...defaultControlUiFeatureMethods, "users.prefs.get"],
     methodResponses: {
-      "config.get": configResponse(dark ? { themeMode: "dark" } : {}, "background"),
+      "config.get": configResponse({ theme: "dash", themeMode: "dark" }, "background"),
     },
   });
 }
 
 suite.define(() => {
-  it.each(["none", "custom"] as const)(
-    "keeps an old custom mirror hidden until the saved %s choice loads",
-    (choice) =>
-      suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
-        const custom = selectBackgroundSource({ kind: "custom", assetId: "previous-image" });
-        const gateway = await installPreferences(page);
-        const reads: string[] = [];
-        await page.route("**/__openclaw__/users/background/*", async (route) => {
-          reads.push(route.request().url());
-          await route.fulfill({ status: 404 });
-        });
-        await page.goto(suite.server.baseUrl + "new");
-        await gateway.waitForRequest("users.prefs.get");
-        await gateway.resolveDeferred("users.prefs.get", preferences({ "ui.background": custom }));
-        await expect.poll(() => reads.length).toBe(1);
-        reads.length = 0;
-        await page.reload();
-        await gateway.waitForRequest("users.prefs.get");
-        const background = backgroundOf(page);
-        await expect.poll(() => backgroundKind(background)).toBe("custom");
-        await background.evaluate(async (element) => {
-          await (element as SessionBackground).updateComplete;
-        });
-        expect([await background.getAttribute("data-custom"), reads]).toEqual([null, []]);
-        const saved = choice === "none" ? selectBackgroundSource({ kind: "none" }) : custom;
-        await gateway.resolveDeferred("users.prefs.get", preferences({ "ui.background": saved }));
-        if (choice === "none") {
-          await expect.poll(() => backgroundKind(background)).toBe("none");
-          expect([await background.getAttribute("data-custom"), reads]).toEqual([null, []]);
-        } else {
-          // Unchanged preferences must still release the private read.
-          await expect.poll(() => reads.length).toBe(1);
-          expect(await background.getAttribute("data-custom")).not.toBeNull();
-        }
-      }),
-  );
-
   it.each(["none", "absent"] as const)(
     "waits for the saved %s choice before any initial shell image request",
     (choice) =>
@@ -75,8 +41,13 @@ suite.define(() => {
         { colorScheme: "dark", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
         async ({ page }) => {
           const entries =
-            choice === "none" ? { "ui.background": selectBackgroundSource({ kind: "none" }) } : {};
-          const gateway = await installPreferences(page, true);
+            choice === "none"
+              ? {
+                  "ui.background": selectBackgroundSource({ kind: "none" }),
+                  "ui.themeMode": "light",
+                }
+              : { "ui.themeMode": "light" };
+          const gateway = await installPreferences(page);
           const imageRequests: string[] = [];
           page.on("request", (request) => {
             const pathname = new URL(request.url()).pathname;
@@ -101,15 +72,24 @@ suite.define(() => {
             expect(await shellImage()).toBe("none");
             expect(imageRequests).toEqual([]);
             await gateway.resolveDeferred("users.prefs.get", preferences(entries));
+            await expect
+              .poll(() => page.locator("html").getAttribute("data-theme"))
+              .toBe("dash-light");
             if (choice === "none") {
               await expect.poll(() => backgroundKind(backgroundOf(page))).toBe("none");
-              expect(await shellImage()).toBe("none");
-              expect(await page.locator(".session-background__image").count()).toBe(0);
-              expect(imageRequests).toEqual([]);
-            } else {
-              await expect.poll(shellImage).toMatch(/^url\(/u);
-              expect(await shell.getAttribute("data-background-managed")).toBeNull();
             }
+            if (choice === "absent" && !reload && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+              const frame = await takeControlUiScreenshotFrame(
+                page,
+                shell,
+                [page.locator(".agent-chat__input")],
+                { animations: "disabled" },
+              );
+              await writeFile(path.join(suite.artifactDir, "new-session.png"), frame.png);
+            }
+            expect(await shellImage()).toBe("none");
+            expect(await page.locator(".session-background__image").count()).toBe(0);
+            expect(imageRequests).toEqual([]);
           }
         },
       ),

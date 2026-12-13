@@ -16,11 +16,11 @@ import {
   deactivateMcpLoopbackClientGrantCapture as deactivateCapture,
   mintAttachGrant,
   mintMcpLoopbackClientGrant,
-  registerMcpLoopbackClientGrantRevocationListener as registerRevocations,
   resolveAttachGrant,
   resolveMcpLoopbackClientGrant as resolveClient,
   revokeAttachGrant,
   revokeAttachGrantsForSession,
+  revokeMintedMcpLoopbackClientGrant as revokeMinted,
   revokeMcpLoopbackClientGrant as revokeClient,
   revokeMcpLoopbackClientGrantsForRuntime as revokeRuntime,
   transferMcpLoopbackClientGrant as transferClient,
@@ -321,10 +321,6 @@ describe("mcp-grant-store", () => {
     firstController.abort();
     expect(revokeClient(stable.token)).toBe(true);
     expect(first?.isCurrent()).toBe(false);
-    const revocations: Array<{ token: string; runtimeOwnerToken: string }> = [];
-    const unregister = registerRevocations((event) => {
-      revocations.push(event);
-    });
     const transfer = (runtimeOwnerToken: string) =>
       transferClient({
         sourceToken: next.token,
@@ -332,12 +328,8 @@ describe("mcp-grant-store", () => {
         runtimeOwnerToken,
       });
 
-    try {
-      expect(transfer("runtime-two")).toBe(false);
-      expect(transfer("runtime-one")).toBe(true);
-    } finally {
-      unregister();
-    }
+    expect(transfer("runtime-two")).toBe(false);
+    expect(transfer("runtime-one")).toBe(true);
 
     expect(resolveClient(grantParams(stable.token, "stale-capture"))).toBeUndefined();
     expect(activateCapture(grantParams(stable.token, "next-capture"))).toBeTruthy();
@@ -356,43 +348,94 @@ describe("mcp-grant-store", () => {
     expect(transferred?.isCurrent()).toBe(true);
     expect(first?.isCurrent()).toBe(false);
     expect(activateCapture(grantParams(next.token, "forged-source-capture"))).toBe(false);
-    expect(revocations).toEqual([
-      { token: stable.token, runtimeOwnerToken: "runtime-one" },
-      { token: next.token, runtimeOwnerToken: "runtime-one" },
-    ]);
     nextController.abort();
     expect(transferred?.isCurrent()).toBe(false);
     expect(resolveClient(grantParams(stable.token, "next-capture"))).toBeUndefined();
   });
 
-  it("notifies revocation listeners for single and runtime-wide cleanup", () => {
+  it("revokes the minted turn through admission, capture and warm bearer replacement", async () => {
+    const stable = mintClient();
+    const next = mintClient({ context: { nativeCronCreatorToolAllowlist: [] } });
+    expect(next).not.toHaveProperty("owner");
+    expect(
+      bindAdmission({
+        token: next.token,
+        runtimeOwnerToken: "runtime-one",
+        admittedRunContext: await admitted("run-minted-owner"),
+      }),
+    ).toBe(true);
+    const sourceCapture = activateCapture(grantParams(next.token, "source-capture"));
+    expect(sourceCapture).toBeTruthy();
+    expect(sourceCapture && sourceCapture.captureNativeToolAuthority(["read"])).toBe(true);
+    expect(deactivateCapture(grantParams(next.token, "source-capture"))).toBe(true);
+    expect(
+      transferClient({
+        sourceToken: next.token,
+        targetToken: stable.token,
+        runtimeOwnerToken: "runtime-one",
+      }),
+    ).toBe(true);
+    const params = grantParams(stable.token, "process-capture");
+    const processCapture = activateCapture(params);
+    expect(processCapture).toBeTruthy();
+    expect(processCapture && processCapture.captureNativeToolAuthority([])).toBe(true);
+    const retained = resolveClient(params);
+    expect(retained?.isCurrent()).toBe(true);
+    expect(deactivateCapture(params)).toBe(true);
+    expect(revokeMinted(next)).toBe(true);
+    expect(revokeMinted(next)).toBe(false);
+    expect(activateCapture(params)).toBe(false);
+    expect(retained?.isCurrent()).toBe(false);
+  });
+
+  it("fences delayed minted cleanup from successor turns and sibling grants", async () => {
+    const first = mintClient({ admittedRunContext: await admitted("run-minted-first") });
+    const second = mintClient({ admittedRunContext: await admitted("run-minted-second") });
+    const third = mintClient({ admittedRunContext: await admitted("run-minted-third") });
+    const sibling = mintClient({ context: { sessionKey: "agent:main:sibling" } });
+    const otherRuntime = mintClient({ runtimeOwnerToken: "runtime-two" });
+    const transfer = (sourceToken: string) =>
+      transferClient({
+        sourceToken,
+        targetToken: first.token,
+        runtimeOwnerToken: "runtime-one",
+      });
+    const params = grantParams(first.token, "same-process-capture");
+    expect(transfer(second.token)).toBe(true);
+    expect(activateCapture(params)).toBeTruthy();
+    const secondRow = resolveClient(params);
+    expect(revokeMinted(first)).toBe(false);
+    expect(secondRow?.isCurrent()).toBe(true);
+
+    expect(transfer(third.token)).toBe(true);
+    expect(activateCapture(params)).toBeTruthy();
+    const thirdRow = resolveClient(params);
+    expect(secondRow?.isCurrent()).toBe(false);
+    expect(revokeMinted(first)).toBe(false);
+    expect(revokeMinted(second)).toBe(false);
+    expect(revokeMinted(second)).toBe(false);
+    expect(thirdRow?.isCurrent()).toBe(true);
+    expect(revokeMinted(third)).toBe(true);
+    expect(revokeMinted(third)).toBe(false);
+    expect(activateCapture(params)).toBe(false);
+    expect(thirdRow?.isCurrent()).toBe(false);
+    // Siblings remain present even after every predecessor cleanup has run.
+    expect(revokeClient(sibling.token)).toBe(true);
+    expect(revokeClient(otherRuntime.token)).toBe(true);
+  });
+
+  it("revokes single grants and runtime-wide cleanup", () => {
     const successor = mintClient({
       context: { sessionKey: "agent:main:successor" },
       runtimeOwnerToken: "runtime-two",
     });
-    const events: Array<{ token: string; runtimeOwnerToken: string }> = [];
-    const unregister = registerRevocations((event) => {
-      events.push(event);
-    });
-    try {
-      const first = mintClient();
-      const second = mintClient({ context: { sessionKey: "agent:main:second" } });
+    const first = mintClient();
+    mintClient({ context: { sessionKey: "agent:main:second" } });
 
-      expect(revokeClient(first.token)).toBe(true);
-      expect(revokeClient(first.token)).toBe(false);
-      expect(revokeRuntime("runtime-one")).toBe(1);
-      expect(events).toEqual([
-        { token: first.token, runtimeOwnerToken: "runtime-one" },
-        { token: second.token, runtimeOwnerToken: "runtime-one" },
-      ]);
-    } finally {
-      unregister();
-    }
+    expect(revokeClient(first.token)).toBe(true);
+    expect(revokeClient(first.token)).toBe(false);
+    expect(revokeRuntime("runtime-one")).toBe(1);
     expect(revokeClient(successor.token)).toBe(true);
-
-    const afterUnregister = mintClient({ context: { sessionKey: "agent:main:later" } });
-    expect(revokeClient(afterUnregister.token)).toBe(true);
-    expect(events).toHaveLength(2);
   });
 
   it("requires a session key for loopback client grants", () => {

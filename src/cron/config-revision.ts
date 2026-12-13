@@ -14,7 +14,13 @@ export class CronJobConfigRevisionConflictError extends Error {
 }
 
 function configRevisionDefinition(projected: CronStoredJob) {
-  const { updatedAtMs: _updatedAtMs, state: _state, ...definition } = projected;
+  // An offer is not a change to the running definition, its approvals, or due occurrences.
+  const {
+    pendingOwnerProfileId: _offer,
+    updatedAtMs: _updatedAtMs,
+    state: _state,
+    ...definition
+  } = projected;
   return definition;
 }
 
@@ -24,4 +30,15 @@ export function resolveCronJobConfigRevision(job: CronStoredJob): string {
   // neutral runtime fields so large or malformed trigger state cannot affect the token.
   const projected = projectCronJobThroughStorageCodec({ ...job, updatedAtMs: 0, state: {} });
   return hashCronJobDefinition(configRevisionDefinition(projected));
+}
+
+export type CronJobConfigRevisionResult = string | Error;
+
+/** Preserve lazy comparison errors while the service normalizes/quarantines loaded rows. */
+export function captureCronJobConfigRevision(job: CronStoredJob): CronJobConfigRevisionResult {
+  try {
+    return resolveCronJobConfigRevision(job);
+  } catch (error) {
+    return error instanceof Error ? error : new Error(String(error));
+  }
 }

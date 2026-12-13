@@ -1,10 +1,12 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CONTROL_UI_BASE_PATH_ATTRIBUTE } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import {
   isOwnedControlUiServiceWorkerRegistration,
   isNativeEmbedHost,
+  isNativeMobileHost,
+  setNativeControlHost,
   nativeEmbedHost,
   isNativeWebChromeHost,
   readNativeHistoryState,
@@ -18,6 +20,9 @@ type TestNativeWindow = Window & {
 };
 
 afterEach(() => {
+  setNativeControlHost(false);
+  vi.restoreAllMocks();
+  Reflect.deleteProperty(navigator, "maxTouchPoints");
   Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_WEB_CHROME__");
   Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_CONTROL_UI_CACHE_POLICY__");
   Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_HISTORY__");
@@ -25,6 +30,32 @@ afterEach(() => {
 });
 
 describe("native web chrome capability", () => {
+  it.each([
+    ["iPhone", "iPhone", 1, true],
+    ["Android", "Linux armv8l", 1, true],
+    ["Macintosh", "MacIntel", 5, true],
+    ["Macintosh", "MacIntel", 0, false],
+    ["Windows", "Win32", 1, false],
+  ])(
+    "requires native provenance for %s (%s, %i touch points)",
+    (userAgent, platform, touches, mobile) => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+      Object.defineProperty(navigator, "maxTouchPoints", { value: touches, configurable: true });
+      expect(isNativeMobileHost()).toBe(false);
+      setNativeControlHost(true);
+      expect(isNativeMobileHost()).toBe(mobile);
+    },
+  );
+
+  it.each(["ios", "android", "macos"])(
+    "uses the explicit %s host platform, not window width",
+    (platform) => {
+      Object.assign(window, { __OPENCLAW_NATIVE_EMBED__: { platform, formFactor: "desktop" } });
+      expect(isNativeMobileHost()).toBe(platform !== "macos");
+    },
+  );
+
   it.each([
     null,
     true,

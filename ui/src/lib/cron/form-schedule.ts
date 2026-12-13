@@ -4,12 +4,19 @@ import { resolveDefaultCronStaggerMs } from "../../../../src/cron/stagger.js";
 import { parseOffsetlessIsoDateTimeInTimeZone } from "../../../../src/infra/format-time/parse-offsetless-zoned-datetime.js";
 import type { CronJob } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
+import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { parseCronDurationMs } from "./decimal.ts";
 import type { CronFormState } from "./types.ts";
 
-export function parseCronScheduleAt(input: string): string | undefined {
+registerCronEnglish();
+
+export function resolveCronScheduleAt(form: CronFormState): string | undefined {
+  // An untouched local minute still represents the instant from when the editor opened.
+  if (form.scheduleAt && form.scheduleAt === form.originalScheduleAt?.local) {
+    return form.originalScheduleAt.at;
+  }
   const parsed = parseOffsetlessIsoDateTimeInTimeZone(
-    input,
+    form.scheduleAt,
     Intl.DateTimeFormat().resolvedOptions().timeZone,
   );
   return parsed.ok ? parsed.iso : undefined;
@@ -98,7 +105,7 @@ export function hasUnchangedCronSchedule(form: CronFormState, job: CronJob): boo
     }
   }
   if (schedule.kind === "at") {
-    return form.scheduleAt === formatDateTimeLocal(schedule.at);
+    return resolveCronScheduleAt(form) === schedule.at;
   }
   if (schedule.kind === "every") {
     return parseCronDurationMs(form.everyAmount, form.everyUnit) === schedule.everyMs;
@@ -133,7 +140,7 @@ export function buildCronSchedule(form: CronFormState, previous?: CronJob["sched
     };
   }
   if (form.scheduleKind === "at") {
-    const at = parseCronScheduleAt(form.scheduleAt);
+    const at = resolveCronScheduleAt(form);
     if (!at) {
       throw new Error(t("cron.errors.invalidRunTime"));
     }

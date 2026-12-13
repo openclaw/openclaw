@@ -1,4 +1,5 @@
 import { base64ToBytes } from "../../../lib/bytes-base64.ts";
+import { listen } from "../../../lib/reactive/listener.ts";
 
 export function floatToPcm16(samples: Float32Array): Uint8Array {
   const bytes = new Uint8Array(samples.length * 2);
@@ -59,10 +60,11 @@ export class RealtimeTalkPcmInputPump {
     media: MediaStream,
     context: AudioContext,
     onSamples: (samples: Float32Array) => void,
+    bufferSize = 4096,
   ): void {
     this.stop();
     this.source = context.createMediaStreamSource(media);
-    this.processor = context.createScriptProcessor(4096, 1, 1);
+    this.processor = context.createScriptProcessor(bufferSize, 1, 1);
     this.sink = context.createGain();
     this.sink.gain.value = 0;
     this.processor.onaudioprocess = (event) => onSamples(event.inputBuffer.getChannelData(0));
@@ -91,6 +93,7 @@ export class RealtimeTalkMediaStreamMeter {
   private source: MediaStreamAudioSourceNode | null = null;
   private analyser: AnalyserNode | null = null;
   private timer: ReturnType<typeof globalThis.setInterval> | null = null;
+  private releaseVisibility: (() => void) | undefined;
   private ownsContext = false;
   private level = 0;
   private noiseFloor = 0.01;
@@ -112,10 +115,19 @@ export class RealtimeTalkMediaStreamMeter {
       analyser.fftSize = this.samples.length;
       analyser.smoothingTimeConstant = 0;
       source.connect(analyser);
-      this.timer = globalThis.setInterval(() => this.publishCurrentLevel(), 100);
-      // The initial level callback can synchronously stop its owning transport.
-      // Own the interval first so that reentrant cleanup cannot leave it behind.
-      this.publishCurrentLevel();
+      this.releaseVisibility = listen(document, "visibilitychange", () => {
+        // Shared contexts also capture audio. Only the decorative context may pause.
+        const meterContext = this.context;
+        if (this.ownsContext && meterContext) {
+          void (document.hidden ? meterContext.suspend() : meterContext.resume()).catch(() => {});
+        }
+        this.updateSampling();
+      });
+      // Session setup can finish after the user switches away from its tab.
+      if (document.hidden && this.ownsContext) {
+        void context.suspend().catch(() => {});
+      }
+      this.updateSampling();
     } catch {
       // Metering is feedback only; capture must still work if Web Audio analysis
       // is unavailable in an otherwise functional WebRTC browser.
@@ -124,6 +136,8 @@ export class RealtimeTalkMediaStreamMeter {
   }
 
   stop(notify = true): void {
+    this.releaseVisibility?.();
+    this.releaseVisibility = undefined;
     if (this.timer !== null) {
       globalThis.clearInterval(this.timer);
       this.timer = null;
@@ -145,11 +159,24 @@ export class RealtimeTalkMediaStreamMeter {
     }
   }
 
+  private updateSampling(): void {
+    if (this.timer !== null) {
+      globalThis.clearInterval(this.timer);
+      this.timer = null;
+    }
+    // Metering is decorative. Capture and playback continue while the tab is hidden.
+    if (!this.analyser || document.hidden) {
+      return;
+    }
+    this.timer = globalThis.setInterval(() => this.publishCurrentLevel(), 100);
+    // A level callback can synchronously stop the transport; own its timer first.
+    this.publishCurrentLevel();
+  }
+
   private publishCurrentLevel(): void {
     if (!this.analyser) {
       return;
     }
-    this.samples.fill(0);
     this.analyser.getFloatTimeDomainData(this.samples);
     const frame = measureRealtimeTalkAudioFrame(this.samples);
     const signal = 0.65 * frame.rms + 0.35 * frame.peak;
@@ -255,7 +282,7 @@ export class RealtimeTalkPcmOutputQueue {
     const source = outputContext.createBufferSource();
     this.sources.add(source);
     this.sourceListeners ??= new AbortController();
-    source.addEventListener("ended", () => this.sources.delete(source), {
+    listen(source, "ended", () => this.sources.delete(source), {
       once: true,
       signal: this.sourceListeners.signal,
     });

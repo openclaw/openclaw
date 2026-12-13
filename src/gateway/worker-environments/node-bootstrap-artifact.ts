@@ -7,6 +7,7 @@ import type {
   NodeBootstrapArtifactOptions,
 } from "./node-bootstrap-artifact-contract.js";
 import { prepareNodeArtifactInWorker } from "./node-bootstrap-artifact-worker.js";
+import { prepareNodeBootstrapInstallLock } from "./node-bootstrap-install-lock.js";
 
 /** Owns one immutable deployment artifact for this Gateway process, never the live installation. */
 export function createNodeBootstrapArtifactProvider(options: NodeBootstrapArtifactOptions) {
@@ -25,7 +26,15 @@ export function createNodeBootstrapArtifactProvider(options: NodeBootstrapArtifa
           temporaryRoot = await fs.mkdtemp(
             path.join(resolvePreferredOpenClawTmpDir(), "openclaw-node-runtime-"),
           );
-          return await prepareNodeArtifactInWorker("bootstrap", { options, temporaryRoot });
+          const artifact = await prepareNodeArtifactInWorker("bootstrap", {
+            options,
+            temporaryRoot,
+          });
+          return {
+            ...artifact,
+            installLock:
+              artifact.install === "npm" ? prepareNodeBootstrapInstallLock(artifact) : undefined,
+          };
         } catch (error) {
           if (temporaryRoot) {
             await fs.rm(temporaryRoot, { recursive: true, force: true });
@@ -40,7 +49,8 @@ export function createNodeBootstrapArtifactProvider(options: NodeBootstrapArtifa
     },
     async close(): Promise<void> {
       closed = true;
-      await prepared?.catch(() => undefined);
+      const artifact = await prepared?.catch(() => undefined);
+      await artifact?.installLock;
       // Enrollment overlapping a plugin reload may retry with the new producer.
       if (temporaryRoot) {
         await fs.rm(temporaryRoot, { recursive: true, force: true });

@@ -13,21 +13,21 @@ function buildEnvelope(overrides: Partial<Parameters<typeof buildSubagentSpawnEn
   });
 }
 
-it("gives child and requester the same collector contract", () => {
+it("tells the requester how to collect and keeps the child's collector contract neutral", () => {
   const { systemPrompt, message, acceptedNote } = buildEnvelope({ completionMode: "collector" });
-  for (const guidance of [systemPrompt, acceptedNote ?? ""]) {
+  for (const guidance of [message, acceptedNote ?? ""]) {
     expect(guidance).toMatch(/Collector run: no completion notification/);
-    expect(guidance).toContain("collector wait capability");
-    expect(guidance).not.toMatch(
-      /auto-announce|auto-reported|sessions_yield|agents_wait|`message`|NO_REPLY/,
-    );
+    expect(guidance).not.toMatch(/auto-announce|auto-reported|sessions_yield|`message`|NO_REPLY/);
   }
-  expect(systemPrompt).toContain("Always return a meaningful result or a concrete blocker");
+  expect(message).toContain("collector wait capability");
+  expect(message).not.toContain("agents_wait");
+  expect(acceptedNote).toMatch(/agents_wait, passing this receipt's runId in ids/);
+  expect(systemPrompt).toContain("Your final reply is the task result.");
   expect(systemPrompt.length).toBeLessThan(4_000);
   expect(stripInternalRuntimeContext(message)).toBe(task);
   expect(`${systemPrompt}\n${message}`.match(/UNIQUE_TASK/g)).toHaveLength(1);
   expect(systemPrompt).toMatch(/\[Subagent Task\].*current child session/);
-  expect(systemPrompt).toMatch(/inherited task envelopes.*background reference/);
+  expect(systemPrompt).toMatch(/Inherited task envelopes.*background reference/);
   expect(buildEnvelope({ completionMode: "collector", soleCollectorChild: true })).toEqual({
     systemPrompt,
     message,
@@ -37,17 +37,17 @@ it("gives child and requester the same collector contract", () => {
 
 it("preserves leaf worker ownership at depth 2/2", () => {
   const { systemPrompt } = buildEnvelope({ childDepth: 2, maxSpawnDepth: 2 });
-  expect(systemPrompt).toContain("spawned by parent orchestrator");
-  expect(systemPrompt).not.toContain("May delegate descendants");
-  expect(systemPrompt).toContain("Leaf worker: cannot spawn");
-  expect(systemPrompt).toContain("Truncation notice");
+  expect(systemPrompt).toContain("The parent orchestrator spawned you as a subagent");
+  expect(systemPrompt).not.toContain("You may delegate");
+  expect(systemPrompt).toContain("You are a leaf worker and cannot spawn children.");
+  expect(systemPrompt).toContain("After a truncation notice");
   expect(systemPrompt).toContain("offset/limit");
-  expect(systemPrompt).toContain("no full cat");
+  expect(systemPrompt).toContain("not a full cat");
 });
 
 it("describes private completion consistently for child and parent", () => {
   const envelope = buildEnvelope({ completionTarget: "parent" });
-  for (const text of [envelope.systemPrompt, envelope.acceptedNote]) {
+  for (const text of [envelope.message, envelope.acceptedNote]) {
     expect(text).toContain("No result is automatically sent to a channel");
     expect(text).toContain("continues any unfinished work");
   }
@@ -62,11 +62,11 @@ it("gates ACP guidance without overriding collector restrictions", () => {
     acpEnabled: true,
     nativeCommandGuidanceLines: ["Plugin-owned native command guidance."],
   };
-  const normal = buildEnvelope(options).systemPrompt;
+  const normal = buildEnvelope(options).message;
   expect(normal).toContain("ACP harness:");
   expect(normal).toContain("Plugin-owned native command guidance.");
   expect(normal).toContain("Follow each descendant's accepted completion mode");
-  const collector = buildEnvelope({ ...options, completionMode: "collector" }).systemPrompt;
+  const collector = buildEnvelope({ ...options, completionMode: "collector" }).message;
   expect(collector).toContain("Descendants must also be collectors");
   expect(collector).toContain("Explicitly collect all required results");
   expect(collector).not.toMatch(/ACP|Plugin-owned|turn-yield|auto-announce|push-based/);

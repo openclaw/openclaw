@@ -53,7 +53,14 @@ suite.define(() => {
         const gateway = await installMockGateway(page, {
           featureMethods: [...defaultControlUiFeatureMethods, "board.get"],
           sessionKey: workKey,
-          sessions: [session(workKey, "Parser work"), session(homeKey, "Personal Home")],
+          sessions: [
+            session(workKey, "Parser work"),
+            session(homeKey, "Personal Home", {
+              status: "failed",
+              endedAt: Date.now(),
+              lastRunError: "Run interrupted by a Gateway restart",
+            }),
+          ],
           historyMessages: [{ role: "assistant", content: "Home is ready to help." }],
           methodResponses: {
             "board.get": {
@@ -65,11 +72,12 @@ suite.define(() => {
           },
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, workKey));
-        await gateway.waitForRequest("chat.startup");
-        await page.locator(".sidebar-footer-bar__home").click();
+        await gateway.waitForRequest("sessions.messages.subscribe", { match: { key: workKey } });
+        // Click the glyph, not the button padding: session attention must not intercept Home.
+        await page.locator(".sidebar-footer-bar__home .session-glyph__content").click();
         const panel = page.locator("openclaw-assistant-panel");
         await panel.locator("openclaw-chat-pane").waitFor();
-        await gateway.waitForRequest("chat.startup", { after: 1 });
+        await gateway.waitForRequest("sessions.messages.subscribe", { match: { key: homeKey } });
         const composer = panel.locator(".agent-chat__composer-combobox textarea");
         await expect.poll(() => composer.isVisible()).toBe(true);
         await composer.fill("Help with the current work");
@@ -86,7 +94,7 @@ suite.define(() => {
     },
   );
 
-  it("refreshes reconnected Home context after a roster-only title update", async () => {
+  it("keeps automatic page context out of Home after reconnecting and renaming the source session", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       const work = session(workKey, "Parser work", {
         agentId: "main",
@@ -107,10 +115,7 @@ suite.define(() => {
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, work.key));
       await page.locator(".sidebar-footer-bar__home").click();
       const panel = page.locator("openclaw-assistant-panel");
-      const details = panel.locator(".assistant-panel-context details");
-      await details.locator("summary").click();
-      const reference = details.locator("pre");
-      await expect.poll(() => reference.textContent()).toContain('"title":"Parser work"');
+      await panel.locator("openclaw-chat-pane").waitFor();
 
       await panel.evaluate(async (element) => {
         const parent = element.parentElement!;
@@ -135,7 +140,7 @@ suite.define(() => {
       });
       const row = page.locator(`.sidebar-recent-session[data-session-key="${work.key}"]`);
       await expect.poll(() => row.textContent()).toContain(renamed.label);
-      await expect.poll(() => reference.textContent()).toContain('"title":"Renamed workspace"');
+      expect(await panel.locator(".assistant-panel-context").count()).toBe(0);
 
       const composer = panel.locator(".agent-chat__composer-combobox textarea");
       await composer.fill("Review the current work");
@@ -143,8 +148,9 @@ suite.define(() => {
       const sent = await gateway.waitForRequest("chat.send");
       expect(sent.params).toMatchObject({
         message: "Review the current work",
-        workContext: { sessionKey: work.key, title: "Renamed workspace" },
+        sessionKey: homeKey,
       });
+      expect(sent.params).not.toHaveProperty("workContext");
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
     });
   });

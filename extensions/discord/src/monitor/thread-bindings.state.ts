@@ -1,3 +1,4 @@
+import { isPluginOwnedSessionBindingRecord } from "openclaw/plugin-sdk/conversation-binding-runtime";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import {
   resolveNonNegativeIntegerOption,
@@ -13,7 +14,7 @@ import {
   normalizeOptionalStringifiedId,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveThreadBindingExpiry } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
-import { getDiscordRuntime } from "../runtime.js";
+import { getDiscordRuntime, getOptionalDiscordRuntime } from "../runtime.js";
 import type {
   ThreadBindingManager,
   ThreadBindingRecord,
@@ -34,6 +35,7 @@ type ThreadBindingsGlobalState = {
   lastPersistedAtMs: number;
   mutationTail: Promise<void>;
   accountOperationTails: WeakMap<ThreadBindingManager, Promise<void>>;
+  ownerRuntime?: ReturnType<typeof getDiscordRuntime>;
 };
 
 // Plugin hooks can load this module through a separate runtime path while core
@@ -95,15 +97,19 @@ export function shouldDefaultPersist(): boolean {
   return !(process.env.VITEST || process.env.NODE_ENV === "test");
 }
 
+export function getThreadBindingsRuntime() {
+  return getOptionalDiscordRuntime() ?? THREAD_BINDINGS_STATE.ownerRuntime ?? getDiscordRuntime();
+}
+
 export function openThreadBindingsStore() {
-  return getDiscordRuntime().state.openSyncKeyedStore<ThreadBindingRecord>({
+  return getThreadBindingsRuntime().state.openSyncKeyedStore<ThreadBindingRecord>({
     namespace: THREAD_BINDINGS_NAMESPACE,
     maxEntries: THREAD_BINDINGS_MAX_ENTRIES,
   });
 }
 
 export function openThreadBindingsStoreAsync() {
-  return getDiscordRuntime().state.openKeyedStoreV2<ThreadBindingRecord>({
+  return getThreadBindingsRuntime().state.openKeyedStoreV2<ThreadBindingRecord>({
     namespace: THREAD_BINDINGS_NAMESPACE,
     maxEntries: THREAD_BINDINGS_MAX_ENTRIES,
   });
@@ -113,7 +119,7 @@ export function normalizeTargetKind(
   raw: unknown,
   targetSessionKey: string,
 ): ThreadBindingTargetKind {
-  if (raw === "subagent" || raw === "acp") {
+  if (raw === "subagent" || raw === "acp" || raw === "session") {
     return raw;
   }
   return targetSessionKey.includes(":subagent:") ? "subagent" : "acp";
@@ -147,8 +153,11 @@ function normalizePersistedBinding(threadIdKey: string, raw: unknown): ThreadBin
   }
   const accountId = normalizeAccountId(value.accountId);
   const targetKind = normalizeTargetKind(value.targetKind, targetSessionKey);
-  const agentIdRaw = normalizeOptionalString(value.agentId) ?? "";
-  const agentId = agentIdRaw || resolveAgentIdFromSessionKey(targetSessionKey);
+  const agentId =
+    normalizeOptionalString(value.agentId) ??
+    (isPluginOwnedSessionBindingRecord(value)
+      ? undefined
+      : resolveAgentIdFromSessionKey(targetSessionKey));
   const label = normalizeOptionalString(value.label);
   const webhookId = normalizeOptionalString(value.webhookId);
   const webhookToken = normalizeOptionalString(value.webhookToken);

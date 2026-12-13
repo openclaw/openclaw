@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ErrorCodes,
@@ -12,7 +13,8 @@ import {
 } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import * as transcriptRuntime from "../../plugin-sdk/session-transcript-runtime.js";
+import * as transcriptLock from "../../plugin-sdk/session-transcript-lock-runtime.js";
+import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/session-transcript-runtime.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -26,6 +28,7 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { projectChatDisplayMessagesWithState } from "../chat-display-projection.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import {
   type PreparedGatewayModelCatalogSnapshot,
@@ -236,7 +239,7 @@ async function createCatalog(restricted: boolean) {
   const transcriptFor = async (sessionKey: string) => {
     const stored = loadSessionEntryReadOnly(entryRef(sessionKey));
     return stored
-      ? transcriptRuntime.readVisibleSessionTranscriptMessageEntries({
+      ? readVisibleSessionTranscriptMessageEntries({
           agentId: "main",
           sessionKey,
           sessionId: stored.sessionId,
@@ -300,6 +303,125 @@ async function createCatalog(restricted: boolean) {
 }
 
 describe("sessions.catalog.import with durable Gateway owners", () => {
+  it.each([false, true])(
+    "rechecks Draft creation policy after import preparation (existing=%s)",
+    (existing) =>
+      withCatalog(async (fixture) => {
+        if (existing) {
+          expectSuccess(await fixture.call(), { created: true, importedItems: 2 });
+        }
+        let current = fixture.config;
+        vi.spyOn(fixture.context, "getRuntimeConfig").mockImplementation(() => current);
+        const createGatewaySession = sessionCreation.createGatewaySession;
+        vi.spyOn(sessionCreation, "createGatewaySession").mockImplementationOnce(async (params) => {
+          current = {
+            ...fixture.config,
+            session: { ...fixture.config.session, sharing: { drafts: false } },
+          };
+          setRuntimeConfigSnapshot(current);
+          return createGatewaySession(params);
+        });
+        const response = await fixture.call();
+        if (existing) {
+          expectSuccess(response, { created: false, importedItems: 0 });
+          expect(fixture.entry()?.visibility).toBe("draft");
+        } else {
+          expectFailure(response, {
+            code: "INVALID_REQUEST",
+            details: { code: "SESSION_VISIBILITY_DISABLED", visibility: "draft" },
+          });
+          expect(fixture.entry()).toBeUndefined();
+          expect(await fixture.transcript()).toEqual([]);
+        }
+      }),
+  );
+
+  it("keeps the configured import default when Draft creation starts disabled", () =>
+    withCatalog(async (fixture) => {
+      fixture.config.session = { sharing: { drafts: false } };
+      expectSuccess(await fixture.call(), { created: true, importedItems: 2 });
+      expect(fixture.entry()?.visibility ?? "shared").toBe("shared");
+    }));
+
+  it("reopens preserved tool records through the shared display conversion", () =>
+    withCatalog(async (fixture) => {
+      fixture.source.splice(
+        0,
+        fixture.source.length,
+        {
+          id: "failed",
+          activity: {
+            itemId: "tool:failed",
+            toolCallId: "failed",
+            name: "bash",
+            kind: "tool",
+            phase: "end",
+            title: "Run false",
+            status: "failed",
+            commandBearing: true,
+          },
+          type: "toolResult",
+          toolName: "bash",
+          toolCallId: "failed",
+          toolInput: { command: "false" },
+          text: "failure",
+          isError: true,
+          exitCode: 1,
+        },
+        {
+          id: "unknown",
+          type: "toolResult",
+          toolName: "custom",
+          toolCallId: "unknown",
+          text: "error-shaped text without a recorded outcome",
+        },
+      );
+      expectSuccess(await fixture.call(), { created: true, importedItems: 2 });
+      const stored = await fixture.transcript();
+      expect(stored[1]?.message).toMatchObject({
+        content: [{ type: "text", text: "Tool result\n\nfailure" }],
+      });
+      const display = projectChatDisplayMessagesWithState(
+        stored.map(({ message, entryId }) =>
+          Object.assign({}, message, {
+            __openclaw: {
+              ...asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]),
+              id: entryId,
+            },
+          }),
+        ),
+      );
+      expect(display.activity).toMatchObject([
+        { items: [{ name: "bash", status: "failed", title: "Run false" }] },
+      ]);
+      expect(display.messages.slice(1)).toMatchObject([
+        {
+          content: [
+            { type: "toolCall", id: "failed", name: "bash", arguments: { command: "false" } },
+            {
+              type: "toolResult",
+              toolCallId: "failed",
+              name: "bash",
+              isError: true,
+              content: [{ type: "text", text: "failure" }],
+              details: { exitCode: 1 },
+            },
+          ],
+        },
+        {
+          content: [
+            {
+              type: "toolResult",
+              name: "custom",
+              toolCallId: "unknown",
+              content: [{ type: "text", text: "error-shaped text without a recorded outcome" }],
+              __openclaw: { toolOutput: { outcome: "unknown" } },
+            },
+          ],
+        },
+      ]);
+    }));
+
   it("imports and re-imports without waiting on model catalog publication", () =>
     withCatalog(async (fixture) => {
       const loadCatalog = vi
@@ -383,7 +505,7 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
       const first = await fixture.transcript();
       expect(first).toHaveLength(3);
       expect(JSON.stringify(first)).toContain("Synthetic imported question");
-      expect(JSON.stringify(first)).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+      expect(JSON.stringify(first)).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
       expect(fixture.entry()?.displayName).toBe("Preserved investigation");
       fixture.locator.displayName = "Changed source title";
       await fixture.expectImport(false, 0);
@@ -493,7 +615,7 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
       });
       const transcript = JSON.stringify(await fixture.transcriptFor(sessionKey));
       expect(transcript).toContain("Synthetic imported question");
-      expect(transcript).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+      expect(transcript).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
       expect((await listSessionStateEventsSince(sessionKey, "main", 0)).events).toEqual(
         expect.arrayContaining([expect.objectContaining({ kind: "adopted" })]),
       );
@@ -572,8 +694,8 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
         { id: "later-2", type: "agentMessage", text: "Revoked later reply" },
       );
       let revoked = false;
-      const withWrite = transcriptRuntime.withSessionTranscriptWrite;
-      vi.spyOn(transcriptRuntime, "withSessionTranscriptWrite").mockImplementation((params, run) =>
+      const withWrite = transcriptLock.withSessionTranscriptWrite;
+      vi.spyOn(transcriptLock, "withSessionTranscriptWrite").mockImplementation((params, run) =>
         withWrite(params, (transcript) =>
           run({
             ...transcript,

@@ -56,7 +56,7 @@ import { BrowserCdpEndpointBlockedError } from "./errors.js";
 
 type OwnershipOptions = Partial<Parameters<typeof resolveCdpTabOwnership>[0]>;
 const ownership = (options: OwnershipOptions = {}) =>
-  resolveCdpTabOwnership({ ...remoteOwnership, ...options });
+  resolveCdpTabOwnership({ ssrfPolicy: {}, ...remoteOwnership, ...options });
 
 const remoteOwnership = {
   profileName: "remote",
@@ -247,15 +247,53 @@ it("rejects Chrome MCP explicit CDP URL profiles after default CDP scoping", () 
   );
 });
 
-const ownershipParams = { cdpUrl: "https://browser.example" };
+it("fetches remote CDP discovery under the strict default when the caller has no policy", async () => {
+  const release = mockVersion("ws://203.0.113.5:9222/devtools/browser/BROWSER-1");
+  await fetchJson("http://203.0.113.5:9222/json/version");
+  // The guard follows discovery redirects only where this policy allows.
+  expect(mocks.fetch.mock.calls.at(-1)?.[0]?.policy).toStrictEqual({});
+  expect(release).toHaveBeenCalledOnce();
+});
+
+it("refuses a discovered endpoint outside the configured authority when the caller has no policy", async () => {
+  await expect(
+    assertCdpEndpointAllowed("ws://127.0.0.1:19690/devtools/browser/BROWSER-1", undefined, {
+      source: "discovered",
+      configuredUrl: "http://203.0.113.5:9222",
+    }),
+  ).rejects.toBeInstanceOf(BrowserCdpEndpointBlockedError);
+});
+
+it("keeps a mapped local CDP port reachable whatever the page policy blocks", async () => {
+  const profile = createProfile({
+    ...localCdp,
+    cdpUrl: "http://127.0.0.1:32768",
+    attachOnly: true,
+  });
+  const policy = resolveCdpReachabilityPolicy(profile, {
+    dangerouslyAllowPrivateNetwork: false,
+    blockedHostnames: ["127.0.0.1"],
+  });
+  await expect(assertCdpEndpointAllowed(profile.cdpUrl, policy)).resolves.toMatchObject({
+    hostname: "127.0.0.1",
+  });
+  await expect(
+    assertCdpEndpointAllowed("ws://127.0.0.1:9222/devtools/browser/BROWSER-1", policy, {
+      source: "discovered",
+      configuredUrl: profile.cdpUrl,
+    }),
+  ).resolves.toMatchObject({ hostname: "127.0.0.1" });
+});
+
+const ownershipParams = { cdpUrl: "https://93.184.216.34" };
 
 it("ignores rotated endpoint credentials", async () => {
   async function resolve(value: string) {
     mockVersion(
-      `wss://fixture-user:${value}@browser.example/devtools/browser/BROWSER-1?auth=${value}`,
+      `wss://fixture-user:${value}@93.184.216.34/devtools/browser/BROWSER-1?auth=${value}`,
     );
     return ownership({
-      cdpUrl: `https://fixture-user:${value}@browser.example?auth=${value}`,
+      cdpUrl: `https://fixture-user:${value}@93.184.216.34?auth=${value}`,
     });
   }
   const first = await resolve("fixture-value-a-with-more-than-eighteen-characters");
@@ -265,13 +303,13 @@ it("ignores rotated endpoint credentials", async () => {
 });
 
 it("refuses provider paths that may embed credentials", async () => {
-  mockVersion("wss://browser.example/session/fixture-value/devtools/browser/BROWSER-1");
+  mockVersion("wss://93.184.216.34/session/fixture-value/devtools/browser/BROWSER-1");
   const unavailable = { status: "non-durable", reason: "browser-identity-unavailable" };
   await expect(ownership(ownershipParams)).resolves.toEqual(unavailable);
-  mockVersion("wss://browser.example/devtools/browser/BROWSER-1");
+  mockVersion("wss://93.184.216.34/devtools/browser/BROWSER-1");
   await expect(
     ownership({
-      cdpUrl: `https://browser.example/session/${"fixture-path-segment-".repeat(4)}`,
+      cdpUrl: `https://93.184.216.34/session/${"fixture-path-segment-".repeat(4)}`,
     }),
   ).resolves.toEqual(unavailable);
 });
@@ -281,6 +319,12 @@ const {
   listenHttp: startHttpServer,
   close: closeServers,
 } = createCdpFixture({});
+const clientSockets: WebSocket[] = [];
+function openTrackedSocket(...args: Parameters<typeof openCdpWebSocket>) {
+  const socket = openCdpWebSocket(...args);
+  clientSockets.push(socket);
+  return socket;
+}
 const fixtureAuthorization = `Basic ${Buffer.from("openclaw:cdp-abort-test").toString("base64")}`;
 type CdpMessage = { id: number; method: string };
 
@@ -331,6 +375,9 @@ afterEach(async () => {
   mocks.bypass.mockReset();
   mocks.bypass.mockImplementation(() => undefined);
   vi.restoreAllMocks();
+  for (const socket of clientSockets.splice(0)) {
+    socket.close();
+  }
   await closeServers();
 });
 
@@ -391,14 +438,10 @@ it("preserves IPv6 hostnames in pinned WebSocket agent checks", async () => {
   } catch {
     return;
   }
-  const ws = openCdpWebSocket(wsUrl(server, "[::1]"), {
+  const ws = openTrackedSocket(wsUrl(server, "[::1]"), {
     lookup: pinnedLookupMock("::1") as never,
   });
-  try {
-    await once(ws, "open");
-  } finally {
-    ws.close();
-  }
+  await once(ws, "open");
 });
 
 it("blocks pinned WebSocket redirects before connecting to a new authority", async () => {
@@ -409,23 +452,19 @@ it("blocks pinned WebSocket redirects before connecting to a new authority", asy
   redirect.on("upgrade", (_request, socket) => {
     socket.end(`HTTP/1.1 302 Found\r\nLocation: ${wsUrl(target)}\r\nConnection: close\r\n\r\n`);
   });
-  const ws = openCdpWebSocket(wsUrl(redirect, "cdp-pinned.test"), {
+  const ws = openTrackedSocket(wsUrl(redirect, "cdp-pinned.test"), {
     lookup: pinnedLookupMock() as never,
     playwrightTransportDefaults: true,
   });
-  try {
-    const error = await new Promise<Error>((resolve, reject) => {
-      ws.once("open", () => reject(new Error("redirect unexpectedly opened")));
-      ws.once("error", resolve);
-    });
-    expect(error.message).toContain("CDP WebSocket redirect changed authority");
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 25);
-    });
-    expect(targetConnection).not.toHaveBeenCalled();
-  } finally {
-    ws.close();
-  }
+  const error = await new Promise<Error>((resolve, reject) => {
+    ws.once("open", () => reject(new Error("redirect unexpectedly opened")));
+    ws.once("error", resolve);
+  });
+  expect(error.message).toContain("CDP WebSocket redirect changed authority");
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 25);
+  });
+  expect(targetConnection).not.toHaveBeenCalled();
 });
 
 it("ignores malformed and uncorrelated messages before the matching response", async () => {
@@ -456,7 +495,6 @@ it.each([
   "rejects once and releases the socket when a command %s",
   async (mode, method, options, error) => {
     const server = await startWsServer();
-    const callback = vi.fn(async (send: CdpSendFn) => send(method));
     const connection = vi.fn();
     const closed = Promise.withResolvers<void>();
     server.on("connection", connection);
@@ -466,9 +504,10 @@ it.each([
         setImmediate(() => socket.close());
       }
     });
-    await expect(withCdpSocket(wsUrl(server), callback, options)).rejects.toThrow(error);
+    await expect(withCdpSocket(wsUrl(server), (send) => send(method), options)).rejects.toThrow(
+      error,
+    );
     await closed.promise;
-    expect(callback).toHaveBeenCalledOnce();
     expect(connection).toHaveBeenCalledOnce();
   },
 );
@@ -615,16 +654,12 @@ it("keeps WebSocket credentials out of the URL and managed-proxy bypass", async 
   });
   const release = vi.fn();
   mocks.bypass.mockReturnValueOnce(release);
-  const ws = openCdpWebSocket(wsUrl(server, "alice:p%40ss@127.0.0.1"), { handshakeTimeoutMs: 500 });
-  try {
-    await once(ws, "open");
-    expect(ws.url).toBe(wsUrl(server));
-    expect(await authorization.promise).toBe(
-      `Basic ${Buffer.from("alice:p@ss").toString("base64")}`,
-    );
-    expect(mocks.bypass).toHaveBeenCalledWith(wsUrl(server));
-    expect(release).toHaveBeenCalledOnce();
-  } finally {
-    ws.close();
-  }
+  const ws = openTrackedSocket(wsUrl(server, "alice:p%40ss@127.0.0.1"), {
+    handshakeTimeoutMs: 500,
+  });
+  await once(ws, "open");
+  expect(ws.url).toBe(wsUrl(server));
+  expect(await authorization.promise).toBe(`Basic ${Buffer.from("alice:p@ss").toString("base64")}`);
+  expect(mocks.bypass).toHaveBeenCalledWith(wsUrl(server));
+  expect(release).toHaveBeenCalledOnce();
 });

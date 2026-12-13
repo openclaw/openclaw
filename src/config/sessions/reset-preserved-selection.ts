@@ -10,10 +10,12 @@ type ResetPreservedSelectionState = Pick<
   | "modelOverrideSource"
   | "modelOverrideRouteResolution"
   | "agentRuntimeOverride"
+  | "agentRuntimeOverrideSource"
   | "authProfileOverride"
   | "authProfileOverrideSource"
   | "authProfileOverrideCompactionCount"
   | "communication"
+  | "cyberAccessProgram"
 >;
 
 /**
@@ -36,11 +38,19 @@ export function resolveResetPreservedSelection(params: {
   }
 
   const preserved: Partial<ResetPreservedSelectionState> = {};
+  if (entry.cyberAccessProgram !== undefined) {
+    preserved.cyberAccessProgram = entry.cyberAccessProgram;
+  }
   if (entry.communication) {
     preserved.communication = { ...entry.communication };
   }
   if (entry.modelOverrideSource === "default") {
     preserved.modelOverrideSource = "default";
+    // Older and inferred default-model choices have no recorded runtime intent.
+    if (entry.agentRuntimeOverride !== undefined && entry.agentRuntimeOverrideSource === "user") {
+      preserved.agentRuntimeOverride = entry.agentRuntimeOverride;
+      preserved.agentRuntimeOverrideSource = entry.agentRuntimeOverrideSource;
+    }
   }
   if (resolveSessionModelOverrideSource(entry) === "user" && entry.modelOverride) {
     preserved.providerOverride = entry.providerOverride;
@@ -48,6 +58,9 @@ export function resolveResetPreservedSelection(params: {
     preserved.modelOverrideSource = "user";
     if (entry.agentRuntimeOverride !== undefined) {
       preserved.agentRuntimeOverride = entry.agentRuntimeOverride;
+      if (entry.agentRuntimeOverrideSource !== undefined) {
+        preserved.agentRuntimeOverrideSource = entry.agentRuntimeOverrideSource;
+      }
     }
     if (entry.modelOverrideRouteResolution) {
       preserved.modelOverrideRouteResolution = entry.modelOverrideRouteResolution;
@@ -55,7 +68,7 @@ export function resolveResetPreservedSelection(params: {
   }
 
   const authProfileOverrideSource = resolveSessionAuthProfileOverrideSource(entry);
-  if (authProfileOverrideSource === "user" && entry.authProfileOverride) {
+  if (authProfileOverrideSource === "user" || authProfileOverrideSource === "user-link") {
     preserved.authProfileOverride = entry.authProfileOverride;
     preserved.authProfileOverrideSource = authProfileOverrideSource;
     if (entry.authProfileOverrideCompactionCount !== undefined) {

@@ -32,6 +32,8 @@ Full configuration: [Gateway configuration](/gateway/configuration)
 | `channels.feishu.accounts.<id>.actions.sticker`               | Per-account sticker action override                                                                                                     | inherited                            |
 | `channels.feishu.dmPolicy`                                    | DM policy (`pairing`, `allowlist`, `open`)                                                                                              | `pairing`                            |
 | `channels.feishu.allowFrom`                                   | DM allowlist (open_id list)                                                                                                             | -                                    |
+| `channels.feishu.dms`                                         | Static directory user entries keyed by user open_id                                                                                     | -                                    |
+| `channels.feishu.contextVisibility`                           | Supplemental context visibility (`all`, `allowlist`, `allowlist_quote`)                                                                 | `all`                                |
 | `channels.feishu.groupPolicy`                                 | Group policy (`open`, `allowlist`, `disabled`)                                                                                          | `allowlist`                          |
 | `channels.feishu.groupAllowFrom`                              | Group allowlist                                                                                                                         | -                                    |
 | `channels.feishu.groupSenderAllowFrom`                        | Sender allowlist applied to all groups                                                                                                  | -                                    |
@@ -56,6 +58,8 @@ Full configuration: [Gateway configuration](/gateway/configuration)
 | `channels.feishu.textChunkLimit`                              | Message chunk size                                                                                                                      | `4000`                               |
 | `channels.feishu.streaming.chunkMode`                         | Chunk splitting (`length` or `newline`)                                                                                                 | `length`                             |
 | `channels.feishu.mediaMaxMb`                                  | Media size limit                                                                                                                        | `30`                                 |
+| `channels.feishu.responsePrefix`                              | Prefix outbound replies (`auto`, or a string with `{identity.name}`)                                                                    | -                                    |
+| `channels.feishu.httpTimeoutMs`                               | Feishu API HTTP timeout (ms)                                                                                                            | `30000`                              |
 | `channels.feishu.renderMode`                                  | Reply rendering (`auto`, `raw`, `card`)                                                                                                 | `auto`                               |
 | `channels.feishu.streaming.mode`                              | Streaming card output (`partial` or `off`)                                                                                              | `partial`                            |
 | `channels.feishu.streaming.block.enabled`                     | Completed-block reply streaming                                                                                                         | `false`                              |
@@ -121,7 +125,7 @@ The one-shot pin preserves an existing install that omitted both old settings;
 it requires evidence of prior operation and is not applied to a fresh install.
 
 When updating from a 2026.9.6 host with these old keys, first update OpenClaw core
-to 2026.9.8 or newer, which includes the [plugin-update migration repair](https://github.com/openclaw/openclaw/pull/160682).
+to 2026.9.8 or newer, which includes the plugin-update migration repair.
 Then explicitly update any pinned Feishu package to your chosen release. The core
 updater preserves explicit plugin version pins. The updated installer applies
 Feishu's migration before activating the replacement package; the published

@@ -18,9 +18,11 @@ import type { ControlUiPluginTabAuthGrant } from "./control-ui-plugin-tabs.js";
 import {
   getRemoteControlUiIngressContext,
   assertRemoteControlUiIngressCurrent,
+  readGatewayIngressTransport,
 } from "./ingress-attribution.js";
 import { isLocalDirectRequest, isLoopbackHost, resolveHostName } from "./net.js";
 import { isOperatorScope, type OperatorScope } from "./operator-scopes.js";
+import type { PairedDeviceAccessReference } from "./person-device-token.js";
 import type { RemoteControlUiIngressContext } from "./server/client-identity-types.js";
 import { resolvePluginRoutePathContext } from "./server/plugins-http/path-context.js";
 
@@ -79,11 +81,13 @@ type PluginAuthCookiePayload = {
   generation: string;
   exp: number;
   profileId?: string;
+  pairedDeviceAccess?: PairedDeviceAccessReference;
 };
 
 type PluginAuthCookieOptions = {
   generation: string | undefined;
   profileId?: string;
+  pairedDeviceAccess?: ControlUiPluginTabAuthGrant["pairedDeviceAccess"];
   nowMs?: number;
   basePath?: string;
   request?: IncomingMessage;
@@ -157,6 +161,14 @@ function createControlUiPluginAuthCookie(
     generation: requestCookieGeneration(params.generation, params.request),
     exp,
     ...(params.profileId ? { profileId: params.profileId } : {}),
+    ...(params.pairedDeviceAccess
+      ? {
+          pairedDeviceAccess: {
+            identity: params.pairedDeviceAccess.identity,
+            scopes: params.pairedDeviceAccess.scopes,
+          },
+        }
+      : {}),
   };
   const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   const sig = signPayload(encodedPayload);
@@ -208,6 +220,14 @@ export function setControlUiPluginAuthCookie(
   assertRemoteControlUiIngressCurrent(
     params.request ? getRemoteControlUiIngressContext(params.request) : undefined,
   );
+  // Tunnel requests authenticate every request by device key and never accept these
+  // cookies; issuing one would hand a relayed device a credential for ordinary ingress.
+  if (
+    params.request &&
+    readGatewayIngressTransport(params.request)?.kind === "openclaw-id-tunnel"
+  ) {
+    return [...grants];
+  }
   const issuedGrants: ControlUiPluginTabAuthGrant[] = [];
   const metadata: GatewayPluginReadCookieV1[] = [];
   const cookiesToAdd = grants.flatMap((grant) => {
@@ -253,13 +273,12 @@ export function resolveControlUiPluginAuthCookieGrants(
   params: {
     requestPath: string;
     generation: string | undefined;
-    nowMs?: number;
   },
 ): ControlUiPluginTabAuthGrant[] {
   const ingress = getRemoteControlUiIngressContext(req);
   assertRemoteControlUiIngressCurrent(ingress);
   const principal = ingress?.resolvePrincipal();
-  const now = asDateTimestampMs(params.nowMs ?? Date.now());
+  const now = asDateTimestampMs(Date.now());
   if (now === undefined) {
     return [];
   }
@@ -325,6 +344,7 @@ export function resolveControlUiPluginAuthCookieGrants(
           ? intersectOperatorScopes(scopes, principal.scopes).filter(isOperatorScope)
           : scopes,
         ...(payload.profileId ? { profileId: payload.profileId } : {}),
+        ...(payload.pairedDeviceAccess ? { pairedDeviceAccess: payload.pairedDeviceAccess } : {}),
       };
       grants.push(grant);
     } catch {

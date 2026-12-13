@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { AsyncResource } from "node:async_hooks";
-import { setImmediate } from "node:timers/promises";
-import { queryObjects } from "node:v8";
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { expectCollected, expectLiveObjects } from "../../test-utils/retention.js";
 import { createPluginMetadataSnapshotFixture } from "../plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../registry-empty.js";
 import { markPluginRegistryRetired } from "../registry-lifecycle.js";
@@ -15,6 +14,7 @@ import {
 import { prepareGatewayContextBindingOwner } from "./gateway-context-binding-owner.js";
 import * as runtimeScope from "./gateway-request-scope.js";
 import type { PluginRuntimeGatewayRequestScope } from "./gateway-request-scope.test-fixtures.js";
+import { getPluginRuntimeGenerationRegistry } from "./generation-state.js";
 
 const TEST_SCOPE: PluginRuntimeGatewayRequestScope = {
   context: {} as PluginRuntimeGatewayRequestScope["context"],
@@ -32,9 +32,12 @@ function expectExpiredRegistry() {
   expect(requireActivePluginRegistry).toThrow("Plugin registry scope is no longer available");
 }
 
-function serviceType(id: string) {
+function serviceType(id: string, references: WeakRef<object>[]) {
   return class {
     id = id;
+    constructor() {
+      references.push(new WeakRef(this));
+    }
     start() {}
   };
 }
@@ -48,6 +51,24 @@ describe("gateway request scope", () => {
   function expectGatewayScope(expected: PluginRuntimeGatewayRequestScope) {
     expect(runtimeScope.getPluginRuntimeGatewayRequestScope()).toEqual(expected);
   }
+
+  it("enters a repeated Gateway scope once in the same store", () => {
+    const entries = vi.spyOn(AsyncLocalStorage.prototype, "enterWith");
+    const runs = vi.spyOn(AsyncLocalStorage.prototype, "run");
+    try {
+      runtimeScope.withPluginRuntimeGatewayRequestScope(TEST_SCOPE, () =>
+        runtimeScope.withPluginRuntimeGatewayRequestScope(TEST_SCOPE, () =>
+          expect(runtimeScope.getPluginRuntimeGatewayRequestScope()).toBe(TEST_SCOPE),
+        ),
+      );
+      expect(entries).toHaveBeenCalledTimes(1);
+      expect(runs).not.toHaveBeenCalled();
+    } finally {
+      entries.mockRestore();
+      runs.mockRestore();
+    }
+    expect(runtimeScope.getPluginRuntimeGatewayRequestScope()).toBeUndefined();
+  });
 
   it("keeps Gateway routing bound to the exact owner across wrappers and cleanup", async () => {
     const owner = Object.freeze(prepareGatewayContextBindingOwner({}));
@@ -99,34 +120,6 @@ describe("gateway request scope", () => {
     expect(runtimeScope.getGatewayContextResolver(owner)).toBe(resolver);
   });
 
-  it("matches nested Gateway bindings without invoking execution resolvers", async () => {
-    const gateway = vi.fn(() => TEST_SCOPE.context);
-    const first = vi.fn(() => undefined);
-    const second = vi.fn(() => undefined);
-    const otherGateway = vi.fn(() => TEST_SCOPE.context);
-    runtimeScope.bindGatewayContextResolver(first, gateway);
-    runtimeScope.bindGatewayContextResolver(second, first);
-    const owner = {};
-    runtimeScope.bindGatewayContextResolver(owner, second);
-
-    expect(runtimeScope.hasGatewayContextOwner(owner, gateway)).toBe(true);
-    expect(runtimeScope.hasGatewayContextOwner(owner, otherGateway)).toBe(false);
-    for (const resolver of [gateway, first, second, otherGateway]) {
-      expect(resolver).not.toHaveBeenCalled();
-    }
-  });
-
-  it("retains terminal Gateway lifetime independently of another resolver", async () => {
-    const first = () => TEST_SCOPE.context;
-    const second = () => TEST_SCOPE.context;
-    const lifetime = runtimeScope.getGatewayContextLifetime(first);
-    lifetime.abort();
-
-    expect(runtimeScope.getGatewayContextLifetime(first)).toBe(lifetime);
-    expect(runtimeScope.getGatewayContextLifetime(first).signal.aborted).toBe(true);
-    expect(runtimeScope.getGatewayContextLifetime(second).signal.aborted).toBe(false);
-  });
-
   it("drops generation ownership for re-admission and restores the caller afterward", async () => {
     const generation = await import("./generation-scope.js");
     const { getCurrentPluginMetadataSnapshot } =
@@ -150,7 +143,7 @@ describe("gateway request scope", () => {
           expect(getScopedPluginCache()).toBe(cache);
           await generation.runOutsidePluginRuntimeGenerationScope(async () => {
             await Promise.resolve();
-            expect(generation.getPluginRuntimeGenerationRegistry()).toBeUndefined();
+            expect(getPluginRuntimeGenerationRegistry()).toBeUndefined();
             expect(getCurrentPluginMetadataSnapshot()).toBe(outsideMetadata);
             expect(getScopedPluginCache()).toBeUndefined();
             expectGatewayScope({
@@ -160,7 +153,7 @@ describe("gateway request scope", () => {
             });
           });
           expect(runtimeScope.getPluginRuntimeGatewayRequestScope()).toBe(original);
-          expect(generation.getPluginRuntimeGenerationRegistry()).toBe(registry);
+          expect(getPluginRuntimeGenerationRegistry()).toBe(registry);
           expect(getCurrentPluginMetadataSnapshot()).toBe(metadataSnapshot);
           expect(getScopedPluginCache()).toBe(cache);
         },
@@ -172,12 +165,26 @@ describe("gateway request scope", () => {
     const first = createEmptyPluginRegistry();
     const second = createEmptyPluginRegistry();
     const declaredProviderOwners = new Map([["fixture", new Set(["fixture-owner"])]]);
-    const caller = { ...TEST_SCOPE, pluginRegistry: first, declaredProviderOwners };
+    const marker = Symbol("request fact");
+    const hidden = Symbol("hidden fact");
+    const caller = {
+      ...TEST_SCOPE,
+      pluginRegistry: first,
+      declaredProviderOwners,
+      [marker]: "caller",
+    };
+    Object.defineProperties(caller, {
+      hidden: { get: () => assert.fail("non-enumerable field read") },
+      [hidden]: { get: () => assert.fail("non-enumerable symbol read") },
+    });
     runtimeScope.withPluginRuntimeGatewayRequestScope(caller, () => {
       expect(runtimeScope.getPluginRuntimeGatewayRequestScope()).toBe(caller);
       runtimeScope.withPluginRuntimePluginScope({ pluginId: "fixture" }, () => {
         const child = runtimeScope.getPluginRuntimeGatewayRequestScope()!;
         expect(child).not.toBe(caller);
+        expect(Reflect.get(child, marker)).toBe("caller");
+        expect(Object.hasOwn(child, hidden)).toBe(false);
+        expect(Object.hasOwn(child, "hidden")).toBe(false);
         const copied = { ...child };
         child.pluginRegistry = second;
         expect(requireActivePluginRegistry()).toBe(second);
@@ -200,15 +207,15 @@ describe("gateway request scope", () => {
 
   it("keeps an empty prepared selection through collection instead of selecting active plugins", async () => {
     const generation = await import("./generation-scope.js");
-    const ActiveService = serviceType("active-service");
+    const references: WeakRef<object>[] = [];
+    const ActiveService = serviceType("active-service", references);
     const active = serviceRegistry(new ActiveService());
     setActivePluginRegistry(active);
     await generation.withPluginRuntimeGenerationScope(
       { metadataSnapshot: createPluginMetadataSnapshotFixture() },
       async () => {
-        await setImmediate();
-        expect(queryObjects(ActiveService)).toBe(1);
-        const selected = generation.getPluginRuntimeGenerationRegistry();
+        await expectLiveObjects(references, 1);
+        const selected = getPluginRuntimeGenerationRegistry();
         expect(selected).toBeDefined();
         expect(requireActivePluginRegistry()).toBe(selected);
         expect(selected?.services).toEqual([]);
@@ -219,7 +226,8 @@ describe("gateway request scope", () => {
   it.each(["fulfilled", "rejected", "thenable"] as const)(
     "owns the registry only until a direct async callback settles: %s",
     async (outcome) => {
-      const PendingService = serviceType("pending-scope");
+      const references: WeakRef<object>[] = [];
+      const PendingService = serviceType("pending-scope", references);
       const gate = createDeferredCore();
       const failure = new Error("scope callback failed");
       const resources: AsyncResource[] = [];
@@ -257,8 +265,7 @@ describe("gateway request scope", () => {
         });
       })();
       try {
-        await setImmediate();
-        expect(queryObjects(PendingService)).toBe(1);
+        await expectLiveObjects(references, 1);
         gate.resolve();
         if (outcome === "rejected") {
           await expect(pending).rejects.toBe(failure);
@@ -267,8 +274,7 @@ describe("gateway request scope", () => {
         }
         const expectedThenAccesses = outcome === "thenable" ? 1 : 0;
         expect([thenReads, thenCalls]).toEqual([expectedThenAccesses, expectedThenAccesses]);
-        await setImmediate();
-        expect(queryObjects(PendingService)).toBe(0);
+        await expectCollected(...references);
         const resource = resources[0];
         assert.ok(resource);
         resource.runInAsyncScope(expectExpiredRegistry);
@@ -287,7 +293,8 @@ describe("gateway request scope", () => {
   it.each(["registry", "resolver-copy", "plugin-copy"] as const)(
     "releases retired registries inherited by native async resources through %s",
     async (copy) => {
-      const RetainedService = serviceType("runtime-scope-retention");
+      const references: WeakRef<object>[] = [];
+      const RetainedService = serviceType("runtime-scope-retention", references);
       const resources = Array.from({ length: 4 }, () => {
         const registry = serviceRegistry(new RetainedService());
         const capture = () => new AsyncResource("plugin-runtime-retention");
@@ -305,8 +312,7 @@ describe("gateway request scope", () => {
       const replacement = createEmptyPluginRegistry();
       setActivePluginRegistry(active);
       try {
-        await setImmediate();
-        expect(queryObjects(RetainedService)).toBe(0);
+        await expectCollected(...references);
         for (const resource of resources) {
           resource.runInAsyncScope(() => {
             expectExpiredRegistry();

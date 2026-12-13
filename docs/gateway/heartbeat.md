@@ -63,11 +63,25 @@ workspace and state directory are on different filesystems, Doctor also keeps
 the original in a private `HEARTBEAT.md.doctor-archived.*` directory beside its
 former location. Writes through an already-open file descriptor remain
 recoverable there. A file recreated after completed migration is retained and
-reported; it does not overwrite the operator-owned job.
+reported by path without reading its contents or following a symlink, even when
+it could not safely be imported. It does not block Doctor or update admission
+and does not overwrite the operator-owned job.
+
+If existing scratch differs from `HEARTBEAT.md` and was not imported from that
+file, Doctor preserves the scratch and original file, prints a notice, and
+completes the conversion. Explicitly unset scratch stays unset. The automation
+uses its existing scratch; review the retained file before copying any wanted
+instructions into the job. Repeating Doctor keeps both originals and succeeds.
+`--set` and `--file` replace the whole scratch, so include any existing text you
+want to keep. See [Monitor scratch](/gateway/heartbeat#monitor-scratch).
 
 Doctor prints this one-time note when migration completes:
 
 > Migrated heartbeats now use standard Automations delivery. Heartbeat-specific duplicate suppression and no-route skipping were removed: repeated updates can be delivered, and a missing route no longer skips the run before execution. Delivery failures follow ordinary automation handling. Review the migrated jobs' delivery settings if you relied on either behavior.
+
+When an alert includes an edge `HEARTBEAT_OK` acknowledgement, delivery removes
+the token without flattening the alert's line breaks or indentation. Paragraphs,
+lists, and fenced code blocks retain their formatting.
 
 Migrated model overrides follow the agent's existing model policy. If a heartbeat
 model is outside that policy, Doctor drops the job's model override and reports
@@ -97,6 +111,12 @@ Doctor supports the heartbeat configuration and task shapes shipped from July
 converted faithfully, Doctor retains it and reports the problem instead of
 silently discarding its scheduling or delivery settings.
 
+A bare `tasks:` line followed by ordinary checklist bullets stays unchanged in
+the monitor's scratch, including scratch imported by an earlier Doctor. It does
+not create scheduled jobs or block retirement. Incomplete task declarations still
+require repair; update admission and Doctor use the same task validation, and
+Doctor leaves an incomplete `HEARTBEAT.md` in place before importing it.
+
 <a id="defaults" />
 <a id="what-the-heartbeat-prompt-is-for" />
 <a id="per-agent-heartbeats" />
@@ -112,8 +132,15 @@ silently discarding its scheduling or delivery settings.
 
 ## First setup
 
-Explicit setup provisions one enabled **Proactive check** job for the ambient
-owner agent. It runs every 30 minutes unless the provider supplies a different
+Fresh setup creates one **Proactive check** job for the ambient owner agent and
+leaves it disabled. To turn it on, find its ID and enable it:
+
+```bash
+openclaw automations list --all
+openclaw automations enable <job-id>
+```
+
+Once enabled, it runs every 30 minutes unless the provider supplies a different
 initial cadence, uses the agent's main conversation, waits for idle execution,
 and delivers to a resolved owner DM. The job skips an explicitly empty scratch
 checklist; missing scratch still runs. Edit its schedule, prompt, model, or
@@ -133,7 +160,7 @@ openclaw automations show <job-id>
 ```
 
 ```bash
-openclaw automations edit <job-id> --message "Check the monitor scratch. Report only changes that need attention; otherwise reply NO_REPLY."
+openclaw automations edit <job-id> --message "Check for newly blocked work. Report only changes that need attention; otherwise reply NO_REPLY."
 ```
 
 ```bash
@@ -175,6 +202,10 @@ Scratch is private context attached to any automation job, stored in the shared
 state database. Keep it short and task-specific; a job's present scratch is
 included in its bounded run context.
 
+When the model saves notes with `scratch_set`, it replaces all the text in
+scratch. This can overwrite your checklist edits. Keep standing instructions in
+the automation's prompt (`--message`) so they survive scratch updates.
+
 Do not put secrets in scratch: private storage does not keep it out of the model
 prompt. See [Job scratch and quiet results](/automation/cron-jobs#job-scratch-and-quiet-results)
 for empty-checklist behavior and revision conflicts.
@@ -184,7 +215,7 @@ openclaw automations scratch <job-id>
 ```
 
 ```bash
-openclaw automations scratch <job-id> --set "Check for newly blocked work. Report only actionable changes."
+openclaw automations scratch <job-id> --set "Last check found no blocked work."
 ```
 
 ```bash
@@ -209,6 +240,9 @@ Return `NO_REPLY` when a check has no visible update. During an automation run,
 use the self-scoped `record_result` action to record a meaningful outcome without
 sending a message. `no_change` suppresses automatic delivery; execution errors
 remain failures. See [Job scratch and quiet results](/automation/cron-jobs/payloads#job-scratch-and-quiet-results).
+
+Scheduled checks can finish silently in a saved internal session too. A completed
+check that returns `NO_REPLY` does not need an extra final-answer model request.
 
 <a id="manual-wake-on-demand" />
 <a id="immediate-session-events" />

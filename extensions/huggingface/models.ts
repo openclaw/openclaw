@@ -5,12 +5,12 @@ import {
   readLiveModelCatalogStringField,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
+import { resolveDefaultModelMaxTokens } from "openclaw/plugin-sdk/provider-model-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-types";
 import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedHostname,
 } from "openclaw/plugin-sdk/ssrf-runtime";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const HUGGINGFACE_MANIFEST_CATALOG = manifest.modelCatalog.providers.huggingface;
@@ -25,7 +25,6 @@ const HUGGINGFACE_DEFAULT_COST = {
 };
 
 const HUGGINGFACE_DEFAULT_CONTEXT_WINDOW = 131072;
-const HUGGINGFACE_DEFAULT_MAX_TOKENS = 8192;
 
 type HFModelEntry = {
   id: string;
@@ -36,6 +35,7 @@ type HFModelEntry = {
   architecture?: {
     input_modalities?: string[];
   };
+  reasoning?: unknown;
   providers?: Array<{
     status?: string;
     context_length?: number;
@@ -47,11 +47,6 @@ export const HUGGINGFACE_MODEL_CATALOG: ModelDefinitionConfig[] = buildManifestM
   providerId: "huggingface",
   catalog: HUGGINGFACE_MANIFEST_CATALOG,
 }).models;
-
-function isReasoningModelHeuristic(modelId: string): boolean {
-  const lower = normalizeLowercaseStringOrEmpty(modelId);
-  return ["r1", "reason", "thinking", "grok", "qwq"].some((hint) => lower.includes(hint));
-}
 
 function displayNameFromApiEntry(entry: HFModelEntry): string {
   const fromApi = readLiveModelCatalogStringField(entry, ["name", "title", "display_name"]);
@@ -121,22 +116,25 @@ export async function discoverHuggingfaceModels(
         const providerContexts = providers
           .map((provider) => provider?.context_length)
           .filter((context): context is number => typeof context === "number" && context > 0);
+        const servedContextWindow =
+          providerContexts.length > 0 ? Math.min(...providerContexts) : undefined;
         const model: ModelDefinitionConfig = catalogById.get(id) ?? {
           id,
           name: displayNameFromApiEntry(entry),
-          reasoning: isReasoningModelHeuristic(id),
+          reasoning: entry.reasoning !== undefined && entry.reasoning !== null,
           input:
             Array.isArray(modalities) && modalities.includes("image")
               ? ["text", "image"]
               : ["text"],
           cost: HUGGINGFACE_DEFAULT_COST,
           contextWindow: HUGGINGFACE_DEFAULT_CONTEXT_WINDOW,
-          maxTokens: HUGGINGFACE_DEFAULT_MAX_TOKENS,
+          maxTokens: resolveDefaultModelMaxTokens(
+            servedContextWindow ?? HUGGINGFACE_DEFAULT_CONTEXT_WINDOW,
+          ),
         };
         models.push({
           ...model,
-          contextWindow:
-            providerContexts.length > 0 ? Math.min(...providerContexts) : model.contextWindow,
+          contextWindow: servedContextWindow ?? model.contextWindow,
           ...(providers.some((provider) => provider?.supports_tools === false)
             ? { compat: { ...model.compat, supportsTools: false } }
             : {}),

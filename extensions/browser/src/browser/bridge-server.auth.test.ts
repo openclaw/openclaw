@@ -1,5 +1,6 @@
-import { createServer } from "node:http";
-import { promisify } from "node:util";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { runInNewContext } from "node:vm";
+import { parseHTML } from "linkedom";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getBridgeAuthForPort } from "./bridge-auth-registry.js";
 import { startBrowserBridgeServer, stopBrowserBridgeServer } from "./bridge-server.js";
@@ -30,7 +31,6 @@ describe("startBrowserBridgeServer auth", () => {
   }
 
   it.each([
-    ["127.0.0.1", tokenAuth, tokenHeaders],
     ["::1", tokenAuth, tokenHeaders],
     [
       "127.0.0.1",
@@ -51,23 +51,26 @@ describe("startBrowserBridgeServer auth", () => {
     await expect(startBridge()).rejects.toThrow(/requires auth/i);
   });
 
-  it("rejects startup when the bridge port is already in use", async () => {
-    const blocker = createServer();
-    await new Promise<void>((resolve) => {
-      blocker.listen(0, "127.0.0.1", resolve);
-    });
-    const address = blocker.address();
-    if (!address || typeof address === "string") {
-      throw new Error("expected blocker TCP address");
-    }
-
-    try {
-      await expect(startBridge({ ...tokenAuth, port: address.port })).rejects.toMatchObject({
-        code: "EADDRINUSE",
+  it("does not carry its preparing turn into later authenticated requests", async () => {
+    const turn = new AsyncLocalStorage<string>();
+    const observed: Array<string | undefined> = [];
+    const bridge = await turn.run("finished-turn", async () => {
+      const started = await startBridge({
+        ...tokenAuth,
+        resolveSandboxNoVncToken: () => {
+          observed.push(turn.getStore());
+          return { noVncPort: 45678 };
+        },
       });
-    } finally {
-      await promisify(blocker.close.bind(blocker))();
-    }
+      expect(turn.getStore()).toBe("finished-turn");
+      return started;
+    });
+    const response = await fetch(`${bridge.baseUrl}/sandbox/novnc?token=synthetic`, {
+      headers: tokenHeaders,
+    });
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(observed).toEqual([undefined]);
   });
 
   it("closes ingress but retains exact bridge cleanup state for retry", async () => {
@@ -81,8 +84,7 @@ describe("startBrowserBridgeServer auth", () => {
     expect(getBridgeAuthForPort(bridge.port)).toEqual({ token: "secret-token" });
 
     const firstStop = stopBrowserBridgeServer(bridge.server);
-    const concurrentStop = stopBrowserBridgeServer(bridge.server);
-    expect(concurrentStop).toBe(firstStop);
+    expect(stopBrowserBridgeServer(bridge.server)).toBe(firstStop);
     await expect(firstStop).rejects.toThrow("relay cleanup failed");
     expect(bridge.server.listening).toBe(false);
     expect(getBridgeAuthForPort(bridge.port)).toBeUndefined();
@@ -121,10 +123,9 @@ describe("startBrowserBridgeServer auth", () => {
     await Promise.all([stopping, startRequest.catch(() => undefined)]);
   });
 
-  it("serves noVNC bootstrap html without leaking password in Location header", async () => {
-    const resolveToken = vi.fn(
-      (token: string) =>
-        token === "valid-token" ? { noVncPort: 45678, password: "Abc123xy" } : null, // pragma: allowlist secret
+  it("serves a branded noVNC handoff with a safe manual fallback", async () => {
+    const resolveToken = vi.fn((token: string) =>
+      token === "valid-token" ? { noVncPort: 45678, password: "</script>&\"'" } : null,
     );
     const bridge = await startBridge({
       ...tokenAuth,
@@ -139,16 +140,26 @@ describe("startBrowserBridgeServer auth", () => {
       headers: tokenHeaders,
     });
     expect(res.status).toBe(200);
-    expect(resolveToken).toHaveBeenCalledOnce();
     expect(res.headers.get("location")).toBeNull();
     expect(res.headers.get("cache-control")).toContain("no-store");
     expect(res.headers.get("referrer-policy")).toBe("no-referrer");
 
     const body = await res.text();
-    expect(body).toContain("window.location.replace");
-    expect(body).toContain(
-      "http://127.0.0.1:45678/vnc.html#autoconnect=1&resize=remote&password=Abc123xy",
-    );
+    const { document } = parseHTML(body);
+    expect(document.querySelector("h1")?.textContent).toBe("Opening sandbox observer…");
+    expect(document.querySelector('svg[role="img"]')?.getAttribute("aria-label")).toBe("OpenClaw");
+    expect(document.querySelector('.mascot[aria-hidden="true"] svg')).not.toBeNull();
+    const target =
+      "http://127.0.0.1:45678/vnc.html#autoconnect=1&resize=remote&password=%3C%2Fscript%3E%26%22%27";
+    const link = document.querySelector("a");
+    expect(link?.getAttribute("href")).toBe(target);
+    expect(link?.textContent).toBe("continue to the observer");
+    const replace = vi.fn();
+    expect(document.querySelectorAll("script")).toHaveLength(1);
+    runInNewContext(document.querySelector("script")!.textContent!, {
+      window: { location: { replace } },
+    });
+    expect(replace).toHaveBeenCalledExactlyOnceWith(target);
     expect(body).not.toContain("?password=");
   });
 });

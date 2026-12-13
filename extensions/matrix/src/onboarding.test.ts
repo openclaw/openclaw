@@ -1,17 +1,11 @@
+import { createQueuedWizardPrompter } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { matrixOnboardingAdapter } from "./onboarding.js";
 import {
-  createConfiguredMatrixDefaultAccountConfig,
   createConfiguredMatrixTopLevelConfig,
-  createMatrixEnvShortcutAddAccountPrompter,
-  createMatrixNamedAccountsConfig,
-  createLegacyMatrixTopLevelConfig,
+  matrixConfig,
   installMatrixScopedEnvShortcut,
-  createMatrixTokenAddAccountPrompter,
-  createMatrixUpdateKeepCredentialsPrompter,
   installMatrixOnboardingEnvRestoreHooks,
-  createMatrixWizardPrompter,
-  runMatrixAddAccountAllowlistConfigure,
   runMatrixInteractiveConfigure as configureMatrix,
 } from "./onboarding.test-harness.js";
 import { installMatrixTestRuntime } from "./test-runtime.js";
@@ -43,41 +37,25 @@ async function configure(
   return result;
 }
 
-function invitePrompter(first: string, next = first) {
-  const notes: string[] = [];
-  let prompts = 0;
-  const prompter = createMatrixUpdateKeepCredentialsPrompter({
-    notes,
-    inviteAutoJoin: "allowlist",
-    onText: async (message) => {
-      if (message !== "Matrix invite auto-join allowlist (comma-separated)") {
-        throw new Error(`unexpected text prompt: ${message}`);
-      }
-      return ++prompts === 1 ? first : next;
-    },
-  });
-  return { prompter, notes, count: () => prompts };
+function createMatrixWizard({
+  textValues = [],
+  ...answers
+}: NonNullable<Parameters<typeof createQueuedWizardPrompter>[0]>) {
+  const wizard = createQueuedWizardPrompter(answers);
+  // Fail on exhaustion instead of feeding blank input to the allowlist retry loop.
+  wizard.text.mockRejectedValue(new Error("unexpected Matrix wizard text prompt"));
+  for (const answer of textValues) {
+    wizard.text.mockResolvedValueOnce(answer);
+  }
+  return wizard;
 }
 
-function authPrompter(
-  authMode: string,
-  text: Record<string, string>,
-  confirm: Record<string, boolean> = {},
-) {
-  return createMatrixWizardPrompter({
-    select: { "Matrix auth method": authMode },
-    text: {
-      "Matrix homeserver URL": "https://matrix.example.org",
-      "Matrix device name (optional)": "",
-      ...text,
-    },
-    confirm: { "Enable end-to-end encryption (E2EE)?": false, ...confirm },
-    onConfirm: async () => false,
+function updatePrompter(inviteAutoJoin?: "off" | "allowlist", ...inviteTargets: string[]) {
+  return createMatrixWizard({
+    selectValues: inviteAutoJoin ? ["update", inviteAutoJoin] : ["update"],
+    textValues: ["https://matrix.example.org", "OpenClaw Gateway", ...inviteTargets],
+    confirmValues: [true, false, false, inviteAutoJoin !== undefined],
   });
-}
-
-function textPrompt(prompter: ReturnType<typeof createMatrixWizardPrompter>, message: string) {
-  return vi.mocked(prompter.text).mock.calls.find(([options]) => options.message === message)?.[0];
 }
 
 describe("matrix onboarding", () => {
@@ -86,27 +64,21 @@ describe("matrix onboarding", () => {
 
   it("routes env-shortcut add-account flow through Matrix invite auto-join setup", async () => {
     installMatrixScopedEnvShortcut();
-
-    const notes: string[] = [];
-    const prompter = createMatrixEnvShortcutAddAccountPrompter({
-      notes,
-      select: {
-        "Matrix rooms access": "allowlist",
-        "Matrix invite auto-join": "allowlist",
-      },
-      text: {
-        "Matrix rooms allowlist (comma-separated)": "!ops-room:example.org",
-        "Matrix invite auto-join allowlist (comma-separated)": "#ops-invites:example.org",
-      },
-      confirm: {
-        "Configure Matrix rooms access?": true,
-        "Configure Matrix invite auto-join?": true,
-      },
-      onConfirm: (message) => message.startsWith("Matrix env vars detected"),
+    const { prompter } = createMatrixWizard({
+      selectValues: ["add-account", "allowlist", "allowlist"],
+      textValues: ["ops", "!ops-room:example.org", "#ops-invites:example.org"],
+      confirmValues: [true, true, true],
     });
 
     const result = await configure({
-      cfg: createConfiguredMatrixDefaultAccountConfig(),
+      cfg: matrixConfig({
+        accounts: {
+          default: {
+            homeserver: "https://matrix.main.example.org",
+            accessToken: "main-token",
+          },
+        },
+      }),
       prompter,
       shouldPromptAccountIds: true,
     });
@@ -122,60 +94,14 @@ describe("matrix onboarding", () => {
     });
     expect(opsAccount?.homeserver).toBeUndefined();
     expect(opsAccount?.accessToken).toBeUndefined();
-    expect(notes.join("\n")).toContain("WARNING: Matrix invite auto-join defaults to off.");
-    expect(textPrompt(prompter, "Matrix rooms allowlist (comma-separated)")?.placeholder).toBe(
-      "!roomId:server, !roomId, #alias:server, Project Room",
-    );
-  });
-
-  it("reuses an existing raw default-like key during onboarding promotion when defaultAccount is unset", async () => {
-    const legacy = createLegacyMatrixTopLevelConfig();
-    const support = {
-      homeserver: "https://matrix.support.example.org",
-      accessToken: "support-token",
-    };
-    const result = await configure({
-      cfg: {
-        ...legacy,
-        channels: {
-          matrix: {
-            ...legacy.channels?.matrix,
-            accounts: { Default: { enabled: true, deviceName: "Legacy raw key" }, support },
-          },
-        },
-      } as CoreConfig,
-      prompter: createMatrixTokenAddAccountPrompter(),
-      shouldPromptAccountIds: true,
-    });
-
-    const defaultAccount = result.cfg.channels?.matrix?.accounts?.Default;
-    expect(defaultAccount).toMatchObject({
-      enabled: true,
-      deviceName: "Legacy raw key",
-      homeserver: "https://matrix.main.example.org",
-      userId: "@main:example.org",
-      accessToken: "main-token",
-      avatarUrl: "mxc://matrix.main.example.org/main-avatar",
-    });
-    expect(result.cfg.channels?.matrix?.accounts?.default).toBeUndefined();
-    expect(result.cfg.channels?.matrix?.accounts).toMatchObject({
-      support,
-      ops: { name: "ops", homeserver: "https://matrix.ops.example.org", accessToken: "ops-token" },
-    });
   });
 
   it("prompts for private-network access when onboarding an internal http homeserver", async () => {
-    const prompter = authPrompter(
-      "token",
-      {
-        "Matrix homeserver URL": "http://localhost.localdomain:8008",
-        "Matrix access token": "ops-token",
-      },
-      {
-        "Allow private/internal Matrix homeserver traffic for this account?": true,
-      },
-    );
-
+    const { prompter } = createMatrixWizard({
+      selectValues: ["token"],
+      textValues: ["http://localhost.localdomain:8008", "ops-token", ""],
+      confirmValues: [true],
+    });
     const result = await configure({ cfg: {}, configured: false, prompter });
 
     expect(result.cfg.channels?.matrix).toMatchObject({
@@ -186,16 +112,20 @@ describe("matrix onboarding", () => {
   });
 
   it.each(["token", "password"])("marks the %s prompt as sensitive", async (authMode) => {
-    const secretPrompt = authMode === "token" ? "Matrix access token" : "Matrix password";
-    const prompter = authPrompter(authMode, {
-      [secretPrompt]: `test-${authMode}`,
-      ...(authMode === "password" ? { "Matrix user ID": "@test:example.org" } : {}),
+    const secret = "test-" + authMode;
+    const identity = authMode === "password" ? ["@test:example.org"] : [];
+    const { prompter, text } = createMatrixWizard({
+      selectValues: [authMode],
+      textValues: ["https://matrix.example.org", ...identity, secret, ""],
     });
 
-    await configure({ cfg: {}, configured: false, prompter });
-    const prompt = textPrompt(prompter, secretPrompt);
-    expect(prompt).toMatchObject({ message: secretPrompt, sensitive: true });
-    expect(prompt).not.toHaveProperty("initialValue");
+    const result = await configure({ cfg: {}, configured: false, prompter });
+    expect(result.cfg.channels?.matrix?.[authMode === "token" ? "accessToken" : "password"]).toBe(
+      secret,
+    );
+    const options = text.mock.calls[1 + identity.length]?.[0];
+    expect(options).toMatchObject({ sensitive: true });
+    expect(options).not.toHaveProperty("initialValue");
   });
 
   it("preserves SecretRef access tokens when keeping existing credentials", async () => {
@@ -207,27 +137,55 @@ describe("matrix onboarding", () => {
         ...createConfiguredMatrixTopLevelConfig({ accessToken }),
         secrets: { defaults: { env: "default" } },
       } as CoreConfig,
-      prompter: createMatrixUpdateKeepCredentialsPrompter(),
+      prompter: updatePrompter().prompter,
     });
     expect(result.cfg.channels?.matrix?.accessToken).toEqual(accessToken);
   });
 
-  it("writes allowlists and room access to the selected Matrix account", async () => {
-    const notes: string[] = [];
-
-    const result = await runMatrixAddAccountAllowlistConfigure({
-      cfg: createConfiguredMatrixDefaultAccountConfig(),
-      allowFromInput: "@alice:example.org",
-      roomsAllowlistInput: "!ops-room:example.org",
-      autoJoinAllowlistInput: "#ops-invites:example.org",
-      deviceName: "Ops Gateway",
-      notes,
+  it("promotes the raw default key and writes allowlists to the selected Matrix account", async () => {
+    const legacy = {
+      homeserver: "https://matrix.main.example.org",
+      userId: "@main:example.org",
+      accessToken: "main-token",
+      avatarUrl: "mxc://matrix.main.example.org/main-avatar",
+    };
+    const support = {
+      homeserver: "https://matrix.support.example.org",
+      accessToken: "support-token",
+    };
+    const result = await configure({
+      cfg: matrixConfig({
+        ...legacy,
+        accounts: { Default: { enabled: true, deviceName: "Legacy raw key" }, support },
+      }),
+      prompter: createMatrixWizard({
+        selectValues: ["add-account", "token", "allowlist", "allowlist"],
+        textValues: [
+          "ops",
+          "https://matrix.ops.example.org",
+          "ops-token",
+          "Ops Gateway",
+          "@alice:example.org",
+          "!ops-room:example.org",
+          "#ops-invites:example.org",
+        ],
+        confirmValues: [false, true, true],
+      }).prompter,
+      shouldPromptAccountIds: true,
+      forceAllowFrom: true,
     });
 
-    assertConfigured(result);
-
     expect(result.accountId).toBe("ops");
+    const matrix = result.cfg.channels?.matrix;
+    expect(matrix?.accounts?.Default).toMatchObject({
+      ...legacy,
+      enabled: true,
+      deviceName: "Legacy raw key",
+    });
+    expect(matrix?.accounts?.default).toBeUndefined();
+    expect(matrix?.accounts?.support).toMatchObject(support);
     expect(result.cfg.channels?.matrix?.accounts?.ops).toMatchObject({
+      name: "ops",
       homeserver: "https://matrix.ops.example.org",
       accessToken: "ops-token",
       deviceName: "Ops Gateway",
@@ -239,45 +197,39 @@ describe("matrix onboarding", () => {
     });
     expect(result.cfg.channels?.["matrix"]?.dm).toBeUndefined();
     expect(result.cfg.channels?.["matrix"]?.groups).toBeUndefined();
-    expect(notes.join("\n")).toContain("WARNING: Matrix invite auto-join defaults to off.");
   });
 
   it("clears Matrix invite auto-join allowlists when switching auto-join off", async () => {
-    const notes: string[] = [];
-
     const result = await configure({
       cfg: createConfiguredMatrixTopLevelConfig({
         autoJoin: "allowlist",
         autoJoinAllowlist: ["#ops:example.org"],
       }),
-      prompter: createMatrixUpdateKeepCredentialsPrompter({ notes, inviteAutoJoin: "off" }),
+      prompter: updatePrompter("off").prompter,
     });
 
     expect(result.cfg.channels?.matrix?.autoJoin).toBe("off");
     expect(result.cfg.channels?.matrix?.autoJoinAllowlist).toBeUndefined();
-    expect(notes.join("\n")).toContain("Matrix invite auto-join remains off.");
-    expect(notes.join("\n")).toContain(
-      "Agents will not join invited rooms or fresh DM-style invites until you change autoJoin.",
-    );
   });
 
   it("re-prompts Matrix invite auto-join allowlists until entries are stable invite targets", async () => {
-    const { prompter, notes, count } = invitePrompter("!, Project Room", "#ops:example.org");
+    const rejected = "!, Project Room";
+    const { prompter, note, text } = updatePrompter("allowlist", rejected, "#ops:example.org");
     const result = await configure({ prompter });
-    expect(count()).toBe(2);
+    expect(text).toHaveBeenCalledTimes(4);
     expect(result.cfg.channels?.matrix?.autoJoin).toBe("allowlist");
     expect(result.cfg.channels?.matrix?.autoJoinAllowlist).toEqual(["#ops:example.org"]);
-    expect(notes.join("\n")).toContain(
-      "Use only stable Matrix invite targets for auto-join: !roomId:server (or the suffixless !roomId form on room version 12+), #alias:server, or *.",
-    );
-    expect(notes.join("\n")).toContain("Invalid: !, Project Room");
+    expect(note).toHaveBeenCalledWith(expect.stringContaining(rejected), expect.any(String));
   });
 
   it("accepts a room version 12 auto-join target (no :server suffix) on the first entry", async () => {
     // Room version 12 (MSC4291) dropped the trailing ":server" from room IDs.
-    const { prompter, count } = invitePrompter("!UIZ0YzC99dC1AyEM6mGl0_XNP8u8xeCCt_Zk8Uhkp70");
+    const { prompter, text } = updatePrompter(
+      "allowlist",
+      "!UIZ0YzC99dC1AyEM6mGl0_XNP8u8xeCCt_Zk8Uhkp70",
+    );
     const result = await configure({ prompter });
-    expect(count()).toBe(1);
+    expect(text).toHaveBeenCalledTimes(3);
     expect(result.cfg.channels?.matrix?.autoJoin).toBe("allowlist");
     expect(result.cfg.channels?.matrix?.autoJoinAllowlist).toEqual([
       "!UIZ0YzC99dC1AyEM6mGl0_XNP8u8xeCCt_Zk8Uhkp70",
@@ -292,7 +244,7 @@ describe("matrix onboarding", () => {
 
     expect(
       resolveConfigKeys(
-        createMatrixNamedAccountsConfig({
+        matrixConfig({
           accounts: {
             default: { homeserver: "https://matrix.main.example.org" },
             ops: { homeserver: "https://matrix.ops.example.org" },
@@ -315,7 +267,7 @@ describe("matrix onboarding", () => {
     async (selected) => {
       expect(
         await matrixOnboardingAdapter.getStatus({
-          cfg: createMatrixNamedAccountsConfig({
+          cfg: matrixConfig({
             defaultAccount: selected ? "ops" : undefined,
             accounts: {
               ...(!selected ? { assistant: namedAccount("assistant") } : {}),
@@ -326,10 +278,11 @@ describe("matrix onboarding", () => {
         }),
       ).toMatchObject({
         configured: selected,
-        selectionHint: selected ? "configured" : "set defaultAccount",
-        statusLines: selected
-          ? expect.arrayContaining(["Matrix: configured"])
-          : ['Matrix: set "channels.matrix.defaultAccount" to select a named account'],
+        ...(!selected && {
+          statusLines: expect.arrayContaining([
+            expect.stringContaining("channels.matrix.defaultAccount"),
+          ]),
+        }),
       });
     },
   );

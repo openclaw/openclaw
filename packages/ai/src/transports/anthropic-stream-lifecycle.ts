@@ -1,5 +1,5 @@
-import type { MessageCreateParamsStreaming } from "@anthropic-ai/sdk/resources/messages.js";
-import type { AssistantMessageEvent, Context, Model } from "@openclaw/llm-core";
+import type { MessageCreateParams } from "@anthropic-ai/sdk/resources/messages.js";
+import type { AssistantMessageEvent, Context, MaybePromise, Model } from "@openclaw/llm-core";
 import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
 import {
   asRecord,
@@ -11,7 +11,11 @@ import type { AnthropicOptions } from "../provider-options.js";
 import {
   usesClaudeStreamingRefusalContract,
   mapAnthropicStopReason,
+  isUnsupportedClaudeFastModeError,
+  raiseClaudeCodeVersionFloor,
+  readRequiredClaudeCodeVersion,
 } from "../providers/anthropic-model-contract.js";
+import { toAnthropicProgressUpdateText } from "../providers/anthropic-progress-update.js";
 import { applyAnthropicRefusal } from "../providers/anthropic-refusal.js";
 import {
   applyAnthropicFallbackBoundary,
@@ -35,14 +39,10 @@ import {
   type ToolArgumentPreviewSchedule,
 } from "../utils/json-parse.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
-import {
-  createCompactionCapture,
-  isAnthropicReplayRejection,
-  suppressAnthropicCompaction,
-  type AnthropicCompactionBlock,
-} from "./anthropic-compaction-replay.js";
 import { buildAnthropicRequest, prepareAnthropicRequest } from "./anthropic-messages.js";
 import { isDirectAnthropicModel, logAnthropicContextEdits } from "./anthropic-payload-policy.js";
+import { anthropicMessageEvents, assertAnthropicPrewarmable } from "./anthropic-prewarm.js";
+import { serializeAnthropicRequestBody } from "./anthropic-request-body.js";
 import { createAssistantOutput } from "./assistant-output.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
 import { parseJsonObjectPreservingUnsafeIntegers } from "./json-unsafe-integers.js";
@@ -60,25 +60,50 @@ import {
 
 type LifecycleOptions = AnthropicOptions & { authProfileId?: string };
 
+// Owner callbacks record learned facts; a failing recorder must not fail the request.
+function notifyOwner(callback: () => void): void {
+  try {
+    callback();
+  } catch {
+    // Best effort; this request already proceeds with the learned behavior.
+  }
+}
+
+type PreparedAnthropicRequest = {
+  context: Context;
+  options: LifecycleOptions | undefined;
+  isOAuthToken: boolean;
+  serverSideFallback: boolean;
+  directApiKeyBetaHeader?: string;
+  claudeCodeVersion?: string;
+  request: (
+    body: MessageCreateParams,
+    headers: Record<string, string> | undefined,
+    encodeBody: () => string | Uint8Array<ArrayBuffer>,
+  ) => Promise<{ response: Response; events: AsyncIterable<object> | Iterable<object> }>;
+  checkResponse?: (response: Response) => Promise<void>;
+};
+
+type SentAnthropicRequest = {
+  prepared: PreparedAnthropicRequest;
+  built: Awaited<ReturnType<typeof buildAnthropicRequest>>;
+  events: AsyncIterable<object> | Iterable<object>;
+  maxTokens: number;
+};
+
+/** Anthropic names a rejected item `messages.N`; only items before the newest message are history. */
+function readRejectedEarlierMessage(errorMessage: string | undefined, sentMessages: number) {
+  const index = Number(/\bmessages\.(\d+)\./u.exec(errorMessage ?? "")?.[1]);
+  return Number.isInteger(index) && index < sentMessages - 1 ? `messages.${index}` : undefined;
+}
+
 /** Entry points retain their SDK/fetch adapters; request and terminal ownership is shared. */
 export async function runAnthropicStreamLifecycle(params: {
   model: Model<"anthropic-messages">;
   stream: WritableTransportStream;
   options?: LifecycleOptions;
   profile: "provider" | "transport";
-  prepare: () => {
-    context: Context;
-    options: LifecycleOptions | undefined;
-    isOAuthToken: boolean;
-    serverSideFallback: boolean;
-    directApiKeyBetaHeader?: string;
-    claudeCodeVersion?: string;
-    request: (
-      body: MessageCreateParamsStreaming,
-      headers: Record<string, string> | undefined,
-    ) => Promise<{ response: Response; events: AsyncIterable<object> | Iterable<object> }>;
-    checkResponse?: (response: Response) => Promise<void>;
-  };
+  prepare: () => MaybePromise<PreparedAnthropicRequest>;
 }): Promise<void> {
   const { model, stream, options, profile } = params;
   const output = createAssistantOutput(model, "anthropic-messages");
@@ -86,28 +111,78 @@ export async function runAnthropicStreamLifecycle(params: {
   const refusalBuffer = usesClaudeStreamingRefusalContract(model)
     ? createDeferredEventBuffer<AssistantMessageEvent>(stream)
     : undefined;
-  let replayedCompaction: AnthropicCompactionBlock | undefined;
+  let sentMessages = 0;
   try {
-    const prepared = params.prepare();
-    const built = await buildAnthropicRequest(
-      model,
-      prepared.context,
-      prepared.options,
-      profile,
-      prepared.isOAuthToken,
-      prepared.serverSideFallback,
-      prepared.claudeCodeVersion,
-    );
-    replayedCompaction = built.replayedCompaction;
-    const { params: body, headers } = await prepareAnthropicRequest(
-      built.params,
-      model,
-      prepared.options,
-      prepared.directApiKeyBetaHeader,
-    );
-    const { response, events } = await prepared.request({ ...body, stream: true }, headers);
-    await notifyProviderHttpResponse({ options: prepared.options, response, model });
-    await prepared.checkResponse?.(response);
+    const send = async (retry: {
+      version: boolean;
+      speed: boolean;
+    }): Promise<SentAnthropicRequest> => {
+      const prepared = await params.prepare();
+      const built = await buildAnthropicRequest(
+        model,
+        prepared.context,
+        prepared.options,
+        profile,
+        prepared.isOAuthToken,
+        prepared.serverSideFallback,
+        prepared.claudeCodeVersion,
+      );
+      const {
+        params: body,
+        headers,
+        messageSources,
+      } = await prepareAnthropicRequest(
+        built.params,
+        model,
+        prepared.options,
+        prepared.directApiKeyBetaHeader,
+      );
+      const prewarm = prepared.options?.cachePrewarm === true;
+      if (prewarm) {
+        assertAnthropicPrewarmable(body);
+      }
+      const wireBody: MessageCreateParams = prewarm
+        ? { ...body, max_tokens: 0, stream: false }
+        : { ...body, stream: true };
+      sentMessages = wireBody.messages.length;
+      if (!retry.speed) {
+        delete wireBody.speed;
+      }
+      try {
+        const { response, events } = await prepared.request(wireBody, headers, () =>
+          serializeAnthropicRequestBody(wireBody, messageSources),
+        );
+        await notifyProviderHttpResponse({ options: prepared.options, response, model });
+        await prepared.checkResponse?.(response);
+        return {
+          prepared,
+          built,
+          events: prewarm ? anthropicMessageEvents(asRecord(await response.json())) : events,
+          maxTokens: wireBody.max_tokens,
+        };
+      } catch (error) {
+        // Anthropic names the Claude Code version a model needs. Adopt it and
+        // resend once instead of shipping a release for every new model.
+        const required = prepared.isOAuthToken ? readRequiredClaudeCodeVersion(error) : undefined;
+        if (retry.version && required && raiseClaudeCodeVersionFloor(required)) {
+          notifyOwner(() => prepared.options?.onClaudeCodeVersionRequired?.(required));
+          return send({ ...retry, version: false });
+        }
+        // New models are offered fast mode by default; one that lacks it answers
+        // with this 400. Resend at standard speed and let the owner stop offering it.
+        if (
+          retry.speed &&
+          wireBody.speed !== undefined &&
+          isUnsupportedClaudeFastModeError(error)
+        ) {
+          notifyOwner(() => prepared.options?.onFastModeUnsupported?.(model.id));
+          return send({ ...retry, speed: false });
+        }
+        throw error;
+      }
+    };
+    const { prepared, built, events, maxTokens } = await send({ version: true, speed: true });
+    let terminalStopReason: string | undefined;
     await (async () => {
       const reducerOptions = prepared.options ?? {};
       const isOAuthToken = prepared.isOAuthToken;
@@ -142,7 +217,6 @@ export async function runAnthropicStreamLifecycle(params: {
           block: Extract<AnthropicStreamBlock, { type: "toolCall" }>;
           contentIndex: number;
         }> = [];
-        const compactionCapture = createCompactionCapture(output, model, reducerOptions);
         // Signature deltas are opaque and only complete at content_block_stop.
         // Keep partial bytes out of output so interrupted streams cannot poison replay.
         const pendingThinkingSignatures = new Map<number, string>();
@@ -255,7 +329,7 @@ export async function runAnthropicStreamLifecycle(params: {
             const usage = asRecord(message?.usage);
             output.responseId = typeof message?.id === "string" ? message.id : undefined;
             output.responseModel = typeof message?.model === "string" ? message.model : undefined;
-            messageStartPromptUsage = applyAnthropicMessageStartUsage(output.usage, usage);
+            messageStartPromptUsage = applyAnthropicMessageStartUsage(output.usage, usage, model);
             calculateCost(costModel, output.usage);
             // Defer start until after message_start so that pre-stream SSE errors
             // (e.g. invalid thinking signatures) arrive before any non-error event
@@ -271,12 +345,6 @@ export async function runAnthropicStreamLifecycle(params: {
           if (event.type === "content_block_start") {
             const contentBlock = asOptionalObjectRecord(event.content_block);
             const index = typeof event.index === "number" ? event.index : -1;
-            if (
-              reducerOptions.anthropicServerCompaction === true &&
-              compactionCapture.begin(index, contentBlock, output.content.length)
-            ) {
-              continue;
-            }
             const fallbackBoundary = refusalBuffer
               ? readAnthropicFallbackBoundary(contentBlock)
               : null;
@@ -295,9 +363,7 @@ export async function runAnthropicStreamLifecycle(params: {
                 boundary: fallbackBoundary,
                 provider: model.provider,
               });
-              // Fallback-only iteration partials stay outside the serving-model
-              // estimate. Compaction responses are the exception: usage policy
-              // aggregates their complete billed iteration list.
+              // Fallback-only iteration partials stay outside the serving-model estimate.
               applyServingModelCost(fallbackBoundary.toModel);
               eventSink.push({ type: "start", partial: output });
               for (const [i, block] of blocks.entries()) {
@@ -379,9 +445,6 @@ export async function runAnthropicStreamLifecycle(params: {
           if (event.type === "content_block_delta") {
             const delta = asOptionalObjectRecord(event.delta);
             const eventIndex = typeof event.index === "number" ? event.index : undefined;
-            if (eventIndex !== undefined && compactionCapture.delta(eventIndex, delta)) {
-              continue;
-            }
             let index = eventIndex === undefined ? undefined : blockIndexes.get(eventIndex);
             let block = index === undefined ? undefined : blocks[index];
             if (allowReasoningContentReplay) {
@@ -492,9 +555,6 @@ export async function runAnthropicStreamLifecycle(params: {
           }
           if (event.type === "content_block_stop") {
             const eventIndex = typeof event.index === "number" ? event.index : undefined;
-            if (eventIndex !== undefined && compactionCapture.complete(eventIndex)) {
-              continue;
-            }
             const pendingSignature =
               eventIndex === undefined ? undefined : pendingThinkingSignatures.get(eventIndex);
             if (eventIndex !== undefined) {
@@ -510,7 +570,13 @@ export async function runAnthropicStreamLifecycle(params: {
             if (block.type === "thinking" && pendingSignature !== undefined) {
               block.thinkingSignature = pendingSignature;
             }
-            if (block.type === "toolCall") {
+            const update =
+              block.type === "thinking" ? toAnthropicProgressUpdateText(block) : undefined;
+            if (update) {
+              blocks[index] = update;
+              emitContentStart("text", index, update.text);
+              emitContentEnd(update, index);
+            } else if (block.type === "toolCall") {
               sealedToolCalls.push({ block, contentIndex: index });
             } else {
               emitContentEnd(block, index);
@@ -524,6 +590,7 @@ export async function runAnthropicStreamLifecycle(params: {
             const usage = asOptionalObjectRecord(event.usage);
             if (typeof delta?.stop_reason === "string" && delta.stop_reason) {
               sawStopReason = true;
+              terminalStopReason = delta.stop_reason;
               const iteration = Array.isArray(usage?.iterations)
                 ? asOptionalObjectRecord(usage.iterations.at(-1))
                 : undefined;
@@ -536,10 +603,14 @@ export async function runAnthropicStreamLifecycle(params: {
               if (delta.stop_reason === "refusal") {
                 applyAnthropicRefusal(output, delta.stop_details, model.provider);
               } else {
-                output.stopReason = mapAnthropicStopReason(delta.stop_reason);
+                // A prewarm ends at its zero-token limit by design; it is a complete reply.
+                output.stopReason =
+                  reducerOptions.cachePrewarm === true && delta.stop_reason === "max_tokens"
+                    ? "stop"
+                    : mapAnthropicStopReason(delta.stop_reason);
               }
             }
-            applyAnthropicMessageDeltaUsage(output.usage, usage, messageStartPromptUsage);
+            applyAnthropicMessageDeltaUsage(output.usage, usage, messageStartPromptUsage, model);
             if (
               sawStopReason &&
               messageStartPromptUsage &&
@@ -562,7 +633,12 @@ export async function runAnthropicStreamLifecycle(params: {
           throw new Error(output.errorMessage ?? "An unknown error occurred");
         }
         if ([...blockIndexes.values()].some((index) => blocks[index]?.type === "toolCall")) {
-          throw new Error("Provider completed stream with an incomplete tool call");
+          // An output cap that cuts a tool call is a configuration limit, not a provider defect.
+          throw new Error(
+            terminalStopReason === "max_tokens"
+              ? `Provider completed stream with an incomplete tool call: output token limit reached (max_tokens ${maxTokens}); raise the model's maxTokens`
+              : "Provider completed stream with an incomplete tool call",
+          );
         }
         // Proxies may omit message_stop, but EOF cannot complete a started response
         // without a terminal fact. Preserve their existing empty/ping-only behavior.
@@ -624,11 +700,12 @@ export async function runAnthropicStreamLifecycle(params: {
         output.content = refusalBuffer
           ? []
           : output.content.filter((block) => block.type !== "toolCall");
-        if (
-          replayedCompaction &&
-          isAnthropicReplayRejection(profile === "provider" ? error : output)
-        ) {
-          suppressAnthropicCompaction(output, model, options, replayedCompaction);
+        const rejectedEarlierItem =
+          output.stopReason === "error"
+            ? readRejectedEarlierMessage(output.errorMessage, sentMessages)
+            : undefined;
+        if (rejectedEarlierItem) {
+          output.rejectedEarlierItem = rejectedEarlierItem;
         }
       },
     });

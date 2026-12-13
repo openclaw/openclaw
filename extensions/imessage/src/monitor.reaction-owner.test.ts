@@ -1,3 +1,4 @@
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import * as runtimeConfig from "openclaw/plugin-sdk/runtime-config-snapshot";
 import * as bindings from "openclaw/plugin-sdk/session-binding-runtime";
@@ -5,8 +6,8 @@ import { peekSystemEventEntries } from "openclaw/plugin-sdk/system-event-runtime
 import { resetSystemEventsForTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, expect, it, vi } from "vitest";
 import { IMessageRpcClient, type createIMessageRpcClient } from "./client.js";
-import { monitorIMessageProvider } from "./monitor.js";
 import { createChatDbMessage } from "./monitor.last-route.test-support.js";
+import { monitorIMessageProvider } from "./monitor/monitor-provider.js";
 import { installIMessageStateRuntimeForTest } from "./test-support/runtime.js";
 
 const createClient = vi.hoisted(() => vi.fn<typeof createIMessageRpcClient>());
@@ -73,6 +74,7 @@ it("keeps a watched reaction on the runtime-bound global owner's queue", async (
   });
 
   await monitorIMessageProvider({
+    channelRuntime: createPluginRuntimeMock().channel,
     scheduler: createTestPluginServiceScheduler(),
     config: cfg,
     runtime,
