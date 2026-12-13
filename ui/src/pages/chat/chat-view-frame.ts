@@ -17,6 +17,7 @@ import type {
   ChatSelectionAnnotation,
   ChatSelectionSource,
 } from "../../lib/chat/chat-types.ts";
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { readRetiredOutboxFailureRuns } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
@@ -295,7 +296,7 @@ export function createChatViewFrame(
       if (typeof runId === "string") {
         retired.add(runId);
       }
-      laterUserInput ||= message?.role === "user" && message.display !== false;
+      laterUserInput ||= isRealUserInput(message);
     }
     return retired;
   });

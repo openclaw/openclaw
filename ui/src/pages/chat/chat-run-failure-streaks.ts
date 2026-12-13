@@ -1,17 +1,5 @@
-import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatItem } from "../../lib/chat/chat-types.ts";
-import { normalizeRoleForGrouping, resolveMessageRole } from "../../lib/chat/message-normalizer.ts";
-
-function isRealUserInput(item: ChatItem): boolean {
-  if (
-    item.kind !== "message" ||
-    normalizeRoleForGrouping(resolveMessageRole(item.message)) !== "user"
-  ) {
-    return false;
-  }
-  const provenance = asRecord(asRecord(item.message)?.provenance);
-  return provenance?.kind !== "inter_session" && provenance?.kind !== "internal_system";
-}
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 
 /** Keep the latest matching failure without changing transcript or intervening rows. */
 export function projectRunFailureStreaks(items: ChatItem[]): ChatItem[] {
@@ -24,7 +12,7 @@ export function projectRunFailureStreaks(items: ChatItem[]): ChatItem[] {
   let latestIndex = 0;
   for (let index = items.length - 1; index >= 0; index--) {
     const item = items[index]!;
-    if (isRealUserInput(item)) {
+    if (item.kind === "message" && isRealUserInput(item.message)) {
       latest = undefined;
     } else if (item.kind === "notice" && item.runError) {
       // Replay of the same terminal receipt is not another failed reply.

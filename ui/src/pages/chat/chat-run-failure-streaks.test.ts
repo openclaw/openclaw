@@ -39,6 +39,7 @@ it("keeps only the latest identical failure across internal updates and interrup
   const updates: ChatItem[] = [
     internalUpdate("inter_session"),
     internalUpdate("internal_system"),
+    message("hidden", { role: "user", content: "Hidden event", display: false }),
     message("tool", {
       role: "user",
       content: [{ type: "tool_result", content: "Interrupted" }],
