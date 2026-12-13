@@ -444,7 +444,6 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.7646ed004bed0197","source":"No connectors set up"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.622eeaec642ce68f","source":"No recent photos"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.eb2309f29d89fc88","source":"No skills available"},
-    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.1e7d46e6bf22b4da","source":"Off for this chat"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.f207bfe572fa02c8","source":"Photo"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.524d268c4901ceef","source":"Photo Library"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.7091993120f1c6ff","source":"Remove attachments to use a skill."},
