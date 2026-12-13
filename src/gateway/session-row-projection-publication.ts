@@ -372,27 +372,30 @@ export function subscribeSessionRowPublications({
           ) {
             continue;
           }
-          const worktree = rowToRecord(fact.value);
-          if (isIncognitoSessionKey(fact.value.owner_id)) {
+          const record = fact.value;
+          if (isIncognitoSessionKey(record.owner_id)) {
             const sessionKey = fact.value.owner_id;
             queueMicrotask(() =>
               emitSessionLifecycleEvent({ sessionKey, reason: "workspace", scope: "runtime" }),
             );
           }
-          for (const id of byKey.get(`key:${worktree.ownerId}`) ?? []) {
+          let worktree: ReturnType<typeof rowToRecord> | undefined;
+          for (const id of byKey.get(`key:${record.owner_id}`) ?? []) {
             const row = rows.get(id);
-            if (!row || row.storedEntry?.worktree?.id !== worktree.id) {
+            if (!row || row.storedEntry?.worktree?.id !== record.id) {
               continue;
             }
-            row.missingWorktree = undefined;
             const previous = row.retainedDatabaseFacts?.worktree?.record;
             if (
               previous &&
-              previous.removedAt === worktree.removedAt &&
-              previous.snapshotRef === worktree.snapshotRef
+              !row.missingWorktree &&
+              (previous.removedAt ?? null) === record.removed_at &&
+              (record.removed_at === null || (previous.snapshotRef ?? null) === record.snapshot_ref)
             ) {
               continue;
             }
+            row.missingWorktree = undefined;
+            worktree ??= rowToRecord(record);
             records.invalidateDatabaseFacts(
               row,
               row.retainedDatabaseFacts && {
