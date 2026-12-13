@@ -20,6 +20,7 @@ it("translates standard advertised and saved thinking levels while preserving pr
       { id: "medium", label: "Medium" },
       { id: "high", label: "High" },
       { id: "max", label: "Max" },
+      { id: "persistent", label: "persistent" },
       { id: "custom-effort", label: "Provider effort" },
     ],
   };
@@ -51,6 +52,8 @@ it("translates standard advertised and saved thinking levels while preserving pr
   expect(label("low")).toBe("Low");
   expect(label("medium")).toBe("Medium");
   expect(label("high")).toBe("High");
+  expect(t("quickSettings.model.thinkingLevels.persistent")).toBe("Persistent");
+  expect(label("persistent")).toBe("Persistent");
   expect(label("custom-effort")).toBe("Provider effort");
 
   await i18n.setLocale("fr");
@@ -59,5 +62,6 @@ it("translates standard advertised and saved thinking levels while preserving pr
   expect(input("high").checked).toBe(true);
   expect(input("high").disabled).toBe(true);
   expect(input("low")).toBeNull();
+  expect(input("persistent")).toBeNull();
   expect(onThinkingChange).toHaveBeenCalledTimes(1);
 });

@@ -17,6 +17,7 @@ const enPreferences = {
         low: "Low",
         medium: "Medium",
         high: "High",
+        persistent: "Persistent",
       },
       fastModes: {
         auto: "Auto",
