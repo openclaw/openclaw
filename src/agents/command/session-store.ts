@@ -159,7 +159,7 @@ export async function updateSessionStoreAfterAgentRun(params: {
       session: sessionKey,
     });
     if (fastModeDeclined) {
-      next.fastModeDeclined = fastModeDeclined;
+      next._fastModeDeclined = fastModeDeclined;
     }
   }
   const hasUsage = hasNonzeroUsage(usage);

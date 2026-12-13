@@ -56,7 +56,7 @@ export function applyCronRunUsage(
     session: prepared.runSessionKey,
   });
   if (fastModeDeclined) {
-    prepared.cronSession.sessionEntry.fastModeDeclined = fastModeDeclined;
+    prepared.cronSession.sessionEntry._fastModeDeclined = fastModeDeclined;
   }
   const usage = resolveCronRunUsage(runs);
   // Finalization already committed context after compaction. Only replace billing

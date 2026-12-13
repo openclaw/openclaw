@@ -95,7 +95,7 @@ test.for([
           updatedAt: 1,
           markedUnreadAt: 1,
           fastMode: patch.fastMode !== true,
-          fastModeDeclined,
+          _fastModeDeclined: fastModeDeclined,
           agentStatus: { note: "Synthetic status", expiresAt: Date.now() + 60_000 },
           skillsSnapshot,
           sessionDiffBaseline: baseline(key, "before"),
@@ -209,7 +209,7 @@ test.for([
         expect(committed?.agentStatus).toBeUndefined();
         expect(committed?.fastMode).toBe(patch.fastMode === null ? undefined : true);
         // Choosing a speed is the retry after a declined Fast; other field patches keep it.
-        expect(committed?.fastModeDeclined).toEqual(
+        expect(committed?._fastModeDeclined).toEqual(
           patch.fastMode === undefined ? fastModeDeclined : undefined,
         );
         expect(committed?.lifecycleRevision).toBe(stale && index === 1 ? "after" : "before");
