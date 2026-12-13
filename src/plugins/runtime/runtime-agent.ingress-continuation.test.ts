@@ -41,7 +41,6 @@ describe("plugin runtime ingress admission", () => {
     assert(parent);
     const work = new AsyncWorkScope();
     const toolCall = createDeferred();
-    // A realtime bridge opened by the request delivers its tool call after the request returned.
     const consult = parent.run(() =>
       work.run(() =>
         withPluginRuntimePluginScope({ pluginId: "google-meet" }, async () => {

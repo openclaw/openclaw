@@ -98,7 +98,6 @@ describe("ordinary session agent turns", () => {
     const { cron, storePath } = await service();
     await cron.start();
     const { snapshot } = createTestCronOperatorSource("agent:main:main").source;
-    // The receiver, not the outgoing manager, is the already-recorded execution principal.
     const job = await cron.add(jobInput({ enabled: true, sessionTarget: "isolated" }), {
       createdActor: { type: "human", source: "profile", id: alice },
       operatorSource: {
@@ -121,7 +120,6 @@ describe("ordinary session agent turns", () => {
     expect(saved?.pendingOwnerProfileId).toBeUndefined();
     expect(saved?.operatorSource).toEqual(job.operatorSource);
     expect(saved?.ownerTransferPending).toBeUndefined();
-    // Old transfer-aware readers see a hold instead of using a former owner’s session account.
     const oldWire = stripJobRuntimeFields({ ...job, useTransferredOwnerAccount: true });
     expect(oldWire.ownerTransferPending).toBe(true);
     expect(decodeStoredCronJobConfig(oldWire).ownerTransferPending).toBeUndefined();
@@ -158,14 +156,12 @@ describe("ordinary session agent turns", () => {
           enabled: false,
         });
       }
-      // An ordinary edit carries no operator source and keeps the hold.
       await cron.update(job.id, { name: "Still awaiting reauthorization" });
       await cron.run(job.id, "force");
       expect(run).not.toHaveBeenCalled();
       expect(
         (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
       ).toMatchObject({ ownerTransferPending: true });
-      // A kept or retained source (a timing edit that is not a fresh capture) keeps the hold.
       const { source } = createTestCronOperatorSource("agent:main:main");
       await cron.update(job.id, { description: "Timing-only edit" }, { operatorSource: source });
       await cron.run(job.id, "force");
@@ -173,7 +169,6 @@ describe("ordinary session agent turns", () => {
       expect(
         (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
       ).toMatchObject({ ownerTransferPending: true });
-      // The reauthorizing enable captures a fresh operator source and releases the job.
       await cron.update(
         job.id,
         { enabled: true },
@@ -539,7 +534,6 @@ describe("unstarted scheduled admission", () => {
           payload: { kind: "agentTurn", message: "Do not replay started work" },
         }),
       );
-      // A trigger's first occurrence is due at the save, so read it before startup can run it.
       const dueAt = cron.getJob(job.id)!.state.nextRunAtMs!;
       await cron.start();
       await tick(dueAt);

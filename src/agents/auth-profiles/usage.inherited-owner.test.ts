@@ -210,7 +210,6 @@ describe("inherited auth-profile usage persistence", () => {
       rateLimitReset: { model: "checked", at: until },
     };
     const usageStats = { [PRIMARY_ID]: { ...cooldown, ...history }, [BACKUP_ID]: cooldown };
-    // The persisted SecretRef contains no bearer; the Gateway snapshot materializes it for the request.
     const token = {
       type: "token",
       provider: "openai",
@@ -341,7 +340,6 @@ describe("inherited auth-profile usage persistence", () => {
       lastGood: { ...shared.lastGood, xai: missingId },
       usageStats: { ...shared.usageStats, [missingId]: { lastUsed: 2 } },
     };
-    // Seed the canonical DB as an older writer would, bypassing this version's filters.
     writePersistedAuthProfileStoreRaw({ version: 1, profiles: contaminated.profiles });
     writePersistedAuthProfileStateRaw({
       version: 1,

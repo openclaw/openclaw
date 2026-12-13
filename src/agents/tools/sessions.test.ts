@@ -39,8 +39,6 @@ const inProcessCreationMock = vi.fn(
 );
 type A2AFlow = typeof import("./sessions-send-tool.a2a.js").runSessionsSendA2AFlow;
 const runSessionsSendA2AFlow = vi.hoisted(() => vi.fn<A2AFlow>());
-// Default false mirrors running outside a gateway process; the trusted-creation
-// regression test flips it on and restores it.
 let inProcessGatewayContextAvailable = false;
 
 vi.mock("../../gateway/call.js", async (importOriginal) => {

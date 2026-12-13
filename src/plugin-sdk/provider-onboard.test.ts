@@ -88,7 +88,6 @@ it("writes catalog model rows to config without their catalog family", () => {
   );
   const { family: _family, ...authored } = row;
   expect(written.models?.providers?.["family-host"]?.models).toEqual([authored]);
-  // Strict config validation rejects the catalog-only field the onboarding write omits.
   const models = structuredClone(written.models);
   expect(validateConfigObjectRaw({ models }).ok).toBe(true);
   models!.providers!["family-host"]!.models[0]!.family = "moonshot";

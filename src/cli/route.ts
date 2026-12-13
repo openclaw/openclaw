@@ -33,7 +33,6 @@ function parseRepeatedFlagValues(argv: string[], name: string): string[] | null 
     if (arg === name) {
       const next = args[i + 1];
       if (next === undefined || !isValueToken(next)) {
-        // Invalid fast-path shapes fall back to Commander so its normal errors and help text win.
         return null;
       }
       values.push(next);
@@ -99,7 +98,6 @@ function parseSinglePositional(
   return positionals[0] ?? null;
 }
 
-/** Parse `openclaw health` flags for the route-first status family. */
 function parseHealthRouteArgs(argv: string[]) {
   const positionals = getRoutedCommandPositionals(argv, {
     commandPath: ["health"],
@@ -120,7 +118,6 @@ function parseHealthRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw status` flags without registering the full command tree. */
 function parseStatusRouteArgs(argv: string[]) {
   const values = parseRoutedValueFlags(argv, {
     commandPath: ["status"],
@@ -146,7 +143,6 @@ function parseStatusRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw gateway status` RPC-only flags accepted by the fast route. */
 function parseGatewayStatusRouteArgs(argv: string[]) {
   const values = parseRoutedValueFlags(argv, {
     commandPath: ["gateway", "status"],
@@ -163,7 +159,6 @@ function parseGatewayStatusRouteArgs(argv: string[]) {
   if (!values) {
     return null;
   }
-  // SSH probe options need the full command because they resolve host aliases and identity files.
   if (
     values.get("--ssh") !== undefined ||
     values.get("--ssh-identity") !== undefined ||
@@ -186,7 +181,6 @@ function parseGatewayStatusRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse machine-readable `openclaw gateway health` calls for route-first execution. */
 function parseGatewayHealthRouteArgs(argv: string[]) {
   if (!hasFlag(argv, "--json")) {
     return null;
@@ -232,7 +226,6 @@ function parseGatewayHealthRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw sessions` filters for JSON/list route execution. */
 function parseSessionsRouteArgs(argv: string[]) {
   const values = parseRoutedValueFlags(argv, {
     commandPath: ["sessions"],
@@ -252,7 +245,6 @@ function parseSessionsRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw agents list` display switches for route-first execution. */
 function parseAgentsListRouteArgs(argv: string[]) {
   const matches = [["agents", "list"], ["agents"]].some(
     (commandPath) =>
@@ -270,7 +262,6 @@ function parseAgentsListRouteArgs(argv: string[]) {
     : null;
 }
 
-/** Parse `openclaw config get <path>` while preserving root option handling. */
 function parseConfigGetRouteArgs(argv: string[]) {
   const path = parseSinglePositional(argv, {
     commandPath: ["config", "get"],
@@ -285,7 +276,6 @@ function parseConfigGetRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw config unset <path>` and its mutation guard flags. */
 function parseConfigUnsetRouteArgs(argv: string[]) {
   const path = parseSinglePositional(argv, {
     commandPath: ["config", "unset"],
@@ -304,7 +294,6 @@ function parseConfigUnsetRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw models list` filters for the lightweight model catalog route. */
 function parseModelsListRouteArgs(argv: string[]) {
   const values = parseRoutedValueFlags(argv, {
     commandPath: ["models", "list"],
@@ -323,7 +312,6 @@ function parseModelsListRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse both parent aliases and `openclaw models status` through one status owner. */
 function parseModelsStatusRouteArgs(argv: string[]) {
   const rootValues = parseRoutedValueFlags(argv, {
     commandPath: ["models"],
@@ -376,7 +364,6 @@ function parseModelsStatusRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw channels list` display flags for the route-first list path. */
 function parseChannelsListRouteArgs(argv: string[]) {
   const positionals = getRoutedCommandPositionals(argv, {
     commandPath: ["channels", "list"],
@@ -391,7 +378,6 @@ function parseChannelsListRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw channels status` probe flags without full CLI registration. */
 function parseChannelsStatusRouteArgs(argv: string[]) {
   const values = parseRoutedValueFlags(argv, {
     commandPath: ["channels", "status"],
@@ -409,7 +395,6 @@ function parseChannelsStatusRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw plugins list` flags for the metadata-only inventory path. */
 function parsePluginsListRouteArgs(argv: string[]) {
   const positionals = getRoutedCommandPositionals(argv, {
     commandPath: ["plugins", "list"],
@@ -507,7 +492,6 @@ const routedCommandDefinitions = {
   }),
 };
 
-/** Bind validated arguments before startup; defer command imports and execution until afterward. */
 function findRoutedCommand(path: string[], argv: string[]): (() => Promise<void>) | null {
   for (const entry of cliCommandCatalog) {
     if (!entry.route || !matchesCommandPath(path, entry.commandPath, { exact: entry.exact })) {
@@ -574,7 +558,6 @@ export async function tryRouteCli(
   }
   const logLevel = resolveRoutedCliLogLevel(argv);
   if (logLevel === null) {
-    // Let Commander own the existing user-facing --log-level validation errors.
     return false;
   }
   if (logLevel) {

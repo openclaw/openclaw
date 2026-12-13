@@ -46,7 +46,7 @@ if args.extra_packs < 0:
 if not re.fullmatch(r"[1-9][0-9]*[kmg]?", args.window_memory):
     parser.error("window-memory must be a positive Git memory size")
 root = args.directory.resolve()
-root.mkdir()  # Refuse to overwrite an existing fixture.
+root.mkdir()
 env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
            GIT_TERMINAL_PROMPT="0",
            GIT_CONFIG_PARAMETERS="'gc.auto=0' 'maintenance.auto=false'")
@@ -171,7 +171,6 @@ operation("blame", linked, "blame", "-L", "1,10", "HEAD", "--", "history.txt")
 operation("log", linked, "log", "-p", "--format=%H", "--", "history.txt")
 operation("log-repeat", linked, "log", "-p", "--format=%H", "--", "history.txt")
 
-# Copy the production streaming command; the only candidate change is delta search.
 pipeline = ('git -C "$1" pack-objects --stdin-packs --stdout --threads=1 "$2" "$3" | '
             'git -C "$1" index-pack --stdin --threads=1 --promisor')
 
@@ -216,7 +215,6 @@ for shape, seed in [("similar", clone), ("unrelated", unrelated)]:
                       "before": before, "after": after, **metrics})
                 shutil.rmtree(target)
 
-# Separate safety proof: a real linked checkout reads while its source packs retire.
 target = root / "reader-proof"
 shutil.copytree(clone, target)
 shutil.rmtree(target / ".git/worktrees")
@@ -280,7 +278,6 @@ def prove_native_repack():
     shutil.rmtree(target / ".git/worktrees")
     linked = root / "native-linked"
     git(target, "worktree", "add", "--detach", str(linked), "HEAD")
-    # Keep one remote promise missing, so the offline repack cannot mask a fetch.
     (source / "future.txt").write_text("synthetic unhydrated future\n")
     git(source, "add", "future.txt")
     git(source, "commit", "-qm", "future promise")

@@ -59,7 +59,6 @@ export function createProviderRegistrars(state: PluginRegistryState) {
       }),
     );
     invalidateProviderRegistryIndex(registry.providers);
-    // Reserve catalog ownership without duplicating the discovery-owned model row builders.
     if (normalizedProvider.catalog || normalizedProvider.staticCatalog) {
       registerModelCatalogProvider(record, {
         provider: normalizedProvider.id,

@@ -113,7 +113,6 @@ it("keeps card chrome through import recovery and retains the current resolved r
       />
     </>
   ));
-  onTestFinished(root.unmount);
   flush();
   await vi.waitFor(() => expect(load).toHaveBeenCalled());
   await waitForSolid(() =>

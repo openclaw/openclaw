@@ -26,7 +26,6 @@ export type ProviderPromptCachePrefix = {
 const MAX_MESSAGE_FINGERPRINTS = 512;
 const MAX_MESSAGE_FIELD_FINGERPRINTS = 32;
 const WIRE_PREFIX_BYTES = 4096;
-// Only protocol field names may survive the worker; extension keys can contain private data.
 const MESSAGE_FIELDS = new Set([
   "role",
   "content",

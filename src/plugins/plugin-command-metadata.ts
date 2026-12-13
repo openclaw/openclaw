@@ -17,7 +17,6 @@ export function pluginCommandSupportsChannel(
   );
 }
 
-/** Projects the safe provider-native metadata shared by catalog and runtime surfaces. */
 export function projectPluginCommandNativeMetadata(
   command: OpenClawPluginCommandDefinition,
   provider?: string,

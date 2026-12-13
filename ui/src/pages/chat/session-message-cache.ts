@@ -329,6 +329,7 @@ export function createChatWidgetLayout() {
 
 type CachedChatSessionSnapshot = {
   snapshot: ChatSessionSnapshot;
+  messageItemsWeight: number;
   weight: number;
 };
 
@@ -489,6 +490,7 @@ export function appendChatMessageToCache(
   }
   setSessionCacheValue(cache, cacheKey, {
     snapshot,
+    messageItemsWeight: existing.messageItemsWeight + messageWeight,
     weight,
   });
   trimChatSessionSnapshotCache(cache, cacheKey);
@@ -592,6 +594,7 @@ export function cacheChatSessionSnapshot(
   const rowDisplay = projectChatRowDisplay(snapshot);
   const bounded = boundChatSessionSnapshot(
     rowDisplay === snapshot.rowDisplay ? snapshot : { ...snapshot, rowDisplay },
+    existing,
   );
   if (!bounded) {
     deleteChatSnapshot(cache, cacheKey, "cache-eviction");
@@ -609,17 +612,25 @@ export function readChatSessionSnapshot(
   return getSessionCacheValue(cache, resolveChatSnapshotKey(host, target))?.snapshot ?? null;
 }
 
-function boundChatSessionSnapshot(incoming: ChatSessionSnapshot): CachedChatSessionSnapshot | null {
+function boundChatSessionSnapshot(
+  incoming: ChatSessionSnapshot,
+  existing?: CachedChatSessionSnapshot,
+): CachedChatSessionSnapshot | null {
   let snapshot = incoming;
-  let messageWeights: number[] = [];
-  for (const message of snapshot.messages) {
-    const weight = serializedArrayItemWeight(message);
-    if (weight === null) {
-      return null;
+  const retained = existing?.snapshot.messages === snapshot.messages ? existing : undefined;
+  let retainedMessageWeight = retained?.messageItemsWeight ?? 0;
+  let messageWeights: number[] | undefined;
+  if (!retained) {
+    messageWeights = [];
+    for (const message of snapshot.messages) {
+      const weight = serializedArrayItemWeight(message);
+      if (weight === null) {
+        return null;
+      }
+      messageWeights.push(weight);
+      retainedMessageWeight += weight;
     }
-    messageWeights.push(weight);
   }
-  let retainedMessageWeight = messageWeights.reduce((sum, weight) => sum + weight, 0);
   // Every trim before the row display window shares one envelope; measure it once,
   // not once per dropped message group.
   const trimmedPagination = trimmedChatHistoryPagination(snapshot.pagination);
@@ -640,7 +651,9 @@ function boundChatSessionSnapshot(incoming: ChatSessionSnapshot): CachedChatSess
     const weight =
       envelope.weight === null
         ? null
-        : envelope.weight + retainedMessageWeight + Math.max(0, messageWeights.length - start - 1);
+        : envelope.weight +
+          retainedMessageWeight +
+          Math.max(0, snapshot.messages.length - start - 1);
     if (weight !== null && weight <= MAX_CACHED_CHAT_SNAPSHOT_WEIGHT) {
       return {
         snapshot:
@@ -653,6 +666,7 @@ function boundChatSessionSnapshot(incoming: ChatSessionSnapshot): CachedChatSess
                   ? { messages: snapshot.messages.slice(start), pagination: { ...pagination } }
                   : {}),
               },
+        messageItemsWeight: retainedMessageWeight,
         weight,
       };
     }
@@ -663,12 +677,20 @@ function boundChatSessionSnapshot(incoming: ChatSessionSnapshot): CachedChatSess
       const order = chatHistoryTrimOrder(snapshot.messages);
       if (order) {
         snapshot = { ...incoming, messages: Array.from(order, (i) => incoming.messages[i]) };
-        messageWeights = Array.from(order, (index) => messageWeights[index]!);
+        const weights = messageWeights;
+        if (weights) {
+          messageWeights = Array.from(order, (index) => weights[index]!);
+        }
       }
     }
     const boundarySeq = readSessionMessageSequence(snapshot.messages[start]);
     do {
-      retainedMessageWeight -= messageWeights[start] ?? 0;
+      const droppedWeight =
+        messageWeights?.[start] ?? serializedArrayItemWeight(snapshot.messages[start]);
+      if (droppedWeight === null) {
+        return null;
+      }
+      retainedMessageWeight -= droppedWeight;
       start += 1;
       if (boundarySeq === null) {
         break;
@@ -730,7 +752,7 @@ function trimChatSessionSnapshotCache(cache: ChatMessageCache, updatedKey: strin
   for (const [key, cached] of [...cache].toReversed()) {
     const snapshot = boundChatThumbnails(cached.snapshot, budget);
     if (snapshot !== cached.snapshot) {
-      const bounded = boundChatSessionSnapshot(snapshot);
+      const bounded = boundChatSessionSnapshot(snapshot, cached);
       if (bounded) {
         cache.set(key, bounded);
         if (key !== updatedKey) {

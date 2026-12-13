@@ -8,8 +8,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// Mirrors the channels/agents list regressions (#190257): the sync display resolver
-// emitted DEP_PLUGIN_SDK whenever a stored profile needed its auth store display path.
 describe("models auth overview deprecation warnings", () => {
   it("emits no DEP_PLUGIN_SDK warning for stored profiles", async () => {
     vi.stubEnv("OPENCLAW_STATE_DIR", makePluginLoaderTempDir());
@@ -17,7 +15,6 @@ describe("models auth overview deprecation warnings", () => {
     const onWarning = (warning: Error & { code?: string }) =>
       emitted.push({ code: warning.code, message: warning.message });
     const emitWarning = vi.spyOn(process, "emitWarning");
-    // Deprecations are process-wide deduped; reset the budget so this path is observable.
     (globalThis as unknown as Record<symbol, Set<string>>)[
       Symbol.for("openclaw.pluginSdkDeprecations")
     ]?.clear();

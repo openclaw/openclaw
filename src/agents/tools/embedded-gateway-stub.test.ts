@@ -83,7 +83,6 @@ function history<T = Record<string, unknown>>(params: Record<string, unknown>) {
   return request<T>("chat.history", { sessionKey: "agent:main:main", ...params });
 }
 
-// The prepared resolver owns readiness; the stub retains its host binding.
 const projection = { ensureMaterialized: async () => {} } as SessionRowProjection;
 let unbindProjection: () => void;
 beforeEach(() => {

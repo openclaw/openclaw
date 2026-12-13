@@ -20,7 +20,6 @@ import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 import { isSessionEntryDiskBudgetEvictable } from "./store-maintenance.js";
 import type { SessionEntry } from "./types.js";
 
-/** Every transcript generation retained by one canonical logical-session record. */
 export function collectSessionStateIdsForEntry(entry: SessionEntry): string[] {
   const sessionIds: string[] = [];
   const add = (sessionId: string | undefined) => {
@@ -42,7 +41,6 @@ export function collectSessionStateIdsForEntry(entry: SessionEntry): string[] {
   return uniqueStrings(sessionIds);
 }
 
-/** Retained logical owners protect generations absent from their entry references. */
 function addRetainedWindowSessionReferences(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionIds: Set<string>,
@@ -51,8 +49,6 @@ function addRetainedWindowSessionReferences(
   diskBudget?: { preserveRecentMs?: number | null },
 ): void {
   const db = getSessionKysely(database.db);
-  // Explicit reset/delete excludes its target owner. Automatic deletion rechecks
-  // window ownership inside the commit after archive materialization has awaited.
   let query = db
     .selectFrom("session_windows")
     .innerJoin("session_nodes", "session_nodes.session_key", "session_windows.session_key")
@@ -77,8 +73,6 @@ function addRetainedWindowSessionReferences(
     if (excludedSessionKeys.has(row.session_key)) {
       continue;
     }
-    // Only the physical-budget owner may reclaim cap-created history. Node references
-    // (including the current generation) remain protected until its final entry tier.
     if (
       diskBudget &&
       row.pinned_at === null &&
@@ -95,7 +89,6 @@ function addRetainedWindowSessionReferences(
   }
 }
 
-/** Reference rows shared by reclamation and deterministic window rehoming. */
 function* readSessionNodeReferences(
   database: Pick<OpenClawAgentDatabase, "db">,
   excludedSessionKeys: ReadonlySet<string>,
@@ -104,7 +97,6 @@ function* readSessionNodeReferences(
 ): Generator<{ sessionKey: string; sessionId: string }> {
   const db = getSessionKysely(database.db);
   const postgres = isPostgresSqlConnection(database.db);
-  // Only push down keys unchanged by Node/SQLite text conversion; retain exact membership below.
   const excludedKeys = [...excludedSessionKeys].filter(
     (key) => toUSVString(key) === key && !key.includes("\0") && !/[\uFFFE\uFFFF]/u.test(key),
   );
@@ -116,9 +108,6 @@ function* readSessionNodeReferences(
     .$if(excludedKeys.length > 0, (builder) =>
       builder.where("session_key", "not in", sqliteStringSet(excludedKeys)),
     );
-  // Narrow all target IDs together. Optional/malformed references stay eligible
-  // for the projection or raw fallback, including escaped and duplicate keys.
-  // Bulk plans scan once instead of comparing each surviving row with every candidate.
   if (
     candidateSessionIds?.length &&
     candidateSessionIds.length <= 16 &&
@@ -142,8 +131,6 @@ function* readSessionNodeReferences(
   const referenceQuery = db
     .with(
       (cte) => cte("projected_nodes").materialized(),
-      // Deletion validates optional references against the stored timestamp. Plain
-      // rows protect only their raw current ID; exceptional rows use the parser.
       () =>
         query.select((eb) =>
           sessionReferenceProjection(ordered ? eb.ref("updated_at") : undefined),
@@ -166,7 +153,6 @@ function* readSessionNodeReferences(
       ),
     )
     .$if(ordered, (builder) => builder.orderBy("session_key", "asc"));
-  // PostgreSQL uses the canonical entry parser; the native JSON projection is SQLite-specific.
   const rows = iterateSqliteQuerySync(
     database.db,
     postgres
@@ -200,7 +186,6 @@ function* readSessionNodeReferences(
   }
 }
 
-/** First surviving logical owner in SQLite's canonical key order for each generation. */
 export function readSessionReferenceOwners(
   database: Pick<OpenClawAgentDatabase, "db">,
   excludedSessionKeys: ReadonlySet<string>,
@@ -227,7 +212,6 @@ export function readSessionReferenceOwners(
   return owners;
 }
 
-/** Session ids protected by live node state. */
 export function readReferencedSessionIds(
   database: Pick<OpenClawAgentDatabase, "db">,
   excludedSessionKeys: ReadonlySet<string> = new Set(),
@@ -260,8 +244,6 @@ export function readReferencedSessionIds(
     : sessionIds;
 }
 
-// Projects references after a lifecycle mutation so reset/delete can archive
-// before removing entry rows while still preserving shared session ids.
 export function readReferencedSessionIdsAfterTargetMutation(
   database: OpenClawAgentDatabase,
   target: { canonicalKey: string; storeKeys: string[] },
@@ -273,7 +255,6 @@ export function readReferencedSessionIdsAfterTargetMutation(
   return readReferencedSessionIds(database, removedKeys, candidateSessionIds);
 }
 
-/** Ids of every persisted generation owned by the given logical session keys. */
 export function readSessionGenerationIdsForKeys(
   database: Pick<OpenClawAgentDatabase, "db">,
   keys: Iterable<string>,
@@ -293,8 +274,6 @@ export function readSessionGenerationIdsForKeys(
   ).rows.map((row) => row.session_id);
 }
 
-// Projected deletes must preserve raw session_nodes.current_session_id references for
-// remaining rows whose entry_json cannot be parsed into a SessionEntry.
 export function collectProjectedReferencedSessionIds(params: {
   database: Pick<OpenClawAgentDatabase, "db">;
   excludedSessionKeys: Iterable<string>;

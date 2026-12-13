@@ -58,7 +58,6 @@ describe(`${engine} pending-final transport receipt safety`, () => {
         deliver,
       });
 
-  // Native fixture inspection is admitted; mutations and recovery stay worker-owned.
   const sessionEntry = (scope: Parameters<typeof loadSessionEntry>[0]) =>
     withEngineStoreAdmission(() => loadSessionEntry(scope));
   const receipt = (scope: Parameters<typeof loadSessionEntry>[0]) =>

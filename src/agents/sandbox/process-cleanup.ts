@@ -15,7 +15,6 @@ export function prepareSandboxProcessCleanup(
   );
 }
 
-/** Only termination retains cleanup custody; interrupts still require current execution authority. */
 export function createSandboxProcessCleanup(
   runShellCommand: SandboxBackendHandle["runShellCommand"],
   env: Record<string, string>,

@@ -584,7 +584,7 @@ type PrometheusExporterHealthUpdate = {
 };
 type TrustedExporterDiagnosticsBridge = Pick<
   NonNullable<OpenClawPluginServiceContext["internalDiagnostics"]>,
-  "emit" | "collectOutboundHttpBodyMetrics"
+  "emit" | "collectOutboundHttpBodyMetrics" | "readTurnObjectCensus"
 > & {
   reportExporterHealth?: (update: PrometheusExporterHealthUpdate) => void;
 };
@@ -598,6 +598,7 @@ export function createDiagnosticsPrometheusExporter() {
   });
   let subscriptions: Array<(() => void) | undefined> = [];
   let internalDiagnostics: TrustedExporterDiagnosticsBridge | undefined;
+  let readTurnObjectCensus: TrustedExporterDiagnosticsBridge["readTurnObjectCensus"];
   let outboundHttp:
     | ReturnType<NonNullable<TrustedExporterDiagnosticsBridge["collectOutboundHttpBodyMetrics"]>>
     | undefined;
@@ -626,6 +627,7 @@ export function createDiagnosticsPrometheusExporter() {
       logger = ctx.logger;
       reserveMainGcHistograms(store);
       const enabled = isDiagnosticsEnabled(ctx.config);
+      readTurnObjectCensus = enabled ? ctx.internalDiagnostics?.readTurnObjectCensus : undefined;
       outboundHttp = enabled
         ? ctx.internalDiagnostics?.collectOutboundHttpBodyMetrics?.()
         : undefined;
@@ -710,6 +712,7 @@ export function createDiagnosticsPrometheusExporter() {
       });
       internalDiagnostics = undefined;
       outboundHttp = undefined;
+      readTurnObjectCensus = undefined;
       store.reset();
       logger = undefined;
     },
@@ -717,6 +720,47 @@ export function createDiagnosticsPrometheusExporter() {
 
   return {
     handler: createMetricsHandler(store, () => {
+      for (const {
+        kind,
+        harness,
+        trigger,
+        outcome,
+        created,
+        finalized,
+        live,
+        liveSettled,
+      } of readTurnObjectCensus?.() ?? []) {
+        const labels = {
+          kind,
+          trigger,
+          ...(harness ? { harness } : {}),
+          ...(outcome ? { outcome } : {}),
+        };
+        store.gauge(
+          "openclaw_turn_objects_created",
+          "Turn objects registered in this process.",
+          labels,
+          created,
+        );
+        store.gauge(
+          "openclaw_turn_objects_finalized",
+          "Registered turn objects reported collected by the JavaScript runtime.",
+          labels,
+          finalized,
+        );
+        store.gauge(
+          "openclaw_turn_objects_live",
+          "Registered turn objects awaiting finalization.",
+          labels,
+          live,
+        );
+        store.gauge(
+          "openclaw_turn_objects_live_settled",
+          "Registered turn objects awaiting finalization more than ten minutes after settlement.",
+          labels,
+          liveSettled,
+        );
+      }
       for (const row of outboundHttp?.read() ?? []) {
         const labels = { family: row.family };
         store.counterValue(

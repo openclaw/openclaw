@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -109,8 +108,6 @@ it.for(["unrelated", "same session"] as const)(
       const started = writer.start();
       producer = writer.outcome;
       await withinTest(started, signal);
-      // Both the retained native incarnation and freshly read A facts are valid while B's
-      // publication remains pending. A is not waiting for its own generation to settle.
       nativeClaim.assertCurrent();
       if (writerTarget === "unrelated") {
         initial.assertCurrent();

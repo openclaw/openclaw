@@ -34,15 +34,8 @@ export function isLiveCredentialKind(kind: string): kind is LiveCredentialKind {
   }
 }
 
-// The real Origin gate URL-parses the serialized origin and matches allowedOrigins
-// exactly; neither that gate nor the config string array imposes a length bound.
-// ASCII DNS labels keep the 4.2KiB header well below Node's 16KiB upgrade limit,
-// while authPolicy.browserOrigin.origin exceeds the durable codec's 4096 bound.
-// Owner credentials bypass role modelPolicy, so its 257-deny boundary cannot
-// exercise token/password live admission honestly.
 const LIVE_ONLY_ORIGIN = `https://${Array.from({ length: 66 }, () => "a".repeat(63)).join(".")}.example.test`;
 
-/** Real handshake facts whose accepted input cannot serialize a recovery source. */
 export async function prepareLiveCredentialProducer(
   kind: LiveCredentialKind,
   fixture: AdmissionFixture,
@@ -63,8 +56,6 @@ export async function prepareLiveCredentialProducer(
       next.gateway.auth.trustedProxy.allowUsers.push(proxyUser);
       next.gateway.auth.identityScopes[proxyUser] = [...WRITER];
     }
-    // Valid live policy beyond the codec's 256-wildcard bound. None of the
-    // denied providers is the fixture's actual provider.
     next.gateway.roles.definitions.operator.modelPolicy = {
       deny: Array.from({ length: 257 }, (_, index) => `unrelated-${index}/*`),
     };
@@ -106,8 +97,6 @@ export async function prepareLiveCredentialProducer(
     proxyUser,
   });
   if (kind === "live-device-revoked" || kind === "live-device-key-changed") {
-    // This incidental token is not used for proxy authentication. Its real
-    // owner makes the revokedAt guard independently exercisable.
     assert(
       await ensureDeviceToken({
         deviceId: c.identity.deviceId,
@@ -179,8 +168,6 @@ export async function prepareLiveCredentialProducer(
             device.publicKey = replacementKey;
             return { value: original, persist: true };
           });
-          // Keep the actual row/id, role approval and token intact: only the
-          // independently generated key differs from the source's handshake.
           expect(await loadPairedDevicePairingStoreRecordReadOnly(c.identity.deviceId)).toEqual({
             ...before,
             publicKey: replacementKey,

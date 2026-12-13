@@ -85,7 +85,6 @@ export const SERVICE_AUDIT_CODES = {
   gatewayEnvDrift: "gateway-env-drift",
 } as const;
 
-/** Returns whether audit issues require migrating a daemon to a stable Node runtime. */
 export function needsNodeRuntimeMigration(issues: ServiceConfigIssue[]): boolean {
   return issues.some(
     (issue) =>
@@ -217,7 +216,6 @@ function auditInlineServiceEnvironment(
   kind: "managed" | "proxy",
   expectedManagedServiceEnvKeys?: Iterable<string>,
 ) {
-  // Reinstall can migrate the managed base, but never rewrites operator drop-ins.
   const managed = kind === "managed";
   const inlineKeys = managed
     ? collectInlineManagedServiceEnvKeys(
@@ -341,7 +339,6 @@ function auditGatewayServicePath(
   }
 }
 
-/** The invoking CLI selects recovery advice for its installation. */
 export function checkTokenDrift(params: {
   serviceToken: string | undefined;
   configToken: string | undefined;
@@ -361,7 +358,6 @@ export function checkTokenDrift(params: {
   return null;
 }
 
-/** Compare recorded managed snapshots without changing supervisor precedence. */
 export function checkManagedServiceEnvDrift(params: {
   command: GatewayServiceCommand;
   durableEnvironment: Record<string, string | undefined> | undefined;

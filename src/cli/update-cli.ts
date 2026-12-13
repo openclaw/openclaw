@@ -68,7 +68,6 @@ function requiredUpdateLeafString(opts: Record<string, unknown>, key: string): s
   return value;
 }
 
-// Leaves opt into dry-run explicitly; unsupported leaves reject it before owner work.
 function createUpdateLeafAction(
   action: (opts: Record<string, unknown>, command: Command) => Promise<void>,
   options: { supportsDryRun?: boolean } = {},

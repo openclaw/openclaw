@@ -20,7 +20,6 @@ import type {
   SessionMutationAuthorization,
 } from "./types.js";
 
-/** Admitted Archive Undo issuer; checked again before each Archive drain and response. */
 export type ArchiveUndoCaller = {
   profileId: string;
   connId: string;

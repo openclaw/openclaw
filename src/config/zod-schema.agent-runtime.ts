@@ -38,7 +38,6 @@ const AgentTtsConfigSchema = TtsConfigSchema.unwrap()
 
 export const AgentContextLimitsSchema = z
   .strictObject({
-    /** Default max chars returned by memory_get before truncation metadata/notice (default: 12000). */
     memoryGetMaxChars: z.number().int().min(1).max(250_000).optional(),
   })
   .optional();
@@ -50,11 +49,8 @@ const AgentSkillsLimitsSchema = z
   .optional();
 
 const ToolPolicyBaseSchema = z.strictObject({
-  /** Exact tool names allowed in this policy scope. */
   allow: z.array(z.string()).optional(),
-  /** Additional allowlist entries merged into the inherited policy. */
   alsoAllow: z.array(z.string()).optional(),
-  /** Exact tool names denied after allow expansion; deny wins. */
   deny: z.array(z.string()).optional(),
 });
 
@@ -163,33 +159,17 @@ const ToolsWebSearchSchema = z
 
 const ToolsWebFetchSchema = z
   .strictObject({
-    /** Enable web fetch tool (default: true). */
     enabled: z.boolean().optional(),
-    /** Web fetch fallback provider id. */
     provider: z.string().optional(),
     maxChars: z.number().int().positive().optional(),
-    /** Hard cap for maxChars (tool or config), defaults to 20000. */
     maxCharsCap: z.number().int().positive().optional(),
-    /** Max download size before truncation, defaults to 750000 bytes. */
     maxResponseBytes: z.number().int().positive().optional(),
     timeoutSeconds: z.number().int().positive().optional(),
     cacheTtlMinutes: z.number().nonnegative().optional(),
-    /** Maximum number of redirects to follow (default: 3). */
     maxRedirects: z.number().int().nonnegative().optional(),
-    /** Override User-Agent header for fetch requests. */
     userAgent: z.string().optional(),
-    // Values are registered sensitive so exposed config redacts them. Names are
-    // validated at request time rather than here, because a fail-closed config
-    // error over one header typo would disable the whole surface.
-    /**
-     * Extra request headers sent with direct web_fetch requests. Every value is
-     * treated as sensitive in exposed config. Entries a request cannot carry are
-     * dropped with a warning at request time.
-     */
     headers: z.record(z.string(), z.string().register(sensitive)).optional(),
-    /** Use Readability to extract main content (default: true). */
     readability: z.boolean().optional(),
-    /** Route web_fetch through a trusted HTTP(S) env proxy and let the proxy resolve DNS. Enable only when that proxy enforces outbound policy. */
     useTrustedEnvProxy: z.boolean().optional(),
     ssrfPolicy: SsrFPolicyConfigSchema.optional(),
   })
@@ -218,7 +198,6 @@ const ExecModeSchema = z.enum(["deny", "allowlist", "ask", "auto", "full"]);
 
 const ToolPolicyWithProfileSchema = ToolPolicyBaseSchema.extend({
   profile: ToolProfileSchema,
-  /** Exec ceiling for turns on this provider/model; it can tighten, never loosen. */
   exec: z.strictObject({ mode: ExecModeSchema.optional() }).optional(),
 }).superRefine(
   createAllowAlsoAllowConflictValidator(
@@ -226,24 +205,14 @@ const ToolPolicyWithProfileSchema = ToolPolicyBaseSchema.extend({
   ),
 );
 
-// Provider docking: allowlists keyed by provider id (no schema updates when adding providers).
 export const ElevatedAllowFromSchema = z
   .record(z.string(), z.array(z.union([z.string(), z.number()])))
   .optional();
 
 const ToolExecApplyPatchSchema = z
   .strictObject({
-    /** Enable apply_patch for OpenAI models (default: true; set false to disable). */
     enabled: z.boolean().optional(),
-    /**
-     * Restrict apply_patch paths to the workspace directory.
-     * Default: false on the host; explicit containment and required roots still apply.
-     */
     workspaceOnly: z.boolean().optional(),
-    /**
-     * Optional allowlist of model ids that can use apply_patch.
-     * Accepts either raw ids (e.g. "gpt-5.4") or full ids (e.g. "openai/gpt-5.4").
-     */
     allowModels: z.array(z.string()).optional(),
   })
   .optional();
@@ -256,64 +225,31 @@ const ToolExecSafeBinProfileSchema = z.strictObject({
 });
 
 const ToolExecBaseShape = {
-  /** Exec host routing (default: auto). */
   host: z.enum(["auto", "sandbox", "gateway", "node"]).optional(),
-  /** Normalized exec policy mode. Prefer this over raw security/ask knobs. */
   mode: ExecModeSchema.optional(),
-  /** Legacy exec security mode retained when no canonical mode can preserve policy. */
   security: z.enum(["deny", "allowlist", "full"]).optional(),
-  /** Legacy exec ask mode retained when no canonical mode can preserve policy. */
   ask: z.enum(["off", "on-miss", "always"]).optional(),
-  /** Default node binding for exec.host=node (node id/name). */
   node: z.string().optional(),
-  /** Directories to prepend to PATH when running exec (gateway/sandbox). */
   pathPrepend: z.array(z.string()).optional(),
-  /** Safe stdin-only binaries that can run without allowlist entries. */
   safeBins: z.array(z.string()).optional(),
-  /**
-   * Require explicit approval for interpreter inline-eval forms (`python -c`, `node -e`, etc.).
-   * Prevents silent allowlist reuse and allow-always persistence for those forms.
-   */
   strictInlineEval: z.boolean().optional(),
-  /** Render parser-derived command highlights in exec approval prompts (default: false). */
   commandHighlighting: z.boolean().optional(),
-  /**
-   * Default lifetime, in days, stamped onto standing grants minted by
-   * allow-always on automation approvals. Unset means grants live until
-   * revoked or the owning job changes. Terms freeze at mint; changing this
-   * affects only future grants.
-   */
   grantExpiryDays: z.number().int().min(1).max(3650).optional(),
-  /** Extra explicit directories trusted for safeBins path checks (never derived from PATH). */
   safeBinTrustedDirs: z.array(z.string()).optional(),
   safeBinProfiles: z.record(z.string(), ToolExecSafeBinProfileSchema).optional(),
-  /** Model-backed reviewer used by tools.exec.mode=auto before falling back to human approval. */
   reviewer: z
     .strictObject({
-      /** Optional reviewer model override (provider/model or agent model config). */
       model: AgentModelSchema.optional(),
       thinking: z.enum(["minimal", "low", "medium", "high", "xhigh", "max"]).optional(),
-      /** Optional Fast processing for supported provider requests. */
       fastMode: z.boolean().optional(),
-      /** Reviewer timeout in milliseconds (default: 30000). */
       timeoutMs: z.number().int().positive().optional(),
     })
     .optional(),
-  /** Default time (ms) before an exec command auto-backgrounds. */
   backgroundMs: z.number().int().positive().optional(),
-  // The documented global setting and per-agent override share one strict contract.
-  /** Emit a running notice (ms) when approval-backed exec runs long (default: 10000, 0 = off). */
   approvalRunningNoticeMs: z.number().int().nonnegative().optional(),
-  /** Default timeout (seconds) before auto-killing exec commands. */
   timeoutSeconds: z.number().int().positive().optional(),
-  /** How long to keep finished sessions in memory (ms). */
   cleanupMs: z.number().int().positive().optional(),
-  /** Emit a system event and heartbeat when a backgrounded exec exits. */
   notifyOnExit: z.boolean().optional(),
-  /**
-   * Also wake the session when a backgrounded exec succeeds with no output.
-   * Default true, so every exit of a wake-armed command reports back.
-   */
   notifyOnExitEmptySuccess: z.boolean().optional(),
   applyPatch: ToolExecApplyPatchSchema,
 } as const;
@@ -339,17 +275,12 @@ const ToolExecSchema = z
 
 const ToolFsSchema = z
   .strictObject({
-    /**
-     * Restrict filesystem tools (read/write/edit/apply_patch) to the agent workspace directory.
-     * Default: false (unrestricted, matches legacy behavior).
-     */
     workspaceOnly: z.boolean().optional(),
   })
   .optional();
 
 const ToolLoopDetectionSchema = z
   .strictObject({
-    /** Enable the tool repeat guard (default: true). */
     enabled: z.boolean().optional(),
   })
   .optional();
@@ -367,17 +298,11 @@ const ToolSearchSchema = z
   .union([
     z.boolean(),
     z.strictObject({
-      /** Enable compact search/call cataloging for large tool sets. */
       enabled: z.boolean().optional(),
-      /** Exposed model surface. "tools" exposes structured search/describe/call tools; "directory" keeps a bounded directory plus selected schemas visible while deferring the rest behind search/describe/call. */
       mode: z.enum(["tools", "directory"]).optional(),
-      /** Presentation only: omitted includes all eligible tools; [] includes none. */
       include: z.array(ToolSearchSelectorSchema).optional(),
-      /** Matching tools remain directly visible. Exclusion wins over inclusion. */
       exclude: z.array(ToolSearchSelectorSchema).optional(),
-      /** Default search result count when the model omits a limit. Runtime clamps to maxSearchLimit. */
       searchDefaultLimit: z.number().int().positive().optional(),
-      /** Maximum search result count. Runtime clamps to 1..50. */
       maxSearchLimit: z.number().int().positive().optional(),
     }),
   ])
@@ -388,27 +313,16 @@ const CodeModeSchema = z
     z.boolean(),
     z.literal("auto"),
     z.strictObject({
-      /** Explicit object-form activation. Omitted stays off; "auto" engages catalog-preferred models. A completely absent global codeMode setting defaults separately to auto. */
       enabled: z.union([z.boolean(), z.literal("auto")]).optional(),
-      /** Executor. Node is the default; QuickJS provides a separate WASM guest. */
       executor: z.enum(["node", "quickjs"]).optional(),
-      /** Model-facing mode. Only "only" is supported: expose exec/wait and hide normal tools. */
       mode: z.literal("only").optional(),
-      /** Wall-clock limit in milliseconds for one exec or wait call. */
       timeoutMs: z.number().int().positive().optional(),
-      /** QuickJS guest heap limit or best-effort Node worker V8 heap budget in bytes; excludes external buffers and process RSS. */
       memoryLimitBytes: z.number().int().positive().optional(),
-      /** Maximum serialized output bytes. */
       maxOutputBytes: z.number().int().positive().optional(),
-      /** Maximum serialized snapshot bytes. */
       maxSnapshotBytes: z.number().int().positive().optional(),
-      /** Maximum concurrent nested tool calls. */
       maxPendingToolCalls: z.number().int().positive().optional(),
-      /** Retention for suspended snapshots. */
       snapshotTtlSeconds: z.number().int().positive().optional(),
-      /** Default search result count for catalog.search. */
       searchDefaultLimit: z.number().int().positive().optional(),
-      /** Maximum search result count for catalog.search. */
       maxSearchLimit: z.number().int().positive().optional(),
     }),
   ])
@@ -418,16 +332,11 @@ const SwarmSchema = z
   .union([
     z.boolean(),
     z.strictObject({
-      /** Enable collector-mode subagents and agents_wait. Default: true. */
       enabled: z.boolean().optional(),
-      /** Maximum concurrently running collector children per swarm group. */
       maxConcurrent: z.number().int().positive().optional(),
-      /** Maximum live collector children per swarm group. */
       maxChildrenPerGroup: z.number().int().positive().optional(),
-      /** Maximum lifetime collector spawns per swarm group. */
       maxTotalPerGroup: z.number().int().positive().optional(),
       waitTimeoutSecondsMax: z.number().int().positive().optional(),
-      /** Default child agent id when sessions_spawn omits agentId. */
       defaultAgentId: z.string().optional(),
     }),
   ])
@@ -481,12 +390,9 @@ export const AgentSandboxSchema = z
   .optional();
 
 const CommonToolPolicyFields = {
-  /** Base tool profile applied before allow/deny lists. */
   profile: ToolProfileSchema,
   ...ToolPolicyBaseSchema.shape,
-  /** Optional tool policy overrides keyed by provider id or "provider/model". */
   byProvider: z.record(z.string(), ToolPolicyWithProfileSchema).optional(),
-  /** Per-sender tool policy overrides keyed by sender identity. */
   toolsBySender: ToolPolicyBySenderSchema,
 };
 
@@ -494,16 +400,13 @@ const NestedToolPolicySchema = z.strictObject({ tools: ToolPolicySchema }).optio
 
 const ElevatedToolsSchema = z
   .strictObject({
-    /** Enable or disable elevated mode (default: true). */
     enabled: z.boolean().optional(),
-    /** Approved senders for /elevated (per-provider allowlists). */
     allowFrom: ElevatedAllowFromSchema,
   })
   .optional();
 
 const OpenClawToolConfigSchema = z
   .strictObject({
-    /** Standing delegated administration grant; false requires exact human approval. */
     autoApproveChanges: z.boolean().optional(),
   })
   .optional();
@@ -512,17 +415,12 @@ const MessageToolConfigSchema = z
   .strictObject({
     crossContext: z
       .strictObject({
-        /** Allow sends to other channels within the same provider (default: true). */
         allowWithinProvider: z.boolean().optional(),
-        /** Allow sends across different providers (default: true). */
         allowAcrossProviders: z.boolean().optional(),
         marker: z
           .strictObject({
-            /** Enable origin markers for cross-context sends (default: true). */
             enabled: z.boolean().optional(),
-            /** Text prefix template, supports {channel}. */
             prefix: z.string().optional(),
-            /** Text suffix template, supports {channel}. */
             suffix: z.string().optional(),
           })
           .optional(),
@@ -530,13 +428,11 @@ const MessageToolConfigSchema = z
       .optional(),
     actions: z
       .strictObject({
-        /** Message action names exposed and accepted by the message tool. */
         allow: z.array(z.string()).optional(),
       })
       .optional(),
     broadcast: z
       .strictObject({
-        /** Enable broadcast action (default: true). */
         enabled: z.boolean().optional(),
       })
       .optional(),
@@ -546,23 +442,16 @@ const MessageToolConfigSchema = z
 const AgentToolsSchema = z
   .strictObject({
     ...CommonToolPolicyFields,
-    /** Per-agent code mode override; merges over the top-level tools.codeMode config. */
     codeMode: CodeModeSchema,
-    /** Per-agent swarm override; merges over the top-level tools.swarm config. */
     swarm: SwarmSchema,
-    /** Per-agent elevated exec gate (can only further restrict global tools.elevated). */
     elevated: ElevatedToolsSchema,
     exec: ToolExecSchema,
     openclaw: OpenClawToolConfigSchema,
-    /** Complete per-agent GitHub CLI identity and Git author override. */
     github: AgentGitHubToolIdentitySchema,
-    /** Filesystem tool path guards. */
     fs: ToolFsSchema,
     loopDetection: ToolLoopDetectionSchema,
-    /** Explicit outbound destinations; does not grant session reads or bypass global/sandbox policy. */
     agentToAgent: z
       .strictObject({
-        /** Agent ids or * globs for sessions_send. Omitted inherits visibility; [] denies cross-agent sends. */
         send: z.array(z.string()).optional(),
       })
       .optional(),
@@ -602,15 +491,11 @@ const GatewayToolPolicyNameSchema = z
   .refine((value) => !value.toLowerCase().startsWith("group:"), "Tool groups are not permitted");
 
 const GatewayToolPolicySchema = z.strictObject({
-  /** Required ceiling on model-visible Gateway tools. Empty means no tools. */
   allow: z.array(GatewayToolPolicyNameSchema),
-  /** Action-bearing tools require an explicit list, including tools with a default action. */
   actions: z.record(GatewayToolPolicyNameSchema, z.array(GatewayToolPolicyNameSchema)).optional(),
   automations: z
     .strictObject({
-      /** Model calls keep ordinary caller scope, even in administrator-started turns. */
       scope: z.literal("caller").optional(),
-      /** Restricts model calls; direct human automation administration is unchanged. */
       allowCommandJobs: z.boolean().optional(),
     })
     .optional(),
@@ -621,56 +506,31 @@ const ToolsObjectSchema = z
     ...CommonToolPolicyFields,
     gatewayPolicy: GatewayToolPolicySchema.optional(),
     web: ToolsWebSchema,
-    /** Managed local GitHub CLI identity and Git author; never overrides Git transport. */
     github: GitHubToolIdentitySchema,
     media: ToolsMediaSchema,
     links: ToolsLinksSchema,
-    /**
-     * Session tool visibility controls which sessions can be targeted by session tools
-     * (sessions_list, sessions_history, sessions_search, sessions_send, session_status).
-     *
-     * Default: "all" (all sessions on the Gateway, with cross-agent access scoped by agentToAgent).
-     */
     sessions: z
       .strictObject({
-        /**
-         * - "self": only the current session
-         * - "tree": current session + sessions spawned by this session
-         * - "agent": any session belonging to the current agent id (can include other users)
-         * - "all": any session (default; cross-agent access is governed by tools.agentToAgent)
-         */
         visibility: z.enum(["self", "tree", "agent", "all"]).optional(),
-        /** Allow sessions_send to target thread/topic sessions (default: false). */
         allowThreadTargets: z.boolean().optional(),
       })
       .optional(),
     loopDetection: ToolLoopDetectionSchema,
-    /** Compact large OpenClaw, MCP, and client tool catalogs behind search/call tools. */
     toolSearch: ToolSearchSchema,
-    /** Global Code Mode defaults and limits; agent/model settings can override activation. */
     codeMode: CodeModeSchema,
-    /** Collector-mode subagents and wait controls. */
     swarm: SwarmSchema,
     message: MessageToolConfigSchema,
     agentToAgent: z
       .strictObject({
-        /** Default: true. False blocks ordinary cross-agent session tool access; requester-owned native subagent and ACP child sessions remain reachable under tree/all visibility. */
         enabled: z.boolean().optional(),
-        /**
-         * Agent ids or `*` glob patterns; the requesting and target agent must both match.
-         * Omitted or empty counts as unset: every agent pair is allowed by default; blank entries deny.
-         */
         allow: z.array(z.string()).optional(),
       })
       .optional(),
-    /** Elevated exec permissions for the host machine. */
     elevated: ElevatedToolsSchema,
     exec: ToolExecSchema,
     openclaw: OpenClawToolConfigSchema,
     fs: ToolFsSchema,
-    /** Sub-agent tool policy defaults (deny wins; progress_card is always denied). */
     subagents: NestedToolPolicySchema,
-    /** Sandbox tool policy defaults (deny wins). */
     sandbox: NestedToolPolicySchema,
     sessions_spawn: z
       .strictObject({
@@ -685,7 +545,6 @@ const ToolsObjectSchema = z
           .optional(),
       })
       .optional(),
-    /** Unified progress_card status tool for parent sessions; enabled by default. False opts out. */
     updatePlan: z.boolean().optional(),
   })
   .superRefine(
@@ -694,6 +553,5 @@ const ToolsObjectSchema = z
     ),
   );
 
-// Keep the root config declaration pointing at this schema instead of inlining its entire shape.
 export type OptionalToolsSchema = z.ZodOptional<typeof ToolsObjectSchema>;
 export const ToolsSchema: OptionalToolsSchema = ToolsObjectSchema.optional();

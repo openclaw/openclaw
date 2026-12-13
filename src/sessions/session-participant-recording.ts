@@ -24,7 +24,6 @@ function participantSessionKey(target: ParticipantRecordingTarget): string {
   return JSON.stringify([agentId, sessionKey]);
 }
 
-/** Join accepted input before snapshotting its credit, outside any store/lifecycle hold. */
 export async function waitForSessionParticipantRecording(
   target: ParticipantRecordingTarget,
 ): Promise<void> {
@@ -32,11 +31,9 @@ export async function waitForSessionParticipantRecording(
   if (pending.length === 0) {
     return;
   }
-  // Same-key work in another custom store may also be joined; no writes are redirected.
   await Promise.allSettled(pending);
 }
 
-/** Defers participant history persistence so it can never delay or abort an admitted turn. */
 export function recordSessionParticipantBestEffort(params: {
   identity: SessionParticipantIdentity;
   agentId: string;
