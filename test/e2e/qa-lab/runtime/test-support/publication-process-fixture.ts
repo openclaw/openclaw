@@ -133,6 +133,7 @@ export async function publicationProcessFixture(root: string, repository: string
             assert.equal(update.force, false);
             assert.match(update.name, /^refs\/heads\//);
             await git(["update-ref", update.name, update.afterOid, update.beforeOid]);
+            await fs.appendFile(refUpdates, "updated\n");
             value = { data: { updateRefs: { clientMutationId: input.clientMutationId } } };
           } else {
             value = {
