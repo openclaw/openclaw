@@ -69,6 +69,25 @@ describe("terminal resolution for a tool-use stop without a tool call", () => {
     expect(second.result.sourceReplyDeliveryState).toBe("missing");
   });
 
+  it("reports a blank normal stop after an optional empty tool-use retry as incomplete_turn", async () => {
+    const firstInput = makeTerminalInput({
+      ...toolUseStopWithoutCall(textAssistant("", { stopReason: "toolUse", content: [] })),
+      runParams: { terminalReplyExpectation: "optional" },
+    });
+    expect(await resolveEmbeddedRunTerminal(firstInput)).toEqual({ action: "retry" });
+
+    const blankRetryInput = makeTerminalInput({
+      ...toolUseStopWithoutCall(textAssistant("", { stopReason: "stop", content: [] })),
+      runParams: { terminalReplyExpectation: "optional" },
+      retryState: firstInput.retryState,
+    });
+    const second = await resolveEmbeddedRunTerminal(blankRetryInput);
+    expectComplete(second);
+    expect(second.result.meta.error).toMatchObject({ kind: "incomplete_turn" });
+    expect(second.result.meta.stopReason).toBe("error");
+    expect(second.result.sourceReplyDeliveryState).toBe("missing");
+  });
+
   it("succeeds when an optional empty tool-use stop recovers on retry and keeps NO_REPLY silent", async () => {
     const retryInput = makeTerminalInput({
       ...toolUseStopWithoutCall(textAssistant("", { stopReason: "toolUse", content: [] })),
