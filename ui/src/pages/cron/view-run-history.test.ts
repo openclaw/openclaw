@@ -203,12 +203,17 @@ describe("cron view run history", () => {
         summary: "Authorization: Reconnect the calendar account.",
         error: "Authorization: Reconnect the calendar account.",
       },
+      {
+        status: "error",
+        summary: "Calendar unavailable. [Reconnect the calendar](https://example.com/reconnect)",
+        error: "Calendar unavailable. [Reconnect the calendar](https://example.com/reconnect)",
+      },
       { summary: delivery, deliveryStatus: "unknown", deliveryError: delivery },
       { status: "error", summary: "Partial metrics.", error: "Upstream timed out." },
       { status: "error", error: "Token expired." },
     ];
     const container = await renderView({
-      runs: runs.map((entry, index) => createRun({ ts: 9 - index, ...entry })),
+      runs: runs.map((entry, index) => createRun({ ts: 10 - index, ...entry })),
     });
     const [
       dup,
@@ -217,6 +222,7 @@ describe("cron view run history", () => {
       spacedRow,
       authDistinct,
       authMatching,
+      linkMatching,
       deliveryRow,
       distinct,
       standalone,
@@ -254,6 +260,17 @@ describe("cron view run history", () => {
         undefined,
       ]),
     );
+    expect(fields(linkMatching)).toEqual([
+      undefined,
+      "Calendar unavailable. [Reconnect the calendar](https://example.com/reconnect)",
+      undefined,
+    ]);
+    linkMatching?.querySelector<HTMLButtonElement>(".cron-run-entry__header")?.click();
+    await vi.waitFor(() => {
+      const link = linkMatching?.querySelector<HTMLAnchorElement>(".cron-run-entry__summary a");
+      expect(link?.getAttribute("href")).toBe("https://example.com/reconnect");
+      expect(link?.textContent).toBe("Reconnect the calendar");
+    });
     expect(entryText(deliveryRow, "facts")).toContain("Unknown");
     expect(entryText(deliveryRow, "delivery-error")).toBe(`Delivery: ${delivery}`);
     expect(fields(distinct)).toEqual(["Partial metrics.", "Upstream timed out.", undefined]);

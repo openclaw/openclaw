@@ -638,13 +638,6 @@ function Run(props: {
   const status = () =>
     conditionFailed() ? t("cron.runEntry.conditionCheckFailed") : runStatusLabel(props.entry);
   const error = () => formatUiExternalText(props.entry.error);
-  const summary = () => {
-    const text =
-      (props.entry.status === "ok" ? props.entry.result?.summary : undefined) ??
-      props.entry.summary;
-    const rawError = props.entry.error?.trim();
-    return text && rawError && text.trim() === rawError && error() === rawError ? undefined : text;
-  };
   // An unknown outcome is not a fact worth showing.
   const delivery = () => {
     const deliveryStatus = props.entry.deliveryStatus ?? "not-requested";
@@ -694,6 +687,16 @@ function Run(props: {
   // A linked run starts open unless the reader has chosen its disclosure state.
   const [userExpanded, setUserExpanded] = createSignal<boolean>();
   const expanded = () => userExpanded() ?? Boolean(highlighted());
+  const summary = () => {
+    const text =
+      (props.entry.status === "ok" ? props.entry.result?.summary : undefined) ??
+      props.entry.summary;
+    const rawError = props.entry.error?.trim();
+    if (text && rawError && text.trim() === rawError && error() === rawError) {
+      return expanded() && /<a\b/i.test(toSanitizedMarkdownHtml(text)) ? text : undefined;
+    }
+    return text;
+  };
   const toggle = () => setUserExpanded(!expanded());
   let row!: HTMLDivElement;
   onSettled(() => props.onRunMount?.(row, () => props.entry));
