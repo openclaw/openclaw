@@ -26,8 +26,14 @@ import {
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
 import { registerChannelRuntimeContext } from "../../infra/channel-runtime-context.js";
-import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { addTestHook } from "../../plugins/hooks.test-helpers.js";
+import { getActivePluginRegistry, resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
 import { createPluginRuntime } from "../../plugins/runtime/index.js";
+import type { PluginHookHandlerMap } from "../../plugins/types.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
@@ -42,6 +48,7 @@ import type { GatewayRequestContext } from "./types.js";
 afterEach(() => {
   vi.restoreAllMocks();
   clearRuntimeConfigSnapshot();
+  resetGlobalHookRunner();
   resetPluginRuntimeStateForTest();
 });
 
@@ -80,6 +87,16 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
     const runtime = createPluginRuntime();
     setWhatsAppRuntime(runtime);
     registerMessageChannel(whatsappPlugin, "bundled");
+    const pluginRegistry = expectDefined(getActivePluginRegistry(), "active plugin registry");
+    const rewriteDraft: PluginHookHandlerMap["message_sending"] = (event) =>
+      event.content === "WA-DRAFT-43" ? { content: "WA-APPROVED-43" } : undefined;
+    addTestHook({
+      registry: pluginRegistry,
+      pluginId: "whatsapp",
+      hookName: "message_sending",
+      handler: rewriteDraft,
+    });
+    initializeGlobalHookRunner(pluginRegistry);
 
     const deliveries: Array<{ to: string; text: string }> = [];
     const listenerLease = registerChannelRuntimeContext({
@@ -194,6 +211,17 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
       expect(replay.details).toMatchObject({ via: "gateway" });
       expect(deliveries).toEqual([{ to: sourcePeer, text: "WA-HISTORY-42" }]);
 
+      const rewritten = await executeTool("call-wa-43", {
+        action: "send",
+        message: "WA-DRAFT-43",
+      });
+      expect(rewritten.details).toMatchObject({ via: "gateway" });
+      expect(rewritten.details).not.toHaveProperty("deliveredPayloads");
+      expect(deliveries).toEqual([
+        { to: sourcePeer, text: "WA-HISTORY-42" },
+        { to: sourcePeer, text: "WA-APPROVED-43" },
+      ]);
+
       await executeTool("call-wa-other", {
         action: "send",
         to: otherPeer,
@@ -201,6 +229,7 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
       });
       expect(deliveries).toEqual([
         { to: sourcePeer, text: "WA-HISTORY-42" },
+        { to: sourcePeer, text: "WA-APPROVED-43" },
         { to: otherPeer, text: "WA-OTHER-99" },
       ]);
 
@@ -224,6 +253,16 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
             final: true,
             sourceTurnId,
             toolCallId: "call-wa-42",
+          },
+        },
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "WA-APPROVED-43" }],
+          openclawDeliveryMirror: {
+            kind: "message-tool-source-reply",
+            final: true,
+            sourceTurnId,
+            toolCallId: "call-wa-43",
           },
         },
       ]);
