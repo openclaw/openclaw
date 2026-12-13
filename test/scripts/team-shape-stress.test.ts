@@ -32,6 +32,17 @@ import {
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
+const pauses = vi.hoisted(() => ({
+  override: undefined as ((ms: number) => Promise<void>) | undefined,
+}));
+vi.mock("node:timers/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:timers/promises")>();
+  return {
+    ...actual,
+    setTimeout: (ms: number, value?: unknown, options?: import("node:timers").TimerOptions) =>
+      pauses.override ? pauses.override(ms) : actual.setTimeout(ms, value, options),
+  };
+});
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 const executeFile = promisify(execFile);
 
@@ -142,6 +153,29 @@ it("rejects a bodyless envelope delivered to a required full-body viewer", () =>
   });
   receipts.observe(1, "session.message", common);
   expect(() => receipts.assertComplete()).toThrow("bodyless");
+});
+
+it("requires error bodies even on optional roster clients", () => {
+  for (const body of [undefined, { role: "toolResult", isError: true, content: [] }]) {
+    const receipts = createTeamStressFanoutReceipts(2, [], {
+      optionalRosterClient: (i) => i === 1,
+      requiresBody: (i) => i === 0,
+    });
+    receipts.trackForeground(["parent"], false);
+    const envelope = { sessionKey: "parent", messageId: "error", session: { hasActiveRun: true } };
+    receipts.observe(0, "session.message", {
+      ...envelope,
+      message: {
+        role: "toolResult",
+        toolName: "read",
+        toolCallId: "one",
+        isError: true,
+        content: [{ type: "text", text: "failed" }],
+      },
+    });
+    receipts.observe(1, "session.message", { ...envelope, ...(body ? { message: body } : {}) });
+    expect(() => receipts.assertComplete()).toThrow("required message body lost");
+  }
 });
 
 it("checks empty projections and optional-only delivery without trusting client zero", () => {
@@ -390,6 +424,126 @@ it("rejects overflowing timer intervals before connecting", async () => {
   expect(createClient).not.toHaveBeenCalled();
 });
 
+it("retains more than 100,000 refusals without ending the requested replay", async () => {
+  let clock = 1000;
+  const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
+  pauses.override = async (ms) => {
+    clock += ms;
+  };
+  const enough = Promise.withResolvers<void>();
+  let calls = 0;
+  let recorder: Awaited<ReturnType<typeof startSreFaultModes>> | undefined;
+  try {
+    recorder = await startSreFaultModes({
+      connectParams: {},
+      paramsFor: () => ({}),
+      storm: {
+        preset: null,
+        baseConnections: 1,
+        multiplier: 1,
+        connections: 1,
+        methods: ["workboard.boards.list"],
+        scopes: [],
+        intervalMs: 1,
+      },
+      createClient: () => ({
+        waitOpen: async () => {},
+        close: () => {},
+        request: async (method) => {
+          if (method === "connect")
+            return { type: "res", id: "fixture", ok: true, payload: { auth: { scopes: [] } } };
+          if (++calls === 100_001) enough.resolve();
+          return {
+            type: "res",
+            id: "fixture",
+            ok: false,
+            error: { code: "FORBIDDEN", message: "missing scope: operator.read" },
+          };
+        },
+      }),
+    });
+    recorder.beginMeasurementWindow(clock);
+    await enough.promise;
+    await recorder.stop(clock);
+    const summary = await recorder.summarize(0);
+    expect(summary.storm?.calls).toBe(100_001);
+    expect(summary.storm?.valid).toBe(true);
+  } finally {
+    await recorder?.dispose();
+    pauses.override = undefined;
+    now.mockRestore();
+  }
+});
+
+it("invalidates an early-cancelled replay and disposes every owned client without a quiet wait", async () => {
+  const refused = Promise.withResolvers<void>();
+  const badStop = Promise.withResolvers<void>();
+  const closed: ReturnType<typeof vi.fn>[] = [];
+  const recorder = await startSreFaultModes({
+    connectParams: {},
+    paramsFor: () => ({}),
+    storm: {
+      preset: null,
+      baseConnections: 1,
+      multiplier: 1,
+      connections: 1,
+      methods: ["workboard.boards.list"],
+      scopes: [],
+      intervalMs: 10_000,
+    },
+    probes: { intervalMs: 10_000, stopSessionKey: "fixture" },
+    createClient: () => {
+      const close = vi.fn();
+      closed.push(close);
+      return {
+        close,
+        waitOpen: async () => {},
+        request: async (method) => {
+          if (method === "connect")
+            return { type: "res", id: "fixture", ok: true, payload: { auth: { scopes: [] } } };
+          if (method === "workboard.boards.list") {
+            refused.resolve();
+            return {
+              type: "res",
+              id: "fixture",
+              ok: false,
+              error: { code: "FORBIDDEN", message: "missing scope: operator.read" },
+            };
+          }
+          if (method === "chat.abort") {
+            await refused.promise;
+            badStop.resolve();
+          }
+          return {
+            type: "res",
+            id: "fixture",
+            ok: true,
+            payload:
+              method === "health"
+                ? { ok: true, ts: Date.now(), durationMs: 0 }
+                : method === "status"
+                  ? { shutdownBudget: { activeWork: { rootRequests: 0 } } }
+                  : { ok: true, aborted: true, runIds: ["unexpected"] },
+          };
+        },
+      };
+    },
+  });
+  recorder.beginMeasurementWindow(Date.now());
+  await badStop.promise;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await recorder.stop(Date.now() + 1000);
+  await recorder.dispose();
+  await recorder.dispose();
+  const summary = await recorder.summarize(60_000);
+  expect(summary.storm).toMatchObject({
+    valid: false,
+    invalidReason: "replay stopped before measurement cutoff",
+  });
+  expect(summary.probes?.rootRequests.quiesce).toBeNull();
+  expect(closed.every((close) => close.mock.calls.length === 1)).toBe(true);
+});
+
 it("never treats setup-only replies as measured fault evidence", async () => {
   const request = vi.fn(async (method: string) => ({
     type: "res" as const,
@@ -509,6 +663,9 @@ it("never awards passing latency for failed probes or a Stop without positive id
   expect(usabilityMeasurementsForRun(run).invalidFault).toBeTruthy();
   save(good("OK"), good("IDLE"));
   const baseline = usabilityMeasurementsForRun(run);
+  expect(usabilityMeasurementsForRun({ ...run, mode: "allocation" }).invalidFault).toContain(
+    "profiled",
+  );
   expect(baseline.invalidFault).toBeUndefined();
   expect(baseline.stop).toEqual({ count: 2, p99Ms: 2 });
   const slow = JSON.parse(fs.readFileSync(path.join(resultDir, "sre-faults.json"), "utf8"));
@@ -578,6 +735,12 @@ it("withholds comparative output for missing or mismatched fault evidence", () =
     window: run.workloadWindow,
     grantedScopes: storm.scopes,
     calls: 2,
+    coverage: Object.fromEntries(
+      storm.methods.map((method) => [
+        method,
+        { first: 1, last: 1000, completed: 1001, longestGapMs: 0 },
+      ]),
+    ),
     byMethod: Object.fromEntries(
       storm.methods.map((method) => [
         method,
@@ -598,6 +761,11 @@ it("withholds comparative output for missing or mismatched fault evidence", () =
     { ...valid, window: undefined },
     { ...valid, window: { start: 0, end: 1 } },
     { ...valid, calls: 0 },
+    { ...valid, coverage: undefined },
+    {
+      ...valid,
+      coverage: { [storm.methods[0]!]: { first: 1, last: 2, completed: 3, longestGapMs: 0 } },
+    },
   ]) {
     save(evidence);
     expect(comparisonProblem(run, storm)).toBeTruthy();
@@ -640,15 +808,29 @@ it("selects the matching S0 arm and rejects unrelated or unverifiable campaigns"
   const source = {
     ...current,
     format: "openclaw-team-stress-v1",
-    runs: [{ ...arm, durationMs: 600_000, smoke: false }],
+    runs: [
+      { ...arm, durationMs: 600_000, smoke: false, workloadWindow: { start: 1, end: 600_001 } },
+    ],
     usabilityMeasurements: {
       "allocation-1-candidate": { ...m, stop: { count: 1, p99Ms: 100 } },
       "timing-1-candidate": m,
     },
   };
   expect(selectSreBaseline(source, current, arm)).toMatchObject(m);
+  expect(() => selectSreBaseline(source, current, { ...arm, mode: "allocation" })).toThrow(
+    "untraced timing",
+  );
+  expect(() =>
+    selectSreBaseline(
+      { ...source, options: { ...options, durationMs: 1_800_000 } },
+      { ...current, options: { ...options, durationMs: 1_800_000 } },
+      arm,
+    ),
+  ).toThrow("--sre-baseline");
   for (const invalid of [
     { ...source, hostFingerprint: undefined },
+    { ...source, runs: [{ ...source.runs[0], workloadWindow: undefined }] },
+    { ...source, runs: [{ ...source.runs[0], workloadWindow: { start: 1, end: 600_000 } }] },
     { ...source, builds: { candidate: { ...build, distSha256: "c".repeat(64) } } },
     { ...source, builds: { candidate: { ...build, entrySha256: "c".repeat(64) } } },
     { ...source, options: { ...options, refusedCallStorm: {} } },
@@ -1197,6 +1379,8 @@ it("requires ten-minute evidence windows and marks explicit short runs as smoke"
   ).toMatchObject({ memoryLimitBytes: 4 * 1024 ** 3 });
   for (const args of [
     ["--output", "/unused", "--gateway-preload", heapPreload],
+    ["--output", "/unused", "--memory-limit-mib="],
+    ["--output", "/unused", "--memory-limit-mib", "   "],
     ["--output", "/unused", "--memory-limit-mib", "0"],
     ["--output", "/unused", "--memory-limit-mib", "1.5"],
     ["--output", "/unused", "--memory-limit-mib", "9007199254740991"],

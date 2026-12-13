@@ -130,6 +130,9 @@ export function createTeamStressFanoutReceipts(
   const optionalToolBodies = new Map<string, number[]>();
   const nonemptyRequiredBodies = new Map<string, Map<string, number[]>>();
   const missingRequiredBody = new Set<string>();
+  const requiredBodyIdentities = new Set<string>();
+  const messageIdentities = new Set<string>();
+  const witnessedBodies = new Set<string>();
   const injected = new Map<string, number[]>();
   const expectedInjections = new Set<string>();
   const foregroundEvents = new Set<string>();
@@ -190,7 +193,10 @@ export function createTeamStressFanoutReceipts(
         ]);
         record(receipts, identity, client);
         if (event === "session.message" && (options.requiresBody || options.optionalRosterClient)) {
+          messageIdentities.add(identity);
           const body = messageBody(payload);
+          if (body === "required") requiredBodyIdentities.add(identity);
+          if (body !== "missing") witnessedBodies.add(identity);
           if (options.requiresBody?.(client, sessionKey) && body === "missing") {
             missingRequiredBody.add(sessionKey);
           }
@@ -252,8 +258,17 @@ export function createTeamStressFanoutReceipts(
           const required = counts.findIndex(
             (_, client) => !options.optionalRosterClient?.(client, key),
           );
-          for (const bodyCounts of nonemptyRequiredBodies.get(identity)?.values() ?? []) {
-            const requiredCounts = bodyCounts.filter((_, i) => options.requiresBody?.(i, key));
+          const projections = nonemptyRequiredBodies.get(identity);
+          if (messageIdentities.has(identity) && !witnessedBodies.has(identity)) {
+            throw new Error("incomplete foreground fanout: message body eligibility unverified");
+          }
+          for (const bodyCounts of projections?.values() ?? []) {
+            const requiredCounts = bodyCounts.filter(
+              (_, i) =>
+                requiredBodyIdentities.has(identity) ||
+                !options.optionalRosterClient?.(i, key) ||
+                options.requiresBody?.(i, key),
+            );
             const witnessed = Math.max(...bodyCounts);
             if (requiredCounts.some((count) => count !== witnessed)) {
               throw new Error("incomplete foreground fanout: required message body lost");
@@ -294,6 +309,9 @@ export function createTeamStressFanoutReceipts(
       optionalToolBodies.clear();
       nonemptyRequiredBodies.clear();
       missingRequiredBody.clear();
+      requiredBodyIdentities.clear();
+      messageIdentities.clear();
+      witnessedBodies.clear();
       foregroundEvents.clear();
       injected.clear();
       expectedInjections.clear();

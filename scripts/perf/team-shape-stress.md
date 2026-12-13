@@ -370,7 +370,9 @@ connections calling `workboard.boards.list` and `workboard.cards.list` with a
 can select only the already-audited read-only methods; unknown methods or grants are refused.
 The v1 sidecar contains aggregate method counts, not proof that each requested
 client participated. Multi-client observations are retained but not certified.
-The reported request rate includes connection setup. Storm calls keep their own counts in `sre-faults.json` and
+The reported request rate includes connection setup. Latencies use a bounded histogram;
+call counts and per-method coverage continue for the complete measurement window.
+Early cancellation or coverage gaps invalidate comparisons. Storm calls keep their own counts in `sre-faults.json` and
 are not workload failures. If any storm call gets a different answer than a
 missing-scope FORBIDDEN, the run reports INVALID FAULT instead of judging the
 targets.
@@ -406,7 +408,9 @@ Heap-limit requires `--memory-limit-mib N` on a Linux cgroup-v2 host with a
 working systemd user manager. Choose a budget that leaves at least twice that
 amount available outside the measurement scope. Use the same budget for the
 no-fault baseline. The budget covers the entire measurement child, including
-its synthetic servers, Gateway and descendants, not just the V8 heap.
+its synthetic servers, Gateway and descendants, not just the V8 heap. An enclosing
+job’s scope identity is removed before each launch; only a fresh measurement
+scope can authorize the heap preload.
 
 The existing managed launcher creates a fresh transient scope with `MemoryMax`,
 zero swap and group OOM termination. It verifies the kernel limit before starting
@@ -423,7 +427,9 @@ against hostile same-user processes.
 
 Preload outputs are diagnostic only. The campaign report does not verify that a
 requested preload took effect, so it does not certify usability targets for
-those runs. Smoke runs likewise retain observations but issue no performance verdict.
+those runs. Smoke, allocation and retention runs retain observations but issue no
+timing verdict. Only untraced timing arms with workload timestamps covering the
+matched campaign duration can supply no-fault latency anchors.
 
 ## Restart chaos with model traffic
 

@@ -5701,10 +5701,12 @@ async function connectClient(index: number) {
   }
   return client;
 }
+let sreFaults: Awaited<ReturnType<typeof startSreFaultModes>> | undefined;
 let cleanupPromise: Promise<void> | undefined;
 function cleanup() {
   return (cleanupPromise ??= (async () => {
     closing = true;
+    await sreFaults?.dispose();
     for (const bridge of githubVolumeUi.values()) {
       bridge.stop();
     }
@@ -6877,7 +6879,7 @@ try {
     soakScenario || values["turn-start-phases"]
       ? await readGatewayResources(gateway, { includeWorkers: true })
       : undefined;
-  const sreFaults =
+  sreFaults =
     refusedCallStorm || values["usability-probes"]
       ? await startSreFaultModes({
           createClient: () => createGatewayWsClient(clientConnection),
@@ -8156,6 +8158,7 @@ try {
     await delay(Math.max(0, durationMs - (Date.now() - measurementStartedAt)));
   }
   const workloadCutoffAt = Date.now();
+  const execIoAfter = values["exec-io-storm"] ? readExecIoProgress() : [];
   const pendingSreStop = sreFaults?.stop(workloadCutoffAt);
   const wholeSoakResourcesAfter =
     soakScenario || values["turn-start-phases"]
@@ -8228,7 +8231,6 @@ try {
       JSON.stringify(await sreFaults.summarize(60_000), null, 2),
     );
   }
-  const execIoAfter = values["exec-io-storm"] ? readExecIoProgress() : [];
   if (
     values["exec-io-storm"] &&
     execIoAfter.some((writer, index) => writer.bytesWritten <= execIoBefore[index]!.bytesWritten)

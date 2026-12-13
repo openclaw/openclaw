@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import fs from "node:fs";
-import * as os from "node:os";
+import { readFileSync, statfsSync, type StatsFs } from "node:fs";
+import { freemem } from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   hasLinuxMemoryContainment,
@@ -9,6 +9,8 @@ import {
 import { requireDedicatedHeapBoundary } from "../../scripts/perf/team-shape-heap-containment.ts";
 
 vi.mock("node:child_process", () => ({ spawnSync: vi.fn() }));
+vi.mock("node:fs", () => ({ readFileSync: vi.fn(), statfsSync: vi.fn() }));
+vi.mock("node:os", () => ({ freemem: vi.fn() }));
 vi.mock("../../scripts/lib/process-memory.mts", () => ({
   hasLinuxMemoryContainment: vi.fn(),
   readProcessCgroupV2Snapshot: vi.fn(),
@@ -51,9 +53,9 @@ beforeEach(() => {
     [root + group + "/memory.max"]: "268435456",
     [root + "/user.slice/memory.max"]: "max",
   });
-  vi.spyOn(os, "freemem").mockReturnValue(2 ** 30);
-  vi.spyOn(fs, "statfsSync").mockReturnValue({ type: 0x63677270 } as fs.StatsFs);
-  vi.spyOn(fs, "readFileSync").mockImplementation((file) => {
+  vi.mocked(freemem).mockReturnValue(2 ** 30);
+  vi.mocked(statfsSync).mockReturnValue({ type: 0x63677270 } as StatsFs);
+  vi.mocked(readFileSync).mockImplementation((file) => {
     if (!(String(file) in files)) throw Object.assign(new Error("absent"), { code: "ENOENT" });
     return files[String(file)]!;
   });
@@ -68,7 +70,7 @@ it.runIf(process.platform === "linux")(
   "accepts the externally owned scope without a PID-namespace census",
   () => {
     expect(() => requireDedicatedHeapBoundary()).not.toThrow();
-    expect(fs.readFileSync).not.toHaveBeenCalledWith(
+    expect(readFileSync).not.toHaveBeenCalledWith(
       expect.stringContaining("cgroup.procs"),
       expect.anything(),
     );
@@ -117,6 +119,6 @@ it
   if (reason === "unverified hard limit")
     vi.mocked(hasLinuxMemoryContainment).mockReturnValue(false);
   if (reason === "non-kernel mount")
-    vi.spyOn(fs, "statfsSync").mockReturnValue({ type: 0xef53 } as fs.StatsFs);
+    vi.mocked(statfsSync).mockReturnValue({ type: 0xef53 } as StatsFs);
   expect(() => requireDedicatedHeapBoundary()).toThrow("containment not verified");
 });

@@ -18,6 +18,7 @@
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { createHistogram, type RecordableHistogram } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import type { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
@@ -153,23 +154,20 @@ function requireTimerDelay(value: number) {
 }
 
 type CallStats = {
-  latenciesMs: number[];
+  latencies: RecordableHistogram;
   codes: Record<string, number>;
   messages: Record<string, number>;
 };
 
 const newStats = (): CallStats => ({
-  latenciesMs: [],
+  latencies: createHistogram({ lowest: 1, highest: MAX_TIMER_MS * 1000, figures: 3 }),
   codes: Object.create(null),
   messages: Object.create(null),
 });
 
 function recordCall(stats: CallStats, durationMs: number | null, code: string, message?: string) {
   if (durationMs !== null) {
-    if (stats.latenciesMs.length >= MAX_RECORDED_SAMPLES) {
-      throw new Error("observation sample budget exhausted");
-    }
-    stats.latenciesMs.push(durationMs);
+    stats.latencies.record(Math.max(1, Math.round(durationMs * 1000)));
   }
   stats.codes[code] = (stats.codes[code] ?? 0) + 1;
   // Keep at most 8 distinct messages so a varied error cannot grow the summary.
@@ -182,14 +180,13 @@ function recordCall(stats: CallStats, durationMs: number | null, code: string, m
 }
 
 function summarize(stats: CallStats) {
-  const sorted = stats.latenciesMs.toSorted((a, b) => a - b);
-  const pick = (fraction: number) =>
-    sorted.length ? Number(sorted[Math.ceil(sorted.length * fraction) - 1]!.toFixed(1)) : null;
+  const { latencies } = stats;
+  const milliseconds = (value: number) => Number((value / 1000).toFixed(1));
   return {
-    count: sorted.length,
-    p50Ms: pick(0.5),
-    p99Ms: pick(0.99),
-    maxMs: sorted.length ? Number(sorted.at(-1)!.toFixed(1)) : null,
+    count: latencies.count,
+    p50Ms: latencies.count ? milliseconds(latencies.percentile(50)) : null,
+    p99Ms: latencies.count ? milliseconds(latencies.percentile(99)) : null,
+    maxMs: latencies.count ? milliseconds(latencies.max) : null,
     codes: stats.codes,
     messages: stats.messages,
   };
@@ -229,6 +226,36 @@ async function timedRequest(client: WsClient, method: string, params: unknown, t
 }
 
 type ConnectParams = Record<string, unknown> & { scopes?: string[] };
+type Coverage = { first: number; last: number; completed: number; longestGapMs: number };
+function recordCoverage(coverage: Record<string, Coverage>, method: string, issuedAt: number) {
+  const observed = coverage[method];
+  coverage[method] = {
+    first: observed?.first ?? issuedAt,
+    last: issuedAt,
+    completed: Date.now(),
+    longestGapMs: Math.max(
+      observed?.longestGapMs ?? 0,
+      observed ? issuedAt - observed.completed : 0,
+    ),
+  };
+}
+function coversWindow(span: unknown, intervalMs: number, window: { start: number; end: number }) {
+  const gap = Math.min(2 * intervalMs, Math.max(1, (window.end - window.start) / 2));
+  return (
+    isRecord(span) &&
+    isCount(span.first) &&
+    isCount(span.last) &&
+    span.first >= window.start &&
+    span.last >= span.first &&
+    span.last <= window.end &&
+    isCount(span.completed) &&
+    span.completed >= span.last &&
+    span.first - window.start <= gap &&
+    window.end - span.completed <= gap &&
+    isCount(span.longestGapMs) &&
+    span.longestGapMs <= gap
+  );
+}
 
 async function connectClient(
   createClient: () => WsClient,
@@ -262,6 +289,7 @@ export type SreFaultSummary = {
   storm?: RefusedCallStormOptions & {
     window: { start: number; end: number } | null;
     grantedScopes: string[];
+    coverage: Record<string, Coverage>;
     /** True only when every storm call was answered with a missing-scope FORBIDDEN. */
     valid: boolean;
     invalidReason?: string;
@@ -340,6 +368,12 @@ export async function startSreFaultModes(params: {
   const running = () => !stopController.signal.aborted;
   const loops: Array<Promise<void>> = [];
   const clients: WsClient[] = [];
+  const closedClients = new WeakSet<WsClient>();
+  const closeClient = (client: WsClient) => {
+    if (closedClients.has(client)) return;
+    closedClients.add(client);
+    client.close();
+  };
   const setupClients = new Set<WsClient>();
   const createSetupClient = () => {
     const client = params.createClient();
@@ -350,6 +384,18 @@ export async function startSreFaultModes(params: {
   const probeStats = new Map<string, CallStats>();
   let stormGrantedScopes: string[] = [];
   let invalidReason: string | undefined;
+  let cutoffRequested = false;
+  stopController.signal.addEventListener(
+    "abort",
+    () => {
+      if (!cutoffRequested) invalidReason ??= "replay stopped before measurement cutoff";
+    },
+    { once: true },
+  );
+  const stormCoverage: Record<string, Coverage> = {};
+  const disposal = new AbortController();
+  let disposePromise: Promise<void> | undefined;
+  let stopPromise: Promise<void> | undefined;
   let probeClient: WsClient | undefined;
   let probeFailure: string | undefined;
   const probeStart = Promise.withResolvers<number>();
@@ -382,19 +428,7 @@ export async function startSreFaultModes(params: {
     result: Awaited<ReturnType<typeof timedRequest>>,
     issuedAt: number,
   ) => {
-    const observed = coverage[method];
-    if (observed) {
-      observed.longestGapMs = Math.max(observed.longestGapMs, issuedAt - observed.completed);
-      observed.last = issuedAt;
-      observed.completed = Date.now();
-    } else {
-      coverage[method] = {
-        first: issuedAt,
-        last: issuedAt,
-        completed: Date.now(),
-        longestGapMs: 0,
-      };
-    }
+    recordCoverage(coverage, method, issuedAt);
     const valid =
       result.ok &&
       (method === "chat.abort"
@@ -463,6 +497,7 @@ export async function startSreFaultModes(params: {
               // Spread first calls over one interval, like tabs opened at different times.
               await pause(Math.floor((connectionIndex / storm.connections) * storm.intervalMs));
               while (running()) {
+                const issuedAt = Date.now();
                 const result = await timedRequest(
                   client,
                   method,
@@ -474,6 +509,7 @@ export async function startSreFaultModes(params: {
                   invalidReason ??= "request unresolved at measurement cutoff";
                   break;
                 }
+                recordCoverage(stormCoverage, method, issuedAt);
                 recordCall(stormStats.get(method)!, result.durationMs, result.code, result.message);
                 if (
                   !invalidReason &&
@@ -544,7 +580,7 @@ export async function startSreFaultModes(params: {
   } catch (error) {
     stopController.abort();
     probeStart.resolve(Date.now());
-    for (const client of setupClients) client.close();
+    for (const client of setupClients) closeClient(client);
     await Promise.all(loops);
     throw error;
   }
@@ -558,16 +594,28 @@ export async function startSreFaultModes(params: {
       probeStart.resolve(start);
     },
     /** Call at the end of the measured window: ends the storm and the probe loops. */
-    async stop(end = Date.now()): Promise<void> {
-      stoppedAtEpochMs = end;
-      stopController.abort();
-      probeStart.resolve(end);
-      // Every issued request has a transport-owned deadline and no startup retries.
-      try {
+    stop(end = Date.now()): Promise<void> {
+      return (stopPromise ??= (async () => {
+        stoppedAtEpochMs = end;
+        cutoffRequested = true;
+        stopController.abort();
+        probeStart.resolve(end);
+        try {
+          await Promise.all(loops);
+        } finally {
+          for (const client of clients) closeClient(client);
+        }
+      })());
+    },
+    dispose(): Promise<void> {
+      return (disposePromise ??= (async () => {
+        disposal.abort();
+        stopController.abort();
+        probeStart.resolve(Date.now());
+        for (const client of clients) closeClient(client);
+        if (probeClient) closeClient(probeClient);
         await Promise.all(loops);
-      } finally {
-        for (const client of clients) client.close();
-      }
+      })());
     },
     /**
      * Call after the workload and telemetry have stopped: waits `quiesceMs` with no
@@ -576,12 +624,16 @@ export async function startSreFaultModes(params: {
     async summarize(quiesceMs: number): Promise<SreFaultSummary> {
       let quiesce: { afterMs: number; count: number | null } | undefined;
       if (probeClient) {
-        if (!invalidReason && !probeFailure) {
-          await delay(quiesceMs);
-          const count = await readRoots(probeClient);
-          quiesce = { afterMs: quiesceMs, count };
+        if (!invalidReason && !probeFailure && !disposal.signal.aborted) {
+          try {
+            await delay(quiesceMs, undefined, { signal: disposal.signal });
+            const count = await readRoots(probeClient);
+            if (!disposal.signal.aborted) quiesce = { afterMs: quiesceMs, count };
+          } catch (error) {
+            if (!disposal.signal.aborted) throw error;
+          }
         }
-        probeClient.close();
+        closeClient(probeClient);
       }
       const windowSeconds = Math.max(1, (stoppedAtEpochMs - startedAtEpochMs) / 1000);
       const summary: SreFaultSummary = {
@@ -595,8 +647,17 @@ export async function startSreFaultModes(params: {
         );
         const calls = Object.values(byMethod).reduce((sum, entry) => sum + entry.count, 0);
         const missing = params.storm.methods.find((method) => !byMethod[method]?.count);
+        const window =
+          probeStartAt === undefined ? null : { start: probeStartAt, end: stoppedAtEpochMs };
+        const covered =
+          window &&
+          window.end > window.start &&
+          params.storm.methods.every((method) =>
+            coversWindow(stormCoverage[method], params.storm!.intervalMs, window),
+          );
         const failure =
           invalidReason ??
+          (!covered ? "storm observations do not cover measurement window" : undefined) ??
           (missing
             ? "missing completed method evidence"
             : params.storm.connections !== 1
@@ -607,6 +668,7 @@ export async function startSreFaultModes(params: {
           window:
             probeStartAt === undefined ? null : { start: probeStartAt, end: stoppedAtEpochMs },
           grantedScopes: stormGrantedScopes,
+          coverage: stormCoverage,
           valid: !failure,
           ...(failure ? { invalidReason: failure } : {}),
           calls,
@@ -712,6 +774,15 @@ export function stormEvidenceProblem(
   // across multiple clients, even when the total happens to match the request.
   if (storm.connections !== 1) return "per-connection participation not measured";
   const { methods, byMethod, grantedScopes } = storm;
+  const stormCoverage = storm.coverage;
+  if (
+    !isRecord(stormCoverage) ||
+    requested.methods.some(
+      (method) => !coversWindow(stormCoverage[method], requested.intervalMs, window),
+    )
+  ) {
+    return "storm observations do not cover measurement window";
+  }
   if (
     !Array.isArray(methods) ||
     !methods.length ||
@@ -791,6 +862,7 @@ export function usabilityMeasurementsForRun(
   requested: { storm?: RefusedCallStormOptions; preloadRequested?: boolean } = {},
 ): UsabilityMeasurements {
   const problems: string[] = [];
+  if (run.mode !== "timing") problems.push("profiled measurement cannot anchor timing verdicts");
   let faults: unknown;
   try {
     faults = JSON.parse(readFileSync(path.join(run.resultDir, "sre-faults.json"), "utf8"));

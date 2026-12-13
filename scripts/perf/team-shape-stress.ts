@@ -135,9 +135,11 @@ export function parseStressOptions(args: string[]) {
   if (port > 65535) {
     throw new Error("--port must be between 40000 and 65535");
   }
-  const memoryLimitBytes = values["memory-limit-mib"]
-    ? integer("memory-limit-mib", 1) * 1024 ** 2
-    : null;
+  if (values["memory-limit-mib"] !== undefined && !values["memory-limit-mib"].trim()) {
+    throw new Error("--memory-limit-mib must not be empty");
+  }
+  const memoryLimitBytes =
+    values["memory-limit-mib"] !== undefined ? integer("memory-limit-mib", 1) * 1024 ** 2 : null;
   if (memoryLimitBytes !== null && !Number.isSafeInteger(memoryLimitBytes)) {
     throw new Error("--memory-limit-mib exceeds the safe byte range");
   }
@@ -265,6 +267,8 @@ export function selectSreBaseline(
   arm: SreArm,
 ): UsabilityMeasurements {
   const key = runKey(arm);
+  if (arm.mode !== "timing")
+    throw new Error("--sre-baseline: timing anchors require an untraced timing arm");
   const reject = (reason: string): never => {
     throw new Error(`--sre-baseline: ${key}: ${reason}`);
   };
@@ -355,7 +359,15 @@ export function selectSreBaseline(
     run.smoke !== false ||
     typeof run.durationMs !== "number" ||
     !Number.isFinite(run.durationMs) ||
-    run.durationMs < 600_000
+    run.durationMs < 600_000 ||
+    !isRecord(run.workloadWindow) ||
+    !Number.isSafeInteger(run.workloadWindow.start) ||
+    !Number.isSafeInteger(run.workloadWindow.end) ||
+    typeof run.workloadWindow.start !== "number" ||
+    typeof run.workloadWindow.end !== "number" ||
+    run.workloadWindow.start <= 0 ||
+    typeof options.durationMs !== "number" ||
+    run.workloadWindow.end - run.workloadWindow.start < options.durationMs
   ) {
     return reject("expected one completed non-smoke run for this mode, pair, side and control");
   }
@@ -465,12 +477,15 @@ async function freePort(excluded: Set<number>) {
 }
 
 async function command(args: string[], logPath: string, memoryLimitBytes?: number) {
+  const env = { ...process.env };
+  delete env.OPENCLAW_MANAGED_MEMORY_SCOPE;
   const fd = openSync(logPath, "wx", 0o600);
   try {
     const exit = await runManagedCommand({
       bin: process.execPath,
       args,
       cwd: root,
+      env,
       memoryLimitBytes,
       stdio: ["ignore", fd, fd],
     });
@@ -626,7 +641,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
         const arm = { mode, control, pair: pair + 1, side };
         const runName = runKey(arm);
         const baseline =
-          baselineSource !== undefined
+          baselineSource !== undefined && mode === "timing"
             ? selectSreBaseline(baselineSource, manifest, arm)
             : options.smoke || !noFault(manifest.options)
               ? {}
@@ -793,15 +808,15 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
             storm: options.refusedCallStorm,
             preloadRequested: options.gatewayPreload !== undefined,
           });
-          if (!options.smoke) {
+          if (!options.smoke && mode === "timing") {
             targets[runName] = judgeUsabilityTargets(measurements[runName], baseline);
           }
           writeFileSync(
             path.join(options.output, "campaign.json"),
             JSON.stringify(manifest, null, 2),
           );
-          if (options.smoke) {
-            console.log(`SETUP ONLY ${runName}: observations retained; no performance verdict`);
+          if (options.smoke || mode !== "timing") {
+            console.log(`OBSERVATIONS ONLY ${runName}: smoke or profiled run; no timing verdict`);
           } else {
             console.log(formatUsabilityTargets(`USABILITY TARGETS ${runName}`, targets[runName]!));
           }
