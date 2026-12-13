@@ -29,7 +29,6 @@ vi.mock("../../agents/worktrees/run-lease.js", () => ({
   acquireWorktreeRunLease: worktrees.acquire,
 }));
 
-// Keep external eligibility fixed, but exercise real snapshot reuse and filesystem discovery.
 vi.doMock("../../skills/runtime/cron-snapshot.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../skills/runtime/cron-snapshot.runtime.js")>()),
   resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
@@ -217,7 +216,6 @@ it("drains admitted workspace preparation before a lifecycle owner removes its b
   });
   const reason = new Error("cron workspace binding removed");
   const pending = run();
-  // Interrupted while preparing: recorded as a cancellation that names the cause.
   const stopped = expect(pending).resolves.toMatchObject({
     status: "error",
     error: reason.message,

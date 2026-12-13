@@ -13,7 +13,6 @@ export type RealtimeTalkInputDevice = {
 
 export type RealtimeTalkCameraDevice = RealtimeTalkInputDevice;
 
-// Discovery owns failure reasons; each surface owns their presentation.
 const deviceIssueMessageKeys = {
   "insecure-context": [
     "chat.composer.microphoneInsecureContext",
@@ -51,8 +50,6 @@ function normalizeDevices(
   const seen = new Set<string>();
   for (const device of devices) {
     const deviceId = device.deviceId.trim();
-    // Chromium exposes a synthetic `default` alias. The picker already owns a
-    // provider-neutral System default entry, so listing the alias duplicates it.
     if (device.kind !== kind || !deviceId || deviceId === "default" || seen.has(deviceId)) {
       continue;
     }
@@ -85,7 +82,6 @@ const deviceIssueByMediaErrorName = new Map<string, RealtimeTalkDeviceIssue>([
 ]);
 
 function mediaDeviceErrorName(error: unknown): string | undefined {
-  // WebKit shipped OverconstrainedError as Error instead of DOMException.
   if (error instanceof DOMException) {
     return error.name;
   }
@@ -104,14 +100,12 @@ export function realtimeTalkDeviceIssueMessage(
   return t(kind === "audioinput" ? microphoneKey : cameraKey);
 }
 
-/** Browser microphone access problems are recoverable in place, so they warn rather than fail. */
 export function isRealtimeTalkMicrophoneIssueMessage(detail: string): boolean {
   return Object.values(deviceIssueMessageKeys).some(
     ([microphoneKey]) => t(microphoneKey) === detail,
   );
 }
 
-// The picker owns the subscription and releases it when its surface closes.
 export function observeRealtimeTalkDevices(onChange: () => void): () => void {
   const devices = globalThis.navigator?.mediaDevices;
   if (!devices?.addEventListener) {
@@ -130,7 +124,6 @@ async function discoverRealtimeTalkDevices(
 ): Promise<RealtimeTalkDeviceDiscovery> {
   const devices = globalThis.navigator?.mediaDevices;
   if (!devices?.enumerateDevices) {
-    // Browsers remove mediaDevices entirely outside HTTPS and localhost.
     const issue = !globalThis.isSecureContext ? "insecure-context" : "list-unsupported";
     return { devices: [], permissionRequired: false, issue };
   }
@@ -139,16 +132,12 @@ async function discoverRealtimeTalkDevices(
   try {
     entries = await devices.enumerateDevices();
   } catch (error) {
-    // Preserve a gesture's queued upgrade if passive enumeration failed. The
-    // permission-bearing pass cannot recursively upgrade itself again.
     if (!permissionRequestedAtStart && requestPermission()) {
       return discoverRealtimeTalkDevices(requestPermission, kind);
     }
     return { devices: [], permissionRequired: false, issue: deviceIssueFromError(error) };
   }
   const permissionRequired = deviceDetailsHidden(entries, kind);
-  // Permission intent belongs to the caller's live surface, not the earlier
-  // enumeration. There is no asynchronous gap between this check and the probe.
   if (!permissionRequired || !devices.getUserMedia || !requestPermission()) {
     return { devices: normalizeDevices(entries, kind), permissionRequired, issue: null };
   }
@@ -237,8 +226,6 @@ async function openRealtimeTalkMedia(
       acquisition = await racePromiseWithAbortSignal(request, signal, realtimeTalkAbortReason);
     } catch (error) {
       if (signal?.aborted) {
-        // Browser permission prompts are not cancellable. Release any stream that
-        // arrives after the lifecycle owner has already moved on.
         void request.then(
           (stream) => stream.getTracks().forEach((track) => track.stop()),
           () => undefined,
@@ -255,8 +242,6 @@ async function openRealtimeTalkMedia(
     if (kind === "audioinput" && (!errorName || errorName === "AbortError")) {
       throw error;
     }
-    // Exact selection is consent, including legacy WebKit failures. Only the
-    // calling surface can offer an explicit choice to open a different input.
     if (deviceId && errorName === "OverconstrainedError") {
       throw kind === "audioinput"
         ? new RealtimeTalkSelectedMicrophoneError()
@@ -273,7 +258,6 @@ async function openRealtimeTalkMedia(
   return acquisition;
 }
 
-// Owns microphone acquisition; stop aborts track listeners and releases late permission results.
 export class RealtimeTalkInputOwner {
   private controller: AbortController | null = null;
   private media: MediaStream | null = null;
@@ -305,7 +289,6 @@ export class RealtimeTalkInputOwner {
 
   adopt(onEnded: (detail: string) => void): MediaStream {
     const media = this.requireStream();
-    // Keep the same stream and listener across the candidate-to-transport handoff.
     this.onEnded = onEnded;
     return media;
   }
@@ -323,7 +306,6 @@ export class RealtimeTalkInputOwner {
       }
       this.media = media;
       const onEnded = () => {
-        // A queued event from a retired microphone must not end its replacement.
         if (this.controller !== controller) {
           return;
         }
@@ -333,8 +315,6 @@ export class RealtimeTalkInputOwner {
       for (const track of media.getTracks()) {
         listen(track, "ended", onEnded, { signal: controller.signal });
       }
-      // Only the current, successful acquisition advances the visible startup phase.
-      // Cancellation must not overwrite idle or a replacement's microphone prompt.
       this.onConnecting?.();
       return media;
     } catch (error) {
@@ -350,8 +330,6 @@ export class RealtimeTalkInputOwner {
     const media = this.media;
     this.controller = null;
     this.media = null;
-    // Abort removes only this acquisition's listeners before releasing tracks,
-    // keeping normal stop quiet without disturbing other consumers' listeners.
     controller?.abort();
     media?.getTracks().forEach((track) => track.stop());
   }

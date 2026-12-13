@@ -28,7 +28,6 @@ import {
 } from "./worker-message-metrics.js";
 import { WorkerTaskPool } from "./worker-task-pool.js";
 
-// These endpoints run on the Gateway main thread; Vitest itself runs in a worker.
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
   isMainThread: true,
@@ -128,7 +127,6 @@ describe("worker CPU lifecycle", () => {
       for (let sample = 0; sample < 60; sample++) {
         expect(getTrackedWorkerCpuSources()).toBe(added);
       }
-      // Cleanup can remove exit listeners; pruning still invalidates the snapshot.
       worker.removeAllListeners("exit");
       worker.threadId = -1;
       expect(added.currentRevision()).toBeGreaterThan(added.revision);
@@ -171,7 +169,6 @@ describe("worker CPU lifecycle", () => {
         heapUsed: heapUsed / 2,
         flushed: true,
       });
-      // The retained cleanup path must make progress without running port callbacks.
       flush.service();
       expect(flush.read().status).toBe("fulfilled");
       await flush.result;
@@ -493,7 +490,6 @@ describe("worker CPU lifecycle", () => {
       markWorkerRetirement(owned, "idle_timeout");
       markWorkerRetirement(owned, "failure");
       expect(sampleTrackedWorkerMemory().workerLifecycle).toEqual(memory.workerLifecycle);
-      // Some consumers clear listeners before native teardown; counters must still retire.
       direct.removeAllListeners();
       await Promise.all([direct.terminate(), owned.terminate()]);
       expect(getTrackedWorkerLifecycleSnapshot().workerCount).toBe(initial.workerCount);

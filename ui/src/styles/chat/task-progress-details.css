@@ -10,7 +10,6 @@
   margin-block-start: 10px;
 }
 
-/* Explicit desktop variant; the legacy Details wrapper can also be mounted on mobile. */
 .task-progress-details--desktop[data-desktop-details] .task-progress-details__title {
   color: var(--muted);
 }
@@ -23,7 +22,6 @@
   opacity: 0;
 }
 
-/* Keep inline tooltip/menu wrappers on the same 24px axis as the heading. */
 .task-progress-details--desktop[data-desktop-details] .task-progress-details__actions,
 .task-progress-details--desktop[data-desktop-details] .task-progress-details__actions > *,
 .task-progress-details--desktop[data-desktop-details] .task-progress-details__expanded-refresh > * {
@@ -37,7 +35,6 @@
   display: inline-flex;
 }
 
-/* Keep the same controls above the current step when the desktop card is collapsed. */
 .task-progress-details--desktop[data-desktop-details]:not([open]) .task-progress-details__summary {
   display: grid;
   grid-template-columns: var(--details-row-icon-slot, 16px) minmax(0, 1fr) auto;
@@ -267,7 +264,6 @@
   padding-block-start: 6px;
 }
 
-/* Compact only this non-interactive checklist, without changing shared Details rows. */
 .task-progress-details--desktop[data-desktop-details] .task-progress-details__plan {
   --details-row-height: 24px;
   --details-row-padding-block: 2px;
@@ -326,7 +322,6 @@
   height: 20px;
 }
 
-/* Preserve the row rhythm and leave space around each original marker. */
 .task-progress-details__plan .session-progress-card__step:not(:last-child)::after {
   position: absolute;
   top: calc(var(--details-row-padding-block, 0px) + 14px + var(--session-progress-marker-size) / 2);
@@ -338,7 +333,6 @@
   content: "";
 }
 
-/* Keep the spinner and unfinished step markers aligned with the other inset glyphs. */
 .task-progress-details
   :is(.session-progress-card__current-marker, .session-progress-card__step-marker)
   > .session-run-spinner,
@@ -349,15 +343,12 @@
   height: calc(var(--session-progress-marker-size) - 2px);
 }
 
-/* Match the pending circle's optical correction at the same inset size. */
 .task-progress-details .session-progress-card__step-marker[data-status="paused"] > svg {
   scale: calc(24 / 21.5);
 }
 
-/* Keep the checklist's smaller type while sharing the desktop row geometry. */
 .chat-details-desktop-body .task-progress-details--desktop[data-desktop-details] {
   .session-progress-card__steps {
-    /* Size rows from their wrapped text, not WebKit’s stale grid tracks after reopening Details. */
     display: flex;
     flex-direction: column;
     row-gap: var(--details-row-list-gap, 4px);

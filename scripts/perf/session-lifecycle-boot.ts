@@ -1,7 +1,3 @@
-// Synthetic historical-window startup workload; use a fresh root for each cold sample.
-// Default settling includes memory-core's five-minute follow-up; 30 seconds isolates the initial pass.
-// node --import ./scripts/tsx.mjs scripts/perf/session-lifecycle-boot.ts --mode seed --root <internal-dir> --sessions 1000
-// SQLMEASURE_OBSERVER=<frozen-observer.cjs> node --import ./scripts/tsx.mjs scripts/perf/session-lifecycle-boot.ts --mode run --root <internal-dir> --output <new-internal-dir>
 import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, loadavg } from "node:os";
@@ -58,7 +54,6 @@ const agentIds = Array.from({ length: agentCount }, (_, index) =>
   index === 0 ? "main" : `synthetic-${index}`,
 );
 
-// The workload only owns descendants of the campaign's internal scratch directory.
 function internalPath(raw: string | undefined, label: string, existing: boolean): string {
   if (!raw || !path.isAbsolute(raw)) {
     throw new Error(`${label} requires an absolute internal campaign path`);
@@ -115,7 +110,6 @@ if (values.mode === "seed") {
     logging: { file: path.join(root, "gateway-file.log") },
   } satisfies OpenClawConfig;
   writeFileSync(configPath, JSON.stringify(config));
-  // Storage resolvers capture their environment on import; bind before loading them.
   process.env = env;
   const [agentDb, stateDb, { writeSessionEntry }, { appendTranscriptEventsInTransaction }] =
     await Promise.all([
@@ -144,7 +138,6 @@ if (values.mode === "seed") {
       agentDb.runOpenClawAgentWriteTransaction((database) => {
         for (let index = agentIndex; index < sessions; index += agentCount) {
           const sessionKey = `agent:${agentId}:synthetic-lifecycle-${index}`;
-          // Rotation through the real entry owner leaves one unreferenced historical window.
           for (const generation of ["historical", "current"]) {
             const sessionId = `synthetic-lifecycle-${index}-${generation}`;
             writeSessionEntry(database, sessionKey, { sessionId, updatedAt: old });
@@ -356,7 +349,6 @@ if (values.mode === "seed") {
       loadAfter: loadavg(),
     };
     writeFileSync(path.join(output, "result.json"), JSON.stringify(summary, null, 2));
-    // Compatible with the frozen statement-counts.py Gateway/main-thread classification.
     writeFileSync(
       path.join(output, "evidence.json"),
       JSON.stringify({

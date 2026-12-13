@@ -139,7 +139,6 @@ describe("production lint suppressions", () => {
         "extensions/browser/src/browser/page-function-runtime.ts|@typescript-eslint/no-base-to-string|1",
         "extensions/browser/src/browser/page-function-runtime.ts|no-eval|2",
         "extensions/browser/src/browser/pw-tools-core.activity.ts|unicorn/prefer-dom-node-text-content|1",
-        "extensions/codex/session-history-worker-runtime.ts|no-warning-comments|1",
         "extensions/codex/src/app-server/run-attempt-turn-request.ts|preserve-caught-error|1",
         // Persisted research receipts omit undefined fields exactly as JSON encoding does.
         "extensions/deep-research/src/job-state.ts|unicorn/prefer-structured-clone|1",
@@ -148,10 +147,9 @@ describe("production lint suppressions", () => {
         "extensions/discord/src/markdown.ts|unicorn/no-array-sort|2",
         "extensions/discord/src/outbound-adapter.test-harness.ts|typescript/no-unnecessary-type-parameters|1",
         // Ranking sorts private intermediate arrays; shared page order still uses a copy.
-        "extensions/knowledge/src/memory-index.ts|unicorn/no-array-sort|7",
+        "extensions/knowledge/src/memory-index.ts|unicorn/no-array-sort|6",
         "extensions/memory-core/src/memory/hybrid.ts|unicorn/no-array-sort|2",
         "extensions/memory-core/src/memory/manager-embedding-ops.ts|unicorn/no-array-fill-with-reference-type|1",
-        "extensions/nostr/src/nostr-profile-url-safety.ts|no-warning-comments|1",
         "extensions/qa-lab/src/gateway-child-setup.ts|preserve-caught-error|1",
         // Chronological history reverses only fresh slice results, preserving API response arrays.
         "extensions/slack/src/monitor/message-handler/prepare-dm-history.ts|unicorn/no-array-reverse|1",
@@ -333,7 +331,6 @@ describe("production lint suppressions", () => {
         "src/config/sessions/session-accessor.sqlite-active-events-read.ts|unicorn/no-array-sort|1",
         "src/config/sessions/session-accessor.sqlite-active-events.ts|unicorn/no-array-reverse|1",
         "src/config/sessions/session-accessor.sqlite-schema-probes.test-support.ts|typescript/unbound-method|2",
-        "src/config/sessions/session-accessor.sqlite-worker-request.ts|no-warning-comments|1",
         // Reflect.apply forwards the intercepted native database receiver in the worker probe.
         "src/config/sessions/session-model-context-compacted.test-support.ts|typescript/unbound-method|1",
         "src/config/sessions/session-transcript-reconcile.sql-observer.test-support.ts|typescript/unbound-method|1",
@@ -349,8 +346,6 @@ describe("production lint suppressions", () => {
         "src/gateway/methods/read-share-keys.ts|unicorn/no-array-sort|1",
         "src/gateway/node-connection-notifications.ts|unicorn/no-array-sort|1",
         "src/gateway/node-plugin-tool-snapshot.ts|unicorn/no-array-sort|1",
-        // The crash checkpoint assertion compares the JSON-persisted completion, which omits undefined fields.
-        "src/gateway/server-database-engine-delivery-crash.test-support.ts|unicorn/prefer-structured-clone|1",
         // These handlers sort only fresh private arrays, preserving their upstream sources.
         "src/gateway/server-methods/session-files-root.ts|unicorn/no-array-sort|1",
         "src/gateway/server-methods/sessions-read.ts|unicorn/no-array-sort|1",
@@ -376,7 +371,6 @@ describe("production lint suppressions", () => {
         "src/infra/json-file.ts|typescript-eslint/no-unnecessary-type-parameters|1",
         // Exact JSON byte accounting must include every escaped C0 control character.
         "src/infra/json-utf8-bytes.ts|eslint/no-control-regex|1",
-        "src/infra/net/fetch-guard.ts|no-warning-comments|1",
         "src/infra/net/undici-dispatcher-options.ts|typescript/unbound-method|1",
         "src/infra/outbound/sanitize-text.ts|eslint/no-control-regex|1",
         "src/infra/outbound/send-deps.ts|typescript/no-unnecessary-type-parameters|1",
@@ -434,7 +428,6 @@ describe("production lint suppressions", () => {
         "src/plugins/trusted-tool-policy.ts|typescript/no-unnecessary-type-parameters|1",
         // Basic credentials must reject C0 controls and DEL before sentinel substitution.
         "src/secrets/egress-proxy/proxy-server.ts|no-control-regex|1",
-        "src/secrets/egress-proxy/proxy-server.ts|no-warning-comments|1",
         "src/secrets/private-plan-file.ts|preserve-caught-error|1",
         "src/secrets/resolve.ts|preserve-caught-error|1",
         "src/sessions/session-lifecycle-identity.ts|unicorn/no-array-sort|1",

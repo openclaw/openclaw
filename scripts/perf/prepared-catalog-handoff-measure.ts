@@ -1,12 +1,3 @@
-/**
- * Catalog transport + worker context-identity microbenchmark (not a Gateway workload).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/prepared-catalog-handoff-measure.ts \
- *   --mode baseline --iterations 2000 [--allocations]
- * Repeat with --mode candidate, alternating order. Allocation sampling is a separate pass.
- * Uses 40 synthetic plugin manifests with 100 models each and the production input builder.
- * Baseline clones the complete input and fingerprints it in the worker; candidate hands off
- * the existing generation fingerprint and clones only request-local inputs after acknowledgement.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import os from "node:os";

@@ -63,7 +63,6 @@ it("lists the persisted pause age of a yielded leaf, never of a parent with a pe
     persistRegistryFixture(
       new Map([leaf, orchestrator, announcedChild].map((run) => [run.runId, run])),
     );
-    // The announced child exists only in persisted rows, never in the in-memory registry.
     clearSubagentRunsReadCacheForTest();
     const tool = createTool();
     const list = await tool.execute("list", { action: "list", recentMinutes: 60 });

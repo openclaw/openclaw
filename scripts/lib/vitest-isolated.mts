@@ -36,10 +36,8 @@ const CONTAINER_ENV = {
   LANG: "C.UTF-8",
   LC_ALL: "C.UTF-8",
   CI: "1",
-  // Native pools otherwise see the host CPU count and can exhaust the PID budget.
   RAYON_NUM_THREADS: "4",
   TOKIO_WORKER_THREADS: "4",
-  // Rolldown owns a custom Tokio pool and does not use TOKIO_WORKER_THREADS.
   ROLLDOWN_WORKER_THREADS: "4",
   GOMAXPROCS: "4",
   PLAYWRIGHT_BROWSERS_PATH: "/ms-playwright",
@@ -107,7 +105,6 @@ export function parseIsolatedVitestArgs(argv: string[]) {
   return image === undefined ? null : { image, args, runtime: runtime ?? "node" };
 }
 
-/** Keep the first supported surface finite and source-qualified, not an alternate CLI. */
 export function admitIsolatedVitestArgs(argv: string[], copied: ReadonlySet<string>) {
   if (resolveExplicitVitestMode(argv) !== "run" || argv.includes("--")) {
     throw new Error("Isolated Vitest requires explicit run mode without a separator tail.");
@@ -115,7 +112,6 @@ export function admitIsolatedVitestArgs(argv: string[], copied: ReadonlySet<stri
   const files = collectVitestFileFilters(argv);
   const configs: string[] = [];
   for (const filter of files) {
-    // Check the snapshot key without rewriting Vitest's original file/name filters.
     const file = filter.replace(/^\.\//u, "");
     if (
       !isIsolatedSourcePath(file) ||
@@ -208,8 +204,6 @@ export function isolatedVitestCreateArgs(options: {
 }) {
   const { name, image, snapshot, mounts, node, pnpm, uid, gid, pnpmVersion, argv, bun } = options;
   const runtime = bun ? "bun" : "node";
-  // Runtime builds need the compiler's 12 GiB heap plus native/bundler headroom.
-  // Keep the smaller envelope for source-only tests that need no runtime build.
   const memory = resolveIsolatedVitestBuild(argv, CONTAINER_ENV) ? "16g" : "8g";
   const bindings = [
     { source: snapshot, target: "/workspace", readonly: false },
@@ -239,7 +233,6 @@ export function isolatedVitestCreateArgs(options: {
     "--userns=keep-id",
     `--user=${uid}:${gid}`,
     "--pid=private",
-    // Detached test children outlive their launcher; Node cannot reap adopted orphans.
     "--init",
     "--ipc=private",
     "--cpus=4",
@@ -293,7 +286,6 @@ export async function snapshotIsolatedVitestSource(
   );
   admitIsolatedVitestArgs(argv, source.copied);
   if (collectVitestFileFilters(argv).length === 0) {
-    // Discovery ignores Git's ignore rules. Check names, never untracked contents.
     const candidates = await git([
       "ls-files",
       "--cached",
@@ -418,7 +410,6 @@ export function verifyIsolatedVitestContainer(
   }
 }
 
-/** A successful return includes positive absence after removal, not merely CLI exit. */
 export async function runIsolatedVitestContainer(options: {
   command: IsolatedPodmanCommand;
   name: string;
@@ -459,8 +450,6 @@ export async function runIsolatedVitestContainer(options: {
         : new Error("Isolated container invocation failed.", { cause: error });
   }
   try {
-    // A failed create/start is not proof that no container was created. Reconcile
-    // only this invocation's random name and label, including after interruption.
     const present = await command(["container", "exists", name], { cleanup: true });
     if (present.code === 0) {
       const value = inspection(await checked(command, ["container", "inspect", name], true));
@@ -482,8 +471,6 @@ export async function runIsolatedVitestContainer(options: {
     } else if (present.code !== 1) {
       throw new Error(`Container cleanup is uncertain: ${name}`);
     }
-    // Container absence does not join a failed host Podman process: it may still
-    // consume the snapshot or finish creating the container after this observation.
     if (!hasUnjoinedWork(failure)) {
       onAbsent();
     }
@@ -538,8 +525,6 @@ export async function runIsolatedVitest(
   if (!env.HOME || !path.isAbsolute(env.HOME)) {
     throw new Error("Rootless Podman requires an explicit host HOME for its client storage.");
   }
-  // Podman may inject subscription mounts at start, after create-time inspection.
-  // This narrow adapter refuses that host facility rather than editing its policy.
   for (const file of [
     "/usr/share/containers/mounts.conf",
     "/etc/containers/mounts.conf",
@@ -568,8 +553,6 @@ export async function runIsolatedVitest(
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(signal, onSignal);
   }
-  // This is the host tooling environment, NOT the container's. No remote
-  // engine selector, proxy, loader, credential, or arbitrary host environment.
   const hostEnv = {
     PATH: "/usr/bin:/bin",
     HOME: env.HOME,
@@ -612,7 +595,6 @@ export async function runIsolatedVitest(
   let safeToRemove = true;
   try {
     if (!env.npm_execpath) {
-      // Bare node may find a version-switching pnpm rather than the project binary.
       const selected = await invoke(pnpm, [
         "--offline",
         "exec",
@@ -665,8 +647,6 @@ export async function runIsolatedVitest(
     }
     let bun: string | undefined;
     if (runtime === "bun") {
-      // Use only the existing canonical cache, never host path/env overrides. The
-      // copied native artifact is readonly; the entry revalidates it against the snapshot pin.
       const prepared = requirePinnedBun({}, { repoRoot: snapshot, preparedOnly: true });
       bun = path.join(temporary, "bun");
       fs.copyFileSync(nativeExecutable(prepared), bun);

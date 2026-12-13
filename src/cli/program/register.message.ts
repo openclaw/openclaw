@@ -88,7 +88,6 @@ async function runPluginStopHooks(
       runner.runGatewayStop({ reason: "cli message action complete" }, {}),
     );
   if (holdsLocalState) {
-    // The state owner must settle plugin shutdown before it closes databases or releases custody.
     await stop();
     return;
   }
@@ -142,6 +141,10 @@ export function registerMessageCommands(program: Command, ctx: ProgramContext) {
   const message = program
     .command("message")
     .description("Send, read, and manage messages and channel actions")
+    .addHelpText(
+      "afterAll",
+      "Supported actions vary by channel. To list actions for configured channels, run `openclaw channels capabilities`.",
+    )
     .addHelpText(
       "after",
       () =>
@@ -255,7 +258,6 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
                 import("../../plugins/loader.js"),
                 import("../../infra/outbound/channel-selection.js"),
               ]);
-            // Inspection never activates the command registry. Retire it before selecting custody.
             const inspection = await acquirePluginRegistryForInspection(registryOptions(config));
             try {
               delegateToExplicitGateway = await withPluginRuntimeRegistryScope(
@@ -280,7 +282,6 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
             }
           }
           const run = async (offlineOwner?: OfflineSendOwner, requestOwner?: OwnerRequest) => {
-            // Gateway-owned actions need no local plugin runtime; previews and broadcasts do.
             const preloadPlugins =
               !requestOwner &&
               (opts.dryRun === true ||
@@ -310,7 +311,6 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
                   : await messageCommand(commandOptions, deps, defaultRuntime);
               });
             } finally {
-              // Offline custody includes plugin shutdown and any final publication.
               if (pluginRegistry && action !== "read") {
                 await runPluginStopHooks(pluginRegistry, offlineOwner !== undefined);
               }
@@ -548,7 +548,6 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
     required: readonly (keyof typeof requiredOptions)[],
   ) {
     const command = parent.command(name).description(description);
-    // Required identifiers precede shared flags; leaf-specific options follow them.
     for (const key of required) {
       const [flags, optionDescription] = requiredOptions[key];
       command.requiredOption(flags, optionDescription);

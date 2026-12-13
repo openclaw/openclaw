@@ -48,8 +48,6 @@ function resolveInboundMessageAuditTerminal(
   outcome: DispatchProcessedOutcome,
   reason: string | undefined,
 ): InboundMessageAuditTerminal {
-  // Diagnostics keep their legacy outcomes and reason strings; audit projects
-  // those signals into the stricter terminal contract independently.
   if (reason === "plugin-bound-error" || reason?.startsWith("acp_error:")) {
     return {
       status: "failed",
@@ -124,9 +122,7 @@ export function emitInboundMessageAuditTerminal(params: {
       config: cfg,
       agentId: ctx.AgentId,
     });
-  } catch {
-    // Malformed setup must still produce a content-free terminal with available attribution.
-  }
+  } catch {}
   try {
     emitTrustedMessageAuditEvent({
       occurredAt,
@@ -152,15 +148,9 @@ export function emitInboundMessageAuditTerminal(params: {
       ...(conversationId ? { conversationId } : {}),
       ...(messageId ? { messageId } : {}),
     });
-  } catch {
-    // Optional audit observers must never alter message dispatch semantics.
-  }
+  } catch {}
 }
 
-/**
- * Captures one terminal event for the reply-processing boundary. Channel admission and
- * pre-dispatch drops remain outside this boundary and need their own ingress projection.
- */
 export function createInboundMessageAuditTerminal(
   params: DispatchFromConfigParams,
 ): InboundMessageAuditTerminalRecorder | undefined {
@@ -207,9 +197,7 @@ export function createInboundMessageAuditTerminal(
       let counts: Record<ReplyDispatchKind, number> = { tool: 0, block: 0, final: 0 };
       try {
         counts = params.dispatcher.getQueuedCounts();
-      } catch {
-        // Preserve the original dispatch error if the dispatcher is also unhealthy.
-      }
+      } catch {}
       emitTerminal({ outcome: "error" }, counts);
     },
   };

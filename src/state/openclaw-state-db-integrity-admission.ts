@@ -37,7 +37,6 @@ function hasStateDatabaseIntegrityAdmission(database: DatabaseSync): boolean {
   );
 }
 
-/** Ordinary opens share physical-file proof; Doctor calls the uncached integrity owner. */
 export function assertStateDatabaseIntegrityOnce(database: DatabaseSync, pathname: string): void {
   if (!hasStateDatabaseIntegrityAdmission(database)) {
     assertSqliteIntegrity(database, pathname);
@@ -56,7 +55,6 @@ function invalidate(revision: BigInt64Array): void {
   }
 }
 
-/** Corruption observed in an isolate revokes the exact host proof borrowed by its native handle. */
 export function invalidateOpenClawStateRuntimeIntegrity(database: DatabaseSync): void {
   revokeSqliteDatabaseAdmissions(database);
   const bound = bindings.get(database);
@@ -66,7 +64,6 @@ export function invalidateOpenClawStateRuntimeIntegrity(database: DatabaseSync):
   }
 }
 
-/** Native bindings revoke borrowed proof; the host generation alone owns its lifetime. */
 function bind(database: DatabaseSync, admission: OpenClawStateIntegrityAdmission): void {
   if (bindings.get(database)?.revision === admission.revision) {
     return;
@@ -77,7 +74,6 @@ function bind(database: DatabaseSync, admission: OpenClawStateIntegrityAdmission
   const release = () => {
     unobserve();
     unregister();
-    // Failed rollback can close before its corruption reaches the owner; retain the receipt until GC.
   };
   const unregister = registerNodeSqliteDisposeCallback(database, (reason) => {
     if (reason === "replace") {
@@ -93,7 +89,6 @@ function bind(database: DatabaseSync, admission: OpenClawStateIntegrityAdmission
   });
 }
 
-/** Reuse only completed integrity proof; shape and mutable metadata retain their admission owners. */
 export function assertOpenClawStateRuntimeIntegrity(
   database: DatabaseSync,
   pathname: string,

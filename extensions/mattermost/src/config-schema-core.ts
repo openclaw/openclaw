@@ -31,13 +31,9 @@ const MattermostGroupSchema = buildGroupEntrySchema({
 
 const DmChannelRetrySchema = z
   .object({
-    /** Maximum number of retry attempts for DM channel creation (default: 3) */
     maxRetries: z.number().int().min(0).max(10).optional(),
-    /** Initial delay in milliseconds before first retry (default: 1000) */
     initialDelayMs: z.number().int().min(100).max(60000).optional(),
-    /** Maximum delay in milliseconds between retries (default: 10000) */
     maxDelayMs: z.number().int().min(1000).max(60000).optional(),
-    /** Timeout for each individual DM channel creation request in milliseconds (default: 30000) */
     timeoutMs: z.number().int().min(5000).max(120000).optional(),
   })
   .strict()
@@ -57,13 +53,9 @@ const DmChannelRetrySchema = z
 
 const MattermostSlashCommandsSchema = z
   .object({
-    /** Enable native slash commands. "auto" resolves to false (opt-in). */
     native: z.union([z.boolean(), z.literal("auto")]).optional(),
-    /** Also register skill-based commands. */
     nativeSkills: z.union([z.boolean(), z.literal("auto")]).optional(),
-    /** Path for the callback endpoint on the gateway HTTP server. */
     callbackPath: z.string().optional(),
-    /** Explicit callback URL (e.g. behind reverse proxy). */
     callbackUrl: z.string().optional(),
   })
   .strict()
@@ -71,7 +63,6 @@ const MattermostSlashCommandsSchema = z
 
 const MattermostNetworkSchema = z
   .object({
-    /** Dangerous opt-in for self-hosted Mattermost on trusted private/internal hosts. */
     dangerouslyAllowPrivateNetwork: z.boolean().optional(),
   })
   .strict()
@@ -133,9 +124,7 @@ export const MattermostAccountSchemaBase = z
         allowedSourceIps: z.array(z.string()).optional(),
       })
       .optional(),
-    /** Per-group configuration (keyed by Mattermost channel ID or "*" for default). */
     groups: z.record(z.string(), MattermostGroupSchema.optional()).optional(),
-    /** Network policy overrides for self-hosted Mattermost on trusted private/internal hosts. */
     network: MattermostNetworkSchema,
     dmChannelRetry: DmChannelRetrySchema,
   })

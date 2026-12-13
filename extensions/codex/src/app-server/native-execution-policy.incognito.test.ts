@@ -49,7 +49,6 @@ it("keeps actor execution policy and rejects a retained tool after policy or gen
         sandboxAvailable: false,
       };
       const pendingNode = prepareCodexNativeExecutionPolicy(params);
-      // Pending preparation retains its captured policy inputs despite later caller changes.
       params.execOverrides = { host: "gateway" };
       params.sessionTarget = { ...target, sessionKey: "agent:main:replacement" };
       const node = await pendingNode;
@@ -156,7 +155,6 @@ it("guards an explicit private sandbox policy while preserving the catalog key's
       expect(blockedNative.block).toContain("OpenClaw sandboxing is active");
       expect(blockedRequest.block).toContain("OpenClaw sandboxing is active");
 
-      // The source's private key supplies policy, not the independent main/non-main identity.
       const main = await prepareCodexNativeExecutionBlock({
         ...params,
         sessionKey: "agent:main:main",

@@ -65,7 +65,6 @@ suite.define(() => {
         after: beforeRefresh,
       });
       await gateway.resolveDeferred("sessions.catalog.list");
-      // Capture before the assertion so the original row-clearing regression has visual evidence.
       await page.screenshot({ path: path.join(artifactDir, "pending-node.png") });
       expect(await heldRow.count()).toBe(1);
       expect(request.params).toMatchObject({

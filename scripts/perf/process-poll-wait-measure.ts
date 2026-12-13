@@ -1,12 +1,3 @@
-/**
- * Real quiet child through the exec owner; compare the frozen polling wait with
- * the registry's event wait. No Gateway, database, or operator state is loaded.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/process-poll-wait-measure.ts
- * Repeat with --sample for collected-object allocation; timing remains untraced.
- * Five counterbalanced A/A/B samples, each a real minute of a running command.
- * Acceptance: identical completed output/status, fewer timer allocations and
- * sampled bytes, no regression in CPU or completion-observation latency.
- */
 import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -48,7 +39,6 @@ const samples = parseStrictIntegerOption({
 });
 assert(globalThis.gc, "Run with --expose-gc");
 
-// Frozen pre-change wait; preserve its per-tick catch and abort subscription.
 function sleepPollInterval(ms: number, signal: AbortSignal): Promise<void> {
   return sleep(ms, signal).catch((error: unknown) => {
     throw signal.aborted ? signal.reason : error;

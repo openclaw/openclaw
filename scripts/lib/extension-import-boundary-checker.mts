@@ -1,4 +1,3 @@
-// Creates reusable import-boundary guards for bundled extension source trees.
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import pMap from "p-map";
@@ -67,7 +66,6 @@ type BoundaryCheckerIo = {
 
 const DEFAULT_REPO_ROOT = resolveRepoRoot(import.meta.url);
 const DEFAULT_BOUNDARY_SOURCE_MAX_BYTES = 2 * 1024 * 1024;
-// Escaped plugin paths must reach the scanner without lexing every unrelated escaped source.
 const ESCAPED_BUNDLED_PLUGIN_PATH_PREFIX_RE = new RegExp(
   Array.from(BUNDLED_PLUGIN_PATH_PREFIX, (character) => {
     const hex = character.charCodeAt(0).toString(16).padStart(2, "0");
@@ -177,7 +175,6 @@ async function readBoundedSourceFile(
   return source;
 }
 
-/** Create a boundary checker with cached inventory collection and a CLI-style main function. */
 export function createExtensionImportBoundaryChecker<Entry = BoundaryViolation>(
   params: BoundaryCheckerParams<Entry>,
 ) {

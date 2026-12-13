@@ -226,7 +226,6 @@ describe("OpenAI-compatible operator run authority", () => {
           assert(authority, "Expected retained membership authority");
           res.destroy();
           req.destroy();
-          // Replacing membership affects a new start, not this admitted child.
           membership.clear();
           const replacement = { ...principal, peerKey: `iroh:${"22".repeat(32)}` };
           membership.set(replacement.peerKey, replacement);

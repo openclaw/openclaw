@@ -338,8 +338,6 @@ describe("worker transcript commit application", () => {
       throw new Error("expected the active worker's canonical user input");
     }
 
-    // Admission happens before the next turn can take the session lane. It must
-    // not move the active worker's base while that worker is still producing output.
     const second = await admit("next-worker-run", "Second input");
     expect(onUserTurnMediaPersisted).not.toHaveBeenCalled();
     const completed = await committer.commit({
@@ -857,7 +855,6 @@ describe("worker transcript commit application", () => {
     }
     expect(carrier.content).toBe(text);
     expect(carrier.details).toMatchObject({ fragments, runtimeContextCarrier: true });
-    // A fallback written before quote labels had the append marker but no ranges.
     const legacy = buildSystemUpdateMessage(
       "Earlier runtime update",
       "runtime-context",

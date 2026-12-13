@@ -1004,7 +1004,6 @@ describe("buildGatewayCronService", () => {
           expect(state.cron.getJob(job.id)?.enabled).toBe(true);
         }
         if (command === "echo rearmed" && exitTiming === "before") {
-          // Changing the command cancels the first result before its ignored core settles.
           await payloadFinished.promise;
           const execute = stateWorkerStore.executeOpenClawStateWorker;
           let heldReceipt = false;
@@ -1535,8 +1534,8 @@ describe("buildGatewayCronService", () => {
       mockScriptResult("scheduled result");
       mocks.announce.mockImplementationOnce(async (...args: unknown[]) => {
         const attempt = requireRecord(args[0], "suppressed cron announcement");
-        if (typeof attempt.onDeliveryAttempt === "function") {
-          attempt.onDeliveryAttempt(recipientReached);
+        if (typeof attempt.onDeliveryState === "function") {
+          attempt.onDeliveryState(recipientReached ? "unknown" : "not-delivered");
         }
         return {
           status: "suppressed",
@@ -1619,8 +1618,8 @@ describe("buildGatewayCronService", () => {
     });
     mocks.announce.mockImplementationOnce(async (...args: unknown[]) => {
       const attempt = requireRecord(args[0], "partial cron announcement");
-      if (typeof attempt.onDeliveryAttempt === "function") {
-        attempt.onDeliveryAttempt(true);
+      if (typeof attempt.onDeliveryState === "function") {
+        attempt.onDeliveryState("unknown");
       }
       throw deliveryError;
     });
@@ -1710,7 +1709,6 @@ describe("buildGatewayCronService", () => {
         });
         await state.cron.run(job.id, "force");
 
-        // The cancelled completion is the only send: an operator cancel is not a terminal failure.
         expect(mocks.announce).toHaveBeenCalledOnce();
         const completion = mocks.announce.mock.calls[0]?.[0];
         expect(completion?.completion).toBeDefined();
@@ -2313,7 +2311,6 @@ describe("buildGatewayCronService", () => {
     expectIsolatedRunFields,
   });
 
-  // Retain holny's execution-failure sibling control separately from activation failure.
   it("does not skip due cron-expression siblings after an execution failure", async () => {
     vi.useFakeTimers();
     const now = Date.parse("2026-08-13T18:15:00.000Z");

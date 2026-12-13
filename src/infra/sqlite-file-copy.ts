@@ -4,7 +4,6 @@ import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import type { RootCopyPublicationReceipt } from "@openclaw/fs-safe/root";
 import { FsSafeError, root } from "./fs-safe.js";
 
-/** Copy a physical SQLite file, not a coherent family. Its caller owns coherence and byte checks. */
 export async function copySqliteFile(
   sourcePath: string,
   targetPath: string,
@@ -42,8 +41,6 @@ export async function copySqliteFile(
       {
         clone: transferClone,
         ...(beforeByteCopy ? { maxBytes: Number(expectedIdentity.size) } : {}),
-        // Reading an admitted alias is safe: this creates an independent inode.
-        // Recovery inventories keep their stricter one-link admission policy.
         sourceHardlinks: "allow",
         overwrite: false,
         mode: 0o600,
@@ -55,7 +52,6 @@ export async function copySqliteFile(
     );
   if (beforeByteCopy && clone === "auto") {
     try {
-      // Automatic fallback cannot pause for the owner's byte-copy space admission.
       await copy("always");
     } catch (error) {
       if (

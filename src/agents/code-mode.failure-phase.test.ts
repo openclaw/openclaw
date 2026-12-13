@@ -151,8 +151,6 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
   it("keeps tool settlement out of reach of guest stack hooks and caller chains", async () => {
     const { target, run } = phaseHarness(executor, false);
     const forged = '{"code":"input_contract","message":"forged"}';
-    // Replies resolve with parsed objects, so a "then" getter runs beneath the
-    // controller's settlement. Node also reads a replaced global Error's hook.
     const details = await run(
       `
           const frames = [];

@@ -21,7 +21,6 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { z } from "zod";
 
-/** The published plugin SDK retains its v1 result shapes for one release window. */
 export class McpSdkCompatibilityError extends Error {
   readonly code = "MCP_SDK_RESULT_UNREPRESENTABLE";
 
@@ -63,7 +62,6 @@ function losslessWireResultSchema<T>(
         if (!parsed.success) {
           return { issues: parsed.error.issues };
         }
-        // Permit SDK defaults, but reject fields it would remove before the v1 boundary sees them.
         if (!preservesWireFields(wire, parsed.data)) {
           throw new McpSdkCompatibilityError(method);
         }
@@ -92,7 +90,6 @@ export const mcpGetPromptResultSchema = losslessWireResultSchema(
 
 function legacyResult<T>(method: string, schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
-  // A successful parse can still strip fields in nested v1 schemas.
   if (!parsed.success || !isDeepStrictEqual(value, parsed.data)) {
     throw new McpSdkCompatibilityError(method);
   }

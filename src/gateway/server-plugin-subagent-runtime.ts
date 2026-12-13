@@ -200,11 +200,14 @@ export function createGatewaySubagentRuntime(
             PLUGIN_SUBAGENT_SESSION_MESSAGES_MAX_LIMIT,
             Math.max(1, Math.floor(params.limit)),
           );
-    const payload = await dispatchGatewayMethodInProcess<{ messages?: unknown[] }>(
+    const payload = await dispatchGatewayMethodInProcess<
+      Awaited<ReturnType<PluginRuntime["subagent"]["getSessionMessages"]>>
+    >(
       "sessions.get",
       {
         key: params.sessionKey,
         ...(limit != null && { limit }),
+        ...(params.inputRunIds !== undefined && { inputRunIds: params.inputRunIds }),
       },
       {
         resolveGatewayContext,
@@ -213,10 +216,12 @@ export function createGatewaySubagentRuntime(
           : {}),
       },
     );
-    return { messages: Array.isArray(payload?.messages) ? payload.messages : [] };
+    return {
+      messages: Array.isArray(payload?.messages) ? payload.messages : [],
+      ...(payload?.inputReceipts !== undefined && { inputReceipts: payload.inputReceipts }),
+    };
   };
 
-  /** Plugin identity, live Gateway binding and conversation access shared by both fork kinds. */
   const bindPluginSessionFork = () => {
     const scope = getPluginRuntimeGatewayRequestScope();
     const pluginId = scope?.pluginId?.trim();
@@ -318,8 +323,6 @@ export function createGatewaySubagentRuntime(
                 const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 30_000);
                 const runSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
                 const sessionEntry = target.entry;
-                // Lazy: a static import pulls the agent runtime into the Gateway startup chunk
-                // and the build rejects it (INEFFECTIVE_DYNAMIC_IMPORT on subagent-registry).
                 const { runBtwSideQuestion } = await import("../agents/btw.js");
                 assertCurrent();
                 signal.throwIfAborted();
@@ -354,8 +357,6 @@ export function createGatewaySubagentRuntime(
                     operatorAuthority: execution.operatorAuthority,
                     opts: { abortSignal: runSignal, timeoutOverrideMs: timeoutMs },
                     onUsage: recordUsage,
-                    // The session's harness decides who forks: Codex runs its own tool-free
-                    // side question; the built-in runtime forks through `runSessionFork`.
                     sessionFork: async () => {
                       const forked = await forkPluginSession({
                         cfg,
@@ -423,7 +424,6 @@ export function createGatewaySubagentRuntime(
     },
     native: nativeSubagentRuntime,
     async complete(request) {
-      // Authorization and credential selection must use the same request across queue waits.
       const params = { ...request };
       const scope = getPluginRuntimeGatewayRequestScope();
       const pluginId = scope?.pluginId?.trim();
@@ -492,8 +492,6 @@ export function createGatewaySubagentRuntime(
             );
             const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 30_000);
             const runSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
-            // Hold capacity through runtime cleanup; a response-only abort race would
-            // admit another completion while the previous model still unwinds.
             const fallbackResult = await execution.run(() =>
               runWithModelFallback({
                 cfg,
@@ -624,8 +622,6 @@ export function createGatewaySubagentRuntime(
         }
         const authProfileId = params.provider ? undefined : splitTrailingAuthProfile(model).profile;
         assertPluginSubagentModelAllowed(policy, selection, pluginId, authProfileId);
-        // The command owns parsing. Replacing its input with this result would
-        // apply non-idempotent provider aliases again; retain the authorized syntax.
       }
       const payload = await dispatchGatewayMethodInProcess<{
         runId?: string;
@@ -644,7 +640,6 @@ export function createGatewaySubagentRuntime(
           ...(params.lane && { lane: params.lane }),
           ...(params.cwd && { cwd: params.cwd }),
           ...(params.lightContext === true && { bootstrapContextMode: "lightweight" }),
-          // The Gateway agent schema requires a nonempty idempotency key.
           idempotencyKey: params.idempotencyKey || randomUUID(),
         },
         {
