@@ -220,15 +220,17 @@ async function prepareStartupConfig(
       // A concurrent CLI (e.g. `gateway status` loading the device identity) can hold a
       // transient schema lease here. Both steps are idempotent, so wait for it within the
       // busy timeout; offline maintenance (Doctor, migrations) still refuses immediately.
-      withStateDatabaseColdAdmission(
-        {
-          databasePath: resolveOpenClawStateSqlitePath(env),
-          busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-        },
-        () => {
-          initializeNativeOpenClawStateDatabase({ env });
-          initializeFreshDaemonRuntimePinMigration(env);
-        },
+      await measureDoctorConfigPreflightStep("native-state-cold-admission", () =>
+        withStateDatabaseColdAdmission(
+          {
+            databasePath: resolveOpenClawStateSqlitePath(env),
+            busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          },
+          () => {
+            initializeNativeOpenClawStateDatabase({ env });
+            initializeFreshDaemonRuntimePinMigration(env);
+          },
+        ),
       );
     }
     const {
@@ -236,9 +238,12 @@ async function prepareStartupConfig(
       prepareUnwrittenWebhookCompletion,
       readWebhookCompletion,
     } = await import("./doctor/shared/legacy-webhook-pins.js");
-    const webhookCompletion = await withLiveStateReads(
-      () => readWebhookCompletion(read.snapshot.sourceConfig, env),
-      { startupConfig: true },
+    const webhookCompletion = await measureDoctorConfigPreflightStep(
+      "webhook-completion-read",
+      () =>
+        withLiveStateReads(() => readWebhookCompletion(read.snapshot.sourceConfig, env), {
+          startupConfig: true,
+        }),
     );
     const pendingWebhookChannels =
       webhookCompletion === true
