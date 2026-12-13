@@ -661,3 +661,92 @@ it("retains measured rows when older steps with reused call IDs are prepended", 
     view.unmount();
   }
 });
+
+it.each([
+  { source: "archived", action: "append" },
+  { source: "archived", action: "prepend" },
+  { source: "unpositioned sequenced", action: "append" },
+  { source: "held ID-only", action: "prepend" },
+])(
+  "retains $source Context rows with repeated message and tool IDs on $action",
+  async ({ source, action }) => {
+    const meta = (rawSeq: number) => ({
+      ...(source !== "held ID-only" && { seq: rawSeq }),
+      ...(source === "archived" && { transcriptPosition: { source: "archive-snapshot", rawSeq } }),
+    });
+    const user = { role: "user", content: "Check.", __openclaw: meta(1) };
+    const step = (path: string, seq: number, growth: number) => [
+      {
+        role: "assistant",
+        id: "shared-surface-id",
+        __openclaw: meta(seq),
+        content: [{ type: "toolCall", id: "reused", name: "read", arguments: { path } }],
+        usage: { input: 100 },
+      },
+      {
+        role: "assistant",
+        __openclaw: meta(seq + 1),
+        content: [{ type: "text", text: "done" }],
+        usage: { input: 100 + growth },
+      },
+    ];
+    const pair = [...step("A.txt", 4, 7), ...step("B.txt", 6, 7)];
+    const [messages, setMessages] = createSignal([user, ...pair]);
+    const request = createGatewayRequestMock().mockResolvedValue(usage("first"));
+    const { gateway } = usageGateway(request);
+    const view = mountPage(gateway, "first", {
+      get messages() {
+        return messages();
+      },
+    });
+    const rows = () =>
+      Array.from(
+        view.container.querySelectorAll('[data-context-section="messages"] .chat-context__entry'),
+      );
+    try {
+      await refresh(gateway);
+      flush();
+      const button = categoryButton(view.container, "messages");
+      button.focus();
+      button.click();
+      flush();
+      const original = rows();
+      expect(original.map((row) => row.textContent)).toEqual(["Read A.txt7", "Read B.txt7"]);
+
+      const repeated = source === "held ID-only" ? pair : structuredClone(pair);
+      const expanded =
+        action === "append"
+          ? [...repeated, ...step("New.txt", 8, 9)]
+          : [...step("Older.txt", 2, 7), ...repeated];
+      setMessages([user, ...expanded]);
+      flush();
+      const first = action === "append" ? "Read New.txt9" : "Read Older.txt7";
+      const after = rows();
+      expect(after.map((row) => row.textContent)).toEqual([first, "Read A.txt7", "Read B.txt7"]);
+      expect(original.map((row, i) => row === after[i + 1])).toEqual([true, true]);
+
+      if (source === "archived") {
+        const hydrated = structuredClone(expanded);
+        for (const message of hydrated) {
+          Object.assign(message["__openclaw"], { id: "shared-entry-id" });
+        }
+        setMessages([user, ...hydrated]);
+        flush();
+        expect(rows()).toHaveLength(after.length);
+        expect(rows().every((row, i) => row === after[i])).toBe(true);
+      }
+      setMessages((held) => [...held, { ...user, __openclaw: meta(10) }]);
+      flush();
+      expect(
+        view.container.querySelector(
+          '[data-context-section="messages"] .chat-context__source-heading',
+        )?.textContent,
+      ).toBe("Earlier in this chat");
+      expect(rows().map((row) => row.textContent)).toEqual([first, "Read A.txt7", "Read B.txt7"]);
+      expect(document.activeElement).toBe(button);
+      expect(request.mock.calls.map(([method]) => method)).toEqual(["sessions.usage"]);
+    } finally {
+      view.unmount();
+    }
+  },
+);

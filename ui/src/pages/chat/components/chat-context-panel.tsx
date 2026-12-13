@@ -1,3 +1,4 @@
+import { readSessionMessageSequence } from "@openclaw/gateway-client/browser";
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import {
   buildContextBudgetCategories,
@@ -19,6 +20,7 @@ import { createParkedProjection } from "../../../lib/reactive/parked-projection.
 import { createTimeout } from "../../../lib/reactive/timers.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import { contextGrowthSteps } from "../chat-context-growth.ts";
+import { nativeHistoryMessagePosition } from "../chat-history-pagination.ts";
 import { transcriptMessageSourceKey } from "../chat-thread-item-identity.ts";
 import { getContextNoticeViewModel } from "./chat-composer-context-model.ts";
 import { ContextCompactButton, type ContextCompactProps } from "./chat-context-compact.tsx";
@@ -59,6 +61,12 @@ function ContextEmpty(props: { message: string; onRetry?: () => void }) {
 
 type EntryKey = string | object;
 
+function unpositionedStepKey(source: object) {
+  const key = transcriptMessageSourceKey(source);
+  const seq = key?.startsWith("id:") ? readSessionMessageSequence(source) : null;
+  return seq === null ? key : `seq-id:${seq}:${key}`;
+}
+
 function stepGroups({
   steps,
   latestStart,
@@ -68,14 +76,12 @@ function stepGroups({
       ["latest-steps", steps.slice(latestStart)],
       ["earlier-steps", steps.slice(0, latestStart)],
     ] as const
-  ).map(([kind, group]) => ({
-    key: kind,
-    kind,
-    tokens: null,
-    entries: group
+  ).map(([kind, group]) => {
+    const firstByKey = new Map<string, { source: object; entry: ContextEntry<EntryKey> }>();
+    const entries = group
       .toSorted((a, b) => b.tokens - a.tokens)
-      .map((step) => {
-        const card = step.cards[0]!;
+      .map(({ source, cards, tokens }) => {
+        const card = cards[0]!;
         const view = resolveToolCallView(card);
         const verb = resolveToolRowVerb(view, "succeeded");
         const name =
@@ -84,19 +90,33 @@ function stepGroups({
             : view.command
               ? t("chat.toolCards.ranCommand", { command: commandPreview(view.command) })
               : resolveToolDisplay(card).label;
-        return {
-          key: transcriptMessageSourceKey(step.source) ?? step.source,
+        const entry: ContextEntry<EntryKey> = {
+          key: source,
           name:
-            step.cards.length > 1
-              ? t("chat.sessionDetails.contextStepMore", {
-                  name,
-                  count: String(step.cards.length - 1),
-                })
+            cards.length > 1
+              ? t("chat.sessionDetails.contextStepMore", { name, count: String(cards.length - 1) })
               : name,
-          tokens: step.tokens,
+          tokens,
         };
-      }),
-  }));
+        const position = nativeHistoryMessagePosition(source);
+        if (position) {
+          entry.key = `position:${position.rawSeq}:${position.source}`;
+        } else {
+          const key = unpositionedStepKey(source);
+          if (key !== null) {
+            const first = firstByKey.get(key);
+            if (first) {
+              first.entry.key = first.source;
+            } else {
+              firstByKey.set(key, { source, entry });
+              entry.key = key;
+            }
+          }
+        }
+        return entry;
+      });
+    return { key: kind, kind, tokens: null, entries };
+  });
 }
 
 function ContextEntries(props: {
