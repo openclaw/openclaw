@@ -32,6 +32,7 @@ export function buildAttemptMemoryCheckpoint(
     runtimePlan?: Pick<AgentRuntimePlan, "auth">;
   },
   contextTokenBudget: number,
+  attemptSignal?: AbortSignal,
 ): (() => Promise<string>) | undefined {
   const checkpoint = attempt.beforeRecoveryCompaction;
   if (!checkpoint) {
@@ -46,7 +47,7 @@ export function buildAttemptMemoryCheckpoint(
       ...(forwardedAuthProfileId ? { authProfileId: forwardedAuthProfileId } : {}),
       authProfileIdSource: attempt.runtimePlan?.auth.forwardedAuthProfileSource ?? "auto",
       contextTokenBudget,
-      ...(attempt.abortSignal ? { signal: attempt.abortSignal } : {}),
+      ...((attemptSignal ?? attempt.abortSignal) ? { signal: attemptSignal ?? attempt.abortSignal } : {}),
     });
 }
 

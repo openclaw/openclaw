@@ -26,6 +26,7 @@ export function createCommandMaintenanceFollowup(params: {
   profiles: CommandMaintenanceProfiles;
   /** The command's trusted source owner status; it selects only the flush memory audience. */
   senderIsOwner: boolean | undefined;
+  operatorAuthority?: FollowupRun["operatorAuthority"];
 }): FollowupRun {
   const { prepared, sessionEntry } = params;
   return createSessionMaintenanceFollowup({
@@ -47,6 +48,7 @@ export function createCommandMaintenanceFollowup(params: {
       verboseLevel: params.embeddedSessionState.resolvedVerboseLevel ?? "off",
       timeoutMs: prepared.timeoutMs,
       senderIsOwner: params.senderIsOwner,
+      ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
     },
     sessionEntry,
     cfg: prepared.cfg,

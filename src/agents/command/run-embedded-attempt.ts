@@ -268,6 +268,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           sessionUserProfileId: maintenanceProfiles?.sessionUserProfileId,
         },
         senderIsOwner: params.opts.senderIsOwner,
+        operatorAuthority: params.opts.operatorAuthority,
       }),
       recoveryContextTokenBudget: recovery.contextTokenBudget,
       defaultModel: recovery.model,

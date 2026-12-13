@@ -420,7 +420,11 @@ export async function runEmbeddedAttemptPromptPhase(
 
     if (!state.skipPromptSubmission) {
       const beforeBoundaryCompaction = useRequestBoundary
-        ? buildAttemptMemoryCheckpoint(attempt, promptContext.contextTokenBudget)
+        ? buildAttemptMemoryCheckpoint(
+            attempt,
+            promptContext.contextTokenBudget,
+            runAbortController.signal,
+          )
         : undefined;
       await submitEmbeddedAttemptPrompt({
         ...(promptBuildAppendContext ? { appendContext: promptBuildAppendContext } : {}),

@@ -138,6 +138,7 @@ export function createSessionMaintenanceFollowup(params: {
     | "verboseLevel"
     | "timeoutMs"
     | "senderIsOwner"
+    | "operatorAuthority"
   >;
   sessionEntry: SessionEntry;
   cfg: OpenClawConfig;
@@ -186,6 +187,7 @@ export function createSessionMaintenanceFollowup(params: {
       verboseLevel: run.verboseLevel ?? "off",
       timeoutMs: run.timeoutMs,
       senderIsOwner: false,
+      ...(run.operatorAuthority ? { operatorAuthority: run.operatorAuthority } : {}),
     },
     // A pre-compaction flush resolves the source turn's audience from this, not the run's grant.
     memoryAudienceSenderIsOwner: run.senderIsOwner === true,
