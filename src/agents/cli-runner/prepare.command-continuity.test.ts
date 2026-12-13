@@ -127,7 +127,6 @@ describe("direct CLI command continuity", () => {
       const isPublished = sessionState.startsWith("published");
       let publishedBinding: ReturnType<typeof nativeBinding> | undefined;
       if (isPublished) {
-        // v2026.9.8 direct commands supplied neither binding facts nor a reply-mode override.
         const previous = await cli.prepare({
           sessionId: "requester-session",
           sessionKey,
