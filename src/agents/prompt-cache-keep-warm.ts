@@ -666,7 +666,8 @@ async function processCandidate(
   if (now < dueAt) {
     return dueAt;
   }
-  if (now > dueAt + leadMs / 2) {
+  const summarize = series.pings >= IDLE_COMPACTION_PINGS ? series.compaction : undefined;
+  if (now > (summarize ? dueAt + leadMs / 2 : expiresAt - EGRESS_MARGIN_MS)) {
     log.debug(`Keep-warm lapsed for ${candidate.sessionKey}: the cache may already be cold`);
     return undefined;
   }
@@ -679,7 +680,6 @@ async function processCandidate(
   if (!source) {
     return undefined;
   }
-  const summarize = series.pings >= IDLE_COMPACTION_PINGS ? series.compaction : undefined;
   using preparation = summarize ? state.held.prepare(key, target, source.storePath) : undefined;
   const turn = await readSessionForkTurn(source, signal);
   const { model } = resolveSessionForkModel({
@@ -705,6 +705,7 @@ async function processCandidate(
     return undefined;
   }
   const startedAt = Date.now();
+  let late = false;
   const outcome: SlotOutcome = summarize
     ? await summarizeIdleSession({
         cfg,
@@ -734,6 +735,7 @@ async function processCandidate(
           // A late wake must not pay to write a cache that already expired.
           assertCallerCurrent: () => {
             if (Date.now() > expiresAt - EGRESS_MARGIN_MS) {
+              late = true;
               throw new Error("Prompt cache keep-warm reached the cache expiry before sending.");
             }
           },
@@ -746,7 +748,9 @@ async function processCandidate(
                   settled.result.meta.agentMeta?.lastCallUsage ??
                   settled.result.meta.agentMeta?.usage,
               }
-            : settled,
+            : late
+              ? { ...settled, cancelled: true }
+              : settled,
       );
   if (!outcome.ok) {
     if (!outcome.cancelled) {
