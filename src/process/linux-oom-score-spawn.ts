@@ -94,11 +94,16 @@ export function resolveOomScoreWrappedCommand(
     : undefined;
 }
 
+export type OomSpawnOptions = SpawnOptions & { sandboxTransport?: true };
+
 export function spawnWithInheritedOomScore(
   command: string,
   args: string[],
-  options: SpawnOptions,
+  options: OomSpawnOptions,
 ): ChildProcess {
+  if (options.sandboxTransport) {
+    return spawn(command, args, options);
+  }
   const wrappedTarget = isWrapped(command, args) && args[2];
   if (
     process.platform !== "linux" ||
