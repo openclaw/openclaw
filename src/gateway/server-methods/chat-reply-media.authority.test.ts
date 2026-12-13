@@ -201,7 +201,6 @@ it("joins a publication staged after media authority was captured", async () => 
     inputs: [{ kind: "raw", payload: { text: "Completed reply." } }],
   });
   try {
-    // The pending writer rolls back; its retained policy facts remain authoritative.
     publication.settle(undefined, false);
     await expect(delivery).resolves.toMatchObject({
       assistantContent: [{ type: "text", text: "Completed reply." }],

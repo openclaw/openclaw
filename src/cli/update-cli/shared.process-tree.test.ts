@@ -60,7 +60,6 @@ it.skipIf(process.platform === "win32").each(["timeout", "signal"] as const)(
       if (targets.length === 0) {
         throw Object.assign(new Error("No such process"), { code: "ESRCH" });
       }
-      // Both fake processes ignore graceful signals; only a group kill reaches the worker.
       if (signal === "SIGKILL") {
         for (const target of targets) {
           alive.delete(target);
@@ -71,7 +70,6 @@ it.skipIf(process.platform === "win32").each(["timeout", "signal"] as const)(
     });
     spawn.mockImplementation((_argv, options: { detached: boolean; cancelSignal: AbortSignal }) => {
       detached = options.detached;
-      // Model execa's direct-child cancellation separately from process-group signals.
       options.cancelSignal.addEventListener("abort", () => exit("SIGTERM"), { once: true });
       return {
         invocation: { usesWindowsExitCodeShim: false },

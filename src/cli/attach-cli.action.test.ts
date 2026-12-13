@@ -199,7 +199,6 @@ describe("openclaw attach (action)", () => {
     const { spawn } = await import("node:child_process");
     const spawnCount = vi.mocked(spawn).mock.calls.length;
     gateway.mockReset();
-    // Any request after resolution must fail before a grant can reach config writing or spawn.
     gateway.mockRejectedValue(new Error("Unexpected Gateway request after session resolution"));
     gateway.mockResolvedValueOnce(response);
     try {
@@ -391,8 +390,6 @@ describe("openclaw attach (action)", () => {
         );
         scope.beginClose(cancelled);
         release.resolve();
-        // A regressed action waits on its new child forever. Observe admission
-        // directly so the test fails promptly and can still close that child.
         await expect(
           Promise.race([outcome, spawned.promise.then(() => ({ status: "spawned" }))]),
         ).resolves.toEqual({ status: "cancelled", error: cancelled });
