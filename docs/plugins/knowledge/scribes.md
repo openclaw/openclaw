@@ -540,6 +540,9 @@ and the prompt its runs get before anything is saved or run.
   source against the versions it has already processed. It saves new facts
   with their evidence and records progress for an item only after verifying
   the result. Incomplete items stay pending for the next run.
+  A ClawHub skill keeps its progress across updates. If you replace it with a
+  skill from a different registry or with a different slug, the new scribe
+  starts fresh even when the two skills have the same name.
   Its automation allows only
   `skills_read` for the approved skills and files in their folders, the source's
   MCP tools marked read-only by the server, and Knowledge's tools other than

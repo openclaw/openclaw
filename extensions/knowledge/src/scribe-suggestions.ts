@@ -94,7 +94,16 @@ export function assessedScribe(
   reason: string,
   recipe: string,
 ): ScribeDefinition {
-  const { source, skills, tools } = scribe.drafted;
+  const { source, skills, tools, clawhub } = scribe.drafted;
+  let progress = scribeDeclarationKey(scribe.id);
+  if (clawhub) {
+    const identity = JSON.stringify([clawhub.registry, clawhub.slug]);
+    let hash = 0xcbf29ce484222325n;
+    for (const byte of new TextEncoder().encode(identity)) {
+      hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+    }
+    progress += `:${hash.toString(16)}`;
+  }
   const reads = [
     ...(skills.length
       ? [
@@ -110,7 +119,7 @@ export function assessedScribe(
     supplied: {
       ...scribe.supplied!,
       blurb: reason,
-      work: `Read what is new in ${source}: ${reads.join(", and ")}. Use only those readers and Knowledge's tools. Do not modify ${source}.\n\n${recipe}\n\nUse only the per-item progress rule from the Scribe runs section of knowledge-source-ingest. Skip the manifest scripts. Before reading, call ${DRAFT_WORKFLOW_TOOLS.checkpoint} with operation "read", scribe "drafted" and prefix "${scribeDeclarationKey(scribe.id)}/". Follow next as after. Use that prefix plus a stable item ID as the key. Skip only items whose saved version still matches. For new or changed items, check ${DRAFT_WORKFLOW_TOOLS.grep} for existing facts, use ${DRAFT_WORKFLOW_TOOLS.ontology} and ${DRAFT_WORKFLOW_TOOLS.createClaim} to save new facts with their evidence, and check the saved records with ${DRAFT_WORKFLOW_TOOLS.verify}. Only after verifying an item, call ${DRAFT_WORKFLOW_TOOLS.checkpoint} with operation "record", the same scribe and an entry containing its key and version in state. Leave incomplete items pending and never infer deletion from a partial read. If ${source} holds nothing new worth remembering, say so in the status line.`,
+      work: `Read what is new in ${source}: ${reads.join(", and ")}. Use only those readers and Knowledge's tools. Do not modify ${source}.\n\n${recipe}\n\nUse only the per-item progress rule from the Scribe runs section of knowledge-source-ingest. Skip the manifest scripts. Before reading, call ${DRAFT_WORKFLOW_TOOLS.checkpoint} with operation "read", scribe "drafted" and prefix "${progress}/". Follow next as after. Use that prefix plus a stable item ID as the key. Skip only items whose saved version still matches. For new or changed items, check ${DRAFT_WORKFLOW_TOOLS.grep} for existing facts, use ${DRAFT_WORKFLOW_TOOLS.ontology} and ${DRAFT_WORKFLOW_TOOLS.createClaim} to save new facts with their evidence, and check the saved records with ${DRAFT_WORKFLOW_TOOLS.verify}. Only after verifying an item, call ${DRAFT_WORKFLOW_TOOLS.checkpoint} with operation "record", the same scribe and an entry containing its key and version in state. Leave incomplete items pending and never infer deletion from a partial read. If ${source} holds nothing new worth remembering, say so in the status line.`,
     },
   };
 }

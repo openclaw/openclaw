@@ -589,6 +589,24 @@ it("omits workspace-host readers that skills.files.get cannot open", async () =>
   expect(rows(await w.render(), "Learn from notes")).toHaveLength(0);
 });
 
+it("keeps progress for the same ClawHub source and starts fresh for a replacement", async () => {
+  const prefix = async (link: typeof clawhub) => {
+    const w = fixture({
+      skills: [{ ...usable, name: "notes", filePath: "/skills/notes/SKILL.md", clawhub: link }],
+      assess: () => ({ worth: true, reason: "Notes", recipe: "Read notes." }),
+    });
+    buttonNamed(rows(await w.render(), "Learn from notes")[0]!, "Set up…").click();
+    await flush();
+    const prompt = w.page.querySelector("textarea")!.value;
+    w.page.remove();
+    return /prefix "([^"]+)"/.exec(prompt)![1]!;
+  };
+  const original = await prefix(clawhub);
+  expect(await prefix({ ...clawhub })).toBe(original);
+  expect(await prefix({ ...clawhub, slug: "other" })).not.toBe(original);
+  expect(await prefix({ ...clawhub, registry: "https://other.example" })).not.toBe(original);
+});
+
 it("checks draft readers before creating the automation", async () => {
   const w = fixture({
     skills: [{ ...usable, name: "notes", filePath: "/skills/notes/SKILL.md", clawhub }],
