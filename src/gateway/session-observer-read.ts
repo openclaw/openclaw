@@ -11,7 +11,6 @@ import {
 import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
 import type { GatewaySessionStoreTargetWithStore } from "./session-utils-store.types.js";
 
-/** One observation retains its physical sources; every read still fetches current rows. */
 export function captureSessionObserverRead(
   deps: Pick<SessionObserverDeps, "getConfig" | "readSession" | "persistDigest">,
   sessionKey: string,
@@ -49,7 +48,6 @@ export function captureSessionObserverRead(
         ) {
           throw new Error("Session observer source changed during observation");
         }
-        // Keep only locators between reads; acceptance retains the live reader and writer FIFO.
         target = { ...loaded, store: {} };
         selection ??= selected;
         return consume(findCanonicalStoreMatch(loaded.store, loaded.storeKeys)?.entry);
@@ -83,7 +81,6 @@ export function captureSessionObserverRead(
         return deps.persistDigest(params);
       }
       if (!target) {
-        // Legacy event admission is synchronous; its asynchronous write still prepares the source.
         await reader.withRead(() => undefined);
         assertCurrent();
       }

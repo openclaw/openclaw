@@ -264,7 +264,6 @@ test("preserves viewer pages across publications while bounding shared predicate
     ];
     try {
       await projection.ensureMaterialized();
-      // Establish active display demand without priming list selection or cold archives.
       for (const row of projection.selectEntries()) {
         if (row.entry?.archivedAt === undefined) {
           projection.describe(row);
@@ -324,11 +323,9 @@ test("preserves viewer pages across publications while bounding shared predicate
         }
         expect(selectEntries.mock.calls.length).toBe(0);
         expect(predicate).not.toHaveBeenCalled();
-        // Removing a heartbeat's operator label changes its accepted classification.
         const archivedIds = revision === 0 ? ["d"] : [];
         const readArchive = () => read(clients[0], { ownerFirst: false, archived: true });
         expectPage(await readArchive(), archivedIds, archivedIds.length);
-        // Cold archives can acquire metadata; warm reads and filter changes reuse those facts.
         predicate.mockClear();
         expect(sessionIds(await readArchive())).toEqual(archivedIds);
         expect(predicate).not.toHaveBeenCalled();
@@ -407,7 +404,6 @@ test("refreshes cached lists after placement readiness and refuses disposed resp
       });
     let pending: ReturnType<typeof listProjectedSessions> | undefined;
     try {
-      // Populate common selection while all rows and their placement facts remain cold.
       expect((await listProjectedSessions({ projection, opts: {} })).sessions).toEqual([]);
       selected.mockClear();
       pending = read();
@@ -424,7 +420,6 @@ test("refreshes cached lists after placement readiness and refuses disposed resp
       const result = await pending;
       expect(sessionIds(result)).toEqual(["stable"]);
       expect(result.sessions[0]?.sharingRole).toBe("viewer");
-      // The publication can leave unselected archives dirty; warm its completed revision.
       await read();
       selected.mockClear();
       readProjection.mockClear();
@@ -508,7 +503,6 @@ test.each([true, false])("shares unchanged list selection (wire=%s)", async (wir
       patchEntry(store, "agent:main:selection-0", { updatedAt: now + 200, visibility: "draft" });
       expectPage(await read("compact"), ["s0", "s127"], 128);
       expectPage(await read("compact", bob), ["s127", "s126"], 127);
-      // An exact publication must not hide an expired retained partition.
       clock.mockReturnValue(now + 60_128);
       patchEntry(store, "agent:main:selection-1", { updatedAt: Date.now() });
       expectPage(await read("compact"), ["s1", "s0"], 2);
@@ -585,7 +579,6 @@ test("indexed recall preserves pinned visibility without inventory paging", asyn
         for (const enabled of [true, false]) {
           for (const sandboxed of [false, true]) {
             const tool = createSessionsSearchTool({
-              // The Gateway remains permissive; the tool's pinned restrictions must survive RPC.
               config: {
                 ...cfg,
                 tools: { sessions: { visibility: scope }, agentToAgent: { enabled } },

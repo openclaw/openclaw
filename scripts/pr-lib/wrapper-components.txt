@@ -2034,6 +2034,7 @@ src/process/output-drain.ts
 src/process/process-deadline.ts
 src/process/process-execution-witness.ts
 src/process/scoped-child-reaper.ts
+src/process/small-kernel-file.ts
 src/process/spawn-broker/child-completion.ts
 src/process/spawn-broker/child-diagnostics.ts
 src/process/spawn-broker/admission.ts

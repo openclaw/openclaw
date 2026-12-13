@@ -1,5 +1,3 @@
-/** Parent cancellation survives an unreadable descendant partition without hiding failure. */
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { writeFile } from "node:fs/promises";
@@ -380,7 +378,6 @@ it.for(["cascade native new", "RPC reset", "RPC delete"])(
     const childKey = "agent:child:subagent:incarnation";
     const storePath = path.join(fixture.stateDir, "agents/main/sessions/sessions.json");
     const childStore = path.join(fixture.stateDir, "agents/child/sessions/sessions.json");
-    // Seed directly; this fixture controls the cancellation/reset interleaving.
     replaceSessionEntrySync(
       { storePath, sessionKey },
       {
@@ -477,7 +474,6 @@ it.for(["cascade native new", "RPC reset", "RPC delete"])(
     });
     registerRpcSource("parent", parent);
     context.chatRunState.getOrCreate("parent").buffer = "old delayed partial";
-    // Hold only the original marker after termination, without occupying the child writer FIFO.
     const persistMarker = subagentControlSession.persistSubagentAbortedLastRun;
     let markerHeld = false;
     const markerWriter = vi
@@ -516,8 +512,6 @@ it.for(["cascade native new", "RPC reset", "RPC delete"])(
       expect(parent.input.abortSignal.aborted).toBe(true);
       expect(rpcSourceTesting.has("parent")).toBe(false);
       await expectKilled(childKey);
-      // Explicit reset drains children, including native /new. Keep the original
-      // abort pending on its marker publication, not on work the reset must stop.
       clearActiveEmbeddedRun("incarnation-child", childHandle, childKey);
       childOperation.complete();
       if (native) {

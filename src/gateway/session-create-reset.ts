@@ -39,8 +39,6 @@ export function tryResetGatewaySessionForCreation(
     !params.deviceFolder &&
     !requestedToolOverrides &&
     !parentIncognito &&
-    // Creation-only content needs a fresh row; resetting main would return before
-    // the prepared transcript or catalog-owned model/runtime pair is persisted.
     !params.initialAssistantMessage &&
     !params.catalogTarget &&
     params.cyberAccessProgram === undefined &&

@@ -16,7 +16,6 @@ test("write-scoped operators change and reset effort in an existing session", as
     entries: { "topic-a": { sessionId: "sess-topic-a", updatedAt: Date.now() } },
   });
   const { getRuntimeConfig, writeConfigFile } = await getGatewayConfigModule();
-  // Configured models remain available when discovery runs in the catalog worker.
   await writeConfigFile({
     ...getRuntimeConfig(),
     models: {
@@ -39,8 +38,6 @@ test("write-scoped operators change and reset effort in an existing session", as
       model: "openai/gpt-test-a",
     });
     expect(model.ok, JSON.stringify(model)).toBe(true);
-    // Use the same existing session after the accepted model switch: effort
-    // writes must not require a new session or a stronger operator credential.
     for (const patch of [
       { thinkingLevel: "high" },
       { fastMode: true },

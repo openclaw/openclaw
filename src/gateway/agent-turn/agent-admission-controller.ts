@@ -120,7 +120,6 @@ export function createAgentAdmissionController(params: {
     if (!resolvedSessionKey) {
       return undefined;
     }
-    // The work lease owns lifecycle interruption; committed request writes update this entry.
     const latestEntry = params.getSessionEntry();
     assertExpectedExistingSession({
       constraint: params.expectedSession,
@@ -145,7 +144,6 @@ export function createAgentAdmissionController(params: {
   };
 
   const interrupt = (reason?: Error) => {
-    // Draining an already-stopped admission must preserve its original cancellation reason.
     if (admittedRunAbort?.controller.signal.aborted) {
       return undefined;
     }
@@ -223,7 +221,6 @@ export function createAgentAdmissionController(params: {
         onInterrupt: interrupt,
       }));
     if (sessionKey) {
-      // A queued lifecycle mutation may finish before this lease is acquired.
       const loaded = await loadGatewaySessionEntryReadOnlyInWorker({
         cfg: params.context.getRuntimeConfig(),
         key: sessionKey,

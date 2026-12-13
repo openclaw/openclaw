@@ -20,9 +20,7 @@ export type LocalWorkspaceBaselineDocument = {
   rawManifest: string;
   manifestRef: string;
   buildCacheInputs: string[];
-  /** Producer-created layout added to an immutable template before initial publication. */
   preparedDirectories?: string[];
-  /** Btrfs template clone: file identities persist on this new device. */
   clonedDevice?: bigint;
 };
 
@@ -73,7 +71,6 @@ export type LocalWorkspaceManifestMutation = {
   replace?: boolean;
   treeRoot?: string;
   previousTreeRoot?: string | null;
-  /** Acceptance reuses fingerprints from the revision-checked durable checkpoint. */
   fingerprintsFromCheckpoint?: true;
   fingerprints?: { target: "canonical" | "projection"; blob: string; oppositeBlob?: string };
 };
@@ -88,7 +85,6 @@ export type LocalWorkspaceMutation =
     }
   | { kind: "delete"; revision: number };
 
-/** Manifest computation prepares the full mutation; the host publishes only this header. */
 export type LocalWorkspacePreparedUpdate = {
   revision: number;
   patch: Updateable<DB["local_workspace_projections"]>;
@@ -120,7 +116,6 @@ export type LocalWorkspaceManifestScan = {
   buildCacheInputs: string[];
 };
 
-/** A refused result retains its source receipt without remaining eligible for automatic apply. */
 export type LocalWorkspaceCheckpointReceipt =
   | LocalWorkspaceManifestCheckpoint
   | {

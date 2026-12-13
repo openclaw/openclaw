@@ -1,5 +1,3 @@
-/** Stop on work no connection owns: only an administrator, the session's creator or the starter. */
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expect, it, vi } from "vitest";
@@ -33,7 +31,6 @@ useChatAbortRegistryFixture();
 const sessionKey = "agent:main:direct:ownerless-work";
 const sessionId = "ownerless-work-session";
 
-/** alice creates a shared session; carol has write access to it but did not create it. */
 async function sharedSession() {
   announced.length = 0;
   const alice = roleClient("write", "ownerless-alice");
@@ -81,13 +78,11 @@ it("refuses a member's Stop on a bare reply operation, visibly and without annou
     incarnation: sessionId,
     agentId: "main",
   });
-  // A reply operation with no claimed input: native work no connection owns.
   const work = createReplyOperation({ sessionKey, sessionId, resetTriggered: false, target });
   work.abortSignal.addEventListener("abort", () => queueMicrotask(() => work.complete()));
   expectAbortFailure(await stop(carol, context), "unauthorized", "INVALID_REQUEST");
   expect(work.abortSignal.aborted).toBe(false);
   expect(announced).toEqual([]);
-  // The session's creator stops the same work, which announces it.
   expect((await stop(alice, context)).mock.calls[0]?.[0]).toBe(true);
   expect(work.abortSignal.aborted).toBe(true);
   expect(announced).toHaveLength(1);
@@ -95,12 +90,9 @@ it("refuses a member's Stop on a bare reply operation, visibly and without annou
 
 it("lets the starter stop their own reserved run by runId", async () => {
   const { carol, context } = await sharedSession();
-  // carol's live connection is an authenticated person, as a Gateway socket is.
   carol.internal = { ...carol.internal, authenticatedOperator: true };
   const runId = "carol-reserved-run";
   const reserved = createActiveRun(sessionKey, { queued: true, sessionId, agentId: "main", runId });
-  // A remote Control UI run reserves its input with no connection and records its starter. The
-  // input is not yet a registered source, so Stop takes the reserved exact-run path.
   const profileId = carol.authenticatedUserProfile!.profileId;
   reserved.adapter.initiatingPersonalOperator = createTestOperatorAuthority({
     profileId,

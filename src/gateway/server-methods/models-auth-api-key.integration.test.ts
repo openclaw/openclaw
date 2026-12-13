@@ -94,7 +94,6 @@ it("models.authSetApiKey reports a key-first billing move apart from the apply w
     env: { ...MODELS_AUTH_INTEGRATION_ENV },
   });
   const token = "api-key-billing-fixture-token";
-  // The user's order already prefers the key, but only the subscription sign-in is stored.
   const cfg = {
     auth: {
       order: { fixture: ["fixture:manual", "fixture:account"] },
@@ -140,7 +139,6 @@ it("models.authSetApiKey reports a key-first billing move apart from the apply w
           expect.stringContaining(`agents.entries.main.subagents.model (agent main): ${route}`),
         ],
       });
-      // A repeated save leaves billing where it is and reports nothing.
       expect(await save()).toEqual({ provider: "fixture", profileId: "fixture:manual" });
     } finally {
       await disconnectGatewayClient(client);
@@ -199,7 +197,6 @@ it("models.authSetApiKey updates an explicit profileId live and rejects mismatch
       });
       expect(persisted?.["openrouter:manual"]).toBeUndefined();
 
-      // Reject cross-provider profile overwrite.
       await expect(
         client.request("models.authSetApiKey", {
           provider: "openrouter",
