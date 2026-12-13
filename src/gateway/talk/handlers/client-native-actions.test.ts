@@ -157,7 +157,6 @@ describe("native Talk action ownership through public plugin registration", () =
   installNativePluginTestHooks();
   registerAgentSessionLoopTestLifecycle();
   beforeAll(async () => {
-    // Registration deadlines cover readiness, not loading the real stream implementation.
     await import("../../../agents/embedded-agent-runner/run/attempt-stream-prepare.js");
   });
 
@@ -258,7 +257,6 @@ describe("native Talk action ownership through public plugin registration", () =
         finish();
         await modelRun;
         await vi.waitFor(() => expect(spokenMessages(socket.sent)).toContain(answerText));
-        // Speech stays a distinct raw record; the UI discloses it without claiming replacement.
         const readback = answerText;
         const dialogue = "OpenClaw is waiting on the model.";
         for (const text of [readback, dialogue]) {
@@ -363,7 +361,6 @@ describe("native Talk action ownership through public plugin registration", () =
         { role: "user", text: "context only" },
       ]);
       expect(rawTranscriptRows()).toEqual(raw);
-      // Reset retention is intentional model context, even for a hidden/excluded user row.
       const kept = append("reset-kept", { display: false, excludeFromContext: true });
       manager.appendResetBoundary("new", kept);
       append("post-reset excluded", { display: false, excludeFromContext: true });
@@ -400,7 +397,6 @@ describe("native Talk action ownership through public plugin registration", () =
     beforeEach(async () => {
       fixture = await prepareMissingRegistrationFixture();
       readiness = fixture.start();
-      // The negative check starts after the real backend tries to publish registration.
       await awaitGateBeforeSettlement(
         fixture.registrationAttempted,
         readiness,
@@ -408,7 +404,6 @@ describe("native Talk action ownership through public plugin registration", () =
       );
     });
     afterEach(async () => {
-      // Drain the provider and SQLite owners even if Vitest aborts the assertion.
       await fixture?.close();
     });
 
@@ -470,8 +465,6 @@ describe("native Talk action ownership through public plugin registration", () =
             const delivered = createDeferredCore();
             let insertionsBeforeTransition: number | undefined;
             const steering = vi.spyOn(session, "steer").mockImplementation(async (...args) => {
-              // Enter the real transcript-preparation await before closing only the call.
-              // Awaiting close here would deadlock on this control's own FIFO drain.
               const pending = realSteer(...args);
               void pending.catch(() => {});
               insertionsBeforeTransition = inserted.mock.calls.length;
@@ -563,7 +556,6 @@ describe("native Talk action ownership through public plugin registration", () =
             mode === "cancel" ? "cancel" : "use the release branch instead",
           ),
         );
-        // Same call and even the same correlation ID cannot adopt a new registration.
         rpcSourceTesting.set(activeRun.runId, { ...entry });
         await vi.waitFor(() =>
           expect(spokenMessages(socket.sent.slice(before))).toEqual([
@@ -678,7 +670,6 @@ describe("native Talk action ownership through public plugin registration", () =
     });
   });
 
-  // A same-turn test misses the state transition between a persisted transcript and its delegation.
   it("makes one current-state decision for steering delegated after original settlement", async () => {
     const text = "use the release branch instead";
     await withParkedNativeTask(async (task) => {
@@ -703,7 +694,6 @@ describe("native Talk action ownership through public plugin registration", () =
     });
   });
 
-  // The real queue yields on readiness: one synchronous burst fills it without a blocker seam.
   it("speaks a bounded refusal at control capacity and accepts a fresh cancel after draining", async () => {
     await withParkedNativeTask(async (task) => {
       const { socket, result, activeRun, queueMessage, abortOwned, rpcSourceTesting } = task;
@@ -731,7 +721,6 @@ describe("native Talk action ownership through public plugin registration", () =
       const refusals = spokenMessages(socket.sent.slice(beforeBurst)).filter(
         (message) => !message.includes(statusReply),
       );
-      // Keep going after a missing refusal so recovery independently catches a permanently sealed queue.
       expect
         .soft(refusals)
         .toEqual([
@@ -792,7 +781,6 @@ describe("native Talk scope handoff investigation", () => {
         const { socket, result } = await connectNativeSession(fixture);
         const observed: { source?: RpcSourceRef } = {};
         const stopObservingSource = onGatewayWorkMetricsChanged(() => {
-          // Capture the original published source before handoff can replace it.
           observed.source ??= fixture.rpcSourceTesting.values().next().value;
         });
         try {
@@ -821,7 +809,6 @@ describe("native Talk scope handoff investigation", () => {
             mailbox.entries.length,
             "one registered provider request must never create a second mailbox input",
           ).toBeLessThanOrEqual(1);
-          // The callback scope is not the captured Gateway owner of this fixture.
           expect(getRpcSourceForGateway(source.input.protocolRunId, callbackScope)).toBeUndefined();
           expect(getRpcSourceForGateway(source.input.protocolRunId, undefined)).toBe(source);
           expect(upstream.runEmbeddedAgent).toHaveBeenCalledOnce();
