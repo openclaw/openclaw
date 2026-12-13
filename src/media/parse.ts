@@ -36,6 +36,7 @@ export function splitMediaFromOutput(
                     end: link.end,
                     destination: link.destination,
                     fileLink: true as const,
+                    keep: options.keepFileLink?.(link.destination) === true,
                   }))
                 : []),
             ].toSorted((left, right) => left.start - right.start);
@@ -46,7 +47,7 @@ export function splitMediaFromOutput(
                 return false;
               }
               end = span.end;
-              return !("fileLink" in span && options.keepFileLink?.(span.destination));
+              return true;
             });
           },
           allowlist: options.markdownImageAllowlist,

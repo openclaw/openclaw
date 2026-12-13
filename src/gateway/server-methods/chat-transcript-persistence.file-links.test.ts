@@ -6,7 +6,10 @@ import { splitMediaFromOutput } from "../../media/parse.js";
 import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { buildAssistantReplyContent } from "./chat-assistant-content.js";
 import type { AssistantDisplayContentBlock } from "./chat-assistant-content.js";
-import { buildAssistantDisplayRewrite } from "./chat-transcript-persistence.js";
+import {
+  buildAssistantDisplayRewrite,
+  splitAssistantMediaText,
+} from "./chat-transcript-persistence.js";
 
 const page = "file:///ws/hello.html";
 const other = "file:///ws/other.html";
@@ -128,4 +131,31 @@ it("still reports a linked file that could not be found", async () => {
     }),
   );
   expect(JSON.stringify(shown)).not.toContain(page);
+});
+
+it("keeps consecutive spaces in a restored filename beside a sent attachment", async () => {
+  const spaced = "file:///ws/my  page.html";
+  const shown = await display(
+    `[Page](<${spaced}>) [Data](${data})`,
+    { [spaced]: "unsupported-format" },
+    { [data]: sentData },
+  );
+  expect(shown).toEqual([{ type: "text", text: `[Page](<${spaced}>)` }, sentData]);
+});
+
+it("keeps links past the per-line attachment limit as authored text", () => {
+  const csv = Array.from({ length: 50 }, (_, index) => `file:///ws/d${index + 1}.csv`);
+  const prepared = new Map<string, AssistantDisplayContentBlock[]>([
+    [page, [{ type: "attachment_error", attachment: { code: "unsupported-format" } }]],
+    ...csv
+      .slice(0, 49)
+      .map((source): [string, AssistantDisplayContentBlock[]] => [source, [sentData]]),
+  ]);
+  const authored = [`[Page](${page})`, ...csv.map((source, index) => `[D${index + 1}](${source})`)];
+  const { segments = [] } = splitAssistantMediaText(authored.join(" "), (source) =>
+    prepared.get(source),
+  );
+  expect(segments.filter((segment) => segment.type === "media")).toHaveLength(49);
+  expect(segments.at(0)).toEqual({ type: "text", text: authored[0] });
+  expect(segments.at(-1)).toEqual({ type: "text", text: authored[50] });
 });
