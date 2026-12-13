@@ -560,8 +560,8 @@ describe("createSlackMessageHandler", () => {
     expect(enqueueMock).toHaveBeenCalledOnce();
   });
 
-  it.each(["table", "caption", "caption after a stalled read"])(
-    "updates a queued %s while keeping prepared attachments",
+  it.each(["table", "caption", "stalled caption", "stalled mention"])(
+    "refreshes a queued %s while keeping prepared attachments",
     async (kind) => {
       const { resolveSlackMessageContent } = await import("./message-handler/prepare-content.js");
       const actions = await import("../actions.js");
@@ -569,11 +569,13 @@ describe("createSlackMessageHandler", () => {
         blocks: [{ type: "table", rows: [[{ type: "raw_text", text }]] }],
       });
       const file = { id: "F123", name: "note.txt" };
-      const clear = kind !== "table";
-      const message = makeMessage(clear ? "51.002" : "51.001", "Check", {
+      const mention = kind === "stalled mention";
+      const text = mention ? "Ask <@U123>" : "Check";
+      const isFile = kind !== "table";
+      const message = makeMessage(isFile ? "51.002" : "51.001", text, {
         channel: "D111",
-        files: clear ? [file] : undefined,
-        attachments: clear
+        files: isFile ? [file] : undefined,
+        attachments: isFile
           ? undefined
           : [table("old"), { is_share: true, author_name: "Ada", text: "Keep this" }],
       });
@@ -585,6 +587,7 @@ describe("createSlackMessageHandler", () => {
         isBotMessage: false,
         botToken: "unused",
         mediaLimit: (await ctx.readRuntimeContext()).mediaLimit,
+        resolveUserName: async () => ({ name: "Ada" }),
         preloadedMedia: new Map([
           [file, { path: "/tmp/note.txt", size: 1, placeholder: "[Slack file: note.txt]" }],
         ]),
@@ -607,7 +610,7 @@ describe("createSlackMessageHandler", () => {
       const queuedLifecycle = dispatchMock.mock.calls[0]![0].turnAdoptionLifecycle!;
       queuedLifecycle.onDeferred?.();
       const lookup = vi.spyOn(actions, "readSlackMessages");
-      const stalled = kind === "caption after a stalled read";
+      const stalled = kind.startsWith("stalled");
       const started = createDeferred<void>();
       const late = createDeferred<Awaited<ReturnType<typeof actions.readSlackMessages>>>();
       if (stalled) {
@@ -619,7 +622,7 @@ describe("createSlackMessageHandler", () => {
       } else {
         lookup.mockResolvedValueOnce({
           messages: [
-            clear
+            isFile
               ? { ts: message.ts, user: message.user, files: [file], text: "" }
               : { ts: message.ts, user: message.user, text: "Check", attachments: [table("new")] },
           ],
@@ -630,8 +633,10 @@ describe("createSlackMessageHandler", () => {
       if (stalled) {
         try {
           await started.promise;
-          const [pending] = Array.from(ctx.queuedMessages!.values());
-          pending!.text = "";
+          if (!mention) {
+            const [pending] = Array.from(ctx.queuedMessages!.values());
+            pending!.text = "";
+          }
           await vi.advanceTimersByTimeAsync(3_000);
           late.resolve({
             messages: [{ ts: message.ts, user: message.user, text: "Check" }],
@@ -643,9 +648,14 @@ describe("createSlackMessageHandler", () => {
       }
       const updated = await read;
       await queuedLifecycle.onSettled?.();
-      expect(updated).toBe(
-        clear ? "[Slack file: note.txt]" : "Check\nnew\n[Forwarded message from Ada]\nKeep this",
-      );
+      if (mention) {
+        expect(content?.renderedPrimaryText).toBe("Ask <@U123> (Ada)");
+        expect(updated).toBeUndefined();
+      } else {
+        expect(updated).toBe(
+          isFile ? "[Slack file: note.txt]" : "Check\nnew\n[Forwarded message from Ada]\nKeep this",
+        );
+      }
       expect(ctx.queuedMessages?.size).toBe(0);
       expect(upstream.onSettled).toHaveBeenCalledOnce();
     },

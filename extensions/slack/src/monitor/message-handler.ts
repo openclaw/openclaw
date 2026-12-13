@@ -77,7 +77,10 @@ function slackQueuedMessage(
   if (!rawText || !rawText.startsWith(primary) || !agentText?.endsWith(rawText)) {
     return undefined;
   }
+  const normalize = (parts: string[]) =>
+    parts.filter(Boolean).join("\n").trim().replace(/\r\n?/g, "\n");
   const rows: QueuedSlackMessage[] = [];
+  let originalText = "";
   return {
     onDeferred() {
       const pending = (ctx.queuedMessages ??= new Map());
@@ -88,6 +91,7 @@ function slackQueuedMessage(
           text: resolveSlackMessageText(message, { preserveMessageTextWhitespace: true }) ?? "",
         });
       }
+      originalText = normalize(rows.map((row) => row.text));
       for (const [key, index] of keys) {
         pending.set(key, rows[index]!);
       }
@@ -130,8 +134,8 @@ function slackQueuedMessage(
             : rows[i]!.text,
         );
       }
-      const latest = parts.filter(Boolean).join("\n").trim().replace(/\r\n?/g, "\n");
-      if (latest === primary) {
+      const latest = normalize(parts);
+      if (latest === originalText) {
         return undefined;
       }
       const { resolveSlackUserMentions } = await import("./message-handler/prepare-content.js");
