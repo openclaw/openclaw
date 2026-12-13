@@ -25,6 +25,7 @@ import { createMSTeamsMessageHandler } from "./message-handler.js";
 import {
   buildChannelActivity,
   channelConversationId,
+  createDebounceControl,
   createMessageHandlerDeps,
   createTurnContext,
 } from "./message-handler.test-support.js";
@@ -196,7 +197,10 @@ describe("msteams message authorization and supplemental context", () => {
     graph.fetchThreadReplies.mockReset().mockResolvedValue([]);
     graph.fetchChatMessageText.mockReset();
   });
-  afterEach(clearRuntimeConfigSnapshot);
+  afterEach(() => {
+    clearRuntimeConfigSnapshot();
+    vi.useRealTimers();
+  });
 
   it.each(["revoked", "disabled", "removed"])(
     "rechecks a %s named account after reload without blocking a sibling",
@@ -798,12 +802,28 @@ describe("msteams message authorization and supplemental context", () => {
         );
     }
 
-    it.each(["groupChat", "channel"])(
-      "uses the latest pending %s edit without waking the bot",
-      async (conversationType) => {
-        const { deps, enqueueSystemEvent } = createMessageHandlerDeps({
-          channels: { msteams: { groupAllowFrom: ["alice-aad"] } },
-        });
+    it.each(
+      ["groupChat", "channel"].flatMap((conversationType) =>
+        [
+          { correction: "Thursday", debounceMs: 0 },
+          { correction: "", debounceMs: 0 },
+          { correction: "Thursday", debounceMs: 1000 },
+        ].map((scenario) => ({ ...scenario, conversationType })),
+      ),
+    )(
+      "uses the latest $conversationType edit ($correction, $debounceMs) without waking the bot",
+      async ({ conversationType, correction, debounceMs }) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const clock = createDebounceControl();
+        const { deps, enqueueSystemEvent } = createMessageHandlerDeps(
+          {
+            channels: { msteams: { groupAllowFrom: ["alice-aad"] } },
+          },
+          {
+            createInboundDebouncer: clock.createDebouncer,
+            resolveInboundDebounceMs: () => debounceMs,
+          },
+        );
         const handle = createMSTeamsActivityHandler(deps);
         const conversation = {
           id: conversationType === "channel" ? `${channelId};messageid=root` : "19:chat@thread.v2",
@@ -822,13 +842,18 @@ describe("msteams message authorization and supplemental context", () => {
         };
         await handle(activity(edit));
         await handle(
-          activity({ ...edit, text: "<at>Bot</at> Thursday", timestamp: "2026-01-01T12:01:00Z" }),
+          activity({
+            ...edit,
+            text: `<at>Bot</at> ${correction}`,
+            timestamp: "2026-01-01T12:01:00Z",
+          }),
         );
         await handle(activity(edit));
-        expect(enqueueSystemEvent).not.toHaveBeenCalled();
+        expect(enqueueSystemEvent).toHaveBeenCalledTimes(debounceMs > 0 ? 1 : 0);
         expect(dispatch).not.toHaveBeenCalled();
         await handle(activity({ conversation, entities, id: "question", text: "When?" }));
-        expect(context().InboundHistory).toEqual([expect.objectContaining({ body: "Thursday" })]);
+        await clock.flush(debounceMs);
+        expect(context().InboundHistory).toEqual([expect.objectContaining({ body: correction })]);
       },
     );
 

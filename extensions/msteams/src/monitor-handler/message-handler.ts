@@ -163,7 +163,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       if (
         !messageId ||
         !conversationId ||
-        !historyBody ||
+        (typeof activity.text !== "string" && !activity.attachments?.length) ||
         (!isChannel && conversationType.toLowerCase() !== "groupchat")
       ) {
         return;
@@ -659,8 +659,9 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       }
       return JSON.stringify(["msteams", appId, conversationId, threadId ?? null, senderId]);
     },
+    serializeImmediate: true,
     shouldDebounce: (entry) => {
-      if (!entry.text.trim()) {
+      if (entry.context.activity.type === "messageUpdate" || !entry.text.trim()) {
         return false;
       }
       if (entry.attachments.length > 0) {
@@ -733,9 +734,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       accountId,
       turnAdoptionLifecycle,
     });
-    if (context.activity.type === "messageUpdate") {
-      return handleTeamsMessageNow(entry);
-    }
     await inboundDebouncer.enqueue(entry);
     if (turnAdoptionLifecycle) {
       return { kind: "deferred" } as const;

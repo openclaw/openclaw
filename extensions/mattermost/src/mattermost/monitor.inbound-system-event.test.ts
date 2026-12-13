@@ -804,6 +804,12 @@ describe("mattermost inbound user posts", () => {
           senderId: "denied-user",
         });
         socket.send(JSON.stringify({ event: "post_edited", data: { post: edited.data.post } }));
+        const cleared = mattermostPostEvent({
+          id: "loopback-denied-2",
+          message: "",
+          senderId: "denied-user",
+        });
+        socket.send(JSON.stringify({ event: "post_edited", data: { post: cleared.data.post } }));
         sendPost({
           id: "loopback-allowed",
           message: "summarize the conversation",
@@ -818,7 +824,7 @@ describe("mattermost inbound user posts", () => {
         expect(ctx?.SenderId).toBe("allowed-user");
         expect(ctx?.BodyForAgent).toBe("summarize the conversation");
         expect(ctx?.InboundHistory?.map((entry: { body: string }) => entry.body) ?? []).toEqual(
-          expectedHistory ? ["corrected second", "denied third"] : [],
+          expectedHistory ? ["corrected second", ""] : [],
         );
         expect(isControlCommandMessage).toHaveBeenCalledWith("/reset", config);
         expect(ctx?.CommandSource).toBeUndefined();
@@ -828,7 +834,7 @@ describe("mattermost inbound user posts", () => {
         if (expectedHistory) {
           expect(ctx?.Body).toContain("Thu 2024-04-25 06:06:40");
           expect(ctx?.Body).toContain("corrected second");
-          expect(ctx?.Body).toContain("denied third");
+          expect(ctx?.Body).not.toContain("denied third");
         } else {
           expect(ctx?.Body).not.toContain("corrected second");
           expect(ctx?.Body).not.toContain("denied third");

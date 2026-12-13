@@ -131,7 +131,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
     const nativeMedia = fileIds.map(() => ({}));
     const pendingBody = formatMattermostPendingMediaText({ body: rawText, media: nativeMedia });
     if (payload.event === "post_edited") {
-      if (kind === "direct" || !pendingBody || post.delete_at) {
+      if (kind === "direct" || typeof post.message !== "string" || post.delete_at) {
         return;
       }
       history.edit({
