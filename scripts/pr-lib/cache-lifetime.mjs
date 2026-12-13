@@ -664,10 +664,11 @@ export function recoverDependencyCache(planPath, planSha256) {
     throw new Error("PR dependency recovery plan seal differs");
   }
   const plan = JSON.parse(bytes);
-  const cache = dependencyCacheRoot();
+  const primary = dependencyCacheRoot();
+  const cache = plan.cache;
   if (
     plan.version !== 1 ||
-    plan.cache !== cache ||
+    (cache !== primary && cache !== isolatedCache(primary)) ||
     typeof plan.reason !== "string" ||
     !plan.reason.trim() ||
     !Array.isArray(plan.before?.owner) ||
@@ -849,6 +850,14 @@ export function recoverDependencyCache(planPath, planSha256) {
           ledger(lock);
           if (!isDeepStrictEqual(physical(), observed)) {
             throw new Error("PR dependency recovery identities changed before adoption");
+          }
+          if (cache !== primary && additional) {
+            const leases = observed.resources.filter(
+              ({ path, identity }) => identity && resourceKinds.get(path) === "file",
+            );
+            if (leases.length && !processLifetime("check-idle", leases, context.mutexFd)) {
+              throw new Error("PR dependency lifetime remains held; retain isolated cache");
+            }
           }
           const ownerUpdate = context.db
             .prepare(

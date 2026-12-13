@@ -612,7 +612,7 @@ write, the helper checks the committed owner by rolling back a private copy
 before allowing SQLite to recover a matching ledger. No copy is needed for a
 journal-free admission.
 
-Recovery and explicit hold release still target `v3`. After verified recovery,
+Explicit hold release still targets `v3`. After verified recovery of `v3`,
 new operations use `v3` again. Existing isolated leases keep their own
 generation. Ordinary collection then checks both verified ledgers under
 separate locks, sharing the four-removal limit. It retires abandoned isolated
@@ -643,8 +643,12 @@ Recovery therefore performs no exit-time cache cleanup or hold settlement.
 
 The SHA-256 seals exact UTF-8 JSON bytes. The version-1 plan contains:
 
-- `version: 1`, the physical `cache` path returned by `dependencyCacheRoot()`, and
-  a nonempty `reason` recording the operator's identity decision.
+- `version: 1`, the exact physical `cache` path and a nonempty `reason` recording
+  the operator's identity decision. Name either `v3` returned by
+  `dependencyCacheRoot()` or its fixed sibling `v3-isolated`. A plan covers only
+  one generation. After a second device change, inspect and seal the sibling
+  independently. Recovery refuses a held isolated lease; wait for the consumer
+  to finish and verify the plan again. No other path or third generation is valid.
 - `before`: complete `owner`, `installations`, and `holds` row arrays. Include
   every column and preserve SQLite value types. Sort owner rows by `id`,
   installations by `key`, and holds by `entry_key`, `anchor_path`, `anchor_dev`,
