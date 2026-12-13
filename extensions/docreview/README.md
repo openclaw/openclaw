@@ -31,7 +31,11 @@ Second slice (this change):
 - the Control UI page: manifest `uiCapabilities: ["page", "navigation"]`, a tab descriptor
   and a plugin-served page (`/plugins/docreview`) with the first tool wave (highlight,
   underline, strikethrough, comment, note, text-box), a selection-driven editor surface,
-  per-remark triage of agent pre-annotations (accept / reject / edit) and the write-back button;
+  per-remark triage of agent pre-annotations (accept / reject / edit), the write-back button,
+  verdict recording (an accept over open remarks needs the explicit acknowledgement),
+  Markdown/JSON export and the deep link `#/review/<documentId>` (see below);
+- the document list carries the open-remark count per row, taken from the same status owner
+  that feeds the verdict;
 - the speech toggle: `off` | `dictation` (per-mark) | `session` (record, then align), stored on
   the review and recorded on every speech session;
 - Word write-back through OOXML: tracked changes (`w:ins`/`w:del`), Word comments
@@ -43,6 +47,20 @@ Second slice (this change):
 - retention enforcement for speech sessions.
 
 Still open (stage 2): OCR for scanned PDFs, free-hand/shape/stamp wave, a rendered PDF view.
+
+## Deep links
+
+A review is addressed by its document id, and the page makes that address shareable: opening
+a review rewrites the URL to
+
+```text
+/plugins/docreview#/review/<documentId>
+```
+
+so the link can be bookmarked or handed on as-is. The query forms stay valid:
+`?documentId=<documentId>` keeps working (chat ingress and the agent tool link documents this
+way), `?review=<documentId>` is accepted as an alias, and a `#/review/<id>` hash wins over the
+query parameter. Back and forward move between the opened reviews.
 
 ## Write-back
 

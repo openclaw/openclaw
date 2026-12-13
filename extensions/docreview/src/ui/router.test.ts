@@ -80,18 +80,61 @@ describe("OpenReview Control UI route", () => {
     return response;
   };
 
-  it("serves the page with the first tool wave and the speech toggle", async () => {
+  const createRemark = (body = "Bitte pruefen") =>
+    call("POST", BASE + "/api/annotations", {
+      documentId,
+      tool: "comment",
+      body,
+      quote: "laeuft",
+      range: { start: 12, end: 18 },
+      proposal: { replacement: "endet" },
+    });
+
+  it("serves the page with the tool wave, state hooks and the speech toggle", async () => {
     const response = await call("GET", BASE + "/");
     expect(response.status()).toBe(200);
-    expect(response.body()).toContain("OpenReview");
-    expect(response.body()).toContain('data-tool="highlight"');
-    expect(response.body()).toContain('id="speech"');
-    expect(response.body()).toContain("__OPENREVIEW_BASE__");
+    const html = response.body();
+    expect(html).toContain("OpenReview");
+    for (const tool of ["highlight", "underline", "strikethrough", "comment", "note", "text-box"]) {
+      expect(html).toContain('data-tool="' + tool + '"');
+    }
+    expect(html).toContain('id="speech"');
+    expect(html).toContain("__OPENREVIEW_BASE__");
+    expect(html).toContain("__OPENREVIEW_INITIAL_DOCUMENT__");
+    // Loading / empty / error hooks per surface, and the live status region.
+    expect(html).toContain('data-region="documents" data-state="loading"');
+    expect(html).toContain('data-region="review" data-state="empty"');
+    expect(html).toContain('data-region="remarks"');
+    expect(html).toContain('data-region="verdict"');
+    expect(html).toContain('data-slot="error"');
+    expect(html).toContain('role="status"');
+    expect(html).toContain('role="toolbar"');
+    // Deep-link hash form and the write endpoints the page script calls.
+    expect(html).toContain("#/review/");
+    expect(html).toContain('"/api/verdict"');
+    expect(html).toContain('"/api/export');
   });
 
-  it("lists documents and reads one review with its speech mode", async () => {
+  it("embeds the deep-link id for the canonical parameter and the review alias", async () => {
+    const canonical = await call("GET", BASE + "/?documentId=" + encodeURIComponent(documentId));
+    expect(canonical.body()).toContain(JSON.stringify(documentId));
+    const alias = await call("GET", BASE + "/?review=" + encodeURIComponent(documentId));
+    expect(alias.body()).toContain(JSON.stringify(documentId));
+    // A crafted id cannot break out of the inline script.
+    const hostile = await call(
+      "GET",
+      BASE + "/?review=" + encodeURIComponent("x</script><script>alert(1)</script>"),
+    );
+    expect(hostile.body()).not.toContain("</script><script>alert(1)");
+    expect(hostile.body()).toContain("\\u003c/script");
+  });
+
+  it("lists documents with status counts and reads one review with its speech mode", async () => {
     const list = await call("GET", BASE + "/api/documents");
-    expect((list.json() as { documents: unknown[] }).documents).toHaveLength(1);
+    const documents = (list.json() as { documents: { id: string; openAnnotations: number }[] })
+      .documents;
+    expect(documents).toHaveLength(1);
+    expect(documents[0]?.openAnnotations).toBe(0);
     const review = await call("GET", BASE + "/api/review?documentId=" + documentId);
     const payload = review.json() as { text: string; annotations: unknown[]; speechMode: string };
     expect(payload.text).toContain("Der Vertrag");
@@ -100,32 +143,69 @@ describe("OpenReview Control UI route", () => {
   });
 
   it("creates an annotation from the page and stores the speech mode", async () => {
-    const created = await call("POST", BASE + "/api/annotations", {
-      documentId,
-      tool: "comment",
-      body: "Bitte pruefen",
-      quote: "laeuft",
-      range: { start: 12, end: 18 },
-      proposal: { replacement: "endet" },
-    });
+    const created = await createRemark();
     expect(created.status()).toBe(200);
     const review = await call("GET", BASE + "/api/review?documentId=" + documentId);
     expect((review.json() as { annotations: unknown[] }).annotations).toHaveLength(1);
+    const list = await call("GET", BASE + "/api/documents");
+    const documents = (list.json() as { documents: { openAnnotations: number }[] }).documents;
+    expect(documents[0]?.openAnnotations).toBe(1);
     const mode = await call("POST", BASE + "/api/speech-mode", { documentId, mode: "dictation" });
     expect(mode.status()).toBe(200);
     const after = await call("GET", BASE + "/api/review?documentId=" + documentId);
     expect((after.json() as { speechMode: string }).speechMode).toBe("dictation");
   });
 
-  it("runs write-back from the page", async () => {
-    await call("POST", BASE + "/api/annotations", {
+  it("records a verdict and refuses an unacknowledged accept", async () => {
+    await createRemark();
+    const refused = await call("POST", BASE + "/api/verdict", { documentId, decision: "accept" });
+    expect(refused.status()).toBe(400);
+    expect((refused.json() as { error: string }).error).toContain("acknowledge");
+
+    const accepted = await call("POST", BASE + "/api/verdict", {
       documentId,
-      tool: "comment",
-      body: "Bitte pruefen",
-      quote: "laeuft",
-      range: { start: 12, end: 18 },
-      proposal: { replacement: "endet" },
+      decision: "accept",
+      acknowledgedOpenAnnotations: true,
+      note: "Bewusst offen gelassen",
     });
+    expect(accepted.status()).toBe(200);
+    const verdict = accepted.json() as { decision: string; unresolvedAnnotationIds: string[] };
+    expect(verdict.decision).toBe("accept");
+    expect(verdict.unresolvedAnnotationIds).toHaveLength(1);
+
+    const invalid = await call("POST", BASE + "/api/verdict", { documentId, decision: "approve" });
+    expect(invalid.status()).toBe(400);
+  });
+
+  it("exports the review as markdown and json and rejects unknown formats", async () => {
+    await createRemark();
+    const markdown = await call(
+      "GET",
+      BASE + "/api/export?documentId=" + documentId + "&format=markdown",
+    );
+    expect(markdown.status()).toBe(200);
+    const md = markdown.json() as { format: string; content: string; path: string };
+    expect(md.format).toBe("markdown");
+    expect(md.content).toContain("notes.txt");
+    expect(md.path).toContain("review.md");
+
+    const json = await call("GET", BASE + "/api/export?documentId=" + documentId + "&format=json");
+    expect(json.status()).toBe(200);
+    const exported = json.json() as { format: string; content: string };
+    expect(exported.format).toBe("json");
+    expect((JSON.parse(exported.content) as { annotations: unknown[] }).annotations).toHaveLength(
+      1,
+    );
+
+    const unknown = await call(
+      "GET",
+      BASE + "/api/export?documentId=" + documentId + "&format=xml",
+    );
+    expect(unknown.status()).toBe(400);
+  });
+
+  it("runs write-back from the page", async () => {
+    await createRemark();
     const before = await call("GET", BASE + "/api/review?documentId=" + documentId);
     const annotationId = (before.json() as { annotations: { id: string }[] }).annotations[0]
       ?.id as string;
@@ -134,5 +214,23 @@ describe("OpenReview Control UI route", () => {
     expect(revision.status()).toBe(200);
     const payload = revision.json() as { appliedAnnotationIds: string[] };
     expect(payload.appliedAnnotationIds).toContain(annotationId);
+  });
+
+  it("triage keeps the edit path working without a prompt", async () => {
+    await createRemark();
+    const before = await call("GET", BASE + "/api/review?documentId=" + documentId);
+    const annotationId = (before.json() as { annotations: { id: string }[] }).annotations[0]
+      ?.id as string;
+    const edited = await call("POST", BASE + "/api/triage", {
+      annotationId,
+      state: "edited",
+      body: "Bitte am Freitag pruefen",
+    });
+    expect(edited.status()).toBe(200);
+    const after = await call("GET", BASE + "/api/review?documentId=" + documentId);
+    const annotation = (after.json() as { annotations: { triage: string; body: string }[] })
+      .annotations[0];
+    expect(annotation?.triage).toBe("edited");
+    expect(annotation?.body).toBe("Bitte am Freitag pruefen");
   });
 });
