@@ -231,8 +231,19 @@ async function assertLegacySystemdRuntimeQuiescent(
     }
     readSystemdUnitObjectPath(loaded[0], unavailable);
     const state = await readLegacySystemdUnitState(env, unitName);
-    await binding?.verify();
     if (!isLegacySystemdRuntimeQuiescent(state)) {
+      throw unavailable();
+    }
+    const [processes] =
+      (await query(systemdUnitCallArgs(destination, unitName, "GetUnitProcesses"), ["a(sus)"])) ??
+      [];
+    await binding?.verify();
+    if (
+      !Array.isArray(processes) ||
+      processes.length !== 1 ||
+      !Array.isArray(processes[0]) ||
+      processes[0].length !== 0
+    ) {
       throw unavailable();
     }
   } finally {
@@ -270,6 +281,7 @@ export async function uninstallLegacySystemdUnits({
       ) {
         throw legacySystemdOwnershipError(unitName);
       }
+      await assertLegacySystemdRuntimeQuiescent(env, unitName);
       await fs.unlink(`${unit.unitPath}.bak`).catch(ignoreMissingPath);
       stdout.write(
         `${formatLine("Removed legacy systemd service backup", `${unit.unitPath}.bak`)}\n`,
@@ -301,6 +313,7 @@ export async function uninstallLegacySystemdUnits({
     const backup = await fs.readFile(backupPath, "utf8").catch(ignoreMissingPath);
     const ownedBackup = backup !== undefined && detectSystemdGatewayServiceMarker(backup);
     await disableAndStopSystemdUserUnitForRemoval(env, unitName);
+    await assertLegacySystemdRuntimeQuiescent(env, unitName);
 
     try {
       await fs.unlink(unit.unitPath);

@@ -2036,9 +2036,11 @@ describe("uninstallLegacySystemdUnits", () => {
       nativeExit(
         args.includes("GetUnit")
           ? JSON.stringify({ type: "o", data: ["/org/freedesktop/systemd1/unit/masked_2eservice"] })
-          : args.includes("--property=LoadState,ActiveState,MainPID,Job")
-            ? "LoadState=masked\nActiveState=inactive\nMainPID=0\nJob=\n"
-            : "",
+          : args.includes("GetUnitProcesses")
+            ? JSON.stringify({ type: "a(sus)", data: [[]] })
+            : args.includes("--property=LoadState,ActiveState,MainPID,Job")
+              ? "LoadState=masked\nActiveState=inactive\nMainPID=0\nJob=\n"
+              : "",
       ),
     );
 
@@ -2055,6 +2057,7 @@ describe("uninstallLegacySystemdUnits", () => {
     "not-found-active",
     "alias-active",
     "pending-job",
+    "lingering-process",
     "unavailable",
   ])("checks exact fileless legacy runtime without loading it: %s", async (kind) => {
     const env = { HOME: tempDirs.make("openclaw-manager-only-legacy-") };
@@ -2073,6 +2076,14 @@ describe("uninstallLegacySystemdUnits", () => {
                 data: ["/org/freedesktop/systemd1/unit/foreign_2eservice"],
               }),
             );
+      }
+      if (args.includes("GetUnitProcesses")) {
+        return nativeExit(
+          JSON.stringify({
+            type: "a(sus)",
+            data: [kind === "lingering-process" ? [["/fixture", 321, "worker"]] : []],
+          }),
+        );
       }
       return nativeExit(
         kind === "not-found-active" || kind === "alias-active"

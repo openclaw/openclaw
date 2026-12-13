@@ -89,8 +89,11 @@ describe.skipIf(process.platform === "win32")("systemd process availability", ()
     await commandFixture(
       "busctl",
       `#!/bin/sh
-[ "$*" = "--user --auto-start=no get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager Version" ] || exit 91
-printf 's "252.39"\\n'
+case "$*" in
+"--user --auto-start=no get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager Version") printf 's "252.39"\\n' ;;
+*" GetUnit s clawdbot-gateway.service") printf 'Call failed: Unit clawdbot-gateway.service not loaded.\\n' >&2; exit 1 ;;
+*) exit 91 ;;
+esac
 `,
     );
   });
