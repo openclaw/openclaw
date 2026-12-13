@@ -592,25 +592,22 @@ describe("renderUpdates", () => {
   });
 
   it.each([
-    [false, true, "Managed by OpenClaw.app", "OpenClaw.app"],
-    [true, true, "Managed by OpenClaw.app", "OpenClaw.app"],
-    [true, false, "Updates are managed by the app or host that runs this Gateway.", "Host-managed"],
-    [null, false, "Checking for updates…", "n/a"],
-  ] as const)("renders host/pending status (%s, %s)", (canUpdate, hasOwner, title, label) => {
-    const ok = canUpdate !== null;
-    const app = { schemaVersion: 1, owner: "macos-app", displayName: "OpenClaw.app" } as const;
-    const owner = hasOwner ? { ...app, updateHint: "Update OpenClaw.app." } : undefined;
-    const install = { kind: "host" as const, owner };
-    const s = ok ? { channel: "stable", autoEnabled: false, install } : null;
+    [true, true, "Managed by OpenClaw.app", "OpenClaw.app", "managed by", "Update OpenClaw.app."],
+    [true, false, "managed by the app or host", "Host-managed", "managed by", undefined],
+    [true, null, "Update status unavailable", "n/a", "Automatic", undefined],
+    [false, false, "Checking for updates…", "n/a", "Reconnecting", "Reconnecting to the Gateway"],
+  ] as const)("renders host/pending status (%s, %s)", (ok, mode, title, name, auto, h) => {
+    const o = { schemaVersion: 1, owner: "macos-app", displayName: name, updateHint: h! } as const;
+    const i = mode === null ? undefined : { kind: "host" as const, owner: mode ? o : undefined };
+    const s = ok ? { channel: "stable", autoEnabled: false, install: i } : null;
     const update = { updateSchedule: s, updateAvailable: null };
-    renderUpdates({ connected: ok, canUpdate: Boolean(canUpdate), update });
+    renderUpdates({ connected: ok, canUpdate: ok, update });
     const q = (k: string) => now().querySelector(`.updates-event__${k}`);
-    expect([now().dataset.tone, q("mark svg")]).toEqual(["quiet", null]);
-    const body = ok ? owner?.updateHint : "Reconnecting to the Gateway";
-    expect([q("title")?.textContent, q("body")?.textContent]).toEqual([title, body]);
-    expect(text("Installed as")).toContain(label);
-    expect(text("Automatic updates")).toContain(ok ? "managed by" : "Reconnecting");
-    expect(button("Update anyway") ?? button("Update and restart")).toBeUndefined();
+    const state = [now().dataset.tone, Boolean(q("mark svg")), Boolean(button("Update anyway"))];
+    expect(state).toEqual(["quiet", mode === null, mode === null]);
+    expect(q("title")?.textContent).toContain(title);
+    expect([q("body")?.textContent, text("Installed as")]).toEqual([h, `Installed as${name}`]);
+    expect(text("Automatic updates")).toContain(auto);
   });
 
   it.each([

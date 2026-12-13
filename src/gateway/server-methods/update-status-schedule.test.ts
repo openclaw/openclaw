@@ -15,7 +15,6 @@ let { resolveDevGitCommits } = await import("../../infra/update-git-metadata.js"
 let { createDevGitStatus } = await import("../../infra/update-startup-git.test-support.js");
 let { getUpdateAvailable, getUpdateSchedule, setUpdateScheduleCache } =
   await import("../../infra/update-status-state.js");
-let { seedHostUpdateSchedule } = await import("../../infra/update-status-schedule.js");
 let { createTestGatewayScheduler } = await import("../../test-utils/gateway-scheduler-clock.js");
 let { updateStatusHandlers } = await import("./update-status.js");
 
@@ -27,7 +26,6 @@ async function importUpdateFixtureModules() {
   ({ createDevGitStatus } = await import("../../infra/update-startup-git.test-support.js"));
   ({ getUpdateAvailable, getUpdateSchedule, setUpdateScheduleCache } =
     await import("../../infra/update-status-state.js"));
-  ({ seedHostUpdateSchedule } = await import("../../infra/update-status-schedule.js"));
   ({ createTestGatewayScheduler } = await import("../../test-utils/gateway-scheduler-clock.js"));
   ({ updateStatusHandlers } = await import("./update-status.js"));
 }
@@ -344,9 +342,13 @@ it("keeps the optional schedule unknown when local identity cannot resolve its c
   expect(install).toHaveBeenCalledExactlyOnceWith(false, expect.any(AbortSignal));
 });
 
-const host = () => ({ kind: "host", owner: createMacosAppInstallOwner() });
-const stableHost = { channel: "stable", autoEnabled: false };
+const host = () => ({ kind: "host" as const, owner: createMacosAppInstallOwner() });
+const dev = { channel: "dev" as const, autoEnabled: false };
 it("preserves host-managed policy when authored automatic updates are enabled", async () => {
+  cache({ ...dev, channel: "stable", install: host() });
+  expect((await status(makeConfig("dev", true))).schedule).toEqual({ ...dev, install: host() });
+  expectPartialReply(await requestStatus(() => makeConfig(), {}, undefined, []), { schedule: dev });
+  expect(install).not.toHaveBeenCalled();
   install.mockResolvedValue(
     installAt("host", "/opt/OpenClaw.app/openclaw", { installOwner: createMacosAppInstallOwner() }),
   );
@@ -354,21 +356,11 @@ it("preserves host-managed policy when authored automatic updates are enabled", 
   stalePackageSchedule("stable");
   const config = makeConfig("stable", true);
 
-  expect((await status(config)).schedule).toEqual({ ...stableHost, install: host() });
+  expect((await status(config)).schedule).toEqual({ ...dev, channel: "stable", install: host() });
   expect(config.update?.auto?.enabled).toBe(true);
 });
 
-it("serves seeded host owner on cold checkOnStart=false and gates legacy clients", async () => {
-  const cfg = makeConfig("stable", false, false);
-  seedHostUpdateSchedule(cfg, host().owner);
-  expect((await status(cfg)).schedule).toEqual({ ...stableHost, install: host() });
-  const beta = { channel: "beta", autoEnabled: false, install: host() };
-  expect((await status(makeConfig("beta", true, false))).schedule).toEqual(beta);
-  expectPartialReply(await requestStatus(() => cfg, {}, undefined, []), { schedule: stableHost });
-  expect(install).not.toHaveBeenCalled();
-});
-
-it("omits app-owned install and stale package targets from the protocol schedule", async () => {
+it("keeps app-owned install and omits stale package targets from the protocol schedule", async () => {
   stalePackageSchedule("dev", false);
   install.mockResolvedValue(
     installAt("host", "/opt/OpenClaw.app/openclaw", {
@@ -378,7 +370,7 @@ it("omits app-owned install and stale package targets from the protocol schedule
 
   const result = await status(makeConfig(), { refreshCheckout: true });
 
-  expect(result.schedule).toEqual({ channel: "dev", autoEnabled: false, install: host() });
+  expect(result.schedule).toEqual({ ...dev, install: host() });
   expect(result.updateAvailable).toBeNull();
 });
 

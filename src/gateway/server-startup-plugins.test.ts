@@ -10,6 +10,7 @@ import { createInfoWarnErrorDebugLogger as createLog } from "../../test/helpers/
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as immutableInstallRecord from "../infra/update-immutable-install-record.js";
+import * as updateState from "../infra/update-status-state.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
@@ -402,6 +403,7 @@ describe("prepareGatewayPluginBootstrap startup plugins", () => {
     runChannelPluginStartupMaintenance.mockClear();
     runGatewaySessionStartupMaintenance.mockClear();
     listLegacyPairingStoreFiles.mockReset().mockResolvedValue([]);
+    onTestFinished(updateState.resetUpdateScheduleCacheForTest);
   });
   it.each(["macos-app", "desktop-app", "container-image", undefined] as const)(
     "advertises self-update only when the startup installation is OpenClaw-owned (%s)",
@@ -428,6 +430,7 @@ describe("prepareGatewayPluginBootstrap startup plugins", () => {
         expect(result.baseGatewayMethods).toEqual(
           owner ? ["ping", "update.status"] : ["ping", "update.status", "update.run"],
         );
+        expect(updateState.getUpdateSchedule()?.install?.owner?.owner).toBe(owner);
       });
     },
   );

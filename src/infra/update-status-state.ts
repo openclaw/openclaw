@@ -16,6 +16,9 @@ export function getUpdateAvailable(): UpdateAvailable | null {
 export function getUpdateSchedule(): UpdateScheduleState | null {
   return updateScheduleCache;
 }
+export function resetUpdateScheduleCacheForTest() {
+  updateScheduleCache = null;
+}
 
 export function withoutUpdateCampaign(schedule: UpdateScheduleState): UpdateScheduleState {
   const { campaign: _campaign, ...rest } = schedule;

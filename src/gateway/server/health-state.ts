@@ -67,9 +67,8 @@ export function buildGatewaySnapshot(opts: {
   const includeUpdateDetails = opts.includeUpdateDetails === true;
   const updateAvailable =
     projectUpdateAvailable(getUpdateAvailable(), includeUpdateDetails) ?? undefined;
-  const updateSchedule = includeUpdateDetails
-    ? projectUpdateSchedule(getUpdateSchedule(), opts.client?.connect.caps)
-    : undefined;
+  const rawSchedule = includeUpdateDetails ? getUpdateSchedule() : undefined;
+  const updateSchedule = projectUpdateSchedule(rawSchedule, opts.client?.connect.caps);
   const appliedConfigHash = getRuntimeConfigAppliedHash();
   const snapshot: Snapshot = {
     suspension: { phase: getGatewaySuspendAdmissionPhase() },

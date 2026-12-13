@@ -7,6 +7,7 @@ import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { installationRoot } from "../infra/update-immutable-install.js";
+import { setUpdateScheduleCache as cacheSchedule } from "../infra/update-status-state.js";
 import {
   collectConfiguredMemoryEmbeddingStartupProviderOwners,
   collectRegisteredEmbeddingProviderIds,
@@ -35,6 +36,7 @@ import {
   getPluginRuntimeLoadContext,
   setPluginRuntimeLoadContext,
 } from "../plugins/runtime/load-context.js";
+import { VERSION } from "../version.js";
 import { resolveGatewayStartupPluginActivationConfig } from "./plugin-activation-runtime-config.js";
 import { listGatewayMethods } from "./server-methods-list.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
@@ -237,12 +239,15 @@ export async function prepareGatewayPluginBootstrap(params: {
 
   const installRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
   // Advertisement uses only packaging markers and layout shape, never adoption records.
-  const installOwner = await readInstallOwner(installRoot);
-  if (installOwner) {
-    const { seedHostUpdateSchedule } = await import("../infra/update-status-schedule.js");
-    seedHostUpdateSchedule(params.cfgAtStart, installOwner);
+  const owner = await readInstallOwner(installRoot);
+  if (owner) {
+    const ch = await import("../infra/update-channels.js");
+    const configChannel = ch.normalizeUpdateChannel(params.cfgAtStart.update?.channel);
+    const opt = { configChannel, currentVersion: VERSION, installKind: "host" as const };
+    const { channel } = ch.resolveEffectiveUpdateChannel(opt);
+    cacheSchedule({ next: { channel, autoEnabled: false, install: { kind: "host", owner } } });
   }
-  let externallyManaged = Boolean(installOwner);
+  let externallyManaged = Boolean(owner);
   if (!externallyManaged && installRoot) {
     try {
       externallyManaged = Boolean(await installationRoot(installRoot));

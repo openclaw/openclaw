@@ -232,8 +232,8 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
   };
   const host = () => (schedule()?.install?.kind === "host" ? schedule()?.install : undefined);
   const pending = () => !props.connected && !schedule();
-  const statusBody = () =>
-    pending() ? t("updates.history.now.reconnecting") : host()?.owner?.updateHint;
+  const mutedIcon = () => (host() || pending() ? undefined : "download");
+  const msg = () => (pending() ? t("updates.history.now.reconnecting") : host()?.owner?.updateHint);
   const retryBlocked = () =>
     !props.connected ||
     !props.canAdmin ||
@@ -375,11 +375,9 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       return { tone: "ok", available: false, title: t("updates.history.now.upToDate") } as const;
     }
     const owner = host()?.owner?.displayName;
-    const title = pending()
-      ? t("updates.page.checking")
-      : owner
-        ? t("updates.history.now.managedBy", { owner })
-        : t(host() ? "updates.page.hostManaged" : "updates.page.statusUnavailable");
+    const fallback = t(host() ? "updates.page.hostManaged" : "updates.page.statusUnavailable");
+    const managed = owner ? t("updates.history.now.managedBy", { owner }) : fallback;
+    const title = pending() ? t("updates.page.checking") : managed;
     return { tone: "muted", available: false, title } as const;
   });
   const statusTitle = () => {
@@ -641,9 +639,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                   ? "check"
                   : statusTitle().tone === "warn"
                     ? "alertTriangle"
-                    : host() || pending()
-                      ? undefined
-                      : "download"
+                    : mutedIcon()
             }
             title={statusTitle().title}
           >
@@ -689,9 +685,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                           })}
                     </p>
                   </Show>
-                  <Show when={statusBody()}>
-                    {(hint) => <p class="updates-event__body">{hint()}</p>}
-                  </Show>
+                  <Show when={msg()}>{(hint) => <p class="updates-event__body">{hint()}</p>}</Show>
                   <Show when={props.canUpdate}>
                     <div class="updates-actions">
                       <UpdateButton label={t("updates.history.now.updateAnyway")} />
@@ -816,6 +810,12 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       : []),
   ];
   const installKind = () => schedule()?.install?.kind;
+  const installedAs = () => t("updates.history.facts.installedAs");
+  const install = () => {
+    const k = installKind();
+    const kind = k ? (host()?.owner?.displayName ?? t(`updates.installKind.${k}`)) : t("common.na");
+    return k === "git" ? t("updates.history.facts.installedOn", { kind, branch: branch() }) : kind;
+  };
 
   return (
     <>
@@ -907,24 +907,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                 </span>
               }
             />
-            <Show when={installKind() ?? (pending() ? "pending" : undefined)}>
-              {(kind) => (
-                <SettingsRow
-                  info
-                  title={t("updates.history.facts.installedAs")}
-                  control={
-                    kind() === "git"
-                      ? t("updates.history.facts.installedOn", {
-                          kind: t("updates.installKind.git"),
-                          branch: branch(),
-                        })
-                      : kind() === "pending"
-                        ? t("common.na")
-                        : (host()?.owner?.displayName ?? t(`updates.installKind.${kind()}`))
-                  }
-                />
-              )}
-            </Show>
+            <SettingsRow info stacked title={installedAs()} control={install()} />
             <SettingsRow
               setting="update.channel"
               title={t("updates.page.channel")}

@@ -33,6 +33,9 @@
 .updates-layout__facts {
   flex: 1 1 280px;
   gap: var(--space-3);
+  .settings-row[data-settings-info] .settings-row__desc {
+    min-height: 2lh;
+  }
 }
 
 .updates-output pre {

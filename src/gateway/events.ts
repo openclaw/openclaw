@@ -140,7 +140,7 @@ export function projectUpdateAvailable(
 }
 
 export function projectUpdateSchedule(s?: UpdateScheduleState | null, caps?: string[] | null) {
-  if (!s || s.install?.kind !== "host" || caps?.includes(GATEWAY_CLIENT_CAPS.UPDATE_HOST_INSTALL)) {
+  if (s?.install?.kind !== "host" || caps?.includes(GATEWAY_CLIENT_CAPS.UPDATE_HOST_INSTALL)) {
     return s ?? undefined;
   }
   const { install: _install, ...legacy } = s;
