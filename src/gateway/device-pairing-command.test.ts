@@ -264,6 +264,26 @@ it("keeps another person's personal device out of a non-admin pairing command", 
       pending: true,
       paired: true,
     });
+    const unadmitted = (
+      operatorAuthority?: Parameters<typeof createCommandDevicePairing>[0]["operatorAuthority"],
+    ) =>
+      createCommandDevicePairing({
+        operatorAuthority,
+        resolveGatewayContext: () => context,
+        assertCurrent: () => {},
+      });
+    expect(unadmitted()).toBeUndefined();
+    expect(
+      unadmitted(
+        createAdmittedRunOperatorAuthority({
+          profileId: "reader",
+          canonicalIdentity: null,
+          scopes: ["operator.read"],
+          grant: decideTurnGrant(["operator.read"]),
+          authPolicy: { grantGeneration: "test", authMethod: "trusted-proxy" },
+        }),
+      ),
+    ).toBeUndefined();
     const owner = create("channel-owner", ["operator.read"], true);
     expect(await lists(owner)).toEqual({ pending: true, paired: true });
     await expect(owner.reject(upgrade)).resolves.toMatchObject({ requestId: upgrade });
