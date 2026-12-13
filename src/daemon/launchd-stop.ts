@@ -40,7 +40,7 @@ import {
   isPidAlive,
   isPidDefinitelyDead,
 } from "../shared/pid-alive.js";
-import { sleep } from "../utils.js";
+import { resolveConfigDir, sleep } from "../utils.js";
 import {
   isCurrentProcessInsideLaunchdService,
   probeCurrentProcessLaunchdService,
@@ -52,10 +52,7 @@ import {
 } from "./launchd-exec.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { recordLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
-import {
-  LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS,
-  resolveGeneratedEnvWrapperLayout,
-} from "./launchd-plist.js";
+import { LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS } from "./launchd-plist.js";
 import { scheduleDetachedLaunchdMaintenancePark } from "./launchd-restart-handoff.js";
 import {
   probeLaunchAgentState,
@@ -408,18 +405,6 @@ function inferHomeFromLaunchAgentPlistPath(sourcePath: string): string | undefin
   return home && home !== path.parse(home).root ? home : undefined;
 }
 
-function unwrapLaunchAgentProgramArguments(
-  programArguments: readonly string[] | undefined,
-  label: string,
-): string[] | undefined {
-  if (!programArguments?.length) {
-    return undefined;
-  }
-  const args = [...programArguments];
-  const layout = resolveGeneratedEnvWrapperLayout(args, { generatedEnvironmentLabel: label });
-  return layout ? args.slice(layout.commandStartIndex) : args;
-}
-
 function restoreSupersededJobSelectionEnv(params: {
   env: NodeJS.ProcessEnv;
   before: Record<string, string | undefined>;
@@ -515,7 +500,7 @@ async function resolveLaunchAgentEffectiveJobEnv(
 
     const envBeforePass = { ...jobEnv };
     const stateEnvPath = path.join(stateDir, ".env");
-    const configEnvPath = path.join(path.dirname(configPath), ".env");
+    const configEnvPath = path.join(resolveConfigDir(jobEnv), ".env");
     const loadedDotEnv = await loadGlobalRuntimeDotEnvFilesAsync({
       env: jobEnv,
       ...(targetSelectedByConfig ? { entryFilter: isConfigRuntimeEnvVarAllowed } : {}),
@@ -592,24 +577,9 @@ async function matchesLaunchAgentMaintenanceTarget(params: {
     probe.sourcePath && path.isAbsolute(probe.sourcePath) ? probe.sourcePath : undefined;
   const inferredHome = sourcePath ? inferHomeFromLaunchAgentPlistPath(sourcePath) : undefined;
   const plistReadEnv = inferredHome ? { ...serviceEnv, HOME: inferredHome } : serviceEnv;
-  const plistCommand = await readCorrespondingLaunchAgentCommandForProbe({
-    env: plistReadEnv,
-    label,
-    probe,
-  }).catch(() => null);
-
-  const loadedEnv = probe.environment;
-  const loadedArgs = probe.programArguments;
-  const hasJobIdentity = Boolean(
-    sourcePath ||
-    plistCommand ||
-    (loadedEnv && Object.keys(loadedEnv).length > 0) ||
-    (loadedArgs && loadedArgs.length > 0),
-  );
-  if (!hasJobIdentity) {
+  if (probe.environment === null) {
     return false;
   }
-
   if (sourcePath && inferredHome && serviceEnv.HOME?.trim()) {
     const expectedPlistPath = resolveLaunchAgentPlistPath(serviceEnv);
     if (normalizePathForCompare(expectedPlistPath) !== normalizePathForCompare(sourcePath)) {
@@ -617,17 +587,27 @@ async function matchesLaunchAgentMaintenanceTarget(params: {
     }
   }
 
-  const jobWorkingDirectory = probe.workingDirectory ?? plistCommand?.workingDirectory ?? "/";
+  const command = await readCorrespondingLaunchAgentCommandForProbe({
+    env: plistReadEnv,
+    label,
+    probe,
+  }).catch(() => undefined);
+  if (command === undefined) {
+    return false;
+  }
+  const jobArgs = command?.programArguments ?? probe.programArguments?.slice();
+  if (!sourcePath && !command && !probe.environment && !jobArgs?.length) {
+    return false;
+  }
+  const jobWorkingDirectory = probe.workingDirectory ?? command?.workingDirectory ?? "/";
   const jobEnv: NodeJS.ProcessEnv = {
     ...(inferredHome ? { HOME: inferredHome } : {}),
-    ...plistCommand?.environment,
-    ...loadedEnv,
+    ...probe.environment,
+    ...command?.environment,
   };
   if (!jobEnv.HOME && serviceEnv.HOME) {
     jobEnv.HOME = serviceEnv.HOME;
   }
-  const jobArgs =
-    unwrapLaunchAgentProgramArguments(loadedArgs, label) ?? plistCommand?.programArguments;
   const jobEntrypoint = jobArgs ? resolveServiceEntrypointIndex(jobArgs) : undefined;
   if (jobArgs && jobEntrypoint !== undefined) {
     const jobProfile = parseCliProfileArgs(["node", ...jobArgs.slice(jobEntrypoint)]);

@@ -70,6 +70,8 @@ export type LoadedLaunchAgentState = GatewayServiceState & {
   };
 };
 
+const comparableEnvironmentEntry = /^\t\t([^\s=]+) => (.*)\n$/s;
+
 function parseLoadedLaunchAgentEnvironment(
   block: string,
   entryPattern = /^\t\t([A-Za-z_][A-Za-z0-9_]*) => (.*)\n$/s,
@@ -109,7 +111,7 @@ function launchAgentPrintMatchesEnvironment(
   const comparableKeys = keys.every((key) => key.length > 0 && !/[\s=]/.test(key));
   const observed = parseLoadedLaunchAgentEnvironment(
     block,
-    comparableKeys ? /^\t\t([^\s=]+) => (.*)\n$/s : undefined,
+    comparableKeys ? comparableEnvironmentEntry : undefined,
   );
   const expected = withLaunchAgentEnvironmentMetadata(
     environment,
@@ -332,6 +334,21 @@ export async function readCorrespondingLaunchAgentCommandForProbe(params: {
     probe.sourcePath && path.isAbsolute(probe.sourcePath)
       ? probe.sourcePath
       : resolveLaunchAgentPlistPath(env);
+  const loadedArgs = probe.programArguments;
+  const options = { generatedEnvironmentLabel: label, requireEffective: true, timeoutMs };
+  if (loadedArgs && resolveGeneratedEnvWrapperLayout([...loadedArgs], options)) {
+    const command = await resolveLaunchAgentProgramArguments(
+      { ProgramArguments: loadedArgs, EnvironmentVariables: probe.environment },
+      plistPath,
+      options,
+    );
+    if (
+      !Object.values(command.environmentValueSources ?? {}).some((source) => source !== "inline")
+    ) {
+      throw new Error("Loaded LaunchAgent wrapper environment is unavailable.");
+    }
+    return command;
+  }
   let rawPlist: Buffer;
   try {
     rawPlist = await fs.readFile(plistPath);
@@ -366,8 +383,7 @@ export async function readCorrespondingLaunchAgentCommandForProbe(params: {
   }
   return resolveLaunchAgentProgramArguments(plist, plistPath, {
     ...resolveLaunchAgentEnvironmentReadOptions(env, label),
-    generatedEnvironmentLabel: label,
-    timeoutMs,
+    ...options,
   });
 }
 
@@ -780,7 +796,7 @@ export type LaunchAgentProbeResult =
       programArguments?: readonly string[];
       workingDirectory?: string;
       sourcePath?: string;
-      environment?: Readonly<Record<string, string>>;
+      environment?: Readonly<Record<string, string>> | null;
     }
   | {
       state: "stopped";
@@ -790,7 +806,7 @@ export type LaunchAgentProbeResult =
       programArguments?: readonly string[];
       workingDirectory?: string;
       sourcePath?: string;
-      environment?: Readonly<Record<string, string>>;
+      environment?: Readonly<Record<string, string>> | null;
     }
   | { state: "not-loaded" }
   | { state: "unknown"; detail?: string; inspectionReason?: ServiceInspectionReason };
@@ -821,17 +837,14 @@ export async function probeLaunchAgentState(
     } = parseLaunchctlJob(probe.stdout || probe.stderr || "", serviceTarget);
     const sourcePath = fields.get("path");
     const workingDirectory = fields.get("working directory");
-    let environment: Readonly<Record<string, string>> | undefined;
+    let environment: Readonly<Record<string, string>> | null | undefined;
     if (environmentBlock) {
       try {
-        const parsedEnvironment = Object.fromEntries(
-          parseLoadedLaunchAgentEnvironment(environmentBlock),
+        environment = Object.fromEntries(
+          parseLoadedLaunchAgentEnvironment(environmentBlock, comparableEnvironmentEntry),
         );
-        if (Object.keys(parsedEnvironment).length > 0) {
-          environment = parsedEnvironment;
-        }
       } catch {
-        environment = undefined;
+        environment = null;
       }
     }
     const running =
@@ -852,7 +865,7 @@ export async function probeLaunchAgentState(
       ...(programArguments?.length ? { programArguments } : {}),
       ...(workingDirectory ? { workingDirectory } : {}),
       ...(sourcePath ? { sourcePath } : {}),
-      ...(environment ? { environment } : {}),
+      ...(environment !== undefined ? { environment } : {}),
     };
   } catch (error) {
     return { state: "unknown", detail: formatErrorMessage(error) };
