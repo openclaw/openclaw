@@ -2087,7 +2087,6 @@
 ["src/auto-reply/reply/commands-subagents.test.ts","../../gateway/call.js","fceab03be2c37c01df003d7954582e10c27758f1cc538e487399d246ac62317a",1]
 ["src/auto-reply/reply/commands-system-agent.test.ts","../../channels/message-access/admission-evidence.js","ac930d278d525bc3da185fd3764ce8a3abe9c74a57391a9ae839c4f79bc456ef",1]
 ["src/auto-reply/reply/commands-system-agent.test.ts","../../system-agent/rescue-message.js","8091aa8e6a2e7536cd3f90d5a5409fe95101a5ce49ab5d4518d49d9e20d69026",1]
-["src/auto-reply/reply/commands-system-prompt.test.ts","../../agents/model-selection.js","54ba0a1861a758df3e2beca2f5d1a7d8a72d8647a07d2f19693b07959f290799",1]
 ["src/auto-reply/reply/commands-system-prompt.test.ts","../../agents/system-prompt.js","14bead4a5c8a0bac90b438850d6f4abc06da7204ec9b2b8eb8fd5777c528dda6",1]
 ["src/auto-reply/reply/commands-system-prompt.test.ts","../../skills/runtime/remote.js","af35068c34101c7f522ac35d3ff38abdb4e2eb0beed243f1930d67bc515932f4",1]
 ["src/auto-reply/reply/commands-tts.test.ts","../../globals.js","b2052917e7b8db225000a5dd1972848b358407d02eca9b093a080a65ebdb3713",1]
