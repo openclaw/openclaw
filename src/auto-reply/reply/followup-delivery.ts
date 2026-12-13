@@ -426,7 +426,8 @@ export async function deliverFollowupDecision(params: {
   runId: string;
   runFollowup: (run: FollowupRun) => Promise<void>;
   kind?: ReplyDispatchKind;
-  onObservedReplyDelivery?: (answer: boolean) => Promise<void> | void;
+  onObservedReplyDelivery?: (terminal: boolean) => Promise<void> | void;
+  onBlockAnswerDelivered?: () => void;
 }) {
   const { decision, turn, defaults, onObservedReplyDelivery } = params;
   if (decision.kind === "suppress") {
@@ -498,8 +499,13 @@ export async function deliverFollowupDecision(params: {
   }
   const runId = params.runId;
   const kind = params.kind ?? "final";
-  const observe = (payload: ReplyPayload) =>
-    onObservedReplyDelivery?.(kind !== "tool" && isAnswerPayload(payload));
+  const observe = (payload: ReplyPayload) => {
+    const answer = isAnswerPayload(payload);
+    if (kind === "block" && answer) {
+      params.onBlockAnswerDelivered?.();
+    }
+    return onObservedReplyDelivery?.(kind === "final" && answer);
+  };
   const mirror =
     decision.kind === "deliver" && params.kind && params.kind !== "final" ? false : undefined;
   const resolved = decision.resolved;

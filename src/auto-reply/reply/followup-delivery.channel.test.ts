@@ -90,7 +90,7 @@ function createTurn(messageProvider = "discord", originatingChannel = messagePro
 type SendOptions = Partial<
   Pick<
     Parameters<typeof deliverFollowupDecision>[0],
-    "defaults" | "kind" | "onObservedReplyDelivery"
+    "defaults" | "kind" | "onObservedReplyDelivery" | "onBlockAnswerDelivered"
   >
 >;
 function sendToOrigin(
@@ -238,11 +238,14 @@ describe("follow-up delivery channel boundary", () => {
     async (kind) => {
       channelState.outcomes = ["delivered"];
       const observed = vi.fn();
+      const blockAnswer = vi.fn();
       await sendToOrigin(createTurn("slack"), [{ text: "visible" }], {
         kind,
         onObservedReplyDelivery: observed,
+        onBlockAnswerDelivered: blockAnswer,
       });
       expect(observed).toHaveBeenCalledExactlyOnceWith(kind === "final");
+      expect(blockAnswer).toHaveBeenCalledTimes(kind === "block" ? 1 : 0);
     },
   );
   it.each([

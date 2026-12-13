@@ -205,9 +205,8 @@ export function createFollowupRunner(
     const confirmAnswer = () => {
       answerDelivered = true;
     };
-    const onObservedReplyDelivery = async (answer = true, terminal = answer) => {
+    const onObservedReplyDelivery = async (terminal = true) => {
       terminalReplySent ||= terminal;
-      answerDelivered ||= answer;
       if (visibleReplySent) {
         return;
       }
@@ -226,7 +225,8 @@ export function createFollowupRunner(
         runId: turn.runId,
         runFollowup,
         kind,
-        onObservedReplyDelivery: (answer) => onObservedReplyDelivery(answer, false),
+        onObservedReplyDelivery,
+        onBlockAnswerDelivered: confirmAnswer,
       });
       deliveryPending ||= delivery.kind === "pending";
     };
@@ -610,7 +610,7 @@ export function createFollowupRunner(
           operation?.fail("run_failed", error);
         }
       }
-      if (executionEntered && admittedTurn && !answerDelivered) {
+      if (executionEntered && admittedTurn && !terminalReplySent && !answerDelivered) {
         recordResolvedSessionTurn(admittedTurn.runId, "interrupted");
       }
       try {
