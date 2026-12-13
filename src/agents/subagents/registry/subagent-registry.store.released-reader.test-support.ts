@@ -2,8 +2,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
-// Frozen v2026.9.4 reader eligibility (3a9d69db306cd7f081e06254cb89c4bcc14a7107).
-// Keep these guards independent of the current codec: downgrade must fail closed.
 const EXECUTION_STATUSES = new Set("queued running interrupted terminal".split(" "));
 const DELIVERY_STATUSES = new Set(
   "not_required pending in_progress delivered failed suspended discarded".split(" "),

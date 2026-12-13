@@ -437,7 +437,6 @@ it.each([
     const originalPayload = structuredClone(payload);
     const preparationErrors: string[] = [];
     const requestedUrls: string[] = [];
-    // Import after graph evaluation; the fetch/store modules participate in a mock cycle.
     const mediaFetch = await import("../../media/fetch.js");
     using saveRemoteMedia = vi.spyOn(mediaFetch, "saveRemoteMedia");
     if (!audio) {

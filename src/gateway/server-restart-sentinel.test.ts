@@ -969,8 +969,6 @@ describe("scheduleRestartSentinelWake", () => {
       route: { channel: "webchat", to: "agent:main:main", chatType: "direct" },
       expectedMediaUrls: ["/tmp/two.png"],
     });
-    // An older release already wrote one.png under the base key, then rearmed.
-    // Legacy attempts retain their transcript key suffix, without an execution writer.
     entry.agentRunAttempt = 1;
 
     await deliverGeneratedMedia(entry);

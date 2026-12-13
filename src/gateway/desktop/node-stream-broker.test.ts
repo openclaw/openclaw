@@ -34,7 +34,6 @@ async function createBrokerFixture(pairingCurrent?: () => boolean | Promise<bool
   const port = await listenLoopback(server);
   cleanups.push(async () => {
     await closeServer(server);
-    // HTTP close excludes upgraded sockets; their late diagnostics belong to this test.
     await Promise.all(upgradedSocketsClosed);
   });
   return { broker, session, baseUrl: `ws://127.0.0.1:${port}` };
@@ -97,7 +96,6 @@ describe("node desktop stream tickets", () => {
       await expect.poll(() => pings.length).toBe(1);
       expect(streamBytes).toEqual([]);
 
-      // A paused remote peer cannot process pings or send automatic pongs.
       ws.pause();
       vi.advanceTimersByTime(50_000);
       ws.resume();

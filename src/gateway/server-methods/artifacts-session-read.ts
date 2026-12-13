@@ -6,7 +6,6 @@ import {
   prepareArtifactSessionResolution,
 } from "./artifacts-session-resolution.js";
 
-/** Authorization and transcript reads retain the same selected physical target. */
 export async function prepareArtifactSessionRead(
   query: ArtifactQuery,
   access: ArtifactSessionAccess,

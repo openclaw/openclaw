@@ -81,7 +81,6 @@ type OpenClawCodingToolsOptions = NonNullable<
 >;
 type SkillUsagePaths = OpenClawCodingToolsOptions["skillUsagePaths"];
 
-// One structured dispatch invokes one child. Code Mode can invoke several distinct children.
 function knowledgeRememberCallKey(toolCallId: string) {
   const call = getAgentToolExecutionContext();
   return (
@@ -154,8 +153,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       runtimePlan: attempt.runtimePlan,
       config: attempt.config,
       trigger: attempt.trigger,
-      // Only restore discovery for a pinned plugin plan. Its catalog is built after the
-      // ordinary flush policy projection, from that plan's writers and lookup tools alone.
       memoryFlushDispatcher: attempt.memoryFlushPin?.dispatcher,
       agentId: params.setup.sessionAgentId,
       sessionKey: params.setup.sandboxSessionKey,
@@ -164,7 +161,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       modelProvider: attempt.provider,
       modelId: attempt.modelId,
       codeModeOverride: participationCeiling ? false : attempt.codeModeOverride,
-      // Without its controls, discovery would hide allowed tools or re-add forbidden ones.
       disableToolSearch:
         attempt.disableToolSearch ||
         (participationCeiling && attempt.swarmCollector) ||
@@ -193,7 +189,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     toolSearchControlsEnabled: toolSearchControlsEnabledForRun,
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
-  // Memory flushes and bounded auxiliary runs need only their own tools, not the parent session's set.
   const fixedListing =
     attempt.trigger !== "memory" &&
     !attempt.disableToolSearch &&
@@ -234,8 +229,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     toolConstructionPlan.constructTools ||
     toolSearchControlsEnabledForRun ||
     codeModeControlsEnabledForRun;
-  // Compaction summaries omit screenshot image blocks. Frames are bound to this
-  // generation so retained tool-result text cannot authorize stale coordinates.
   const computerContextEpoch: ComputerContextEpoch = { value: 0 };
   const spillOwner = { agentId: params.setup.sessionAgentId, sessionId: attempt.sessionId };
   const skillInstructionDeliveryCache = new Map<string, Promise<boolean>>();
@@ -270,10 +263,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           sandbox: params.setup.sandbox,
           resolvedWorkspace: params.setup.resolvedWorkspace,
         });
-  // Tool construction binds these; the catalog reuses those bindings only when they match.
   const toolConfig = toolSearchRuntimeConfig && captureRuntimeConfig(toolSearchRuntimeConfig);
   const runSessionKey = attempt.sessionKey?.trim() || attempt.sessionId;
-  // Rebuild at each call: permission refresh observes the current attempt fields.
   const buildConversationContext = () => ({
     ...toolRunContext,
     requireExplicitMessageTarget,
@@ -329,7 +320,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       preparedRequesterPolicy: runtimeCapabilityProfile.policy,
       pluginMetadataSnapshot: attempt.preparedModelRuntime?.metadataSnapshot,
     });
-  // A fixed listing decides the computer schema from session facts; the turn policy gates calls.
   const { policy } = runtimeCapabilityProfile;
   const computerAllowed =
     shouldConstructTools &&
@@ -516,7 +506,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           assertCurrent: assertActive,
         },
       );
-      // Built-in tools retain their own authority wrappers; both harness paths share readiness.
       let boundTools = allTools;
       if (attempt.hostCapabilities) {
         boundTools = attempt.hostCapabilities.bindToolSurface(allTools);
@@ -531,8 +520,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         );
       }
       params.markCoreToolStage("attempt:create-openclaw-coding-tools");
-      // A fixed listing keeps what the allowlist omits, including host ring-zero tools that
-      // join after the assembly's turn policy, and refuses their calls.
       constructedToolsRaw = toolsAllowGated
         ? gateEmbeddedAttemptToolsAllow(boundTools, effectiveToolsAllow, {
             toolMeta: getPluginToolMeta,
@@ -556,7 +543,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   };
   const releaseTools = async (reason: string) => {
     toolAbortController.abort();
-    // Retained cancellation signals must not keep this run's lazy stack frames alive.
     materializeErrorStack(toolAbortController.signal.reason);
     retireToolGeneration(reason);
     await Promise.all(retiringGenerations);
@@ -565,7 +551,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     }
   };
 
-  // Until preparation returns, the attempt cannot own these registered resources.
   try {
     const toolsRaw = await constructTools(params.setup.sessionPermissionPolicy, toolAbortSignal);
     return {
@@ -580,8 +565,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         mode: SessionPermissionMode | null,
         revokeApprovals: () => void,
       ) => {
-        // Revoke prepared calls before resolving approval waiters; their old
-        // signal must already be closed when an allowed decision wakes them.
         toolAbortController.abort(createCodeModePermissionChangeReason());
         materializeErrorStack(toolAbortController.signal.reason);
         revokeApprovals();

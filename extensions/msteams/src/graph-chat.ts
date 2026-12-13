@@ -3,7 +3,6 @@ import { buildFileInfoCard } from "./file-consent.js";
 import type { DriveItemProperties } from "./graph-upload.js";
 
 export function buildTeamsFileInfoCard(file: DriveItemProperties) {
-  // SharePoint eTags wrap the driveItem GUID in quotes/braces and append a version.
   const rawETag = file.eTag;
   const uniqueId =
     rawETag

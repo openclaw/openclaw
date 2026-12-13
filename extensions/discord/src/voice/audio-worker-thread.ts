@@ -13,7 +13,6 @@ export type DiscordAudioWorkerThread = Pick<Worker, "postMessage" | "terminate">
   once(event: "exit", listener: (code: number) => void): void;
 };
 
-/** Source, core-bundled and standalone plugin workers use the same launch owner. */
 export function createDiscordAudioWorkerThread(
   options: DiscordAudioWorkerOptions,
 ): DiscordAudioWorkerThread {

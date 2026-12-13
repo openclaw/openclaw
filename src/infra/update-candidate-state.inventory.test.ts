@@ -188,7 +188,6 @@ describe("snapshot inventory", () => {
       expect(message).not.toContain("Check database access");
     };
     if (change.startsWith("missing plugin dependency")) {
-      // An external missing target must fail inventory rather than survive as an internal link.
       await fs.symlink(
         path.join(root, "missing-dependency"),
         path.join(path.dirname(initial.directory), "missing"),
@@ -207,7 +206,6 @@ describe("snapshot inventory", () => {
       expect(inventoried.stderr.toString("utf8")).toContain(
         "Cannot privately copy plugin dependency",
       );
-      // Metadata inventory must not copy the whole store before discovering this failure.
       expect(inventoried.progress.some((progress) => progress.snapshot !== undefined)).toBe(false);
       expect((await fs.readFile(shared)).equals(sourceDatabase)).toBe(true);
       if (wal) {
@@ -339,7 +337,6 @@ describe("snapshot legacy cron identity", () => {
       }
       await runUpdateCandidateSnapshotWorker({
         ...input,
-        // Released parents omit source selectors and launch with the rehearsal environment.
         ...(released || selector === "explicit config"
           ? {
               env: {
@@ -469,7 +466,6 @@ describe("snapshot execution approvals", () => {
         });
       }
       closeOpenClawStateDatabaseForTest();
-      // A reappearing imported source cannot undo a later policy edit.
       if (!interrupted) {
         await fs.writeFile(sourcePath, raw);
       }
@@ -547,7 +543,6 @@ describe("snapshot FTS integrity", () => {
     await snapshot;
     const copy = openNodeSqliteDatabase(target, { readOnly: true });
     try {
-      // The candidate's agent database admission owns the rebuild, not the snapshot.
       expect(copy.prepare("PRAGMA integrity_check").all()).toEqual(
         malformed.map((integrity_check) => ({ integrity_check })),
       );
