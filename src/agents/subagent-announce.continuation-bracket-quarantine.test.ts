@@ -4834,14 +4834,13 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
               } as never,
             ]);
           },
-          { agentId: s1Run.childAgentId, storePath: r29StorePath },
+          { agentId: s1Run.childAgentId },
         ),
       ).toThrow(/Cannot append continuation delegate bracket to completed subagent run/);
       // Reopen fresh and verify ZERO rows survived rollback.
       await closeOpenClawAgentDatabasesForTestAsync();
       const verifyAgentDb = openOpenClawAgentDatabase({
         agentId: s1Run.childAgentId,
-        storePath: r29StorePath,
       });
       const s1Count = verifyAgentDb.db
         .prepare("SELECT count(*) AS cnt FROM transcript_events WHERE session_id = ?")
