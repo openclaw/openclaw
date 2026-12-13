@@ -2450,6 +2450,7 @@ function Start-NpmShimBackup {
     )
     $backupPath = Join-Path (Split-Path -Parent $Path) (".openclaw-shim-backup-" + [guid]::NewGuid().ToString("N"))
     if ($KeepOriginal) {
+        $backupPath += ".cmd"
         [System.IO.File]::Copy($Path, $backupPath)
     } else {
         [System.IO.File]::Move($Path, $backupPath)
@@ -2598,7 +2599,7 @@ function Switch-OpenClawToGit {
                 $restoreNpm = $false
                 if ((Test-Path -LiteralPath $npmLauncher -PathType Leaf) -and (Test-NpmOpenClawCmdShim -Path $oldShim -ExpectedLauncher $expectedLauncher)) {
                     try {
-                        Invoke-CommandFromWindowsSafeDirectory -CommandPath "node" -Arguments @($npmLauncher, "--version") | Out-Null
+                        Invoke-CommandFromWindowsSafeDirectory -CommandPath $oldShim -Arguments @("--version") | Out-Null
                         $restoreNpm = $LASTEXITCODE -eq 0
                     } catch { }
                 }

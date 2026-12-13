@@ -341,9 +341,13 @@ function node {
         try { Invoke-OpenClawCommand doctor --fix --non-interactive } catch { $global:LASTEXITCODE = 1; return }
         if ($script:PublicationFails) { $global:LASTEXITCODE = 2; return }
         [IO.File]::WriteAllText($script:SavedCommand, $script:GitEntry)
-    } elseif ($args[0] -eq $npmEntry -and $script:UninstallFails -and $env:OS -eq 'Windows_NT') {
-        & "$env:SystemRoot\System32\cmd.exe" /d /c 'echo npm CLI warning 1>&2 & exit /b 0'
-    } elseif ($args[0] -notin @($script:GitEntry, $npmEntry) -or $args[1] -ne '--version') { throw "unexpected node command: $args" }
+    } elseif ($args[0] -ne $script:GitEntry -or $args[1] -ne '--version') { throw "unexpected node command: $args" }
+}
+if ($env:OS -ne 'Windows_NT') {
+    function Invoke-CommandFromWindowsSafeDirectory {
+        param([string]$CommandPath, [string[]]$Arguments)
+        $global:LASTEXITCODE = [int]($CommandPath -notlike '*.cmd' -or [IO.File]::ReadAllText($CommandPath) -cne $npmBytes)
+    }
 }
 function Get-NpmCommandPath { return 'npm' }
 function Invoke-NpmCommand {
@@ -377,12 +381,15 @@ try {
         New-Item -ItemType Directory -Force -Path $script:PackageRoot, (Join-Path $GitDir '.git'), (Split-Path $script:GitEntry), $gitBin | Out-Null
         [IO.File]::WriteAllText((Join-Path $script:PackageRoot 'package.json'), '{"name":"openclaw"}')
         $npmEntry = Join-Path $script:NpmPrefix 'node_modules/openclaw/openclaw.mjs'
-        [IO.File]::WriteAllText($npmEntry, 'previous CLI')
+        [IO.File]::WriteAllText($npmEntry, 'console.error("npm CLI warning")')
         [IO.File]::WriteAllText($script:GitEntry, 'candidate CLI')
         [IO.File]::WriteAllText((Join-Path $GitDir 'package.json'), '{"engines":{"node":">=24.16.0"}}')
         $npmShim = Join-Path $script:NpmPrefix 'openclaw.cmd'
         $crlf = [string][char]13 + [char]10
-        $npmBytes = @('@ECHO off', 'GOTO start', ':start', 'node "%~dp0\node_modules\openclaw\openclaw.mjs" %*', '') -join $crlf
+        $npmBytes = @('@ECHO off', 'GOTO start', ':start', '"%~dp0node.exe" "%~dp0\node_modules\openclaw\openclaw.mjs" %*', '') -join $crlf
+        if ($layout -eq 'shared' -and $env:OS -eq 'Windows_NT') {
+            Copy-Item (Microsoft.PowerShell.Core\Get-Command node.exe).Source (Join-Path $gitBin 'node.exe')
+        }
         [IO.File]::WriteAllText($npmShim, $npmBytes)
         $npmShellShim = Join-Path $script:NpmPrefix 'openclaw'
         [IO.File]::WriteAllText($npmShellShim, '#!/bin/sh' + $crlf + 'exec node "$basedir/node_modules/openclaw/openclaw.mjs" "$@"')
