@@ -475,7 +475,8 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
         dispatchContext.chatId,
         topicThreadId,
         {
-          name: label,
+          // Keeping the existing name must not clear an explicit Telegram edit.
+          ...(label !== currentName ? { name: label } : {}),
           labelState: plan.state,
         },
         topicNameScope,
