@@ -126,14 +126,17 @@ const activateResident = async (env, verify) => {
     () => {
       gatewayFailure = new Error("Resident Gateway exited before readiness");
     },
-    (error) => {
+    (/** @type {unknown} */ error) => {
       gatewayFailure = error;
     },
   );
   try {
     const deadline = Date.now() + 120_000;
     let ready = false;
-    while (Date.now() < deadline && !gatewayFailure) {
+    while (Date.now() < deadline) {
+      if (gatewayFailure) {
+        break;
+      }
       try {
         const response = await fetch(`http://127.0.0.1:${port}/readyz`, {
           signal: AbortSignal.timeout(1000),
