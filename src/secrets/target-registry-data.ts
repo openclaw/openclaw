@@ -109,7 +109,6 @@ function listChannelSecretTargetRegistryEntries(
       const contractApi = loadChannelSecretContractApiForRecord(record, { throwOnLoadError });
       entries.push(...(contractApi?.secretTargetRegistryEntries ?? []));
     } catch (error) {
-      // Runtime can isolate unavailable owners; generated docs must never silently lose targets.
       if (throwOnLoadError) {
         throw error;
       }
