@@ -414,6 +414,7 @@ describe("Gateway service readiness", () => {
   it.each([
     ["cli", 400],
     ["supervisor", 400],
+    ["missing PID", 400],
     ["replacement preflight", 400],
     ["replacement preflight", 600],
     ["same PID preflight", 600],
@@ -429,6 +430,8 @@ describe("Gateway service readiness", () => {
       const clock = vi.spyOn(performance, "now").mockReturnValue(500);
       if (scenario === "cli") {
         service.readRuntime.mockResolvedValueOnce({ status: "stopped" });
+      } else if (scenario === "missing PID") {
+        service.readRuntime.mockResolvedValueOnce({ status: "running" });
       } else if (scenario !== "supervisor") {
         const owners = await import("../../infra/gateway-state-owner.js");
         vi.spyOn(owners, "assertStateDatabaseAccessAllowed").mockReturnValue(undefined);
