@@ -215,7 +215,8 @@ export async function resolveEmbeddedRunTerminal(input: {
       // Optional replies may be silent, but an unexecuted tool attempt is not authored silence.
       ((replyExpectation === "optional" &&
         !textToolCallAttempt &&
-        !isRejectedBeforeDispatch(attempt)) ||
+        !isRejectedBeforeDispatch(attempt) &&
+        input.attemptAssistant?.stopReason !== "toolUse") ||
         emptyAssistantReplyIsSilent ||
         input.prepared.replyDeliveryState !== "missing"));
   const replyRecoveryAllowed = !replyRecoverySuppressed && !settledTurnFinalizationAttempted;
