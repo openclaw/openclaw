@@ -28,9 +28,9 @@ import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { VERSION } from "../version.js";
 import {
   GatewayCredentialsRequiredError,
-  GatewayGrantCeilingUnavailableError,
   GatewayLocalBackendSharedAuthUnavailableError,
   GatewayStoredDeviceAuthUnavailableError,
+  GatewayStoredDeviceGrantInsufficientError,
   loadStoredOperatorDeviceAuthToken,
   resolveGatewayCallDeviceAuth,
   withEdgeAuthPairingHint,
@@ -569,8 +569,8 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       );
     }
   }
-  const deviceTokenCeiling = opts.grantCeiling === true && opts.deviceTokenSession === true;
-  if (deviceTokenCeiling && storedAuth === undefined) {
+  const deviceTokenSession = opts.deviceTokenSession === true;
+  if (deviceTokenSession && storedAuth === undefined) {
     storedAuth = await loadStoredGrant();
   }
   if (
@@ -587,26 +587,30 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       });
     }
   }
-  const requestScopes = await fitScopesToStoredDeviceGrant({
-    opts,
-    scopes,
-    keepRequest:
-      explicitScopes ||
-      useStoredDeviceAuth ||
-      (Boolean(token || password) && opts.deviceTokenSession !== true),
-    proxyAuthenticated: Boolean(edgeAuthHeaders) && opts.deviceTokenSession !== true,
-    loadGrant: async () =>
-      deviceTokenCeiling ? (storedAuth ?? null) : (storedAuth ?? (await loadStoredGrant())),
-  });
-  if (deviceTokenCeiling && requestScopes !== scopes) {
-    throw new GatewayGrantCeilingUnavailableError();
+  if (
+    deviceTokenSession &&
+    (Boolean(password) ||
+      (token !== undefined && token !== storedAuth?.token) ||
+      !roleScopesAllow({
+        role: "operator",
+        requestedScopes: scopes ?? [],
+        allowedScopes: storedAuth?.scopes ?? [],
+      }))
+  ) {
+    throw new GatewayStoredDeviceGrantInsufficientError();
   }
-  const ceilingToken = deviceTokenCeiling && !token && !password ? storedAuth?.token : undefined;
-  if (deviceTokenCeiling && !token && !password && !ceilingToken) {
+  const sessionToken = deviceTokenSession && !token && !password ? storedAuth?.token : undefined;
+  if (deviceTokenSession && !token && !password && !sessionToken) {
     throw new GatewayStoredDeviceAuthUnavailableError(
       "stored device grant has no token for the admin read",
     );
   }
+  const requestScopes = await fitScopesToStoredDeviceGrant({
+    opts,
+    scopes,
+    keepRequest: explicitScopes || useStoredDeviceAuth || Boolean(token || password),
+    loadGrant: async () => storedAuth ?? (await loadStoredGrant()),
+  });
   const effectiveScopes: OperatorScope[] | undefined =
     requestedStoredDeviceAuth && hasExplicitAuth && opts.requiredStoredDeviceAuthScopes
       ? opts.requiredStoredDeviceAuthScopes
@@ -683,7 +687,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     const client: GatewayClient = new GatewayClient({
       url,
       sshTunnel: bootstrap.sshTunnel,
-      token: ceilingToken ?? token,
+      token: sessionToken ?? token,
       password,
       edgeAuthHeaders,
       tlsFingerprint,
@@ -916,7 +920,7 @@ export async function callGatewayCli<T = Record<string, unknown>>(
       : undefined;
   const opts = signal ? { ...input, signal } : input;
   if (Array.isArray(input.scopes)) {
-    return await callGatewayWithScopes(opts, input.scopes, { explicitScopes: !input.grantCeiling });
+    return await callGatewayWithScopes(opts, input.scopes, { explicitScopes: true });
   }
   const scopes = await resolveDefaultCliScopes(input);
   if (input.method === "chat.abort" || input.method === "sessions.abort") {

@@ -111,99 +111,51 @@ it.each([
   expect(state.clientOptions?.scopes).toEqual(expected);
 });
 
-const ceilingRequest = {
-  method: "device.pair.list",
-  scopes: ["operator.pairing", "operator.admin"] as const,
-  grantCeiling: true,
-};
-
-it.each([
-  ["an admin grant keeps the ceiling", ["operator.admin"], ["operator.pairing", "operator.admin"]],
-  ["a narrower grant drops admin", ["operator.pairing", "operator.read"], ["operator.pairing"]],
-  // A shared-token CLI whose cached device token was narrowed keeps the base request.
-  ["a stale grant keeps least privilege", ["operator.read"], ["operator.pairing"]],
-])("a ceiling request with %s", async (_name, grantedScopes, expected) => {
-  state.grant = { token: "device-token", role: "operator", scopes: grantedScopes, updatedAtMs: 1 };
-
-  await callGatewayCli({ ...ceilingRequest, scopes: [...ceilingRequest.scopes] });
-
-  expect(state.clientOptions?.scopes).toEqual(expected);
-});
-
-it("a ceiling request with a shared token asks for least privilege", async () => {
-  state.grant = {
-    token: "device-token",
-    role: "operator",
-    scopes: ["operator.admin"],
-    updatedAtMs: 1,
-  };
-
-  await callGatewayCli({ ...ceilingRequest, scopes: [...ceilingRequest.scopes], token: "shared" });
-
-  expect(state.clientOptions?.scopes).toEqual(["operator.pairing"]);
-});
-
-it("a ceiling request after a device-token admission follows the stored grant", async () => {
+it("an admin read after a device-token admission follows the stored grant", async () => {
   const request = {
-    ...ceilingRequest,
-    scopes: [...ceilingRequest.scopes],
+    method: "device.pair.list",
+    scopes: ["operator.pairing", "operator.admin"] as const,
     deviceTokenSession: true,
   };
-  state.grant = {
-    token: "device-token",
+  const grant = (token: string, scopes: string[]): DeviceAuthEntry => ({
+    token,
     role: "operator",
-    scopes: ["operator.admin"],
+    scopes,
     updatedAtMs: 1,
-  };
+  });
+  state.grant = grant("device-token", ["operator.admin"]);
 
-  await callGatewayCli(request);
+  await callGatewayCli({ ...request, scopes: [...request.scopes] });
 
   expect(state.clientOptions?.scopes).toEqual(["operator.pairing", "operator.admin"]);
   expect(state.clientOptions?.token).toBe("device-token");
-  await callGatewayCli({ ...request, scopes: [...ceilingRequest.scopes], token: "explicit" });
+  await callGatewayCli({ ...request, scopes: [...request.scopes], token: "device-token" });
+  expect(state.requestedScopes).toHaveLength(2);
   expect(state.clientOptions?.scopes).toEqual(["operator.pairing", "operator.admin"]);
-  expect(state.clientOptions?.token).toBe("explicit");
+  expect(state.clientOptions?.token).toBe("device-token");
   state.clientOptions = null;
-  state.grant = {
-    token: "device-token",
-    role: "operator",
-    scopes: ["operator.read"],
-    updatedAtMs: 1,
-  };
+  await expect(
+    callGatewayCli({ ...request, scopes: [...request.scopes], token: "another-token" }),
+  ).rejects.toThrow("stored device grant does not cover the requested scopes");
+  expect(state.clientOptions).toBeNull();
+  state.grant = grant("device-token", ["operator.pairing", "operator.read"]);
 
-  await expect(callGatewayCli({ ...request, scopes: [...ceilingRequest.scopes] })).rejects.toThrow(
-    "stored device grant does not cover the requested scope ceiling",
+  await expect(callGatewayCli({ ...request, scopes: [...request.scopes] })).rejects.toThrow(
+    "stored device grant does not cover the requested scopes",
   );
   expect(state.clientOptions).toBeNull();
-  state.grant = { token: "", role: "operator", scopes: ["operator.admin"], updatedAtMs: 1 };
+  state.grant = null;
 
   await expect(
-    callGatewayCli({ ...request, scopes: [...ceilingRequest.scopes] }),
-  ).rejects.toMatchObject({ name: "GatewayCredentialsRequiredError" });
+    callGatewayCli({ ...request, scopes: [...request.scopes], token: "explicit" }),
+  ).rejects.toThrow("stored device grant does not cover the requested scopes");
   expect(state.clientOptions).toBeNull();
-});
+  state.grant = grant("", ["operator.admin"]);
 
-const adminGrant: DeviceAuthEntry = {
-  token: "device-token",
-  role: "operator",
-  scopes: ["operator.admin"],
-  updatedAtMs: 1,
-};
-it.each<
-  [string, { loadGrant: () => Promise<DeviceAuthEntry | null>; proxyAuthenticated?: boolean }]
->([
-  ["without a grant", { loadGrant: async () => null }],
-  ["behind a trusted proxy", { loadGrant: async () => adminGrant, proxyAuthenticated: true }],
-])("a ceiling request %s asks for least privilege", async (_name, extra) => {
-  const { fitScopesToStoredDeviceGrant } = await import("./call-scopes.js");
-  const scopes = await fitScopesToStoredDeviceGrant({
-    opts: ceilingRequest,
-    scopes: [...ceilingRequest.scopes],
-    keepRequest: false,
-    ...extra,
+  await expect(callGatewayCli({ ...request, scopes: [...request.scopes] })).rejects.toMatchObject({
+    name: "GatewayCredentialsRequiredError",
   });
-
-  expect(scopes).toEqual(["operator.pairing"]);
+  expect(state.clientOptions).toBeNull();
 });
 
 function scopeUpgradeRefusal(approvedScopes: string[]) {

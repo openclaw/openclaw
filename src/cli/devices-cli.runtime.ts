@@ -87,7 +87,6 @@ type ApprovePairingGatewayContext = {
 
 const LIST_REQUEST = {
   scopes: [PAIRING_SCOPE, ADMIN_SCOPE],
-  grantCeiling: true,
   deviceTokenSession: true,
 };
 const INCOMPLETE_LIST_NOTICE =
@@ -159,7 +158,7 @@ async function readGatewayPairingList(
   } catch (error) {
     signal?.throwIfAborted();
     const grantLacksAdmin =
-      error instanceof Error && error.name === "GatewayGrantCeilingUnavailableError";
+      error instanceof Error && error.name === "GatewayStoredDeviceGrantInsufficientError";
     return { list, incomplete: !grantLacksAdmin };
   }
 }

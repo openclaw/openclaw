@@ -61,10 +61,10 @@ export class GatewayStoredDeviceAuthUnavailableError extends Error {
   }
 }
 
-export class GatewayGrantCeilingUnavailableError extends Error {
+export class GatewayStoredDeviceGrantInsufficientError extends Error {
   constructor() {
-    super("stored device grant does not cover the requested scope ceiling");
-    this.name = "GatewayGrantCeilingUnavailableError";
+    super("stored device grant does not cover the requested scopes");
+    this.name = "GatewayStoredDeviceGrantInsufficientError";
   }
 }
 

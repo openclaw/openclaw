@@ -61,7 +61,6 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
     defaultTimeoutMs?: number;
     timeoutMs?: number | null;
     label?: string;
-    grantCeiling?: boolean;
     deviceTokenSession?: boolean;
     useStoredDeviceAuth?: boolean;
     requiredStoredDeviceAuthScopes?: Parameters<
@@ -106,7 +105,6 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
         beforeDeviceIdentityLoad: prepareCliGatewayStateAccess,
         expectFinal: extra?.expectFinal ?? Boolean(opts.expectFinal),
         scopes: extra?.scopes,
-        grantCeiling: extra?.grantCeiling,
         deviceTokenSession: extra?.deviceTokenSession,
         useStoredDeviceAuth: extra?.useStoredDeviceAuth,
         requiredStoredDeviceAuthScopes: extra?.requiredStoredDeviceAuthScopes,

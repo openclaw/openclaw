@@ -3,7 +3,6 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { readPairingConnectErrorDetails } from "../../packages/gateway-protocol/src/connect-error-details.js";
 import { readMissingScopeErrorDetails } from "../../packages/gateway-protocol/src/gateway-error-details.js";
 import type { DeviceAuthEntry } from "../shared/device-auth.js";
-import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import type { CallGatewayBaseOptions } from "./call-options.js";
 import {
   ADMIN_SCOPE,
@@ -68,26 +67,9 @@ export async function fitScopesToStoredDeviceGrant(params: {
   scopes: OperatorScope[] | undefined;
   keepRequest: boolean;
   loadGrant: () => Promise<DeviceAuthEntry | null>;
-  proxyAuthenticated?: boolean;
 }): Promise<OperatorScope[] | undefined> {
   const { opts, scopes } = params;
-  if (!scopes) {
-    return scopes;
-  }
-  if (opts.grantCeiling === true) {
-    const grantedScopes =
-      params.keepRequest || params.proxyAuthenticated
-        ? []
-        : ((await params.loadGrant())?.scopes ?? []);
-    if (
-      roleScopesAllow({ role: "operator", requestedScopes: scopes, allowedScopes: grantedScopes })
-    ) {
-      return scopes;
-    }
-    const { resolveLeastPrivilegeOperatorScopesForMethod } = await import("./method-scopes.js");
-    return resolveLeastPrivilegeOperatorScopesForMethod(opts.method, opts.params);
-  }
-  if (params.keepRequest) {
+  if (!scopes || params.keepRequest) {
     return scopes;
   }
   const grantedScopes = (await params.loadGrant())?.scopes;
