@@ -362,6 +362,14 @@ describe("web-provider-runtime-shared", () => {
       [["lazy-search"], ["lazy-search"]],
     ],
     [
+      "caller allowlist without any search owner",
+      "unrelated",
+      { "prepared-search": true, "lazy-search": true },
+      [],
+      [],
+      [],
+    ],
+    [
       "allowed prepared first owner",
       "prepared-search",
       { "prepared-search": true, "lazy-search": true },

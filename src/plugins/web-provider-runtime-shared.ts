@@ -454,10 +454,14 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
   }
   const pluginIds = candidates.filter(eligible);
   if (!pluginIds.length) {
-    return providerId
-      ? {
-          result: deps.mapRegistryProviders({ registry: generationRegistry, onlyPluginIds: scope }),
-        }
+    if (providerId) {
+      return {
+        result: deps.mapRegistryProviders({ registry: generationRegistry, onlyPluginIds: scope }),
+      };
+    }
+    const { allowSet } = input;
+    return allowSet && !candidates.some((pluginId) => allowSet.has(normalizePluginId(pluginId)))
+      ? { result: [] }
       : undefined;
   }
   const options = buildPluginRuntimeLoadOptions(committed, {
