@@ -1,4 +1,4 @@
-import type { AssistantHistoryMessage, AssistantMessage, Model, Context } from "@openclaw/llm-core";
+import type { AssistantMessage, Context, Model } from "@openclaw/llm-core";
 import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { ResponseInput } from "openai/resources/responses/responses.js";
@@ -104,7 +104,7 @@ export function restoreCompactedResponsesDeadline(
   context: Context,
   model: Model,
   sessionId: string,
-  readHistory: (responseId: string) => readonly AssistantHistoryMessage[] | undefined,
+  readHistory: (responseId: string) => readonly AssistantMessage[] | undefined,
 ): Context {
   const first = context.messages.find((message) => message.role === "assistant");
   if (!first?.responseId) {
