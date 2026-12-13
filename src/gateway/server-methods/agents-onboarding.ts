@@ -17,6 +17,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { deleteSessionEntryLifecycle } from "../../config/sessions/session-accessor.js";
 import { readSessionCreationReceiptInWorker } from "../../config/sessions/session-creation-receipt-read.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { markTemplateInitializationActive } from "../../config/sessions/template-initialization-state.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { onAgentEventForRun } from "../../infra/agent-events.js";
@@ -134,6 +135,8 @@ export async function completeAgentOnboarding(
     rollback?: (() => Promise<void>) & {
       assertCurrent?: () => Promise<void>;
       complete?: (templateSetup?: SessionEntry["templateSetup"]) => Promise<void>;
+      settle?: () => Promise<void>;
+      releaseInitialization?: () => void;
       checkpoint?: (
         initialization: NonNullable<SessionEntry["templateInitialization"]>,
       ) => Promise<void>;
@@ -142,6 +145,9 @@ export async function completeAgentOnboarding(
   }
 > {
   using diagnostics = startSessionCreateDiagnostics();
+  const initializationActivity = prePublication?.initializationPending
+    ? markTemplateInitializationActive(agentId)
+    : undefined;
   const cfg = prePublication?.config ?? options.context.getRuntimeConfig();
   const sessionKey = resolveAgentMainSessionKey({ cfg, agentId });
   const preparation: { committed?: CreatedGatewaySession } = {};
@@ -238,11 +244,20 @@ export async function completeAgentOnboarding(
       sessionKey,
       status: "completed",
       rollback: Object.assign(
-        () => (prePublication.recover ? Promise.resolve() : rollbackPreparedAgentSession(session)),
+        async () => {
+          try {
+            await (prePublication.recover
+              ? Promise.resolve()
+              : rollbackPreparedAgentSession(session));
+          } finally {
+            initializationActivity?.release();
+          }
+        },
         prePublication.initializationPending
           ? {
               assertCurrent: async () => {
                 authority.assertCurrent();
+                initializationActivity?.refresh();
                 const current = await readSessionEntryReadOnlyInWorker(
                   { agentId, storePath: session.storePath, sessionKey },
                   authority.assertCurrent,
@@ -259,6 +274,7 @@ export async function completeAgentOnboarding(
               checkpoint: async (
                 initialization: NonNullable<SessionEntry["templateInitialization"]>,
               ) => {
+                initializationActivity?.refresh();
                 session.entry = await checkpointSessionCreateTarget(
                   session,
                   session.entry,
@@ -267,19 +283,47 @@ export async function completeAgentOnboarding(
                 );
               },
               complete: async (templateSetup?: SessionEntry["templateSetup"]) => {
-                await finalizeSessionCreateTarget(
-                  session,
-                  session.entry,
-                  authority.assertCurrent,
-                  templateSetup,
-                );
-                emitSessionsChanged(options.context, { agentId, sessionKey, reason: "created" });
+                try {
+                  await finalizeSessionCreateTarget(
+                    session,
+                    session.entry,
+                    authority.assertCurrent,
+                    templateSetup,
+                  );
+                  emitSessionsChanged(options.context, {
+                    agentId,
+                    sessionKey,
+                    reason: "created",
+                  });
+                } finally {
+                  initializationActivity?.release();
+                }
               },
+              // Failure settlement: release the barrier without inventing a setup
+              // continuation the Add never persisted.
+              settle: async () => {
+                try {
+                  await finalizeSessionCreateTarget(
+                    session,
+                    session.entry,
+                    authority.assertCurrent,
+                  );
+                  emitSessionsChanged(options.context, {
+                    agentId,
+                    sessionKey,
+                    reason: "created",
+                  });
+                } finally {
+                  initializationActivity?.release();
+                }
+              },
+              releaseInitialization: () => initializationActivity?.release(),
             }
           : {},
       ),
     };
   } catch (error) {
+    initializationActivity?.release();
     if (operation && !prePublication?.recover) {
       try {
         let session = preparation.committed;

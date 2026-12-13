@@ -87,7 +87,13 @@ async function prepareAdmittedAgentSession(
 ) {
   const { cfg, storePath, entry, canonicalKey, legacyKey, storeKeys } = selected;
   const canonicalSessionAgentId = parseAgentSessionKey(canonicalKey)?.agentId ?? requestedAgentId;
-  if (params.expectedExistingSessionId && entry?.sessionId !== params.expectedExistingSessionId) {
+  // Selection is read-only: the request is not authorized for this conversation
+  // yet, so any pending-state repair happens after authorization in the turn.
+  const sessionEntry = entry;
+  if (
+    params.expectedExistingSessionId &&
+    sessionEntry?.sessionId !== params.expectedExistingSessionId
+  ) {
     respondError(
       params.respond,
       ErrorCodes.UNAVAILABLE,
@@ -104,19 +110,19 @@ async function prepareAdmittedAgentSession(
       : undefined;
   if (
     sessionExistedBeforeAttachmentSetup &&
-    (!entry || entry.sessionId !== sessionExistedBeforeAttachmentSetup.sessionId)
+    (!sessionEntry || sessionEntry.sessionId !== sessionExistedBeforeAttachmentSetup.sessionId)
   ) {
     respondError(
       params.respond,
       ErrorCodes.INVALID_REQUEST,
-      `Session "${canonicalKey}" ${entry ? "changed" : "was deleted"} while starting work. Retry.`,
+      `Session "${canonicalKey}" ${sessionEntry ? "changed" : "was deleted"} while starting work. Retry.`,
     );
     return undefined;
   }
   const deleted = respondDeletedAgentSession({
     cfg,
     canonicalKey,
-    entry,
+    entry: sessionEntry,
     acpMetadataSessionKey: legacyKey,
     respond: params.respond,
     assertCurrent: params.assertCurrent,
@@ -124,7 +130,7 @@ async function prepareAdmittedAgentSession(
   if (deleted instanceof Promise ? await deleted : deleted) {
     return undefined;
   }
-  const workStartBlock = resolveAgentSessionWorkStartBlock(canonicalKey, entry);
+  const workStartBlock = resolveAgentSessionWorkStartBlock(canonicalKey, sessionEntry);
   if (workStartBlock) {
     respondError(params.respond, ErrorCodes.INVALID_REQUEST, workStartBlock.message, {
       retryable: workStartBlock.retryable,
@@ -153,7 +159,7 @@ async function prepareAdmittedAgentSession(
     cfg,
     storePath,
     physicalStorePath: selected.readSource?.path,
-    entry,
+    entry: sessionEntry,
     canonicalKey,
     storeKeys,
     maintenanceConfig: resolveMaintenanceConfigFromInput(cfg.session?.maintenance),

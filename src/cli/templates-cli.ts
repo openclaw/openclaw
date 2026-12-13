@@ -20,6 +20,7 @@ export type TemplatesAddOptions = TemplatesDevOptions & {
   acknowledgeClawhubRisk?: boolean;
 };
 export type TemplatesReleaseOptions = { yes?: boolean };
+export type TemplatesResetOptions = TemplatesInspectOptions & { yes?: boolean };
 
 export function registerTemplatesCli(program: Command) {
   const templates = program.command("templates").description("Author and add OpenClaw Templates");
@@ -112,6 +113,17 @@ export function registerTemplatesCli(program: Command) {
     .action(async (agentId: string, opts: TemplatesReleaseOptions) => {
       const { runTemplatesReleaseCommand } = await import("./templates-cli.release.js");
       await runTemplatesReleaseCommand(agentId, opts);
+    });
+
+  templates
+    .command("reset")
+    .description("Clear a stuck Template initialization on an agent's main conversation")
+    .argument("<agent-id>", "Agent whose initialization should be cleared")
+    .option("--yes", "Confirm without prompting", false)
+    .option("--json", "Print JSON", false)
+    .action(async (agentId: string, opts: TemplatesResetOptions) => {
+      const { runTemplatesResetCommand } = await import("./templates-cli.recovery.js");
+      await runTemplatesResetCommand(agentId, opts);
     });
 
   applyParentDefaultHelpAction(templates);

@@ -9,6 +9,11 @@ import {
   appendTranscriptEvent,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import {
+  clearOrphanedTemplateInitialization,
+  initializationScopeForAgent,
+} from "../../config/sessions/template-initialization-recovery.js";
 import {
   CRON_RUN_ENDED_ERROR,
   cronRunAcceptance,
@@ -94,6 +99,41 @@ it("prepares active/failed sessions and rejects archives without host row reads"
       }
       expect(observation.queries.filter(isSessionEntryDataSql)).toEqual([]);
     }
+  }));
+
+it("keeps orphaned Template residue read-only until the turn is authorized", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg = {};
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const agentId = "main";
+    const scope = initializationScopeForAgent(cfg, agentId);
+    const sessionKey = scope.sessionKey;
+    const old = Date.now() - 5 * 60_000;
+    await upsertSessionEntryCore(scope, {
+      sessionId: "orphan-session",
+      createdAt: old,
+      updatedAt: old,
+      initializationPending: true,
+      templateInitialization: {},
+    } as never);
+    const respond = vi.fn<RespondFn>();
+    const prepared = await prepareAgentSession({
+      cfg,
+      request: { sessionKey, message: "recover me", idempotencyKey: "orphan" },
+      respond,
+      requestedSessionKey: sessionKey,
+    });
+    assert(prepared, "read-only selection refused an eligible orphan");
+    expect(respond).not.toHaveBeenCalled();
+    // Selection must not mutate durable state before the caller is authorized.
+    expect(prepared.entry).toMatchObject({ initializationPending: true });
+    expect((await readSessionEntryReadOnlyInWorker(scope))?.initializationPending).toBe(true);
+    // Once authorized, the turn clears the exact selected row under the writer.
+    const cleared = await clearOrphanedTemplateInitialization(scope, prepared.entry!);
+    expect(cleared?.initializationPending).toBeUndefined();
+    expect(cleared?.sessionId).toBe("orphan-session");
+    expect((await readSessionEntryReadOnlyInWorker(scope))?.initializationPending).toBeUndefined();
   }));
 
 it("admits a cron run turn only while its executor owns the run", () =>
