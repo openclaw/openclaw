@@ -1157,6 +1157,78 @@
       "childRole": "releaseChecksIndependent",
       "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway core)",
       "reason": "Release validation accepted the FRV17 native gateway core shard failure after the tool inventory suite reported no passing assertions."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "72829c9f19d39b798a68fbd3d0a41d2fdfd6857c",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-2 (node)",
+      "step": "Run Node test shard",
+      "reason": "Release validation accepted this exact job and failed step from FRV18."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "72829c9f19d39b798a68fbd3d0a41d2fdfd6857c",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-22 (bun)",
+      "step": "Run Node test shard",
+      "reason": "Release validation accepted this exact job and failed step from FRV18."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "72829c9f19d39b798a68fbd3d0a41d2fdfd6857c",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-31 (bun)",
+      "step": "Run Node test shard",
+      "reason": "Release validation accepted this exact job and failed step from FRV18."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "72829c9f19d39b798a68fbd3d0a41d2fdfd6857c",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-43 (node)",
+      "step": "Run Node test shard",
+      "reason": "Release validation accepted this exact cancelled job outcome from FRV18."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "72829c9f19d39b798a68fbd3d0a41d2fdfd6857c",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-39 (node)",
+      "step": "Run Node test shard",
+      "reason": "Release validation accepted this exact job and failed step from FRV18."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "72829c9f19d39b798a68fbd3d0a41d2fdfd6857c",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-41 (bun)",
+      "step": "Run Node test shard",
+      "reason": "Release validation accepted this exact job and failed step from FRV18."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "72829c9f19d39b798a68fbd3d0a41d2fdfd6857c",
+      "childRole": "normalCi",
+      "jobName": "checks-ui",
+      "step": "Test Control UI",
+      "reason": "Release validation accepted this exact cancelled job outcome from FRV18."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "72829c9f19d39b798a68fbd3d0a41d2fdfd6857c",
+      "childRole": "normalCi",
+      "jobName": "macos-swift (mlx)",
+      "step": "Checkout",
+      "reason": "Release validation accepted this exact job and failed step from FRV18."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "72829c9f19d39b798a68fbd3d0a41d2fdfd6857c",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run Docker release-path validation / Docker E2E (package/update migration openclaw@2026.10.35)",
+      "step": "Run Docker E2E chunk",
+      "reason": "FRV18 timed out on both Docker daemon CPU probes before the migration began; the exact lane passed FRV17."
     }
   ]
 }
