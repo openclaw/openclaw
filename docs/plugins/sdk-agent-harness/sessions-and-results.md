@@ -251,6 +251,13 @@ OpenClaw-tool media. On `message_tool_only` routes, this narrow provenance lets
 native runtime artifacts survive source-reply suppression; normal send policy
 and ambient-room admission still apply.
 
+Use the optional `generatedImageUrls` field for native image generations in
+`toolMediaUrls`. WebChat uses this subset to compare prepared images with
+explicit attachments and inspections. It grants no file access or delivery
+rights. Leave separately named hosted outputs out of this subset, even when
+the host owns their delivery. If the harness omits the field, WebChat does
+not infer generation from `hostOwnedToolMediaUrls`.
+
 ## Harness delivery defaults
 
 Set `deliveryDefaults.visibleReplies` to `"automatic"` or `"message_tool"`

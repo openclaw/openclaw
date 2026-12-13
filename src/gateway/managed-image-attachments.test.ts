@@ -498,6 +498,37 @@ describe("createManagedOutgoingImageBlocks", () => {
     expect(blocks.map((block) => block.alt)).toEqual(["explicit.png", "deliverable.png"]);
   });
 
+  it.each(["generated", "inspection"] as const)(
+    "prefers a scalar mediaUrl over a matching automatic %s in mediaUrls",
+    async (origin) => {
+      const root = path.join(stateDir, "workspace");
+      const explicit = path.join(root, "explicit.png");
+      const automatic = path.join(root, "automatic.png");
+      const bytes = createSolidPngBuffer(2, 2, { r: 2, g: 3, b: 4 });
+      await writeSource(explicit, bytes);
+      await writeSource(automatic, bytes);
+      const reply = mergeAttemptToolMediaPayloads({
+        payloads: [{ mediaUrl: explicit }],
+        toolMediaUrls: [automatic],
+        ...(origin === "generated"
+          ? { hostOwnedToolMediaUrls: [automatic], generatedImageUrls: [automatic] }
+          : { inspectedImageUrls: [automatic] }),
+      })?.[0];
+      expect.assert(reply);
+      const prepared = new Map<string, readonly unknown[]>();
+      const blocks = await createManagedOutgoingImageBlocksActual({
+        sessionKey: "agent:main:main",
+        stateDir,
+        localRoots: [root],
+        items: prepareOutgoingMediaFromReplyPayload(reply),
+        onPrepared: (item, group) => prepared.set(item.url, group),
+      });
+      expect(blocks.map((block) => block.alt)).toEqual(["explicit.png"]);
+      expect(prepared.get(automatic)).toEqual([blocks[0]]);
+      expect(prepared.get(explicit)).toEqual([blocks[0]]);
+    },
+  );
+
   it("prefers an explicit image over identical generated and inspected copies", async () => {
     const root = path.join(stateDir, "workspace");
     const explicit = path.join(root, "explicit.png");

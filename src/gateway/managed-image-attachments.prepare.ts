@@ -85,11 +85,11 @@ export function prepareOutgoingMediaFromReplyPayload(
       },
     ];
   });
-  // A view may arrive before the generation. Prepare its preferred original first.
-  if (comparison?.generated.size && comparison.inspected.size) {
-    items.sort(
-      (a, b) => Number(a.imageOrigin === "inspection") - Number(b.imageOrigin === "inspection"),
-    );
+
+  if (comparison) {
+    const priority = ({ imageOrigin }: PreparedOutgoingMedia) =>
+      imageOrigin === "explicit" ? 0 : imageOrigin === "inspection" ? 2 : 1;
+    items.sort((a, b) => priority(a) - priority(b));
   }
   return items;
 }
