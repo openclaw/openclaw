@@ -280,7 +280,6 @@ function inventory(
   for (const name of outputNames) {
     const path = join(root, name);
     if (optionalDirectory(path)) {
-      // Match the existing owner: an empty top-level output directory needs no copy.
       const target = names(path).length > 0 ? options.target?.() : undefined;
       walk(path, name, target);
     }
@@ -373,7 +372,6 @@ function verifyDestination(
   directory(evidence.destination.path, evidence.destination.identity, legacyBeforeNs);
 }
 
-/** Revalidate saved outputs; only missing source entries can be tolerated after partial disposal. */
 export function verifyPreservedCrabboxArtifacts(
   sourceCheckout: string,
   value: CrabboxArtifactEvidence,
@@ -427,8 +425,6 @@ export function flushDescriptor(fd: number) {
 }
 
 export function flushDirectory(path: string) {
-  // Native Windows cannot flush directories through this Node API; its stage owner
-  // already withholds durable orphan-recovery authority on that platform.
   if (process.platform === "win32") {
     return false;
   }
@@ -452,7 +448,6 @@ export function flushDirectory(path: string) {
   }
 }
 
-/** Copy only native run/capture outputs into a fresh, private original-repository destination. */
 export function preserveCrabboxArtifacts(
   sourceCheckout: string,
   repositoryRoot: string,
@@ -542,8 +537,6 @@ export function preserveCrabboxArtifacts(
     const copied = state.copied;
     if (copied) {
       try {
-        // Remove only a fully recognized partial copy. Interrupted writes or added
-        // entries remain visible beside the original source for manual disposition.
         verifyDestination(source, { ...copied, entries: completed }, true);
         rmSync(copied.destination.path, { recursive: true });
       } catch {

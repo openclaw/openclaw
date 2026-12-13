@@ -1,5 +1,3 @@
-// Defines the bounded retry contract shared by ClawHub runtime and release reads.
-// Release harnesses run before workspace dist exists; keep classification source-owned.
 import { isTransientNetworkError } from "../../packages/ai/src/utils/retryable-network-errors.js";
 import { parseRetryAfterHeaderSeconds } from "./retry-after.js";
 import { retryAsync } from "./retry.js";
@@ -30,10 +28,6 @@ function parseRetryAfterMs(headers: Headers): number | undefined {
   return delayMs;
 }
 
-/**
- * Retries idempotent ClawHub reads on transient HTTP and transport failures.
- * Callers retain the final response so their existing body limits and errors apply.
- */
 export async function retryClawHubRead<T extends ClawHubResponseHandle>(
   request: () => Promise<T>,
   options: {
@@ -62,12 +56,8 @@ export async function retryClawHubRead<T extends ClawHubResponseHandle>(
             : undefined,
         shouldRetry: (error) =>
           error instanceof RetryableClawHubResponse
-            ? // A server delay outside our budget stops recovery; never send an
-              // earlier request merely to fit the bounded retry schedule.
-              (parseRetryAfterMs(error.result.response.headers) ?? 0) <= CLAWHUB_MAX_RETRY_AFTER_MS
-            : // Undici wraps permanent TLS and transient socket failures alike;
-              // classify the cause, not the generic outer "fetch failed" message.
-              isTransientNetworkError(error instanceof Error && error.cause ? error.cause : error),
+            ? (parseRetryAfterMs(error.result.response.headers) ?? 0) <= CLAWHUB_MAX_RETRY_AFTER_MS
+            : isTransientNetworkError(error instanceof Error && error.cause ? error.cause : error),
         onRetry: async ({ err }) => {
           if (err instanceof RetryableClawHubResponse) {
             await options.disposeRetry(err.result);
@@ -77,7 +67,6 @@ export async function retryClawHubRead<T extends ClawHubResponseHandle>(
       },
     );
   } catch (error) {
-    // Callers own final HTTP error handling and therefore need the response.
     if (error instanceof RetryableClawHubResponse) {
       return error.result;
     }

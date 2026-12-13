@@ -9,7 +9,6 @@ import type { PreparedModelRuntimePluginGeneration } from "../prepared-model-run
 import { AuthStorage } from "../sessions/auth-storage.core.js";
 import { ModelRegistry } from "../sessions/model-registry.js";
 
-/** Synthetic config and real snapshot publication, shared by the regression and CPU workload. */
 export function createFallbackRateLimitFixture(
   baseUrl = "https://synthetic.invalid/v1",
   loadPlugins = false,

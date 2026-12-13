@@ -99,7 +99,6 @@ suite.define(() => {
 
       const row = page.locator(".device-entry", { hasText: "office-workstation.example.test" });
       const openAlias = async (entry = row) => {
-        // A row stays open through its own rename.
         if (!(await entry.evaluate((element) => (element as HTMLDetailsElement).open))) {
           await entry.locator(":scope > summary").click();
         }
@@ -129,7 +128,6 @@ suite.define(() => {
       expect(await save.isEnabled()).toBe(true);
 
       await submit(await gateway.deferNext("device.pair.rename"));
-      // Publish the new list before releasing success so the refresh has no race.
       await gateway.setMethodResponse("device.pair.list", {
         pending: [],
         paired: [pairedDevice("Office node")],
@@ -162,7 +160,6 @@ suite.define(() => {
       await expect.poll(() => save.isEnabled()).toBe(true);
       expect(await gateway.getRequests("device.pair.rename")).toHaveLength(renamesBefore + 2);
 
-      // A persisted pageshow replaces the client, retiring identity-scoped dialogs.
       const connectsBeforeReplacement = (await gateway.getRequests("connect")).length;
       await page.evaluate(() => {
         window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));

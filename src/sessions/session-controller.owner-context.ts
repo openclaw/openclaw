@@ -4,14 +4,11 @@ import { bindSessionControllerCleanupContext } from "./session-controller.cleanu
 import type { OwnerContext } from "./session-controller.contracts.js";
 import { sessionTargetOwnersMatch, type SessionTarget } from "./session-controller.target.js";
 
-// One context owner publishes its exit capability to the scheduler-facing leaf.
-// Context carries exact controller objects; it grants no independent admission or authority.
 export const ownerContext = new AsyncContext<OwnerContext>(
   Symbol.for("openclaw.sessionControllerOwnerContext"),
 );
 bindSessionControllerCleanupContext(ownerContext);
 
-/** Only the effect that performs a committed initialization can advance its admitted input. */
 export function bindSessionEffectTransition(
   target: SessionTarget,
   owner: object,
@@ -47,7 +44,4 @@ export function acknowledgeSessionEffectTransition(
   }
 }
 
-/** Work that outlives the current turn (required cleanup, scheduled or fire-and-forget work)
- * leaves its controller context, so it acquires its own owner instead of inheriting the
- * retired turn. Nested work that belongs to the turn must not use this. */
 export { runWithSessionControllerCleanup } from "./session-controller.cleanup-context.js";

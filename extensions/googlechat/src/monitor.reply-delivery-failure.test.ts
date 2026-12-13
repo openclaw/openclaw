@@ -1,4 +1,3 @@
-// Real monitor delivery, OAuth and HTTP; only ingress/routing and the chunker are simulated.
 import { generateKeyPairSync } from "node:crypto";
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -71,7 +70,6 @@ function createStubHandler(params: { failCreateIndexes: Set<number>; patchStatus
       const messagesMatch = url.pathname.match(/^\/v1\/(spaces\/[^/]+)\/messages$/);
       if (req.method === "POST" && messagesMatch) {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { text?: string };
-        // Ingress preparation is not one of the reply attempts under test.
         if (body.text === "_OpenClaw is typing..._") {
           json(200, {
             name: `${messagesMatch[1]}/messages/typing`,
@@ -223,12 +221,10 @@ describe("Google Chat reply delivery failure propagation (integration)", () => {
       content: CHUNKS[0],
       visibleReplySent: true,
     });
-    // The failing create rejects the whole delivery: the third chunk is never attempted.
     expect(result.createAttempts).toEqual([
       { status: 200, text: CHUNKS[0] },
       { status: 500, text: CHUNKS[1] },
     ]);
-    // Both Google hosts went through the production fetch path.
     const requestedUrls = result.fetchControl.fetchMock.mock.calls.map((call) => {
       const input = call[0] as RequestInfo | URL;
       return input instanceof Request ? input.url : String(input);
@@ -264,8 +260,6 @@ describe("Google Chat reply delivery failure propagation (integration)", () => {
     expect((result.deliverError as Error).message).toContain("Google Chat API 500");
     expect(result.patchAttempts).toEqual(["spaces/AAA/messages/typing"]);
     expect(result.createAttempts.map((attempt) => attempt.status)).toEqual([500]);
-    // The recoverable placeholder failure stays logged, not fatal; only the
-    // resend failure becomes the delivery error.
     expect(result.errorLines.some((line) => line.includes("Google Chat API 404"))).toBe(true);
   });
 

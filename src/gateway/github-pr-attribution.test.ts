@@ -1,4 +1,3 @@
-// Install transport fixtures before loading publication owners.
 // oxfmt-ignore
 import { githubPublicationTestMocks, installGitHubPublicationTestHarness } from "./github-publication.test-support.js";
 import { describe, expect, it, vi } from "vitest";
@@ -105,7 +104,6 @@ describe("managed PR attribution", () => {
       expect(body).toContain("<!-- openclaw:attribution=off -->");
     }
     if (state === "on") {
-      // Replaying a published request must never repair a manually removed footer.
       const count = postedBodies.length;
       if (f.repository?.runtime.pr) {
         f.repository.runtime.pr.body = "Footer removed by the author.";

@@ -54,7 +54,6 @@ function inferPeerKindForAccountBinding(
   return undefined;
 }
 
-/** The agent's normal account binding for this message target; explicit account choices are handled by callers. */
 export function resolveMessageAgentBinding(
   cfg: OpenClawConfig,
   agentId: string,

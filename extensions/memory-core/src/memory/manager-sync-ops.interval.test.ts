@@ -1,4 +1,3 @@
-// Memory Core tests cover resolved batch timeout bounds.
 import type { DatabaseSync } from "node:sqlite";
 import type {
   OpenClawConfig,

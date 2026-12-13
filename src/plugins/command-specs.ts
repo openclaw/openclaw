@@ -77,7 +77,6 @@ export function getPluginCommandEntrySpecsFromRegistrations(
     .filter((spec): spec is PluginCommandEntrySpec => spec !== null);
 }
 
-/** Resolve plugin command specs for a provider's native naming surface without support gating. */
 export function listProviderPluginCommandSpecs(provider?: string): PluginCommandSpec[] {
   return listRegisteredPluginCommands(requireActivePluginRegistry())
     .filter((cmd) => pluginCommandSupportsChannel(cmd, provider))

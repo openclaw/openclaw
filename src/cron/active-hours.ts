@@ -36,7 +36,6 @@ function sameTimeZone(left: string, right: string): boolean {
   if (left === right) {
     return true;
   }
-  // Temporal compares IANA aliases by identity. Older Node uses ICU's canonical names.
   if (typeof Temporal !== "undefined") {
     return new Temporal.ZonedDateTime(0n, left).equals(new Temporal.ZonedDateTime(0n, right));
   }
@@ -49,7 +48,6 @@ function containsMinute({ start, end }: CronActiveHours, minute: string) {
   return start <= end ? minute >= start && minute < end : minute >= start || minute < end;
 }
 
-/** Reject only proven mismatches: dates can remove clock slots, never add them. */
 export function canCronScheduleReachActiveHours(
   schedule: CronSchedule,
   active: CronActiveHours,
@@ -87,7 +85,6 @@ export function canCronScheduleReachActiveHours(
     return cycleReachesWindow(runAtMs) || cycleReachesWindow(schedule.anchorMs);
   }
   const timezone = resolveCronTimezone(schedule.tz);
-  // Catch-up and paced runs need not land on the authored cron expression.
   if (isCronWithinActiveHours(active, runAtMs, userTimezone)) {
     return true;
   }
@@ -97,7 +94,6 @@ export function canCronScheduleReachActiveHours(
   ) {
     return true;
   }
-  // Cron also accepts one-time ISO dates, which have no repeating clock pattern.
   let pattern: CronPattern;
   try {
     pattern = new CronPattern(schedule.expr, timezone);
@@ -118,7 +114,6 @@ export function canCronScheduleReachActiveHours(
   );
 }
 
-/** Wall-clock comparison preserves overnight windows and both DST occurrences. */
 export function isCronWithinActiveHours(
   active: CronActiveHours | undefined,
   nowMs: number,
@@ -127,7 +122,6 @@ export function isCronWithinActiveHours(
   return firstCronActiveTimeInRange(active, nowMs, nowMs, userTimezone) !== undefined;
 }
 
-/** Check real minute boundaries so DST gaps and repeated hours match admission. */
 export function firstCronActiveTimeInRange(
   active: CronActiveHours | undefined,
   fromMs: number,

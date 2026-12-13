@@ -30,7 +30,6 @@ function preparedTools() {
   });
 }
 
-// A route that accepts the field sends every tool non-strict, closed as written or not.
 it("sends every HTTP Responses tool non-strict on a declared route", () => {
   const httpParams = responseParams([strictTool(), permissiveTool()] as never);
   expect(httpParams.tools?.map((tool) => tool.strict)).toEqual([false, false]);

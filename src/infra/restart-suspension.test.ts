@@ -92,7 +92,6 @@ beforeEach(() => {
   restartSignalHandler.mockClear();
   emitRestart.mockClear();
   resetGatewayLifecycleState();
-  // A listener makes restart emission use process.emit instead of process.kill.
   process.on("SIGUSR2", restartSignalHandler);
 });
 
@@ -108,7 +107,6 @@ describe("deferGatewayRestartUntilIdle timeout", () => {
     "finishes delayed restart %s after the triggering work scope closes",
     async (phase) => {
       const caller = new AsyncWorkScope();
-      // Keep the caller context that a native restart timer would inherit.
       const inCaller = caller.run(() => AsyncLocalStorage.snapshot());
       const entered = createDeferred();
       const release = createDeferred();

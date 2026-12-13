@@ -15,7 +15,11 @@ import type {
   ModelFallbackRouteResolution,
 } from "../model-fallback.types.js";
 import type { ModelManifestNormalizationContext } from "../model-ref-shared.js";
-import type { RunEntryCandidateRoute } from "./run-entry-runtime.js";
+import type {
+  RunEntryCandidatePlan,
+  RunEntryCandidateRoute,
+  RunEntryThinkingInput,
+} from "./run-entry-runtime.js";
 import type {
   EmbeddedAgentRunEntryTerminal,
   RunEntryTerminalBehavior,
@@ -43,9 +47,9 @@ export type RunEntryCandidateOptions = {
   modelFallbacksOverride?: string[];
   agentHarnessRuntimeOverride: string | undefined;
   route: RunEntryCandidateRoute;
+  plan: RunEntryCandidatePlan;
   assistantErrorTranscript: AssistantErrorTranscript;
   authProfileFailurePolicy?: AuthProfileFailurePolicy;
-  /** Turn-local Access escalation; preserves the refused attempt's account. */
   cyberAccessProgram?: "daybreak_blue";
   authProfileId?: string;
   classifyResult: (result: EmbeddedAgentRunResult) => ModelFallbackResultClassification;
@@ -89,7 +93,6 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     agentId: string;
     sessionId: string;
     sessionKey?: string;
-    /** Original session owner revision; null means the owner had no revision. */
     sessionLifecycleRevision?: string | null;
     lane?: string;
   };
@@ -109,6 +112,7 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
       configuredFallbackProfileId: string | undefined,
     ) => string | undefined;
   };
+  thinking?: RunEntryThinkingInput;
   behavior: RunEntryTerminalBehavior;
   sessionOverride:
     | { kind: "preserve" }
@@ -118,7 +122,6 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
       };
   abortSignal?: AbortSignal;
   onFallbackStep?: (step: ModelFallbackStepFields) => void | Promise<void>;
-  /** Runs once after the successful winner is accepted, before post-turn context commit. */
   onAcceptedTerminal?: () => void | (() => void) | Promise<void | (() => void)>;
   runCandidate: (provider: string, model: string, options: RunEntryCandidateOptions) => Promise<T>;
 };

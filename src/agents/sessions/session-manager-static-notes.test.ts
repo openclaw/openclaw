@@ -129,7 +129,6 @@ it.each(cases)("returns a synchronous ID with immediately persisted $role conten
         message,
       });
     } finally {
-      // Join the broken asynchronous implementation when exercising the regression.
       await Promise.resolve(id);
     }
   }),

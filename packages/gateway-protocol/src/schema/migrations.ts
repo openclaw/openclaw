@@ -2,7 +2,6 @@ import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
-// Gateway protocol schemas for reviewed migration surfaces.
 import { stringLiteralUnion } from "./string-literal-union.js";
 
 export const MAX_MEMORY_MIGRATION_ITEMS = 2000;

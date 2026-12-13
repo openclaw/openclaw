@@ -4,10 +4,10 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { prependUniqueNativeMessages } from "../../lib/chat/history-message-identity.ts";
 import {
+  type AutomationProjection,
   hasAutomationActivity,
   loadAutomationProjection,
 } from "./chat-automation-projection-loader.ts";
-import { hasVisibleOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import {
   commitCurrentChatHistorySnapshot,
   reopenChatHistoryBoundary,
@@ -15,7 +15,11 @@ import {
   type ChatHistoryResult,
 } from "./chat-history-snapshot.ts";
 import { requiresChatHistoryReload, reloadChatHistoryWindow } from "./chat-history.ts";
+import { projectChatReasoning } from "./chat-reasoning.ts";
+import { isHandoffBoundaryItem } from "./chat-sessions-yield.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { buildChatItems } from "./chat-thread-build.ts";
 import {
   getChatSessionProjection,
   publishChatSessionProjectionMessages,
@@ -23,7 +27,6 @@ import {
 } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 
-/** Reconcile an admitted older response only; ordinary transcript construction never prepends. */
 export async function applyOlderHistoryPage({
   state,
   paneId,
@@ -54,8 +57,6 @@ export async function applyOlderHistoryPage({
   }
   const nextPagination = resolveChatHistoryPagination(result, totalMessages);
   if (boundary) {
-    // Probe rows never enter presentation. This attempt spends one of the
-    // same three reader slots; the next attempt consumes the reopened edge.
     reopenChatHistoryBoundary(state, boundary, nextPagination);
     return { prepended: true, visible: !nextPagination.hasMore };
   }
@@ -85,8 +86,6 @@ export async function applyOlderHistoryPage({
         (identity.id !== null || identity.sequence !== null)
       );
     });
-    // Use canonical adoption without reseeding the existing tail's live
-    // provenance or changing the raw order of older-page projections.
     const adopted = reduceSessionProjection(projection, {
       type: "snapshotLoaded",
       messages: canonicalUsers,
@@ -122,4 +121,51 @@ export async function applyOlderHistoryPage({
     visible,
     stage: nextPagination.hasMore && readerIntent,
   };
+}
+
+function hasVisibleOlderHistoryPage(
+  state: ChatPageHost,
+  paneId: string,
+  messages: unknown[],
+  projectAutomations?: AutomationProjection,
+): boolean {
+  if (messages.length === 0) {
+    return false;
+  }
+  const { showReasoning, reasoning } = projectChatReasoning({
+    showThinking: state.settings.chatShowThinking,
+    selectedSession: selectedChatSessionRow(state),
+    reasoning: state.chatReasoning,
+    runId: state.chatRunId,
+  });
+  return buildChatItems(
+    {
+      paneId,
+      sessionKey: state.sessionKey,
+      messages,
+      projectAutomations,
+      toolMessages: [],
+      streamSegments: [],
+      stream: null,
+      streamStartedAt: null,
+      showToolCalls: state.settings.chatShowToolCalls,
+      persistCommentary: state.settings.chatPersistCommentary !== false,
+      showReasoning,
+      reasoning,
+    },
+    undefined,
+    "history",
+  ).some((item) => !isHandoffBoundaryItem(item));
+}
+
+export async function catalogPageVisibility(
+  state: ChatPageHost,
+  paneId: string,
+  messages: unknown[],
+  isCurrent: () => boolean,
+): Promise<boolean | undefined> {
+  const projector = messages.some(hasAutomationActivity)
+    ? await loadAutomationProjection()
+    : undefined;
+  return isCurrent() ? hasVisibleOlderHistoryPage(state, paneId, messages, projector) : undefined;
 }

@@ -1,4 +1,3 @@
-// Native open/close and physical identity admission share one owner.
 import type { DatabaseSync } from "node:sqlite";
 import { assertStateDatabaseAccessAllowed } from "../infra/gateway-state-owner.js";
 import {
@@ -25,7 +24,6 @@ const identities = resolveGlobalSingleton(
   () => new WeakMap<DatabaseSync, DatabasePathIdentity>(),
 );
 
-/** Physical identity admitted by the native opener, never a later pathname observation. */
 export function readTrackedStateDatabaseIdentity(database: EngineConnection) {
   return identities.get(sqlPublicationAnchor(database));
 }
@@ -49,7 +47,6 @@ export function openTrackedStateDatabase(
   return result.database;
 }
 
-/** Native open failure is an ordinary read failure; admitted handles retain their own cleanup. */
 export function openTrackedStateDatabaseResult(
   pathname: string,
   options?: StateDatabaseOpenOptions,
@@ -99,7 +96,6 @@ export function closeTrackedStateDatabase(database: DatabaseSync): void {
   }
 }
 
-/** Finish all native close stages even when a previous stage failed. */
 export function closeStateDatabaseHandle(
   database: StateDatabaseHandle,
   options?: Parameters<OpenClawStateDatabase["walMaintenance"]["close"]>[0],
@@ -135,8 +131,6 @@ export function closeStateDatabaseHandle(
   let checkpointed = false;
   try {
     if (database.db.isOpen && !delegated) {
-      // Only host checkpoints need this policy; delegated retirement owns its worker connection.
-      // Retiring handles leave pinned WAL to its remaining owners instead of waiting for readers.
       setSqliteBusyTimeout(database.db, 0);
     }
     checkpointed =
@@ -169,7 +163,6 @@ export function closeStateDatabaseHandle(
     options?.checkpointMode !== "PASSIVE" &&
     (checkpointed || (delegated && !priorCheckpointError))
   ) {
-    // Native last-close can drain delegated WAL; the seal owner still requires empty journals.
     seal.publish();
   }
   return { errors, cleanupPending };
