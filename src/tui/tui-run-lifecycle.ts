@@ -42,12 +42,10 @@ type TuiRunLifecycleContext = {
   forgetLocalRunId?: (runId: string) => void;
   clearLocalRunIds?: () => void;
   clearLocalBtwRunIds?: () => void;
-  /** Reset `streaming` after this much delta silence. Set to 0 to disable. */
   streamingWatchdogMs?: number;
   localMode?: boolean;
 };
 
-/** Gives session resets, concurrent runs, and reconnects one lifecycle owner. */
 export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
   const {
     state,
@@ -162,7 +160,6 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
   };
 
   const resolveAuthErrorHint = (errorMessage: string): string | undefined => {
-    // Cold provider classification must not block errors that cannot receive an auth hint.
     if (!localMode || !isAuthErrorMessage(errorMessage)) {
       return undefined;
     }
@@ -214,7 +211,6 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
     if (!nextRunId) {
       return false;
     }
-    // Keep concurrent work visible after its previous activity owner ends.
     state.activeChatRunId = nextRunId;
     clearStreamingWatchdog();
     setActivityStatus("running");
@@ -246,7 +242,6 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
       reconnectPendingRunId = null;
     }
     state.activeChatRunId = null;
-    // Idle confirms cancellation settled; the terminal notice owns its brief expiry.
     if (!hasPendingSubmit(state) && state.activityStatus !== LOCAL_MODEL_CANCELLATION_NOTICE) {
       state.activityStatus = "idle";
     }
@@ -397,7 +392,6 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
       runCoordinator.pendingHistoryRefresh = true;
       return;
     }
-    // A full history rebuild before persistence would erase the displayed final.
     if (options?.hasDisplayableFinal || hasConcurrentActiveRun(runId)) {
       return;
     }

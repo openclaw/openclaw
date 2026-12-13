@@ -5,6 +5,7 @@ import { getCredentialUnavailableDiagnostics } from "../channels/account-snapsho
 import {
   buildChannelAccountSnapshotFromInspection,
   buildChannelAccountSnapshotFromRuntime,
+  resolveChannelAccountEnabled,
 } from "../channels/account-summary.js";
 import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
 import {
@@ -59,7 +60,6 @@ import {
   clearActiveCredentialDegradedOwner,
   setActiveCredentialDegradedOwner,
 } from "../secrets/runtime-degraded-state.js";
-import { isAccountEnabled } from "../shared/account-enabled.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveChannelHealthMonitorEnabled } from "./channel-health-policy.js";
 import {
@@ -377,18 +377,14 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
   ): Promise<ReadonlyMap<string, ChannelAccountStartOutcome>> => {
     const store = getStore(channelId);
     const registration = getLoadedChannelPluginEntryById(channelId, registry);
+    const plugin = registration?.plugin;
     // Unchanged instances keep pending starts across registry publication.
     const assertStartCurrent = () => {
-      if (
-        store.startFence?.state === "paused" ||
-        getLoadedChannelPluginEntryById(channelId, getPluginRegistry())?.plugin !==
-          registration?.plugin
-      ) {
+      if (store.startFence?.state === "paused" || getChannelPlugin(channelId) !== plugin) {
         throw new Error("Channel plugins are reloading; retry the start after reload completes.");
       }
     };
     assertStartCurrent();
-    const plugin = registration?.plugin;
     const startAccount = plugin?.gateway?.startAccount;
     if (!startAccount) {
       for (const id of accountId ? [accountId] : store.routeHandoffs.keys()) {
@@ -417,10 +413,12 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     if (accountIds.length === 0) {
       return new Map();
     }
-    const suppression = optsValue.manual === true ? null : autostartSuppression;
-    const ambientSuppressed =
-      optsValue.manual !== true && ambientAutostartSuppressedChannelIds.has(channelId);
-    if (suppression || ambientSuppressed) {
+    const startOutcomes = new Map<string, ChannelAccountStartOutcome>();
+    const suppression = autostartSuppression;
+    if (
+      optsValue.manual !== true &&
+      (suppression || ambientAutostartSuppressedChannelIds.has(channelId))
+    ) {
       // Safe mode must block every automatic channel start surface; otherwise
       // config reloads can undo the crash-loop breaker while operators inspect.
       if (suppression) {
@@ -429,6 +427,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
           `channel autostart suppressed by crash-loop breaker; refusing automatic start for ${channelId}${suffix}. ${formatGatewayCrashLoopManualChannelStartHint({ channelId, ...(accountId ? { accountId } : {}) })}`,
         );
       }
+      const reason = suppression ? "autostart-suppressed" : "ambient-suppressed";
       for (const id of accountIds) {
         releaseRouteHandoff(store, id);
         setStoppedRuntime(channelId, id, {
@@ -437,19 +436,11 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
             suppression?.message ??
             "ambient channel credentials suppressed; configure the channel or start the gateway with --ambient-channels",
         });
+        startOutcomes.set(id, { status: "skipped", reason });
       }
-      return new Map(
-        accountIds.map((id) => [
-          id,
-          {
-            status: "skipped",
-            reason: suppression ? "autostart-suppressed" : "ambient-suppressed",
-          } as const,
-        ]),
-      );
+      return startOutcomes;
     }
 
-    const startOutcomes = new Map<string, ChannelAccountStartOutcome>();
     // Each account owns its preparation; a database wait must not occupy a
     // shared startup slot and prevent a healthy account from starting.
     const startup = await startChannelAccounts(
@@ -482,13 +473,12 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
             return;
           }
           if (store.tasks.has(id)) {
-            const timedOutRecovery = recoveryStopTimedOut.has(rKey);
-            if (timedOutRecovery && manuallyStopped.has(rKey)) {
-              startOutcomes.set(id, { status: "skipped", reason: "manual-stop" });
+            if (!recoveryStopTimedOut.has(rKey)) {
+              startOutcomes.set(id, { status: "retry", reason: "task-owned" });
               return;
             }
-            if (!timedOutRecovery) {
-              startOutcomes.set(id, { status: "retry", reason: "task-owned" });
+            if (manuallyStopped.has(rKey)) {
+              startOutcomes.set(id, { status: "skipped", reason: "manual-stop" });
               return;
             }
             // Cleanup has joined; a task that ignored abort needs no second
@@ -523,15 +513,22 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
         let scopedChannelRuntime: ReturnType<
           typeof createTaskScopedChannelRuntime<PluginRuntimeChannel>
         > | null = null;
-        let stopApprovalBootstrap: () => Promise<void> = async () => {};
+        let stopApprovalBootstrap: (() => Promise<void>) | undefined;
+        const stopScheduler = async () => {
+          try {
+            await scheduler.stop();
+          } finally {
+            capabilityLease.revoke();
+          }
+        };
         const cleanupTaskScopedApprovalRuntime = async (label: string) => {
           try {
             const scopedRuntime = scopedChannelRuntime;
             scopedChannelRuntime = null;
             const stopBootstrap = stopApprovalBootstrap;
-            stopApprovalBootstrap = async () => {};
+            stopApprovalBootstrap = undefined;
             scopedRuntime?.dispose();
-            await stopBootstrap();
+            await stopBootstrap?.();
           } catch (error) {
             log.error?.(`[${id}] ${label}: ${formatErrorMessage(error)}`);
           }
@@ -547,15 +544,17 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
         try {
           // Reject active accounts before plugin resolution so an explicit failed SecretRef cannot
           // drift into a channel-specific environment or file fallback.
-          const secretOwnerId = `${channelId}:${normalizeAccountId(id)}`;
+          const normalizedId = normalizeAccountId(id);
+          const secretOwnerId = restartKey(channelId, normalizedId);
           clearActiveCredentialDegradedOwner("account", secretOwnerId);
           // Explicitly disabled accounts need no credentials. Unlisted requests still go
           // through the plugin resolver so a disable cannot hide account-selection errors.
           if (
             explicitlyDisabled &&
-            plugin.config
-              .listAccountIds(cfg)
-              .some((listed) => normalizeAccountId(listed) === normalizeAccountId(id))
+            (!accountId ||
+              plugin.config
+                .listAccountIds(cfg)
+                .some((listed) => normalizeAccountId(listed) === normalizedId))
           ) {
             skipAccount("disabled", { enabled: false });
             return;
@@ -597,10 +596,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
           const described = await describeChannelAccount({ plugin, account, cfg });
           assertStartCurrent();
           capabilityLease.assertActive("startup");
-          const enabled = plugin.config.isEnabled
-            ? plugin.config.isEnabled(account, cfg)
-            : isAccountEnabled(account);
-          if (!enabled) {
+          if (!resolveChannelAccountEnabled({ plugin, account, cfg })) {
             skipAccount("disabled", { enabled: false });
             return;
           }
@@ -785,9 +781,6 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
                 capabilityLease,
               );
             });
-            if (!startAccountTask) {
-              return;
-            }
             await startAccountTask;
           });
           // Recovery can replace a timed-out task before the old promise settles.
@@ -796,11 +789,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
             try {
               await task;
             } finally {
-              try {
-                await scheduler.stop();
-              } finally {
-                capabilityLease.revoke();
-              }
+              await stopScheduler();
             }
           };
           const trackedPromise = settledTask()
@@ -818,7 +807,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
               log.error?.(`[${id}] ${message}`);
             })
             .catch((err: unknown) => {
-              if (!isCurrentTask() || store.stops.has(id) || opts.isClosing?.()) {
+              if (!canPublishTaskExit()) {
                 return;
               }
               const failure = channelStartFailurePatch(err);
@@ -829,7 +818,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
               await cleanupTaskScopedApprovalRuntime("channel cleanup failed");
               // stopChannel owns the failed-teardown snapshot until a later
               // successful stop proves replacement is safe.
-              if (!isCurrentTask() || store.stops.has(id) || opts.isClosing?.()) {
+              if (!canPublishTaskExit()) {
                 return;
               }
               setStoppedRuntime(channelId, id, {
@@ -837,24 +826,22 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
               });
             })
             .then(async () => {
-              if (!isCurrentTask() || store.stops.has(id) || opts.isClosing?.()) {
+              if (!canPublishTaskExit()) {
                 return;
               }
+              const timedOut = recoveryStopTimedOut.delete(rKey);
               if (manuallyStopped.has(rKey)) {
-                recoveryStopTimedOut.delete(rKey);
                 return;
               }
               if (getRuntime(channelId, id).terminalDisconnect) {
                 // Terminal startup/session failures win over pending recovery.
                 // Leaving recovery state behind would restart a channel that needs user action.
-                recoveryStopTimedOut.delete(rKey);
                 restarts.delete(rKey);
                 setRestartState(false);
                 log.info?.(`[${id}] auto-restart skipped, terminal disconnect`);
                 return;
               }
-              if (recoveryStopTimedOut.has(rKey)) {
-                recoveryStopTimedOut.delete(rKey);
+              if (timedOut) {
                 setRestartState(false);
                 releaseTask();
                 return;
@@ -898,12 +885,12 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
                 if (!retry.signal.aborted) {
                   const lastError = formatErrorMessage(error);
                   log.error?.(`[${id}] auto-restart failed: ${lastError}`);
-                  if (isCurrentTask() && !store.stops.has(id)) {
+                  if (ownsTaskStatus()) {
                     setRuntime(channelId, id, { lastError });
                   }
                 }
               } finally {
-                if (isCurrentTask() && !store.stops.has(id)) {
+                if (ownsTaskStatus()) {
                   setStoppedRuntime(channelId, id, {
                     restartPending: false,
                     reconnectAttempts: restart.attempts,
@@ -922,7 +909,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
               }
             });
           function releaseTask() {
-            if (store.tasks.get(id) === trackedPromise) {
+            if (isCurrentTask()) {
               store.tasks.delete(id);
             }
             // Failed or queued teardown retains the admitted context. Every terminal
@@ -935,11 +922,17 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
           function isCurrentTask() {
             return store.tasks.get(id) === trackedPromise;
           }
+          function ownsTaskStatus() {
+            return isCurrentTask() && !store.stops.has(id);
+          }
+          function canPublishTaskExit() {
+            return ownsTaskStatus() && !opts.isClosing?.();
+          }
           handedOffTask = true;
           store.tasks.set(id, trackedPromise);
           startOutcomes.set(id, { status: "handed-off" });
         } catch (error) {
-          if (!handedOffTask && capabilityLease.isActive()) {
+          if (capabilityLease.isActive()) {
             setStoppedRuntime(channelId, id, {
               restartPending: false,
               lastError: formatErrorMessage(error),
@@ -951,15 +944,11 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
             if (routeHandoff && capabilityLease.isActive()) {
               releaseRouteHandoff(store, id, routeHandoff);
             }
-            try {
-              await scheduler.stop();
-            } finally {
-              capabilityLease.revoke();
-            }
+            await stopScheduler();
             await cleanupTaskScopedApprovalRuntime("channel startup cleanup failed");
-          }
-          if (!handedOffTask && store.lifetimes.get(id) === lifetime && !store.stops.has(id)) {
-            store.lifetimes.delete(id);
+            if (store.lifetimes.get(id) === lifetime && !store.stops.has(id)) {
+              store.lifetimes.delete(id);
+            }
           }
           if (store.starting.get(id) === startGate.promise) {
             store.starting.delete(id);
@@ -969,7 +958,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
       },
     );
     const failed = startup.find((result) => result.status === "rejected");
-    if (failed?.status === "rejected") {
+    if (failed) {
       throw failed.reason;
     }
     return startOutcomes;
@@ -1011,19 +1000,15 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     const cfg = getRuntimeConfig();
     // Enter the registered owner's cleanup scope before accessing config getters.
     const configuredAccountIds =
-      !accountId || optsLocal.routeHandoff
-        ? plugin
-          ? runPluginCleanup(plugin, () => plugin.config.listAccountIds(cfg))
-          : []
+      plugin && (!accountId || optsLocal.routeHandoff)
+        ? runPluginCleanup(plugin, () => plugin.config.listAccountIds(cfg))
         : [];
-    const knownIds = new Set<string>(
-      accountId ? [accountId] : [...lifecycleIds, ...configuredAccountIds],
-    );
+    const knownIds = accountId ? [accountId] : new Set([...lifecycleIds, ...configuredAccountIds]);
 
     // Gate replacement starts before teardown begins. Failures still reject only
     // after every sibling account has finished its independent lifecycle cleanup.
     const stopOutcomes = await Promise.all(
-      Array.from(knownIds.values()).map(async (id): Promise<ChannelAccountStopOutcome> => {
+      Array.from(knownIds, async (id): Promise<ChannelAccountStopOutcome> => {
         const rKey = restartKey(channelId, id);
         if (manual) {
           manuallyStopped.add(rKey);
@@ -1042,8 +1027,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
 
         const runStopAttempt = async (): Promise<ChannelAccountStopOutcome> => {
           const lifetime = store.lifetimes.get(id);
-          const abort = lifetime?.abort;
-          const retainedCleanup = store.stops.get(id)?.cleanup;
+          const retainedCleanup = stopState.cleanup;
           const explicitlyDisabled = isChannelAccountExplicitlyDisabled({
             cfg,
             channel: channelId,
@@ -1064,10 +1048,12 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
               ? runPluginCleanup(plugin, () => {
                   const gateway = plugin.gateway;
                   const stopAccount = gateway?.stopAccount;
-                  return gateway && stopAccount ? { gateway, stopAccount } : undefined;
+                  return gateway && stopAccount
+                    ? { gateway, stopAccount, plugin, cfg, accountId: id }
+                    : undefined;
                 })
               : undefined;
-          if (!abort && !task && !lifetime?.teardown && !fallbackStop && !retainedCleanup) {
+          if (!lifetime && !task && !fallbackStop && !retainedCleanup) {
             stopState.settled = true;
             return { status: "fulfilled" };
           }
@@ -1082,14 +1068,14 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
           if (optsLocal.routeHandoff) {
             lease?.revoke();
           }
-          abort?.abort();
+          lifetime?.abort.abort();
           const log = ensureChannelLog(channelId);
           let outcome: ChannelAccountStopOutcome = { status: "fulfilled" };
           let stopAccountSettled = true;
           // Running and failed-stop accounts belong to their admitted plugin and config,
           // even after publication removes the account or replaces its registration.
           const teardown = lifetime?.teardown;
-          if (teardown || (fallbackStop && plugin) || retainedCleanup) {
+          if (teardown || fallbackStop || retainedCleanup) {
             // Teardown can outlive the start task. Its own lease permits route and status
             // writes only until this stop attempt completes or times out.
             const stopLease = createPluginRuntimeCapabilityLease("channel account stop");
@@ -1106,10 +1092,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
                   rootScheduler: opts.scheduler,
                   lease: stopLease,
                   teardown,
-                  fallback:
-                    fallbackStop && plugin
-                      ? { ...fallbackStop, plugin, cfg, accountId: id }
-                      : undefined,
+                  fallback: fallbackStop,
                   createFallbackContext: (account, scheduler) =>
                     createAccountContext(
                       channelId,
@@ -1133,10 +1116,9 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
                 stopAccountAttempt,
                 CHANNEL_STOP_ABORT_TIMEOUT_MS,
               );
-              const stopState = store.stops.get(id);
               if (!stopAccountSettled) {
                 // Retain physical teardown; an expired account lookup admitted no cleanup.
-                if (stopState && stopAccountStarted) {
+                if (stopAccountStarted) {
                   stopState.cleanup = stopAccountAttempt;
                 }
                 log.warn?.(
@@ -1144,9 +1126,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
                 );
               } else {
                 outcome = await stopAccountAttempt;
-                if (stopState?.cleanup === stopAccountAttempt) {
-                  delete stopState.cleanup;
-                }
+                delete stopState.cleanup;
               }
             } catch (error) {
               outcome = { status: "rejected", error };
@@ -1167,7 +1147,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
           }
           if (
             (!stopAccountSettled && retainCleanupOwner) ||
-            (optsLocal.strict && (!stopAccountSettled || !stoppedCleanly))
+            (optsLocal.strict && !stopState.settled)
           ) {
             outcome = {
               status: "rejected",
@@ -1176,19 +1156,10 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
               ),
             };
           }
-          if (outcome.status === "rejected" && retainCleanupOwner) {
-            recoveryStopTimedOut.delete(rKey);
-            if (stoppedCleanly && store.tasks.get(id) === task) {
-              store.tasks.delete(id);
-            }
-            setRuntime(channelId, id, {
-              running: true,
-              restartPending: false,
-              lastError: formatErrorMessage(outcome.error),
-            });
-            return outcome;
+          if ((stoppedCleanly || !retainCleanupOwner) && store.tasks.get(id) === task) {
+            store.tasks.delete(id);
           }
-          if (!stoppedCleanly && retainCleanupOwner) {
+          if (!stoppedCleanly && retainCleanupOwner && outcome.status === "fulfilled") {
             const stoppedPatch = {
               restartPending: !manual,
               lastError: `channel stop timed out after ${CHANNEL_STOP_ABORT_TIMEOUT_MS}ms`,
@@ -1205,8 +1176,13 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
             return outcome;
           }
           recoveryStopTimedOut.delete(rKey);
-          if (store.tasks.get(id) === task) {
-            store.tasks.delete(id);
+          if (outcome.status === "rejected" && retainCleanupOwner) {
+            setRuntime(channelId, id, {
+              running: true,
+              restartPending: false,
+              lastError: formatErrorMessage(outcome.error),
+            });
+            return outcome;
           }
           // Only the final stop releases the captured owner. Handoff retires pending
           // preparation too; its revoked lease fences late results and route writes.
@@ -1235,25 +1211,22 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
         };
         store.stops.set(id, stopState);
         const outcome = await stopAttempt;
-        const latestStop = store.stops.get(id);
-        if (latestStop?.status === "stopping" && latestStop.attempt === stopAttempt) {
-          if (outcome.status === "rejected" && retainCleanupOwner) {
-            store.stops.set(id, {
-              ...outcome,
-              ...(latestStop.cleanup ? { cleanup: latestStop.cleanup } : {}),
-            });
-          } else {
-            store.stops.delete(id);
-            if (!store.tasks.has(id) && !store.starting.has(id)) {
-              store.lifetimes.delete(id);
-            }
+        if (outcome.status === "rejected" && retainCleanupOwner) {
+          store.stops.set(id, {
+            ...outcome,
+            ...(stopState.cleanup ? { cleanup: stopState.cleanup } : {}),
+          });
+        } else {
+          store.stops.delete(id);
+          if (!store.tasks.has(id) && !store.starting.has(id)) {
+            store.lifetimes.delete(id);
           }
         }
         return outcome;
       }),
     );
     const failedStop = stopOutcomes.find((outcome) => outcome.status === "rejected");
-    if (failedStop?.status === "rejected") {
+    if (failedStop) {
       throw failedStop.error;
     }
   };
@@ -1354,16 +1327,15 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     const accounts = Object.fromEntries(
       accountIds.map((id): [string, ChannelAccountSnapshot] => {
         const runtime = store.runtimes.get(id) ?? { ...defaultRuntime, accountId: id };
-        const current = configuredAccountIdSet.has(id)
-          ? runtime
-          : buildChannelAccountSnapshotFromRuntime(runtime);
+        const listed = configuredAccountIdSet.has(id);
+        const current = listed ? runtime : buildChannelAccountSnapshotFromRuntime(runtime);
         const unavailable = resolveUnavailableChannelAccountSnapshot(cfg, {
           registry,
           channelId,
           accountId: id,
           runtime: current,
         });
-        if (unavailable || !configuredAccountIdSet.has(id) || !inspectAccounts) {
+        if (unavailable || !listed || !inspectAccounts) {
           return [id, unavailable ?? { ...current }];
         }
         const inspected = plugin.config.inspectAccount?.(cfg, id);
@@ -1381,9 +1353,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
           return [id, { ...current }];
         }
         const account = plugin.config.resolveAccount(cfg, id);
-        const enabled = plugin.config.isEnabled
-          ? plugin.config.isEnabled(account, cfg)
-          : isAccountEnabled(account);
+        const enabled = resolveChannelAccountEnabled({ plugin, account, cfg });
         const described = plugin.config.describeAccount?.(account, cfg);
         const next = { ...current, accountId: id, enabled };
         applyChannelAccountState(

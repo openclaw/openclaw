@@ -67,8 +67,6 @@ import {
   resolveAgentModelFallbacksOverrideMock,
 } from "./run.test-harness.js";
 
-// Persistent cron session tests cover lifecycle admission and mutation races.
-
 const runCronIsolatedAgentTurn = await loadRunCronIsolatedAgentTurn();
 const accessor = await vi.importActual<typeof import("../../config/sessions/session-accessor.js")>(
   "../../config/sessions/session-accessor.js",
@@ -80,9 +78,6 @@ function makePersistentCronParams(sessionKey: string) {
     agentId: "main",
     sessionKey,
     job: makeIsolatedAgentJobFixture({
-      // Bind the run to the persistent session key so the run operates on it
-      // directly; `current`/`isolated` targets derive a detached `cron:<id>`
-      // run session instead, which the lifecycle claim assertions do not target.
       sessionTarget: `session:${sessionKey}`,
       delivery: { mode: "none" },
     }),
@@ -269,7 +264,6 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
                   ...options?.workerGuard,
                   assertCurrent: () => {
                     const isBase = scope.sessionKey === target.sessionKey;
-                    // Preparation now uses guarded writes too; interrupt only CLI settlement.
                     if (cliReturned && (failurePoint !== "continuation") === isBase) {
                       interrupt();
                     }
@@ -286,7 +280,6 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
         makeIsolatedAgentParamsFixture({
           agentId: "main",
           cfg: { session: { store: target.storePath } },
-          // The scheduler's cron key enables the hidden exact-run continuation.
           sessionKey: "cron:binding-settlement",
           job: makeIsolatedAgentJobFixture({
             sessionTarget: `session:${target.sessionKey}`,
@@ -424,7 +417,6 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
     expect(result).toEqual(
       expect.objectContaining({
         status: "error",
-        // A session mutation is a cancellation that names its cause, not a restart.
         error: "Session effect interrupted",
         errorClassification: { kind: "aborted" },
         interruptedByRestart: false,
@@ -655,7 +647,6 @@ describe("runCronIsolatedAgentTurn terminal lifecycle", () => {
         await runParams.onExecutionStarted?.();
         secondPreparing.resolve();
         await releaseSecond.promise;
-        // Exhaustion merges this CLI candidate's metadata with the native incomplete reply.
         return {
           payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }],
           meta: { agentMeta: {} },
@@ -695,7 +686,6 @@ describe("runCronIsolatedAgentTurn terminal lifecycle", () => {
             trigger: runParams.trigger,
             abortSignal: runParams.abortSignal,
             deferTerminalLifecycle: runParams.deferTerminalLifecycle,
-            // The real native runner borrows the admitted cron turn before registration.
             replyOperation: getCurrentSessionControllerOwner(),
             onAgentEvent: runParams.onAgentEvent,
             admittedRunContext,
@@ -772,8 +762,6 @@ describe("runCronIsolatedAgentTurn terminal lifecycle", () => {
               content: incomplete ? [{ type: "thinking", thinking: "Still reasoning" }] : [],
             });
             if (incomplete) {
-              // Native terminal resolution preserves a safe incomplete reply after
-              // its internal retries; the later CLI candidate supplies no liveness.
               return {
                 payloads: [{ text: "Incomplete provider response", isError: true }],
                 meta: {
@@ -872,8 +860,6 @@ describe("runCronIsolatedAgentTurn terminal lifecycle", () => {
             retryPreparationError,
           );
         }
-        // Final failures settle without advancing retry grace, including preflight
-        // failures that never emitted a candidate lifecycle or fallback step.
         if (exhausted || retryPreparationFailure) {
           if (outcome === "cli-exhausted-result") {
             await expect(runWithModelFallbackMock.mock.results[0]?.value).resolves.toMatchObject({
