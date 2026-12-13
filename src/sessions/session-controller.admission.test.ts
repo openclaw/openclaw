@@ -20,6 +20,7 @@ import {
 import { createReplyOperation } from "./session-controller.operation.js";
 import {
   getSessionControllerEntry as getEntry,
+  operationsByUpstreamAbortSignal,
   sessionControllers,
   type SessionControllerEntry,
 } from "./session-controller.state.js";
@@ -32,6 +33,37 @@ afterEach(() => {
 function targetFor(label: string, incarnation = `${label}-session`) {
   return controllerTarget(`/synthetic/${label}/sessions.json`, `agent:main:${label}`, incarnation);
 }
+
+it("releases settled reply signal lookups without removing a successor's lookup", async () => {
+  const upstream = new AbortController();
+  const start = (label: string) => {
+    const target = targetFor(label);
+    return createReplyOperation({
+      sessionKey: target.sessionKey,
+      sessionId: target.incarnation,
+      target,
+      resetTriggered: false,
+      turnKind: "direct",
+      upstreamAbortSignal: upstream.signal,
+    });
+  };
+  const first = start("first-signal-owner");
+  const successor = start("successor-signal-owner");
+  try {
+    expect(operationsByUpstreamAbortSignal.get(first.abortSignal)).toBe(first);
+    expect(operationsByUpstreamAbortSignal.get(upstream.signal)).toBe(successor);
+    first.complete();
+    await first.ownerSettlement;
+    expect(operationsByUpstreamAbortSignal.has(first.abortSignal)).toBe(false);
+    expect(operationsByUpstreamAbortSignal.get(upstream.signal)).toBe(successor);
+  } finally {
+    first.complete();
+    successor.complete();
+    await Promise.all([first.ownerSettlement, successor.ownerSettlement]);
+  }
+  expect(operationsByUpstreamAbortSignal.has(successor.abortSignal)).toBe(false);
+  expect(operationsByUpstreamAbortSignal.has(upstream.signal)).toBe(false);
+});
 
 async function releaseInput(
   input: ReturnType<typeof reserve>,
