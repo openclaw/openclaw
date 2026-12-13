@@ -378,7 +378,7 @@ export function resolveActiveAuthProbeTempRoot(env: NodeJS.ProcessEnv = process.
       ? (["TEMP", "TMP"] as const)
       : (["TMPDIR", "TMP", "TEMP"] as const);
   for (const key of keys) {
-    const value = env[key]?.trim();
+    const value = env[key];
     if (value) {
       return path.resolve(value);
     }

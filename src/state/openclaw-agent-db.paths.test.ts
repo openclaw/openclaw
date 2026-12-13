@@ -200,3 +200,51 @@ it("returns ordinary registry rows before any filesystem inspection during disco
   ]);
   expect(candidateFs.count()).toBeGreaterThan(0);
 });
+
+it("preserves leading and trailing whitespace in the active probe temp root", () => {
+  const parent = tempDirs.make("openclaw-ws-tmp-parent-");
+  const whitespaceTmp = path.join(
+    parent,
+    process.platform === "win32" ? " probe cache" : "probe cache ",
+  );
+  fs.mkdirSync(whitespaceTmp, { recursive: true });
+  const activeTempEnvKey = process.platform === "win32" ? "TEMP" : "TMPDIR";
+  const resolvedRoot = resolveActiveAuthProbeTempRoot({
+    [activeTempEnvKey]: whitespaceTmp,
+  });
+
+  expect(resolvedRoot).toBe(path.resolve(whitespaceTmp));
+
+  const staleMissingProbeDb = path.join(
+    whitespaceTmp,
+    `${AUTH_PROBE_TEMP_DIR_PREFIX}legacy`,
+    "openclaw-agent.sqlite",
+  );
+  const durableProbeNamedDir = path.join(whitespaceTmp, `${AUTH_PROBE_TEMP_DIR_PREFIX}team`);
+  fs.mkdirSync(durableProbeNamedDir, { recursive: true });
+  const durableProbeNamedDb = path.join(durableProbeNamedDir, "openclaw-agent.sqlite");
+  fs.writeFileSync(durableProbeNamedDb, "");
+
+  expect(isMissingAuthProbeRegistryPath(staleMissingProbeDb, resolvedRoot)).toBe(true);
+  expect(
+    filterDiscoveryRegisteredAgentDatabases(
+      [
+        {
+          agentId: "custom-stale",
+          path: staleMissingProbeDb,
+          schemaVersion: 1,
+          lastSeenAt: 1,
+          sizeBytes: null,
+        },
+        {
+          agentId: "custom-durable",
+          path: durableProbeNamedDb,
+          schemaVersion: 1,
+          lastSeenAt: 1,
+          sizeBytes: null,
+        },
+      ],
+      resolvedRoot,
+    ).map((entry) => entry.agentId),
+  ).toEqual(["custom-durable"]);
+});
