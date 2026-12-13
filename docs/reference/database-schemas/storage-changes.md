@@ -3109,11 +3109,14 @@ with one read per agent database that joins each session to its first event by
 primary key, the live sessions with warm history whose header lists
 `inheritedThrough`, and recounts them, replacing their month partitions and usage
 rows through the normal rollup write, including rows that transcript appends
-own. Appends committed during the recount rejoin the chain in the same write.
+own. Sessions archived in place are skipped like cold-stored ones. Appends
+committed during the recount rejoin the chain in the same write.
 Fork recounts keep the refresh's file and time budget; forks beyond a batch
-travel with the batches that continue it. The row is written only after every
-listed fork committed; a failed or cancelled refresh leaves it absent, and the
-next full refresh lists and recounts every fork again with the same result.
+travel with the batches that continue it. The row is written as soon as every
+listed fork's recount has committed, before the rest of that batch finishes, so
+a later failure in the same refresh keeps it. A refresh that fails or is
+cancelled before the last fork commits leaves it absent, and the next full
+refresh lists and recounts every fork again with the same result.
 Other targeted refreshes neither recount nor write it. Once the
 row exists, refreshes read only that key. PostgreSQL agent databases keep no
 usage rows, so there the recount replaces only the fork's rollup and month

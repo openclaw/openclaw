@@ -192,20 +192,27 @@ it("recounts each live fork once after an upgrade and keeps other usage", async 
     await child.appendMessageAsync(usageMessage(7, at + 5_000));
     const deletedScope = await fork("deleted", at + 6_000);
     const siblingScope = await fork("sibling", at + 6_500);
+    const archivedScope = await fork("archived", at + 6_700);
     expect(await refresh()).toEqual(sum(PARENT, CHILD_TURN));
     const parentSource = source(scope.sessionId);
     expect(parentSource).not.toEqual([]);
 
-    const liveForks = [childScope, siblingScope];
+    const liveForks = [childScope, siblingScope, archivedScope];
     const headers = liveForks.map((forkScope) => headerJson(forkScope.sessionId));
     const earlier = await countAsEarlierBuild([
       childScope.sessionId,
       siblingScope.sessionId,
       deletedScope.sessionId,
+      archivedScope.sessionId,
     ]);
-    const inflated = sum(PARENT, PARENT, CHILD_TURN, PARENT, PARENT);
+    const inflated = sum(PARENT, PARENT, CHILD_TURN, PARENT, PARENT, PARENT);
     expect(earlier).toEqual(inflated);
     liveForks.forEach((forkScope, index) => writeHeader(forkScope.sessionId, headers[index]!));
+    await upsertSessionEntryCore(archivedScope, {
+      sessionId: archivedScope.sessionId,
+      updatedAt: at + 6_800,
+      archivedAt: at + 6_800,
+    });
     await deleteSessionEntryLifecycle({
       agentId: "main",
       storePath,
@@ -244,7 +251,7 @@ it("recounts each live fork once after an upgrade and keeps other usage", async 
       },
     });
     expect(continuation.forks).toHaveLength(1);
-    expect(await report()).toEqual(sum(PARENT, PARENT, CHILD_TURN, PARENT));
+    expect(await report()).toEqual(sum(PARENT, PARENT, CHILD_TURN, PARENT, PARENT));
     expect(readForkRecountCompleteInDatabase(db)).toBe(false);
     await refreshCostUsageCacheForAgent({
       config: getRuntimeConfig(),
@@ -253,7 +260,7 @@ it("recounts each live fork once after an upgrade and keeps other usage", async 
       forkRecount: continuation.forks,
       waitForRefresh: true,
     });
-    const repaired = sum(PARENT, CHILD_TURN, PARENT);
+    const repaired = sum(PARENT, CHILD_TURN, PARENT, PARENT);
     expect(await report()).toEqual(repaired);
     expect(source(scope.sessionId)).toEqual(parentSource);
     expect(readForkRecountCompleteInDatabase(db)).toBe(true);
