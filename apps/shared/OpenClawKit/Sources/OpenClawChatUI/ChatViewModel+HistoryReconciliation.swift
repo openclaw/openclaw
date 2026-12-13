@@ -240,23 +240,15 @@ extension OpenClawChatViewModel {
         in incoming: [OpenClawChatMessageContent],
         from existing: [OpenClawChatMessageContent]) -> [OpenClawChatMessageContent]
     {
-        let localDurations = existing
-            .filter { $0.mimeType?.hasPrefix("audio/") == true }
-            .map(\.durationSeconds)
-        var audioIndex = 0
-        return incoming.map { content in
-            guard content.mimeType?.hasPrefix("audio/") == true else { return content }
-            defer { audioIndex += 1 }
-            guard content.durationSeconds == nil,
-                  localDurations.indices.contains(audioIndex),
-                  let localDuration = localDurations[audioIndex]
-            else {
-                return content
+        var previous = existing.lazy.filter { $0.mimeType?.hasPrefix("audio/") == true }.makeIterator()
+        var result = incoming
+        for index in incoming.indices where incoming[index].mimeType?.hasPrefix("audio/") == true {
+            guard let audio = previous.next() else { break }
+            if incoming[index].durationSeconds == nil, let duration = audio.durationSeconds {
+                result[index].durationSeconds = duration
             }
-            var adopted = content
-            adopted.durationSeconds = localDuration
-            return adopted
         }
+        return result
     }
 
     func currentRunMessageScope() -> RunMessageScope {
@@ -556,10 +548,11 @@ extension OpenClawChatViewModel {
     }
 
     func adoptProvisionalFinalMessage(incoming: OpenClawChatMessage) -> Bool {
+        guard !self.provisionalFinalMessagesByID.isEmpty else { return false }
         let incomingRunId = Self.finalMessageRunID(for: incoming)
         let incomingKey = Self.finalMessageReconciliationKey(for: incoming)
         guard incomingRunId != nil || incomingKey != nil else { return false }
-        let canonicalUserTurn = self.currentRunMessageScope().latestUserTurn
+        lazy var canonicalUserTurn = Self.latestUserTurn(in: self.messages)
         guard let matchIndex = messages.indices.last(where: { index in
             let existing = self.messages[index]
             guard let provisional = self.provisionalFinalMessagesByID[existing.id] else { return false }
@@ -1067,9 +1060,9 @@ extension OpenClawChatViewModel {
             persistTranscriptToCache(
                 session: request.session,
                 messages: nextMessages,
-                canonicalMessageIdempotencyKeys: Set(
-                    (isDelta ? nextMessages.filter { self.historyDeltaMessageIDs.contains($0.id) } : incoming)
-                        .compactMap(\.idempotencyKey)))
+                canonicalMessageIdempotencyKeys: isDelta
+                    ? self.canonicalDeltaKeys(in: nextMessages)
+                    : Set(incoming.compactMap(\.idempotencyKey)))
         }
         // Wholesale history replacement drops local-only queued bubbles;
         // re-adopt or re-append them from the durable outbox.
@@ -1077,6 +1070,17 @@ extension OpenClawChatViewModel {
         self.refreshProgressCard(from: payload.sessionInfo, for: request)
         self.applyDeferredExternalStateIfReady()
         return true
+    }
+
+    private func canonicalDeltaKeys(in messages: [OpenClawChatMessage]) -> Set<String> {
+        let canonicalIDs = self.historyDeltaMessageIDs
+        var keys = Set<String>()
+        for index in messages.indices {
+            if let key = messages[index].idempotencyKey, canonicalIDs.contains(messages[index].id) {
+                keys.insert(key)
+            }
+        }
+        return keys
     }
 
     private func applyHistorySessionInfo(_ payload: OpenClawChatHistoryPayload) {

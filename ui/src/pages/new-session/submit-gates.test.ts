@@ -163,6 +163,37 @@ describe("DraftSubmissionFlow submit gates", () => {
     expect(flow.submitBlock()).toBeUndefined();
   });
 
+  it("keeps device-folder attachments in the draft and names the next step", async () => {
+    const { place, flow, gateway } = deviceFixture(
+      "runner",
+      {
+        id: "openclaw",
+        source: "agent",
+        cloudPlacementExecutionMode: "worker-turn",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+      },
+      { deviceFolders: true },
+    );
+    await gateway.refreshCloudProfiles();
+    place.selectDevice("runner");
+    place.selectDeviceFolder("/srv/project");
+    const image = {
+      id: "shot",
+      fileName: "shot.png",
+      mimeType: "image/png",
+      dataUrl: "data:image/png;base64,aQ==",
+    };
+    flow.attachmentDraft.replace([image]);
+    expectGate(
+      flow,
+      "folder",
+      "A session in an existing device folder can’t start with attachments. Remove them and start the session, then send images in the chat. Refer to other files by their path in the folder.",
+    );
+    expect(flow.attachmentDraft.attachments).toEqual([image]);
+    flow.attachmentDraft.replace([]);
+    expect(flow.submitBlock()).toBeUndefined();
+  });
+
   it.each(["retry", "choose-workspace"] as const)(
     "retains a saved project after failed discovery until %s resolves the choice",
     async (recovery) => {

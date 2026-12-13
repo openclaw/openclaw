@@ -1,4 +1,3 @@
-
 .cron-page {
   min-width: 0;
 }
@@ -282,7 +281,6 @@
 .cron-editor-card {
   overflow: visible;
 }
-
 
 .cron-prompt {
   --cron-prompt-radius: var(--composer-radius);
@@ -593,7 +591,6 @@
   margin: 0 0 0 var(--space-4);
 }
 
-
 .cron-failure-details {
   min-width: 0;
   padding: 0 4px 0 6px;
@@ -755,7 +752,6 @@
   font-size: 12.5px;
   line-height: 1.4;
 }
-
 
 .cron-advanced,
 .cron-scratch {
@@ -1067,7 +1063,6 @@ details[open] > .cron-advanced__summary > svg {
   order: 0;
   margin-inline-start: 0;
 }
-
 
 .cron-page .settings-group:has(> * > .cron-runs) {
   overflow: visible;
