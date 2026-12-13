@@ -167,12 +167,66 @@ async function textFile(filePath: string) {
 
 function extractOutput(original: string) {
   const sections: string[] = [];
-  const markers = original.matchAll(/<!--/g);
+  // A container can change the indentation or implicitly close a fence. Do not
+  // infer ownership from top-level delimiters in a note with nested examples.
+  const listIndents: number[] = [];
+  for (const raw of original.split(/\r?\n/)) {
+    if (!raw.trim()) {
+      continue;
+    }
+    const line = raw.replace(/\t/g, "    ");
+    const indent = line.length - line.trimStart().length;
+    while (listIndents.length && indent < listIndents[listIndents.length - 1]!) {
+      listIndents.pop();
+    }
+    const parent = listIndents.at(-1) ?? 0;
+    if (indent >= parent + 4) {
+      continue;
+    }
+    let content = line.slice(indent);
+    let offset = indent;
+    while (content) {
+      const item = /^([-+*]|\d{1,9}[.)])( +|$)/.exec(content);
+      if (!item) {
+        break;
+      }
+      const padding = item[2]?.length || 1;
+      offset += item[1]!.length + (padding > 4 ? 1 : padding);
+      listIndents.push(offset);
+      content = line.slice(offset);
+    }
+    if (
+      (listIndents.length || content.startsWith(">")) &&
+      /^(?:> *(?:(?:[-+*]|\d{1,9}[.)]) +)?)*(?:`{3,}[^`]*$|~{3,})/.test(content)
+    ) {
+      return { remaining: original, output: "" };
+    }
+  }
+  const markers = original.matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)|<!--/gm);
+  let codeFence: string | undefined;
   const fence = /<!-- openclaw:dreaming:(light|rem|deep|diary):(start|end) -->/y;
   let pending: RegExpMatchArray | undefined;
   let cursor = 0;
   let remaining = "";
   for (const candidate of markers) {
+    const delimiter = candidate[1];
+    if (delimiter) {
+      if (pending && pending[1] !== "diary") {
+        return { remaining: original, output: "" };
+      }
+      if (!codeFence) {
+        if (delimiter.startsWith("`") && candidate[2]?.includes("`")) {
+          continue;
+        }
+        codeFence = delimiter;
+      } else if (delimiter.startsWith(codeFence) && /^[ \t]*$/.test(candidate[2] ?? "")) {
+        codeFence = undefined;
+      }
+      continue;
+    }
+    if (codeFence) {
+      continue;
+    }
     fence.lastIndex = candidate.index;
     const marker = fence.exec(original);
     if (!marker) {
@@ -196,13 +250,17 @@ function extractOutput(original: string) {
       return { remaining: original, output: "" };
     }
     if (marker[1] !== "diary") {
+      const body = original.slice(pending.index + pending[0].length, marker.index);
+      if (/^[ \t]*#{1,2}(?:\s|$)/m.test(body)) {
+        return { remaining: original, output: "" };
+      }
       remaining += original.slice(cursor, pending.index);
       cursor = marker.index + marker[0].length;
       sections.push(original.slice(pending.index, cursor));
     }
     pending = undefined;
   }
-  return pending
+  return pending || codeFence
     ? { remaining: original, output: "" }
     : { remaining: remaining + original.slice(cursor), output: sections.join("\n\n") };
 }

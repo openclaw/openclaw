@@ -66,6 +66,28 @@ it.each(["keep", "export", "discard"] as const)(
         .replace("light:end  -->", " light:end -->")
         .replace("light:start  -->", " light:start -->");
       await fs.writeFile(spaced, spacedMarkers);
+      const example = path.join(workspace, "memory", "2026-12-04.md");
+      const fenced = "```inline```\n\n    ```\n\n```\n" + generated + "\n```";
+      const annotated = path.join(workspace, "memory", "2026-12-03.md");
+      const withHeading = generated.replace(
+        "Generated report",
+        "Generated report\n## Ops\nKeep this.",
+      );
+      await fs.writeFile(example, fenced + "\n" + generated);
+      await fs.writeFile(annotated, withHeading);
+      const nested = path.join(workspace, "memory", "2026-12-02.md");
+      const listExample = "- ```\n  sample\n  ```\n\n```\n" + generated + "\n```";
+      await fs.writeFile(nested, listExample);
+      const continuation = path.join(workspace, "memory", "2026-12-01.md");
+      const continued = "- Example\n  ```\n  sample\n\n```\n" + generated + "\n```";
+      await fs.writeFile(continuation, continued);
+      const bare = path.join(workspace, "memory", "2026-11-29.md");
+      const bareList = continued.replace("- Example", "-");
+      await fs.writeFile(bare, bareList);
+      const inline = path.join(workspace, "memory", "2026-11-30.md");
+      const listText =
+        "- Use ```example``` for inline code\n\n      ```\n\nSeparate example:\n\n    ```\n\n";
+      await fs.writeFile(inline, listText + generated);
       await fs.writeFile(daily, authored + generated);
       const generatedReport = path.join(workspace, "memory", "dreaming", "rem", "generated.md");
       await fs.mkdir(path.dirname(generatedReport), { recursive: true });
@@ -85,6 +107,24 @@ it.each(["keep", "export", "discard"] as const)(
         '{"role":"user","text":"Original"}\n',
       );
       await settleRetiredDreamingOutput(workspace, store, choice);
+      expect(await fs.readFile(example, "utf8")).toBe(
+        fenced + "\n" + (choice === "keep" ? generated : ""),
+      );
+      if (choice === "export") {
+        expect(
+          await fs.readFile(
+            path.join(workspace, "retired-dreaming-output", "memory", "2026-12-04.md"),
+            "utf8",
+          ),
+        ).toBe(generated);
+      }
+      expect(await fs.readFile(annotated, "utf8")).toBe(withHeading);
+      expect(await fs.readFile(nested, "utf8")).toBe(listExample);
+      expect(await fs.readFile(continuation, "utf8")).toBe(continued);
+      expect(await fs.readFile(bare, "utf8")).toBe(bareList);
+      expect(await fs.readFile(inline, "utf8")).toBe(
+        choice === "keep" ? listText + generated : listText,
+      );
       expect(await fs.readFile(spaced, "utf8")).toBe(spacedMarkers);
       expect(await fs.readFile(damaged, "utf8")).toBe(bridged);
       expect(await fs.readFile(ambiguous, "utf8")).toBe(malformed);

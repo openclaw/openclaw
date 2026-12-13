@@ -295,7 +295,13 @@ function filterDiaryContent(existing: string, filter: (blocks: string[]) => stri
 
 function stripBackfillDiaryBlocks(existing: string) {
   return filterDiaryContent(existing, (blocks) =>
-    blocks.filter((block) => !block.includes(BACKFILL_ENTRY_MARKER)),
+    blocks.filter((block) => {
+      const [first, second] = block.split(/\r?\n(?:[ \t]*\r?\n)*/, 2);
+      const marker = /^\*[^*]+\*$/.test(first ?? "") ? second : first;
+      return !/^<!-- openclaw:dreaming:backfill-entry day=\d{4}-\d{2}-\d{2}(?: source=[^<>]+)? -->$/.test(
+        marker ?? "",
+      );
+    }),
   );
 }
 
@@ -381,7 +387,7 @@ export async function removeBackfillDiaryEntries(params: {
           dreamsPath,
           removed: stripped.removed,
         },
-        shouldWrite: stripped.removed > 0 || existing.length > 0,
+        shouldWrite: stripped.removed > 0,
       };
     },
   });

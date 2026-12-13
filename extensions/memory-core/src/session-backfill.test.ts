@@ -22,7 +22,7 @@ import {
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runMemorySessionBackfillCli } from "./cli-session-backfill.js";
-import { writeBackfillDiaryEntries } from "./memory-backfill-diary.js";
+import { removeBackfillDiaryEntries, writeBackfillDiaryEntries } from "./memory-backfill-diary.js";
 import { failMemoryEntryOriginWrites } from "./memory-entry-origins-fault.test-support.js";
 import { listMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
@@ -459,6 +459,10 @@ describe("runSessionBackfill", () => {
     const diary = path.join(workspaceDir, "DREAMS.md");
     const start = "<!-- openclaw:dreaming:diary:start -->";
     const end = "<!-- openclaw:dreaming:diary:end -->";
+    const authored = "---\ntitle: Notes\n---\nOperator notes\n";
+    await fs.writeFile(diary, authored);
+    expect((await removeBackfillDiaryEntries({ workspaceDir })).removed).toBe(0);
+    expect(await fs.readFile(diary, "utf8")).toBe(authored);
     const reversed = `${end}\nOperator note\n${start}`;
     await fs.writeFile(diary, reversed);
     await expect(writeBackfillDiaryEntries({ workspaceDir, entries: [] })).rejects.toThrow(
@@ -470,7 +474,9 @@ describe("runSessionBackfill", () => {
       [
         start,
         "---",
-        "Operator note",
+        "Operator note about openclaw:dreaming:backfill-entry",
+        "---",
+        "<!-- openclaw:dreaming:backfill-entry day=2025-12-31 source=rem --> Operator notes <!-- keep -->",
         "---",
         "<!-- openclaw:dreaming:backfill-entry day=2025-12-31 -->",
         "Replaced entry",
@@ -486,12 +492,13 @@ describe("runSessionBackfill", () => {
     await runBackfill(workspaceDir, { rem: true });
 
     const dreams = await fs.readFile(path.join(workspaceDir, "DREAMS.md"), "utf-8");
-    expect(dreams).toContain("Operator note");
+    expect(dreams).toContain("Operator note about openclaw:dreaming:backfill-entry");
+    expect(dreams).toContain("Operator notes <!-- keep -->");
     expect(dreams).not.toContain("Replaced entry");
     expect(dreams).toContain("Existing backfill entry");
     expect(dreams).toContain("Owner prefers dark mode for all editors");
     expect(dreams).not.toContain("No grounded facts were extracted");
-    expect(dreams.match(/openclaw:dreaming:backfill-entry/g)).toHaveLength(2);
+    expect(dreams.match(/<!-- openclaw:dreaming:backfill-entry/g)).toHaveLength(3);
   });
 
   it.each(["rem", "apply", "failed-apply"] as const)(

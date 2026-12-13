@@ -970,6 +970,33 @@ it("fails index --force after full verification records orphaned provenance", as
   expectNotLogged(log, "Memory index updated");
 });
 
+it.each([
+  [["search", "positional", "--query", ""], "Missing search query"],
+  [["forget", "--dry-run"], "Memory forget requires --session"],
+  [
+    ["session-backfill", "--rollback", "--from", "2026-01-01"],
+    "Memory session-backfill --rollback cannot be combined",
+  ],
+] as const)(
+  "rejects invalid memory input before acquiring a manager: %j",
+  async (args, message) => {
+    const writeJson = spyRuntimeJson(defaultRuntime);
+    await expect(run([...args, "--json"])).rejects.toThrow(message);
+    expect(writeJson).not.toHaveBeenCalled();
+    expect(getMemorySearchManager).not.toHaveBeenCalled();
+    expect(forgetMemoryEntries).not.toHaveBeenCalled();
+  },
+);
+
+it("propagates forget failure without a success report", async () => {
+  forgetMemoryEntries.mockRejectedValueOnce(new Error("fixture operation rejected"));
+  const writeJson = spyRuntimeJson(defaultRuntime);
+  await expect(
+    run(["forget", "--session", "fixture-session", "--dry-run", "--json"]),
+  ).rejects.toThrow("Memory forget failed: fixture operation rejected");
+  expect(writeJson).not.toHaveBeenCalled();
+});
+
 it("qualifies json search results when the index remains stale", async () => {
   const reason = "index was built for model old-embed, expected new-embed";
   mockStatus(
