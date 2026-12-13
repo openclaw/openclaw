@@ -1,4 +1,3 @@
-// Exercise the provider's deadline through real guarded HTTP response bodies.
 import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import { channel } from "node:diagnostics_channel";
 import { createServer, type ServerResponse } from "node:http";
@@ -39,7 +38,6 @@ describe("OpenRouter music HTTP deadline", () => {
       }
     };
     chunks.subscribe(onChunk);
-    // Only the deadline clock is fake: HTTP, headers and body delivery stay real.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const operation = buildOpenRouterMusicGenerationProvider().generateMusic({
       provider: "openrouter",

@@ -1,6 +1,3 @@
-// Deny-by-default policy. Authored globs and exact standing grants remain separate;
-// grants bind the node, command, requested path, and node-authoritative canonical path.
-
 import os from "node:os";
 import path from "node:path";
 import { minimatch } from "minimatch";
@@ -232,10 +229,6 @@ function normalizeAskMode(value: unknown): FilePolicyAskMode {
   return "off";
 }
 
-/**
- * Check raw segments before glob matching: normalizing away '..' could authorize
- * traversal through an allowed prefix. Both separators count for Windows nodes.
- */
 export function containsParentRefSegment(p: string): boolean {
   const unified = p.replace(/\\/gu, "/");
   return unified.split("/").includes("..");
@@ -303,7 +296,6 @@ function evaluateFilePolicyInternal(
       : undefined;
   const followSymlinks = nodeConfig.followSymlinks === true;
 
-  // Deny patterns also constrain standing grants and interactive approvals.
   const denyPatterns = normalizeTrimmedStringList(nodeConfig.denyPaths).map(expandTilde);
   if (matchesAnyDeny(input.path, denyPatterns)) {
     return {
@@ -346,9 +338,6 @@ function evaluateFilePolicyInternal(
     return { ok: true, reason: "matched-allow", maxBytes, followSymlinks };
   }
 
-  // Match exact standing grants by stable identity and command. These
-  // strings are opaque node paths: never normalize them or feed them to a
-  // glob matcher on the Gateway.
   if (input.command) {
     const literal = readLiteralGrants(pluginPolicy).find(
       (grant) =>
@@ -367,9 +356,6 @@ function evaluateFilePolicyInternal(
     }
   }
 
-  // A migration-selected exact path is the only miss that becomes askable.
-  // This preserves the node's authored ask mode while replacing ambiguous
-  // legacy authority with a node- and command-bound approval on first use.
   if (pendingReapproval) {
     return {
       ok: false,
@@ -395,7 +381,6 @@ function evaluateFilePolicyInternal(
   };
 }
 
-/** Carry only this node's read rules to the host that prepares a Skill bundle. */
 export function snapshotNodeFileReadPolicy(input: {
   nodeId: string;
   nodeDisplayName?: string;
@@ -425,7 +410,6 @@ export function snapshotNodeFileReadPolicy(input: {
   };
 }
 
-/** A delegated read uses the Gateway snapshot, never the Node process's local policy. */
 export function evaluateFileReadPolicySnapshot(input: {
   nodeId: string;
   pluginConfig: Record<string, unknown>;
@@ -446,7 +430,6 @@ export function evaluateFilePolicyConstraints(input: FilePolicyInput): FilePolic
   return evaluateFilePolicyInternal(input, true);
 }
 
-/** Persist an exact standing grant only after node canonical-path validation. */
 export async function persistLiteralGrant(input: PersistLiteralGrantInput): Promise<void> {
   if (!isFileTransferCommand(input.command)) {
     throw new Error("unsupported file-transfer command");

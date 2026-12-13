@@ -3,7 +3,6 @@ import { TLSSocket } from "node:tls";
 import type { GatewayAttributedIngress } from "./ingress-attribution.js";
 import { isLoopbackHost, resolveHostName } from "./net.js";
 
-/** Transport provenance only. Proxy identity headers on public paths prove no user authority. */
 export function isSecurePublicSessionIngress(
   req: IncomingMessage,
   ingress: GatewayAttributedIngress,

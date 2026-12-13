@@ -11,8 +11,6 @@ export type ChatDetailsElements = {
 
 export const DETAILS_WIDTH = 300;
 export const DETAILS_DESKTOP_INLINE_INSET = 13;
-// Reserve the default 48rem reading measure and its usual 30px side insets.
-// Classic scrollbars can use a little of that measure without forcing an overlay.
 export const DETAILS_DOCK_MIN_WIDTH = 768 + 2 * 30 + DETAILS_WIDTH + DETAILS_DESKTOP_INLINE_INSET;
 
 function measureChatDetailsDockingWidth(
@@ -21,19 +19,13 @@ function measureChatDetailsDockingWidth(
   pane?: HTMLElement,
   frame?: HTMLElement,
 ) {
-  // Dock against the layout destination, not an intermediate animation frame.
-  // Otherwise the inspector releases its column halfway through a side-panel
-  // opening and makes the transcript shrink past its destination, then return.
   let dockingWidth = bounds.width;
-  // The chat frame still needs its destination width when Details anchors to main.
   if (isDesktop && pane && frame) {
     const style = getComputedStyle(pane);
     const sideWidth = Number.parseFloat(style.getPropertyValue("--desktop-side-reserve"));
     const dividerWidth = Number.parseFloat(style.getPropertyValue("--desktop-divider-reserve"));
     const conversationIsSide =
       frame.closest("[data-region]")?.getAttribute("data-region") === "side";
-    // The pane uses border-box sizing; route-entry transforms must not
-    // become the retained conversation width.
     dockingWidth = Number.parseFloat(style.width);
     if (
       !pane.classList.contains("sidebar-region--bottom") &&
@@ -66,8 +58,6 @@ export function measureChatDetailsFrame({
   }
   const dockingWidth = measureChatDetailsDockingWidth(bounds, isDesktop, pane, frame);
   if (isDesktop && frame) {
-    // A settled conversation already fills its destination. Pin a width only
-    // while its side panel is moving or Details is anchored outside that frame.
     if (conversationVisible && !mobile && bounds.width === dockingWidth) {
       frame.style.removeProperty("--chat-details-frame-width");
     } else {
@@ -94,9 +84,6 @@ export function observeChatDetailsDestination(
   if (!pane) {
     return () => {};
   }
-  // The pane publishes its destination before its side panel finishes moving.
-  // Measure in the layout frame, after the rest of the commit's writes, instead
-  // of forcing a layout from this microtask. The frame still runs before paint.
   let sideTransition = false;
   const observer = new MutationObserver((records) => {
     sideTransition ||= records.some(
@@ -134,8 +121,6 @@ export function positionChatDetails(
   if (!isDesktop && panel.classList.contains("chat-details--docked")) {
     return;
   }
-  // Measure the conversation owner, never the moving Details surface. Its
-  // reservation changes the composer width, but not this frame's width.
   const composer =
     isDesktop && conversationVisible
       ? elements?.getComposerInput?.()?.getBoundingClientRect()
@@ -155,7 +140,6 @@ export function positionChatDetails(
   let width: number;
   let bottom: number;
   if (isDesktop) {
-    // The header occupies the main grid column, excluding any visible side panel.
     const horizontalBounds = header || bounds;
     const right = Math.min(horizontalBounds.right, viewportRight) - DETAILS_DESKTOP_INLINE_INSET;
     width = Math.min(DETAILS_WIDTH, right - horizontalBounds.left - 8);
@@ -169,7 +153,6 @@ export function positionChatDetails(
     const minimumLeft = Math.max(bounds.left, viewport?.offsetLeft ?? 0) + 8;
     const right = Math.min(bounds.right, viewportRight) - 8;
     bottom = Math.min(footerTop, bounds.bottom, viewportBottom) - 8;
-    // Keep one gap below the trigger without counting the header height twice.
     const triggerBottom = source()?.getBoundingClientRect().bottom ?? minimumTop;
     top = Math.max(minimumTop, Math.min(triggerBottom + 6, bottom - 120));
     width = mobile ? right - minimumLeft : Math.min(DETAILS_WIDTH, right - minimumLeft);

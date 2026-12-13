@@ -8,9 +8,6 @@ export type SenderLabelParams = {
   id?: string;
 };
 
-// Matches opaque profile/device UUIDs. A phone number or handle in the id
-// position disambiguates a human label; a UUID is machine noise, so it never
-// belongs in a display label suffix.
 const OPAQUE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 export function resolveSenderLabel(params: SenderLabelParams): string | null {

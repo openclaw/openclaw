@@ -178,7 +178,7 @@ async function buildContainedRoot(root: string): Promise<void> {
   await assertOutsideWorkspace(cwd);
 }
 
-function isNativeAgyLaunch(command: readonly string[]): boolean {
+export function isNativeAgyLaunch(command: readonly string[]): boolean {
   const native = resolveNativeCliLaunch("antigravity");
   return (
     native !== undefined &&

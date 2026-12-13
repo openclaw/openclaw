@@ -130,7 +130,6 @@ describe("pending input read boundary", () => {
       await using inputs = pendingInputs(scope);
       const context = await createHistoryReadContext();
       const rendezvous = vi.fn(async () => undefined);
-      // Finish the run after the first transcript read; leave the retry undisturbed.
       context.readChatStartupProjection = rendezvous.mockImplementationOnce(async () => {
         await inputs.stage("followup");
         await appendTranscriptMessage(scope, { message: { role: "assistant", content: "Done" } });
@@ -374,7 +373,6 @@ describe("pending input read boundary", () => {
       });
       expect(renamed.sessionInfo).toMatchObject({ displayName: "Renamed synthetic conversation" });
       expect(renamed.pendingInputs).toBeUndefined();
-      // A receipt alone cannot suppress the baseline required after a cursor reset.
       const full = await call({ knownState: renamed.stateRevision });
       expect(full.pendingInputs).toMatchObject({ items: [], total: 0 });
       expect(full.sessionInfo).toBeDefined();
@@ -473,7 +471,6 @@ describe("pending input read boundary", () => {
             },
           });
         }
-        // Acceptance belongs to the writer worker, independently of the display projection.
         const storedInputs = await listSessionPendingInputs(scope);
         const acceptanceTimes = new Map(
           storedInputs.items.map((input) => [input.id, input.acceptedAt]),
@@ -504,7 +501,6 @@ describe("pending input read boundary", () => {
           return pending.items as Array<Record<string, unknown>>;
         };
         const initial = await readPage();
-        // A stale captured session id does not move queued input out of its chat.
         expect(initial.filter((item) => item.queued).map((item) => item.runId)).toEqual([
           "pending-display-run-0",
           "pending-display-run-1",
@@ -655,7 +651,6 @@ describe("pending input read boundary", () => {
           .prepare("SELECT message_json FROM session_pending_inputs WHERE input_id = ?")
           .get(receipt.inputId),
       ).toEqual({ message_json: legacyMessage });
-      // Dismiss availability is derived from this canonical cause, not private message metadata.
       expect(
         await pendingHistory.readChatPendingInputs(scope, { limit: 20, maxChars: 1_000 }),
       ).toMatchObject({

@@ -83,7 +83,6 @@ function templateFragment(fragment: SqliteMemorySearchFragment): SqliteMemorySea
       };
 }
 
-/** Include deployed explicit-unicode spellings as well as current lazy FTS schemas. */
 export function getSqliteMemorySearchFtsSchemas(): string[] {
   return (["body-fts", "path-fts"] as const).flatMap((kind) => {
     const fragment = templateFragment({ kind, tableName: "", tokenizer: "unicode61" });
@@ -99,7 +98,6 @@ export function getSqliteMemorySearchFtsSchemas(): string[] {
   });
 }
 
-/** One generated hash per fragment; dimensions and custom names belong to the owner's receipt. */
 export function getSqliteMemorySearchFragmentFingerprint(
   fragment: SqliteMemorySearchFragment,
 ): GeneratedSqliteFingerprint {
@@ -110,7 +108,6 @@ export function getSqliteMemorySearchFragmentFingerprint(
   return descriptor;
 }
 
-/** Native facts are supplied by admission; this comparison never executes or inspects a database. */
 export function matchesSqliteMemorySearchFragment(
   catalog: SqliteSchemaCatalog,
   fragment: SqliteMemorySearchFragment,
@@ -161,7 +158,6 @@ export function matchesSqliteMemorySearchFragment(
           withoutRowid: table.withoutRowid,
           foreignKeys: table.foreignKeys,
           triggers: table.triggers,
-          // Native extension declarations quote only the shadow-table identifier; preserve all other text.
           sql:
             table === parent
               ? canonicalParentSql

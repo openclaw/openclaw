@@ -37,7 +37,6 @@ import { PluginSettingsReadStatus } from "./settings-read-status.tsx";
 
 registerPluginManagementEnglish();
 export type PluginSettingsField = ConfigLeafField & {
-  /** Inspected host grants supply effective state without becoming configured defaults. */
   effectiveValue?: unknown;
 };
 
@@ -444,7 +443,6 @@ export function PluginSettingsEditor(props: PluginSettingsEditorProps) {
               (!props.model.configValue && props.model.configBusy)
             }
             rows={2}
-            // The Settings save indicator owns write failures and their recovery actions.
             hideWriteErrors
             renderError={(error, retry) => (
               <InlineAlert

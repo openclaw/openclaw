@@ -65,7 +65,6 @@ async function bindWorkerGitHubCheckout(
         await requireGit(["remote", "set-url", "origin", binding.remoteUrl]);
       }
     }
-    // Fetch writes remote refs/FETCH_HEAD, independently of local HEAD setup.
     if (binding.remoteUrl && !signal?.aborted) {
       logWorkerStartupPhase("github-fetch-start");
       fetching = git(["fetch", "--quiet", "origin", binding.branch], 60_000);
@@ -79,8 +78,6 @@ async function bindWorkerGitHubCheckout(
     }
     logWorkerStartupPhase("github-local-checkout-ready");
     onStarted();
-    // Reconciliation returns files, not commits. Fetch only the admitted origin;
-    // fast-forward session commits without overwriting reconciled working bytes.
     if (!fetching) {
       return;
     }
@@ -94,7 +91,6 @@ async function bindWorkerGitHubCheckout(
     }
     logWorkerStartupPhase("github-reconcile-start");
     await requireGit(["update-ref", `refs/remotes/origin/${binding.branch}`, "FETCH_HEAD"]);
-    // A tracked upstream lets a bare `git push` and `git status -sb` work on a fresh checkout.
     await requireGit(["branch", `--set-upstream-to=origin/${binding.branch}`, binding.branch]);
     const local = (await requireGit(["rev-parse", "HEAD"])).trim();
     const remote = (await requireGit(["rev-parse", "FETCH_HEAD"])).trim();
@@ -125,8 +121,6 @@ async function bindWorkerGitHubCheckout(
       .split("\0")
       .filter(Boolean);
     let hasPathPrefixCollision = false;
-    // Native path lookup also recognizes the filesystem's case and Unicode aliases.
-    // Inspect only incoming components, not unrelated or ignored workspace files.
     for (const addedPath of added) {
       const segments = addedPath.split("/");
       let localPath = cwd;
@@ -154,8 +148,6 @@ async function bindWorkerGitHubCheckout(
       log.warn(`GitHub checkout fast-forward skipped: local path conflicts with ${binding.branch}`);
       return;
     }
-    // Paths already missing before the move are the session's own deletions and stay
-    // deleted; only files the incoming commits introduce are materialized.
     const listDeleted = async () =>
       (await requireGit(["ls-files", "--deleted", "-z"])).split("\0").filter(Boolean);
     const deletedBefore = new Set(await listDeleted());
@@ -165,7 +157,6 @@ async function bindWorkerGitHubCheckout(
       await requireGit(["--literal-pathspecs", "checkout", "--", ...missing]);
     }
   } catch (error) {
-    // Checkout metadata helps direct publication; a failure must not discard the coding turn.
     log.warn(`GitHub checkout binding failed: ${String(error).slice(0, 2_048)}`);
   } finally {
     onStarted();
@@ -196,7 +187,6 @@ export async function prepareWorkerGitHubEnvironment(params: {
   const profileDir = path.join(stateDir, "github-profiles", sha256HexPrefixCore(turnId, 16));
   logWorkerStartupPhase("github-profile-start");
   try {
-    // Each turn owns its path; retained commands keep their existing credentials.
     await removeManagedGitHubProfile(profileDir);
     await writeManagedGitHubProfileFiles(profileDir, binding, {
       assertCurrent: () => signal?.throwIfAborted(),
@@ -210,7 +200,6 @@ export async function prepareWorkerGitHubEnvironment(params: {
   const localIdentityEnv = managedGitHubIdentityEnvironment({
     profileDir,
     gitAuthor: binding.gitAuthor,
-    // Reset GitHub helpers only; other remotes keep the device's credential helpers.
     gitConfig: [
       ["credential.https://github.com.helper", ""],
       ["credential.https://github.com.helper", "!gh auth git-credential"],
@@ -245,8 +234,6 @@ export async function prepareWorkerGitHubEnvironment(params: {
     started.resolve,
     signal,
   );
-  // Return once the network request is launched (or checkout setup stopped).
-  // Turn imports may overlap recovery, but tools must await checkoutReady.
   await started.promise;
   return {
     checkoutReady,

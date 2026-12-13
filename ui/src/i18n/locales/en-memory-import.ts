@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Memory views register their English fallback when loaded, keeping this copy off startup.
 const enMemoryImport = {
   memoryImport: {
     unknownCollection: "Memory collection",

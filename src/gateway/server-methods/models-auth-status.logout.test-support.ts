@@ -190,7 +190,6 @@ export function registerModelAuthLogoutTests({
         provider: {
           id: "acme",
           label: "Acme Cloud Plan",
-          // A management-only method declared first must not hide the revoking one.
           auth: [
             {
               id: "device",

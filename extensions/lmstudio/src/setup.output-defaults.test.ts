@@ -24,7 +24,6 @@ it.each([
 ] as const)(
   "setup preserves output defaults (provider %s, model %s, context %s)",
   async (providerCap, modelCap, preferred, interactiveCap) => {
-    // Only external HTTP is fixed: discovery, setup, and the shared CLI helper are real.
     const fetchMock = vi.fn(async () =>
       Response.json({
         models: [
@@ -75,7 +74,6 @@ it.each([
       baseConfig: config,
       opts: { customBaseUrl: baseUrl, customModelId: modelId },
       runtime: createNonExitingRuntimeEnv(),
-      // An existing profile avoids credential writes without replacing the setup owner.
       resolveApiKey: async () => ({ key: "fixture-key", source: "profile" }),
       toApiKeyCredential: () => null,
     });

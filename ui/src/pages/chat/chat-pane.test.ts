@@ -172,9 +172,6 @@ describe("chat pane header state", () => {
 
       const pending = runPaneHeaderAction(pane, { kind: "delete" }, session);
       await waitForConfirmDialogActions();
-      // Mirrors a reconnect landing while the header's own confirm dialog is
-      // open: the chat header builds this scope independently of
-      // SessionDataController, so it needs its own signal retired here too.
       pane.applyGatewaySnapshot({
         ...pane.context.gateway.snapshot,
         phase: "reconnecting",
@@ -183,11 +180,7 @@ describe("chat pane header state", () => {
       await pending;
 
       expect(deleteOne).not.toHaveBeenCalled();
-      // The stale dialog must dismiss itself, not merely stop sending its request.
       expect(document.body.querySelector("openclaw-modal-dialog")).toBeNull();
-      // The abort resolves the dialog to `false`, same as a user cancel, so the
-      // operator needs a distinct, visible outcome or their lost intent reads
-      // as a click that simply did nothing.
       expect(showToast).toHaveBeenCalledWith({
         severity: "error",
         message: t("sessionsView.deleteSessionStale", { session: "Current session" }),
@@ -338,7 +331,6 @@ describe("chat pane header state", () => {
       { signal: expect.any(AbortSignal) },
     );
 
-    // The agent-workspace root keeps honoring the agent's workspaceGit flag.
     request.mockClear();
     const plain = sessionRow("agent:main:plain2");
     await pane.loadHeaderMenuData(plain, "/plain/agent-workspace", false);
@@ -358,8 +350,6 @@ describe("chat pane header state", () => {
     });
     await pane.loadHeaderMenuData(worktreeRow, "/src/agent-workspace", true);
 
-    // New Chat resets the same key in place and detaches the worktree; the
-    // branch probe must target the agent workspace, not the stale checkout.
     const resetRow = sessionRow("agent:main:reused");
     await pane.loadHeaderMenuData(resetRow, "/src/agent-workspace", true);
     expect(request).toHaveBeenLastCalledWith(

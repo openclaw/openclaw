@@ -102,7 +102,6 @@ suite.define(() => {
           )
         : openSlot({ columns: [] }, "dashboard");
       const split = viewport.routeKey !== sessionKey || expanded;
-      // Each split pane owns its presentation independently of the current route.
       await seedDashboard(
         page,
         sessionKey,

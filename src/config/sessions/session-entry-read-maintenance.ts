@@ -6,7 +6,6 @@ import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js"
 import type { SessionStoreWorkerReadScope } from "./session-entry-read-runtime.types.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 
-/** Keep the physical reader owner through a registry maintenance consumer and its commit guard. */
 export function withSessionRegistryEntriesInWorker(
   input: SessionStoreWorkerReadScope,
   consume: (entries: SessionEntrySummary[], assertCurrent: () => void) => Promise<void>,
@@ -39,7 +38,6 @@ export function withSessionRegistryEntriesInWorker(
   );
 }
 
-/** Return owned full entries only for expired cron runs; live deletion guards stay on the host. */
 export async function readExpiredCronRunEntriesInWorker(
   input: SessionStoreWorkerReadScope & { updatedBefore: number },
 ) {

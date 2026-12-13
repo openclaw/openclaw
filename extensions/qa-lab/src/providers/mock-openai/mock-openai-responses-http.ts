@@ -64,8 +64,6 @@ export async function writeMockOpenAiResponsesHttp(
   dispatched.onResponseSent?.();
 }
 
-// A live provider can start a response, then hold it open with SSE comment
-// keepalives while making no model progress.
 async function writeHeldSse(
   res: ServerResponse,
   dispatched: QaMockProviderDispatchResult,
@@ -91,7 +89,6 @@ async function writeHeldSse(
   dispatched.onResponseSent?.();
 }
 
-// Streams like a live model: each output-text delta lands `intervalMs` after the previous one.
 async function writePacedSse(
   res: ServerResponse,
   events: QaMockProviderDispatchResult["events"],

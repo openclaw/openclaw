@@ -5,8 +5,6 @@ import { closeDispatcher } from "./ssrf.js";
 const PROVIDER_DISPATCHER_POOL_MAX_ENTRIES = 16;
 const PROVIDER_DISPATCHER_POOL_IDLE_TTL_MS = 60_000;
 
-// Gateway startup imports this module before admitting requests. Pool timers and
-// cleanup must keep that context instead of retaining the last request's stores.
 const runInDispatcherPoolContext = AsyncLocalStorage.snapshot();
 
 export type PinnedDispatcherLease = {
@@ -23,12 +21,6 @@ type PinnedDispatcherPoolEntry = {
   closePromise?: Promise<void>;
 };
 
-/**
- * Bounded cache of reusable DNS-pinned dispatchers.
- *
- * Callers must perform fresh DNS and SSRF validation before every acquisition
- * and include the resulting origin, address set, and connection policy in the key.
- */
 export class PinnedDispatcherPool {
   private readonly entries = new Map<string, PinnedDispatcherPoolEntry>();
   private closed = false;
@@ -46,7 +38,6 @@ export class PinnedDispatcherPool {
       clearTimeout(existing.idleTimer);
       existing.idleTimer = undefined;
       existing.activeLeases += 1;
-      // Map insertion order is the cache's LRU order.
       this.entries.delete(existing.key);
       this.entries.set(existing.key, existing);
       return this.createLease(existing, true);
@@ -59,7 +50,6 @@ export class PinnedDispatcherPool {
       }
     }
     if (this.entries.size >= PROVIDER_DISPATCHER_POOL_MAX_ENTRIES) {
-      // Never evict a live stream merely to satisfy the reusable-cache cap.
       return undefined;
     }
 
@@ -80,8 +70,6 @@ export class PinnedDispatcherPool {
       entries.map((entry) => {
         clearTimeout(entry.idleTimer);
         entry.idleTimer = undefined;
-        // Explicit lifecycle shutdown is bounded by closeDispatcher and must not
-        // wait indefinitely for an abandoned response-body finalizer.
         return this.startClose(entry);
       }),
     );

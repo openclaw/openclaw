@@ -15,9 +15,7 @@ import {
 export type TelegramDraftPreview = {
   text: string;
   silent?: boolean;
-  /** A complete progress update can send before a token stream reaches its debounce threshold. */
   complete?: true;
-  /** Suppress link cards for this frame without changing the answer policy. */
   linkPreview?: false;
   parseMode?: "HTML";
   richMessage?: TelegramInputRichMessage;
@@ -63,12 +61,10 @@ async function deliverDraftPage<T>(params: {
   }
   const send = async () => {
     const [delivery] = await deliverTelegramTextPage({
-      // Preview diagnostics precede request admission; do not emit them again inside it.
       page: { ...page, degradationReasons: undefined },
       html: page.sourceTextMode === "html",
       context: params.context,
       warn: (message) => params.warn?.(message),
-      // A preview replaces one message; its fallback must remain a single send.
       fallbackLimit: Number.MAX_SAFE_INTEGER,
       sender: {
         sendPlain: (text, _fallback, _label, entities) =>
@@ -109,7 +105,6 @@ export async function editTelegramDraftMessage(params: {
         ...(entities?.length ? { entities } : {}),
         ...params.linkPreviewParams,
       };
-      // Preserve grammY's call shape when no preview options apply.
       return Object.keys(other).length > 0
         ? params.api.editMessageText(params.chatId, params.messageId, text, other)
         : params.api.editMessageText(params.chatId, params.messageId, text);

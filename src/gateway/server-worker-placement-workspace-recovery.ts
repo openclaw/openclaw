@@ -53,13 +53,9 @@ export async function recoverGatewayWorkerPlacementWorkspaces(params: {
       if (params.isStopping?.()) {
         return;
       }
-      // Recover before placement/environment reconciliation can reclaim the
-      // owner; otherwise a crashed partial apply loses its final repair path.
       await recoverWorkerWorkspaceReconciliation({ root: workspace.path, journal });
       await params.placements.abortWorkspaceReconciliation(owner);
     } catch (error) {
-      // A local edit can intentionally block rollback. Leave that journal
-      // retryable for this session without withholding every cloud worker.
       workerPlacementLog.error(
         `cloud workspace recovery deferred for ${owner.sessionId}: ${formatErrorMessage(error)}`,
       );

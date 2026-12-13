@@ -25,7 +25,6 @@ function sensitiveSurface(name: string) {
   );
 }
 
-/** Shared dialog body; all self-reported node fields render as text. */
 function NodeDialogContent(props: NodeDialogProps) {
   const [label, setLabel] = createSignal("");
   const [created, setCreated] = createSignal<CreatedNodeInvite>();
@@ -278,7 +277,6 @@ function NodeDialogContent(props: NodeDialogProps) {
   );
 }
 
-/** The Control UI modal owns the shell, focus and dismissal; this page owns its content. */
 export function NodeDialog(props: NodeDialogProps) {
   return (
     <openclaw-modal-dialog

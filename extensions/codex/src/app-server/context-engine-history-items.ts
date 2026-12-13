@@ -95,7 +95,6 @@ function appendHistoryItems(items: JsonValue[], text: string, images?: ImageCont
   }
 }
 
-/** Selected history has one finite allowance and no tail-clipping fallback. */
 export async function buildCodexSelectedHistoryItems(params: {
   messages: AgentMessage[];
   tokenBudget: number | undefined;
@@ -111,7 +110,6 @@ export async function buildCodexSelectedHistoryItems(params: {
   let hasMessage = false;
   for (const message of params.messages) {
     const label = `[${message.role}${formatCodexContextSenderSuffix(message)}]\n`;
-    // The shared serializer retains complete parts; this owner rejects aggregate overage.
     const body = renderMessageBody(message, {
       maxTextPartChars: Infinity,
       toolPayloadMode: "preserve",

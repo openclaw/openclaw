@@ -19,7 +19,6 @@ function stateDatabaseOptions(stateDir?: string) {
     : { env: process.env };
 }
 
-/** Builds a stable private-store key for the current TUI connection, agent, and session scope. */
 export function buildTuiLastSessionScopeKey(params: {
   connectionUrl: string;
   agentId: string;
@@ -34,7 +33,6 @@ function isHeartbeatSessionKey(sessionKey: string): boolean {
   return normalizeMarker(sessionKey).endsWith(":heartbeat");
 }
 
-/** Detects heartbeat/system sessions that should not become the remembered human session. */
 function isHeartbeatLikeTuiSession(session: TuiSessionList["sessions"][number]): boolean {
   if (isHeartbeatSessionKey(session.key)) {
     return true;
@@ -51,7 +49,6 @@ function isHeartbeatLikeTuiSession(session: TuiSessionList["sessions"][number]):
   return markers.some((marker) => normalizeMarker(marker) === "heartbeat");
 }
 
-/** Reads the remembered session key for a scope from canonical shared state. */
 export async function readTuiLastSessionKey(params: {
   scopeKey: string;
   stateDir?: string;
@@ -71,7 +68,6 @@ export async function readTuiLastSessionKey(params: {
   return rememberedKey && !isHeartbeatSessionKey(rememberedKey) ? rememberedKey : null;
 }
 
-/** Writes the remembered session key unless it is empty, unknown, or heartbeat-owned. */
 export async function writeTuiLastSessionKey(params: {
   scopeKey: string;
   sessionKey: string;
@@ -90,7 +86,6 @@ export async function writeTuiLastSessionKey(params: {
   );
 }
 
-/** Owns pending session-memory writes through TUI shutdown and reports the first failure. */
 export function createRememberSessionKeyWriter(params: {
   buildScopeKey: (sessionKey: string) => string;
   reportFailure: (message: string) => void;
@@ -120,7 +115,6 @@ export function createRememberSessionKeyWriter(params: {
   };
 }
 
-/** Removes restore pointers that target sessions retired by doctor repair. */
 export async function clearTuiLastSessionPointers(params: {
   sessionKeys: ReadonlySet<string>;
   stateDir?: string;
@@ -144,7 +138,6 @@ export async function clearTuiLastSessionPointers(params: {
   );
 }
 
-/** Resolves a remembered key to a currently listed session for the active agent. */
 export function resolveRememberedTuiSessionKey(params: {
   rememberedKey: string | null | undefined;
   currentAgentId: string;

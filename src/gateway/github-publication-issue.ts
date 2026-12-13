@@ -43,7 +43,6 @@ export const GitHubToolCommentParamsSchema = Type.Object(
 );
 export type GitHubToolCommentParams = Static<typeof GitHubToolCommentParamsSchema>;
 
-/** Project posts use the registered repository, never a checkout remote or a tool-supplied URL. */
 export async function postSessionGitHubProjectItem(
   options: HandlerOptions & {
     params:
@@ -157,11 +156,8 @@ export async function postSessionGitHubProjectItem(
         issueNumber: params.issueNumber,
         ...(url ? { url } : {}),
       });
-    } catch {
-      // A diagnostic sink cannot change the comment outcome.
-    }
+    } catch {}
   }
-  // No browser/native fallback and no retry: a lost POST response may hide a created item.
   const unconfirmed = () => {
     recordComment("unconfirmed");
     return new Error(

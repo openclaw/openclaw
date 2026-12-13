@@ -173,7 +173,6 @@ it("commits pending movement when disconnected and retires input", async () => {
   const { divider, resized, resizeEnded } = await dragFixture();
   dispatchPointer(document, "pointermove", 120);
   divider.remove();
-  // The bridge preserves roots during same-turn reparenting.
   await Promise.resolve();
 
   expectLastResizeRatio(resized, 0.65);

@@ -105,7 +105,6 @@ describe("managed Tailscale gateway ingress", () => {
   it.each(["serve", "funnel"] as const)(
     "does not bind or claim managed %s ingress while validating an update",
     async (tailscaleMode) => {
-      // The live Gateway still owns the route; the candidate must not race it for the claim.
       const prepareManagedTailscaleIngress = vi.fn(async () => {});
       const runtime = await createGatewayRuntimeStateForTest(undefined, {
         tailscaleMode,

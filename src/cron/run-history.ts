@@ -1,4 +1,3 @@
-/** Cron run-history reads backed by authoritative cron-owned history rows. */
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -33,11 +32,9 @@ export type ReadCronRunHistoryPageOptions = {
   deliveryStatus?: CronDeliveryStatus;
   deliveryStatuses?: CronDeliveryStatus[];
   query?: string;
-  /** Matches computed while the worker holds each bounded batch of search details. */
   queryMatchedTaskIds?: ReadonlySet<string>;
   sortDir?: CronRunHistorySortDir;
   jobNameById?: Record<string, string>;
-  /** Filter before paging so hidden runs cannot consume page slots or inflate totals. */
   entryFilter?: (entry: CronRunLogEntry) => boolean;
 };
 
@@ -120,7 +117,6 @@ export function projectCronRunHistoryPage(
   return selectCronRunHistoryPage(records, options).page;
 }
 
-/** Select identities before loading page-sized response details. */
 export function selectCronRunHistoryPage(
   records: readonly CronRunRecord[],
   options: ReadCronRunHistoryPageOptions,
@@ -151,7 +147,6 @@ export function selectCronRunHistoryPage(
     const aliases = exact.length
       ? []
       : rows.filter(({ entry }) => cronRunEntryMatchesLink(runId, entry));
-    // Public ids retain precedence; a reused session or start time cannot select another run.
     rows = exact.length ? exact : aliases.length === 1 ? aliases : [];
   }
   rows = rows
@@ -179,7 +174,6 @@ export function selectCronRunHistoryPage(
   const entries = selected.map(({ entry }) => entry);
   attachJobNames(entries, options.jobNameById);
   if (options.view === "summary") {
-    // Search and visibility use the full record before pruning the response page.
     for (const entry of entries) {
       delete entry.diagnostics;
       delete entry.delivery;
