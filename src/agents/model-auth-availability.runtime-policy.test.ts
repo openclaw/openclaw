@@ -154,7 +154,6 @@ it.each([
   { enabled: true, reason: "defers to the forwarded CLI account" },
 ])("$reason even when a provider route is ready", ({ enabled }) => {
   const createRoutesResolver = providerModelRoutes.createProviderModelRoutesResolver;
-  // Supply an HTTP route artifact as an independent input to the CLI readiness decision.
   vi.spyOn(providerModelRoutes, "createProviderModelRoutesResolver").mockImplementation((params) =>
     params.provider === "anthropic"
       ? () => ({
