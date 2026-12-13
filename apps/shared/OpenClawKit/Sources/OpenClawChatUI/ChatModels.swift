@@ -685,6 +685,8 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     public var transcriptMessageID: String?
     public var activity: [OpenClawAgentActivityItem]?
     public internal(set) var transcriptRunID: String?
+    /// Children a settle receipt recorded as finished (top-level `subagentCompletions`).
+    var subagentCompletions: [ChatSubagentCompletion]?
     public var isTruncated = false
     public internal(set) var role: String
     #if os(iOS)
@@ -778,6 +780,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         case responseModel
         case senderLabel
         case senderSession
+        case subagentCompletions
         case phase
         case activity
         case streamFallback = "openclawStreamFallback"
@@ -904,6 +907,10 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.isOwnerAborted = (try? container.nestedContainer(keyedBy: AbortKeys.self, forKey: .openclawAbort))
             .flatMap { try? $0.decode(Bool.self, forKey: .aborted) } == true
         self.activity = try? container.decodeIfPresent([OpenClawAgentActivityItem].self, forKey: .activity)
+        let completions = (try? container.decodeIfPresent(
+            [ChatLossySubagentCompletion].self,
+            forKey: .subagentCompletions))?.compactMap(\.value)
+        self.subagentCompletions = completions?.isEmpty == false ? completions : nil
         self.turnBoundary = decodedOpenClaw?.turnBoundary
         self.steerTargetRunID = decodedOpenClaw?.steerTargetRunId
         self.streamFallback = try? container.decodeIfPresent(OpenClawChatStreamFallback.self, forKey: .streamFallback)
@@ -1026,6 +1033,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         try container.encodeIfPresent(self.responseModel, forKey: .responseModel)
         try container.encodeIfPresent(self.senderLabel, forKey: .senderLabel)
         try container.encodeIfPresent(self.senderSession, forKey: .senderSession)
+        try container.encodeIfPresent(self.subagentCompletions, forKey: .subagentCompletions)
         try container.encodeIfPresent(self.phase, forKey: .phase)
         try container.encodeIfPresent(self.activity, forKey: .activity)
         try container.encodeIfPresent(self.streamFallback, forKey: .streamFallback)

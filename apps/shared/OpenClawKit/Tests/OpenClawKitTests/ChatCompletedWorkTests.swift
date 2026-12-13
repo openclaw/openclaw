@@ -452,7 +452,7 @@ struct ChatCompletedWorkTests {
             case let .completedWork(work): work.messages.flatMap {
                     ChatToolActivity.items(message: $0).map(\.id)
                 }.joined(separator: ",")
-            case .systemNotice, .historyDivider: nil
+            case .systemNotice, .historyDivider, .delegatedActivity: nil
             }
         }
         #expect(projected == [

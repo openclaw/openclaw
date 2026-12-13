@@ -926,6 +926,13 @@ extension OpenClawChatView {
             ChatHistoryDividerRow(divider: divider)
                 .frame(maxWidth: .infinity)
         #if os(iOS)
+        case let .delegatedActivity(activity):
+            ChatDelegatedActivityRow(activity: activity, viewModel: self.viewModel)
+        #else
+        case .delegatedActivity:
+            EmptyView()
+        #endif
+        #if os(iOS)
         case let .completedWork(work) where work.isActivityRun:
             let live = Set(work.messages.compactMap(\.workRunID)).flatMap { inputs.liveToolCalls[$0] ?? [] }
             ChatToolGroupRow(work: work, liveTools: live) { self.selectedWork = .work(work) }

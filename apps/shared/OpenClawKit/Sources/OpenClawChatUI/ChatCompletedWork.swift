@@ -46,7 +46,7 @@ extension ChatTranscriptRow {
             switch row {
             case let .message(message): message.recordsWork || message.isNestedToolActivity
             case .completedWork: true
-            case .systemNotice, .historyDivider: false
+            case .systemNotice, .historyDivider, .delegatedActivity: false
             }
         }) else { return rows }
         let runDurations = runDurations ?? Self.runDurations(in: rows, activeRunIDs: activeRunIDs)
@@ -360,7 +360,7 @@ extension ChatTranscriptRow {
             let messages: [OpenClawChatMessage] = switch row {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
-            case .systemNotice, .historyDivider: []
+            case .systemNotice, .historyDivider, .delegatedActivity: []
             }
             for message in messages where !message.isForwardedTurnBoundary {
                 guard let runID = message.workRunID else { continue }
@@ -571,7 +571,7 @@ extension ChatTranscriptRow {
             let messages: [OpenClawChatMessage] = switch row {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
-            case .systemNotice, .historyDivider: []
+            case .systemNotice, .historyDivider, .delegatedActivity: []
             }
             for message in messages where message.role.lowercased() == "assistant" &&
                 message.provider?.lowercased() != "openclaw" && message.streamSegmentID == nil &&
