@@ -85,12 +85,9 @@ type InstanceState =
       computedAt: number;
       fresh: boolean;
     }
-  /** Not summarized yet: missing, stale, rebuilding, or awaiting quarter backfill. */
   | { state: "pending" }
-  /** Covered data cannot answer this calendar exactly; a session detail read can. */
   | { state: "exact"; fresh?: boolean };
 
-/** SQLite freshness without transcript statistics: last mutation and rewrite generation. */
 type SqliteFreshness = {
   kind: "sqlite-mutation";
   sourcePath: string;
@@ -99,7 +96,6 @@ type SqliteFreshness = {
 };
 type InstanceSource = UsageCostTranscriptFile | SqliteFreshness;
 
-/** Fold quarter rows for the Usage overview (per family) or `usage.cost` (per day). */
 export async function projectUsageCostQuartersInWorker(params: {
   operation: QuarterOperation;
   access: UsageCostCollectionAccess;
@@ -107,11 +103,8 @@ export async function projectUsageCostQuartersInWorker(params: {
   readFreshness: (
     markers: readonly SqliteSessionFileMarker[],
   ) => Promise<Array<{ mtimeMs: number; generation: string | null } | undefined>>;
-  /** Whether a transcript lives in the cache database, so SQL can check it with its window. */
   isCacheStore: (marker: SqliteSessionFileMarker) => boolean;
-  /** Read the cache database; transient failures yield `empty()`. */
   readCache: <T>(read: (db: EngineConnection) => T, empty: () => T) => Promise<T>;
-  /** Transcript replay inputs for sub-quarter `usage.cost` ranges. */
   scan: Parameters<typeof readUsageCostReportEntry>[0]["scan"];
   throwIfCancelled: () => void;
 }): Promise<UsageCostWorkerResult> {
@@ -123,15 +116,10 @@ export async function projectUsageCostQuartersInWorker(params: {
   });
   const invalidRows = new Map<string, SessionCostUsageRollupRow>();
   const counts = {
-    /** Instances folded into the report. */
     cached: 0,
-    /** Instances missing or older than their transcript; folded ones still count. */
     stale: 0,
-    /** Instances omitted without a refresh: exact details or replay allowance needed. */
     deferred: 0,
-    /** Deferred instances that need a session detail read for exact usage. */
     boundary: 0,
-    /** Instances without quarter rows yet (refresh or upgrade backfill pending). */
     pending: 0,
     refreshedAt: 0,
   };
@@ -148,14 +136,12 @@ export async function projectUsageCostQuartersInWorker(params: {
     let fresh: boolean;
     let computedAt: number;
     if (entry.checked) {
-      // SQL already compared the stored facts with the session window.
       ({ fresh, scannedAt: computedAt } = entry.checked);
     } else {
       const facts = entry.facts;
       if (!facts) {
         return { state: "pending" };
       }
-      // Facts stored beside report rows stand in for an envelope the reader did not read.
       if (entry.envelope && !entry.envelope.projection) {
         return { state: "pending" };
       }
@@ -166,13 +152,10 @@ export async function projectUsageCostQuartersInWorker(params: {
       const checkpoint = facts.checkpoint;
       if (file.kind === "sqlite-mutation") {
         if (checkpoint.kind !== "sqlite" || (checkpoint.generation ?? null) !== file.generation) {
-          // Discovery and the cache crossed a rewrite; the refresh owner rebuilds it.
           return { state: "pending" };
         }
-        // Transcript writes advance the mutation time; a later append keeps the prefix usable.
         fresh = checkpoint.mtimeMs >= file.mtimeMs;
       } else {
-        // usage.cost rejects a checkpoint beyond the current transcript, such as a shorter rewrite.
         if (!canUseUsageCostRollupForPartial({ checkpoint, file })) {
           return { state: "pending" };
         }
@@ -221,7 +204,6 @@ export async function projectUsageCostQuartersInWorker(params: {
     }
     return { state: "covered", blocks, untimestamped, computedAt, fresh };
   }
-  /** SQL-checked rollups whose stored quarter rows failed to decode; refresh rebuilds them. */
   const corruptChecked = new Map<string, number>();
 
   function cacheStatusOf(): UsageCacheStatus {
@@ -264,8 +246,6 @@ export async function projectUsageCostQuartersInWorker(params: {
     instances.map((instance) => instance.sessionFile),
     access,
   );
-  // SQLite transcripts stored in the cache database: SQL checks their stored facts against
-  // the session window, without reading rollup envelopes or each transcript's freshness.
   const local = new Set<string>();
   if (operation.kind === "summary" || !operation.includeUntimestamped) {
     for (const [index, instance] of instances.entries()) {
@@ -275,10 +255,8 @@ export async function projectUsageCostQuartersInWorker(params: {
       }
     }
   }
-  // Read only compact SQL freshness facts before resolving fallback sources.
   const readChecked = (db: EngineConnection) => {
     const entries = new Map<string, UsageCostQuarterSnapshotEntry>();
-    /** Window mutation time of each SQL-checked rollup, pending ones included. */
     const checked = new Map<string, number>();
     const states =
       local.size > 0 && !isPostgresSqlConnection(db)
@@ -318,7 +296,6 @@ export async function projectUsageCostQuartersInWorker(params: {
   const overviewRead = local.size
     ? await params.readCache(readChecked, emptyChecked)
     : emptyChecked();
-  // Freshness facts for cached instances: SQLite mutation facts, or file stats for JSONL.
   const files: Array<InstanceSource | undefined> = Array(instances.length);
   const sqlite: Array<{ index: number; marker: SqliteSessionFileMarker }> = [];
   const jsonl: number[] = [];
@@ -364,7 +341,6 @@ export async function projectUsageCostQuartersInWorker(params: {
   }
 
   if (operation.kind === "summary") {
-    // Sub-quarter ranges replay transcripts within one bounded allowance.
     const replayBudget = {
       remainingBytes: USAGE_REPLAY_BYTES,
       deadline: performance.now() + 5_000,
@@ -424,10 +400,8 @@ export async function projectUsageCostQuartersInWorker(params: {
           totals,
         });
       } else if (replayed === null) {
-        // The bounded replay allowance is spent; the summary stays partial.
         counts.deferred += 1;
       } else {
-        // A failed replay omits the file and asks the refresh owner to rebuild it.
         counts.stale += 1;
         staleSessionFiles.add(source.sessionFile);
         if (entry) {
@@ -435,15 +409,12 @@ export async function projectUsageCostQuartersInWorker(params: {
         }
       }
     };
-    // One snapshot evaluates every instance and sums the report rows of the covered ones.
     const read = await params.readCache(
       (db) =>
         runSqliteReadSnapshotSync(db, () => {
           const reportSources = isPostgresSqlConnection(db)
             ? undefined
             : readSessionUsageSourcesInDatabase(db);
-          // Deleted sessions of this database keep their usage rows; an archived transcript of
-          // one never counts a second time.
           const kept = reportSources
             ? readKeptUsageSourcesInDatabase(db, operation, params.isCacheStore)
             : [];
@@ -462,8 +433,6 @@ export async function projectUsageCostQuartersInWorker(params: {
             reportSources,
             throwIfCancelled: params.throwIfCancelled,
           });
-          // A checked source sums its report rows while they belong to the update SQL checked;
-          // one written since stays pending and its refresh is requested.
           for (const [key, entry] of overviewRead.entries) {
             const source = reportSources?.get(key);
             if (source?.updatedAt === entry.row.updatedAt) {
@@ -501,8 +470,6 @@ export async function projectUsageCostQuartersInWorker(params: {
                 })
               : undefined;
           let rowTotals = totalsOf();
-          // Kept rows the calendar splits have no transcript to replay; the session's retained
-          // archive answers instead, and without one the report stays partial.
           const split = new Set(
             kept.filter((s) => rowTotals?.exact.has(s.rollup_key)).map((s) => s.session_id),
           );
@@ -530,7 +497,6 @@ export async function projectUsageCostQuartersInWorker(params: {
       counts.deferred += read.unreplayed;
       counts.boundary += read.unreplayed;
     }
-    // Keep file order and per-quarter additions so repeated reports add identically.
     for (const [index, source] of instances.entries()) {
       params.throwIfCancelled();
       const file = files[index];
@@ -613,8 +579,6 @@ export async function projectUsageCostQuartersInWorker(params: {
   const computing: boolean[] = [];
   const staleSessionFiles = new Set<string>();
   const fold = createUsageOverviewFold(range);
-  // Fold a bounded window of cache rows at a time, under one report snapshot.
-  // A family can span windows, but its aggregate keeps the same input order.
   const foldFromSnapshot = (db: EngineConnection) => {
     const current = local.size ? readChecked(db) : overviewRead;
     const loadWindow = (start: number, end: number) => {
@@ -752,7 +716,6 @@ export async function projectUsageCostQuartersInWorker(params: {
   }
   counts.stale = staleSessionFiles.size;
   if (corruptChecked.size > 0) {
-    // The refresh rebuilds a rollup only while its row still matches what the reader saw.
     const stored = await params.readCache(
       (db) =>
         readUsageCostRollupRowsInDatabase(
@@ -781,17 +744,10 @@ export async function projectUsageCostQuartersInWorker(params: {
   };
 }
 
-/**
- * Report table totals of the included sources per report-calendar quarter, in the caller's
- * read snapshot. Sources with activity in a quarter the calendar splits leave the sums and
- * return in `exact` with their rollup row for a transcript replay.
- */
 function readUsageRowTotalsInDatabase(
   db: EngineConnection,
   params: {
-    /** Rollup key and update of each included source, by source id. */
     included: ReadonlyMap<number, { key: string; updatedAt: number }>;
-    /** Every stored source id; the sums name whichever side of the split is smaller. */
     sourceIds: readonly number[];
     range: UsageQuarterRange;
   },
@@ -816,12 +772,10 @@ function readUsageRowTotalsInDatabase(
   );
   const exact = new Map<string, { valueJson: string; blob: Uint8Array | null } | null>();
   const quarters: Array<{ slot: number; values: UsageTotalsColumns }> = [];
-  // Usage without provider and model has no model row; its missing count stays in the quarter.
   const unattributed = new Map<string, { slot: number; count: number }>();
   const attribute = (key: string, slot: number, count: number) => {
     unattributed.set(key, { slot, count: (unattributed.get(key)?.count ?? 0) + count });
   };
-  // A clock change can put one quarter on different local days per source.
   const sourceSlots = new Map<string, number>();
   const sourceQuarter = (sourceId: number, quarterTime: number) => `${quarterTime}:${sourceId}`;
   if (unresolved.size > 0) {
