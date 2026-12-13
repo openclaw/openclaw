@@ -238,13 +238,22 @@ suite.define(() => {
               return { total };
             });
 
+            // Verify we are following the bottom while still streaming before the wheel gesture.
+            const stopButton = page.getByRole("button", { name: "Stop", exact: true });
+            await stopButton.waitFor({ state: "visible" });
+            const distanceFromBottomBeforeWheel = await chatThreadDistanceFromBottom(page);
+            expect(distanceFromBottomBeforeWheel).toBeLessThanOrEqual(4);
+
             // Real mouse wheel scroll up while reply is still streaming.
             await page.locator(".chat-pane-cache__pane--active .chat-thread").hover();
             await page.mouse.wheel(0, -480);
             await expect.poll(() => chatThreadDistanceFromBottom(page)).toBeGreaterThan(8);
             await waitForChatScrollIdle(page);
+            const distanceFromBottomAfterWheel = await chatThreadDistanceFromBottom(page);
+            const stillStreamingAfterWheel = await stopButton.isVisible();
+            expect(stillStreamingAfterWheel).toBe(true);
 
-            const anchorInfo = await page.evaluate(() => {
+            const beforeGrowth = await page.evaluate(() => {
               const thread = document.querySelector(".chat-pane-cache__pane--active .chat-thread");
               if (!(thread instanceof HTMLElement)) {
                 return null;
@@ -257,43 +266,116 @@ suite.define(() => {
                 const r = p.getBoundingClientRect();
                 return r.top >= threadRect.top + 80 && r.bottom <= threadRect.bottom - 80;
               });
-              if (!visible) {
+              const growthTarget = thread.querySelector(".chat-group.user .chat-bubble");
+              if (!visible || !(growthTarget instanceof HTMLElement)) {
+                return null;
+              }
+              const visibleRect = visible.getBoundingClientRect();
+              const targetRect = growthTarget.getBoundingClientRect();
+              if (targetRect.bottom > visibleRect.top) {
                 return null;
               }
               visible.setAttribute("data-proof-anchor", "1");
+              growthTarget.setAttribute("data-proof-growth-target", "1");
               return {
                 text: visible.textContent?.slice(0, 40) ?? "",
-                topBefore: visible.getBoundingClientRect().top,
+                topBefore: visibleRect.top,
+                targetBottomBefore: targetRect.bottom,
+                targetHeightBefore: targetRect.height,
+                scrollHeightBefore: thread.scrollHeight,
+                scrollTopBefore: thread.scrollTop,
               };
             });
-            expect(anchorInfo).not.toBeNull();
+            expect(beforeGrowth).not.toBeNull();
+            expect(beforeGrowth!.targetBottomBefore).toBeLessThanOrEqual(beforeGrowth!.topBefore);
 
-            // Expand delayed content above the viewport while streaming continues.
+            // Expand delayed content strictly above the reading point while streaming continues.
             await page.evaluate(() => {
-              const thread = document.querySelector(".chat-pane-cache__pane--active .chat-thread");
-              const firstP = thread?.querySelector(".chat-bubble p");
-              if (firstP instanceof HTMLElement) {
-                const spacer = document.createElement("div");
-                spacer.style.height = "120px";
-                spacer.textContent = "Delayed expansion above viewport";
-                firstP.prepend(spacer);
+              const target = document.querySelector('[data-proof-growth-target="1"]');
+              if (!(target instanceof HTMLElement)) {
+                throw new Error("Missing above-reader growth target");
               }
+              const spacer = document.createElement("div");
+              spacer.setAttribute("data-proof-expansion", "1");
+              spacer.style.height = "120px";
+              spacer.textContent = "Delayed expansion above viewport";
+              target.append(spacer);
             });
+            await page.evaluate(
+              () =>
+                new Promise<void>((resolve) => {
+                  requestAnimationFrame(() => {
+                    requestAnimationFrame(() => {
+                      resolve();
+                    });
+                  });
+                }),
+            );
+            await page.waitForTimeout(80);
+
+            const afterGrowth = await page.evaluate(() => {
+              const thread = document.querySelector(".chat-pane-cache__pane--active .chat-thread");
+              const anchor = document.querySelector('[data-proof-anchor="1"]');
+              const target = document.querySelector('[data-proof-growth-target="1"]');
+              const expansion = document.querySelector('[data-proof-expansion="1"]');
+              if (
+                !(thread instanceof HTMLElement) ||
+                !(anchor instanceof HTMLElement) ||
+                !(target instanceof HTMLElement) ||
+                !(expansion instanceof HTMLElement)
+              ) {
+                return null;
+              }
+              return {
+                expansionConnected: expansion.isConnected,
+                expansionHeight: expansion.getBoundingClientRect().height,
+                targetHeightAfter: target.getBoundingClientRect().height,
+                scrollHeightAfter: thread.scrollHeight,
+                scrollTopAfter: thread.scrollTop,
+                topAfterGrowth: anchor.getBoundingClientRect().top,
+              };
+            });
+            expect(afterGrowth).not.toBeNull();
+            expect(afterGrowth!.expansionConnected).toBe(true);
+            expect(afterGrowth!.expansionHeight).toBeGreaterThanOrEqual(120);
+            expect(
+              afterGrowth!.targetHeightAfter - beforeGrowth!.targetHeightBefore,
+            ).toBeGreaterThanOrEqual(115);
+            expect(
+              afterGrowth!.scrollHeightAfter - beforeGrowth!.scrollHeightBefore,
+            ).toBeGreaterThanOrEqual(115);
+            expect(
+              afterGrowth!.scrollTopAfter - beforeGrowth!.scrollTopBefore,
+            ).toBeGreaterThanOrEqual(100);
+            const driftAfterGrowthPx = Math.abs(
+              afterGrowth!.topAfterGrowth - beforeGrowth!.topBefore,
+            );
+            expect(driftAfterGrowthPx).toBeLessThan(1);
+
             await turn.append("Stream section 15: trailing delta while user reads above.\n\n");
             await expect.poll(() => observer.hasDeltaWith("Stream section 15:")).toBe(true);
             await page.waitForTimeout(120);
 
-            const topAfter = await page.evaluate(() => {
-              const el = document.querySelector('[data-proof-anchor="1"]');
-              return el instanceof HTMLElement ? el.getBoundingClientRect().top : -1;
+            const afterDelta = await page.evaluate(() => {
+              const anchor = document.querySelector('[data-proof-anchor="1"]');
+              const expansion = document.querySelector('[data-proof-expansion="1"]');
+              if (!(anchor instanceof HTMLElement) || !(expansion instanceof HTMLElement)) {
+                return null;
+              }
+              return {
+                expansionSurvivedDelta: expansion.isConnected,
+                expansionHeightAfterDelta: expansion.getBoundingClientRect().height,
+                topAfterDelta: anchor.getBoundingClientRect().top,
+              };
             });
+            expect(afterDelta).not.toBeNull();
+            expect(afterDelta!.expansionSurvivedDelta).toBe(true);
+            expect(afterDelta!.expansionHeightAfterDelta).toBeGreaterThanOrEqual(120);
 
             await turn.finish();
-            await page
-              .getByRole("button", { name: "Stop", exact: true })
-              .waitFor({ state: "detached" });
+            await stopButton.waitFor({ state: "detached" });
 
-            const driftPx = Math.abs(topAfter - anchorInfo!.topBefore);
+            const driftAfterDeltaPx = Math.abs(afterDelta!.topAfterDelta - beforeGrowth!.topBefore);
             if (process.env.OPENCLAW_READING_SCAN_PROOF === "1") {
               console.log(
                 "REAL_GW_PROOF=" +
@@ -303,14 +385,33 @@ suite.define(() => {
                     chatChunkStatus: observer.fetchedAssets.get(chatChunkAsset) ?? null,
                     fetchedAssetCount: observer.fetchedAssets.size,
                     getComputedStyleCalls: streamStats.total,
-                    anchoredParagraph: anchorInfo!.text,
-                    topBefore: Number(anchorInfo!.topBefore.toFixed(2)),
-                    topAfter: Number(topAfter.toFixed(2)),
-                    driftPx: Number(driftPx.toFixed(2)),
+                    distanceFromBottomBeforeWheel: Number(distanceFromBottomBeforeWheel.toFixed(2)),
+                    distanceFromBottomAfterWheel: Number(distanceFromBottomAfterWheel.toFixed(2)),
+                    stillStreamingAfterWheel,
+                    anchoredParagraph: beforeGrowth!.text,
+                    growthTargetHeightDeltaPx: Number(
+                      (afterGrowth!.targetHeightAfter - beforeGrowth!.targetHeightBefore).toFixed(
+                        2,
+                      ),
+                    ),
+                    scrollHeightDeltaPx: Number(
+                      (afterGrowth!.scrollHeightAfter - beforeGrowth!.scrollHeightBefore).toFixed(
+                        2,
+                      ),
+                    ),
+                    scrollTopDeltaPx: Number(
+                      (afterGrowth!.scrollTopAfter - beforeGrowth!.scrollTopBefore).toFixed(2),
+                    ),
+                    expansionSurvivedDelta: afterDelta!.expansionSurvivedDelta,
+                    topBefore: Number(beforeGrowth!.topBefore.toFixed(2)),
+                    topAfterGrowth: Number(afterGrowth!.topAfterGrowth.toFixed(2)),
+                    topAfterDelta: Number(afterDelta!.topAfterDelta.toFixed(2)),
+                    driftAfterGrowthPx: Number(driftAfterGrowthPx.toFixed(2)),
+                    driftAfterDeltaPx: Number(driftAfterDeltaPx.toFixed(2)),
                   }),
               );
             }
-            expect(driftPx).toBeLessThan(1);
+            expect(driftAfterDeltaPx).toBeLessThan(1);
           },
         );
       },
