@@ -90,6 +90,20 @@ const LITERAL_NAME_REMEDIES = {
   "\\": "rename the folder without the backslash",
 } as const;
 
+export function deviceFolderFileUrlPath(
+  source: string,
+  folder: { path: string },
+): string | undefined {
+  if (!/^file:/i.test(source)) {
+    return source;
+  }
+  try {
+    return fileURLToPath(source, { windows: !path.posix.isAbsolute(folder.path) });
+  } catch {
+    return undefined;
+  }
+}
+
 export class DeviceFolderLiteralNameError extends Error {
   constructor(name: string, marker: keyof typeof LITERAL_NAME_REMEDIES = "@") {
     super(
@@ -171,13 +185,9 @@ export async function resolveDeviceFolderWorkspaceAccess(
       });
     const devicePaths = path.posix.isAbsolute(folder.path) ? path.posix : path.win32;
     const selection = (value: string) => {
-      let text = value;
-      if (/^file:/i.test(text)) {
-        try {
-          text = fileURLToPath(text, { windows: devicePaths === path.win32 });
-        } catch {
-          return undefined;
-        }
+      const text = deviceFolderFileUrlPath(value, folder);
+      if (text === undefined) {
+        return undefined;
       }
       if (devicePaths === path.win32 ? /^~(?:$|[\\/])/.test(text) : /^~(?:$|\/)/.test(text)) {
         const home = devicePaths === path.win32 ? text.replaceAll("\\", "/") : text;

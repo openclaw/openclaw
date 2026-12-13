@@ -1344,6 +1344,51 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it("joins preview assets beside a device document opened by file URL", async () => {
+  sessionKey = "agent:main:dashboard:device-folder-file-url-assets";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: workspace },
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  fs.mkdirSync(workspaceFile("docs"));
+  writeFile("docs/index.html", '<link rel="stylesheet" href="style.css">');
+  writeFile("docs/style.css", "body { color: teal; }\n");
+  writeFile("style.css", "body { color: red; }\n");
+  const document = pathToFileURL(workspaceFile("docs/index.html")).href;
+  expect((await files.ok("get", document)).file.workspacePath).toBe("docs/index.html");
+  const { assets } = await files.ok("assets", { path: document, refs: ["style.css"] });
+  expect(assets).toEqual([
+    expect.objectContaining({ content: Buffer.from("body { color: teal; }\n").toString("base64") }),
+  ]);
+});
+
+it("leaves device-folder link availability unknown without contacting the device", async () => {
+  sessionKey = "agent:main:dashboard:device-folder-stat";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: workspace },
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  writeFile("notes.txt", "device notes\n");
+  run.mockClear();
+  const stat = await files.ok("stat", { files: [{ path: "notes.txt" }, { path: "gone.txt" }] });
+  expect(stat.files).toEqual([
+    { path: "notes.txt", status: "unknown" },
+    { path: "gone.txt", status: "unknown" },
+  ]);
+  expect(run).not.toHaveBeenCalled();
+  expect((await files.error("get", "gone.txt")).details.type).toBe("session_file_not_found");
+});
+
 it("joins preview assets beside a Windows device document path", async () => {
   sessionKey = "agent:main:dashboard:device-folder-windows-assets";
   placementDir = "C:\\work\\project";

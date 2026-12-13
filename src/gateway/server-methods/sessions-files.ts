@@ -65,6 +65,7 @@ import {
   resolveRepositoryArtifactPath,
 } from "./session-repository-artifacts.js";
 import {
+  deviceFolderFileUrlPath,
   resolveRepositoryWorkspaceAccess,
   type SessionWorkspaceAccess,
 } from "./session-repository-workspace-access.js";
@@ -147,8 +148,9 @@ async function handleSessionFilesRead(
         if (!folder) {
           return value;
         }
-        return deviceFolderAbsolutePath(value, folder)
-          ? (deviceFolderRelativePath(value, folder) ?? value)
+        const decoded = deviceFolderFileUrlPath(value, folder) ?? value;
+        return deviceFolderAbsolutePath(decoded, folder)
+          ? (deviceFolderRelativePath(decoded, folder) ?? value)
           : value;
       };
       const deviceFolder = source.entry?.deviceFolder;
