@@ -529,6 +529,7 @@ describe("plugin-state-store.runtime", () => {
     const previous = setup("queued-blob-replacement");
     const old = previous.runtime.openBlobStore<string>(blobOptions);
     await old.register("key", new Uint8Array([1]), "before");
+    // oxlint-disable-next-line typescript/unbound-method -- call supplies the intercepted worker receiver.
     const postMessage = Worker.prototype.postMessage;
     const dispatch = vi.spyOn(Worker.prototype, "postMessage");
     let retired = false;
