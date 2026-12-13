@@ -139,7 +139,6 @@ afterEach(async () => {
 function writeRestartSentinelRow(env: NodeJS.ProcessEnv, sentinel: SentinelFixture): void {
   const { db } = openOpenClawStateDatabase({ env });
   const stateDb = getNodeSqliteKysely<GatewayRestartSentinelDatabase>(db);
-  // Raw insertion deliberately permits malformed stats/continuation fixtures.
   const { payload: record, revision = Date.now() } = sentinel;
   executeSqliteQuerySync(
     db,

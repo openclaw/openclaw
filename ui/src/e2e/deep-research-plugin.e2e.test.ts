@@ -14,7 +14,6 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({ name: "Deep research native bundle" });
 
-// The side panel is the plugin's only Control UI entry point; sessions carry no research chrome.
 async function openResearchPanel(page: Page, beforeSelect?: (launcher: Locator) => Promise<void>) {
   await pw(page.getByRole("button", { name: /deep research/i })).toHaveCount(0);
   await openChatPanels(page, "desktop");
@@ -59,7 +58,6 @@ const running = {
   limitations: [],
   citations: [],
 };
-// Static transport fixture; producer UTF-8 ranges are qualified by plugin-owned tests.
 const report = `# ${question}\n\nTrees cool streets through shade and evapotranspiration. [S1]`;
 const startByte = new TextEncoder().encode(report.slice(0, report.indexOf("[S1]"))).byteLength;
 const reportDocument = {
@@ -450,7 +448,6 @@ suite.define(() => {
         await capture("desktop-empty", pane, [
           pane.getByRole("heading", { name: "Deep research" }),
         ]);
-        // Exercise real native host/GatewayBrowserClient error framing, not a hand-built Error.
         await gateway.setMethodResponse(method("start"), {
           __mockError: {
             code: "INVALID_REQUEST",
@@ -497,7 +494,6 @@ suite.define(() => {
         });
         expect(startKeys[1]).toBe(startKeys[2]);
         expect(startKeys[0]).not.toBe(startKeys[1]);
-        // The Gateway announces job changes; the pane refreshes from them.
         await gateway.emitGatewayEvent("plugin.deep-research.changed", {});
         await pw(retained.locator("dd")).toHaveText("1");
         const progressed = { ...running, counts: { ...running.counts, sources: 2 } };
@@ -538,11 +534,8 @@ suite.define(() => {
         await capture("desktop-source", pane, [pane.locator("details[open] summary")]);
         await pane.getByRole("button", { name: "Back to citation" }).click();
         await pw(cite).toBeFocused();
-        // Actual host responsive panel geometry, same built plugin bytes.
         await page.setViewportSize({ width: 390, height: 844 });
-        // Mobile starts with its conversation open, independently of the saved desktop panels.
         await pw(pane).toBeHidden();
-        // Mobile Panels restores the research tab opened on desktop.
         await openChatPanels(page, "mobile");
         await pw(pane).toBeVisible();
         await pane.getByRole("button", { name: "Report", exact: true }).click();
@@ -556,7 +549,6 @@ suite.define(() => {
         ).toBe(true);
         await page.setViewportSize({ width: 1440, height: 1000 });
         await gateway.setOnline(false);
-        // The native host retires plugin authority on disconnect, including the pane body.
         const unavailable = page.getByText(
           "The plugin that owns this tab is not active on the connected gateway, or it did not provide a panel.",
           { exact: true },

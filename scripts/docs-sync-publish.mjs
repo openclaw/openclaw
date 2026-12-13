@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Syncs source docs into the generated publish tree.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -23,8 +22,6 @@ const DEFAULT_CLAWHUB_REPO_CANDIDATES = [
   path.resolve(ROOT, "..", "clawhub-docs-clawhub"),
   path.resolve(ROOT, "..", "clawhub"),
 ];
-// File URLs declare the copied runtime closure without executing modules:
-// source sync runs before parser dependencies are installed.
 const SYNC_SUPPORT_FILES = [
   ...[
     "lib/docs-markdown.mjs",
@@ -172,9 +169,6 @@ function getGitHeadSha(repoPath) {
   }
 }
 
-/**
- * Resolves the local ClawHub repository path used for docs mirroring.
- */
 export function resolveClawHubRepoPath(value = "", options = {}) {
   const required = options.required !== false;
   const candidates = [
@@ -343,8 +337,6 @@ function applyNavGroupLabelOverlay(candidateGroups, overlayGroups, requireUnique
 
   const matchedGroupIndexes = new Set();
   for (const overlayGroup of overlayGroups) {
-    // An aggregate overlay can span sibling groups. Do not give one child's
-    // translated name to an arbitrary sibling just because it shares a route.
     const groupIndex = findBestNavMatchIndex(
       candidateGroups,
       overlayGroup,
@@ -423,8 +415,6 @@ export function reportOrphanLocaleDocs(targetDocsDir) {
     }
     for (const filePath of walkFiles(localeDir).filter((file) => /\.mdx?$/i.test(file))) {
       const relativePath = path.relative(localeDir, filePath);
-      // Check the assembled publish tree so externally mirrored docs, such as
-      // ClawHub pages, count as valid English sources too.
       const englishBase = path.join(targetDocsDir, relativePath);
       const englishMd = englishBase.replace(/\.mdx?$/i, ".md");
       const englishMdx = englishBase.replace(/\.mdx?$/i, ".mdx");
@@ -436,8 +426,6 @@ export function reportOrphanLocaleDocs(targetDocsDir) {
   }
 
   if (orphaned > 0) {
-    // Translation artifacts update inbound links and delete their old target
-    // together. Docs sync must not publish the deletion ahead of that step.
     console.log(`Deferred ${orphaned} orphan localized doc(s) to translation finalization.`);
   }
   return orphaned;
@@ -460,8 +448,6 @@ function pruneInternalDocs(targetDocsDir) {
 }
 
 function pruneAuthoringInstructions(targetDocsDir) {
-  // Root repository instructions are not public pages. Locale orphans remain
-  // translation-finalizer owned so their inbound links are repaired together.
   for (const file of AUTHORING_INSTRUCTION_FILES) {
     fs.rmSync(path.join(targetDocsDir, file), { force: true });
   }
@@ -571,9 +557,6 @@ function rewriteClawHubMarkdownLinks(raw, relativeSourcePath, source) {
   });
 }
 
-/**
- * Mirrors ClawHub docs into the target docs tree.
- */
 export function syncClawHubDocsTree(targetDocsDir, options = {}) {
   const repoPath = resolveClawHubRepoPath(options.repoPath || "", {
     required: options.required !== false,
@@ -683,7 +666,6 @@ function syncDocsTree(targetRoot, options = {}) {
   return { clawhub: clawhubSource };
 }
 
-/** Writes the public heading map into the publish tree without committing an expanded mirror. */
 export function writePublishedDocsMap(targetDocsDir) {
   const outputPath = path.join(targetDocsDir, "docs_map.md");
   fs.writeFileSync(outputPath, renderDocsHeadingMap(SOURCE_DOCS_DIR), "utf8");
@@ -762,15 +744,12 @@ function slugifyDependencyPaths(packages) {
   return paths;
 }
 
-/** Checks sync output here and against fresh publisher main after the workflow rebases. */
 export function validateDocsSyncDependencies(targetRoot, baseline) {
   const current = readPublishDependencies(targetRoot);
   const version = sourceSlugifyVersion();
   if (!matchesSlugifyVersion(current, version)) {
     throw new Error(`docs sync publisher manifest and lock must both pin slugify ${version}`);
   }
-  // This dependency's declaration and resolved dependency graph belong to source sync.
-  // Compare objects, not JSON formatting; never absorb unrelated npm or rebase churn.
   const expected = structuredClone(baseline);
   expected.packageJson.devDependencies[SLUGIFY_PACKAGE] = version;
   expected.packageLock.packages[""].devDependencies[SLUGIFY_PACKAGE] = version;
@@ -802,8 +781,6 @@ function syncSupportFiles(targetRoot) {
   const baseline = readPublishDependencies(targetRoot);
   const version = sourceSlugifyVersion();
   if (!matchesSlugifyVersion(baseline, version)) {
-    // Generate the lock from the publisher's existing graph, without installing
-    // packages. Parser, manifest and lock are committed together by the workflow.
     run(
       "npm",
       [

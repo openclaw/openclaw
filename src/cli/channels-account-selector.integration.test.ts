@@ -1,4 +1,3 @@
-// Proves the shipped Commander topology reaches each state-mutating channel owner.
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withTestChannelRegistry } from "../channels/message-access/host-ingress.test-support.js";
@@ -70,6 +69,13 @@ describe.each(["add", "remove", "login", "logout"])("channels %s account selecti
     expect(defaultRuntime.exit).not.toHaveBeenCalled();
     expect(requireValidConfigForWrite).toHaveBeenCalledTimes(1);
   });
+});
+
+it("rejects a display name with no usable account ID before deleting the default account", async () => {
+  const run = runChannelMutation("remove", { channel: "telegram", account: "客服" });
+
+  await expect(run).rejects.toThrow("--account");
+  expect(requireValidConfigForWrite).not.toHaveBeenCalled();
 });
 
 const whitespace = [" ", "\t", "\r\n", "\u00a0", "\u3000"];

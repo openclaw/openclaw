@@ -23,7 +23,6 @@ export type PendingFinalDeliveryPayload = {
   terminalReply?: AgentRunTerminalReplySnapshot;
 };
 
-// Rows written by older builds may still carry retired values; nothing reads them.
 type SubagentDeliveryDisposition = "delivered" | "session_queued";
 
 export type SubagentCompletionDeliveryState = {
@@ -40,7 +39,6 @@ export type SubagentCompletionDeliveryState = {
   enqueuedAt?: number;
   deliveredAt?: number;
   announcedAt?: number;
-  /** Requester transcript custody, independent of an external reply or retry policy. */
   requesterDelivery?: (
     | { state: "waiting"; runId?: string }
     | { state: "consumed"; runId: string }
@@ -48,14 +46,11 @@ export type SubagentCompletionDeliveryState = {
     at?: number;
     blockingRunId?: string;
   };
-  /** Exact requester turn and completed child batch that already produced its visible final. */
   requesterVisibleFinal?: { requesterTurnRunId: string; batchRunIds: string[] };
   lastAttemptAt?: number;
   attemptCount?: number;
   lastError?: string | null;
-  /** Closed result of the latest transport attempt; never doubles as delivery success. */
   disposition?: SubagentDeliveryDisposition;
-  /** Logical obligation generation. Redrive increments it and never revives an old row. */
   generation?: number;
   queueId?: string;
   windowStartedAt?: number;
@@ -87,33 +82,23 @@ export type SubagentCompletionDeliveryState = {
 
 export type SwarmCollectorStatus = "done" | "failed" | "interrupted" | "killed" | "timeout";
 
-/** Persisted fields shared by compact registry reads and the full runtime record. */
 export type SubagentRunReadRecord = {
   runId: string;
-  /** Logical task ownership survives replacement of the physical execution run. */
   taskRunId?: string;
-  /** Stable public collector id; gateway execution ids can change across dispatch/recovery. */
   swarmRunId?: string;
-  /** Stable scheduler slot identity across Gateway run replacements. */
   schedulerSlotId?: string;
-  /** Replay identity selects one collector payload before hydration. */
   swarmLaunchReplayKey?: string;
-  /** Collector-mode runs remain waitable and never announce to the requester. */
   collect?: boolean;
   groupId?: string;
-  /** Stable spawning-session owner for caps, scheduling, and wait authorization. */
   swarmRequesterSessionKey?: string;
   childSessionKey: string;
-  /** Selected child agent; historical qualified keys may carry ownership without this field. */
   childAgentId?: string;
   controllerSessionKey?: string;
   requesterSessionKey: string;
-  /** Effective requester agent, including cron/hook overrides not encoded in the session key. */
   requesterAgentId?: string;
   requesterStorePath?: string;
   controllerStorePath?: string;
   model?: string;
-  /** Monotonic ownership generation within one child session. */
   generation?: number;
   createdAt: number;
   sessionStartedAt?: number;
@@ -122,11 +107,9 @@ export type SubagentRunReadRecord = {
   endedReason?: SubagentLifecycleEndedReason;
   pauseReason?: "sessions_yield";
   cleanupCompletedAt?: number;
-  /** Durable outbox marker for parent/external completion delivery. */
   delivery?: SubagentCompletionDeliveryState;
   execution: {
     status: "queued" | "running" | "interrupted" | "terminal";
-    /** Recorded execution timing remains readable for retained task history. */
     startedAt?: number;
     endedAt?: number;
     outcome?: SubagentRunOutcome;

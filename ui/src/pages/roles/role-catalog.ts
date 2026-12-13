@@ -1,5 +1,3 @@
-// Plain owner logic for the Roles settings page: reads gateway.roles from a config snapshot and
-// turns one role change into a config.patch request. The Gateway validates and owns the result.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { DEFAULT_PARTICIPATION_TOOLS } from "../../../../src/shared/participation-tools.js";
 
@@ -72,18 +70,15 @@ export function isAdminRole(definition: RoleDefinition): boolean {
   return definition.scopes.includes(ADMIN_SCOPE);
 }
 
-/** Effective participant tools: the explicit list, or every default plus any additions. */
 export function participantTools(definition: RoleDefinition): readonly string[] {
   const { invitedTools, invitedAlsoAllow } = definition.sessions;
   return invitedTools ?? [...new Set([...DEFAULT_PARTICIPANT_TOOLS, ...(invitedAlsoAllow ?? [])])];
 }
 
-/** Session access where an invitation ceiling applies: everywhere for invited, member sessions otherwise. */
 export function acceptsInvitations(others: SessionsOthers): boolean {
   return others === "invited" || others === "view" || others === "suggest";
 }
 
-/** Drops fields the Gateway would reject for the chosen session access. */
 export function normalizeRoleDefinition(definition: RoleDefinition): RoleDefinition {
   const sessions = { ...definition.sessions };
   if (!acceptsInvitations(sessions.others)) {
@@ -99,7 +94,6 @@ export function normalizeRoleDefinition(definition: RoleDefinition): RoleDefinit
 
 export type RoleIssue = "noAgents" | "noScopes";
 
-/** Problems that would leave people with the role unable to connect or work. */
 export function roleIssues(definition: RoleDefinition): RoleIssue[] {
   const issues: RoleIssue[] = [];
   if (Array.isArray(definition.agents) && definition.agents.length === 0) {
@@ -135,7 +129,6 @@ export function sameDefinition(
   return stable(a) === stable(b);
 }
 
-/** A merge patch only removes keys it names as null. */
 function withRemovals(before: Record<string, unknown>, after: Record<string, unknown>) {
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(after)) {
@@ -164,10 +157,6 @@ function definitionPath(name: string) {
   return "gateway.roles.definitions." + name;
 }
 
-/**
- * Saves an edited role. The editor's loaded definition must still match the base config, so a
- * concurrent change is reported instead of overwritten.
- */
 export function buildRoleEdit(
   base: Readonly<Record<string, unknown>>,
   name: string,
@@ -187,7 +176,6 @@ export function buildRoleEdit(
   }
   return {
     patch: { gateway: { roles: { definitions: { [name]: withRemovals(current, definition) } } } },
-    // Arrays that shrink, turn into "*" or disappear all count as intentional replacements.
     replacePaths: [
       ...new Set([
         ...arrayPaths(definitionPath(name), current),
@@ -218,7 +206,6 @@ export function buildRoleCreate(
   };
 }
 
-/** Removes a role and points its GitHub mappings at the replacement in the same write. */
 export function buildRoleDelete(
   base: Readonly<Record<string, unknown>>,
   name: string,
@@ -281,10 +268,6 @@ const PRESETS: Record<RolePreset, RoleDefinition> = {
   blank: { sessions: { others: "none" }, agents: "*", scopes: ["operator.sessions.read"] },
 };
 
-/**
- * The role administrators keep when roles turn on for everyone: an existing admin role
- * (preferring one named "admin"), or the first free built-in name to create one under.
- */
 export function planAdminRole(
   catalog: Pick<RoleCatalog, "roles">,
 ): { name: string; create: boolean } | null {
@@ -303,7 +286,6 @@ export function presetDefinition(preset: RolePreset): RoleDefinition {
   return structuredClone(PRESETS[preset]);
 }
 
-/** Profiles grouped by the role they currently resolve to. */
 export function profilesByRole<T extends { effectiveRole?: string }>(profiles: readonly T[]) {
   const grouped = new Map<string, T[]>();
   for (const profile of profiles) {

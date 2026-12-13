@@ -121,7 +121,11 @@ extension OpenClawChatViewModel {
             ChatPayloadDecoding.trimmedNonEmptyString(card.record.questions.first?.question) ??
                 ChatPayloadDecoding.trimmedNonEmptyString(card.record.message)
         }
-        let reply = self.messages.last { $0.role == "assistant" }
+        let messages = self.messages
+        if self.cachedLiveReply == nil {
+            let reply = messages.last { $0.role == "assistant" }
+            self.cachedLiveReply = (reply?.id, reply.flatMap(Self.liveTurnReplyText))
+        }
         return OpenClawChatLiveTurn(
             sessionKey: self.sessionKey,
             sessionTitle: self.currentSessionEntry().map(ChatSessionSidebarModel.displayName(for:)),
@@ -134,8 +138,8 @@ extension OpenClawChatViewModel {
             questionOptions: card.map { Self.liveTurnOptions($0.record) } ?? [],
             workingSubagents: self.activityChildren.rows.values.count { !ChatActivityChild.state(of: $0).isFinished },
             errorText: ChatPayloadDecoding.trimmedNonEmptyString(self.errorText),
-            lastReply: reply.flatMap(Self.liveTurnReplyText),
-            lastReplyID: reply?.id)
+            lastReply: self.cachedLiveReply?.text,
+            lastReplyID: self.cachedLiveReply?.id)
     }
 
     /// The visible answer, without reasoning or markup, flattened to one paragraph.

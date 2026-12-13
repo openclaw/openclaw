@@ -256,7 +256,6 @@ describe("browser default executable detection", () => {
     );
     vi.mocked(fs.existsSync).mockImplementation((p) => {
       const value = String(p);
-      // A failed default-browser lookup would choose Chrome, not Edge.
       return (
         value.includes(launchServicesPlist) ||
         value === edgeExecutablePath ||

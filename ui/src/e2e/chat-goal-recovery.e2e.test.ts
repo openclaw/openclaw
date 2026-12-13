@@ -171,7 +171,6 @@ suite.define(() => {
       const request = await gateway.waitForRequest(method);
       expect(request.params).toMatchObject({ action: "edit", objective: corrected });
       const committed = { ...goal, objective: corrected, updatedAt: now + 1 };
-      // The real Gateway commits before ACK; later reads must see the same Goal.
       await gateway.setSessionsListResponse({
         sessions: [{ ...(await gateway.getSessionRow("agent:main:main")), goal: committed }],
       });
@@ -182,7 +181,6 @@ suite.define(() => {
       });
       await expect.poll(() => save.count()).toBe(0);
       await page.clock.install();
-      // Release the Goal refresh after the ACK to exercise the losing read order.
       const lists = await gateway.deferNext("sessions.list");
       await gateway.emitGatewayEvent("sessions.changed", {
         sessionKey: "agent:main:main",

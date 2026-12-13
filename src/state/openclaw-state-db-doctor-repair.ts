@@ -20,7 +20,6 @@ function resolveDoctorRepairTarget(options: DoctorRepairOptions, scope: DoctorRe
     return undefined;
   }
   if (scope === "readability") {
-    // A writer close may checkpoint WAL and invalidate a recorded corruption refusal.
     openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(pathname, env);
   }
   return { pathname, env };

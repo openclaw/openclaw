@@ -147,7 +147,6 @@ export async function prepareSessionColdRestoreInWorker(
     throw new Error("Cold transcript changed before restoration");
   }
   const archive = opened.value;
-  // Verify immutable files before any writes; each bounded unit decodes before admission.
   const verify = withOpenClawAgentDatabaseReadOnly(
     (database) =>
       runSqliteReadSnapshotSync(
@@ -175,8 +174,6 @@ export async function prepareSessionColdRestoreInWorker(
     }
     try {
       const database = retained.database.db;
-      // Current archives keep their complete identity and active projections. Legacy
-      // archives, and interrupted legacy replays, still rebuild them from the archive.
       const retainedProjection =
         executeSqliteQueryTakeFirstSync(
           database,
@@ -225,7 +222,6 @@ export async function prepareSessionColdRestoreInWorker(
   };
 }
 
-/** Recheck the marker before each bounded unit so a restore cancels remaining cleanup. */
 export function sweepSessionColdInTransaction(
   database: OpenClawAgentDatabase,
   input: { sessionId: string; afterSeq?: number; maxRows: number },
@@ -280,12 +276,16 @@ export function sweepSessionColdInTransaction(
 
 type ColdBatch = Extract<SessionColdMutationPlan, { kind: "cold-batch" }>;
 
-function readColdBatchProtection(database: Pick<OpenClawAgentDatabase, "db">, plan: ColdBatch) {
+function readColdBatchProtection(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  plan: ColdBatch,
+  assertCurrent?: () => void,
+) {
   const sessionIds = [
     ...plan.prepared.map((item) => item.plan.sessionId),
     ...plan.externalizations.map((item) => item.archive.session_id),
   ];
-  const protectionKeys = readSessionAdmissionProtectionKeys(database, sessionIds);
+  const protectionKeys = readSessionAdmissionProtectionKeys(database, sessionIds, assertCurrent);
   if ([...protectionKeys].some((key) => !plan.protectionKeys.includes(key))) {
     throw new Error("Transcript ownership changed; cold archival was canceled");
   }
@@ -295,15 +295,17 @@ function readColdBatchProtection(database: Pick<OpenClawAgentDatabase, "db">, pl
         plan.beforeMs,
         new Set(plan.liveSessionKeys),
         sessionIds,
+        assertCurrent,
       )
     : new Set<string>();
 }
 
-export function prepareColdBatchCommit(plan: ColdBatch) {
+export function prepareColdBatchCommit(plan: ColdBatch, assertCurrent?: () => void) {
   const revisions = new Map<string, string>();
   const { path } = plan.databaseOptions;
   for (const { archive, chunks } of [...plan.prepared, ...plan.externalizations]) {
     for (const file of chunks.length ? chunks : [archive]) {
+      assertCurrent?.();
       const filename = resolveSessionColdArchivePath(path, file.archive_name);
       revisions.set(filename, sessionColdFileRevision(filename));
       verifyPublishedSessionColdArchive(path, file);
@@ -315,7 +317,9 @@ export function prepareColdBatchCommit(plan: ColdBatch) {
       ? undefined
       : withOpenClawAgentDatabaseReadOnly(
           (database) =>
-            runSqliteReadSnapshotSync(database.db, () => readColdBatchProtection(database, plan)),
+            runSqliteReadSnapshotSync(database.db, () =>
+              readColdBatchProtection(database, plan, assertCurrent),
+            ),
           plan.databaseOptions,
         );
   return (database: OpenClawAgentDatabase) => {
@@ -324,7 +328,7 @@ export function prepareColdBatchCommit(plan: ColdBatch) {
       token !== undefined &&
       token === readSqliteDatabaseWriteTokenForPath(database.path)
         ? opened.value
-        : readColdBatchProtection(database, plan);
+        : readColdBatchProtection(database, plan, assertCurrent);
     for (const [filename, revision] of revisions) {
       if (sessionColdFileRevision(filename) !== revision) {
         throw new Error("Cold archive changed before publication; its SQLite copy was retained");
@@ -344,7 +348,9 @@ export function mutateSessionColdTranscriptInWorker(
   sourceGuard?: ReturnType<typeof prepareSessionColdSourceGuard>,
   preparedDetach?: PreparedColdDetachment,
   batch = plan.kind === "cold-batch" ? prepareColdBatchCommit(plan) : undefined,
+  assertCurrent?: () => void,
 ): SessionColdMutationResult {
+  assertCurrent?.();
   const startedAt = performance.now();
   const completed = runOpenClawAgentWriteTransaction(
     (database) => {
@@ -367,6 +373,7 @@ export function mutateSessionColdTranscriptInWorker(
             plan.candidate,
             preparedDetach,
             () => onCommit(database),
+            assertCurrent,
           ),
         );
         return result;
@@ -385,6 +392,7 @@ export function mutateSessionColdTranscriptInWorker(
         }
         const protectedIds = batch(database);
         for (const prepared of plan.prepared) {
+          assertCurrent?.();
           const { sessionId, snapshot } = prepared.plan;
           const fresh = readSessionStateDeleteSnapshot(database.db, sessionId);
           if (
@@ -403,6 +411,7 @@ export function mutateSessionColdTranscriptInWorker(
               db.insertInto("session_transcript_cold_archives").values(prepared.archive),
             );
             for (const chunk of prepared.chunks) {
+              assertCurrent?.();
               executeSqliteQuerySync(
                 database.db,
                 db
@@ -417,6 +426,7 @@ export function mutateSessionColdTranscriptInWorker(
           result.archivedTranscripts++;
         }
         for (const { archive } of plan.externalizations) {
+          assertCurrent?.();
           const current = readSessionColdTranscript(database.db, archive.session_id);
           if (
             !current ||
@@ -504,7 +514,6 @@ export function mutateSessionColdTranscriptInWorker(
               { maxRows: 256 },
             );
           } else if (restore.phase === "rows") {
-            // Retained navigation stays complete while the cold marker owns all reads.
             writeSessionColdRecordsInTransaction(database, session_id, restore.records, "restore");
           } else {
             retainSessionColdFilesForReset(database, current);
@@ -519,7 +528,6 @@ export function mutateSessionColdTranscriptInWorker(
         });
         if (!result.restored) {
           result.restorePending = true;
-          // Provisional batches stay cold; the commit grant belongs to final publication.
           return result;
         }
         result.sessionKey = executeSqliteQueryTakeFirstSync(

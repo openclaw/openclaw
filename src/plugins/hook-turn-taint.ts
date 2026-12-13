@@ -10,7 +10,6 @@ const turnTaintHooks = new Set<PluginHookName>([
   "after_compaction",
 ]);
 
-/** Project the runtime snapshot at delivery, not onto unrelated users of the same context. */
 export function projectHookTurnTaint<T extends object>(name: PluginHookName, ctx: T): T {
   if (turnTaintHooks.has(name)) {
     if ("turnTainted" in ctx && typeof ctx.turnTainted === "boolean") {

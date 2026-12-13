@@ -203,7 +203,6 @@ suite.define(() => {
           runId,
           seq: 1,
           state: "error",
-          // Even a provider name in prose is not a recovery destination.
           errorMessage: "OpenAI sign-in could not be refreshed.",
           errorDetail: { providerRuntimeFailureKind: "auth_refresh", provider },
         });

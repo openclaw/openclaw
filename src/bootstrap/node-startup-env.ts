@@ -8,20 +8,15 @@ export const LINUX_CA_BUNDLE_PATHS = [
   "/etc/ssl/ca-bundle.pem",
 ] as const;
 
-// Earlier releases wrote this into macOS services. Apple no longer updates it, so it
-// still carries roots the macOS trust store distrusts; NODE_USE_SYSTEM_CA replaces it.
 const LEGACY_DARWIN_CA_BUNDLE_PATH = "/etc/ssl/cert.pem";
 
 type EnvMap = Record<string, string | undefined>;
 
-// Startup TLS environment defaults for child Node processes. macOS needs
-// explicit system-CA env in launch-style contexts; Linux uses version-manager heuristics.
 type NodeStartupTlsEnvironment = {
   NODE_EXTRA_CA_CERTS?: string;
   NODE_USE_SYSTEM_CA?: string;
 };
 
-/** Resolves NODE_* TLS env values without overwriting user-provided settings. */
 export function resolveNodeStartupTlsEnvironment(
   params: {
     env?: EnvMap;
@@ -41,7 +36,6 @@ export function resolveNodeStartupTlsEnvironment(
   if (nodeExtraCaCerts === undefined) {
     if (platform === "linux") {
       const execPath = params.execPath ?? process.execPath;
-      // Version-manager Node may not inherit system CAs; supply NODE_EXTRA_CA_CERTS.
       const isVersionManagerRuntime =
         Boolean(env.NVM_DIR?.trim()) || matchesVersionManagerPath(execPath, "linux-ca");
       if (isVersionManagerRuntime) {

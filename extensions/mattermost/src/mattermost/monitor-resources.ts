@@ -37,7 +37,6 @@ export function formatMattermostPendingMediaText(params: {
 
 function sanitizeOptionalAttachmentName(fileName: string): string {
   const sanitized = sanitizeUntrustedFileName(fileName, "_");
-  // Distinguish an unusable name from a real filename matching the fallback.
   if (sanitized === "_" && sanitizeUntrustedFileName(fileName, "-") === "-") {
     return "";
   }
@@ -72,10 +71,8 @@ export function formatMattermostInboundMediaText(params: {
 
 const CHANNEL_CACHE_TTL_MS = 5 * 60_000;
 const USER_CACHE_TTL_MS = 10 * 60_000;
-// Reaction side paths read a post's thread root; posts are immutable except for edits.
 const POST_CACHE_TTL_MS = 5 * 60_000;
 const MONITOR_RESOURCE_CACHE_MAX_ENTRIES = 1000;
-// Match Telegram/Tlon inbound media: header wait is independent of body idle.
 const MATTERMOST_MEDIA_RESPONSE_HEADER_TIMEOUT_MS = 120_000;
 const MATTERMOST_MEDIA_READ_IDLE_TIMEOUT_MS = 30_000;
 
@@ -106,7 +103,6 @@ export function createMattermostMonitorResources(params: {
     ttlMs: number,
     fetchValue: (id: string) => Promise<T>,
   ): (id: string) => Promise<T | null> {
-    // Cache only resolved resources: failures must not hide a channel or sender for a TTL.
     const cache = new Map<string, { value: T; expiresAt: number }>();
     return async (id) => {
       const now = Date.now();
@@ -142,8 +138,6 @@ export function createMattermostMonitorResources(params: {
         downloadUrl = buildMattermostApiUrl(client.baseUrl, `/files/${fileId}`);
       } catch (err) {
         logger.debug?.(`mattermost: failed to resolve file ${fileId}: ${String(err)}`);
-        // Keep the fact list aligned one-per-native-file so a rejected ID cannot
-        // shift later attachments' payload positions; no download is attempted.
         out.push({ kind: "unknown" });
         continue;
       }
@@ -158,8 +152,6 @@ export function createMattermostMonitorResources(params: {
           filePathHint: fileId,
           maxBytes: mediaMaxBytes,
           ssrfPolicy: { allowedHostnames: [new URL(client.baseUrl).hostname] },
-          // Without these, a Mattermost host that never returns headers can stall
-          // inbound preprocessing indefinitely (idle timeout never starts).
           responseHeaderTimeoutMs: MATTERMOST_MEDIA_RESPONSE_HEADER_TIMEOUT_MS,
           readIdleTimeoutMs: MATTERMOST_MEDIA_READ_IDLE_TIMEOUT_MS,
         });
@@ -203,7 +195,6 @@ export function createMattermostMonitorResources(params: {
     fetchMattermostUser(client, userId),
   );
   const resolvePostInfo = createCachedLookup("post", POST_CACHE_TTL_MS, async (postId) => {
-    // A different id cannot be trusted for thread placement.
     const info = MattermostPostSchema.parse(
       await client.request<unknown>(`/posts/${encodeURIComponent(postId)}`),
     );

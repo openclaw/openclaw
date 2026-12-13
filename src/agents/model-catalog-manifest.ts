@@ -28,7 +28,6 @@ export function resolveEligibleManifestCatalogPlugins(
   );
 }
 
-/** Read names from the admitted provider's catalog, without building the full catalog. */
 export function findSnapshotModelDisplayName(
   snapshot: PluginMetadataSnapshot,
   config: OpenClawConfig,
@@ -58,11 +57,6 @@ export function findSnapshotModelDisplayName(
   return row && row.name !== row.id ? row.name : undefined;
 }
 
-/**
- * Manifest rows that declare existence for the caller's admitted providers. A runtime or
- * refreshable provider's models come only from its account listing; its manifest and hosted
- * rows describe those models, never list them.
- */
 export function loadManifestModelProviderConfigs(params: {
   config: OpenClawConfig;
   metadataSnapshot: PluginMetadataSnapshot;
@@ -85,7 +79,6 @@ export function loadManifestModelProviderConfigs(params: {
   );
   const rowsByProvider = new Map<string, NormalizedModelCatalogRow[]>();
   for (const row of rows) {
-    // Typed-only declarations have no conversational Model defaults or registry entry.
     if (row.inference?.chat === false || listedProviders.has(row.provider)) {
       continue;
     }

@@ -75,7 +75,6 @@ describe("managed OpenCode conversation headers at fetch egress", () => {
         plugin: {
           ...initialHost.plugin,
           resolveProviderStream: () => (model, context, options) => {
-            // The plugin boundary must receive identity before any SDK adapter can add it.
             if (!model.headers?.["X-OpenCode-Session"]) {
               expect(options?.headers?.["x-opencode-session"]).toBe("conversation-a");
             }

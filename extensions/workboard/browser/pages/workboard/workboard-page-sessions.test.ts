@@ -207,8 +207,6 @@ it("renders the people facet, rereads the selected view and restores it only for
     expect(peoplePicker(other).value).toBe("everyone");
     other.dispose();
   }
-  // A reconnect within one mount may belong to another viewer: the scope is reloaded,
-  // the stale selection is not carried over, and the previous scope keeps its own choice.
   const reconnecting = sessionsPage();
   await reconnecting.connect();
   expect(peoplePicker(reconnecting).value).toBe("profile:ada");
@@ -663,7 +661,6 @@ it("keeps the tile visible until a scoped read supplies a new fallback column", 
   ).dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
   await vi.advanceTimersByTimeAsync(0);
   expect(column()).toBe("done");
-  // The saved destination was replaced before the Gateway projected this acknowledgment.
   moved.resolve({
     ...accepted,
     sessions: [],

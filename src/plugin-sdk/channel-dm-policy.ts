@@ -51,7 +51,6 @@ type CreateChannelDmPolicyParams<TConfig extends DmPolicyAccountConfig> = {
   promptAllowFrom: NonNullable<ChannelSetupDmPolicy["promptAllowFrom"]>;
 };
 
-/** Build an account-aware DM policy descriptor for channel setup flows. */
 export function createChannelDmPolicy<TConfig extends DmPolicyAccountConfig>(
   params: CreateChannelDmPolicyParams<TConfig>,
 ): ChannelSetupDmPolicy & {

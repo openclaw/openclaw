@@ -92,7 +92,6 @@ afterEach(async () => {
   await fixture.cleanup();
 });
 
-// Columns: mode, config, native search, session search, managed search, explicit tools.
 it.each<[string, OpenClawConfig, boolean, boolean, boolean, string[]?]>([
   ["automatic", {}, false, true, true],
   ["local automatic", {}, true, true, true, ["exec", "web_search", "message"]],

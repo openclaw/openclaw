@@ -95,7 +95,6 @@ it("captures inherited tool policy once and keeps both sides independently mutab
     inheritedToolAllow: ["read", "write"],
     inheritedToolDeny: ["exec"],
   };
-  // Array spreads iterate; the snapshot's structured clone already copies these arrays.
   using allowCopies = vi.spyOn(entry.inheritedToolAllow!, Symbol.iterator);
   using denyCopies = vi.spyOn(entry.inheritedToolDeny!, Symbol.iterator);
   const retained = projectSessionSharingEntry(entry);

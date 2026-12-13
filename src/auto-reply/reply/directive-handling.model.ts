@@ -69,7 +69,6 @@ export async function maybeHandleModelDirectiveInfo(params: {
   agentDir: string;
   activeAgentId: string;
   provider: string;
-  /** Undefined when nothing configured or selected a model. */
   model: string | undefined;
   defaultProvider: string;
   defaultModel: string | undefined;

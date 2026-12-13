@@ -76,7 +76,6 @@ export type CodexComputerUseSetupParams = {
   config?: Parameters<typeof requestCodexAppServerClientJson>[0]["config"];
   agentDir?: string;
   overrides?: Partial<CodexComputerUseConfig>;
-  /** Caller-owned injection seam for tests; production mutation safety requires `client`. */
   request?: CodexComputerUseRequest;
   client?: CodexAppServerClient;
   timeoutMs?: number;
@@ -131,8 +130,6 @@ const COMPUTER_USE_MARKETPLACE_NAME_PRIORITY = [
   "openai-curated-remote",
   "local",
 ];
-// Remote installs never appear in config/read; Codex's remote marketplace names
-// (codex-rs/core-plugins/src/remote.rs:100-107 at rust-v0.174.0).
 const REMOTE_MARKETPLACE_NAMES = [
   "openai-curated-remote",
   "created-by-me-remote",
@@ -141,7 +138,6 @@ const REMOTE_MARKETPLACE_NAMES = [
   "workspace-shared-with-me-private",
   "workspace-shared-with-me-unlisted",
 ];
-/** Reads Computer Use readiness without installing or mutating app-server state. */
 export async function readCodexComputerUseStatus(
   params: CodexComputerUseSetupParams = {},
 ): Promise<CodexComputerUseStatus> {
@@ -165,10 +161,6 @@ export async function readCodexComputerUseStatus(
   }
 }
 
-/**
- * Ensures installation and MCP exposure before a turn, optionally installing when
- * config allows safe auto-install. Only strict startup waits for a live probe.
- */
 export async function ensureCodexComputerUse(
   params: CodexComputerUseSetupParams = {},
 ): Promise<CodexComputerUseStatus> {
@@ -200,18 +192,9 @@ export async function ensureCodexComputerUse(
   return status;
 }
 
-/**
- * Thread config for a run whose tool policy denies `computer`: every installed
- * Computer Use plugin (configured, legacy and unified, from any marketplace) is
- * disabled. Sibling plugins that share an MCP server name, such as chrome-internal's
- * node_repl, stay active because Codex registers servers only for active plugins.
- * Codex applies `plugins.<id>.enabled` to remote installs too, but those come from
- * its remote snapshot rather than config, so known marketplaces are always listed.
- */
 export async function buildCodexComputerUseDeniedThreadConfig(
   params: Pick<CodexComputerUseSetupParams, "pluginConfig" | "timeoutMs" | "signal"> & {
     client: CodexConfigReadClient;
-    /** The thread's execution cwd, so project config layers are included. */
     cwd: string;
   },
 ): Promise<JsonObject> {
@@ -226,15 +209,12 @@ export async function buildCodexComputerUseDeniedThreadConfig(
     ...REMOTE_MARKETPLACE_NAMES,
     ...(config.marketplaceName ? [config.marketplaceName] : []),
   ]);
-  // config/read at the thread cwd adds installs from custom marketplaces, including
-  // plugins a project `.codex/config.toml` enables, that no fixed name covers.
   const read = await readCodexEffectiveConfig(params.client, params.cwd, {
     timeoutMs: params.timeoutMs,
     signal: params.signal,
   });
   const installed = isJsonObject(read.config.plugins) ? Object.keys(read.config.plugins) : [];
   const pluginIds = new Set([
-    // Known marketplaces also cover an install that lands after this read.
     ...[...names].flatMap((name) =>
       [...marketplaces].map((marketplace) => `${name}@${marketplace}`),
     ),
@@ -273,7 +253,6 @@ async function inspectCodexComputerUse(
     managedCommandOrder: "desktop-first",
   });
   const operationTimeoutMs = params.timeoutMs ?? resolvedRuntime.requestTimeoutMs;
-  // Match the client's monotonic clock so wall-clock changes cannot distort the budget.
   const deadline = operationTimeoutMs > 0 ? performance.now() + operationTimeoutMs : undefined;
   const remainingTimeoutMs = () =>
     deadline === undefined ? operationTimeoutMs : Math.max(1, deadline - performance.now());
@@ -312,7 +291,6 @@ async function inspectCodexComputerUse(
               requestParams?: unknown,
               options?: { timeoutMs?: number; signal?: AbortSignal },
             ) => {
-              // Cleanup keeps its own deadline after the operation expires or is aborted.
               const scopedOptions =
                 method === "thread/unsubscribe"
                   ? {
@@ -455,7 +433,6 @@ async function inspectCodexComputerUseWithoutFence(
   ): Promise<PluginInspection> {
     let plugin = await readComputerUsePlugin(request, source, computerUseConfig.pluginName);
     if (nativeDisableStatus) {
-      // Discovery and plugin inspection can await external work after the initial policy read.
       const nativeConfig = await request<CodexConfigReadResponse>("config/read", {
         includeLayers: false,
       });
@@ -532,12 +509,9 @@ async function inspectCodexComputerUseWithoutFence(
       reason: "ready",
       message: "Computer Use is ready.",
     });
-    // Non-strict turns need installation and exposure, not a desktop round trip.
-    // Explicit diagnostics and the client-owned health monitor still probe live use.
     if (!runLiveTest) {
       return status;
     }
-    // The readiness thread reacquires this fence before loading native config.
     const { liveTest, repair } = await runCodexComputerUseLiveTest({
       request,
       client,
@@ -751,8 +725,6 @@ async function migrateLegacyBundledMarketplaceSource(params: {
     return;
   }
 
-  // Codex hides a reserved marketplace whose old direct source violates its
-  // managed-root policy. Remove only sources OpenClaw previously provisioned.
   const configuredSource = path.resolve(bundled.source);
   if (configuredSource === path.resolve(params.bundledMarketplacePath)) {
     return;
@@ -787,7 +759,6 @@ async function listComputerUseMarketplaceCandidates(
     }
     const remotePluginId = plugin.remotePluginId?.trim();
     if (!remotePluginId) {
-      // Remote plugin/read and plugin/install reject the human-readable slug.
       return [];
     }
     return [
@@ -805,7 +776,6 @@ async function codexNativePluginsDisabled(request: CodexComputerUseRequest): Pro
     "experimentalFeature/list",
     {},
   );
-  // Codex returns the full catalog when limit is omitted; absent plugins remains unknown so polling continues.
   return response.data.find(({ name }) => name === "plugins")?.enabled === false;
 }
 

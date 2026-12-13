@@ -20,15 +20,12 @@ import { retryTransientMemoryRead } from "./read-retry.js";
 import { currentMemoryReadObserver } from "./read-source.js";
 import type { MemoryExtraPath } from "./types.js";
 
-// Secure markdown memory-file reader for workspace and configured extra paths.
-
 function memoryPathNotAllowed(): Error {
   return Object.assign(new Error("path is not an allowed Markdown memory file"), {
     code: "MEMORY_PATH_NOT_ALLOWED",
   });
 }
 
-/** Read a validated memory markdown file from workspace or configured extra paths. */
 export async function readMemoryFile(params: {
   workspaceDir: string;
   extraPaths?: MemoryExtraPath[];
@@ -61,7 +58,6 @@ export async function readMemoryFile(params: {
         try {
           return await filesystem.read(`./${path.relative(directory, absPath)}`);
         } catch (err) {
-          // Keep native I/O errors visible to memory callers and the retry predicate.
           if (
             err instanceof Error &&
             "code" in err &&
@@ -81,7 +77,6 @@ export async function readMemoryFile(params: {
       if (code === "not-file") {
         throw new Error("path must be a regular file", { cause: err });
       }
-      // Missing leaves return not_found; non-directory extra-path parents are not authorized.
       if (code !== "ENOTDIR" && (isFileMissingError(err) || code === "path-mismatch")) {
         return notFound();
       }
@@ -154,7 +149,6 @@ export async function readMemoryFile(params: {
           code !== "symlink" &&
           code !== "outside-workspace"
         ) {
-          // Another configured root may still authorize this file.
           additionalPathError ??= err;
         }
       }
@@ -163,7 +157,6 @@ export async function readMemoryFile(params: {
   throw additionalPathError ?? memoryPathNotAllowed();
 }
 
-/** Resolve agent memory config and read one memory file for that agent. */
 export async function readAgentMemoryFile(params: {
   cfg: OpenClawConfig;
   agentId: string;

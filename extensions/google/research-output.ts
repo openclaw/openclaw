@@ -1,6 +1,5 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-/** Match the provider's final contiguous text-output run, excluding earlier drafts. */
 export function finalResearchOutput(steps: unknown[]): Record<string, unknown>[] {
   const selected: Record<string, unknown>[] = [];
   let collecting = false;

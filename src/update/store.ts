@@ -36,7 +36,6 @@ export type Trial = {
     buildId?: string;
     reason?: string;
     stderrTail?: string;
-    /** Launcher-measured monotonic ms from the old Gateway's exit to the new one's ready. */
     downtimeMs?: number;
     at: number;
   };
@@ -48,7 +47,6 @@ export type UpdateLock = {
   pid: number;
   startedAt: number;
   deadlineMs: number;
-  /** Absent for older writers; null means this writer could not observe its birth identity. */
   starttime?: number | null;
 };
 
@@ -56,7 +54,6 @@ export function resolvePrefix(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(resolveStateDir(env), "git-install");
 }
 
-/** A published release or trial keeps the resident owner, including before first activation. */
 export async function hasReleaseUpdateOwner(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
@@ -172,8 +169,6 @@ export async function createTrialPending(
 }
 
 function ownerDead(lock: Record<string, unknown>): boolean {
-  // v2026.12.1-beta.2 wrote no birth identity. Preserve those locks' existing expiry
-  // until retired; new writers include starttime even when identity is unknown.
   return (
     isLockOwnerDefinitelyStale({ payload: lock }) ||
     (lock.starttime === undefined &&
@@ -228,8 +223,6 @@ async function takeUpdateLock(
       : null;
   };
   try {
-    // Birth identity protects live owners; the provider serializes reclamation
-    // and binds release to this acquisition, preserving any successor.
     const held = await acquireFileLock(file, {
       managerKey: "openclaw.update.prepare",
       lockPath: file,
@@ -239,13 +232,11 @@ async function takeUpdateLock(
       shouldReclaim: ({ payload }) => Boolean(reclaimableLock(payload)),
       shouldRemoveStaleLock: ({ payload }) => {
         const incumbent = reclaimableLock(payload);
-        // Capture under the reclaim guard; an earlier snapshot can miss an exiting owner.
         if (incumbent && typeof incumbent.runId === "string") {
           reclaimedRunId = incumbent.runId;
         }
         return Boolean(incumbent);
       },
-      // Gateway readiness must still find an interrupted preparer's run after exit.
       retainOnExit: true,
     });
     return { acquired: true, lock, release: () => held.release(), reclaimedRunId };
@@ -260,12 +251,10 @@ async function takeUpdateLock(
   }
 }
 
-/** A stale readiness observation may retire only that dead owner, never its successor. */
 export async function retireDeadUpdateLock(
   { runId, pid, startedAt, deadlineMs, starttime }: UpdateLock,
   prefix = resolvePrefix(),
 ) {
-  // Observations also carry a derived dead flag; compare only canonical custody metadata.
   const expected = { runId, pid, startedAt, deadlineMs, starttime };
   const held = await takeUpdateLock({ runId, deadlineMs: 0 }, prefix, expected);
   if (held.acquired) {

@@ -92,7 +92,6 @@ export function commitUserBackgroundInDatabase(
   input: UserBackgroundWriteInput,
 ): UsersBackgroundResult {
   const { profileId, expected, image } = input;
-  // An in-flight upload must never be redirected into a newly linked profile.
   if (resolveProfile(db, profileId) !== profileId) {
     return { status: "conflict" };
   }
@@ -107,8 +106,6 @@ export function commitUserBackgroundInDatabase(
           { kind: "custom", assetId },
           current.asset ? (current.preference ?? undefined) : undefined,
         ),
-        // A first upload keeps its conservative placement defaults, but must
-        // not discard the presentation the person just selected in Appearance.
         ...(current.preference?.presentation
           ? { presentation: current.preference.presentation }
           : {}),
@@ -130,7 +127,6 @@ export function commitUserBackgroundInDatabase(
   }
   const result = writeUserPreferences(db, profileId, prepared.value);
   if (!result.ok) {
-    // Roll back the asset too, including a quota failure after first upload.
     throw new Error(`Failed to save background preference: ${result.error.code}`);
   }
   return {

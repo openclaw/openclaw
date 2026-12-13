@@ -17,7 +17,6 @@ type Flow = {
   delivered?: (chunk: Buffer, atMs: number) => void;
 };
 
-/** One shared direction; propagation overlaps later packet transmission. */
 export function createControlUiWireLink({
   megabitsPerSecond = 10,
   latencyMs = 50,
@@ -48,7 +47,6 @@ export function createControlUiWireLink({
     if (closed || delivering !== undefined || deliveries.length === 0) {
       return;
     }
-    // Nearby per-packet timers can wake out of order and corrupt the TCP stream.
     delivering = setTimeout(
       () => {
         delivering = undefined;
@@ -168,7 +166,6 @@ export function createControlUiWireLink({
         dispose(true);
       }
       function targetClose() {
-        // A normally closed upstream can leave delayed response bytes in the reverse link.
         dispose(!flow.ended && !target.writableFinished);
       }
       function data(chunk: Buffer) {

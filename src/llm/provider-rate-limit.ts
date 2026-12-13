@@ -39,25 +39,21 @@ type Waiter = WaitOptions & {
 };
 
 type Gate = {
-  // Gate deadlines stay monotonic; status boundaries project them to epoch timestamps.
   keys: Set<string>;
   retryAt: number;
   nextAt: number;
   expiresAt: number;
   queue: Waiter[];
   timer?: ReturnType<typeof setTimeout>;
-  // Unknown scope permits one check in flight; known shared scope never does.
   probe?: "checking" | "superseded" | "shared";
 };
 
 type TargetedProbe = {
   matchesBearer: (sent: string) => boolean;
-  // One reservation per check, including nested transports and redirects.
   admission?: "waiting" | { scope: string } | "sent" | "closed";
   observed?: { key: string; gate: Gate };
 };
 
-// Source and built SDK consumers can coexist in one process.
 const state = resolveGlobalSingleton(Symbol.for("openclaw.providerRateLimit"), () => ({
   gates: new Map<string, Gate>(),
   waiterOrder: 0,
@@ -68,8 +64,6 @@ const admissionContext = new AsyncContext<{ pendingUntil?: number; probe?: Targe
   Symbol.for("openclaw.providerRateLimit.retryDeadline"),
 );
 
-// Direct provider calls do not necessarily have an embedded diagnostic context.
-// Retain just their numeric ceiling, never the stream options (key, signal, callbacks).
 const admittedSendLimit = new AsyncContext<number>(
   Symbol.for("openclaw.providerRateLimit.sendLimit"),
 );
@@ -93,7 +87,6 @@ function hasActiveQueue(gate: Gate): boolean {
   return gate.queue.length > 0 || gate.nextAt > monotonicNow();
 }
 
-/** Run one pinned completion. The caller resolves only after verifying its target and visible text. */
 export async function withTargetedRateLimitProbe<T>(
   target: Pick<TargetedProbe, "matchesBearer"> & { settle?: () => Promise<void> },
   run: () => Promise<T>,
@@ -128,7 +121,6 @@ export async function withTargetedRateLimitProbe<T>(
   }
 }
 
-/** Bound only the next admission with a monotonic deadline, not useful responses or later tools. */
 export function withProviderRateLimitRetryDeadline<T>(
   deadline: number | undefined,
   run: () => T,
@@ -156,9 +148,7 @@ function retryDeadlineError(waiter: Waiter) {
 function stopWaiting(waiter: Waiter) {
   try {
     waiter.stopWaiting?.();
-  } catch {
-    // Status reporting must not hold provider admission open.
-  }
+  } catch {}
   waiter.stopWaiting = undefined;
 }
 
@@ -176,7 +166,6 @@ function notify(waiter: Waiter) {
   const floorMs = waiter.gate.retryAt - now;
   if (waiter.maxRetryDelayMs > 0 && floorMs > waiter.maxRetryDelayMs) {
     waiter.gate.queue.splice(waiter.gate.queue.indexOf(waiter), 1);
-    // An excessive resend wait must yield the provider response, not an SDK connection error.
     if (waiter.physicalSend) {
       finish(waiter);
       return;
@@ -201,9 +190,7 @@ function notify(waiter: Waiter) {
     waiter.stopWaiting = waiter.onWait?.(
       Date.now() + Math.max(waiter.gate.retryAt, waiter.gate.nextAt) - now,
     );
-  } catch {
-    // Status reporting is best effort; the queue still owns admission.
-  }
+  } catch {}
   if (waiter.done) {
     stopWaiting(waiter);
   }
@@ -227,7 +214,6 @@ function schedule(gate: Gate) {
   const wakeAt = gate.queue.length
     ? Math.min(admissionAt, gate.expiresAt, deadline)
     : gate.expiresAt;
-  // Shared recovery outlives the request that last adjusted its floor.
   gate.timer = runInDetachedAsyncContext(() =>
     setTimeout(
       () => {
@@ -282,7 +268,6 @@ function requestScope(model: Pick<Model, "id" | "provider" | "baseUrl">): string
   return sha256Hex(JSON.stringify([model.provider, model.baseUrl, model.id]));
 }
 
-/** A provider-internal replay or redirect cannot spend the pinned admission twice. */
 export function claimTargetedProbeFetch(
   model: Pick<Model, "id" | "provider" | "baseUrl">,
   headers: HeadersInit | undefined,
@@ -311,7 +296,6 @@ function rateLimitKey(
   organization: string | null | undefined,
   credential: string | null | undefined,
 ) {
-  // Explicit organization selection can put the same credential in different buckets.
   return organization
     ? `${scope}:org:${sha256Hex(organization)}`
     : credential
@@ -335,7 +319,6 @@ function requestIdentity(
   return { scope, key, organization };
 }
 
-/** Known rate limits remain saturated through the gate's recovery window. */
 export function getProviderRateLimitState(
   model: Pick<Model, "id" | "provider" | "baseUrl" | "headers">,
   options?: Pick<SimpleStreamOptions, "apiKey" | "headers">,
@@ -383,14 +366,12 @@ function waitAtGate(gate: Gate, options: WaitOptions): Promise<void> {
   });
 }
 
-/** An internal HTTP replay can outlive admission and a peer can learn a new floor. */
 export function waitForOrdinaryProviderSend(
   model: Pick<Model, "id" | "provider" | "baseUrl">,
   headers: HeadersInit | undefined,
   signal: AbortSignal | undefined,
   timeoutMs: number | undefined,
 ): Promise<void> | undefined {
-  // Targeted checks have their own one-shot physical claim, including redirects.
   if (!gates.size || !headers || admissionContext.getStore()?.probe) {
     return undefined;
   }
@@ -401,7 +382,6 @@ export function waitForOrdinaryProviderSend(
     physical.get("authorization"),
   );
   const gate = key ? gates.get(key) : undefined;
-  // Do not enter pacing a second time after stream admission already released us.
   if (!gate || gate.retryAt <= monotonicNow()) {
     return undefined;
   }
@@ -417,7 +397,6 @@ export function waitForOrdinaryProviderSend(
   });
 }
 
-/** Coordinates known shared rate limits; the caller remains the sole retry owner. */
 export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
   model: Pick<Model, "id" | "provider" | "baseUrl" | "headers">,
   options: T & { [admittedAccount]?: string },
@@ -429,8 +408,6 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
   const admittedOptions = key && !inherited ? { ...options, [admittedAccount]: key } : options;
 
   return {
-    // Delegating transports carry one admission to the physical request. A different
-    // account or model must enter its own gate; unrelated calls do not inherit admission.
     runWithSendLimit<R>(run: (options: T) => R): R {
       const inheritedLimit = inherited ? admittedSendLimit.getStore() : undefined;
       const limit = sendWaitLimit(
@@ -491,7 +468,6 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
         retryDeadline.pendingUntil = undefined;
       }
     },
-    // Observation can outlive consumption; never capture request options or its signal.
     observe: key && !inherited ? observeProviderRateLimit.bind(undefined, scope, key) : undefined,
   };
 }
@@ -504,11 +480,8 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   if (!sharedTpm && !isRateLimitErrorMessage(message.errorMessage ?? "")) {
     return;
   }
-  // Explicit organization limits are not candidates for early checks, even when they
-  // don't qualify for the short-window TPM queue or identify an organization to merge.
   const sharedScope = hasSharedRateLimitEvidence(message.errorMessage);
   const existing = gates.get(key);
-  // Even a new 429 below the ordinary gate threshold contradicts an in-flight check.
   if (existing && sharedScope) {
     existing.probe = "shared";
   } else if (existing?.probe === "checking") {
@@ -543,9 +516,7 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
     gate.probe = "shared";
   }
   gate.retryAt = Math.max(gate.retryAt, monotonicNow() + Math.max(0, delay));
-  // Successful traffic must not perpetuate recovery pacing indefinitely.
   gate.expiresAt = gate.retryAt + 60_000;
-  // A longer floor can remove waiters whose configured delay cap it exceeds.
   for (const waiter of gate.queue.slice()) {
     notify(waiter);
   }

@@ -364,7 +364,6 @@ describe("Windows command execution", () => {
     controller.abort();
     await vi.advanceTimersByTimeAsync(300);
     expect(requireExecaCall(2)[1]).toEqual(["/PID", "1234", "/T", "/F"]);
-    // Graceful taskkill expires while its later-started forced sibling still owns the root.
     await vi.advanceTimersByTimeAsync(5_000 - 300);
     gracefulTaskkill.finish({ signal: "SIGTERM", timedOut: true });
     await vi.advanceTimersByTimeAsync(0);

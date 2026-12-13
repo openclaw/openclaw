@@ -1,20 +1,3 @@
-/**
- * Real flush preparation on synthetic SQLite sessions and a populated workspace.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/memory-flush-admission-measure.ts \
- *   --baseline-file /absolute/path/base-memory-flush-prepare.ts --fixture-root /new/synthetic
- * Set TMPDIR to an isolated scratch directory before launch. Baseline and candidate
- * share dependencies; only the preparation owner changes. Timing and sampled main
- * isolate allocation use separate passes. --archived-mib 35840 seeds 35 GiB of
- * real archived transcript text. This does not run inference or reproduce a
- * production Gateway's full lane duration; report actual database bytes separately.
- * --seed-only prepares and closes a retained fixture; --reuse-fixture measures it
- * without regenerating data. Fixture owners close before exit; remove the root
- * after all source comparisons finish.
- * --prepared-team-fixture finalizes a synthetic state/ directory completed by
- * session-resource-loader-fixture.mjs --complete-gib, reusing that archive owner.
- * Acceptance: denied candidates prepare zero runs; lower preparation CPU/allocation
- * and wall time, with A/A controls and five alternating A/B samples.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";

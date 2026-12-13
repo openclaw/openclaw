@@ -39,7 +39,6 @@ const knownChoices: SystemAgentSetupDetectResult = {
   authOptions: [authOption("provider-login", "Provider login")],
 };
 
-// Known choices answer at once; the slow local scan finishes only when the test says so.
 function mountDuringSlowDiscovery(
   handlers: Record<string, (params: unknown) => unknown> = {},
   beforeMount?: (context: ReturnType<typeof createFirstRunContext>["context"]) => void,
@@ -308,8 +307,6 @@ describe("Model Setup explicit discovery", () => {
   it("never offers native conversations or selects a manual provider implicitly", async () => {
     const { context, client, request } = createFirstRunContext();
     request.mockResolvedValue({ done: true, status: "cancelled" });
-    // Even when the Gateway would record a fresh catalog preference, connecting AI
-    // leaves that choice to Session sources and lets the Gateway keep it off.
     const { page } = await mountDetection(context, client, {
       configuredModel: "openai/existing",
       setupComplete: true,

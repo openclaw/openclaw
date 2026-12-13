@@ -27,6 +27,7 @@ import { prepareTranscriptEventReadQuery } from "./session-accessor.sqlite-read.
 import { toDatabaseOptions } from "./session-accessor.sqlite-scope-helpers.js";
 import { readTranscriptContextStateInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { iterateSessionColdRecords } from "./session-cold-storage-chunks.js";
+import { createSessionColdPayloadReader } from "./session-cold-storage-payload-read.js";
 import type { SessionCompactionPreparation } from "./session-history-read.types.js";
 import { sessionHistoryCleanupError } from "./session-history-worker-errors.js";
 import {
@@ -49,7 +50,6 @@ import {
 } from "./transcript-payload.js";
 export type { SessionTranscriptHydrationConsumer } from "./session-transcript-hydration-stream.js";
 
-/** Read the compaction owner's session facts inside the transcript's own read snapshot. */
 export function readSessionCompactionPreparation(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db">,
   request: Pick<
@@ -75,7 +75,6 @@ export function readSessionCompactionPreparation(
   return { sessionTarget, entry, runtimeEntry, primaryConversation };
 }
 
-/** One task owns its snapshot through every consumed frame and native cleanup. */
 export async function streamSessionTranscriptHydration(
   request: Extract<SessionHistoryWorkerInput, { kind: "transcript-hydration" }>,
   consume: SessionTranscriptHydrationConsumer,
@@ -86,6 +85,12 @@ export async function streamSessionTranscriptHydration(
     | Omit<SessionTranscriptStreamedBoundedResult, "kind" | "eventCount">
     | { sequences: number[] },
   maxMaterializedBytes?: number,
+  localRecords?: {
+    byteLimit: number;
+    replay?: (
+      read: (sequences: number[], consume: SessionTranscriptHydrationConsumer) => Promise<void>,
+    ) => Promise<void>;
+  },
 ): Promise<Exclude<SessionTranscriptHydrationWorkerResult, { kind: "bounded" }>> {
   return await control.runNativeSection(async () => {
     const opened = openOpenClawAgentDatabaseReadOnly(toDatabaseOptions(request.resolvedScope));
@@ -115,7 +120,6 @@ export async function streamSessionTranscriptHydration(
         beforeEventSeq: fence?.beforeRawSeq,
       });
       if (selected) {
-        // One binding keeps complete compaction windows below the parameter limit.
         source = source.where(
           "seq",
           "in",
@@ -129,7 +133,6 @@ export async function streamSessionTranscriptHydration(
             "Cold transcript preparation requires streamed host hydration",
           );
         }
-        // Some consumers accumulate decoded rows: admit their exact cohort in this snapshot.
         assertSqliteJsonlReadBudget(
           database.db,
           source.select(["event_json", "event_utf8_bytes"]).as("events"),
@@ -139,6 +142,9 @@ export async function streamSessionTranscriptHydration(
       }
       const eventSlice = (offset: number | Expression<number>, length = SLICE_BYTES) =>
         engineTextByteSliceSql(database.db, transcriptEventJsonSql(database.db), offset, length);
+      const localRecordBytes = !isPostgresSqlConnection(database.db)
+        ? localRecords?.byteLimit
+        : undefined;
       const rowQuery = source
         .select((eb) => [
           "seq",
@@ -151,7 +157,9 @@ export async function streamSessionTranscriptHydration(
               ]),
             )
             .then(null)
-            .else(eventSlice(1))
+            .else(
+              eventSlice(1, localRecordBytes === undefined ? SLICE_BYTES : localRecordBytes + 1),
+            )
             .end()
             .as("data"),
         ])
@@ -166,7 +174,6 @@ export async function streamSessionTranscriptHydration(
           parameter((value) => value.seq),
         ),
       );
-      // Compressed records are bounded; identity TEXT must retain native slicing for giant imports.
       const readCompressed = prepareSqliteQueryTakeFirstSync<number, { data: Uint8Array }>(
         database.db,
         (parameter) =>
@@ -176,12 +183,35 @@ export async function streamSessionTranscriptHydration(
             parameter((seq) => seq),
           ),
       );
-      function* readRows(): Generator<{
+      const readRow = localRecords?.replay
+        ? prepareSqliteQueryTakeFirstSync<number, { seq: number; data: Uint8Array | null }>(
+            database.db,
+            (parameter) =>
+              rowQuery.where(
+                "seq",
+                "=",
+                parameter((seq) => seq),
+              ),
+          )
+        : undefined;
+      let readColdReplayPayload: ReturnType<typeof createSessionColdPayloadReader>;
+      function* readRows(replaySequences?: number[]): Generator<{
         seq: number;
         data: Uint8Array | null;
         complete?: Uint8Array;
       }> {
         if (coldArchive) {
+          if (replaySequences) {
+            const readPayload = (readColdReplayPayload ??= expectDefined(
+              createSessionColdPayloadReader(database, request.resolvedScope.sessionId),
+              "replayed cold transcript snapshot",
+            ));
+            for (const seq of replaySequences.toSorted((a, b) => b - a)) {
+              control.throwIfCancelled();
+              yield { seq, data: null, complete: Buffer.from(readPayload(seq), "utf8") };
+            }
+            return;
+          }
           const limit = request.target.maxEventBytes;
           const budget =
             limit !== undefined && Number.isFinite(limit) && limit >= 0
@@ -217,6 +247,12 @@ export async function streamSessionTranscriptHydration(
           }
           return;
         }
+        if (replaySequences && readRow) {
+          for (const seq of replaySequences) {
+            yield expectDefined(readRow(seq), "replayed transcript snapshot row");
+          }
+          return;
+        }
         if (!isPostgresSqlConnection(database.db)) {
           control.throwIfCancelled();
           const afterSeq = selected ? undefined : request.afterSeq;
@@ -226,12 +262,10 @@ export async function streamSessionTranscriptHydration(
           );
           return;
         }
-        // Budget initial slices before loading payloads; tiny events can share a bridge trip.
         const PAGE_BYTES = 4 * 1024 * 1024;
         const ROW_BYTES = 64;
         const METADATA_ROWS = PAGE_BYTES / ROW_BYTES;
         const initialRows = Math.floor(PAGE_BYTES / (SLICE_BYTES + ROW_BYTES));
-        // Short histories stay one trip; this first page fits even if every slice is full.
         const initial = executeSqliteQuerySync(
           database.db,
           (selected || request.afterSeq === undefined
@@ -262,7 +296,6 @@ export async function streamSessionTranscriptHydration(
                   .as("slice_bytes"),
               )
               .orderBy("seq", "asc")
-              // Empty events still cost bookkeeping and must not create an unbounded row array.
               .limit(METADATA_ROWS),
         );
         const readPage = prepareSqliteQuerySync<
@@ -285,7 +318,6 @@ export async function streamSessionTranscriptHydration(
         for (;;) {
           control.throwIfCancelled();
           const metadata = readMetadata(afterSeq).rows;
-          // Retain this bounded lookahead so large events do not repeatedly scan the same tail.
           for (let start = 0; start < metadata.length;) {
             let end = start + 1;
             let bytes = metadata[start]!.slice_bytes + ROW_BYTES;
@@ -307,42 +339,62 @@ export async function streamSessionTranscriptHydration(
           afterSeq = expectDefined(metadata.at(-1), "transcript metadata page").seq;
         }
       }
-      const stream = createSessionTranscriptHydrationStream(encoding, consume, control);
-      for (const row of readRows()) {
-        const initial =
-          row.complete ??
-          row.data ??
-          expectDefined(readCompressed(row.seq), "compressed transcript snapshot row").data;
-        for (let offset = 1; ; offset += SLICE_BYTES) {
-          control.throwIfCancelled();
-          // A shared subarray would clone the entire event or detach later slices on transfer.
-          const owned =
-            row.data === null
-              ? Uint8Array.from(initial.subarray(offset - 1, offset - 1 + SLICE_BYTES))
-              : undefined;
-          const data =
-            owned ??
-            (offset === 1
-              ? initial
-              : expectDefined(readPart({ seq: row.seq, offset }), "transcript snapshot row").data);
-          const endOfEvent = data.byteLength < SLICE_BYTES;
-          const pending = stream.writeFrame(
-            {
-              data,
-              endOfEvent,
-              ...((selected || request.includeEventJson) && endOfEvent ? { seq: row.seq } : {}),
-            },
-            owned?.buffer,
-          );
-          if (pending) {
-            await pending;
+      const emitRows = async (
+        receive: SessionTranscriptHydrationConsumer,
+        sequences?: number[],
+      ) => {
+        const stream = createSessionTranscriptHydrationStream(encoding, receive, control);
+        for (const row of readRows(sequences)) {
+          if (localRecordBytes !== undefined && row.data !== null) {
+            const pending = stream.writeFrame({ data: row.data, endOfEvent: true, seq: row.seq });
+            if (pending) {
+              await pending;
+            }
+            continue;
           }
-          if (endOfEvent) {
-            break;
+          const initial =
+            row.complete ??
+            row.data ??
+            expectDefined(readCompressed(row.seq), "compressed transcript snapshot row").data;
+          for (let offset = 1; ; offset += SLICE_BYTES) {
+            control.throwIfCancelled();
+            const owned =
+              row.data === null
+                ? Uint8Array.from(initial.subarray(offset - 1, offset - 1 + SLICE_BYTES))
+                : undefined;
+            const data =
+              owned ??
+              (offset === 1
+                ? initial
+                : expectDefined(readPart({ seq: row.seq, offset }), "transcript snapshot row")
+                    .data);
+            const endOfEvent = data.byteLength < SLICE_BYTES;
+            const pending = stream.writeFrame(
+              {
+                data,
+                endOfEvent,
+                ...((selected || request.includeEventJson) && endOfEvent ? { seq: row.seq } : {}),
+              },
+              owned?.buffer,
+            );
+            if (pending) {
+              await pending;
+            }
+            if (endOfEvent) {
+              break;
+            }
           }
         }
+        return stream.finish();
+      };
+      const eventCount = await emitRows(consume);
+      if (localRecords?.replay) {
+        await localRecords.replay(async (sequences, receive) => {
+          if (sequences.length) {
+            await emitRows(receive, sequences);
+          }
+        });
       }
-      const eventCount = await stream.finish();
       outcome = {
         value:
           selected && "snapshot" in selected

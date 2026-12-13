@@ -54,7 +54,6 @@ const reclamationQueue = resolveGlobalSingleton(
   () => new KeyedAsyncQueue(),
 );
 
-/** Bounds materialized archive bytes through the matching reclamation commit. */
 export function runExclusiveSqliteSessionReclamation<T>(run: () => Promise<T>): Promise<T> {
   return reclamationQueue.enqueue("session-reclamation", run);
 }
@@ -344,14 +343,12 @@ function reclaimSqliteRowsInTransaction(
         if (!current) {
           return { archivedTranscripts: [], deleted: false, expectedEntryMismatch: true as const };
         }
-        // Explicit deletion excludes its validated owner; automatic pressure does not.
         excludedSessionKeys = new Set([
           plan.deleteParams.target.canonicalKey,
           ...plan.deleteParams.target.storeKeys,
           ...current.snapshot.map((row) => row.sessionKey),
         ]);
       } else if (
-        // Node activity can change after the parent dispatches the Worker.
         isRecentHistoricalSessionId({
           database: transactionDb,
           ...plan.diskBudget,
@@ -391,12 +388,9 @@ function reclaimSqliteFreePagesBestEffort(databaseOptions: ReclamationDatabaseOp
   try {
     const database = openOpenClawAgentDatabase(databaseOptions);
     database.walMaintenance.reclaimFreePages({ checkpointMode: "PASSIVE" });
-  } catch {
-    // Deletion is already durable. The next budget pass can reclaim pages.
-  }
+  } catch {}
 }
 
-// The live assertion belongs to runSqliteSessionReclamation, never its cloneable plan.
 export function prepareReclamationDeleteParams({
   commitGuard: _commitGuard,
   env: _env,
