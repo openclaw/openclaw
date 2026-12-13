@@ -19,6 +19,7 @@ import {
   transformWorkerDarwinNativeLoader,
   type WorkerNativeAsset,
 } from "./fs-safe-worker-native-assets.mts";
+import { escapeRegExp } from "./regexp.mjs";
 import { exactIdFilter } from "./rolldown-id-filter.mts";
 
 const WORKER_DEPLOY_BUILD_PLUGIN_NAME = "openclaw:worker-deploy";
@@ -41,19 +42,25 @@ const QUICKJS_UNUSED_IMPORTS = [
   'import { createRequire } from "node:module";\n',
   "  createPluginRuntimeProcessEntrypoint,\n  resolveRuntimeWorkerUrl,\n",
 ] as const;
-const QUICKJS_WASM_LOADER = `  const resolve = createRequire(import.meta.url).resolve;
-  const sourceExecution = /\\.[cm]?ts$/u.test(new URL(import.meta.url).pathname);
-  const compile = async (asset: string, sourceSpecifier: string) => {
-    // Packaged JavaScript includes the engine; its WASM assets belong to the plugin.
-    const binary = sourceExecution
-      ? resolve(sourceSpecifier)
-      : new URL(\`../assets/\${asset}\`, codeModeWorkerUrl());
-    return WebAssembly.compile(await readFile(binary));
-  };
-  const [wasmModule, encoding] = await Promise.all([
-    compile("quickjs.wasm", "quickjs-wasi/quickjs.wasm"),
-    compile("encoding.so", "quickjs-wasi/encoding.so"),
-  ])`;
+const QUICKJS_WASM_LOADER = new RegExp(
+  [
+    "  const resolve = createRequire(import.meta.url).resolve;",
+    "  const sourceExecution = /\\.[cm]?ts$/u.test(new URL(import.meta.url).pathname);",
+    "  const compile = async (asset: string, sourceSpecifier: string) => {",
+    "    const binary = sourceExecution",
+    "      ? resolve(sourceSpecifier)",
+    "      : new URL(`../assets/${asset}`, codeModeWorkerUrl());",
+    "    return WebAssembly.compile(await readFile(binary));",
+    "  };",
+    "  const [wasmModule, encoding] = await Promise.all([",
+    '    compile("quickjs.wasm", "quickjs-wasi/quickjs.wasm"),',
+    '    compile("encoding.so", "quickjs-wasi/encoding.so"),',
+    "  ])",
+  ]
+    .map(escapeRegExp)
+    .join(String.raw`\r?\n(?:[ \t]*(?://[^\r\n]*)?\r?\n)*`),
+  "u",
+);
 const QUICKJS_WORKER_URL = `  return resolveRuntimeWorkerUrl(
     createPluginRuntimeProcessEntrypoint("quickJsCodeMode", import.meta.url),
   );`;

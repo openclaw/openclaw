@@ -363,7 +363,6 @@ describe("transcript library SQLite reads", () => {
     ];
     await seed(target, utterances);
     await summary(target, utterances);
-    // Reopen a raw legacy-shaped URL row without Doctor or read-time normalization.
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
     const selector = (await list()).sessions[0]!.selector;

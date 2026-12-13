@@ -13,7 +13,6 @@ export function isGatewayCloseError(err: unknown): boolean {
 }
 
 export class AcpTranslatorDisconnects {
-  // An editor prompt can settle before its run-scoped Stop reaches the Gateway.
   private readonly undeliveredAborts = new Map<string, string>();
   private stopped = false;
   private disconnectTimer: NodeJS.Timeout | null = null;
@@ -171,7 +170,6 @@ export class AcpTranslatorDisconnects {
       let subscriptionError: Error | undefined;
       if (!deadlineExpired) {
         try {
-          // Subscribe first: the snapshot then covers any final missed during setup.
           await this.restoreSubscription(pending);
         } catch (err) {
           if (this.disconnectGeneration !== observedDisconnectGeneration) {
@@ -201,8 +199,6 @@ export class AcpTranslatorDisconnects {
       if (result?.status === "pending") {
         void currentPending.confirmAcceptance?.();
       }
-      // Chat can finish before the same run publishes its reply. Give that reply
-      // the existing grace window, then recover from committed history.
       const disposition = result?.terminalReply?.disposition;
       if (
         result?.status === "ok" ||
@@ -217,8 +213,6 @@ export class AcpTranslatorDisconnects {
       if (this.disconnectGeneration !== observedDisconnectGeneration) {
         continue;
       }
-      // Publish the failure only after this probe found no terminal result. If the
-      // deadline probe ran first, it already cleared the prompt's disconnect context.
       if (subscriptionError) {
         currentPending.subscriptionError = subscriptionError;
       }
