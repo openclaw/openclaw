@@ -26,6 +26,7 @@ export async function downloadMessageImages(
   content: unknown,
   maxBytes: number | (() => number) = () =>
     resolveChannelMediaLimit({
+      // SAFETY: the runtime config is a full OpenClawConfig, read-only here.
       cfg: getTlonRuntime().config.current() as OpenClawConfig,
       channel: "tlon",
     }).maxBytes,
