@@ -108,6 +108,7 @@ const CORE_TOOL_DESCRIPTIONS = {
   get_goal: "Get current thread goal",
   create_goal: "Create a thread goal",
   update_goal: "Complete or block a thread goal",
+  goal_wait: "Wait on purpose for an external condition",
   progress_card: "Maintain the session progress card",
   ask_user: ASK_USER_TOOL_DISPLAY_SUMMARY,
   skill_workshop: SKILL_WORKSHOP_TOOL_DISPLAY_SUMMARY,

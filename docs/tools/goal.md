@@ -351,7 +351,10 @@ for the trigger gates and the full truth table.
 
 An active goal can wait on purpose for an external condition instead of polling it.
 `agents.defaults.experimental.goalWait` (default `false`) arms the feature; with the
-switch off the tool is absent from the catalog and a stored wait is inert.
+switch off the tool is absent from the run's agent-facing surface and a stored wait
+is inert. (The static Gateway inventory `tools.catalog` is built from static core
+tool sections, so it still lists the `goal_wait` label and profile with the switch
+off; the switch governs whether an agent's tool surface advertises it.)
 
 The model calls `goal_wait` with exactly one deadline (`until`, ISO-8601 with a UTC
 offset, or `seconds`, a positive integer up to 86400) plus a required `reason`
@@ -360,6 +363,11 @@ optional `max_wait` duration such as `4h`. The accepted deadline is clamped to t
 configured ceiling (`goalWaitDefaultMs`, 4h by default) and to the 24h hard cap; the
 tool reports the wait it actually stored.
 
+- Exactly one wait exists per goal. While a wait is stored, a second `goal_wait` is
+  refused (`code: "goal-wait-already-armed"`) with the standing wait named back (its
+  deadline and reason), and nothing changes: no wait, no counter, no marker, no wait
+  budget. Clear it first - a user turn, `update_goal`, an operator
+  `/goal pause|complete|block` or `/goal resume` - and wait again after that.
 - The goal stays `active`; automatic goal turns are suppressed until the deadline,
   and a wait is never recorded as a failure or a stall.
 - At the deadline exactly one wake resumes the goal with the objective, the
@@ -381,6 +389,37 @@ tool reports the wait it actually stored.
 ```text
 goal_wait(seconds: 900, reason: "waiting for the deploy to finish", expect: "deploy green")
 ```
+
+### Who can wait
+
+A wait belongs to an _eligible invocation_ on the session that owns the goal. At
+call time, before it writes any state, the tool requires both facts to agree:
+
+- the host classification of this run is a top-level conversation turn - resolved
+  from the scheduler's ingress admission, the run trigger, spawn provenance, the
+  operator start grant and the run registry's scheduled-origin flag, and
+  deliberately fail-closed (a run the host cannot classify is refused); and
+- the session key plus the stored entry say the session is neither a cron run nor a
+  subagent-envelope session.
+
+| Run that calls `goal_wait`                                                                                                                         | Result                                                                                                                                               |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Top-level conversation turn with its own active goal                                                                                               | Allowed.                                                                                                                                             |
+| A scheduler admission, a scheduled-origin successor, a cron envelope (a cron run **or** an in-session automation under its conversation's own key) | Refused (`code: "goal-wait-unwakeable-run"`). No wait is stored, no timer is armed, no wait budget is spent. The key shape alone cannot decide this. |
+| Any spawned run (hidden child, nested grandchild, incognito child, visible spawn, child with an active binding)                                    | Refused, same no-op. A binding changes nothing: the rule never consults session bindings.                                                            |
+| A run the host cannot classify (an adapter without trustworthy invocation facts)                                                                   | Refused, same no-op.                                                                                                                                 |
+
+The refusal is deliberately actionable, because the work is still real:
+
+```text
+goal_wait requires an eligible invocation: only a top-level conversation turn on the session that owns the goal may wait. Scheduler admissions, cron runs, scheduled-origin successors and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.
+```
+
+Reachability needs three facts to agree: the opt-in switch (unchanged from the base),
+`goal_wait` in the `agents` core-tool catalog facts (it carries the shared `coding`
+profile, exactly like `update_goal`), and admission in the sandbox default allowlist.
+With the switch off the tool is absent from the run's agent-facing surface; the static
+`tools.catalog` inventory still lists the id.
 
 ## Control UI
 

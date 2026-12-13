@@ -73,6 +73,47 @@ describe("session goal waits", () => {
     expect(readEntry()?.goal?.objective).toBe("ship the fix");
   });
 
+  it("refuses a second wait while one is stored, without touching it", async () => {
+    const goal = await startGoal();
+    const first = await setSessionGoalWait({
+      ...scope(),
+      goalId: goal.id,
+      untilMs: 61_000,
+      kind: "duration",
+      reason: "waiting for CI",
+      now: 1_000,
+      ...BUDGET,
+    });
+    expect(first.status).toBe("armed");
+    const refused = await setSessionGoalWait({
+      ...scope(),
+      goalId: goal.id,
+      untilMs: 5_000,
+      kind: "duration",
+      reason: "waiting for the deploy",
+      now: 2_000,
+      ...BUDGET,
+    });
+    expect(refused).toMatchObject({
+      status: "rejected",
+      code: "goal-wait-already-armed",
+      attentionRecorded: false,
+      existingWait: { untilMs: 61_000, reason: "waiting for CI" },
+    });
+    // Exactly one wait per goal: the refusal is loud and changes nothing - same
+    // instance, same counters, no attention marker and no budget spent.
+    const snapshot = await getSessionGoal({ ...scope(), persist: false });
+    expect(snapshot.goal?.wait).toMatchObject({
+      setAtMs: 1_000,
+      untilMs: 61_000,
+      reason: "waiting for CI",
+    });
+    expect(snapshot.goal?.waitCount).toBe(1);
+    expect(snapshot.goal?.totalWaitMs).toBe(60_000);
+    expect(snapshot.goal?.lastWaitReason).toBe("waiting for CI");
+    expect(snapshot.goal?.attention).toBeUndefined();
+  });
+
   it("refuses a wait that repeats the previous reason", async () => {
     const goal = await startGoal();
     await setSessionGoalWait({

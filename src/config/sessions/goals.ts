@@ -479,6 +479,11 @@ export type SetSessionGoalWaitResult =
       error: string;
       /** True when this call stamped the one-time wait-budget marker. */
       attentionRecorded: boolean;
+      /**
+       * The wait that already stood, for the `goal-wait-already-armed` refusal:
+       * the caller names it back to the model and never guesses at it.
+       */
+      existingWait?: { untilMs: number; reason: string };
       goal?: SessionGoal;
     };
 
@@ -487,6 +492,10 @@ export type SetSessionGoalWaitResult =
  * path, so it survives a restart. A refusal is reported loudly with its exact
  * code; a budget refusal additionally stamps the one-time `wait-budget`
  * attention marker, and it never stores a wait.
+ *
+ * Exactly one wait exists per goal: while a wait is stored a second one is
+ * refused (`goal-wait-already-armed`) inside the same transaction that would have
+ * written it, so the refusal cannot race a concurrent write and changes nothing.
  */
 export async function setSessionGoalWait(
   options: SetSessionGoalWaitOptions,
@@ -494,6 +503,7 @@ export async function setSessionGoalWait(
   const now = nowMs(options.now);
   let armed: SessionGoal | undefined;
   let rejection: SessionGoalWaitRejectionError | undefined;
+  let existingWait: { untilMs: number; reason: string } | undefined;
   let attentionRecorded = false;
   const result = await patchSessionEntryCore(
     { sessionKey: options.sessionKey, storePath: options.storePath },
@@ -521,6 +531,11 @@ export async function setSessionGoalWait(
           throw error;
         }
         rejection = error;
+        // Exactly one wait per goal: the refusal names the standing wait back to
+        // the caller. Nothing is written, and no wait budget is spent.
+        if (error.code === "goal-wait-already-armed" && goal.wait) {
+          existingWait = { untilMs: goal.wait.untilMs, reason: goal.wait.reason };
+        }
         // A spent wait budget stops the loop loudly: the marker is stamped in the
         // same write, and no wait is stored, so the next turn just continues.
         if ((error.code === "count-budget" || error.code === "time-budget") && !goal.attention) {
@@ -545,6 +560,7 @@ export async function setSessionGoalWait(
       code: refused.code,
       error: refused.message,
       attentionRecorded: Boolean(result && attentionRecorded),
+      ...(existingWait ? { existingWait } : {}),
       ...(result?.goal ? { goal: result.goal } : {}),
     };
   }
