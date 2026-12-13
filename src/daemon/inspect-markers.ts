@@ -6,8 +6,13 @@ import {
   getCommandPositionalsWithRootOptions,
   getRootOptionAwareCommandPath,
 } from "../infra/cli-root-options.js";
-import { isEnvAssignmentToken, resolveCarrierCommandArgv } from "../infra/command-carriers.js";
+import {
+  isEnvAssignmentToken,
+  parseEnvInvocationPrelude,
+  resolveCarrierCommandArgv,
+} from "../infra/command-carriers.js";
 import { hasErrnoCode } from "../infra/errno.js";
+import { normalizeExecutableToken } from "../infra/exec-wrapper-tokens.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import {
   POSIX_INLINE_COMMAND_FLAGS,
@@ -38,25 +43,61 @@ export type Marker = (typeof EXTRA_MARKERS)[number];
 
 type SystemdExecution = { path: string; programArguments: readonly string[] };
 
+function hasUnresolvedProfileCarrier(args: string[]): boolean {
+  const executable = normalizeExecutableToken(args[0] ?? "");
+  return (
+    executable === "sudo" ||
+    executable === "doas" ||
+    args.some((arg) => isEnvAssignmentToken(arg) && arg.startsWith("OPENCLAW_PROFILE=")) ||
+    Boolean(parseEnvInvocationPrelude(args)?.assignmentKeys.includes("OPENCLAW_PROFILE"))
+  );
+}
+
+function unwrapGatewayCommandCarriers(args: string[], strict: boolean): string[] | null {
+  let command = args;
+  do {
+    if (strict && hasUnresolvedProfileCarrier(command)) {
+      return null;
+    }
+    const carried = resolveCarrierCommandArgv(command);
+    if (!carried) {
+      return command;
+    }
+    command = carried;
+  } while (strict);
+  return command;
+}
+
 function resolveGatewayCommandArgv(
   programArguments: string[],
   rejectShellSyntax = false,
 ): string[] | null {
-  let args = resolveCarrierCommandArgv(programArguments) ?? programArguments;
+  let args = unwrapGatewayCommandCarriers(programArguments, rejectShellSyntax);
+  if (!args) {
+    return null;
+  }
   if (POSIX_SHELL_WRAPPERS.has(path.posix.basename(args[0] ?? "").toLowerCase())) {
     const { command } = resolveInlineCommandMatch(args, POSIX_INLINE_COMMAND_FLAGS, {
       allowCombinedC: true,
     });
     const inner = command ? splitShellArgs(command, { rejectShellSyntax }) : null;
-    if (!inner) {
+    if (!inner || (rejectShellSyntax && hasUnresolvedProfileCarrier(inner))) {
       return null;
     }
     while (inner.length > 0 && isEnvAssignmentToken(inner[0]!)) {
       inner.shift();
     }
-    args = resolveCarrierCommandArgv(inner) ?? inner;
+    args = unwrapGatewayCommandCarriers(inner, rejectShellSyntax);
+    if (!args) {
+      return null;
+    }
   }
-  return resolveCarrierCommandArgv(args) ?? args;
+  const command = unwrapGatewayCommandCarriers(args, rejectShellSyntax);
+  return rejectShellSyntax &&
+    command &&
+    POSIX_SHELL_WRAPPERS.has(path.posix.basename(command[0] ?? "").toLowerCase())
+    ? null
+    : command;
 }
 
 function classifyGatewayCommand(programArguments: string[]): "run" | "maintenance" | "unknown" {

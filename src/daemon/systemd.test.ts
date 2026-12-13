@@ -2009,7 +2009,7 @@ describe("isSystemUnitActiveAndEnabled", () => {
 });
 
 describe("uninstallLegacySystemdUnits", () => {
-  it.each(["argv", "environment"])(
+  it.each(["argv", "environment", "shell", "env-split", "nested-shell"])(
     "preserves an effective named profile from %s",
     async (source) => {
       const env = { HOME: tempDirs.make("openclaw-profile-legacy-") };
@@ -2020,8 +2020,26 @@ describe("uninstallLegacySystemdUnits", () => {
         programArguments:
           source === "argv"
             ? ["/usr/bin/openclaw", "--profile", "work", "gateway", "run"]
-            : ["/usr/bin/openclaw", "gateway", "run"],
-        ...(source === "environment" ? { environment: { OPENCLAW_PROFILE: "work" } } : {}),
+            : source === "shell"
+              ? ["/bin/sh", "-c", "OPENCLAW_PROFILE=work exec /usr/bin/openclaw gateway run"]
+              : source === "env-split"
+                ? [
+                    "/usr/bin/env",
+                    "-S",
+                    "NODE_ENV=production OPENCLAW_PROFILE=work /usr/bin/openclaw gateway run",
+                  ]
+                : source === "nested-shell"
+                  ? [
+                      "/bin/sh",
+                      "-c",
+                      "/bin/sh -c 'OPENCLAW_PROFILE=work exec /usr/bin/openclaw gateway run'",
+                    ]
+                  : ["/usr/bin/openclaw", "gateway", "run"],
+        environment: {
+          OPENCLAW_SERVICE_MARKER: "openclaw",
+          OPENCLAW_SERVICE_KIND: "gateway",
+          ...(source === "environment" ? { OPENCLAW_PROFILE: "work" } : {}),
+        },
         sourcePath: unitPath,
       });
       execFileMock.mockResolvedValue(nativeExit());
@@ -2037,6 +2055,13 @@ describe("uninstallLegacySystemdUnits", () => {
   it.each([
     ["argv", "[Service]\nExecStart=/usr/bin/clawdbot --profile work gateway run\n"],
     ["environment", legacyGatewayUnit("2026.6.35", "Environment=OPENCLAW_PROFILE=work")],
+    [
+      "shell",
+      legacyGatewayUnit(
+        "2026.6.35",
+        "ExecStart=/bin/sh -c 'OPENCLAW_PROFILE=work exec /usr/bin/openclaw gateway run'",
+      ),
+    ],
   ])("preserves an orphaned named-profile backup: %s", async (_source, backup) => {
     const env = { HOME: tempDirs.make("openclaw-profile-backup-") };
     const backupPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service.bak");
