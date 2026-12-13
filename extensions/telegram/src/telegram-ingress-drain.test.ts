@@ -154,6 +154,18 @@ async function waitPending(queue: Queue, rows: Array<Record<string, unknown>>) {
 
 describe("createTelegramIngressMonitor", () => {
   it.each([
+    ...(["sendMessage", "editMessageText"] as const).map((method) => ({
+      name: `oversized callback ${method}`,
+      callback: true,
+      error: new GrammyError(
+        `Call to '${method}' failed`,
+        { ok: false, error_code: 400, description: "Bad Request: message is too long" },
+        method,
+        { chat_id: 111 },
+      ),
+      reason: "callback-message-too-long",
+      message: "message is too long",
+    })),
     {
       name: "expired callback query",
       callback: true,
@@ -200,8 +212,8 @@ describe("createTelegramIngressMonitor", () => {
   ])("dead-letters a $name and releases the next same-chat update", async (testCase) => {
     const { error, reason, message } = testCase;
     const callback = "callback" in testCase && testCase.callback;
-    await withTempState(async ({ queue, monitor: makeMonitor, enqueue }) => {
-      const { eventId } = await enqueue(3, callback);
+    await withTempState(async ({ stateDir, queue, monitor: makeMonitor, enqueue }) => {
+      const { eventId, payload, laneKey } = await enqueue(3, callback);
       await enqueue(4);
       const dispatch = vi
         .fn<MonitorOptions["dispatch"]>()
@@ -227,8 +239,50 @@ describe("createTelegramIngressMonitor", () => {
       ]);
       expect(await queue.listPending({ limit: "all" })).toEqual([]);
       await monitor.stop();
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+      const restarted = createFixture(stateDir);
+      expect((await restarted.queue.enqueue(eventId, payload, { laneKey })).kind).toBe("failed");
+      await restarted.enqueue(5);
+      const afterRestart = vi.fn(async () => ({ kind: "completed" as const }));
+      const restartedMonitor = restarted.monitor({ dispatch: afterRestart });
+      restartedMonitor.start();
+      await restartedMonitor.waitForIdle();
+      expect(afterRestart).toHaveBeenCalledExactlyOnceWith(
+        updatePayload(5).update,
+        expect.any(Object),
+      );
+      await restartedMonitor.stop();
     });
   });
+
+  it.each([
+    { code: 400, description: "Bad Request: temporary callback failure", callback: true },
+    { code: 429, description: "Too Many Requests: retry after 1", callback: true },
+    { code: 503, description: "Service Unavailable", callback: true },
+    { code: 400, description: "Bad Request: message is too long", callback: false },
+  ])(
+    "keeps $code failures retryable and ordered (callback=$callback)",
+    async ({ code, description, callback }) => {
+      await withTempState(async ({ queue, monitor: makeMonitor, enqueue }) => {
+        const { eventId } = await enqueue(3, callback);
+        await enqueue(4);
+        const dispatch = vi.fn(async () => ({
+          kind: "failed-retryable" as const,
+          error: telegramSendError(code, description),
+        }));
+        const monitor = makeMonitor({ dispatch });
+        try {
+          monitor.start();
+          await waitPending(queue, [{ id: eventId, attempts: 1 }, { attempts: 0 }]);
+          expect(dispatch).toHaveBeenCalledOnce();
+          expect(await queue.listFailed?.({ limit: "all" })).toEqual([]);
+        } finally {
+          await monitor.stop();
+        }
+      });
+    },
+  );
 
   it("keeps a fresh admission lane when the forum cache changes during ACK", async () => {
     await withTempState(async ({ queue, monitor: makeMonitor }) => {

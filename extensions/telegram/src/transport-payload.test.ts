@@ -169,6 +169,48 @@ describe("Telegram topic transport payloads", () => {
   });
 
   it.each([false, true])(
+    "preserves routing and the original card until a long callback replacement finishes (rejected=%s)",
+    async (rejectReplacement) => {
+      const text = "long callback result 🦊\n".repeat(450);
+      const actions = callbackActions({ business_connection_id: "business-long-1" });
+      fixture.handleRequest = (method, _fields, response) => {
+        if (method !== "sendMessage" || !rejectReplacement || requests.length !== 2) {
+          return false;
+        }
+        response.writeHead(503);
+        response.end(
+          JSON.stringify({ ok: false, error_code: 503, description: "Service Unavailable" }),
+        );
+        return true;
+      };
+      const replacement = actions.editCallbackMessageWithButtons(text, fixture.buttons);
+      if (rejectReplacement) {
+        await expect(replacement).rejects.toThrow("Service Unavailable");
+        expect(requests.map(({ method }) => method)).toEqual(["sendMessage", "sendMessage"]);
+        return;
+      }
+      await replacement;
+      const sends = requests.filter(({ method }) => method === "sendMessage");
+      expect(sends.map(({ fields }) => fields.text).join("")).toBe(text);
+      for (const { fields } of sends) {
+        expect(fields).toMatchObject({
+          business_connection_id: "business-long-1",
+          direct_messages_topic_id: DIRECT_TOPIC_ID,
+        });
+        expect(fields).not.toHaveProperty("message_thread_id");
+      }
+      expect(sends.slice(0, -1).every(({ fields }) => fields.reply_markup === undefined)).toBe(
+        true,
+      );
+      expect(sends.at(-1)?.fields.reply_markup).toEqual({ inline_keyboard: fixture.buttons });
+      expect(requests.at(-1)).toMatchObject({
+        method: "deleteBusinessMessages",
+        fields: { business_connection_id: "business-long-1", message_ids: [41] },
+      });
+    },
+  );
+
+  it.each([false, true])(
     "only removes a business media callback after its text replacement succeeds (rejected=%s)",
     async (rejectReplacement) => {
       const actions = callbackActions({

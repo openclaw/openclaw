@@ -3,6 +3,10 @@ import path from "node:path";
 import type { Message } from "grammy/types";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  clearPluginInteractiveHandlers,
+  registerPluginInteractiveHandler,
+} from "openclaw/plugin-sdk/plugin-runtime";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import {
@@ -16,6 +20,7 @@ import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.j
 import { createTelegramBot } from "./bot.js";
 import { runTelegramChannelInboundEventWithHarness as runInbound } from "./bot.test-helpers.js";
 import * as callbackAnswers from "./callback-query-answer-state.js";
+import type { TelegramInteractiveHandlerContext } from "./interactive-dispatch.js";
 import { installTelegramIngressQueueRuntime } from "./runtime-state.test-support.js";
 import {
   clearTelegramRuntimeForTest,
@@ -59,6 +64,128 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
       runInbound(actual, params, ({ ctx }) => downstream(ctx)),
   };
 });
+
+it.each(["reply", "editMessage"] as const)(
+  "delivers an oversized callback %s and the next same-chat message",
+  async (operation) => {
+    downstream.mockClear();
+    const stateDir = sessionDirs.make();
+    const env = captureEnv(["OPENCLAW_STATE_DIR"]);
+    process.env.OPENCLAW_STATE_DIR = stateDir;
+    resetPluginStateStoreForTests({ closeDatabase: false });
+    resetTelegramAccountThrottlersForTest();
+    installTelegramIngressQueueRuntime(() => stateDir);
+    clearPluginInteractiveHandlers();
+    const text = "callback result 🦊 with spaces\n".repeat(350);
+    const buttons = [[{ text: "Continue", callback_data: "oversized:continue" }]];
+    registerPluginInteractiveHandler("oversized", {
+      channel: "telegram",
+      namespace: "oversized",
+      handler: async (context) => {
+        const { respond } = context as TelegramInteractiveHandlerContext;
+        await respond[operation]({ text, buttons });
+        return { handled: true };
+      },
+    });
+    fixture.handleRequest = (method, fields, response) => {
+      if (
+        (method === "sendMessage" || method === "editMessageText") &&
+        String(fields.text).length > 4096
+      ) {
+        response.writeHead(400);
+        response.end(
+          JSON.stringify({
+            ok: false,
+            error_code: 400,
+            description: "Bad Request: message is too long",
+          }),
+        );
+        return true;
+      }
+      return false;
+    };
+    let monitor: ReturnType<typeof createTelegramTransportIngressMonitor> | undefined;
+    try {
+      const cfg: OpenClawConfig = {
+        commands: { native: false, nativeSkills: false },
+        channels: {
+          telegram: {
+            apiRoot: fixture.cfg.channels.telegram.apiRoot,
+            dmPolicy: "open",
+            allowFrom: ["*"],
+          },
+        },
+        session: { store: path.join(stateDir, "sessions.json") },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const bot = await createTelegramBot({
+        buildContext: buildChannelInboundEventContext,
+        token: "123456:loopback-token",
+        botInfo: telegramBotInfoForTest,
+        config: cfg,
+        telegramTransport: { fetch, sourceFetch: fetch, close: async () => {} },
+        runtime: fixture.runtime,
+      });
+      await Promise.all(menuSyncs);
+      monitor = createTelegramTransportIngressMonitor({
+        stateDir,
+        bot,
+        accountId: "default",
+        botInfo: telegramBotInfoForTest,
+        pollIntervalMs: 10,
+      });
+      const chat = { id: 111, type: "private", first_name: "Ada" } as const;
+      const actor = { id: 111, is_bot: false, first_name: "Ada" };
+      const message = { message_id: 80, date: 1_736_380_800, chat, from: actor, text: "Choose" };
+      const callback = {
+        update_id: 1,
+        callback_query: {
+          id: "oversized-callback",
+          chat_instance: "oversized-chat",
+          from: actor,
+          message,
+          data: "oversized:choice",
+        },
+      };
+      monitor.start();
+      await monitor.admit(callback);
+      await monitor.admit({
+        update_id: 2,
+        message: { ...message, message_id: 81, text: "Next message" },
+      });
+      await vi.waitFor(() => expect(downstream).toHaveBeenCalledOnce());
+      await monitor.waitForIdle();
+      const sends = fixture.requests.filter(({ method }) => method === "sendMessage");
+      expect(sends.length).toBeGreaterThan(1);
+      expect(sends.map(({ fields }) => fields.text).join("")).toBe(text);
+      expect(sends.every(({ fields }) => String(fields.text).length <= 4096)).toBe(true);
+      expect(sends.slice(0, -1).every(({ fields }) => fields.reply_markup === undefined)).toBe(
+        true,
+      );
+      expect(sends.at(-1)?.fields.reply_markup).toEqual({ inline_keyboard: buttons });
+      if (operation === "editMessage") {
+        expect(fixture.requests.at(-1)).toMatchObject({ method: "deleteMessage" });
+      }
+      const queue = openTelegramIngressQueue({ stateDir });
+      expect(await queue.listPending({ limit: "all" })).toEqual([]);
+      expect(await queue.listFailed?.({ limit: "all" })).toEqual([]);
+      await monitor.admit(callback);
+      await monitor.waitForIdle();
+      expect(fixture.requests.filter(({ method }) => method === "sendMessage")).toEqual(sends);
+      expect(downstream).toHaveBeenCalledOnce();
+    } finally {
+      await monitor?.stop();
+      await Promise.all(menuSyncs);
+      menuSyncs.clear();
+      clearPluginInteractiveHandlers();
+      clearRuntimeConfigSnapshot();
+      clearTelegramRuntimeForTest();
+      resetTelegramAccountThrottlersForTest();
+      resetPluginStateStoreForTests({ closeDatabase: false });
+      env.restore();
+    }
+  },
+);
 
 it.each(["none", "middleware", "handler"] as const)(
   "answers a callback during a native menu request with %s ACK recovery",

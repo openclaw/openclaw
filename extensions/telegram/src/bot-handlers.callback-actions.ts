@@ -4,7 +4,9 @@ import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import { buildTelegramThreadParams, type TelegramThreadSpec } from "./bot/helpers.js";
 import type { TelegramCallbackButton } from "./button-types.js";
 import type { TelegramQuestionCallback } from "./question-callback-data.js";
+import { splitTelegramPlainTextChunks } from "./rich-plain-fallback.js";
 import { buildInlineKeyboard } from "./send.js";
+import { TELEGRAM_TEXT_CHUNK_LIMIT } from "./text-chunk-limit.js";
 
 type TelegramCallbackReplyParams = Omit<
   NonNullable<Parameters<RegisterTelegramHandlerParams["bot"]["api"]["sendMessage"]>[2]>,
@@ -32,6 +34,13 @@ export function createTelegramCallbackMessageActions(params: {
     callbackBusinessParams ? { ...callbackBusinessParams, ...value } : value;
 
   const editCallbackMessage = async (text: string, editParams?: TelegramCallbackEditParams) => {
+    if (
+      text.length > TELEGRAM_TEXT_CHUNK_LIMIT &&
+      !editParams?.parse_mode &&
+      !editParams?.entities
+    ) {
+      return await replaceCallbackMessage(text, editParams);
+    }
     return await bot.api.editMessageText(
       callbackMessage.chat.id,
       callbackMessage.message_id,
@@ -64,7 +73,30 @@ export function createTelegramCallbackMessageActions(params: {
       callbackBusinessParams || threadParams || replyParams
         ? { ...replyParams, ...callbackBusinessParams, ...threadParams }
         : replyParams;
-    return await bot.api.sendMessage(callbackMessage.chat.id, text, mergedParams);
+    const chunks =
+      !replyParams?.parse_mode && !replyParams?.entities
+        ? splitTelegramPlainTextChunks(text, TELEGRAM_TEXT_CHUNK_LIMIT)
+        : [text];
+    for (const chunk of chunks.slice(0, -1)) {
+      await bot.api.sendMessage(callbackMessage.chat.id, chunk, {
+        ...mergedParams,
+        reply_markup: undefined,
+      });
+    }
+    return await bot.api.sendMessage(callbackMessage.chat.id, chunks.at(-1) ?? text, mergedParams);
+  };
+
+  const replaceCallbackMessage = async (
+    text: string,
+    replyParams?: TelegramCallbackReplyParams,
+  ) => {
+    const message = await replyToCallbackChat(text, replyParams);
+    try {
+      await deleteCallbackMessage();
+    } catch {
+      await editCallbackButtons([]).catch(() => {});
+    }
+    return message;
   };
 
   const editCallbackMessageWithButtons = async (
@@ -79,12 +111,7 @@ export function createTelegramCallbackMessageActions(params: {
     } catch (editErr) {
       const errStr = String(editErr);
       if (errStr.includes("no text in the message")) {
-        await replyToCallbackChat(text, editParams);
-        try {
-          await deleteCallbackMessage();
-        } catch {
-          await editCallbackButtons([]).catch(() => {});
-        }
+        await replaceCallbackMessage(text, editParams);
       } else if (!errStr.includes("message is not modified")) {
         throw editErr;
       }

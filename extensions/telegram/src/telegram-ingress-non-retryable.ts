@@ -30,6 +30,15 @@ export function resolveTelegramIngressNonRetryableFailure(err: unknown) {
       if (
         isRecord(candidate) &&
         candidate.error_code === 400 &&
+        (candidate.method === "sendMessage" || candidate.method === "editMessageText") &&
+        typeof candidate.description === "string" &&
+        /\bmessage is too long\b/iu.test(candidate.description)
+      ) {
+        return { reason: "callback-message-too-long" as const, message };
+      }
+      if (
+        isRecord(candidate) &&
+        candidate.error_code === 400 &&
         candidate.method === "answerCallbackQuery" &&
         typeof candidate.description === "string" &&
         /query is too old|query ID is invalid/iu.test(candidate.description)
