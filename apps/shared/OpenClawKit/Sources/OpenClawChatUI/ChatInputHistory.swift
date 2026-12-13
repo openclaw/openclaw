@@ -92,11 +92,18 @@ struct ChatInputHistory: Equatable, Sendable {
             self.entries.append(entry)
         }
         if selection != nil { self.cursor = restoredCursor }
-        for entry in newerAdditions where self.entries.first != entry {
+        for (index, entry) in newerAdditions.enumerated() {
             // A newer transcript addition that already exists in history is a
             // restore after transient rollback (cache vs live pagination) or a
             // resend; move it to the front instead of duplicating the entry.
-            self.prepend(entry, movingFrom: self.entries.firstIndex(of: entry))
+            if self.entries.first != entry {
+                self.prepend(entry, movingFrom: self.entries.firstIndex(of: entry))
+            }
+            if self.transcriptSnapshot.isEmpty, newerAdditions.count == transcript.count,
+               index == selectedTranscriptIndex
+            {
+                self.cursor = 0
+            }
         }
         self.enforceLimit()
         for (id, input) in provisionalInputs.reversed() {

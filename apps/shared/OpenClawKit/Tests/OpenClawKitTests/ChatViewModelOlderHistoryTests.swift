@@ -100,13 +100,25 @@ struct ChatViewModelOlderHistoryTests {
 
     @Test(arguments: PageChange.allCases) @MainActor
     func `recalling a provisional prompt tracks its occurrence through revalidation`(change: PageChange) async throws {
+        try await self.checkProvisionalRecall(change: change, latestIsQuestion: true)
+    }
+
+    @Test @MainActor
+    func `confirming older prompts keeps the selection below an assistant-only page`() async throws {
+        try await self.checkProvisionalRecall(change: .removeC, latestIsQuestion: false)
+    }
+
+    @MainActor
+    private func checkProvisionalRecall(change: PageChange, latestIsQuestion: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let databases = try OpenClawClientDatabases(directoryURL: directory)
         defer { try? databases.close() }
         let cache = databases.store(gatewayID: "gateway")
         let older = [historyQuestion("A", seq: 1), historyQuestion("B", seq: 2), historyQuestion("C", seq: 3)]
-        let latest = historyQuestion("latest", seq: 105)
+        let latest = latestIsQuestion
+            ? historyQuestion("latest", seq: 105)
+            : historyRow("latest", id: "m105", seq: 105)
         var confirmed = older
         switch change {
         case .removeB: confirmed.remove(at: 1)
@@ -136,16 +148,18 @@ struct ChatViewModelOlderHistoryTests {
         }
         #expect(Self.texts(reader) == ["A", "B", "C", "latest"])
         reader.input = "draft"
-        for expected in ["latest", "C", "B"] {
+        for expected in latestIsQuestion ? ["latest", "C", "B"] : ["C", "B"] {
             let recalled = reader.recallPreviousInput(caretOnFirstLine: true)
             #expect(recalled)
             #expect(reader.input == expected)
         }
+        let selected = reader.messages.first { $0.content.first?.text == "B" }?.id
         await gate.open()
         #expect(await load.value)
         if change == .removeC || change == .insertAnotherB {
             #expect(reader.input == "B")
-            if change == .removeC {
+            #expect(reader.messages.contains { $0.id == selected && $0.content.first?.text == "B" })
+            if change == .removeC, latestIsQuestion {
                 #expect(reader.recallNextInput())
                 #expect(reader.input == "latest")
                 #expect(reader.recallPreviousInput(caretOnFirstLine: true))
@@ -153,7 +167,9 @@ struct ChatViewModelOlderHistoryTests {
             }
             #expect(reader.recallPreviousInput(caretOnFirstLine: true))
             #expect(reader.input == "A")
-            let path = change == .insertAnotherB ? ["B", "C", "B", "latest", "draft"] : ["B", "latest", "draft"]
+            var path = change == .insertAnotherB ? ["B", "C", "B"] : ["B"]
+            if latestIsQuestion { path.append("latest") }
+            path.append("draft")
             for expected in path {
                 let moved = reader.recallNextInput()
                 #expect(moved)
