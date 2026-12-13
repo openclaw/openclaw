@@ -1,4 +1,4 @@
-import { posix, resolve as resolvePath } from "node:path";
+import { posix, resolve as resolvePath, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   ErrorCodes,
@@ -197,10 +197,10 @@ async function handleSessionFilesRead(
                     repositoryAssetPath ??
                     (repository.kind === "active"
                       ? (document: string, relative: string) => {
-                          const asset = resolveRepositoryArtifactPath(
-                            posix.join(posix.dirname(document), relative),
-                          );
-                          return asset === undefined
+                          const asset = posix.join(posix.dirname(document), relative);
+                          return posix.isAbsolute(asset) ||
+                            win32.isAbsolute(asset) ||
+                            asset.split("/").includes("..")
                             ? undefined
                             : literalWorkspaceRelativePath(asset);
                         }

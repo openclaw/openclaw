@@ -511,6 +511,25 @@ it("reads a live repository document's assets beside its literal @ directory", a
   ]);
 });
 
+it.runIf(process.platform !== "win32")(
+  "reads a live repository document's assets beside its literal backslash directory",
+  async () => {
+    fs.mkdirSync(workspaceFile("docs\\archive"));
+    fs.mkdirSync(workspaceFile("docs/archive"), { recursive: true });
+    writeFile("docs\\archive/index.html", '<link rel="stylesheet" href="style.css">');
+    writeFile("docs\\archive/style.css", "body { color: teal; }\n");
+    writeFile("docs/archive/style.css", "body { color: red; }\n");
+    const document = (await files.ok("get", "docs\\archive/index.html")).file.workspacePath;
+    expect(document).toBe("docs\\archive/index.html");
+    const { assets } = await files.ok("assets", { path: document, refs: ["style.css"] });
+    expect(assets).toEqual([
+      expect.objectContaining({
+        content: Buffer.from("body { color: teal; }\n").toString("base64"),
+      }),
+    ]);
+  },
+);
+
 it("searches stopped repository artifacts using equivalent sigma forms", async () => {
   const base = await capture();
   const retainedPath = "ΕΛΕΓΧΟΣ/README.md";
