@@ -40,7 +40,6 @@ export type SqliteExpectedSessionTranscriptTurnResult = {
 
 export type SqliteSessionTurnOptions = {
   resolveRuntimeTarget?: true;
-  /** Same-store voice bookkeeping commits atomically with its reserved transcript event. */
   voiceTranscript?: ClientVoiceRunBinding & { failureKey: string; role: "user" | "assistant" };
   ownerSource?: PreparedSessionSourceAuthority;
   workerPrepared?: true;
