@@ -1,6 +1,6 @@
 import type {
   ModelCatalogTarget,
-  ModelsSnapshotEvent,
+  NegotiatedModelsSnapshotEvent,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { EventLogEntry } from "../api/event-log.ts";
 import type { GatewayEventFrame } from "../api/gateway.ts";
@@ -178,8 +178,7 @@ export function createGatewayMetadataObserver(
       if (!currentRead) {
         return undefined;
       }
-      // SAFETY: The negotiated authenticated snapshot carries ModelsSnapshotEvent.
-      const publication = event.payload as ModelsSnapshotEvent;
+      const publication = event.payload as NegotiatedModelsSnapshotEvent;
       if (
         !("catalog" in publication) ||
         !target ||

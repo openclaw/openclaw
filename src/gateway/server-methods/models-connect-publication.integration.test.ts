@@ -250,7 +250,7 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
         caps: ["model-selection-policy"],
       });
       await saved.published;
-      expect(saved.snapshots[0]).toHaveProperty("catalog.models.length", 2);
+      expect(saved.snapshots[0]?.catalog.models).toHaveLength(2);
       expect(saved.snapshots).toMatchObject(
         snapshot(
           { agentId: "alpha", sessionKey },
@@ -344,7 +344,7 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
         },
       });
       for (const publication of racingClient.snapshots) {
-        expect(publication).toMatchObject({ catalog: { accountSelection: replacementAccount } });
+        expect(publication.catalog.accountSelection).toMatchObject(replacementAccount);
       }
     } finally {
       releasePublication.resolve();
