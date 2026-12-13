@@ -658,11 +658,7 @@ public actor GatewayChannelActor {
                 task: task,
                 connectionGeneration: connectionGeneration)
             try self.requireCurrentConnection(connectionGeneration)
-            if selectedAuth.authDeviceToken != nil {
-                // The Gateway answered the device-token retry, so its outcome spends it. A transport
-                // failure before this point leaves it pending for the next attempt.
-                self.pendingDeviceTokenRetry = false
-            }
+            self.pendingDeviceTokenRetry = false
             let outcome = try await self.handleConnectResponse(
                 response,
                 identity: identity,
