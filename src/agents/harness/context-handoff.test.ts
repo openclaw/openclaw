@@ -494,6 +494,21 @@ it("charges images a request restores from a user turn's media facts", () => {
   expect(view?.switched).toBe(true);
 });
 
+it("charges no image for a photo the channel replaced with a description", () => {
+  const described = (index: number): AgentMessage =>
+    Object.assign(userTurn(`photo ${index}: a described harbor at dusk`), {
+      __openclaw: {
+        media: [{ path: `/tmp/photo-${index}.png`, contentType: "image/png" }],
+        mediaImageLayout: { slots: [], suppressedFactIndexes: [0] },
+      },
+    });
+  const history = Array.from({ length: 4 }, (_, index) => [
+    described(index),
+    reply(A, `seen ${index}`),
+  ]).flat();
+  expect(viewOf(history, B)).toBeUndefined();
+});
+
 it("shares the whole-or-bounded decision with maintenance", () => {
   const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
   const backOnA = [...history, ...exchange(B, 40), ...exchange(A, 41)];

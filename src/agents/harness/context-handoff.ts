@@ -13,6 +13,11 @@ import {
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { log } from "../embedded-agent-runner/logger.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
+import {
+  readPersistedImageBlockFactIndexes,
+  readPersistedMediaImageLayout,
+  suppressedMediaFactIndexes,
+} from "../embedded-agent-runner/run/prompt-image-metadata.js";
 
 /** Hard ceiling for a switch view. */
 const HANDOFF_CEILING_BYTES = 64_000;
@@ -336,16 +341,7 @@ export function selectHandoff<T>(input: {
  */
 function replayMessageBytes(message: AgentMessage): number {
   const content = Reflect.get(message, "content");
-  const inlineImages = Array.isArray(content)
-    ? content.filter((part) => part && typeof part === "object" && part.type === "image").length
-    : 0;
-  const imageFacts =
-    message.role === "user"
-      ? (readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message) ?? []).filter(
-          isImageMediaFact,
-        ).length
-      : 0;
-  const images = Math.max(inlineImages, imageFacts);
+  const images = replayImageCount(message, content);
   const thinking = Array.isArray(content)
     ? content.reduce(
         (sum, part) =>
@@ -357,6 +353,40 @@ function replayMessageBytes(message: AgentMessage): number {
       )
     : 0;
   return handoffMessageBytes(message) + thinking + images * IMAGE_BLOCK_TOKENS * 4;
+}
+
+/**
+ * Images a request sends for one message: inline blocks with no fact, plus each image fact the
+ * media loader hydrates (one an inline block already copies counts once).
+ */
+function replayImageCount(message: AgentMessage, content: unknown): number {
+  const inline = Array.isArray(content)
+    ? content.filter((part) => part && typeof part === "object" && part.type === "image").length
+    : 0;
+  const media =
+    message.role === "user"
+      ? (readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message))
+      : undefined;
+  if (!media?.length) {
+    return inline;
+  }
+  const suppressed = suppressedMediaFactIndexes(media, readPersistedMediaImageLayout(message));
+  const facts = new Set(
+    media.flatMap((fact, index) =>
+      isImageMediaFact(fact) && !suppressed.has(index) ? [index] : [],
+    ),
+  );
+  const blockFacts = readPersistedImageBlockFactIndexes(message);
+  if (!blockFacts) {
+    return Math.max(inline, facts.size);
+  }
+  const untied = Math.max(0, inline - blockFacts.filter((index) => index !== null).length);
+  for (const index of blockFacts) {
+    if (index !== null) {
+      facts.add(index);
+    }
+  }
+  return untied + facts.size;
 }
 
 type ReplayTurn = { start: number; end: number; route?: string; bytes: number };
