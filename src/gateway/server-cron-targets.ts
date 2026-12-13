@@ -477,8 +477,7 @@ export function createGatewayCronTargetResolver(
         incoming?.assertCurrent();
         if (
           target.sessionId &&
-          (target.sessionId !== generation.sessionId ||
-            target.lifecycleRevision !== generation.lifecycleRevision)
+          !matchesSessionGeneration({ ...generation, exact: "transcript" }, target)
         ) {
           throw new Error("The reserved conversation changed. Submit the event again.");
         }
