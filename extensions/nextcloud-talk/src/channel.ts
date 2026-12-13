@@ -61,6 +61,7 @@ import {
   resolveNextcloudTalkGroupRequireMention,
   resolveNextcloudTalkGroupToolPolicy,
 } from "./policy.js";
+import { resolveNextcloudTalkRoomKind } from "./room-info.js";
 import { getNextcloudTalkRuntime } from "./runtime.js";
 import { collectRuntimeConfigAssignments, secretTargetRegistryEntries } from "./secret-contract.js";
 import { sendMessageNextcloudTalk } from "./send.js";
@@ -269,7 +270,6 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
           if (!roomToken || !/^[a-z0-9]+$/i.test(roomToken)) {
             return false;
           }
-          const { resolveNextcloudTalkRoomKind } = await import("./room-info.js");
           return (
             (await resolveNextcloudTalkRoomKind({
               account: resolveNextcloudTalkAccount({ cfg, accountId }),
