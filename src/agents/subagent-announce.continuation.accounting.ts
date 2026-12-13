@@ -28,6 +28,7 @@ export type ContinuationChainSource = {
 };
 
 type ChainTokenEntry = ContinuationChainSource & {
+  sessionId?: string;
   inputTokens?: number;
   outputTokens?: number;
 };
@@ -164,11 +165,26 @@ export async function prepareSubagentContinuationAccounting(params: {
         amount: accumulatedChildTokens,
       };
       try {
-        const { entry: persistedChild } = await chargeContinuationChainFold(childScope, [cohort]);
-        if (!persistedChild) {
+        const chargeResult = await chargeContinuationChainFold(childScope, [cohort], {
+          ...(childEntry?.sessionId
+            ? {
+                expectedTarget: {
+                  sessionId: childEntry.sessionId,
+                  chainId: childEntry.continuationChainId,
+                },
+              }
+            : {}),
+        });
+        if (!chargeResult.entry) {
           throw new Error(`child entry not found: ${params.childSessionKey}`);
         }
-        params.invalidateSessionEntry(params.childSessionKey);
+        if (chargeResult.refusalReason) {
+          defaultRuntime.log(
+            `[subagent-chain-hop] Refused child chain cost ${cohort.cohortId} for ${params.childSessionKey} (${chargeResult.refusalReason}); not charging again`,
+          );
+        } else {
+          params.invalidateSessionEntry(params.childSessionKey);
+        }
       } catch (error) {
         childChainTokensToFold = accumulatedChildTokens;
         let owed = accumulatedChildTokens;

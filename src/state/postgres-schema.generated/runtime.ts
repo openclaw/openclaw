@@ -663,7 +663,7 @@ export const statePostgresRuntime = {
         indexes: [],
         dependencies: [],
         activation: "first-use",
-        sql: '-- Generated runtime DDL; the owner supplies search_path and the transaction.\n\nCREATE TABLE "continuation_fold_cohorts" (\n  "cohort_id" text COLLATE "C" NOT NULL,\n  "owner_session_key" text COLLATE "C" NOT NULL,\n  "amount" bigint NOT NULL,\n  "origin" text COLLATE "C" NOT NULL,\n  "state" text COLLATE "C" NOT NULL,\n  "payer" text COLLATE "C",\n  "target_session_id" text COLLATE "C",\n  "created_at" bigint NOT NULL,\n  "updated_at" bigint NOT NULL,\n  PRIMARY KEY ("cohort_id"),\n  CHECK ((char_length("cohort_id") > 0)),\n  CHECK ((char_length("owner_session_key") > 0)),\n  CHECK (("amount" > 0)),\n  CHECK (("origin" IN (\'event\', \'unidentified\'))),\n  CHECK (("state" IN (\'unpaid\', \'paying\', \'held\', \'paid\'))),\n  CHECK (((("state" = \'unpaid\')) = ("payer" IS NULL)))\n);\n',
+        sql: '-- Generated runtime DDL; the owner supplies search_path and the transaction.\n\nCREATE TABLE "continuation_fold_cohorts" (\n  "cohort_id" text COLLATE "C" NOT NULL,\n  "owner_session_key" text COLLATE "C" NOT NULL,\n  "amount" bigint NOT NULL,\n  "origin" text COLLATE "C" NOT NULL,\n  "state" text COLLATE "C" NOT NULL,\n  "payer" text COLLATE "C",\n  "target_session_id" text COLLATE "C",\n  "target_chain_id" text COLLATE "C",\n  "created_at" bigint NOT NULL,\n  "updated_at" bigint NOT NULL,\n  PRIMARY KEY ("cohort_id"),\n  CHECK ((char_length("cohort_id") > 0)),\n  CHECK ((char_length("owner_session_key") > 0)),\n  CHECK (("amount" > 0)),\n  CHECK (("origin" IN (\'event\', \'unidentified\'))),\n  CHECK (("state" IN (\'unpaid\', \'paying\', \'held\', \'paid\'))),\n  CHECK (((("state" = \'unpaid\')) = ("payer" IS NULL)))\n);\n',
       },
       {
         id: "continuation_fold_cohort_members",
@@ -3805,12 +3805,24 @@ export const statePostgresRuntime = {
         table: "continuation_fold_cohorts",
         kind: "column",
         value: {
+          name: "target_chain_id",
+          type: "text",
+          nullable: true,
+          identity: false,
+          default: null,
+          position: 8,
+        },
+      },
+      {
+        table: "continuation_fold_cohorts",
+        kind: "column",
+        value: {
           name: "created_at",
           type: "bigint",
           nullable: false,
           identity: false,
           default: null,
-          position: 8,
+          position: 9,
         },
       },
       {
@@ -3822,7 +3834,7 @@ export const statePostgresRuntime = {
           nullable: false,
           identity: false,
           default: null,
-          position: 9,
+          position: 10,
         },
       },
       {

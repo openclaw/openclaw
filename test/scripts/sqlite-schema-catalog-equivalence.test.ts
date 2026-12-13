@@ -294,4 +294,36 @@ describe("generated SQLite schema catalogs", () => {
       );
     },
   );
+
+  it.each`
+    name                       | from                                                                                            | to                                                                            | code                          | objectName
+    ${"fold membership FK"}    | ${"cohort_id TEXT NOT NULL REFERENCES continuation_fold_cohorts(cohort_id) ON DELETE CASCADE,"} | ${"cohort_id TEXT NOT NULL REFERENCES continuation_fold_cohorts(cohort_id),"} | ${"column-definition-drift"}  | ${"continuation_fold_cohort_members.cohort_id"}
+    ${"fold composite PK"}     | ${"PRIMARY KEY (record_id, cohort_id)"}                                                         | ${"PRIMARY KEY (record_id)"}                                                  | ${"table-constraint-drift"}   | ${"continuation_fold_cohort_members"}
+    ${"fold target_chain_id"}  | ${"target_chain_id TEXT,"}                                                                      | ${""}                                                                         | ${"missing-column"}           | ${"continuation_fold_cohorts.target_chain_id"}
+    ${"fold membership index"} | ${"ON continuation_fold_cohort_members(cohort_id, record_id);"}                                 | ${"ON continuation_fold_cohort_members(record_id, cohort_id);"}               | ${"missing-or-drifted-index"} | ${"idx_continuation_fold_cohort_members_cohort"}
+  `(
+    "rejects $name drift on the shared-state fold-cohort tables",
+    ({
+      from,
+      to,
+      code,
+      objectName,
+    }: {
+      from: string;
+      to: string;
+      code: string;
+      objectName: string;
+    }) => {
+      const database = createDatabase();
+      const driftedSql = OPENCLAW_STATE_SCHEMA_SQL.replace(from, to);
+      expect(driftedSql).not.toBe(OPENCLAW_STATE_SCHEMA_SQL);
+      database.exec(driftedSql);
+      expect(fingerprintSqliteSchemaCatalog(readNativeCatalog(database))).not.toBe(
+        readGeneratedSqliteFingerprint(OPENCLAW_STATE_SCHEMA_SQL)?.fingerprint,
+      );
+      expect(collectSqliteSchemaIssues(database, OPENCLAW_STATE_SCHEMA_SQL)).toContainEqual(
+        expect.objectContaining({ code, objectName }),
+      );
+    },
+  );
 });

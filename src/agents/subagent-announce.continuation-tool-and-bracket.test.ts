@@ -68,10 +68,15 @@ vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => {
     ...actual,
     updateSessionEntry: async (...args: Parameters<typeof actual.updateSessionEntry>) => {
       const [scope, update] = args;
+      const probeCurrent = () =>
+        actual.loadSessionEntry({
+          hydrateSkillPromptRefs: false,
+          readConsistency: "latest",
+          sessionKey: scope.sessionKey,
+          storePath: scope.storePath,
+        }) ?? ({} as Awaited<ReturnType<typeof actual.updateSessionEntry>> & {});
       if (scope.sessionKey === chainCost.writeFailsFor) {
-        const patch = await update(
-          {} as Awaited<ReturnType<typeof actual.updateSessionEntry>> & {},
-        );
+        const patch = await update(probeCurrent());
         if (patch && "continuationChainTokens" in patch && !("continuationChainCount" in patch)) {
           chainCost.writeFailsFor = undefined;
           throw new Error("child chain cost write failed");
@@ -79,9 +84,7 @@ vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => {
       }
       const beforeCostWrite = chainCost.beforeCostWrite;
       if (beforeCostWrite && scope.sessionKey.includes(":subagent:")) {
-        const patch = await update(
-          {} as Awaited<ReturnType<typeof actual.updateSessionEntry>> & {},
-        );
+        const patch = await update(probeCurrent());
         if (patch && "continuationChainTokens" in patch) {
           chainCost.beforeCostWrite = undefined;
           await beforeCostWrite();

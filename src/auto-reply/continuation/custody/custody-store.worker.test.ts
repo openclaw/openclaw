@@ -892,3 +892,54 @@ describe("list-by-owner, scrub and retention", () => {
     expect(list(options).map((record) => record.recordId)).toEqual(["owed", "recent"]);
   });
 });
+
+describe("fold-cohort schema admission", () => {
+  it.each([
+    [
+      "membership FK without ON DELETE CASCADE",
+      `DROP TABLE continuation_fold_cohort_members;
+       CREATE TABLE continuation_fold_cohort_members (
+         record_id TEXT NOT NULL REFERENCES continuation_records(record_id),
+         cohort_id TEXT NOT NULL REFERENCES continuation_fold_cohorts(cohort_id),
+         record_revision INTEGER NOT NULL CHECK (record_revision >= 0),
+         PRIMARY KEY (record_id, cohort_id)
+       ) STRICT, WITHOUT ROWID;`,
+    ],
+    [
+      "membership single-column PK instead of composite (record_id, cohort_id)",
+      `DROP TABLE continuation_fold_cohort_members;
+       CREATE TABLE continuation_fold_cohort_members (
+         record_id TEXT NOT NULL PRIMARY KEY REFERENCES continuation_records(record_id) ON DELETE CASCADE,
+         cohort_id TEXT NOT NULL REFERENCES continuation_fold_cohorts(cohort_id) ON DELETE CASCADE,
+         record_revision INTEGER NOT NULL CHECK (record_revision >= 0)
+       ) STRICT, WITHOUT ROWID;`,
+    ],
+    [
+      "partial fold side table (cohorts without members)",
+      `DROP TABLE continuation_fold_cohort_members;`,
+    ],
+  ])("refuses %s at admission before any custody mutation", async (_label, tamperSql) => {
+    const options = stateOptions();
+    write(options, (db) => createContinuationRecordInDatabase(db, delegate("delegate-seed")));
+    const databasePath = openOpenClawStateDatabase(options).path;
+    await closeOpenClawStateDatabaseAsync();
+    const fs = await import("node:fs");
+    const { DatabaseSync } = await import("node:sqlite");
+    fs.rmSync(`${databasePath}.seal`, { force: true });
+    const raw = new DatabaseSync(databasePath);
+    try {
+      raw.exec(tamperSql);
+    } finally {
+      raw.close();
+    }
+
+    let callbackEntered = false;
+    expect(() =>
+      write(options, (db) => {
+        callbackEntered = true;
+        return createContinuationRecordInDatabase(db, delegate("delegate-after-tamper"));
+      }),
+    ).toThrow();
+    expect(callbackEntered).toBe(false);
+  });
+});

@@ -1805,6 +1805,7 @@ CREATE TABLE IF NOT EXISTS continuation_fold_cohorts (
   state TEXT NOT NULL CHECK (state IN ('unpaid', 'paying', 'held', 'paid')),
   payer TEXT,
   target_session_id TEXT,
+  target_chain_id TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   CHECK ((state = 'unpaid') = (payer IS NULL))

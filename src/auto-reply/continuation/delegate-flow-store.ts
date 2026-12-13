@@ -207,6 +207,9 @@ function projectDelegate(
       : {}),
     ...(state.model ? { model: state.model } : {}),
     ...(state.chainTokensFold !== undefined ? { chainTokensFold: state.chainTokensFold } : {}),
+    ...(record.foldCohorts && record.foldCohorts.length > 0
+      ? { foldCohorts: record.foldCohorts }
+      : {}),
     ...(state.persistedChainState ? { persistedChainState: state.persistedChainState } : {}),
     ...(state.persistedChainStateKind
       ? { persistedChainStateKind: state.persistedChainStateKind }

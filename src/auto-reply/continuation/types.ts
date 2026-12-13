@@ -94,6 +94,8 @@ export type PendingContinuationDelegate = {
    * the child entry never received the run cost.
    */
   chainTokensFold?: number;
+  /** Runtime-only bound unpaid cohorts at this delegate's custody revision; never persisted in state_json. */
+  foldCohorts?: readonly { cohortId: string; amount: number }[];
   /**
    * Internal recovery marker: the chain state this claimed row already planned
    * to persist before terminalizing. If the process exits after the session-store

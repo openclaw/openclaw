@@ -156,15 +156,9 @@ export function writeRecord(
   if (Number(result.numAffectedRows ?? 0n) !== 1) {
     throw new Error(`continuation record ${record.recordId} changed inside its write transaction`);
   }
-  // A membership bound to the revision this write replaces moves with it; one bound to any
-  // other revision lost its fold to a writer that never saw the binding.
-  executeSqliteQuerySync(
-    db,
-    custodyDb(db)
-      .deleteFrom(CONTINUATION_FOLD_COHORT_MEMBERS_TABLE)
-      .where("record_id", "=", record.recordId)
-      .where("record_revision", "<>", expectedRevision),
-  );
+  // A membership bound to the revision this write replaces moves with it; stale
+  // memberships stay on record so upkeep distinguishes older-build rewrites from
+  // unbound event cohorts, and cascade away when the cohort or record is removed.
   executeSqliteQuerySync(
     db,
     custodyDb(db)

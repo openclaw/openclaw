@@ -47,6 +47,8 @@ export type ContinuationRecord = {
   rollbackOf?: string;
   attachmentId?: string;
   terminalNoticePending?: ContinuationTerminalNotice;
+  /** Runtime-only bound unpaid cohorts at this record's revision; never persisted in stateJson. */
+  foldCohorts?: readonly { cohortId: string; amount: number }[];
 };
 
 export type NewContinuationRecord = {
@@ -281,6 +283,7 @@ export type ContinuationFoldCohort = {
   state: ContinuationFoldCohortState;
   payer?: string;
   targetSessionId?: string;
+  targetChainId?: string;
   createdAt: number;
   updatedAt: number;
 };
@@ -304,6 +307,7 @@ export type ContinuationFoldPaymentClaimInput = {
   excludeCohortIds: readonly string[];
   payer: string;
   targetSessionId?: string;
+  targetChainId?: string;
   now: number;
 };
 

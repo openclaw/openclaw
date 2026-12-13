@@ -192,10 +192,14 @@ export async function recoverPendingContinuationDelegates(
     resolveSessionStorePathCore(runtimeConfigSnapshot.session?.store, {
       agentId: parseAgentSessionKey(sessionKey)?.agentId,
     });
-  // A payer that died between its intent and settling it is decided before any claim.
+  // A payer that died between its intent and settling it, or an unpaid event cohort left
+  // unbound before restart, is decided before any claim.
   try {
     await reconcileContinuationFoldPayments({
       resolveScope: (sessionKey) => ({ sessionKey, storePath: resolveStorePath(sessionKey) }),
+      ...(params.queuedCreatedAtOrBefore !== undefined
+        ? { unpaidCreatedAtOrBefore: params.queuedCreatedAtOrBefore }
+        : {}),
     });
   } catch (err) {
     log.warn(`[continuation:fold-reconcile-failed] error=${formatErrorMessage(err)}`);

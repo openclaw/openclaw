@@ -531,13 +531,13 @@ export function releaseContinuationFoldPayment(
 }
 
 export function listContinuationFoldCohorts(
-  query: { states: readonly ContinuationFoldCohortState[] },
+  query: { states: readonly ContinuationFoldCohortState[]; unboundOnly?: boolean },
   options?: ContinuationCustodyStoreOptions,
 ): Promise<ContinuationFoldCohort[]> {
   return execute(
     capture(options),
     "continuationCustody.listFoldCohorts",
-    { states: [...query.states] },
+    { states: [...query.states], ...(query.unboundOnly ? { unboundOnly: true } : {}) },
     [],
   );
 }

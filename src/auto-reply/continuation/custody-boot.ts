@@ -67,6 +67,7 @@ export async function maintainContinuationCustody(params: {
         agentId: parseAgentSessionKey(sessionKey)?.agentId,
       }),
     }),
+    unpaidCreatedAtOrBefore: params.aliveSince,
   });
   const { dropped } = await pruneOrphanContinuationFoldCohorts({
     unpaidCreatedBefore: params.aliveSince,

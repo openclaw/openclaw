@@ -39,11 +39,25 @@ export type ContinuationFoldPayment = {
   charged: readonly ContinuationFoldCohort[];
   /** Cohorts this payer claimed whose charge did not land; they stay owed. */
   uncharged: readonly ContinuationFoldCohort[];
+  /** Cohorts skipped because another payer holds them (`paying`) or they are `held`; still owed for budget. */
+  skippedOwed: readonly ContinuationFoldCohort[];
   /** Deficit this payment moved into the entry, counting a charge whose answer was lost. */
   addedTokens: number;
 };
 
-const NO_PAYMENT: ContinuationFoldPayment = { charged: [], uncharged: [], addedTokens: 0 };
+export type ContinuationFoldChargeTarget = {
+  sessionId: string;
+  chainId?: string;
+};
+
+export type ContinuationFoldChargeRefusalReason = "target-mismatch" | "receipt-window-full";
+
+const NO_PAYMENT: ContinuationFoldPayment = {
+  charged: [],
+  uncharged: [],
+  skippedOwed: [],
+  addedTokens: 0,
+};
 
 export function sumFoldCohorts(cohorts: readonly Pick<ContinuationFoldCohort, "amount">[]) {
   return cohorts.reduce((sum, cohort) => sum + cohort.amount, 0);
@@ -59,6 +73,24 @@ export function continuationFoldEventCohortId(childSessionKey: string, runId: st
   return `continuation-fold-${digest}`;
 }
 
+/**
+ * Exact receipt token bound to session identity, chain identity, and debt identity
+ * (`cohortId` + `amount`). Validated before accepting any receipt or applying a delta.
+ */
+export function continuationFoldReceiptId(params: {
+  cohortId: string;
+  sessionId: string;
+  chainId?: string;
+  amount: number;
+}): string {
+  const binding = crypto
+    .createHash("sha256")
+    .update(`${params.sessionId}\0${params.chainId ?? ""}\0${params.cohortId}\0${params.amount}`)
+    .digest("hex")
+    .slice(0, 24);
+  return `${params.cohortId}#${binding}`;
+}
+
 function readEntry(scope: ContinuationChainChargeScope): SessionEntry | undefined {
   return loadSessionEntry({
     hydrateSkillPromptRefs: false,
@@ -68,17 +100,64 @@ function readEntry(scope: ContinuationChainChargeScope): SessionEntry | undefine
   });
 }
 
+function targetMatchesEntry(
+  entry: Pick<SessionEntry, "sessionId" | "continuationChainId">,
+  expectedTarget: ContinuationFoldChargeTarget,
+): boolean {
+  return (
+    entry.sessionId === expectedTarget.sessionId &&
+    (entry.continuationChainId ?? undefined) === expectedTarget.chainId
+  );
+}
+
+function hasBoundReceipt(
+  receipts: readonly string[],
+  entry: Pick<SessionEntry, "sessionId" | "continuationChainId">,
+  cohort: Pick<ContinuationFoldCohort, "cohortId" | "amount">,
+): boolean {
+  const exact = continuationFoldReceiptId({
+    cohortId: cohort.cohortId,
+    sessionId: entry.sessionId,
+    chainId: entry.continuationChainId,
+    amount: cohort.amount,
+  });
+  if (receipts.includes(exact)) {
+    return true;
+  }
+  // A first hop may pay its cohort before persistContinuationChainState mints continuationChainId
+  // on the same session entry; recognize that exact (sessionId, "", cohortId, amount) receipt.
+  if (entry.continuationChainId !== undefined) {
+    const beforeChainInit = continuationFoldReceiptId({
+      cohortId: cohort.cohortId,
+      sessionId: entry.sessionId,
+      chainId: undefined,
+      amount: cohort.amount,
+    });
+    return receipts.includes(beforeChainInit);
+  }
+  return false;
+}
+
 /**
- * Add each cohort's deficit to the entry's chain tokens with its receipt, in one
- * entry commit. A cohort already receipted adds nothing, so a replay, a retry
- * after a lost answer and a second claimant all charge it once. The tokens are
- * a delta on the committed entry, never an absolute target.
+ * Add each cohort's deficit to the entry's chain tokens with its identity-bound
+ * receipt, in one entry commit. Validates target session and chain identity before
+ * accepting any receipt or applying any delta. Never evicts receipts: once the
+ * receipt window is full, any cohort absent from it is refused rather than treated
+ * as fresh.
  */
 export async function chargeContinuationChainFold(
   scope: ContinuationChainChargeScope,
   cohorts: readonly Pick<ContinuationFoldCohort, "cohortId" | "amount">[],
-): Promise<{ entry: SessionEntry | null; freshCohortIds: readonly string[] }> {
+  options?: { expectedTarget?: ContinuationFoldChargeTarget },
+): Promise<{
+  entry: SessionEntry | null;
+  freshCohortIds: readonly string[];
+  refusedCohortIds: readonly string[];
+  refusalReason?: ContinuationFoldChargeRefusalReason;
+}> {
   let freshCohortIds: string[] = [];
+  let refusedCohortIds: string[] = [];
+  let refusalReason: ContinuationFoldChargeRefusalReason | undefined;
   const entry = await updateSessionEntry(
     {
       sessionKey: scope.sessionKey,
@@ -86,39 +165,85 @@ export async function chargeContinuationChainFold(
       ...(scope.agentId ? { agentId: scope.agentId } : {}),
     },
     (current) => {
-      const receipts = current.continuationChainFoldReceipts ?? [];
-      const fresh = cohorts.filter((cohort) => !receipts.includes(cohort.cohortId));
-      freshCohortIds = fresh.map((cohort) => cohort.cohortId);
-      if (fresh.length === 0) {
+      freshCohortIds = [];
+      refusedCohortIds = [];
+      refusalReason = undefined;
+      if (
+        !current.sessionId ||
+        (options?.expectedTarget && !targetMatchesEntry(current, options.expectedTarget))
+      ) {
+        refusedCohortIds = cohorts.map((cohort) => cohort.cohortId);
+        refusalReason = "target-mismatch";
         return null;
       }
+      const receipts = current.continuationChainFoldReceipts ?? [];
+      const receiptFor = (cohort: Pick<ContinuationFoldCohort, "cohortId" | "amount">) =>
+        continuationFoldReceiptId({
+          cohortId: cohort.cohortId,
+          sessionId: current.sessionId,
+          chainId: current.continuationChainId,
+          amount: cohort.amount,
+        });
+      const absent = cohorts.filter((cohort) => !hasBoundReceipt(receipts, current, cohort));
+      if (absent.length === 0) {
+        return null;
+      }
+      // Never evict an existing receipt: when the window is full, absence cannot prove freshness.
+      const remaining = Math.max(0, CONTINUATION_CHAIN_FOLD_RECEIPT_LIMIT - receipts.length);
+      if (remaining === 0) {
+        refusedCohortIds = absent.map((cohort) => cohort.cohortId);
+        refusalReason = "receipt-window-full";
+        return null;
+      }
+      const toCharge = absent.slice(0, remaining);
+      const overflow = absent.slice(remaining);
+      if (overflow.length > 0) {
+        refusedCohortIds = overflow.map((cohort) => cohort.cohortId);
+        refusalReason = "receipt-window-full";
+      }
+      freshCohortIds = toCharge.map((cohort) => cohort.cohortId);
       return {
-        continuationChainTokens: (current.continuationChainTokens ?? 0) + sumFoldCohorts(fresh),
-        continuationChainFoldReceipts: [...receipts, ...freshCohortIds].slice(
-          -CONTINUATION_CHAIN_FOLD_RECEIPT_LIMIT,
-        ),
+        continuationChainTokens: (current.continuationChainTokens ?? 0) + sumFoldCohorts(toCharge),
+        continuationChainFoldReceipts: [...receipts, ...toCharge.map(receiptFor)],
       };
     },
     { requireWriteSuccess: true },
   );
-  return { entry, freshCohortIds: entry ? freshCohortIds : [] };
+  return {
+    entry,
+    freshCohortIds: entry ? freshCohortIds : [],
+    refusedCohortIds: entry ? refusedCohortIds : cohorts.map((cohort) => cohort.cohortId),
+    ...(entry && refusalReason ? { refusalReason } : {}),
+  };
 }
 
 type ReceiptVerdict = "applied" | "not-applied" | "ambiguous";
 
-function receiptVerdict(entry: SessionEntry | undefined, cohort: ContinuationFoldCohort) {
-  if (!entry) {
-    return "not-applied" satisfies ReceiptVerdict;
+function receiptVerdict(
+  entry: SessionEntry | undefined,
+  cohort: ContinuationFoldCohort,
+): ReceiptVerdict {
+  // A missing entry after an intent cannot prove the charge did not land.
+  if (!entry || !entry.sessionId) {
+    return "ambiguous";
+  }
+  // Validate session AND chain identity BEFORE accepting any receipt.
+  if (
+    cohort.targetSessionId !== undefined &&
+    (cohort.targetSessionId !== entry.sessionId ||
+      cohort.targetChainId !== (entry.continuationChainId ?? undefined))
+  ) {
+    return "ambiguous";
   }
   const receipts = entry.continuationChainFoldReceipts ?? [];
-  if (receipts.includes(cohort.cohortId)) {
-    return "applied" satisfies ReceiptVerdict;
+  if (hasBoundReceipt(receipts, entry, cohort)) {
+    return "applied";
   }
-  // A replaced session or a full receipt list may have lost the receipt itself.
-  return receipts.length < CONTINUATION_CHAIN_FOLD_RECEIPT_LIMIT &&
-    (cohort.targetSessionId === undefined || cohort.targetSessionId === entry.sessionId)
-    ? ("not-applied" satisfies ReceiptVerdict)
-    : ("ambiguous" satisfies ReceiptVerdict);
+  // Absent receipt proves not-applied only when target identity was bound and window never filled.
+  return cohort.targetSessionId !== undefined &&
+    receipts.length < CONTINUATION_CHAIN_FOLD_RECEIPT_LIMIT
+    ? "not-applied"
+    : "ambiguous";
 }
 
 /** Settle receipted cohorts; release or hold the rest of one payer's intent from the entry. */
@@ -169,6 +294,7 @@ async function decideFromEntry(params: {
   return {
     charged: applied,
     uncharged: [...notApplied, ...ambiguous],
+    skippedOwed: [],
     addedTokens: sumFoldCohorts(
       applied.filter((cohort) => params.freshCohortIds.includes(cohort.cohortId)),
     ),
@@ -192,9 +318,10 @@ function logUncertainCharges(cohorts: ContinuationFoldPaymentClaim["claimed"]): 
 
 /**
  * Pay the unpaid cohorts the claimed rows carry, and any named cohort, into the
- * scope's chain. A cohort another payer holds is skipped. A charge whose answer
- * was lost is decided from the entry it may have reached; one that cannot be
- * read stays in this payer's intent for startup reconciliation.
+ * scope's chain. A cohort another payer holds is skipped for charging but still
+ * reported in `skippedOwed` for budget accounting. A charge whose answer was lost
+ * is decided from the entry it may have reached; one that cannot be read stays in
+ * this payer's intent for startup reconciliation.
  */
 export async function payContinuationFoldCohorts(params: {
   scope: ContinuationChainChargeScope;
@@ -208,15 +335,18 @@ export async function payContinuationFoldCohorts(params: {
     return NO_PAYMENT;
   }
   let targetSessionId: string | undefined;
+  let targetChainId: string | undefined;
   try {
-    targetSessionId = readEntry(scope)?.sessionId;
+    const currentEntry = readEntry(scope);
+    targetSessionId = currentEntry?.sessionId;
+    targetChainId = currentEntry?.continuationChainId;
   } catch {
     // The intent records the target only when it could be read.
   }
   const payer = crypto.randomUUID();
   payersInFlight.add(payer);
   try {
-    return await payClaimedCohorts({ ...params, payer, targetSessionId });
+    return await payClaimedCohorts({ ...params, payer, targetSessionId, targetChainId });
   } finally {
     payersInFlight.delete(payer);
   }
@@ -229,25 +359,34 @@ async function payClaimedCohorts(params: {
   excludeCohortIds?: readonly string[];
   payer: string;
   targetSessionId: string | undefined;
+  targetChainId: string | undefined;
 }): Promise<ContinuationFoldPayment> {
-  const { scope, payer, targetSessionId } = params;
-  const { claimed: cohorts } = await claimContinuationFoldPayment({
+  const { scope, payer, targetSessionId, targetChainId } = params;
+  const { claimed: cohorts, skipped } = await claimContinuationFoldPayment({
     ownerSessionKey: scope.sessionKey,
     recordIds: [...(params.recordIds ?? [])],
     cohortIds: [...(params.cohortIds ?? [])],
     excludeCohortIds: [...(params.excludeCohortIds ?? [])],
     payer,
     ...(targetSessionId ? { targetSessionId } : {}),
+    ...(targetChainId ? { targetChainId } : {}),
     now: Date.now(),
   });
+  const skippedOwed = skipped.filter(
+    (cohort) => cohort.state === "paying" || cohort.state === "held",
+  );
   if (cohorts.length === 0) {
-    return NO_PAYMENT;
+    return skippedOwed.length > 0 ? { ...NO_PAYMENT, skippedOwed } : NO_PAYMENT;
   }
   logUncertainCharges(cohorts);
   let entry: SessionEntry | null | undefined;
   let freshCohortIds: readonly string[];
   try {
-    ({ entry, freshCohortIds } = await chargeContinuationChainFold(scope, cohorts));
+    ({ entry, freshCohortIds } = await chargeContinuationChainFold(scope, cohorts, {
+      ...(targetSessionId
+        ? { expectedTarget: { sessionId: targetSessionId, chainId: targetChainId } }
+        : {}),
+    }));
   } catch (error) {
     // The commit may have landed: whatever the entry now shows is counted as this charge.
     freshCohortIds = cohorts.map((cohort) => cohort.cohortId);
@@ -260,20 +399,28 @@ async function payClaimedCohorts(params: {
       log.warn(
         `[continuation:fold-charge-unknown] session=${scope.sessionKey} cohorts=${cohorts.map((cohort) => cohort.cohortId).join(",")} error=${formatErrorMessage(readError)}: kept for reconciliation`,
       );
-      return { charged: [], uncharged: cohorts, addedTokens: 0 };
+      return { charged: [], uncharged: cohorts, skippedOwed, addedTokens: 0 };
     }
   }
-  return await decideFromEntry({ cohorts, entry: entry ?? undefined, freshCohortIds, payer });
+  const decided = await decideFromEntry({
+    cohorts,
+    entry: entry ?? undefined,
+    freshCohortIds,
+    payer,
+  });
+  return { ...decided, skippedOwed };
 }
 
 /**
- * Decide every intent a payer left behind, at startup and in custody upkeep. A
- * receipt on the owner's entry settles it; a provably absent one is charged now,
- * idempotently; an entry that can no longer tell holds it visibly; an unreadable
- * one waits for the next pass.
+ * Decide every intent a payer left behind and every unbound unpaid event cohort
+ * from an earlier process, at startup and in custody upkeep. A bound receipt on
+ * the matching target entry settles it; a provably absent one is charged now,
+ * idempotently; an entry that was replaced, deleted, or filled holds it visibly;
+ * an unreadable one waits for the next pass.
  */
 export async function reconcileContinuationFoldPayments(params: {
   resolveScope: (ownerSessionKey: string) => ContinuationChainChargeScope;
+  unpaidCreatedAtOrBefore?: number;
 }): Promise<{ settled: number; charged: number; held: number; pending: number }> {
   const totals = { settled: 0, charged: 0, held: 0, pending: 0 };
   const stale = (await listContinuationFoldCohorts({ states: ["paying"] })).filter(
@@ -310,6 +457,33 @@ export async function reconcileContinuationFoldPayments(params: {
     });
     totals.charged += redrive.charged.length;
     totals.pending += redrive.uncharged.length;
+  }
+
+  // Unpaid event cohorts with no member rows (e.g. stopped after annotation before the
+  // drain claimed them) must be paid or held on restart rather than silently pruned.
+  const unboundUnpaid = (
+    await listContinuationFoldCohorts({ states: ["unpaid"], unboundOnly: true })
+  ).filter(
+    (cohort) =>
+      cohort.origin === "event" &&
+      (params.unpaidCreatedAtOrBefore === undefined ||
+        cohort.createdAt <= params.unpaidCreatedAtOrBefore),
+  );
+  const unpaidByOwner = new Map<string, ContinuationFoldCohort[]>();
+  for (const cohort of unboundUnpaid) {
+    unpaidByOwner.set(cohort.ownerSessionKey, [
+      ...(unpaidByOwner.get(cohort.ownerSessionKey) ?? []),
+      cohort,
+    ]);
+  }
+  for (const [owner, cohorts] of unpaidByOwner) {
+    const scope = params.resolveScope(owner);
+    const payment = await payContinuationFoldCohorts({
+      scope,
+      cohortIds: cohorts.map((cohort) => cohort.cohortId),
+    });
+    totals.charged += payment.charged.length;
+    totals.pending += payment.uncharged.length;
   }
   return totals;
 }

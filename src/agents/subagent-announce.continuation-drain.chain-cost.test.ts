@@ -298,7 +298,10 @@ vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
 }));
 
 import { useContinuationCustodyTestState } from "../auto-reply/continuation/custody/custody.test-support.js";
-import { continuationFoldEventCohortId } from "../auto-reply/continuation/delegate-fold-payment.js";
+import {
+  continuationFoldEventCohortId,
+  continuationFoldReceiptId,
+} from "../auto-reply/continuation/delegate-fold-payment.js";
 import { runSubagentAnnounceFlow } from "./subagents/announce/subagent-announce.js";
 
 const splitLintUse = [expectDefined];
@@ -836,7 +839,15 @@ describe("subagent-announce continuation drain (F7)", () => {
     expect(childEntry).toMatchObject({
       continuationChainTokens: 555_000,
       continuationChainFoldReceipts: [
-        continuationFoldEventCohortId("agent:main:subagent:cost-child-noop", "run-cost-child-noop"),
+        continuationFoldReceiptId({
+          cohortId: continuationFoldEventCohortId(
+            "agent:main:subagent:cost-child-noop",
+            "run-cost-child-noop",
+          ),
+          sessionId: childEntry.sessionId,
+          chainId: childEntry.continuationChainId,
+          amount: 550_000,
+        }),
       ],
     });
     expect(updateSessionEntryMock.mock.calls[1]?.[2]).toMatchObject({

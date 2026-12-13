@@ -198,8 +198,10 @@ export async function dispatchToolDelegates(
       pendingDelegates,
     );
   // Each distinct cohort the claimed rows carry is charged once, with its receipt, into the
-  // session entry; one still owed after a failed charge is counted here and stays claimable.
+  // session entry; one still owed (failed charge, paying by another claimant, or held) is
+  // counted once in this dispatch's budget basis.
   let appliedChainTokensFold = 0;
+  let budgetChainTokensFold = 0;
   if (params.applyDelegateChainTokensFold && params.chainTokensFoldScope) {
     try {
       const payment = await payContinuationFoldCohorts({
@@ -210,17 +212,32 @@ export async function dispatchToolDelegates(
         excludeCohortIds: params.chainTokensFoldCountedCohortIds ?? [],
       });
       appliedChainTokensFold = payment.addedTokens + sumFoldCohorts(payment.uncharged);
+      budgetChainTokensFold = appliedChainTokensFold + sumFoldCohorts(payment.skippedOwed);
     } catch (error) {
-      appliedChainTokensFold = foldBearingDelegates.reduce(
-        (sum, delegate) => sum + (delegate.chainTokensFold ?? 0),
-        0,
-      );
+      const excluded = new Set(params.chainTokensFoldCountedCohortIds ?? []);
+      const distinctCohorts = new Map<string, number>();
+      let unidentifiedFallback = 0;
+      for (const delegate of foldBearingDelegates) {
+        if (delegate.foldCohorts && delegate.foldCohorts.length > 0) {
+          for (const cohort of delegate.foldCohorts) {
+            if (!excluded.has(cohort.cohortId)) {
+              distinctCohorts.set(cohort.cohortId, cohort.amount);
+            }
+          }
+        } else if ((delegate.chainTokensFold ?? 0) > 0) {
+          unidentifiedFallback += delegate.chainTokensFold ?? 0;
+        }
+      }
+      appliedChainTokensFold =
+        [...distinctCohorts.values()].reduce((sum, amount) => sum + amount, 0) +
+        unidentifiedFallback;
+      budgetChainTokensFold = appliedChainTokensFold;
       log.warn(
         `[continuation:fold-payment-failed] session=${sessionKey} counting ${appliedChainTokensFold} claimed fold tokens in memory only: ${formatErrorMessage(error)}`,
       );
     }
   }
-  let currentAccumulatedTokens = chainState.accumulatedChainTokens + appliedChainTokensFold;
+  let currentAccumulatedTokens = chainState.accumulatedChainTokens + budgetChainTokensFold;
   let currentChainId = chainState.chainId;
   let chainStatePersistedBeforeTerminalCommit = false;
   const terminalChainStateForDelegate = (delegate: PendingContinuationDelegate): ChainState =>
