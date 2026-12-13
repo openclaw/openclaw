@@ -443,11 +443,30 @@ describe("sendMessageMatrix durable delivery", () => {
       sentBeforeError: true,
       deliveryResult: { messageIds: ["$text"] },
     });
-    const retried = await send("Answer", opts);
-    expect(retried.messageId).toBe("$text");
+    await expect(send("Answer", opts)).rejects.toMatchObject({
+      sentBeforeError: true,
+      deliveryResult: { messageIds: ["$text"] },
+    });
     expect(acceptedTransactions.size).toBe(1);
     expect(loadOutboundMediaFromUrlMock).toHaveBeenCalledOnce();
     expect(sendMessage.mock.calls[1]?.slice(0, 3)).toEqual(sendMessage.mock.calls[0]?.slice(0, 3));
+    withResolvedRuntimeMatrixClientMock.mockImplementationOnce(
+      async (_opts: unknown, run: (resolved: typeof client) => Promise<unknown>) =>
+        await run(client),
+    );
+    const recovered = await reconcileMatrixUnknownSend({
+      cfg: {},
+      queueId: "queue-missing-file",
+      channel: "matrix",
+      to: "room:!room:example",
+      accountId: "default",
+      enqueuedAt: 1,
+      payloads: [{ text: "Answer", mediaUrl: "https://example.org/missing.pdf" }],
+      retryCount: 0,
+    });
+    expect(recovered).toMatchObject({ status: "unresolved", retryable: false });
+    expect(recovered.status === "unresolved" ? recovered.error : "").toContain("$text");
+    expect(acceptedTransactions.size).toBe(1);
   });
 });
 
@@ -484,16 +503,18 @@ describe("sendMessageMatrix missing attachment file", () => {
     });
   });
 
-  it("puts the notice on the last text chunk only", async () => {
-    resolveTextChunkLimitMock.mockReturnValue(6);
-    chunkMarkdownTextWithModeMock.mockImplementation((text: string) => text.split("|"));
+  it("keeps the answer and notice within the chunk limit", async () => {
+    resolveTextChunkLimitMock.mockReturnValue(80);
+    chunkMarkdownTextWithModeMock.mockImplementation(splitTextAtLimit);
     const { mediaUrl } = missingFile();
-    await expect(send("first|second", { mediaUrl })).rejects.toMatchObject({
+    await expect(send("a".repeat(80), { mediaUrl })).rejects.toMatchObject({
       sentBeforeError: true,
     });
-    expect(sendMessage).toHaveBeenCalledTimes(2);
-    expect(sentContent(0).body).toBe("first");
-    expect(sentContent(1).body).toBe(`second\n\n${notice}`);
+    const bodies = sendMessage.mock.calls.map((_, index) => String(sentContent(index).body));
+    expect(bodies.length).toBeGreaterThan(1);
+    expect(bodies.every((body) => body.length <= 80)).toBe(true);
+    expect(bodies.join("")).toContain(notice);
+    expect(bodies.at(-1)).toContain(notice);
   });
 
   it.each([
