@@ -913,17 +913,30 @@ it("stops only the waiting Memory import from its notice", async () => {
     severity: "info",
     placement: "action",
   });
-  const refusal = Promise.withResolvers<never>();
-  request.mockReturnValueOnce(refusal.promise);
-  buttonNamed(retry, "Stop").click();
-  await render();
-  refusal.reject(new Error("refused"));
-  await flush();
-  expect(ui.s.context.host.ui.showToast).toHaveBeenCalledWith({
-    message: "Couldn’t stop the import. Try again or open the session.",
-    severity: "error",
-    placement: "action",
-  });
+  const failed = "Couldn’t stop the import. Try again or open the session.";
+  const uncertain = "Couldn’t confirm whether the import stopped. Check the session.";
+  for (const [error, message] of [
+    [{ gatewayCode: "INVALID_REQUEST" }, failed],
+    [{ requestSent: false }, failed],
+    [{ gatewayCode: "UNAVAILABLE", details: { errorKind: "state_contention" } }, uncertain],
+    [new Error("Disconnected"), uncertain],
+  ] as const) {
+    const pending = Promise.withResolvers<never>();
+    const current = await render();
+    request.mockClear().mockReturnValueOnce(pending.promise);
+    load.mockClear();
+    buttonNamed(current, "Stop").click();
+    await render();
+    pending.reject(error);
+    await flush();
+    expect(ui.s.context.host.ui.showToast).toHaveBeenLastCalledWith({
+      message,
+      severity: "error",
+      placement: "action",
+    });
+    expect(request.mock.calls.filter(([method]) => method === "chat.abort")).toHaveLength(1);
+    expect(load).toHaveBeenCalledTimes(message === uncertain ? 1 : 0);
+  }
   Object.assign(session, { status: "running", activeRunIds: ["question"], lastRunId: undefined });
   messages.push(statusLine("done", "One file read."), userText("What did you find?"), timeout);
   expect((await render()).textContent).not.toContain("Waiting for a reply");

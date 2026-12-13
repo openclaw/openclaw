@@ -1,3 +1,4 @@
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
 /** The Scribes tab: the list of scribes grouped by state, and one scribe's detail and controls. */
 import type { Page } from "./page-context.js";
@@ -490,11 +491,21 @@ function detail(
           (error: unknown) => {
             restore();
             if (snapshot.importRunId) {
+              const failed =
+                isRecord(error) &&
+                (error.gatewayCode === "INVALID_REQUEST" ||
+                  error.gatewayCode === "FORBIDDEN" ||
+                  error.requestSent === false);
               host.ui.showToast({
-                message: t("knowledge.scribes.stopFailed"),
+                message: failed
+                  ? t("knowledge.scribes.stopFailed")
+                  : t("knowledge.scribes.stopUnconfirmed"),
                 severity: "error",
                 placement: "action",
               });
+              if (!failed) {
+                void ui.load();
+              }
               return;
             }
             feedback.textContent =
