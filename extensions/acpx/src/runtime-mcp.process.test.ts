@@ -188,6 +188,9 @@ it.each([
             host: {
               openToolLoopback: async ({ tools }) => {
                 requested.push(tools);
+                if (index === 3) {
+                  return undefined;
+                }
                 return {
                   url: "http://127.0.0.1:9/mcp",
                   headers: { Authorization: grant(tools, index) },
@@ -238,6 +241,10 @@ it.each([
           expect(requested).toEqual(["plugin", "openclaw", "plugin", "openclaw"]);
           expect(first.loadedMcpServers).toEqual([...userServer, ...servers(1)]);
           expect(second.loadedMcpServers).toEqual([...userServer, ...servers(2)]);
+          // A turn with no eligible tools drops the previous turn's servers and keeps user servers.
+          const third = await turn("three", 3);
+          expect(third.history).toEqual(["one", "two", "three"]);
+          expect(third.loadedMcpServers).toEqual(userServer);
         } finally {
           await runtime.close({ handle, reason: "test-complete", discardPersistentState: true });
         }
@@ -246,6 +253,53 @@ it.each([
     );
   },
 );
+
+it("keeps changed session settings after a turn reattaches its tools", async () => {
+  await withProcessRuntime(
+    "acpx-turn-tools-controls",
+    async ({ create }) => {
+      const runtime = create({ openclawToolsMcpBridgeEnabled: true });
+      const handle = await runtime.ensureSession({
+        ...fixtureSession("turn-tools-controls"),
+        agentId: "main",
+      });
+      try {
+        await runtime.setConfigOption({ handle, key: "tone", value: "brief" });
+        await runtime.setModel({ handle, model: "selected" });
+        const { text, result } = await runPrompt(runtime, {
+          handle,
+          text: "one",
+          mode: "prompt",
+          requestId: "one",
+          host: {
+            openToolLoopback: async () => ({
+              url: "http://127.0.0.1:9/mcp",
+              headers: { Authorization: "Bearer turn" },
+              stdio: {
+                command: process.execPath,
+                args: ["loopback-stdio-bridge.js"],
+                env: { OPENCLAW_MCP_TOKEN: "turn" },
+              },
+              toolNames: [],
+            }),
+          },
+        });
+        expect(result.status).toBe("completed");
+        // The agent forgets model and config on load, so these values arrive only by replay.
+        expect(JSON.parse(text)).toMatchObject({
+          history: ["one"],
+          tone: "brief",
+          currentModelId: "selected",
+          controlsAfterLoad: expect.arrayContaining(["tone:brief", "model:selected"]),
+          loadedMcpServers: [expect.objectContaining({ name: "openclaw-tools" })],
+        });
+      } finally {
+        await runtime.close({ handle, reason: "test-complete", discardPersistentState: true });
+      }
+    },
+    { args: ["--forget-config-on-load", "--model-controls"] },
+  );
+});
 
 it("finishes an admitted discard after reset retires its pending snapshot", async () => {
   await withProcessRuntime("acpx-discard-snapshot", async ({ runtime, store }) => {

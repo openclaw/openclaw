@@ -429,6 +429,8 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   >();
   private readonly liveWorkers = new Map<number, AcpProcessStarted>();
   private readonly reapingWorkers = new Map<string, Promise<void>>();
+  /** Sessions whose live agent still holds the servers of an earlier turn's grants. */
+  private readonly turnToolAttachments = new Set<string>();
 
   constructor(options: OpenClawAcpxRuntimeOptions, testOptions?: Record<string, unknown>) {
     this.legacyBareSessionKeys = new Set(options.openclawLegacyBareSessionKeys);
@@ -1268,9 +1270,10 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   ): Promise<BridgeSession | undefined> {
     const open = input.host?.openToolLoopback;
     const bridge = resolveBridgeSession(input.handle);
-    if (!open || !this.managedToolsMcpBridgeEnabled || !bridge || bridge.native) {
+    if (!this.managedToolsMcpBridgeEnabled || !bridge || bridge.native) {
       return undefined;
     }
+    const attachment = input.handle.acpxRecordId ?? input.handle.sessionKey;
     const { capabilities, launchCommand } = await this.runWithOperationSnapshot(
       input.handle,
       async ({ record, command }) => ({
@@ -1297,7 +1300,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     ];
     const mcpServers: AcpxMcpServers = [];
     for (const { tools, name } of selections) {
-      const loopback = await open({ tools });
+      const loopback = open ? await open({ tools }) : undefined;
       if (!loopback) {
         continue;
       }
@@ -1314,7 +1317,8 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             },
       );
     }
-    if (mcpServers.length === 0) {
+    // Servers from an earlier turn outlive its grants; replace them even when this turn has none.
+    if (mcpServers.length === 0 && !this.turnToolAttachments.has(attachment)) {
       return undefined;
     }
     input.signal?.throwIfAborted();
@@ -1342,6 +1346,11 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       bridgeSession: turnBridge,
     });
     Object.assign(input.handle, { ...reattached, bridgeSession: persisted });
+    if (mcpServers.length > 0) {
+      this.turnToolAttachments.add(attachment);
+    } else {
+      this.turnToolAttachments.delete(attachment);
+    }
     return turnBridge;
   }
 
