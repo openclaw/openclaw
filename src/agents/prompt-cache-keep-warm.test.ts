@@ -1855,11 +1855,19 @@ describe("keep-warm eligibility", () => {
           );
         }
         if ("heldBefore" in row || "heldOther" in row) {
+          // The fallback's reply follows the turn the summary was held at.
+          const heldEntryId =
+            "fallbackAnswered" in row
+              ? (await SessionManager.openAsync({ ...scope, sessionKey, sessionId: "slot-sid" }))
+                  .getBranch()
+                  .filter((item) => item.type === "message" && item.message.role === "assistant")
+                  .at(-2)?.id
+              : anchorEntryId;
           const source = await readActiveTranscriptEntryAnchorAsync({
             ...scope,
             sessionKey,
             sessionId: "slot-sid",
-            entryId: anchorEntryId,
+            entryId: expectDefined(heldEntryId, "held reply"),
           });
           if (!source) {
             throw new Error("Missing original reply");
