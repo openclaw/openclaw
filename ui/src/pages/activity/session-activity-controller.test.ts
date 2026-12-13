@@ -552,3 +552,16 @@ it("marks running rows merged from outside the history window", async () => {
   expect(controller.result?.sessions).toHaveLength(2);
   expect([...controller.runningExtras]).toEqual([JSON.stringify(["work", older.key])]);
 });
+
+it("reads older running work again after a reconnect", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  const running = vi.fn(() => Promise.resolve(sessionActivityListing([older])));
+  routeRunningReads(client, request, running);
+  request.mockResolvedValue(sessionActivityListing([], { hasMore: false }));
+  await controller.load(client, filters);
+  await controller.load(client, filters, "query", false, false);
+  await controller.load(client, filters, "query");
+  expect(running).toHaveBeenCalledTimes(2);
+  expect(controller.result?.sessions).toEqual([older]);
+});

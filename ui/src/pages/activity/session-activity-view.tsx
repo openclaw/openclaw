@@ -215,14 +215,15 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       return { scope: query, days: groups() };
     }
     const rows = new Map(current.sessions.map((row) => [activityRowIdentity(row), row]));
+    const held = previous.days.flatMap((day) =>
+      day.sessions.flatMap((row) => rows.get(activityRowIdentity(row)) ?? []),
+    );
     return {
       scope: query,
-      days: previous.days
-        .map((day) => ({
-          ...day,
-          sessions: day.sessions.flatMap((row) => rows.get(activityRowIdentity(row)) ?? []),
-        }))
-        .filter((day) => day.sessions.length > 0),
+      days: [
+        { key: "running", sessions: held.filter((row) => row.hasActiveRun === true) },
+        { key: "recent", sessions: held.filter((row) => row.hasActiveRun !== true) },
+      ].filter((day) => day.sessions.length > 0),
     };
   });
   const shownCount = createMemo(() =>
