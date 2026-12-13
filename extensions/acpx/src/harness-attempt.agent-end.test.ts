@@ -2459,6 +2459,36 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     );
   });
 
+  it("shares a tight token allowance between a short summary and a token-heavy newest message", async () => {
+    await runAttempt(
+      makeInput({ contextTokenBudget: 16_000 }),
+      missed([{ role: "user", content: "TINY", timestamp: 10 }]),
+    );
+    const fixedTokens = tokens(sent()) - tokens("[User]: TINY");
+    streamMock.consume.mockClear();
+    const runtime = missed(
+      [
+        {
+          type: "compaction",
+          id: "missed-0",
+          firstKeptEntryId: "missed-1",
+          summary: "SHORT-SUMMARY of earlier work",
+          tokensBefore: 100,
+          timestamp: new Date(2).toISOString(),
+        },
+        { role: "user", content: `${"中文".repeat(5_000)} NEW-TAIL`, timestamp: 3 },
+      ],
+      16_000 - fixedTokens - 300,
+    );
+    await runAttempt(makeInput({ contextTokenBudget: 16_000 }), runtime);
+    const text = sent();
+    expect(text).toContain("SHORT-SUMMARY of earlier work");
+    expect(replayParts(text).at(-1)).toMatch(
+      /^\[User\]: \[Message excerpt[^\n]*\]\n(?:中文|文)[\s\S]* NEW-TAIL$/u,
+    );
+    expect(text.endsWith("Current turn:\nhello")).toBe(true);
+  });
+
   it("sends a restored document whole whenever it fits without the attachment notice", async () => {
     const block = (body: string) => `<file name="doc.txt">\n${body}\n</file>`;
     const run = async (docText: string | undefined, limit: number) => {
@@ -2467,7 +2497,10 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
       input.hostCapabilities = {
         ...input.hostCapabilities,
         prepareBoundedSeed: async () => [{ role: "user", content: "doc turn", timestamp: 1 }],
-        prepareContextMedia: async () => ({ ...(docText ? { text: docText } : {}), images: [] }),
+        prepareContextMedia: async ({ maxChars }) => ({
+          ...(docText ? { text: docText.slice(0, maxChars) } : {}),
+          images: [],
+        }),
       };
       streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
       await runAttempt(input, makeRuntime(), ["fixture"], "fixture", limit);

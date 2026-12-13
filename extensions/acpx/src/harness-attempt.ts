@@ -210,13 +210,16 @@ function boundReplayContext(
     before: string,
     after: string,
     maxSize = Number.POSITIVE_INFINITY,
+    within = fits,
   ) => {
     const message = turn?.message;
     if (!message || !isClippable(message)) {
       return "";
     }
     const length = Math.min(Buffer.byteLength(messageText(message)), maxSize);
-    const size = largestFitting(length, (n) => fits(join(before, clipMessage(message, n), after)));
+    const size = largestFitting(length, (n) =>
+      within(join(before, clipMessage(message, n), after)),
+    );
     return size > 0 ? clipMessage(message, size) : "";
   };
   const newest = replay.turns.at(-1);
@@ -231,7 +234,11 @@ function boundReplayContext(
     fits(join(HISTORY_OMITTED, newest.text)) &&
     (Buffer.byteLength(newest.text) <= floor ||
       fits(join(summaryFloor, HISTORY_OMITTED, newest.text)));
-  const reserved = newestWhole ? newest.text : clipTurn(newest, HISTORY_OMITTED, "", floor);
+  const halfFits = (text: string) =>
+    Buffer.byteLength(text) <= maxBytes / 2 && estimateTextTokens(text) <= maxTokens / 2;
+  const reserved = newestWhole
+    ? newest.text
+    : clipTurn(newest, HISTORY_OMITTED, "", floor, halfFits);
   const summaryFits = (size: number) =>
     latest !== undefined && fits(join(clipSummary(latest, size), HISTORY_OMITTED, reserved));
   const summary = fits(join(replay.summary, HISTORY_OMITTED, reserved))
@@ -799,7 +806,11 @@ export async function runAcpHarnessAttempt(params: {
           message,
           maxChars: Math.max(
             1,
-            Math.min(remainingBytes, textBytes, remainingTokens * 4) -
+            Math.min(
+              remainingBytes + reservedWindowBytes,
+              textBytes + reservedTextBytes,
+              (remainingTokens + reservedTokens) * 4,
+            ) -
               mediaHeader.length -
               separatorBytes,
           ),
