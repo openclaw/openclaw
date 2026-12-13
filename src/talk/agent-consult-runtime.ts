@@ -31,6 +31,7 @@ import {
   normalizeSessionDeliveryState,
   type DeliveryContext,
 } from "../utils/delivery-context.shared.js";
+import { withRealtimeVoiceConsultAdmission } from "./agent-consult-admission.js";
 import {
   buildRealtimeVoiceAgentConsultPrompt,
   collectRealtimeVoiceAgentConsultVisibleText,
@@ -331,7 +332,16 @@ export function consultRealtimeVoiceAgentInSessionRuntime(params: ConsultRealtim
   return consultRealtimeVoiceAgentInternal(params, true);
 }
 
-async function consultRealtimeVoiceAgentInternal(
+function consultRealtimeVoiceAgentInternal(
+  params: ConsultRealtimeVoiceAgentParams,
+  dispatchesInSessionRuntime: boolean,
+): Promise<RealtimeVoiceAgentConsultResult> {
+  return withRealtimeVoiceConsultAdmission(() =>
+    runRealtimeVoiceAgentConsult(params, dispatchesInSessionRuntime),
+  );
+}
+
+async function runRealtimeVoiceAgentConsult(
   params: ConsultRealtimeVoiceAgentParams,
   dispatchesInSessionRuntime: boolean,
 ): Promise<RealtimeVoiceAgentConsultResult> {
