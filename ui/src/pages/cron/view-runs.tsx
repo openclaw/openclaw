@@ -663,17 +663,6 @@ function Run(props: {
         formatDurationHuman(props.entry.durationMs, t("common.na")))
       : null;
   const rawError = () => formatUiExternalText(props.entry.error);
-  const error = () => {
-    const text = rawError();
-    const rawSummary = summary();
-    if (!text || !rawSummary || formatUiExternalText(rawSummary) !== text) {
-      return text;
-    }
-    return expanded() ||
-      (flattenMarkdownToPlainText(rawSummary) !== "" && !/(?:```|~~~)/.test(rawSummary))
-      ? ""
-      : text;
-  };
   // Older history copied the run error into the delivery error; show each error once.
   const deliveryError = () => {
     const text = formatUiExternalText(props.entry.deliveryError);
@@ -701,6 +690,23 @@ function Run(props: {
   const [userExpanded, setUserExpanded] = createSignal<boolean>();
   const expanded = () => userExpanded() ?? Boolean(highlighted());
   const toggle = () => setUserExpanded(!expanded());
+  const expandedSummaryHtml = createMemo(() => {
+    const rawSummary = summary();
+    return expanded() && rawSummary ? toSanitizedMarkdownHtml(rawSummary) : "";
+  });
+  const error = () => {
+    const text = rawError();
+    const rawSummary = summary();
+    if (!text || !rawSummary || formatUiExternalText(rawSummary) !== text) {
+      return text;
+    }
+    const visibleInSummary = expanded()
+      ? expandedSummaryHtml()
+          .replace(/<[^>]*>/g, "")
+          .trim() !== "" && !/^[ \t]{0,3}\[[^\]]+\]:/m.test(rawSummary)
+      : flattenMarkdownToPlainText(rawSummary) !== "" && !/(?:```|~~~)/.test(rawSummary);
+    return visibleInSummary ? "" : text;
+  };
   let row!: HTMLDivElement;
   onSettled(() => props.onRunMount?.(row, () => props.entry));
   return (
@@ -763,7 +769,7 @@ function Run(props: {
             <SanitizedHtml
               tag="div"
               class="cron-run-entry__body cron-run-entry__summary chat-text"
-              html={toSanitizedMarkdownHtml(message())}
+              html={expandedSummaryHtml()}
             />
           </Show>
         )}

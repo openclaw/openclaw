@@ -175,9 +175,10 @@ describe("cron view run history", () => {
     expect(copied?.querySelector(".cron-run-entry__delivery-error")).toBeNull();
   });
 
-  it("deduplicates matching summary and error while keeping collapsed fences and delivery notes", async () => {
+  it("deduplicates matching summary and error while keeping hidden markdown diagnostics and delivery notes", async () => {
     const repeated = "The report source is unavailable.";
     const fenced = "```text\nHTTP 503: source unavailable\n```";
+    const refDef = "[HTTP 503]: https://status.example.com/incident/42";
     const delivery = "Send returned no message id";
     const runs: Array<Partial<CronRunLogEntry>> = [
       {
@@ -188,14 +189,15 @@ describe("cron view run history", () => {
         deliveryError: repeated,
       },
       { status: "error", summary: fenced, error: fenced },
+      { status: "error", summary: refDef, error: refDef },
       { summary: delivery, deliveryStatus: "unknown", deliveryError: delivery },
       { status: "error", summary: "Partial metrics.", error: "Upstream timed out." },
       { status: "error", error: "Token expired." },
     ];
     const container = await renderView({
-      runs: runs.map((entry, index) => createRun({ ts: 5 - index, ...entry })),
+      runs: runs.map((entry, index) => createRun({ ts: 6 - index, ...entry })),
     });
-    const [dup, fencedRow, deliveryRow, distinct, standalone] =
+    const [dup, fencedRow, refRow, deliveryRow, distinct, standalone] =
       container.querySelectorAll(".cron-run-entry");
     const fields = (el: Element | undefined) => [
       entryText(el, "summary"),
@@ -208,6 +210,9 @@ describe("cron view run history", () => {
     fencedRow?.querySelector<HTMLButtonElement>(".cron-run-entry__header")?.click();
     await vi.waitFor(() => expect(entryText(fencedRow, "error")).toBeUndefined());
     expect(entryText(fencedRow, "summary")).toContain("HTTP 503: source unavailable");
+    expect(fields(refRow)).toEqual([refDef, undefined, undefined]);
+    refRow?.querySelector<HTMLButtonElement>(".cron-run-entry__header")?.click();
+    await vi.waitFor(() => expect(entryText(refRow, "error")).toBe(refDef));
     expect(entryText(deliveryRow, "facts")).toContain("Unknown");
     expect(entryText(deliveryRow, "delivery-error")).toBe(`Delivery: ${delivery}`);
     expect(fields(distinct)).toEqual(["Partial metrics.", "Upstream timed out.", undefined]);
