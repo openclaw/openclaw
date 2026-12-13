@@ -188,7 +188,8 @@ vi.mock("../daemon/service-operation-lock.js", () => ({
     }
   },
 }));
-vi.mock("./doctor-gateway-services.js", () => ({
+vi.mock("./doctor-gateway-services.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./doctor-gateway-services.js")>()),
   maybeRepairGatewayServiceConfig: boundary.repair,
   maybeScanExtraGatewayServices: boundary.scan,
 }));

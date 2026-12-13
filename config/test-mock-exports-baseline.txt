@@ -3193,7 +3193,6 @@
 ["src/commands/doctor-maintenance.settlement.test-support.ts","../daemon/service.js","30dbb672b6b59f3222ff0602802c345a09e8e2206549d2a3137279b26217685a",1]
 ["src/commands/doctor-maintenance.settlement.test-support.ts","../infra/update-run-ledger.js","faeffa50e87362a3a79bd906e7b9b681a98f83adb965786bb8067bed79e5b8d6",1]
 ["src/commands/doctor-maintenance.settlement.test-support.ts","../utils/sleep.js","64bcc03eb2f065a3717076ff19b1061a52405933febfb54d9951ba1b86641705",1]
-["src/commands/doctor-maintenance.settlement.test-support.ts","./doctor-gateway-services.js","9dc114900965f3ffabc43657d800b56ed179e25beeeca6175673e20b433e76a0",1]
 ["src/commands/doctor-maintenance.settlement.test-support.ts","./doctor-prompter.js","deb312b7f435462d4106504617a4da9a83d013b6d2bfe410a973e07b47b25300",1]
 ["src/commands/doctor-maintenance.settlement.test-support.ts","./doctor-update-refusal.js","d69e825de42ac14f71a2a7a3fd05547efe84941971425b092e9554b65ecc6c07",1]
 ["src/commands/doctor-memory-recall.test.ts","../../packages/terminal-core/src/note.js","37412184cc3282e016b1748bb2a1a99e58e75ce323b4d18573c39a596044afb9",1]
