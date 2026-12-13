@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
+import {
+  TOOL_REPEAT_NOTE_AT,
+  TOOL_REPEAT_STOP_AT,
+  createToolRepeatState,
+  observeToolRepeat,
+} from "../../../packages/agent-core/src/tool-repeat-guard.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { isToolResultError } from "../tool-result-error.js";
 import {
@@ -223,6 +229,29 @@ describe("sessions_yield tool", () => {
     expect(invalid.details).toMatchObject({ status: "error" });
     expect(claimYield).toHaveBeenCalledTimes(2);
     expect(onYield).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not claim a blanket repeat exemption", () => {
+    const { tool } = setup({ claimYield: () => true });
+    expect(tool.repeatable).toBeUndefined();
+  });
+
+  it("is counted by the tool repeat guard for identical consecutive calls", () => {
+    const { tool } = setup({ claimYield: () => true });
+    const state = createToolRepeatState();
+    const verdicts = Array.from({ length: TOOL_REPEAT_STOP_AT }, (_, index) =>
+      observeToolRepeat(
+        state,
+        { type: "toolCall", id: `c${index}`, name: "sessions_yield", arguments: {} },
+        tool,
+      ),
+    );
+    expect(
+      verdicts.flatMap((verdict, index) => (verdict ? [[index + 1, verdict.kind]] : [])),
+    ).toEqual([
+      [TOOL_REPEAT_NOTE_AT, "note"],
+      [TOOL_REPEAT_STOP_AT, "stop"],
+    ]);
   });
 });
 
