@@ -41,14 +41,8 @@ import type { ChannelApprovalCapability, ChannelOutboundPayloadHint } from "./ch
 import type { OpenClawConfig } from "./config-contracts.js";
 import type { ReplyPayload } from "./reply-payload.js";
 
-/**
- * Create the standard target adapters for messaging channels whose native
- * approval destination is a normalized `to` value.
- */
 export function createNativeApprovalMessagingTargetResolvers(params: {
-  /** Lowercase channel id used by forwarding and turn-source routes. */
   channel: string;
-  /** Channel-owned destination normalizer. */
   normalizeTo: (to: string) => string | null | undefined;
 }): {
   normalizeForwardTarget: (target: NativeApprovalForwardTarget) => NativeApprovalTarget | null;
@@ -101,39 +95,26 @@ export function createNativeApprovalMessagingTargetResolvers(params: {
   };
 }
 
-/** Decide whether a channel-native exec approval route replaces the local text prompt. */
 export function shouldSuppressLocalNativeExecApprovalPrompt(params: {
-  /** Full config containing top-level or channel-specific approval settings. */
   cfg: OpenClawConfig;
-  /** Optional channel account id for account-scoped native delivery checks. */
   accountId?: string | null;
-  /** Reply payload that may already contain exec approval metadata. */
   payload: ReplyPayload;
-  /** Outbound payload hint proving an active native exec approval route. */
   hint?: ChannelOutboundPayloadHint;
-  /** Legacy transport gate for native delivery. */
   isTransportEnabled?: (params: { cfg: OpenClawConfig; accountId?: string | null }) => boolean;
-  /** Preferred transport gate for native delivery. */
   isNativeDeliveryEnabled?: (params: { cfg: OpenClawConfig; accountId?: string | null }) => boolean;
-  /** Optional channel-specific approval config resolver. */
   resolveApprovalConfig?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
     metadata: ExecApprovalReplyMetadata;
   }) => LocalNativeExecApprovalConfig | undefined;
-  /** Whether the resolved approval config must be enabled before suppressing local prompt. */
   requireApprovalConfigEnabled?: boolean;
-  /** Whether forwarding mode must be session/both unless exact target proof is present. */
   enforceForwardingMode?: boolean;
-  /** Optional session-route gate for the approval metadata. */
   isSessionRouteEligible?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
     metadata: ExecApprovalReplyMetadata;
   }) => boolean;
-  /** Proof that target-mode forwarding already matched this exact native target. */
   hasExactTargetProof?: boolean;
-  /** Whether agent filters may fall back to the agent segment in sessionKey. */
   fallbackAgentIdFromSessionKey?: boolean;
 }): boolean {
   if (params.hint?.kind !== "approval-pending" || params.hint.approvalKind !== "exec") {
@@ -165,8 +146,6 @@ export function shouldSuppressLocalNativeExecApprovalPrompt(params: {
     params.enforceForwardingMode ?? params.resolveApprovalConfig === undefined;
   if (enforceForwardingMode) {
     const mode = config?.mode ?? "session";
-    // In targets-only mode, local prompt suppression requires exact target
-    // proof so a session/native route cannot hide the only visible prompt.
     if (mode !== "session" && mode !== "both" && !params.hasExactTargetProof) {
       return false;
     }
@@ -192,7 +171,6 @@ export function shouldSuppressLocalNativeExecApprovalPrompt(params: {
   });
 }
 
-/** Infer approval family from the request shape unless the caller already knows it. */
 export function resolveApprovalKind(
   request: ApprovalRequest,
   approvalKind?: ChannelApprovalKind,
@@ -375,8 +353,6 @@ export function createNativeApprovalChannelRouteGates<TTarget extends NativeAppr
   const isSessionApprovalEligible = (
     input: ChannelApprovalForwardingEligibilityParams,
   ): boolean => {
-    // Per-account runtimes report raw candidates here. The route coordinator rejects
-    // unbound multi-account groups as ambiguous before any runtime can deliver.
     const accountId = input.accountId ?? params.resolveDefaultAccountId(input.cfg);
     const eligibleAccountIds = params.isTransportEnabled({ cfg: input.cfg, accountId })
       ? [accountId]
@@ -417,7 +393,6 @@ export function createNativeApprovalChannelRouteGates<TTarget extends NativeAppr
   };
 }
 
-/** Create native route gates whose session-dependent checks run through the history worker. */
 export function createNativeApprovalChannelRouteGatesAsync<TTarget extends NativeApprovalTarget>(
   params: NativeApprovalChannelRouteGateParams<TTarget>,
 ): Omit<
@@ -564,7 +539,6 @@ export function createNativeApprovalForwardingFallbackSuppressor<
   };
 }
 
-/** Create a fallback suppressor for asynchronously prepared native routes. */
 export function createNativeApprovalForwardingFallbackSuppressorAsync<
   TTarget extends NativeApprovalTarget,
 >(

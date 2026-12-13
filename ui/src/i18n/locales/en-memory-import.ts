@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Memory views register their English fallback when loaded, keeping this copy off startup.
 const enMemoryImport = {
   memoryImport: {
     unknownCollection: "Memory collection",
@@ -41,11 +40,7 @@ const enMemoryImport = {
     disconnected: "Reconnect to import memory.",
     adminRequired: "You need admin access to import memory.",
     loadFailed: "Couldn’t load memory imports. Try again.",
-    importFailed: "Couldn’t import memory. Try again.",
-    backfillFailed: "Couldn’t import session memory. Try again.",
     errorDetailsUnavailable: "No error details available.",
-    backfillNotAdvancing: "The import stopped making progress. Try again.",
-    backfillIncomplete: "Some sessions still need to be imported. Try again.",
     actionToast: {
       importForbidden: "You don’t have permission to import memory.",
       rollbackForbidden: "You don’t have permission to roll back session memory.",

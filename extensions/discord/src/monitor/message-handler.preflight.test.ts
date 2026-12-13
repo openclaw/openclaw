@@ -379,20 +379,18 @@ describe("preflightDiscordMessage", () => {
       }),
     });
 
-    expect(transcribeFirstAudioMock).toHaveBeenCalledTimes(1);
-    expect(transcribeFirstAudioMock).toHaveBeenCalledWith(
-      expect.objectContaining({
+    expect(transcribeFirstAudioMock.mock.calls.flat()).toMatchObject([
+      {
         ctx: {
-          media: [
-            { url: "https://cdn.discordapp.com/attachments/voice.ogg", contentType: "audio/ogg" },
-          ],
+          media: [{ url: VOICE_ATTACHMENT.url, contentType: "audio/ogg" }],
+          ChatType: "direct",
+          SessionKey: result?.route.sessionKey,
         },
-      }),
-    );
+      },
+    ]);
     const preflight = expectPreflightResult(result);
     expect(preflight.isDirectMessage).toBe(true);
     expect(preflight.preflightAudioTranscript).toBe("hello openclaw from dm audio");
-    // CDN URLs can expire while queued; preflight must already own the local media.
     expect(saveRemoteMediaMock).toHaveBeenCalledTimes(1);
     expect(preflight.preparedMedia).toEqual([
       {
@@ -879,6 +877,7 @@ describe("preflightDiscordMessage", () => {
         expect(result).toBeNull();
       }
       expect(transcribeFirstAudioMock).toHaveBeenCalledTimes(1);
+      expect(transcribeFirstAudioMock.mock.calls[0]?.[0].ctx.ChatType).toBe("channel");
     },
   );
 
@@ -1205,7 +1204,6 @@ describe("preflightDiscordMessage", () => {
       expect(result).toBeNull();
       const entries = guildHistories.get(channelId);
       expect(entries).toHaveLength(1);
-      // Image attachments consume the media cap before the trailing sticker.
       expect(entries[0]).toMatchObject({ sender: "Alice", messageId: "history" });
       if (kind !== "image") {
         expect(entries[0].body).toBe(body);
@@ -1274,6 +1272,26 @@ describe("preflightDiscordMessage", () => {
 
     expect(transcribeFirstAudioMock).not.toHaveBeenCalled();
     expect(result).toBeNull();
+  });
+
+  it.each([
+    ["hey openclaw", true],
+    ["hello everyone", false],
+  ] as const)("defers guild audio echo during mention preflight (%s)", async (transcript, ok) => {
+    transcribeFirstAudioMock.mockResolvedValue(transcript);
+    const cfg = { ...MENTION_CFG, tools: { media: { audio: { echoTranscript: true } } } };
+    const res = await runGuildPreflight({
+      cfg,
+      channelId: "ch-audio-echo",
+      guildId: "g-audio-echo",
+      message: makeMessage("m-echo", "ch-audio-echo", "", { attachments: [VOICE_ATTACHMENT] }),
+      guildEntries: allowedChannel("g-audio-echo", "ch-audio-echo", true),
+    });
+    expect([
+      transcribeFirstAudioMock.mock.calls[0]?.[0]?.cfg?.tools?.media?.audio?.echoTranscript,
+      cfg.tools.media.audio.echoTranscript,
+      res?.preflightAudioTranscript ?? null,
+    ]).toEqual([false, true, ok ? transcript : null]);
   });
 });
 

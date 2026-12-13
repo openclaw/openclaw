@@ -4,7 +4,6 @@ import { getNodeSqliteKysely, iterateSqliteQuerySync } from "./kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import { SqliteJsonlReadBudgetExceededError } from "./sqlite-jsonl-budget-error.js";
 
-/** Admit a filtered JSONL source inside the caller's payload-read transaction. */
 export function assertSqliteJsonlReadBudget(
   database: EngineConnection,
   source: AliasedExpression<
@@ -24,9 +23,6 @@ export function assertSqliteJsonlReadBudget(
     }
   };
 
-  // Keep this source an unbounded filtered SELECT: SQLite flattens it so
-  // octet_length reads column metadata without decoding overflow payloads.
-  // UTF-16 stored bytes / 2 is a UTF-8 lower bound, rejecting huge rows first.
   const sizes = iterateSqliteQuerySync(
     database,
     db
@@ -72,8 +68,6 @@ export function assertSqliteJsonlReadBudget(
     return;
   }
 
-  // UTF-16 storage size is not the UTF-8 export size. After metadata admission,
-  // decode one bounded row at a time for exact accounting in the same snapshot.
   bytes = knownBytes + separators;
   const unknown = db.selectFrom(source).select("event_json").where("event_utf8_bytes", "is", null);
   for (const row of iterateSqliteQuerySync(database, unknown)) {

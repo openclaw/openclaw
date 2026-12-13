@@ -83,7 +83,6 @@ function errorFacts(error: unknown) {
     : { name: "Error", message: "Session actor storage command failed" };
 }
 
-/** Storage, phase commands, and companion settlement share this owner's FIFO. */
 export function createSessionActorMemoryStorage(options: {
   agentId: string;
   path: string;
@@ -105,7 +104,6 @@ export function createSessionActorMemoryStorage(options: {
     const authorized = new Map<string, SessionActorMemoryState>();
     const authorize = (sessionKey: string, state: SessionActorMemoryState | undefined) => {
       if (state && !authorized.has(sessionKey)) {
-        // Synchronous work uses one effect-policy check against the authoritative preimage.
         authority.authorize("commit", structuredClone(state.hot));
         authorized.set(sessionKey, state);
       }
@@ -250,7 +248,6 @@ export function createSessionActorMemoryStorage(options: {
             }
             changes.push({ sessionKey, before: previous?.hot, after: state?.hot });
           }
-          // Detach before installation: an uncloneable result cannot leave a partial commit.
           const committed = structuredClone({
             kind: "committed" as const,
             value,
@@ -273,7 +270,6 @@ export function createSessionActorMemoryStorage(options: {
             authority.readCustody?.length ||
             authority.workspaceEvidence?.length
           ) {
-            // Physical observation and companion I/O precede the final logical grant.
             reauthorize();
           }
           authority.assertCurrent();
@@ -289,7 +285,6 @@ export function createSessionActorMemoryStorage(options: {
               previous.state.hot.entry &&
               previous.state.hot.entry.sessionId !== state.hot.entry?.sessionId
             ) {
-              // Existing handles stay closed after rotation; new acquisition adopts this state.
               previous.closed = true;
               sessions.set(sessionKey, { state, closed: false });
             } else if (previous) {
@@ -310,7 +305,6 @@ export function createSessionActorMemoryStorage(options: {
             );
             observer?.committed?.(structuredClone(committed));
             if (context.archivedWorktree) {
-              // The captured incognito sentinel is inside <state>/agents/<id>/agent/.
               await emitMaintenanceWorktreeArchive(path.resolve(options.path, "../../../.."));
             }
           } catch (error) {

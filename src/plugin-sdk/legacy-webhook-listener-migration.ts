@@ -7,7 +7,6 @@ import type {
   ChannelDoctorLegacyConfigRule,
 } from "./channel-contract.js";
 
-/** Preserve explicitly configured webhook listeners while moving ingress onto Gateway routes. */
 export function createLegacyWebhookListenerDoctorContract(params: {
   channelKey: string;
   defaultPort: number;

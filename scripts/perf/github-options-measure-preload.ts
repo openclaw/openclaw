@@ -95,7 +95,6 @@ if (!isMainThread) {
   });
 }
 
-// Benchmark IPC only: no source changes, credentials, or request contents are recorded.
 if (isMainThread) {
   if (!process.send) {
     throw new Error("GitHub options measurement requires the benchmark IPC channel");

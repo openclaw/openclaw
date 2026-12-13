@@ -4,6 +4,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { toErrorObject } from "../../infra/errors.js";
+import {
+  classifyReplyTurnObjectOwner,
+  isCurrentReplyTurnObjectOwner,
+  runWithTurnObjectCensus,
+} from "../../infra/turn-object-census.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -80,10 +85,7 @@ export class AcpSessionManager {
   private readonly actorQueue = new SessionActorQueue();
   private readonly runtimeHandles = new ManagerRuntimeHandleCache();
   private readonly activeTurnBySession = new Map<string, ActiveTurnState>();
-  // Live runTurn instances per actor and request ID; the run ID's terminal signal belongs to
-  // whichever same-ID instance actually reaches a terminal state, never to a cancelled duplicate.
   private readonly liveTurnRequests = new Map<string, number>();
-  // Disposal aborts in-flight and later turns of this retired instance.
   private readonly lifecycle = new AbortController();
   private readonly producerOwner = {};
   private readonly turnLatencyStats: TurnLatencyStats = {
@@ -104,7 +106,6 @@ export class AcpSessionManager {
         );
         return { isCurrent: ownership.isCurrent, release: ownership.release };
       },
-      /** Evicts only the captured runtime generation; old handles close in the background. */
       forceDiscardSessionRuntime: async (params) => {
         params.assertCurrent?.();
         if (params.isCurrent && !params.isCurrent()) {
@@ -255,7 +256,6 @@ export class AcpSessionManager {
       });
       return {
         ...initialized,
-        // Deletion and shutdown may have already released this exact handle.
         closeRuntimeOnFailure: () =>
           this.withSessionActor(target, () =>
             this.runtimeHandles.close({
@@ -376,10 +376,6 @@ export class AcpSessionManager {
     });
   }
 
-  /**
-   * Runs one ACP turn as a session-controller turn on its target session.
-   * A same-session caller's turn is inherited; any other caller waits in the target's mailbox.
-   */
   async runTurn(input: AcpRunTurnInput): Promise<void> {
     const target = resolveAcpSessionTarget(input);
     const { storePath, storeSessionKey } = resolveSessionStorePathForAcp({
@@ -397,6 +393,7 @@ export class AcpSessionManager {
     });
     const inheritedClaim = getCurrentSessionControllerClaim();
     const inheritedOperation = getCurrentSessionControllerOwner();
+    const enteredFromReply = isCurrentReplyTurnObjectOwner(inheritedOperation);
     const actor = this.actorQueue.capture(acpSessionActorKey(target));
     const assertCurrent = () => {
       if (!actor.isCurrent()) {
@@ -441,8 +438,6 @@ export class AcpSessionManager {
       return terminal;
     };
     try {
-      // The mailbox reservation is synchronous, preserving arrival order. Its settlement
-      // owns queued terminal persistence so Stop cannot acknowledge an unfinished writer.
       await withSessionTurn(
         {
           ...target,
@@ -457,32 +452,51 @@ export class AcpSessionManager {
             }
           },
         },
-        async (_operation, turnSignal) => {
+        async (operation, turnSignal) => {
+          const trigger =
+            input.provenance === "human"
+              ? "chat"
+              : input.provenance === "agent"
+                ? "subagent"
+                : "other";
+          if (operation !== inheritedOperation || enteredFromReply) {
+            classifyReplyTurnObjectOwner(operation, "acp", trigger);
+          }
           producer.retainCleanupForSources(getCurrentSessionControllerClaim()?.inputs ?? []);
           try {
             await this.withSessionActor(
               target,
               async (isCurrentActor) => {
                 started = true;
-                await runManagerTurn({
-                  input: { ...input, signal: turnSignal },
-                  ...target,
-                  runtimeHandles: this.runtimeHandles,
-                  activeTurnBySession: this.activeTurnBySession,
-                  resolveSession: this.resolveSessionAsync.bind(this),
-                  prepareSessionControlRead: this.deps.prepareSessionControlRead,
-                  ensureRuntimeHandle: this.ensureRuntimeHandle.bind(this),
-                  setSessionState: this.setSessionState.bind(this),
-                  recordTurnCompletion: this.recordTurnCompletion.bind(this),
-                  reconcileRuntimeSessionIdentifiers:
-                    this.reconcileRuntimeSessionIdentifiers.bind(this),
-                  writeSessionMeta: this.writeSessionMeta.bind(this),
-                  isCurrentActor,
-                  producer,
-                  ownsTurnTerminal:
-                    getCurrentSessionControllerClaim() !== inheritedClaim ||
-                    (_operation !== undefined && _operation !== inheritedOperation),
-                });
+                const turnInput = { ...input, signal: turnSignal };
+                const runTurn = () =>
+                  runManagerTurn({
+                    input: turnInput,
+                    ...target,
+                    runtimeHandles: this.runtimeHandles,
+                    activeTurnBySession: this.activeTurnBySession,
+                    resolveSession: this.resolveSessionAsync.bind(this),
+                    prepareSessionControlRead: this.deps.prepareSessionControlRead,
+                    ensureRuntimeHandle: this.ensureRuntimeHandle.bind(this),
+                    setSessionState: this.setSessionState.bind(this),
+                    recordTurnCompletion: this.recordTurnCompletion.bind(this),
+                    reconcileRuntimeSessionIdentifiers:
+                      this.reconcileRuntimeSessionIdentifiers.bind(this),
+                    writeSessionMeta: this.writeSessionMeta.bind(this),
+                    isCurrentActor,
+                    producer,
+                    ownsTurnTerminal:
+                      getCurrentSessionControllerClaim() !== inheritedClaim ||
+                      (operation !== undefined && operation !== inheritedOperation),
+                  });
+                await runWithTurnObjectCensus(
+                  "acp",
+                  trigger,
+                  turnInput,
+                  runTurn,
+                  () => "ok",
+                  turnSignal,
+                );
               },
               turnSignal,
             );
@@ -512,7 +526,6 @@ export class AcpSessionManager {
     }
   }
 
-  /** Cancels captured ACP invocations, or the idle backend when no turn was accepted. */
   async cancelSession(input: AcpCancelSessionInput): Promise<void> {
     await runManagerCancelSession({
       ...input,

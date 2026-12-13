@@ -452,7 +452,6 @@ it.each([false, true])("forwards core polls (dryRun: %s)", async (dryRun) => {
     ? { dryRun, silent: true, gateway, idempotencyKey: "stable-poll" }
     : {
         accountId: "acc-1",
-        // runMessageAction settles the run session before execution.
         input: {
           sessionKey: transcriptRoute.sessionKey,
           sourceReplySessionKey: transcriptRoute.sessionKey,

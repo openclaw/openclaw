@@ -16,8 +16,6 @@ function collectConfigDiffPaths(
   }
   const prevIsPlainObject = isPlainObject(prev);
   const nextIsPlainObject = isPlainObject(next);
-  // A missing parent normally collapses to one path. Registered boundaries must
-  // survive that collapse so a narrow owner rule can still outrank its fallback.
   if (
     (prevIsPlainObject && nextIsPlainObject) ||
     ((prevIsPlainObject || nextIsPlainObject) &&
@@ -26,8 +24,6 @@ function collectConfigDiffPaths(
     const prevRecord = prevIsPlainObject ? prev : {};
     const nextRecord = nextIsPlainObject ? next : {};
     const keys = new Set([...Object.keys(prevRecord), ...Object.keys(nextRecord)]);
-    // Refining an added or removed empty parent yields no reload action, but it
-    // still changes the snapshot that config readers observe.
     if (keys.size === 0 && prevIsPlainObject !== nextIsPlainObject) {
       emptyParents?.push(prefix || "<root>");
     }
@@ -50,8 +46,6 @@ function collectConfigDiffPaths(
     return;
   }
   if (Array.isArray(prev) && Array.isArray(next)) {
-    // Arrays can contain object entries (for example agent bindings);
-    // compare structurally so identical values are not reported as changed.
     if (isDeepStrictEqual(prev, next)) {
       return;
     }
@@ -59,7 +53,6 @@ function collectConfigDiffPaths(
   paths.push(prefix || "<root>");
 }
 
-/** Return dotted config paths whose values differ between two config snapshots. */
 export function diffConfigPaths(
   prev: unknown,
   next: unknown,
@@ -80,7 +73,6 @@ function projectGatewayReloadBoundaries(config: OpenClawConfig) {
   };
 }
 
-/** Preserve declared reload boundaries and derived capability-owner changes. */
 export function diffGatewayReloadPaths(
   prevConfig: OpenClawConfig,
   nextConfig: OpenClawConfig,
@@ -95,7 +87,6 @@ export function diffGatewayConfigPaths(
   reloadPrefixes: Iterable<string>,
 ) {
   const refinementPrefixes = new Set(reloadPrefixes);
-  // Preserve individual plugin owners when the entries dictionary is added or removed.
   for (const config of [prevConfig, nextConfig]) {
     for (const pluginId of Object.keys(config.plugins?.entries ?? {})) {
       refinementPrefixes.add(`plugins.entries.${pluginId}`);
@@ -111,7 +102,6 @@ export function diffGatewayConfigPaths(
     [nextConfig, prevConfig],
   ] as const) {
     for (const [agentId, agent] of Object.entries(config.agents?.entries ?? {})) {
-      // Membership changes affect implicit workspace ownership even for empty entries.
       if (!Object.hasOwn(other.agents?.entries ?? {}, agentId)) {
         rosterPaths.push(`agents.entries.${agentId}`);
       }
@@ -134,8 +124,6 @@ export function diffGatewayConfigPaths(
     projectGatewayReloadBoundaries(prevConfig),
     projectGatewayReloadBoundaries(nextConfig),
   );
-  // Effective Talk owners can change without an authored provider key changing.
-  // Ordinary ownership boundaries are already preserved by the reload prefixes.
   const reloadPaths = [
     ...changedPaths,
     ...[...rosterPaths, ...boundaryPaths].filter((path) => !changedPaths.includes(path)),

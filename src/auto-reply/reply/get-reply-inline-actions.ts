@@ -45,10 +45,10 @@ import type { CommandDispatchParams } from "./commands-types.js";
 import type { buildStatusReply } from "./commands.js";
 import { isDirectiveOnly } from "./directive-handling.directive-only.js";
 import type { InlineDirectives } from "./directive-handling.parse.js";
-import { extractExplicitGroupId } from "./group-id.js";
 import { stripMentions, stripStructuralPrefixes } from "./mentions.js";
 import { getStandaloneSlashCommandName } from "./reply-inline.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
+import { captureInboundRequesterOrigin } from "./reply-tool-authority-inbound.js";
 import { createSkillCommandLoaders } from "./skill-command-loaders.js";
 import type { TypingController } from "./typing.js";
 
@@ -204,7 +204,6 @@ export async function handleInlineActions(
     ) {
       const runState = resolveReplyOperationRunState(opts);
       if (runState) {
-        // The stop owner cancelled this queued input; no answer remains due.
         runState.replyCompletion = resolveReplyCompletion(
           runState.replyCompletion?.expectation ?? "required",
           "blocked",
@@ -303,7 +302,6 @@ export async function handleInlineActions(
 
     const dispatch = skillInvocation.command.dispatch;
     if (dispatch?.kind === "tool" && !model) {
-      // Tool dispatch resolves the model's tool surface; there is no model to resolve it for.
       return {
         kind: "reply",
         reply: markCommandReplyForDelivery({ text: NO_MODEL_CONFIGURED_MESSAGE }),
@@ -338,7 +336,7 @@ export async function handleInlineActions(
         senderIsOwner: command.senderIsOwner,
         senderId: command.senderId,
         currentChannelId: command.channelId,
-        groupId: extractExplicitGroupId(ctx.From),
+        requesterOrigin: captureInboundRequesterOrigin(ctx, sessionKey, command.senderId),
         skillCommand: {
           name: skillInvocation.command.name,
           ...(skillInvocation.command.skillFile
@@ -385,7 +383,6 @@ export async function handleInlineActions(
                 })
               : null;
           opts.abortSignal?.throwIfAborted();
-          // Tool commands leave transcript persistence with ordinary reply dispatch.
           notifyPreparedAgentRunStart(opts, {
             runId: opts.runId,
             options: {
@@ -395,7 +392,6 @@ export async function handleInlineActions(
             transcriptStart,
           });
         }
-        // The execution owner can observe revocation while arming cancellation.
         await opts?.awaitSessionDiffBaseline?.();
         opts?.abortSignal?.throwIfAborted();
         const result = asOptionalObjectRecord(
@@ -455,7 +451,6 @@ export async function handleInlineActions(
     await opts.onBlockReply(payload);
   };
 
-  // Standalone commands use ordinary dispatch even when the prompt contains extra context.
   const inlineCommand =
     !isExplicitFollowup &&
     allowTextCommands &&
@@ -510,9 +505,7 @@ export async function handleInlineActions(
     opts?.abortSignal?.throwIfAborted();
     const result = await handleCommands({
       ...params,
-      // Native directive results carry turn-local fast mode; commands resolve their own status.
       resolvedFastMode: undefined,
-      // Command handlers mutate the continuation context and retain the dispatch context.
       ctx: sessionCtx,
       rootCtx: ctx,
       command: commandInput,

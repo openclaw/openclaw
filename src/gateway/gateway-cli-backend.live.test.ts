@@ -1,4 +1,3 @@
-// CLI backend live gateway tests exercise registered backend sessions, model switching, MCP loopback, and image probes.
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -109,8 +108,6 @@ const CLI_CACHE_PROBE_SWITCHED_THINKING_LEVEL = "high";
 const CLI_BACKEND_CODEX_TIMEOUT_RETRY_SEQUENCE_MS =
   CLI_BACKEND_REQUEST_TIMEOUT_MS * CLI_BACKEND_CODEX_TIMEOUT_RETRY_ATTEMPTS +
   CLI_BACKEND_CODEX_TIMEOUT_RETRY_SLEEP_MS * (CLI_BACKEND_CODEX_TIMEOUT_RETRY_ATTEMPTS - 1);
-// The cron/MCP live probe and Codex timeout retry need enough outer-test headroom
-// to finish both the initial agent request and one follow-up probe.
 const CLI_BACKEND_LIVE_TIMEOUT_MS = Math.max(
   20 * 60_000,
   CLI_BACKEND_CODEX_TIMEOUT_RETRY_SEQUENCE_MS * CLI_BACKEND_RETRY_WRAPPED_AGENT_REQUESTS +
@@ -389,7 +386,6 @@ describeLive("gateway live (cli backend)", () => {
       const enableMcpSchemaProbe = CLI_MCP_SCHEMA_PROBE || CLI_CACHE_PROBE;
       const announceBarrier = await createCliAnnounceBarrier();
       onTestFinished(() => announceBarrier.close());
-      // Load the continuity hook before startup so admitted generations own the fixture.
       const probePlugin = await createCliBackendProbePlugin(tempDir, {
         mcpSchema: enableMcpSchemaProbe,
         announceBarrierUrl: announceBarrier.url,
@@ -465,8 +461,6 @@ describeLive("gateway live (cli backend)", () => {
               plugins: {
                 ...cfg.plugins,
                 enabled: true,
-                // Keep the warm-process tool catalog stable across turns. Unrelated bundled
-                // plugin sidecars can otherwise mutate the MCP fingerprint during this proof.
                 ...(CLI_CACHE_PROBE
                   ? {
                       slots: { memory: "none" },
@@ -541,8 +535,6 @@ describeLive("gateway live (cli backend)", () => {
             },
             sandbox: { mode: "off" },
           },
-          // The live requests below use agent:dev:* session keys. Declare the
-          // agent so the gateway recognizes those sessions as configured.
           entries: { dev: {} },
         },
       };
@@ -728,14 +720,10 @@ describeLive("gateway live (cli backend)", () => {
               messages?: unknown[];
               sessionId?: string;
             }>("chat.history", { sessionKey });
-            // Imported history can be fully deduplicated against local rows; the persisted
-            // binding, not imported-message metadata, owns native session continuity.
             const { entry: continuityEntry } =
               await loadGatewaySessionEntryReadOnlyAsync(sessionKey);
             expectedCliSessionId = continuityEntry?.cliSessionBindings?.[providerId]?.sessionId;
             expect(expectedCliSessionId).toBeTruthy();
-            // Native imports must keep private runtime context out of the visible transcript,
-            // while preserving the operator's ordinary user message.
             expect(JSON.stringify(nativeHistory.messages ?? [])).not.toContain(memoryToken);
             expect(nativeHistory.messages).toEqual(
               expect.arrayContaining([
@@ -751,8 +739,6 @@ describeLive("gateway live (cli backend)", () => {
             if (!continuitySessionId) {
               throw new Error("Claude CLI continuity probe could not resolve its OpenClaw session");
             }
-            // chat.history also displays native CLI imports. Check the canonical replay
-            // source so recall cannot pass by reseeding the hook-only context from SQLite.
             const canonicalHistory = JSON.stringify(
               await loadCliSessionHistoryMessages({
                 sessionTarget: await resolveSessionTranscriptRuntimeTarget({
@@ -873,8 +859,6 @@ describeLive("gateway live (cli backend)", () => {
             expect(cacheProbeSteadyGeneration).toBeTruthy();
 
             const cacheNonce = randomBytes(3).toString("hex").toUpperCase();
-            // Dirty the workspace between captured turns while the compatible Claude flag keeps
-            // its native Git-status section out of the stable prompt prefix.
             await fs.writeFile(
               path.join(bootstrapWorkspace.workspaceRootDir, ".claude-cache-git-drift"),
               `${cacheNonce}\n`,
@@ -907,10 +891,6 @@ describeLive("gateway live (cli backend)", () => {
             if (switchProbeResult === undefined) {
               return;
             }
-            // Thinking changes always invalidate messages and can invalidate tools/system on
-            // models that render the thinking configuration ahead of them. Assert the required
-            // process rotation here; the following steady turn proves the new prefix is reusable.
-            // https://platform.claude.com/docs/en/build-with-claude/prompt-caching#what-invalidates-the-cache
             const switchedGeneration = getCliLiveSessionGeneration(cacheProbeOwner!);
             expect(switchedGeneration).toBeTruthy();
             expect(switchedGeneration).not.toBe(cacheProbeSteadyGeneration);
@@ -975,9 +955,6 @@ describeLive("gateway live (cli backend)", () => {
           }
         }
 
-        // The announce probe spawns a separate CLI-backed session and can change the
-        // process-wide MCP/tool topology. Keep it after continuity and cache assertions
-        // so those probes measure consecutive turns in their owning native session.
         await verifyCliBackendAnnounceOrdering({
           client: activeClient,
           announceBarrier,

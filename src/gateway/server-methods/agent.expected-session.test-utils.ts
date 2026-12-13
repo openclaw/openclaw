@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to share its existing Gateway fixture and module graph.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   dailySessionResetConfig,

@@ -234,7 +234,6 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
             try {
               await loading;
             } catch (error) {
-              // A shared load belongs to each caller's public operation, not its first reader.
               if (
                 error instanceof PluginStateStoreError &&
                 (error.code === "PLUGIN_STATE_READ_FAILED" ||
@@ -257,7 +256,6 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
             assertAdmission?.();
           }
         }
-        // Capture all namespaces without yielding. A fallback never mixes resident and SQL views.
         const rows = scopes.map((scope) =>
           typedCommand.type === "pluginState.clearRuntimeHealth" ||
           typedCommand.type === "pluginState.registerIfAbsent"
@@ -418,7 +416,6 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
       // SAFETY: The reader preserves the command's typed result, as the writer transport does.
       return reply.result.value as PluginStateWorkerRequests[Key]["output"];
     }
-    // A write-only await here would let later reads overtake it before broker admission.
     const [
       { runOpenClawStateWorkerOperation },
       { createSqliteWorkerWriteAdmission },
@@ -460,7 +457,6 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
     const baseAdmission: SqliteWorkerAdmissionFactory =
       command.type === "pluginState.replaceEntry"
         ? () => {
-            // Revocation commits before replacement; both transactions require fresh grants.
             const stages = ["transaction", "commit", "transaction", "commit"] as const;
             let next = 0;
             return {
@@ -478,8 +474,6 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
             };
           }
         : createSqliteWorkerWriteAdmission(assertWriteCurrent, [databasePath]);
-    // Writable operations, including comparison observations, must share the
-    // host lifecycle owner before dispatch so sibling maintenance cannot overtake them.
     const result = await runOpenClawStateWorkerOperation(context, operation, {
       signal,
       assertCurrent: assertAdmission,
@@ -553,7 +547,6 @@ function createOperation<Key extends keyof PluginStateWorkerOperations>(
   readDependency?: (params: Input<Key>) => ReadDependency,
 ) {
   return (params: Input<Key>): Promise<PluginStateWorkerRequests[Key]["output"]> => {
-    // Host authority stays in the broker admission; only data crosses to the worker.
     const input = { ...params };
     const { env, assertActive, assertCurrent, sessionEntryCurrent, context, signal } = input;
     delete input.context;
@@ -656,12 +649,6 @@ export function listPluginStateInKeyRangeInWorker(params: Input<"pluginState.ent
 }
 export const movePluginStateEntriesInWorker = createOperation("pluginState.moveEntries");
 
-/**
- * Confirm committed truth for an indeterminate publication. This bypasses resident views and
- * queues one bounded committed read on the canonical worker, after the uncertain operation's
- * own worker work or on a replacement worker after loss. A terminal database failure, missing
- * database, or worker error rejects so the caller stays denied.
- */
 export async function confirmPluginStateCommittedInWorker(
   context: OpenClawStateWorkerContext,
   scope: { pluginId: string; namespace: string },
@@ -674,7 +661,6 @@ export async function confirmPluginStateCommittedInWorker(
     (worker) =>
       worker.execute({
         type: "pluginState.loadNamespace",
-        // The read only needs to commit-order behind prior work; rows are not retained.
         input: { pluginId: scope.pluginId, namespace: scope.namespace, maxBytes: 0 },
       }),
     { signal, existingOnly: true },

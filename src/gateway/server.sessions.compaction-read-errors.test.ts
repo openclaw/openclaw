@@ -5,7 +5,6 @@ import {
   loadSessionEntry,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
-// Install the mocked readers before the Gateway loads its accessor graph.
 import "../config/sessions/session-transcript-stats.js";
 import "../config/sessions/session-transcript-worker-readers.js";
 import * as settlementOwner from "./server-methods/session-run-settlement.js";
@@ -14,11 +13,9 @@ import {
   sessionStoreEntry,
   setupGatewaySessionsTestHarness,
 } from "./test/server-sessions.test-helpers.js";
-// Load after the fixture mocks, during collection rather than the first RPC deadline.
 import "./server-methods/sessions-compact.js";
 
 vi.hoisted(() => {
-  // Earlier Gateway suites may have already loaded the unmocked accessor graph.
   vi.resetModules();
 });
 
@@ -123,7 +120,6 @@ async function seedCompactionSession(
 const transcriptReadError = () =>
   new Error("SQLITE_IOERR: failed to read session transcript storage");
 
-// Background reads must not consume the failure intended for the compaction RPC.
 function failTranscriptReadForSession(sessionId: string, reader: "prepared" | "stats"): void {
   if (reader === "prepared") {
     transcriptReads.failedPreflightSessionId = sessionId;

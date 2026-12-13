@@ -1,7 +1,5 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-// Doctor enumeration cold-loads this closure; the state-DB helpers stay behind a
-// lazy doctor-repair-runtime import so enumeration never pulls the kysely/state-db graph.
 import type { OpenClawStateDatabaseSchemaMigration } from "openclaw/plugin-sdk/doctor-repair-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
@@ -14,7 +12,6 @@ type PluginDoctorStateMigrationParams = Parameters<
   PluginDoctorStateMigration["detectLegacyState"]
 >[0];
 
-/** Return Voice Call agents whose templated core session stores need migration. */
 export function resolveSessionStoreAgentIds(params: { cfg: OpenClawConfig }): string[] {
   const agentIds = new Set<string>();
   for (const pluginId of ["voice-call", "@openclaw/voice-call"]) {
@@ -87,7 +84,6 @@ const schemaMigrationDescriptions = {
   "strict-tables-v3": "tables -> SQLite STRICT typing",
 } satisfies Record<OpenClawStateDatabaseSchemaMigration["kind"], string>;
 
-/** Doctor migrations owned by the voice-call plugin. */
 export const stateMigrations: PluginDoctorStateMigration[] = [
   ...retiredStateMigrations,
   {

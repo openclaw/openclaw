@@ -38,7 +38,6 @@ async function review(maxTokens: number, thinking?: Thinking, reasoning = true) 
   const complete = vi.mocked(completeWithPreparedSimpleCompletionModel);
   complete.mockReset();
   complete.mockImplementation(async ({ options }) => {
-    // A reasoning response can consume the old limit before producing any verdict text.
     const exhausted = reasoning && (options?.maxTokens ?? 0) <= 1_024;
     return makeAgentAssistantMessage({
       stopReason: exhausted ? "length" : "stop",

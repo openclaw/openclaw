@@ -9,7 +9,6 @@ function executable<T extends Named>(tool: T): tool is T & AnyAgentTool {
   return "execute" in tool && typeof tool.execute === "function";
 }
 
-/** Intersect this handle's policy identities. A grouped tool never matches by alias. */
 export function restrictToolOperations<T extends Named>(
   tool: T,
   matches: (name: string) => boolean,
@@ -62,7 +61,6 @@ export function filterToolOperations<T extends Named>(
   return tools.flatMap((tool) => restrictToolOperations(tool, matches, aliases?.(tool)) ?? []);
 }
 
-/** Filter runtime tools by policy without rebuilding its patterns for each tool. */
 export function filterToolsByPolicy<TTool extends { name: string }>(
   tools: TTool[],
   policy?: SandboxToolPolicy,

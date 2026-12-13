@@ -33,6 +33,40 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(ChatMessageVisibleText.visibleText(in: failed), "Synthetic failure")
     }
 
+    func testForwardedSourceUsesProjectedSessionNotMessageText() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        func message(_ metadata: String) throws -> OpenClawChatMessage {
+            try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+            {"role":"assistant","content":"From Field notes","senderLabel":"Forwarded from main",\
+            \(metadata)}
+            """.utf8))
+        }
+        let ordinary = try message(#""stopReason":"stop""#)
+        XCTAssertNil(model.forwardedSource(for: ordinary))
+        let legacy = try message("""
+        "provenance":{"kind":"inter_session","sourceTool":"sessions_send"},\
+        "senderSession":{"sessionKey":"legacy-room","label":"Field notes"}
+        """)
+        XCTAssertEqual(model.forwardedSource(for: legacy), ChatForwardedSource(name: "Field notes", link: nil))
+        let unnamed = try message(#""provenance":{"kind":"inter_session","sourceTool":"sessions_send"}"#)
+        XCTAssertEqual(model.forwardedSource(for: unnamed), ChatForwardedSource(name: nil, link: nil))
+    }
+
+    func testForwardedSourceResolvesRosterTitleWithoutChangingTheLink() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let key = "agent:main:café"
+        let forwarded = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+        {"role":"assistant","content":"Update","provenance":{"kind":"inter_session","sourceTool":"sessions_send"},\
+        "senderSession":{"sessionKey":"\(key)","agentId":"main"}}
+        """.utf8))
+        let link = try XCTUnwrap(model.forwardedSource(for: forwarded)?.link)
+        XCTAssertEqual(link.reference, .key(key))
+        model.sessions = [OpenClawChatSessionEntry(key: key, displayName: "Field notes")]
+        XCTAssertEqual(model.forwardedSource(for: forwarded), ChatForwardedSource(name: "Field notes", link: link))
+    }
+
     func testHistoryReplayOnlyPublishesChangedNarration() {
         let model = self.model()
         defer { model.detachTransport() }
@@ -142,7 +176,6 @@ final class ChatHistoryProjectionTests: XCTestCase {
                 footerState: nil,
                 speech: nil,
                 onboarding: false,
-                showsActions: true,
                 showsComposer: true,
                 assistantName: nil)
         }
@@ -214,6 +247,28 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(ChatMessageVisibleText.visibleText(in: answer), "The route is ready.")
         XCTAssertTrue(answer.hasWorkReplyContent)
         XCTAssertEqual(answer.workRunID, "route")
+    }
+
+    func testNestedToolsGroupWithTheReplyAfterAProjectMove() async throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let wire = try CommandStretchFixture.openAI.history(finished: true)
+        let history = await OpenClawChatViewModel.decodeMessages(wire)
+        let request = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "Move and check")], timestamp: 1,
+            idempotencyKey: "move:user")
+        let move = OpenClawChatMessage(
+            role: "custom", content: [], timestamp: 2, details: .init(["projectName": "Juniper"]),
+            customType: "openclaw.project-move")
+        model.replaceMessages([request, move] + history.dropFirst())
+
+        let transcript = self.checked(self.inputs(model))
+        guard case let .completedWork(work)? = transcript.rows.dropFirst(2).first else {
+            return XCTFail("Expected one disclosure after the project move")
+        }
+        let answer = try XCTUnwrap(history.last)
+        XCTAssertEqual(transcript.rows.map(\.id), [request.id, move.id, work.id, answer.id])
+        XCTAssertEqual(transcript.toolItems(in: work.messages, live: []).count, 8)
     }
 
     func testNestedToolStretchesStayGroupedWhenReplyTextStreams() async throws {
@@ -408,6 +463,40 @@ final class ChatHistoryProjectionTests: XCTestCase {
         check { model.switchSession(to: "another-session") }
     }
 
+    func testOnlyTheLatestAnswerAcrossSeparateSegmentsHoldsTheReadingPosition() {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let history = ChatAssistantListCell.History()
+        func row(_ role: String, _ text: String, run: String? = "run", phase: String? = nil) -> ChatTranscriptRow {
+            .message(.init(
+                role: role,
+                content: [.init(type: "text", text: text)],
+                timestamp: nil,
+                transcriptRunID: run,
+                phase: phase))
+        }
+        func keys(_ rows: [ChatTranscriptRow], live: Bool) -> [ChatReadingRowKey] {
+            history.project(rows: rows, model: model, liveRunID: live ? "run" : nil, hasLive: live, search: false)
+                .map(ChatReadingRowKey.init)
+        }
+        let question = row("user", "Where do I turn?")
+        let earlier = row("assistant", "Take the left fork.", phase: "final_answer")
+        let update = row("assistant", "Road update", run: nil)
+        let prefix = [question, earlier, update]
+        let final = row("assistant", "Then follow the river.", phase: "final_answer")
+        let prefixKeys = prefix.map { ChatReadingRowKey.cell(.row($0.id)) }
+        let expected = prefixKeys + [.answer("run")]
+        XCTAssertEqual(keys(prefix, live: true), expected)
+        XCTAssertEqual(keys(prefix + [final], live: false), expected)
+
+        let step = row("assistant", "Checking the trail.", phase: "commentary")
+        let partial = prefix + [step]
+        XCTAssertEqual(keys(partial, live: true), prefixKeys + [.cell(.row(step.id)), .answer("run")])
+        XCTAssertEqual(keys(partial, live: false), [
+            .cell(.row(question.id)), .answer("run"), .cell(.row(update.id)), .cell(.row(step.id)),
+        ])
+    }
+
     func testTerminalCellProjectionMatchesFullGroupingIncludingLateRunsAndCorrections() {
         let model = self.model()
         defer { model.detachTransport() }
@@ -445,6 +534,43 @@ final class ChatHistoryProjectionTests: XCTestCase {
             }
             check(history, corrected, nil, live: false)
         }
+    }
+
+    func testToolDiffUpdatesTheStepWithoutInvalidatingHistory() {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let call = OpenClawChatPendingToolCall(
+            toolCallId: "edit", name: "apply_patch", args: nil, startedAt: 1, isError: nil, runID: "run")
+        model.turnToolCallsById[call.id] = call
+        let changed = Mutex(false)
+        let inputs = withObservationTracking { self.inputs(model) } onChange: { changed.withLock { $0 = true } }
+        let stat = ChatToolDiffStat(added: 3, removed: 1)
+        model.turnToolCallsById[call.id]?.diffStat = stat
+        let steps = self.checked(inputs).toolItems(for: "run", live: model.toolActivities)
+        XCTAssertEqual(steps.first?.liveDiffStat, stat)
+        XCTAssertFalse(changed.withLock { $0 })
+        model.turnToolCallsById[call.id]?.isComplete = true
+        XCTAssertTrue(changed.withLock { $0 })
+    }
+
+    func testInlineToolsReadOnlyTheNamedCallsFromTheirRun() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        for (id, run) in [("first", "run"), ("other", "parallel"), ("edit", "run")] {
+            model.turnToolCallsById[id] = .init(
+                toolCallId: id, name: "apply_patch", args: nil, startedAt: 1, isError: nil, runID: run)
+        }
+        let message = OpenClawChatMessage(
+            role: "assistant",
+            content: [.init(type: "toolCall", id: "other"), .init(type: "toolCall", id: "edit")],
+            timestamp: 1,
+            transcriptRunID: "run")
+        let inputs = ChatRowPassInputs(
+            contextWindowTokens: nil,
+            liveToolCalls: ChatRowPassInputs.liveToolCallsByRun(model.transcriptTools))
+        model.turnToolCallsById["edit"]?.diffStat = .init(added: 3, removed: 1)
+        let edit = try XCTUnwrap(model.turnToolCallsById["edit"])
+        XCTAssertEqual(inputs.tools(for: message, model: model), [edit])
     }
 
     func testToolUpdatesReuseClosedReceiptsUntilHistoryChangesOutsideTheTurn() throws {

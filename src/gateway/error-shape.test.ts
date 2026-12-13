@@ -1,9 +1,25 @@
 import { expect, it } from "vitest";
 import { ErrorCodes } from "../../packages/gateway-protocol/src/index.js";
+import { formatPodmanNetworkBlockedMessage } from "../agents/sandbox/network-mode.js";
+import { toSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
 import { decodePostgresError } from "../infra/postgres-sync/protocol.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { IncognitoSessionEndedError } from "../state/incognito-session-error.js";
 import { errorShapeFromError } from "./error-shape.js";
+
+it("preserves actionable sandbox recovery instead of its log summary", () => {
+  const message = formatPodmanNetworkBlockedMessage("pasta:--map-gw");
+  const error = toSandboxProvisioningError(new Error(message), "podman");
+  const packet = JSON.stringify(
+    errorShapeFromError(ErrorCodes.UNAVAILABLE, error, { message: "shortened log summary" }),
+  );
+  const wire: unknown = JSON.parse(packet);
+  expect(wire).toMatchObject({ message: expect.stringContaining(message) });
+  expect(wire).toMatchObject({
+    message: expect.stringContaining("Existing sandboxes keep running"),
+  });
+  expect(wire).not.toHaveProperty("cause");
+});
 
 const workerError = (code: ConstructorParameters<typeof SqliteWorkerError>[1]) =>
   new SqliteWorkerError("PRIVATE_WORKER", code);

@@ -53,7 +53,6 @@ export async function prepareEmbeddedRunTransport(input: {
   ) => void;
   fallbackConfigured: boolean;
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
-  /** Refreshing transport cannot admit another model, harness, or credential source. */
   refreshTransport?: {
     provider: string;
     modelId: string;
@@ -263,8 +262,6 @@ export async function prepareEmbeddedRunTransport(input: {
   const forwardedPluginHarnessProfileId = pluginHarnessOwnsTransport
     ? activePreparedAuthPlan.forwardedAuthProfileId
     : undefined;
-  // Only the captured native owner can opt into omission. Caller-supplied ownership
-  // metadata alone never changes the legacy host-prepared contract.
   const nativeThinking =
     nativeSessionRuntime?.auth === "native" &&
     nativeSessionRuntime.harness === agentHarness &&
@@ -284,8 +281,7 @@ export async function prepareEmbeddedRunTransport(input: {
       preparedModelProfile,
     });
     initialThinkLevel =
-      modelSelectionChangedByHook ||
-      (params.modelRoutingProvenance?.stage === "fallback" && agentHarness.id === "openclaw")
+      modelSelectionChangedByHook || agentHarness.id === "openclaw"
         ? resolveSupportedThinkingLevel({
             provider,
             model: modelId,
@@ -429,7 +425,6 @@ export async function prepareEmbeddedRunTransport(input: {
       while (nextIndex < preparedAuthAttempts.length) {
         const candidateIndex = nextIndex++;
         const candidateAttempt = preparedAuthAttempts[candidateIndex];
-        // Harness-owned auth shares the controller's run-local exhaustion invariant.
         authState.profileIndex = candidateIndex;
         if (!candidateAttempt) {
           continue;
@@ -492,12 +487,12 @@ export async function prepareEmbeddedRunTransport(input: {
     }
     input.markStartupStage("auth");
     input.notifyExecutionPhase("auth", { provider, model: modelId });
-    // Keep the existing hook-owner lifetime; later retries refresh only profile facts.
     const providerRuntimeHandle = profileRuntimeHandle;
     return {
       provider,
       modelId,
       requestedModelId,
+      ...(resolvedRuntimeModel.continueAfterRepetition ? { continueAfterRepetition: true } : {}),
       expectedHarnessArtifact,
       nativeModelOwned,
       nativeSessionRuntime,

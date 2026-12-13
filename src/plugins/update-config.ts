@@ -256,7 +256,6 @@ export function migratePluginConfigId(
   const installs = plugins.installs;
   if (installs && Object.hasOwn(installs, fromId)) {
     const record = installs[fromId];
-    // Computed properties keep plugin ids such as "__proto__" as ordinary data keys.
     const nextInstalls = {
       ...installs,
       ...(record && !Object.hasOwn(installs, toId) ? { [toId]: record } : {}),

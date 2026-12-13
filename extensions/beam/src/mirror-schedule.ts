@@ -91,8 +91,6 @@ async function checkpoint(scope: Scope, key: string, old: string | undefined, ne
   }
 }
 
-// Older receipts have only a one-way source hash. Walk one producer/host page per
-// migration tick. Only an eligible row that recreates an existing key can gain a locator.
 async function recoverLegacyPage(scope: Scope, store: BeamPublicationStore, pageSize: number) {
   const ids = [...scope.catalogs.keys()].toSorted();
   const catalogKey = checkpointKey(scope, "catalog");
@@ -117,8 +115,6 @@ async function recoverLegacyPage(scope: Scope, store: BeamPublicationStore, page
       .toSorted((a, b) => (a.hostId < b.hostId ? -1 : Number(a.hostId > b.hostId)));
     const position = local.findIndex((entry) => entry.hostId === wanted);
     if (position < 0 && wanted && cursor) {
-      // One failed host can be absent while its siblings are healthy. Retire that
-      // host's failed checkpoint before rotating so its first page can recover.
       await checkpoint(scope, pageKey(wanted), cursor);
     }
     const index = Math.max(0, position);
@@ -172,7 +168,6 @@ async function recoverLegacyPage(scope: Scope, store: BeamPublicationStore, page
         });
       }
     }
-    // Replace stalled, expired, or oversized provider cursors with a fresh first page.
     const previous =
       host.hostId === wanted ? cursor : await scope.schedule.lookup(pageKey(host.hostId));
     const next = host.nextCursor;
@@ -210,8 +205,6 @@ export async function scheduleBeamEnrollments(
   const key = checkpointKey(scope, "enrollments");
   const after = await scope.schedule.lookup(key);
   const limit = scope.workLimit * 2;
-  // Fixed-length hex enrollment keys sort before their own appended zero.
-  // The extra row determines whether the next tick must resume or wrap.
   const rows = await store.entriesInKeyRange({
     keyStartInclusive: after ? after + "0" : "0",
     keyEndExclusive: "g",
@@ -252,8 +245,6 @@ export async function scheduleBeamEnrollments(
     byCatalog.set(catalog, group);
     byKey.set(sourceKey, work);
   }
-  // Dense enrollments share the first page's grant. A sparse source goes straight
-  // to its native selector; absent rows always need their own exact selection.
   for (const [catalog, group] of byCatalog) {
     if (group.length > 1) {
       try {
@@ -276,8 +267,6 @@ export async function scheduleBeamEnrollments(
     if (work) {
       const candidate = work.candidate;
       const idle = candidate && candidate.recencyAt < scope.activeSinceMs;
-      // Reserve both possible slots for a point lookup until its live timestamp
-      // is known. Stop before the first unserved key so bursts stay fair on restart.
       if (!idle || !work.row.completed || work.row.pending) {
         if (((!candidate || !idle) && !active) || ((!candidate || idle) && !terminal)) {
           break;
@@ -294,8 +283,6 @@ export async function scheduleBeamEnrollments(
     processed++;
   }
   for (const [catalog, group] of byCatalog) {
-    // Exact selection replaces this catalog's prior page grant. Finish all reads
-    // from the shared listing before selecting even the first missing source.
     for (const work of group
       .filter((item) => ready.has(item))
       .toSorted(

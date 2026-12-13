@@ -108,7 +108,6 @@ type RunWorkerEmbeddedTurnParams = Omit<
   ) => Promise<boolean>;
 };
 
-/** Descriptor-owned inputs can be prepared while Gateway hello is in flight. */
 export async function prepareWorkerEmbeddedTurn(
   params: Pick<
     RunWorkerEmbeddedTurnParams,
@@ -253,7 +252,6 @@ export async function runWorkerEmbeddedTurn(
       onMessagePersisted: transcriptRuntime.onMessagePersisted,
     });
     const appendCustomMessage = sessionManager.appendCustomMessageEntryAsync.bind(sessionManager);
-    // Custom entries bypass the message guard but share its remote commit queue.
     sessionManager.appendCustomMessageEntryAsync = async (
       customType,
       content,
@@ -294,8 +292,6 @@ export async function runWorkerEmbeddedTurn(
       settingsManager,
       resourceLoader,
       withSessionWriteSettlement: transcriptRuntime.withSessionWriteSettlement,
-      // The Gateway resolves tools.loopDetection.enabled into the surface policy, and
-      // tool definitions carry their own `repeatable` exemptions over the wire.
       toolRepeatPolicy: { enabled: toolSurface.policy.toolRepeatGuard !== false },
     });
     logWorkerStartupPhase("agent-session-ready");
@@ -334,8 +330,6 @@ export async function runWorkerEmbeddedTurn(
         },
         releasePreparation,
       );
-      // Flush compression/socket work before occupying the loop with tool setup.
-      // A write failure also releases preparation; authority still awaits the response below.
       void turnAdmission.then(releasePreparation, releasePreparation);
       await written.promise;
     }
@@ -676,8 +670,6 @@ export async function runWorkerEmbeddedTurn(
     }
 
     try {
-      // Cleanup and transcript writes have separate owners after the agent is idle.
-      // Both must settle before the terminal ACK fences further desktop RPCs.
       const [cleanupFailure, transcriptFailure] = await Promise.all([
         disposeTools(runFailure),
         transcriptRuntime
@@ -696,8 +688,6 @@ export async function runWorkerEmbeddedTurn(
       }
       await liveRuntime.emitTerminal();
     } finally {
-      // Tools and prepared calls belong to this turn; promoted processes belong
-      // to the enclosing environment and remain reachable through fresh tools.
       turnLifetime.abort();
       params.signal?.removeEventListener("abort", abortTurn);
       unsubscribe();

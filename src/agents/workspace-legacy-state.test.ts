@@ -107,7 +107,6 @@ describe("legacy workspace reset cleanup", () => {
     for (const candidate of candidates) {
       await expect(fs.lstat(candidate)).resolves.toBeDefined();
     }
-    // Preview warms the real owner; preparation and removal must keep filesystem work there.
     const calls = {
       lstat: vi.spyOn(fsSync, "lstatSync"),
       stat: vi.spyOn(fsSync, "statSync"),

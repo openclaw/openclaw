@@ -271,7 +271,7 @@ it("preserves draft intent through failed defaults refresh and agent replacement
   fresh.reject(new Error("roster temporarily unavailable"));
   await read;
   await host.updateComplete;
-  await expectBlocked("Couldn’t load the agent list.");
+  await expectBlocked("Couldn’t load the agent list. Reload this page to try again.");
   read = agents.ensureList();
   retry.resolve({
     defaultId: "replacement",
