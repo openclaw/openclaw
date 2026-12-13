@@ -411,7 +411,9 @@ export async function tryDispatchAcpReplyCore(
   };
   const finishAbortedAttempt = async (): Promise<AcpDispatchAttemptResult> => {
     queuedFinal = (await deliverDeferredTextFallback()) || queuedFinal;
-    await persistTranscript(await delivery.resolveAccumulatedDeliveredTranscriptText());
+    if (turnDispatched) {
+      await persistTranscript(await delivery.resolveAccumulatedDeliveredTranscriptText());
+    }
     queuedFinal =
       delivery.hasPendingAnswerDelivery() ||
       delivery.hasPendingFinalTtsMedia() ||
