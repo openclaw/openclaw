@@ -335,15 +335,71 @@ async function runSubagentAnnounceFlowBound(
       childRunId: params.childRunId,
     });
 
+    const cfg = getRuntimeConfig();
+    const coordinatePreparedReply = async (
+      prepared: Awaited<ReturnType<typeof prepareChildAnnounceReply>>,
+    ) => {
+      const candidateOwnResult = prepared.ownResult;
+      const candidateText = prepared.reply;
+      if (
+        cfg.agents?.defaults?.continuation?.enabled === true &&
+        candidateOwnResult?.authoritativeSourceUnavailable &&
+        initialChildRun?.continuationBracketPresence !== "absent"
+      ) {
+        shouldDeleteChildSession = false;
+        await params.onContinuationElectionUnresolved?.();
+        return { kind: "unavailable" as const };
+      }
+      const continuationRuntime = await loadSubagentContinuationRuntime();
+      failureStage = "terminal-token-admission";
+      const continuation = await continuationRuntime.coordinateSubagentContinuation({
+        cfg,
+        childSessionKey: params.childSessionKey,
+        childAgentId: params.childAgentId,
+        childRunId: params.childRunId,
+        childRunEndedAt: params.endedAt,
+        followUpActive,
+        targetRequesterSessionKey,
+        targetRequesterAgentId,
+        targetRequesterOrigin,
+        task: params.task ?? "",
+        findings: candidateText || "(no output)",
+        ...(candidateOwnResult?.continuationParts && candidateText === candidateOwnResult.text
+          ? { continuationParts: candidateOwnResult.continuationParts }
+          : {}),
+        skipAnnounceDelivery: prepared.skipAnnounceDelivery,
+        silentAnnounce: params.silentAnnounce,
+        wakeOnReturn: params.wakeOnReturn,
+        traceparent: params.traceparent,
+        loadEntry: createOwnerBoundContinuationEntryLoader({
+          childSessionKey: params.childSessionKey,
+          childAgentId: params.childAgentId,
+          requesterSessionKey: targetRequesterSessionKey,
+          requesterAgentId: targetRequesterAgentId,
+          loadOwned: loadSessionEntryByKey,
+          loadFallback: readSessionEntryByKey,
+        }),
+        invalidateSessionEntry,
+        onBracketElectionUnresolved: async () => {
+          bracketElectionUnresolved = true;
+          await params.onContinuationElectionUnresolved?.();
+        },
+      });
+      return { kind: "coordinated" as const, continuation };
+    };
+
     let preWakePreparedReply: Awaited<ReturnType<typeof prepareChildAnnounceReply>> | undefined;
+    let preWakeContinuation: Awaited<ReturnType<typeof coordinatePreparedReply>> | undefined;
     if (
       params.wakeOnDescendantSettle === true &&
       childCompletionFindings?.trim() &&
       subagentRegistryRuntime
     ) {
       if (bracketCheckNeeded()) {
-        // Read the authoritative transcript parts BEFORE runDescendantWake replaces/removes
-        // params.childRunId from subagentRuns.
+        // Read and coordinate the authoritative transcript parts BEFORE runDescendantWake
+        // replaces/removes params.childRunId from subagentRuns. If the authoritative source
+        // is unavailable or the bracket election cannot be durably resolved, stop before
+        // runDescendantWake so the old run row and its pending obligation remain intact.
         preWakePreparedReply = await prepareChildAnnounceReply(params, {
           reply,
           outcome,
@@ -354,6 +410,28 @@ async function runSubagentAnnounceFlowBound(
           childSessionEffectsAllowed,
           followUpActive,
         });
+        if (preWakePreparedReply.silent) {
+          if (params.hasPendingContinuationElection) {
+            shouldDeleteChildSession = false;
+            return "election_unresolved";
+          }
+        } else {
+          preWakeContinuation = await coordinatePreparedReply(preWakePreparedReply);
+          if (
+            preWakeContinuation.kind === "unavailable" ||
+            preWakeContinuation.continuation.bracketElectionUnresolved
+          ) {
+            shouldDeleteChildSession = false;
+            return "election_unresolved";
+          }
+          if (preWakeContinuation.continuation.bracketElectionResolved) {
+            continuationCoordinated = true;
+            params.onContinuationElectionResolved?.();
+          } else if (params.hasPendingContinuationElection) {
+            shouldDeleteChildSession = false;
+            return "election_unresolved";
+          }
+        }
       }
       const woke = await runDescendantWake({
         runId: params.childRunId,
@@ -371,11 +449,14 @@ async function runSubagentAnnounceFlowBound(
       });
       if (woke) {
         shouldDeleteChildSession = false;
-        if (bracketCheckNeeded()) {
-          suppressPostCompletionAnnounce = true;
-        } else {
-          return "delivered";
+        if (
+          preWakeContinuation?.kind === "coordinated" &&
+          (preWakeContinuation.continuation.originDelegateFlowStatus === "queued" ||
+            preWakeContinuation.continuation.originDelegateFlowStatus === "running")
+        ) {
+          return "undelivered";
         }
+        return "delivered";
       }
     }
 
@@ -400,9 +481,8 @@ async function runSubagentAnnounceFlowBound(
     }
     reply = preparedReply.reply;
     ownResult = preparedReply.ownResult;
-    const { childSessionCurrent, skipAnnounceDelivery } = preparedReply;
+    const { childSessionCurrent } = preparedReply;
 
-    const cfg = getRuntimeConfig();
     const announceSessionId =
       !suppressPostCompletionAnnounce && childSessionCurrent && childSessionEffectsAllowed()
         ? childSessionId || "unknown"
@@ -416,62 +496,25 @@ async function runSubagentAnnounceFlowBound(
       markNetworkChildResult(params.controllerInput);
     }
     let findings = childResultText || "(no output)";
-    const continuationRuntime = await loadSubagentContinuationRuntime();
-    failureStage = "terminal-token-admission";
-    const continuation = await continuationRuntime.coordinateSubagentContinuation({
-      cfg,
-      childSessionKey: params.childSessionKey,
-      childAgentId: params.childAgentId,
-      childRunId: params.childRunId,
-      childRunEndedAt: params.endedAt,
-      followUpActive,
-      targetRequesterSessionKey,
-      targetRequesterAgentId,
-      targetRequesterOrigin,
-      task: params.task ?? "",
-      findings,
-      ...(ownResult?.continuationParts && childResultText === ownResult.text
-        ? { continuationParts: ownResult.continuationParts }
-        : {}),
-      skipAnnounceDelivery,
-      silentAnnounce: params.silentAnnounce,
-      wakeOnReturn: params.wakeOnReturn,
-      traceparent: params.traceparent,
-      loadEntry: createOwnerBoundContinuationEntryLoader({
-        childSessionKey: params.childSessionKey,
-        childAgentId: params.childAgentId,
-        requesterSessionKey: targetRequesterSessionKey,
-        requesterAgentId: targetRequesterAgentId,
-        loadOwned: loadSessionEntryByKey,
-        loadFallback: readSessionEntryByKey,
-      }),
-      invalidateSessionEntry,
-      onBracketElectionUnresolved: async () => {
-        bracketElectionUnresolved = true;
-        await params.onContinuationElectionUnresolved?.();
-      },
-    });
+    const coordinated = preWakeContinuation ?? (await coordinatePreparedReply(preparedReply));
+    if (coordinated.kind === "unavailable") {
+      shouldDeleteChildSession = false;
+      return "election_unresolved";
+    }
+    const continuation = coordinated.continuation;
     findings = continuation.findings;
     if (continuation.bracketElectionUnresolved) {
       shouldDeleteChildSession = false;
       return "election_unresolved";
     }
-    if (
-      ownResult?.authoritativeSourceUnavailable &&
-      !continuation.bracketElectionResolved &&
-      (params.hasPendingContinuationElection ||
-        suppressPostCompletionAnnounce ||
-        initialChildRun?.continuationBracketPresence === "present")
-    ) {
-      shouldDeleteChildSession = false;
-      return "election_unresolved";
-    }
-    if (continuation.bracketElectionResolved) {
-      continuationCoordinated = true;
-      params.onContinuationElectionResolved?.();
-    } else if (params.hasPendingContinuationElection) {
-      shouldDeleteChildSession = false;
-      return "election_unresolved";
+    if (!preWakeContinuation) {
+      if (continuation.bracketElectionResolved) {
+        continuationCoordinated = true;
+        params.onContinuationElectionResolved?.();
+      } else if (params.hasPendingContinuationElection) {
+        shouldDeleteChildSession = false;
+        return "election_unresolved";
+      }
     }
     if (
       continuation.originDelegateFlowStatus === "queued" ||

@@ -176,7 +176,11 @@ export const finalizeSubagentCleanup = async (
   const effectiveOutcome: SubagentAnnounceFlowOutcome =
     hasUnresolvedContinuationElection(entry) && !electionCleared
       ? "election_unresolved"
-      : announceOutcome;
+      : electionCleared && announceOutcome === "election_unresolved"
+        ? entry.delivery?.status === "delivered"
+          ? "delivered"
+          : "undelivered"
+        : announceOutcome;
   const action = planAnnounceCleanup({
     expectsCompletionMessage: entry.expectsCompletionMessage,
     skipRequesterDelivery,
@@ -312,6 +316,11 @@ export const finalizeSubagentCleanup = async (
     activeDescendants: activeDescendantRuns,
   });
   if (remainingAction === "history") {
+    if (electionCleared && hasUnresolvedContinuationElection(entry)) {
+      await commit((draft) => {
+        clearUnresolvedContinuationElection(draft);
+      });
+    }
     // A result that missed its turn settles into requester history; nothing retries it.
     await finalizeResumedAnnounceGiveUp(context, {
       entry,
@@ -319,6 +328,7 @@ export const finalizeSubagentCleanup = async (
       cleanupGeneration,
       completedAt: Date.now(),
       stateContext,
+      continuationElectionResolved: electionCleared,
     });
     return;
   }
@@ -361,6 +371,7 @@ export const finalizeResumedAnnounceGiveUp = async (
     cleanupGeneration?: number;
     completedAt?: number;
     stateContext?: OpenClawStateWorkerContext;
+    continuationElectionResolved?: boolean;
   },
 ) => {
   const params = context.options;
@@ -385,6 +396,18 @@ export const finalizeResumedAnnounceGiveUp = async (
   entry = getCurrentSubagentRunOwner(params.runs, entry) ?? entry;
   if (!settled) {
     if (entry.delivery?.status === "delivered") {
+      if (giveUpParams.continuationElectionResolved && hasUnresolvedContinuationElection(entry)) {
+        await finishSubagentCleanup(context, {
+          entry,
+          cleanup: cleanup ?? entry.cleanup,
+          cleanupGeneration,
+          completedAt,
+          stateContext,
+          isCurrent,
+          completionReason: entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE,
+          finalizeDelivery: clearUnresolvedContinuationElection,
+        });
+      }
       return;
     }
     throw new Error(`subagent completion settlement lost its owner: ${entry.runId}`);
@@ -397,6 +420,9 @@ export const finalizeResumedAnnounceGiveUp = async (
     stateContext,
     isCurrent,
     completionReason: entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE,
+    ...(giveUpParams.continuationElectionResolved
+      ? { finalizeDelivery: clearUnresolvedContinuationElection }
+      : {}),
   });
 };
 

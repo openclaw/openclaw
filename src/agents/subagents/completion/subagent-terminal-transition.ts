@@ -191,6 +191,7 @@ function planTerminalCompletion(
     structuredOutput: SubagentRunRecord["structuredOutput"];
     capture: Awaited<ReturnType<typeof captureSubagentRunResult>>;
     collectorSession?: SubagentKillSession;
+    authoritativeBracketPresence?: "present" | "absent";
   },
 ) {
   const params = context.options;
@@ -397,7 +398,14 @@ function planTerminalCompletion(
     completion.capturedAt = endedAt;
     if (terminalReply.disposition === "silent" || terminalReply.disposition === "empty") {
       entry.continuationBracketPresence = "absent";
+    } else if (prepared.authoritativeBracketPresence !== undefined) {
+      entry.continuationBracketPresence = prepared.authoritativeBracketPresence;
     }
+  } else if (
+    entry.continuationBracketPresence === undefined &&
+    prepared.authoritativeBracketPresence !== undefined
+  ) {
+    entry.continuationBracketPresence = prepared.authoritativeBracketPresence;
   }
 
   const closesAsIntentionalNonDelivery =
