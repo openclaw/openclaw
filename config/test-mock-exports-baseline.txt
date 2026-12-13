@@ -5739,7 +5739,6 @@
 ["test/scripts/watch-node.test-support.ts","../../scripts/watch-node-observation.mts","8298189a129e9445dc83002d8c0b5a12bcdd13225ff73282b6f76b0656aa3eac",1]
 ["test/setup.shared.ts","../src/llm/oauth.js","2765071e45132f443920b0a826d1945b439cd350718a961978f179a55c696321",1]
 ["test/talk-browser-defaults.test.ts","../src/agents/realtime-bootstrap-context.js","96dd035aaf3662a8f9162fd02c92b7ebc2a4e96a4de5e3c515b3fd6eee46ac55",1]
-["test/talk-browser-defaults.test.ts","../src/gateway/talk/client-agent-consult.js","8fe63ef9c7c5c08ef6e2410c3ac21df12d3f6fbb02a32da648c7d03d98eb6c3d",1]
 ["test/talk-browser-defaults.test.ts","../src/realtime-transcription/provider-registry.js","2b459e3269a6921fad94dc1c62f7d77b959340b20b3a4616e0bf076735fffc5c",1]
 ["test/talk-browser-defaults.test.ts","../src/tts/provider-registry.js","57677513eb811293d8dddc745612da5fcbfa8678806947e259d9dabe95fad24b",1]
 ["test/talk-browser-defaults.test.ts","../ui/src/pages/chat/talk/transport.runtime.js","bb45f82ac164388c86954af88ec37b82d4810c490e7099015c7d4be2b90584cd",1]
