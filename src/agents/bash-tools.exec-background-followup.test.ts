@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   afterAll,
   afterEach,
@@ -949,10 +950,12 @@ test.for([
   "previous turn",
   "other destination",
   "plugin veto",
+  "empty rewrite",
   "media only",
 ] as const)("retains a follow-up through a command exit (%s)", async (mode, { signal }) => {
   const key = "agent:main:retained-command";
   const runId = "command-followup";
+  const emptied = mode === "empty rewrite";
   const otherChat = mode === "other destination";
   await seedOrigin(key);
   const owner = SessionFollowupCompletion.bind({
@@ -963,7 +966,7 @@ test.for([
     custody: { signal, assertCurrent: () => signal.throwIfAborted(), release() {} },
   });
   onTestFinished(() => owner.close());
-  if (mode === "plugin veto") {
+  if (mode === "plugin veto" || emptied) {
     onTestFinished(() => resetGlobalHookRunner());
   }
   const release = path.join(state.workspaceDir, "release-retained-command-" + mode);
@@ -975,7 +978,7 @@ test.for([
     })?.();
   owner.markAccepted(runId);
   const answer = "Command finished";
-  if (mode === "media only") {
+  if (mode === "media only" || emptied) {
     setRuntimeConfigSnapshot({
       ...config,
       agents: {
@@ -999,17 +1002,21 @@ test.for([
   model.mockImplementationOnce(async (params) => {
     await admitModelTurn(params);
     expect(params.prompt).toContain("WAITER_DONE");
-    if (mode === "plugin veto") {
+    if (mode === "plugin veto" || emptied) {
       const registry = createEmptyPluginRegistry();
       addTestHook({
         registry,
         pluginId: "control",
         hookName: "reply_payload_sending",
-        handler: () => ({ cancel: true }),
+        handler: ({ kind }: { kind: string }) =>
+          emptied ? (kind === "block" ? { payload: { text: "" } } : undefined) : { cancel: true },
       });
       initializeGlobalHookRunner(registry);
     }
-    if (mode === "media only") {
+    if (emptied) {
+      await params.onBlockReply?.({ text: "Command" });
+      await params.onBlockReplyFlush?.({ reason: "message_end" });
+    } else if (mode === "media only") {
       await params.onBlockReply?.(
         setReplyPayloadMetadata(
           { mediaUrls: ["https://example.org/photo.png"] },
@@ -1050,6 +1057,11 @@ test.for([
   if (mode === "plugin veto") {
     expect(routedReplies.routePreparedReply).not.toHaveBeenCalled();
     expect(reply?.finalParts).toMatchObject([{ delivery: { status: "rejected" } }]);
+  } else if (emptied) {
+    const block = reply?.streamedParts?.[0];
+    expect(block?.delivery?.status).toBe("rejected");
+    expect(typeof block?.sourceText).toBe("object");
+    expect(block?.sourceText).toEqual({ length: 7, digest: sha256Hex("Command") });
   } else if (mode === "media only") {
     await expect(receipts.at(-1)?.settled).resolves.toMatchObject({ status: "completed" });
     expect(reply?.streamedParts).toMatchObject([
