@@ -26,7 +26,7 @@ export function QueueMessageText(props: {
 }) {
   const parts = createMemo(() => {
     const raw = props.raw;
-    if (raw.includes("$")) {
+    if (raw.includes("$") || /^\s*\//u.test(raw)) {
       queueSkillCatalog.revision();
     }
     const ranges = [...(props.mentions ?? []), ...readComposerSkillReferences(raw)].toSorted(

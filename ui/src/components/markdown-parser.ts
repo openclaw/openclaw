@@ -1,4 +1,8 @@
-import MarkdownIt, { type MarkdownIt as MarkdownItParser, type Token } from "markdown-it";
+import MarkdownIt, {
+  type MarkdownIt as MarkdownItParser,
+  type StateCore,
+  type Token,
+} from "markdown-it";
 import markdownItCjkFriendly from "markdown-it-cjk-friendly";
 import { escapeHtml } from "../../../src/shared/html-escape.js";
 import { SKILL_REFERENCE_TOKEN } from "../lib/chat/skill-reference-token.ts";
@@ -63,6 +67,42 @@ type MarkdownFileLinkDecoration = {
 };
 
 const PROGRESS_HTML_RE = /^(?:<progress(?:\s[^<>]*)?>\s*(?:<\/progress>)?|<\/progress>)$/iu;
+
+/** A leading skill invocation is only the opening text of the first paragraph.
+ * Escapes, links, code, headings, quotes and lists never begin with that text. */
+function replaceLeadingSkillCommand(state: StateCore, literal: string, label: string) {
+  const [open, inline] = state.tokens;
+  const first = inline?.children?.[0];
+  if (
+    open?.type !== "paragraph_open" ||
+    inline?.type !== "inline" ||
+    first?.type !== "text" ||
+    !first.content.startsWith(literal)
+  ) {
+    return;
+  }
+  const rest = first.content.slice(literal.length);
+  if (rest && !/^\s/u.test(rest)) {
+    return;
+  }
+  const replacement: Token[] = [];
+  const prefix = /^\/skill[ \t]+/iu.exec(literal)?.[0];
+  if (prefix) {
+    const command = new state.Token("text", "", 0);
+    command.content = prefix;
+    replacement.push(command);
+  }
+  const chip = new state.Token("skill_reference", "", 0);
+  chip.content = label;
+  chip.markup = literal;
+  replacement.push(chip);
+  if (rest) {
+    const suffix = new state.Token("text", "", 0);
+    suffix.content = rest;
+    replacement.push(suffix);
+  }
+  inline.children!.splice(0, 1, ...replacement);
+}
 
 function renderRawMarkdownHtml(
   tokens: readonly Token[],
@@ -641,6 +681,11 @@ export function createMarkdownParser(): MarkdownItParser {
       return;
     }
     const labels = new Map(references);
+    const leading = references.find(([literal]) => literal.startsWith("/"));
+    if (leading) {
+      replaceLeadingSkillCommand(state, ...leading);
+      return;
+    }
     replaceMarkdownProseMatches(state, "$", SKILL_REFERENCE_TOKEN, (match) => {
       const literal = match[0].replace(/:+$/u, "");
       const label = labels.get(literal);

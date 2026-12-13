@@ -91,6 +91,13 @@ describe("chat composer steering queue", () => {
       expect(preview.querySelectorAll(".chat-composer-skill")).toHaveLength(1),
     );
     expect(preview.textContent).toBe("@Alex check PR Review, not `$review-pr`, $unknown, or @Alex");
+
+    const slashQueue = renderQueue({
+      queue: [waiting("b", 2, { text: "  /review-pr fix $review-pr  " })],
+    });
+    const slashPreview = find(slashQueue, "text")!;
+    expect(slashPreview.querySelectorAll(".chat-composer-skill")).toHaveLength(1);
+    expect(slashPreview.textContent).toBe("PR Review fix $review-pr");
   });
 
   it("keeps inline mentions on the server-backed queue without editing controls", () => {

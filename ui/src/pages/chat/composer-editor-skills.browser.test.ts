@@ -5,7 +5,11 @@ import { createRoot } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
-import { buildFallbackSlashCommands, replaceSlashCommands } from "../../lib/chat/commands.ts";
+import {
+  buildFallbackSlashCommands,
+  replaceSlashCommands,
+  type SlashCommandDef,
+} from "../../lib/chat/commands.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { readComposerSkillReferences } from "../../lib/chat/skill-references.ts";
 import {
@@ -18,17 +22,17 @@ import { createReferenceComposerBinding } from "../../lib/reactive/composer-edit
 import "../../test-helpers/load-styles.ts";
 import { composerSkillExtension } from "./components/composer-editor-skills.ts";
 
-function fixture(value: string, person = false) {
-  replaceSlashCommands([
-    {
-      key: "clawhub",
-      name: "clawhub",
-      description: "Find skills",
-      source: "skill",
-      skillReferenceable: true,
-      skillDisplayName: "ClawHub",
-    },
-  ]);
+const clawhub = {
+  key: "clawhub",
+  name: "clawhub",
+  description: "Find skills",
+  source: "skill",
+  skillReferenceable: true,
+  skillDisplayName: "ClawHub",
+} as const;
+
+function fixture(value: string, person = false, commands: SlashCommandDef[] = [clawhub]) {
+  replaceSlashCommands(commands);
   const surface = document.createElement("div");
   const input = document.createElement("textarea");
   input.value = value;
@@ -321,8 +325,20 @@ it("matches canonical skill parsing after structural and ordinary owner edits", 
     "a | b\n:--- | ---:\n$clawhub | \u0060code\u0060",
     "![\u0060$clawhub\u0060][label]\n\n[label]: /asset\n$clawhub",
     "/say $clawhub",
+    "/clawhub fix $clawhub",
+    "  /clawhub\nnext",
+    "/clawhub",
+    "/skill clawhub now",
+    "/skill  clawhub",
+    "/skill",
+    "/clawhubx /clawhub",
+    "x/clawhub $clawhub",
+    "/usr/local/bin $clawhub",
+    "    /clawhub",
+    "plain words",
+    " x/clawhub tail",
   ];
-  const insertions = ["x", " ", "", "\n", "\u0060", "[", "\\", "$clawhub", "   "];
+  const insertions = ["x", " ", "", "\n", "\u0060", "[", "\\", "$clawhub", "   ", "/", "/clawhub "];
   for (const document of documents) {
     const initial = EditorState.create({
       doc: document,
@@ -353,4 +369,95 @@ it("matches canonical skill parsing after structural and ordinary owner edits", 
       }
     }
   }
+});
+
+it("shows a leading /skill invocation as the same atomic chip as a $ reference", async () => {
+  const f = fixture("/clawhub find a release skill");
+  await expect.poll(f.chip).not.toBeNull();
+  expect(f.chip()!.textContent).toBe("ClawHub");
+  expect(f.chip()!.getAttribute("data-skill-name")).toBe("clawhub");
+  expect(f.chip()!.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+  expect(f.surface.querySelectorAll(".chat-composer-skill")).toHaveLength(1);
+  focusComposerInput(f.input);
+  selectComposerInput(f.input, 4, 4);
+  expect([0, 8]).toContain(f.input.selectionStart);
+  selectComposerInput(f.input, 0, 8);
+  const clipboard = new DataTransfer();
+  f.view().contentDOM.dispatchEvent(
+    new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: clipboard }),
+  );
+  expect(clipboard.getData("text/plain")).toBe("/clawhub");
+  await userEvent.keyboard("{Backspace}");
+  expect(f.input.value).toBe(" find a release skill");
+  expect(f.chip()).toBeNull();
+  expect(undo(f.view())).toBe(true);
+  expect(f.input.value).toBe("/clawhub find a release skill");
+  expect(f.chip()?.textContent).toBe("ClawHub");
+});
+
+it("chips only the skill name of the reserved /skill command", async () => {
+  const f = fixture("/skill clawhub now");
+  await expect.poll(f.chip).not.toBeNull();
+  expect(f.chip()!.textContent).toBe("ClawHub");
+  expect(f.view().contentDOM.textContent).toBe("/skill ClawHub now");
+  expect(f.input.value).toBe("/skill clawhub now");
+});
+
+it("activates a typed leading /skill once its token is complete", async () => {
+  const f = fixture("");
+  focusComposerInput(f.input);
+  await userEvent.keyboard("/clawhub");
+  expect(f.chip()).toBeNull();
+  await userEvent.keyboard(" ");
+  await expect.poll(f.chip).not.toBeNull();
+  expect(f.input.value).toBe("/clawhub ");
+  await userEvent.keyboard("with care");
+  expect(f.input.value).toBe("/clawhub with care");
+  expect(f.chip()?.textContent).toBe("ClawHub");
+});
+
+it("dissolves a leading chip when prose is typed before it in a rich draft", async () => {
+  const f = fixture("@Alex ", true);
+  await expect.poll(() => readComposerEditor(f.input)).toBeDefined();
+  // Rich drafts mount for a person; a later leading command cannot follow a mention.
+  f.view().dispatch({ changes: { from: 0, to: 6, insert: "/clawhub go" } });
+  await expect.poll(() => f.chip()?.textContent).toBe("ClawHub");
+  f.view().dispatch({ changes: { from: 0, insert: "x" } });
+  expect(f.input.value).toBe("x/clawhub go");
+  expect(f.chip()).toBeNull();
+});
+
+it.each([
+  "/usr/local/bin ",
+  "/tmp/x ",
+  "and/or /clawhub ",
+  "https://x/clawhub ",
+  "/unknown ",
+  "/new $clawhub ",
+  "/model $clawhub ",
+  "$100 $HOME \\$clawhub ",
+  "\u0060/clawhub\u0060 ",
+  "\u0060\u0060\u0060\n/clawhub\n\u0060\u0060\u0060\n",
+  "    /clawhub ",
+])("keeps %j native and literal", async (value) => {
+  const f = fixture(value, false, [...buildFallbackSlashCommands(), clawhub]);
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 50);
+  });
+  expect(readComposerEditor(f.input)).toBeUndefined();
+  expect(f.chip()).toBeNull();
+  expect(f.input.value).toBe(value);
+});
+
+it("reconciles a leading /skill chip when the catalog arrives or removes it", async () => {
+  const f = fixture("/later now", false, []);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 50);
+  });
+  expect(readComposerEditor(f.input)).toBeUndefined();
+  replaceSlashCommands([{ ...clawhub, key: "later", name: "later", skillDisplayName: "Later" }]);
+  await expect.poll(() => f.chip()?.textContent).toBe("Later");
+  replaceSlashCommands([]);
+  await expect.poll(f.chip).toBeNull();
+  expect(f.input.value).toBe("/later now");
 });
