@@ -87,8 +87,11 @@ combined.
 Use `automations add|create --declaration-key <key>` when a script may create the
 same job more than once. If a job with that key already exists, the command
 updates its schedule, payload, delivery, and display name instead of creating a
-second job. The job keeps its original name. Omit `--disabled` to leave the
-existing enabled state unchanged.
+second job. Repeat every option you want to keep, including the trigger options.
+A run without `--trigger-script` removes the stored condition, and the job then
+runs on every scheduled tick. To change only the schedule, use
+`automations edit <job-id>`. The job keeps its original name. Omit `--disabled`
+to leave the existing enabled state unchanged.
 
 ## Schedule types
 
