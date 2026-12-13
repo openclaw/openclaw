@@ -80,6 +80,11 @@ import {
   writeExecutable,
 } from "./ci-workflow.test-support.js";
 import {
+  CONTROL_UI_LOCALE_REFRESH_WORKFLOW,
+  CREATE_GENERATED_PR_TOKENS_ACTION,
+  PUBLISH_GENERATED_PR_ACTION,
+  PUBLISH_GENERATED_PR_POLICY,
+  PUBLISHER_PREFLIGHT_FILES,
   runGeneratedPublisherReconcileThenPublish,
   runGeneratedPublisherScenario,
 } from "./generated-publisher.test-support.js";
@@ -101,11 +106,7 @@ const CREATE_GITHUB_APP_TOKEN_V3_3 =
   "actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510";
 const OPENGREP_PR_DIFF_WORKFLOW = ".github/workflows/opengrep-precise.yml";
 const OPENGREP_FULL_WORKFLOW = ".github/workflows/opengrep-precise-full.yml";
-const CONTROL_UI_LOCALE_REFRESH_WORKFLOW = ".github/workflows/control-ui-locale-refresh.yml";
 const NATIVE_APP_LOCALE_REFRESH_WORKFLOW = ".github/workflows/native-app-locale-refresh.yml";
-const CREATE_GENERATED_PR_TOKENS_ACTION = ".github/actions/create-generated-pr-tokens/action.yml";
-const PUBLISH_GENERATED_PR_ACTION = ".github/actions/publish-generated-pr/action.yml";
-const PUBLISH_GENERATED_PR_POLICY = ".github/actions/publish-generated-pr/policy.py";
 const PINNED_GIT_OWNER = {
   name: "Prepare Git owner",
   uses: "openclaw/openclaw/.github/actions/git-owner@88095dc00eef288c3829909d4dc64a9e249fa7ef",
@@ -1362,15 +1363,24 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     },
   );
 
-  it.skipIf(process.platform === "win32")(
-    "disarms a stale generated PR without fetching locale inputs",
-    () => {
+  it.skipIf(process.platform === "win32").each([
+    [CONTROL_UI_LOCALE_REFRESH_WORKFLOW, "ui/src/i18n/locales/en.ts"],
+    [NATIVE_APP_LOCALE_REFRESH_WORKFLOW, "apps/android/app/src/main/res/values/strings.xml"],
+  ])(
+    "disarms a stale PR from the sparse checkout in %s without fetching locale inputs",
+    (workflow, updateSource) => {
+      const steps: WorkflowStep[] = readWorkflow(workflow).jobs["publisher-preflight"].steps;
+      const publisher = steps.find(
+        (step) => step.uses === "./.github/actions/publish-generated-pr",
+      );
       const result = runGeneratedPublisherScenario(null, {
         autoMerge: true,
         existingAutoMergeMethod: "SQUASH",
         existingPr: true,
+        invalidationPaths: String(publisher?.with?.["invalidation-paths"]),
         mode: "reconcile-stale",
-        updateSource: true,
+        preflightWorkflow: workflow,
+        updateSource,
       });
 
       expect(result.branchHead).toBe(result.initialBranch);
@@ -4634,14 +4644,9 @@ server.listen(0, "127.0.0.1", () => {
 
   it("limits validation and locale preflight checkouts to the files and history they need", () => {
     const validator = ".github/actions/mantis-validate-trusted-ref/action.yml";
-    const publisher = [
-      CREATE_GENERATED_PR_TOKENS_ACTION,
-      PUBLISH_GENERATED_PR_ACTION,
-      PUBLISH_GENERATED_PR_POLICY,
-    ];
     const cases = [
-      ["control-ui-locale-refresh", "publisher-preflight", publisher, 1],
-      ["native-app-locale-refresh", "publisher-preflight", publisher, 1],
+      ["control-ui-locale-refresh", "publisher-preflight", PUBLISHER_PREFLIGHT_FILES, 1],
+      ["native-app-locale-refresh", "publisher-preflight", PUBLISHER_PREFLIGHT_FILES, 1],
       ["mantis-discord-smoke", "validate_selected_ref", []],
       ["mantis-discord-status-reactions", "validate_refs", [validator]],
       ["mantis-discord-thread-attachment", "validate_candidate", [validator]],

@@ -12,7 +12,22 @@ import path from "node:path";
 import { afterAll } from "vitest";
 import { parse } from "yaml";
 import { createTempDirTracker, useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-const PUBLISH_GENERATED_PR_ACTION = ".github/actions/publish-generated-pr/action.yml";
+import {
+  readWorkflow,
+  requiredWorkflowStep,
+  type WorkflowStep,
+} from "./ci-workflow.test-support.js";
+
+export const CONTROL_UI_LOCALE_REFRESH_WORKFLOW = ".github/workflows/control-ui-locale-refresh.yml";
+export const CREATE_GENERATED_PR_TOKENS_ACTION =
+  ".github/actions/create-generated-pr-tokens/action.yml";
+export const PUBLISH_GENERATED_PR_ACTION = ".github/actions/publish-generated-pr/action.yml";
+export const PUBLISH_GENERATED_PR_POLICY = ".github/actions/publish-generated-pr/policy.py";
+export const PUBLISHER_PREFLIGHT_FILES = [
+  CREATE_GENERATED_PR_TOKENS_ACTION,
+  PUBLISH_GENERATED_PR_ACTION,
+  PUBLISH_GENERATED_PR_POLICY,
+];
 const publisherTemplateDirs = useAutoCleanupTempDirTracker(afterAll);
 let generatedPublisherTemplate: { root: string; initialMain: string } | undefined;
 function runGit(cwd: string, args: string[]): string {
@@ -40,7 +55,10 @@ function copyGeneratedPublisherFixture(root: string, workspaceName: string) {
     writeFixture(worktree, "generated/a.txt", "old-a\n");
     writeFixture(worktree, "generated/b.txt", "old-b\n");
     writeFixture(worktree, "source/input.txt", "old-input\n");
-    runGit(worktree, ["add", "generated", "source"]);
+    for (const file of PUBLISHER_PREFLIGHT_FILES) {
+      writeFixture(worktree, file, readFileSync(file, "utf8"));
+    }
+    runGit(worktree, ["add", "generated", "source", ...PUBLISHER_PREFLIGHT_FILES]);
     runGit(worktree, ["commit", "-m", "base"]);
     runGit(worktree, ["remote", "add", "origin", "../origin.git"]);
     runGit(worktree, ["push", "-u", "origin", "main"]);
@@ -66,6 +84,7 @@ export type GeneratedPublisherOptions = {
   reconcileHeadRace?: boolean;
   updateSourceBeforeAutoMerge?: boolean;
   mode?: "preflight" | "reconcile-stale" | "publish";
+  preflightWorkflow?: string;
   race?: "delete" | "advance" | "recreate";
   reconciliation?: "missing" | "merged";
   autoMerge?: boolean;
@@ -146,18 +165,27 @@ export function prepareGeneratedPublisherFixture(
     }
   }
   if (options.mode === "reconcile-stale") {
-    // A fresh transport checkout keeps the producer's blobs from hiding a lazy fetch.
+    const workflow = readWorkflow(options.preflightWorkflow ?? CONTROL_UI_LOCALE_REFRESH_WORKFLOW);
+    const steps: WorkflowStep[] = workflow.jobs["publisher-preflight"].steps;
+    const checkout = requiredWorkflowStep(steps, "Checkout").with;
     runGit(origin, ["config", "uploadpack.allowFilter", "true"]);
     worktree = path.join(root, "preflight");
     runGit(root, [
       "clone",
       "--no-local",
       "--no-checkout",
-      "--filter=blob:none",
-      "--depth=1",
+      `--filter=${String(checkout?.filter)}`,
+      `--depth=${String(checkout?.["fetch-depth"])}`,
       origin,
       worktree,
     ]);
+    runGit(worktree, [
+      "sparse-checkout",
+      "set",
+      "--no-cone",
+      ...String(checkout?.["sparse-checkout"]).trim().split("\n"),
+    ]);
+    runGit(worktree, ["checkout", "--detach", "HEAD"]);
   } else if (!options.noGeneratedChange) {
     writeFixture(worktree, "generated/a.txt", "desired-a\n");
   }
@@ -362,7 +390,8 @@ function runPreparedGeneratedPublisher(
   fixture: ReturnType<typeof prepareGeneratedPublisherFixture>,
   expectFailure: boolean,
 ) {
-  const action = parse(readFileSync(PUBLISH_GENERATED_PR_ACTION, "utf8"));
+  const actionPath = path.join(fixture.worktree, PUBLISH_GENERATED_PR_ACTION);
+  const action = parse(readFileSync(actionPath, "utf8"));
   const run = action.runs.steps.find(
     (step: { name?: string }) => step.name === "Publish generated pull request",
   ).run;
@@ -378,7 +407,7 @@ function runPreparedGeneratedPublisher(
       ...process.env,
       ...fixture.env,
       CI_GIT_OWNER: path.resolve(".github/actions/git-owner/owner.py"),
-      PUBLISH_ACTION_PATH: path.resolve(".github/actions/publish-generated-pr"),
+      PUBLISH_ACTION_PATH: path.dirname(actionPath),
     },
   });
   const publishOutput = `${publish.stdout}${publish.stderr}`;
@@ -393,8 +422,9 @@ function runPreparedGeneratedPublisher(
       "--batch-all-objects",
       "--batch-check=%(objecttype)",
     ]);
-    if (types.split("\n").includes("blob")) {
-      throw new Error("Generated PR preflight downloaded file contents");
+    const blobs = types.split("\n").filter((type) => type === "blob");
+    if (blobs.length !== PUBLISHER_PREFLIGHT_FILES.length) {
+      throw new Error(`Expected only publisher files in preflight, found ${blobs.length} blobs`);
     }
   }
   return fixture.inspect(publishOutput);
@@ -412,8 +442,7 @@ export function runGeneratedPublisherReconcileThenPublish() {
       updateSource: true,
     });
     const reconcile = runPreparedGeneratedPublisher(fixture, false);
-    // Only the finalizer checks out source and writes the regenerated files.
-    runGit(fixture.worktree, ["reset", "--hard", "HEAD"]);
+    runGit(fixture.worktree, ["sparse-checkout", "disable"]);
     writeFixture(fixture.worktree, "generated/a.txt", "desired-a\n");
     fixture.env.PUBLISH_MODE = "publish";
     const publish = runPreparedGeneratedPublisher(fixture, false);

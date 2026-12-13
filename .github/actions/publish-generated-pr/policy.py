@@ -157,8 +157,6 @@ def desired_matches_tree(treeish):
 
 
 def inputs_changed(before, after):
-    # Plain diff --quiet can fetch missing blobs even with rename detection off.
-    # A changed tree entry on either side of a move invalidates the input.
     return bool(invalidation_paths) and not git_test(
         "diff-tree", "-r", "--quiet", "--no-renames", before, after, "--", *invalidation_paths
     )
