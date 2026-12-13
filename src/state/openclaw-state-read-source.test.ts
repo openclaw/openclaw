@@ -1,4 +1,3 @@
-// Register the existing pool fixture before importing its consumers.
 // oxfmt-ignore
 import { emptyReply, mock, queueTask, source } from "./openclaw-state-read-worker.test-harness.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -144,14 +143,12 @@ it("releases CLI reader handles before a successful read returns and keeps the r
         undefined,
         awaitedOnly,
       );
-      // Admission must finish without releasing the reader needed by the actual query.
       const admission = readyTask();
       await transport.startValidateFresh(location.context, authority);
       expect(admission.close).toHaveBeenCalledExactlyOnceWith(undefined);
       const task = queueTask();
       const releasing = createDeferredCore<"releasing">();
       const released = createDeferredCore();
-      // Node releases handles in place; runtimes without explicit native close rotate the reader.
       const release = () => {
         releasing.resolve("releasing");
         return released.promise;
@@ -182,7 +179,6 @@ it("releases CLI reader handles before a successful read returns and keeps the r
       }
     }
     expect(mock.create).toHaveBeenCalledOnce();
-    // The kept reader exits when the command closes shared state at CLI cleanup.
     expect(mock.closePool).not.toHaveBeenCalled();
     await closeOpenClawStateDatabaseAsync();
     expect(mock.closePool).toHaveBeenCalledOnce();
