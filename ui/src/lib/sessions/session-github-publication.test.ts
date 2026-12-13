@@ -709,3 +709,63 @@ it("resends a lost My GitHub publish only while the initiating pane's workspace 
   const [lost, resent] = sentPublishes(calls);
   expect(resent).toEqual(lost);
 });
+
+it("retries a failed recovery read as a read while a lost publish is held", async () => {
+  let reads = 0;
+  const { binding, sessions, settled, calls } = setup({
+    "sessions.github.options": () => {
+      reads += 1;
+      if (reads === 2) {
+        throw new Error("Gateway unavailable");
+      }
+      return options;
+    },
+    "sessions.github.publish": () => {
+      throw new Error("connection lost");
+    },
+  });
+  (await settled()).publish();
+  await vi.waitFor(async () => expect((await settled()).error).toContain("connection lost"));
+  binding.detach();
+  const returned = sessions.githubPublication.attach(row, createGitHubPublicationOwner)!;
+  onTestFinished(() => returned.detach());
+  returned.sync({ canPublishShared: true, canPublishPersonal: true, personalReady: true });
+  await vi.waitFor(() => expect(returned.view()?.error).toContain("Gateway unavailable"));
+  returned.view()!.retry();
+  await vi.waitFor(() => expect(calls("options")).toHaveLength(3));
+  expect(calls("publish")).toHaveLength(1);
+  expect(returned.view()?.unconfirmed).toBe(true);
+});
+
+it("keeps the known shared receipt behind a My GitHub outcome recovered by resend", async () => {
+  const personal = {
+    ...published,
+    requestId: "request-8",
+    publisher: { source: "personal" as const, ...account },
+  };
+  let attempt = 0;
+  const { binding, settled, harness, calls } = setup({
+    "sessions.github.options": (params) =>
+      (params as { idempotencyKey?: string }).idempotencyKey
+        ? options
+        : { ...options, latestShared: { result: failed, confirmation: null } },
+    "sessions.github.publish": () => {
+      attempt += 1;
+      if (attempt === 1) {
+        throw new Error("connection lost");
+      }
+      return personal;
+    },
+  });
+  (await settled()).select("personal");
+  binding.view()!.publish();
+  await vi.waitFor(async () => expect((await settled()).error).toContain("connection lost"));
+  binding.view()!.refresh();
+  // A held My GitHub publish does not narrow the read, so the shared failure stays known.
+  expect(calls("options").at(-1)?.[1]).not.toHaveProperty("idempotencyKey");
+  (await settled()).retry();
+  expect((await settled()).result).toEqual(personal);
+  harness.emitEvent(publicationEvent);
+  await vi.waitFor(() => expect(calls("options")).toHaveLength(3));
+  expect((await settled()).result).toEqual(personal);
+});

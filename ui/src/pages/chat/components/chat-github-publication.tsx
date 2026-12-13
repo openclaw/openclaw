@@ -30,11 +30,11 @@ function primaryAction(view: GitHubPublicationView, publishLabel: string | undef
   if (busy) {
     return { label: t("chat.pullRequests.publishing"), busy: true };
   }
+  // A failed read retries as a read. An earlier publish whose outcome is unknown resends with
+  // its original key and account once that account's workspace is ready.
   if (error) {
     return { label: t("common.retry"), run: view.retry };
   }
-  // An earlier publish's outcome is unknown; it resends with its original key and account once
-  // that account's workspace is ready.
   if (view.unconfirmed) {
     return view.source === "personal" && !view.personalReady
       ? { label: t("common.retry") }
@@ -81,6 +81,10 @@ function primaryAction(view: GitHubPublicationView, publishLabel: string | undef
 function statusLine(view: GitHubPublicationView) {
   const { result, error, options, confirmation } = view;
   const { shared, personal } = publicationChoices(view);
+  const blocked = view.unconfirmed && view.source === "personal" && !view.personalReady;
+  if (error && blocked) {
+    return { alert: true, text: `${error} ${t("githubPublication.personalWorkspace")}` };
+  }
   if (error) {
     return {
       alert: true,

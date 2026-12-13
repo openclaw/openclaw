@@ -260,4 +260,20 @@ it("holds an unconfirmed My GitHub Retry until the workspace is ready", () => {
   expect(view.status()?.textContent).toBe(
     "Wait for work to finish and bring it back to the computer running OpenClaw to publish with My GitHub.",
   );
+
+  // After a lost response the error stays, with the guidance; Retry reads instead of resending.
+  view.update({
+    publication: publication({
+      unconfirmed: true,
+      retry,
+      source: "personal",
+      personalReady: false,
+      error: "connection lost",
+    }),
+  });
+  expect(view.status()?.textContent).toBe(
+    "connection lost Wait for work to finish and bring it back to the computer running OpenClaw to publish with My GitHub.",
+  );
+  view.button()!.click();
+  expect(retry).toHaveBeenCalledOnce();
 });

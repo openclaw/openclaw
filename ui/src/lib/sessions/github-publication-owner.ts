@@ -195,8 +195,11 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       const pending = held();
       const options = await connection.client.request<SessionGitHubOptionsResult>(
         "sessions.github.options",
-        // The key narrows shared recovery to the lost invocation's own receipt.
-        pending ? { ...target, idempotencyKey: pending.key } : target,
+        // The key narrows shared recovery to the lost invocation's own receipt. A held My GitHub
+        // publish settles by resending, so its read still reports the session's shared receipt.
+        pending?.selection.source === "shared"
+          ? { ...target, idempotencyKey: pending.key }
+          : target,
       );
       const latest =
         options.latestShared?.result.requestId === dismissed() ? null : options.latestShared;
@@ -342,7 +345,19 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       refresh,
       // Decided at the click: a held publish settles only by resending it, and once released
       // (for example by a late rejection seen in a closed pane) Retry reads instead of writing.
-      retry: () => (held() ? publish(handle) : refresh()),
+      // A My GitHub resend whose workspace is not ready reads instead; status reads stay open.
+      retry: () => {
+        const replay = held();
+        if (
+          state.failed !== "read" &&
+          replay &&
+          ready(scopes.get(handle) ?? null, replay.selection)
+        ) {
+          publish(handle);
+        } else {
+          refresh();
+        }
+      },
       dismiss: () => {
         const { result } = state;
         if (!state.busy && (result?.status === "published" || result?.status === "failed")) {
