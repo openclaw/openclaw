@@ -56,7 +56,7 @@ export function buildCronFailureRepairBrief(params: {
     ...(params.previousFailureAlert
       ? [
           formatCronFailureAlertDeliveryNote(
-            "Previous failure alert delivery",
+            "Previous failure notification outcome",
             params.previousFailureAlert,
           ),
         ]
