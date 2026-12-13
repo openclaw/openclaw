@@ -560,7 +560,7 @@ function* createMessageToolSteps(
         caller.assertToolAllowed("sessions_send");
         beforeTextSend = async ({ channel, accountId: selectedAccount, target, message }) => {
           readSessionsSendContent({ message });
-          const address = { channel, accountId, target };
+          const address = { channel, accountId: selectedAccount, target };
           const binding = await resolveCurrentConversationByDelivery(
             await prepareConversationRegistryScope({ agentId: resolvedAgentId, config: cfg }),
             address,
