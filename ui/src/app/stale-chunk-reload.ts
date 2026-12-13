@@ -42,6 +42,7 @@ type RecoveryState = {
 };
 
 const recoveryByStorage = new WeakMap<object, RecoveryState>();
+const optionalImportFailures = new WeakSet<Error>();
 const unavailableStorage = {};
 let importReachability: Promise<boolean> | undefined;
 let inFlightDocumentProbe: Promise<{ sameBuild: boolean } | null> | null = null;
@@ -51,6 +52,12 @@ let assetRefresh: Promise<void> = Promise.resolve();
 
 export function isStaleChunkImportError(error: unknown): error is Error {
   return error instanceof Error && MODULE_IMPORT_ERROR_PATTERN.test(error.message);
+}
+
+export function ignoreOptionalImportFailure(error: unknown): void {
+  if (isStaleChunkImportError(error)) {
+    optionalImportFailures.add(error);
+  }
 }
 
 function waitForImportReachability(): Promise<boolean> {
@@ -446,8 +453,12 @@ export function installStaleChunkReloadListener(): () => void {
     failedAssets.observe({ type: "resource", buffered: true });
   } catch {}
   const stop = listen(window, "vite:preloadError", (event: Event & { payload?: unknown }) => {
-    if (isStaleChunkImportError(event.payload)) {
-      void scheduleStaleChunkReload({ checkServingBuild: true, canReload: () => active });
+    const error = event.payload;
+    if (isStaleChunkImportError(error)) {
+      void scheduleStaleChunkReload({
+        checkServingBuild: true,
+        canReload: () => active && !optionalImportFailures.has(error),
+      });
     }
   });
   return () => {

@@ -1,4 +1,5 @@
 import { createMemo, lazy, onSettled, Show } from "solid-js";
+import { ignoreOptionalImportFailure } from "../../../app/stale-chunk-reload.ts";
 import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -96,7 +97,7 @@ export function MicrophoneActivity(props: {
                 pendingPeak = Math.max(pendingPeak, level);
               } else if (initialStatus === "thinking" || level > 0) {
                 pendingPeak = level;
-                void startMeter().catch(() => undefined);
+                void startMeter().catch(ignoreOptionalImportFailure);
               }
             };
             const stop = initialSource?.subscribe(setLevel);
