@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.js";
-import { buildSessionEventContext } from "./session-event-context.js";
+import { buildSessionEventContext, prepareSessionEventContext } from "./session-event-context.js";
 
 it("keeps restart recovery intact for the agent and out of chat display", () => {
   const text =
@@ -68,9 +68,9 @@ it("retains scheduled execution provenance without projecting the prompt as a re
 
 it.each([undefined, { version: 1 }, { version: 1, snapshot: null }])(
   "refuses new-session context for an undecodable scheduled authority: %j",
-  (source) => {
-    expect(() =>
-      buildSessionEventContext({
+  async (source) => {
+    await expect(
+      prepareSessionEventContext({
         cfg: {},
         agentId: "main",
         sessionKey: "agent:main:scheduled",
@@ -91,6 +91,6 @@ it.each([undefined, { version: 1 }, { version: 1, snapshot: null }])(
         target: { sessionId: "", generation: "current" },
         assertCurrent() {},
       }),
-    ).toThrow("Restart recovery operator source");
+    ).rejects.toThrow("Restart recovery operator source");
   },
 );

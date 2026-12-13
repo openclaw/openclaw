@@ -38,7 +38,7 @@ import {
 } from "./session-event-automation.js";
 import {
   claimSessionEventOccurrenceInput,
-  buildSessionEventContext,
+  prepareSessionEventContext,
   prepareSessionEventInput,
   stageSessionEventInput,
   resolveSessionEventExecRequestOwners,
@@ -481,8 +481,7 @@ function enqueueSessionEventAttempt(
     const promptText = options.scheduledAutomation?.preparePrompt
       ? await options.scheduledAutomation.preparePrompt(cfg)
       : eventText;
-    assertEffectCurrent();
-    const ctx = buildSessionEventContext({
+    const ctx = await prepareSessionEventContext({
       cfg,
       agentId,
       sessionKey,
@@ -494,6 +493,7 @@ function enqueueSessionEventAttempt(
       target,
       assertCurrent,
     });
+    assertEffectCurrent();
     const result = await dispatchInboundMessageWithRoutedChannelDispatcher({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,

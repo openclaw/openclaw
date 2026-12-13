@@ -2,9 +2,9 @@ import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveCronCreatorSandbox } from "../../cron/creator-sandbox.js";
 import { readCronOperatorSnapshot } from "../../cron/operator-source-snapshot.js";
 import { createCronExecutionId } from "../../cron/run-id.js";
-import { resolveCreatorSandbox } from "../../gateway/operator-role-policy.js";
 import {
   readExecRequestOwners,
   withExecRequestOwners,
@@ -171,6 +171,22 @@ export function resolveSessionEventExecRequestOwners(
     : readExecRequestOwners(options);
 }
 
+/** Resolve live creator policy before binding the session context to its effect owner. */
+export async function prepareSessionEventContext(
+  params: Omit<Parameters<typeof buildSessionEventContext>[0], "creatorSandbox">,
+): Promise<MsgContext> {
+  const job = params.options.scheduledAutomation?.job;
+  const creatorSandbox =
+    job && !params.target.sessionId
+      ? await resolveCronCreatorSandbox(
+          params.cfg,
+          job,
+          readCronOperatorSnapshot(job)?.openclawIdPrincipal,
+        )
+      : undefined;
+  return buildSessionEventContext({ ...params, creatorSandbox });
+}
+
 export function buildSessionEventContext(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -185,6 +201,7 @@ export function buildSessionEventContext(params: {
   deliveryContext?: DeliveryContext;
   target: SessionEventTarget;
   assertCurrent: SessionSourceAssertion;
+  creatorSandbox?: "required";
 }): MsgContext {
   const { agentId, sessionKey, text, options, occurrenceId, deliveryContext, target } = params;
   const automation = options.scheduledAutomation;
@@ -234,10 +251,7 @@ export function buildSessionEventContext(params: {
     ctx.SessionCreation = {
       via: "cron",
       actor: automation.job.createdActor ?? { type: "system" },
-      sandbox: resolveCreatorSandbox(params.cfg, {
-        actor: automation.job.createdActor,
-        openclawIdPrincipal: readCronOperatorSnapshot(automation.job)?.openclawIdPrincipal,
-      }),
+      sandbox: params.creatorSandbox,
       skillLibrarySelections: automation.job.skillLibrarySelections,
     };
   }

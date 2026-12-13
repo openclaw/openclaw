@@ -25,6 +25,7 @@ import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { captureResidentUserProfileAccess } from "../state/user-profile-list.js";
+import { resolveCronCreatorSandbox } from "./creator-sandbox.js";
 import { bindScheduledExecutionContext } from "./execution-context-registry.js";
 import {
   buildScheduledExecutionContext,
@@ -327,7 +328,17 @@ export async function admitScheduledOccurrence(
   let pause: CronParentUnavailable | undefined;
   let childParent: ScheduledOccurrence["childParent"];
   let parentWatch: ParentResetWatch | undefined;
+  let channelCreatorSandbox: "required" | "none" | undefined;
   try {
+    const actor = cronExecutionActor(job);
+    if (actor?.type === "human" && actor.source === "channel") {
+      channelCreatorSandbox =
+        (await resolveCronCreatorSandbox(
+          params.cfg,
+          job,
+          readCronOperatorSnapshot(job)?.openclawIdPrincipal,
+        )) ?? "none";
+    }
     if (params.trigger === "cron" && hasTransferredCronOwner(job) && !job.operatorSource) {
       const requester = resolveScheduledRequester(job);
       if (requester.kind !== "operator-source") {
@@ -451,6 +462,7 @@ export async function admitScheduledOccurrence(
             agentId: run.agentId,
             runSessionKey: run.runSessionKey,
             toolsAllow: run.toolsAllow,
+            creatorRoleSandbox: channelCreatorSandbox,
           },
           parentRow,
           operatorSourceRequester

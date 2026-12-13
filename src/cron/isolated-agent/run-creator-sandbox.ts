@@ -3,13 +3,12 @@ import {
   openclawIdTunnelRolePolicy,
   prepareOpenClawIdTunnelPrincipal,
 } from "../../gateway/openclaw-id/tunnel-principal.js";
-import { resolveCreatorSandbox } from "../../gateway/operator-role-policy.js";
 import {
   isOperatorRoleSourcePolicyCurrent,
   sourceRolePolicy,
 } from "../../gateway/operator-role-source-policy.js";
 import { GatewayOperatorRecoveryAuthorizationError } from "../../infra/restart-recovery-errors.js";
-import { cronExecutionActor } from "../human-owner.js";
+import { resolveCronCreatorSandbox } from "../creator-sandbox.js";
 import { CronOperatorSourceError } from "../operator-source-error.js";
 import { readCronOperatorSnapshotForRun } from "../operator-source-snapshot.js";
 import type { CronStoredJob } from "../types.js";
@@ -39,10 +38,9 @@ export async function prepareCronCreatorSandbox(
         );
       }
     }
-    return resolveCreatorSandbox(cfg, {
-      actor: cronExecutionActor(job),
-      openclawIdPrincipal: principal,
-    });
+    const sandbox = await resolveCronCreatorSandbox(cfg, job, principal);
+    signal?.throwIfAborted();
+    return sandbox;
   } catch (error) {
     if (!signal?.aborted && error instanceof GatewayOperatorRecoveryAuthorizationError) {
       throw new CronOperatorSourceError(error);
