@@ -141,7 +141,38 @@ export function richTextLink(text: RichText, url: string): RichText {
     : { type: "url", text, url };
 }
 
-export function normalizeRichText(value: RichText, depth = 0): RichText {
+type RichLink = Extract<RichText, { type: "url" | "anchor_link" | "text_mention" }>;
+
+function isRichLink(value: { type: string }): value is RichLink {
+  return value.type === "url" || value.type === "anchor_link" || value.type === "text_mention";
+}
+
+function splitAtInnerLinks(text: RichText, outer: RichLink): RichText | undefined {
+  if (Array.isArray(text)) {
+    let parts: RichText[] | undefined;
+    for (const [index, child] of text.entries()) {
+      const inner = splitAtInnerLinks(child, outer);
+      if (inner !== undefined && !parts) {
+        parts = [];
+        for (let i = 0; i < index; i++) {
+          parts.push({ ...outer, text: text[i]! });
+        }
+      }
+      parts?.push(inner ?? { ...outer, text: child });
+    }
+    return parts;
+  }
+  if (typeof text === "string" || !("text" in text)) {
+    return undefined;
+  }
+  if (isRichLink(text)) {
+    return text;
+  }
+  const inner = splitAtInnerLinks(text.text, outer);
+  return inner === undefined ? undefined : { ...text, text: inner };
+}
+
+export function normalizeRichText(value: RichText, depth = 0, insideCode = false): RichText {
   if (depth >= MAX_RICH_BLOCK_NESTING) {
     return richTextToPlainString(value);
   }
@@ -151,7 +182,7 @@ export function normalizeRichText(value: RichText, depth = 0): RichText {
   if (Array.isArray(value)) {
     const flattened: RichText[] = [];
     for (const item of value) {
-      const normalized = normalizeRichText(item, depth + 1);
+      const normalized = normalizeRichText(item, depth + 1, insideCode);
       if (Array.isArray(normalized)) {
         flattened.push(...normalized);
       } else if (normalized !== "") {
@@ -163,7 +194,11 @@ export function normalizeRichText(value: RichText, depth = 0): RichText {
   if (value.type === "mathematical_expression" || value.type === "custom_emoji") {
     return value;
   }
-  return { ...value, text: normalizeRichText(value.text, depth + 1) };
+  const text = normalizeRichText(value.text, depth + 1, insideCode || value.type === "code");
+  if (isRichLink(value)) {
+    return splitAtInnerLinks(text, value) ?? { ...value, text };
+  }
+  return insideCode && value.type === "code" ? text : { ...value, text };
 }
 
 export function countRichTextChars(text: RichText): number {
