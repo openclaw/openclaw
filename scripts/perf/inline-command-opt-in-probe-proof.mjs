@@ -540,6 +540,10 @@ try {
       new WeakMap().set(host, owner);
       const probe = window.inlineCommandRenderCounters;
       probe.beginRecovery("recovery-probe", oldMarker);
+      settled = false;
+      for (const listener of listeners) {
+        listener();
+      }
       let previsibleRejected = false;
       let previsibleReleaseCalls = 0;
       try {
@@ -553,6 +557,7 @@ try {
         previsibleRejected = true;
       }
       probe.finishRecovery();
+      settled = true;
       host.querySelector("button").setAttribute("aria-expanded", "false");
       host.querySelector("pre").style.display = "none";
       probe.beginRecovery("recovery-probe", marker);
@@ -560,6 +565,21 @@ try {
       for (const listener of listeners) {
         listener();
       }
+      settled = true;
+      let staleReadinessRejected = false;
+      let staleReadinessReleaseCalls = 0;
+      try {
+        probe.releaseRecovery(
+          { method: "chat.history", marker, ok: true, hasFinalMarker: true },
+          () => {
+            staleReadinessReleaseCalls++;
+          },
+        );
+      } catch {
+        staleReadinessRejected = true;
+      }
+      const staleReadiness = probe.recovery();
+      settled = false;
       let rejected = 0;
       for (const response of [
         { method: "chat.history", marker, ok: false, hasFinalMarker: true },
@@ -603,6 +623,9 @@ try {
       return {
         previsibleRejected,
         previsibleReleaseCalls,
+        staleReadinessRejected,
+        staleReadinessReleaseCalls,
+        staleReadiness,
         rejected,
         collapsed,
         hidden,
@@ -613,6 +636,13 @@ try {
     });
     assert.equal(results.recovery.previsibleRejected, true);
     assert.equal(results.recovery.previsibleReleaseCalls, 0);
+    assert.equal(results.recovery.staleReadinessRejected, true);
+    assert.equal(results.recovery.staleReadinessReleaseCalls, 0);
+    assert.equal(results.recovery.staleReadiness.actual, true);
+    assert.equal(results.recovery.staleReadiness.published, false);
+    assert.equal(results.recovery.staleReadiness.actualBeforeRelease, true);
+    assert.equal(results.recovery.staleReadiness.publishedBeforeRelease, false);
+    assert.equal(results.recovery.staleReadiness.releasedAt, null);
     assert.equal(results.recovery.rejected, 3);
     assert.equal(results.recovery.collapsed, null);
     assert.equal(results.recovery.hidden, null);
@@ -693,6 +723,10 @@ try {
           requestAnimationFrame(() => requestAnimationFrame(resolve));
         });
       probe.beginRecovery("recovery-geometry", oldMarker);
+      settled = false;
+      for (const listener of listeners) {
+        listener();
+      }
       let preRenderedClippedRejected = false;
       let preRenderedReleaseCalls = 0;
       try {
@@ -712,6 +746,7 @@ try {
         preRenderedClippedRejected = true;
       }
       const preRendered = probe.finishRecovery();
+      settled = true;
       probe.beginRecovery("recovery-geometry", marker);
       settled = false;
       for (const listener of listeners) {

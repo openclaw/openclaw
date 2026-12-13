@@ -149,6 +149,8 @@ describe("inline command benchmark facts", () => {
     const receipt = {
       marker,
       response: { method: "chat.history", marker, ok: true, hasFinalMarker: true },
+      actualBeforeRelease: false,
+      publishedBeforeRelease: false,
       renderedBeforeRelease: false,
       visibleBeforeRelease: false,
       releasedAt: 100,
@@ -173,6 +175,8 @@ describe("inline command benchmark facts", () => {
       },
       { ...receipt, visibleBeforeRelease: true },
       { ...receipt, renderedBeforeRelease: true },
+      { ...receipt, actualBeforeRelease: true },
+      { ...receipt, publishedBeforeRelease: true },
       { ...receipt, visibleAt: null },
       { ...receipt, readyAt: 99 },
     ]) {

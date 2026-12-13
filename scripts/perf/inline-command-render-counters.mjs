@@ -252,6 +252,11 @@ export function installInlineCommandRenderCounters() {
         hasFinalMarker: true,
         receivedAt: response.receivedAt,
       };
+      recovery.actualBeforeRelease = recovery.readActual();
+      recovery.publishedBeforeRelease = recovery.published;
+      if (recovery.actualBeforeRelease !== false || recovery.publishedBeforeRelease !== false) {
+        throw new Error("Recovery release requires current and published readiness to be false");
+      }
       recovery.renderedBeforeRelease = recovery.readRendered();
       recovery.visibleBeforeRelease = recovery.renderedBeforeRelease && recovery.readVisible();
       if (recovery.renderedBeforeRelease) {
