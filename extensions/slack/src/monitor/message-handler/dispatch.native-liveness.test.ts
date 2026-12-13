@@ -15,6 +15,7 @@ import {
   settle,
   startSlackStreamMock,
   stopSlackStreamMock,
+  TestSlackStreamNotDeliveredError,
   THREAD_TS,
 } from "./dispatch.native-stream.test-support.js";
 
@@ -260,6 +261,63 @@ it.each([
         replyThreadTs: THREAD_TS,
       });
     }
+  },
+);
+
+it.each([
+  { phase: "stop", buffered: true, pending: false },
+  { phase: "stop", buffered: true, pending: true },
+  { phase: "append", buffered: false, pending: true },
+  { phase: "append", buffered: true, pending: true },
+  { phase: "ambiguous", buffered: false, pending: true },
+])(
+  "recovers each rejected item once at $phase (buffered: $buffered, pending: $pending)",
+  async ({ phase, buffered, pending }) => {
+    vi.useFakeTimers();
+    const sessions = trackStreamSessions();
+    const reject = async (): Promise<never> => {
+      const session = sessions[0]!.session;
+      session.stopped = true;
+      if (phase === "ambiguous") {
+        throw new Error("connection lost");
+      }
+      const code = "message_not_in_streaming_state";
+      if (buffered) {
+        throw new TestSlackStreamNotDeliveredError("Narration", code);
+      }
+      throw Object.assign(new Error(code), { data: { ok: false, error: code } });
+    };
+    await dispatchNativeProgressScenario({
+      progress: QUIET_PROGRESS,
+      events: [
+        sleepStart,
+        settle,
+        {
+          kind: "checkpoint",
+          run: async () => {
+            if (pending) {
+              harness.capturedReplyOptions?.onReplyPending?.();
+            }
+            if (phase === "stop") {
+              stopSlackStreamMock.mockImplementationOnce(reject);
+            } else {
+              appendSlackStreamMock.mockImplementationOnce(reject);
+            }
+          },
+        },
+      ],
+      finalPayload: phase === "stop" ? undefined : { text: "Acknowledged" },
+    });
+    const expected = [
+      ...(buffered ? ["Narration"] : []),
+      ...(phase === "ambiguous" ? [] : [pending ? "Waiting for results" : "No final reply"]),
+      ...(phase === "stop" ? [] : ["Acknowledged"]),
+    ];
+    expect(
+      deliverRepliesMock.mock.calls
+        .flatMap(([input]) => input.replies.map((reply) => reply.text))
+        .toSorted(),
+    ).toEqual(expected.toSorted());
   },
 );
 

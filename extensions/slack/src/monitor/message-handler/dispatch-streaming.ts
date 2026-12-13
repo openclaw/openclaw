@@ -6,7 +6,7 @@ import type { ReplyDispatchKind, ReplyPayload } from "openclaw/plugin-sdk/reply-
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveSlackMarkdownOptions } from "../../accounts.js";
 import { trackSlackDraftMessage } from "../../draft-message-boundaries.js";
-import { formatSlackError } from "../../errors.js";
+import { formatSlackError, getSlackWebApiErrorData } from "../../errors.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES } from "../../limits.js";
 import { emitSlackMessageSentHooks } from "../../message-sent-hook.js";
 import { isSlackUnansweredTitle } from "../../progress-blocks.js";
@@ -254,7 +254,9 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     if (!sent?.receipt.platformMessageIds.length) {
       return undefined;
     }
-    markSlackStreamFallbackDelivered(session);
+    if (fallbackError.slackCode !== "message_not_in_streaming_state") {
+      markSlackStreamFallbackDelivered(session);
+    }
     if (!session.stopped) {
       try {
         await stopStream(session);
@@ -279,6 +281,42 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     };
   };
 
+  const unansweredTitle = (chunks?: AnyChunk[]) => {
+    const title = chunks?.find((chunk) => chunk.type === "plan_update");
+    return title && isSlackUnansweredTitle(title.title) ? title : undefined;
+  };
+
+  const recoverRejectedCompletion = async (
+    session: SlackStreamSession,
+    chunks: AnyChunk[] | undefined,
+    error: unknown,
+  ) => {
+    if (session.stoppedBySlack) {
+      return;
+    }
+    const title = unansweredTitle(chunks);
+    if (error instanceof SlackStreamNotDeliveredError) {
+      await deliverPendingStreamFallback(session, error).catch((err) => {
+        state.streamFailed = true;
+        runtime.error?.(danger(`slack-stream: buffered delivery failed: ${formatSlackError(err)}`));
+      });
+    } else if (
+      error !== null &&
+      getSlackWebApiErrorData(error)?.error !== "message_not_in_streaming_state"
+    ) {
+      return;
+    }
+    if (title && !session.stoppedBySlack) {
+      await deliverPreparedReply(
+        prepareSlackReply({ text: title.title }, markdownOptions),
+        session.threadTs,
+      ).catch((err) => {
+        state.streamFailed = true;
+        runtime.error?.(danger(`slack-stream: status delivery failed: ${formatSlackError(err)}`));
+      });
+    }
+  };
+
   /**
    * Stops the current stream message, with the closeout chunks when given.
    * `landed`: Slack stopped the message with its closeout. False when there
@@ -293,9 +331,9 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     const session = state.streamSession;
     let landed = false;
     if (session && !session.stopped) {
-      const title = chunks?.find((chunk) => chunk.type === "plan_update");
-      const unanswered =
-        !continuing && title && isSlackUnansweredTitle(title.title) ? title : undefined;
+      const finalChunks = continuing ? undefined : chunks;
+      const unanswered = unansweredTitle(finalChunks);
+      let rejection: SlackStreamNotDeliveredError | null = null;
       try {
         try {
           landed = !(await stopStream(session, chunks)).rejected;
@@ -316,18 +354,14 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
               await stopStream(session);
             }
           } else if (error instanceof SlackStreamNotDeliveredError) {
-            await deliverPendingStreamFallback(session, error);
-            return { landed: false, chunksRejected: Boolean(chunks?.length) };
+            rejection = error;
           } else {
             throw error;
           }
         }
         state.observedReplyDelivery ||= session.delivered;
-        if (!landed && unanswered && !session.stoppedBySlack) {
-          await deliverPreparedReply(
-            prepareSlackReply({ text: unanswered.title }, markdownOptions),
-            session.threadTs,
-          );
+        if (!landed) {
+          await recoverRejectedCompletion(session, finalChunks, rejection);
         }
       } catch (error) {
         state.streamFailed = true;
@@ -624,6 +658,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
 
   return Object.assign(state, {
     canFinishNativeFinal,
+    recoverRejectedCompletion,
     sealStream,
     deliverNormally,
     deliverWithStreaming,

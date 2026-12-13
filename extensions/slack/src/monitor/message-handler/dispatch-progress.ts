@@ -304,6 +304,9 @@ export function createSlackProgressRuntime(runtimeParams: {
       delivery.observedReplyDelivery ||= session.delivered;
     } catch (err) {
       delivery.streamFailed = true;
+      if (session.stopped) {
+        await delivery.recoverRejectedCompletion(session, chunks, err);
+      }
       runtime.error?.(
         danger(`slack-stream: native progress completion failed: ${formatSlackError(err)}`),
       );
