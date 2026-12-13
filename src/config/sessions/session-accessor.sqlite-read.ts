@@ -605,6 +605,14 @@ export function findAssistantTranscriptEventInDatabase(
   return findTranscriptEventInDatabase(database, sessionId, matches, matches, { afterSeq });
 }
 
+/** Latest transcript row, used to classify a fresh append against its predecessor. */
+export function findLatestTranscriptEventInDatabase(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+): { event: TranscriptEvent } | undefined {
+  return findTranscriptEventInDatabase(database, sessionId, () => true);
+}
+
 export function readTranscriptEventMessage(
   event: TranscriptEvent,
 ): Record<string, unknown> | undefined {

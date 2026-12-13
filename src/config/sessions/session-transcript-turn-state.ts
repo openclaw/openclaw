@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isHeartbeatOkResponse } from "../../auto-reply/heartbeat-filter.js";
 import { projectAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { isSilentAssistantTranscriptMessage } from "../../shared/chat-message-content.js";
+import { isAcpDeliveryDuplicateAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import type {
   SessionLifecycleRevisionExpectation,
   SessionTranscriptTurnExpectedState,
@@ -62,6 +63,7 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
   appendedMessages: readonly { appended: boolean; message?: unknown }[];
   currentEntry: SessionEntry;
   expectedSessionState?: SessionTranscriptTurnExpectedState;
+  previousTranscriptMessage?: Record<string, unknown>;
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;
   touchSessionEntry?: boolean;
 }): Partial<SessionEntry> {
@@ -91,25 +93,41 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
     }
   }
   const hasAppendedMessage = params.appendedMessages.some((message) => message.appended);
-  const hasVisibleAppendedMessage = params.appendedMessages.some((append) => {
+  let previousTranscriptMessage = params.previousTranscriptMessage;
+  let hasVisibleAppendedMessage = false;
+  for (const append of params.appendedMessages) {
     const message = asOptionalRecord(append.message);
-    if (!append.appended || message?.display === false) {
-      return false;
+    if (!append.appended) {
+      continue;
     }
-    if (!message) {
-      return true;
+    if (message) {
+      const projected = projectAssistantDisplayContent(message);
+      const previousProjected = previousTranscriptMessage
+        ? projectAssistantDisplayContent(previousTranscriptMessage)
+        : undefined;
+      // History drops an ACP delivery that repeats the row before it; the unread stamp
+      // follows the same disposition so the sidebar never points at an invisible row.
+      if (isAcpDeliveryDuplicateAssistantMessage(projected, previousProjected)) {
+        previousTranscriptMessage = message;
+        continue;
+      }
     }
-    // Model history and chat display can disagree: a queued media supplement keeps an
-    // empty model content array while its attachments stay visible in chat. Count the
-    // row when either representation is visible; require both to hide it.
-    return [message, projectAssistantDisplayContent(message)].some(
-      (candidate) =>
-        !isSilentAssistantTranscriptMessage(candidate) &&
-        // Heartbeat acknowledgements are hidden from history projection; they must not
-        // make an already-read session point at a message the transcript cannot show.
-        !isHeartbeatOkResponse(candidate as { role: string; content?: unknown }),
-    );
-  });
+    if (!message || message.display !== false) {
+      // Model history and chat display can disagree: a queued media supplement keeps an
+      // empty model content array while its attachments stay visible in chat. Count the
+      // row when either representation is visible; require both to hide it.
+      hasVisibleAppendedMessage ||=
+        !message ||
+        [message, projectAssistantDisplayContent(message)].some(
+          (candidate) =>
+            !isSilentAssistantTranscriptMessage(candidate) &&
+            // Heartbeat acknowledgements are hidden from history projection; they must not
+            // make an already-read session point at a message the transcript cannot show.
+            !isHeartbeatOkResponse(candidate as { role: string; content?: unknown }),
+        );
+    }
+    previousTranscriptMessage = message ?? previousTranscriptMessage;
+  }
   const acceptedMessage =
     hasAppendedMessage ||
     (params.expectedSessionState !== undefined &&

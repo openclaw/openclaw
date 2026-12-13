@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   sqliteSessionIdWriteScope,
   withSqliteDatabaseWriteScope,
@@ -17,6 +18,7 @@ import {
 } from "./session-accessor.sqlite-entry-store.js";
 import {
   findAssistantTranscriptEventInDatabase,
+  findLatestTranscriptEventInDatabase,
   readTranscriptEventMessage,
 } from "./session-accessor.sqlite-read.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
@@ -128,6 +130,13 @@ export function createSessionTranscriptTurnKernel(
           return { result: resultForTarget(result) };
         }
         assertSessionTurnAcceptedResult(resolved.sessionKey, currentEntry, options);
+        const previousMessageForActivity =
+          options.touchSessionEntry === true &&
+          messages.some((append) => asOptionalRecord(append.message)?.role === "assistant")
+            ? readTranscriptEventMessage(
+                findLatestTranscriptEventInDatabase(transactionDb, resolved.sessionId)?.event,
+              )
+            : undefined;
         // A session created here has no entry until the write below. Its resident actor must
         // own it before the first row, or it keeps an empty transcript and reuses seq 0.
         const actor = initialEntry
@@ -266,6 +275,9 @@ export function createSessionTranscriptTurnKernel(
         const sessionPatch = buildExpectedTranscriptTurnSessionPatch({
           appendedMessages,
           currentEntry: appendedEntry,
+          ...(previousMessageForActivity
+            ? { previousTranscriptMessage: previousMessageForActivity }
+            : {}),
           expectedSessionState: options.expectedSessionState,
           sessionLifecyclePatch: options.sessionLifecyclePatch,
           touchSessionEntry: options.touchSessionEntry,

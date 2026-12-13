@@ -3,6 +3,7 @@ import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
+  appendTranscriptMessage,
   loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntry,
@@ -206,6 +207,65 @@ it.each([
       });
       expect(entry?.updatedAt).toBeGreaterThan(settled);
       if (heartbeat) {
+        expect(entry?.lastActivityAt).toBe(settled);
+      } else {
+        expect(entry?.lastActivityAt).toBeGreaterThan(settled);
+      }
+    },
+  ),
+);
+
+it.each([
+  { label: "keeps an ACP delivery duplicate out of unread activity", duplicate: true },
+  { label: "counts a distinct post after an ACP delivery as unread activity", duplicate: false },
+])("$label", ({ duplicate }, test) =>
+  withOpenClawTestState(
+    {
+      label: duplicate ? "chat-inject-acp-duplicate" : "chat-inject-acp-distinct",
+      scenario: "minimal",
+    },
+    async (state) => {
+      const fixture = {
+        agentId: "main",
+        sessionKey: "main",
+        sessionId: "inject-session",
+        storePath: state.statePath("sessions.json"),
+      };
+      setRuntimeConfigSnapshot({});
+      const settled = Date.now() - 60_000;
+      await replaceSessionEntry(fixture, {
+        sessionId: fixture.sessionId,
+        updatedAt: settled,
+        lastActivityAt: settled,
+      });
+      const reply = "Report received";
+      await appendTranscriptMessage(fixture, {
+        message: {
+          role: "assistant",
+          provider: "openclaw",
+          model: "acp-runtime",
+          content: [{ type: "text", text: reply }],
+          timestamp: settled,
+        },
+      });
+      const text = duplicate ? reply : "Report received again";
+      expect(
+        await appendInjectedAssistantMessageToTranscript({
+          ...fixture,
+          message: text,
+          content: [{ type: "text", text }],
+          config: {},
+          idempotencyKey: `${fixture.sessionId}:acp-${duplicate}`,
+        }),
+      ).toMatchObject({ ok: true });
+      const entry = loadSessionEntry({
+        agentId: fixture.agentId,
+        sessionKey: fixture.sessionKey,
+        storePath: fixture.storePath,
+        readConsistency: "latest",
+      });
+      expect(entry?.updatedAt).toBeGreaterThan(settled);
+      if (duplicate) {
         expect(entry?.lastActivityAt).toBe(settled);
       } else {
         expect(entry?.lastActivityAt).toBeGreaterThan(settled);
