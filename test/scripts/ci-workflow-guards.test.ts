@@ -80,6 +80,11 @@ import {
   writeExecutable,
 } from "./ci-workflow.test-support.js";
 import {
+  CONTROL_UI_LOCALE_REFRESH_WORKFLOW,
+  CREATE_GENERATED_PR_TOKENS_ACTION,
+  PUBLISH_GENERATED_PR_ACTION,
+  PUBLISH_GENERATED_PR_POLICY,
+  PUBLISHER_PREFLIGHT_FILES,
   runGeneratedPublisherReconcileThenPublish,
   runGeneratedPublisherScenario,
 } from "./generated-publisher.test-support.js";
@@ -101,11 +106,7 @@ const CREATE_GITHUB_APP_TOKEN_V3_3 =
   "actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510";
 const OPENGREP_PR_DIFF_WORKFLOW = ".github/workflows/opengrep-precise.yml";
 const OPENGREP_FULL_WORKFLOW = ".github/workflows/opengrep-precise-full.yml";
-const CONTROL_UI_LOCALE_REFRESH_WORKFLOW = ".github/workflows/control-ui-locale-refresh.yml";
 const NATIVE_APP_LOCALE_REFRESH_WORKFLOW = ".github/workflows/native-app-locale-refresh.yml";
-const CREATE_GENERATED_PR_TOKENS_ACTION = ".github/actions/create-generated-pr-tokens/action.yml";
-const PUBLISH_GENERATED_PR_ACTION = ".github/actions/publish-generated-pr/action.yml";
-const PUBLISH_GENERATED_PR_POLICY = ".github/actions/publish-generated-pr/policy.py";
 const PINNED_GIT_OWNER = {
   name: "Prepare Git owner",
   uses: "openclaw/openclaw/.github/actions/git-owner@88095dc00eef288c3829909d4dc64a9e249fa7ef",
@@ -1358,15 +1359,24 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     },
   );
 
-  it.skipIf(process.platform === "win32")(
-    "disarms a stale generated PR before locale matrix work",
-    () => {
+  it.skipIf(process.platform === "win32").each([
+    [CONTROL_UI_LOCALE_REFRESH_WORKFLOW, "ui/src/i18n/locales/en.ts"],
+    [NATIVE_APP_LOCALE_REFRESH_WORKFLOW, "apps/android/app/src/main/res/values/strings.xml"],
+  ])(
+    "disarms a stale PR from the sparse checkout in %s without fetching locale inputs",
+    (workflow, updateSource) => {
+      const steps: WorkflowStep[] = readWorkflow(workflow).jobs["publisher-preflight"].steps;
+      const publisher = steps.find(
+        (step) => step.uses === "./.github/actions/publish-generated-pr",
+      );
       const result = runGeneratedPublisherScenario(null, {
         autoMerge: true,
         existingAutoMergeMethod: "SQUASH",
         existingPr: true,
+        invalidationPaths: String(publisher?.with?.["invalidation-paths"]),
         mode: "reconcile-stale",
-        updateSource: true,
+        preflightWorkflow: workflow,
+        updateSource,
       });
 
       expect(result.branchHead).toBe(result.initialBranch);
@@ -4669,9 +4679,11 @@ server.listen(0, "127.0.0.1", () => {
     }
   });
 
-  it("keeps full ancestry but only checks out the files Mantis and QA ref validation need", () => {
+  it("limits validation and locale preflight checkouts to the files and history they need", () => {
     const validator = ".github/actions/mantis-validate-trusted-ref/action.yml";
     const cases = [
+      ["control-ui-locale-refresh", "publisher-preflight", PUBLISHER_PREFLIGHT_FILES, 1],
+      ["native-app-locale-refresh", "publisher-preflight", PUBLISHER_PREFLIGHT_FILES, 1],
       ["mantis-discord-smoke", "validate_selected_ref", []],
       ["mantis-discord-status-reactions", "validate_refs", [validator]],
       ["mantis-discord-thread-attachment", "validate_candidate", [validator]],
@@ -4685,12 +4697,12 @@ server.listen(0, "127.0.0.1", () => {
       ["qa-live-transports-convex", "validate_selected_ref", []],
       ["qa-profile-evidence", "validate_selected_ref", []],
     ] as const;
-    for (const [name, job, files] of cases) {
+    for (const [name, job, files, depth = 0] of cases) {
       const workflow = readWorkflow(`.github/workflows/${name}.yml`);
       const steps: WorkflowStep[] = workflow.jobs[job].steps;
       const inputs = steps.find((step) => step.uses === CHECKOUT_V6)?.with;
       expect(inputs, name).toMatchObject({
-        "fetch-depth": 0,
+        "fetch-depth": depth,
         "persist-credentials": false,
         "sparse-checkout": expect.stringMatching(/\S/u),
         "sparse-checkout-cone-mode": false,
@@ -7260,17 +7272,53 @@ function expectProcessExit<
   return result;
 }
 
+it.skipIf(process.platform === "win32")(
+  "reserves a fresh checkout for the publisher Git owner",
+  () => {
+    const steps: WorkflowStep[] = readWorkflow(PUBLISH_GENERATED_PR_ACTION).runs.steps;
+    const reserve = requiredWorkflowStep(steps, "Reserve Git owner directory");
+    const workspace = tempDirs.make("openclaw-publisher-owner-");
+    const run = () =>
+      runWorkflowShellScript(expectDefined(reserve.run, "owner reservation"), {
+        cwd: workspace,
+        env: { ...process.env, GITHUB_WORKSPACE: workspace },
+      });
+    expectProcessExit(run(), 0);
+    const existing = path.join(workspace, ".publisher-owner", "existing");
+    writeFileSync(existing, "keep");
+    expectProcessExit(run(), 1);
+    expect(readFileSync(existing, "utf8")).toBe("keep");
+  },
+);
+
 it("pins generated publisher and maturity owners before credentials and selected checkout", () => {
   const action = readWorkflow(PUBLISH_GENERATED_PR_ACTION);
-  expect(action.runs.steps.map(({ name }: WorkflowStep) => name)).toEqual([
-    "Prepare Git owner",
-    "Create generated PR tokens",
-    "Publish generated pull request",
+  expect(action.runs.steps).toEqual([
+    {
+      name: "Reserve Git owner directory",
+      shell: "bash",
+      run: expect.any(String),
+    },
+    {
+      name: "Checkout pinned Git owner",
+      uses: CHECKOUT_V6,
+      with: {
+        repository: "openclaw/openclaw",
+        ref: "8743f1bfafa41aebdb3a33a7137eaa6d70bd0eb7",
+        path: ".publisher-owner",
+        "fetch-depth": 1,
+        filter: "blob:none",
+        "sparse-checkout":
+          "/.github/actions/git-owner/action.yml\n/.github/actions/git-owner/owner.py\n",
+        "sparse-checkout-cone-mode": false,
+        "persist-credentials": false,
+        submodules: false,
+      },
+    },
+    { name: "Prepare Git owner", uses: "./.publisher-owner/.github/actions/git-owner" },
+    expect.objectContaining({ name: "Create generated PR tokens" }),
+    expect.objectContaining({ name: "Publish generated pull request" }),
   ]);
-  expect(action.runs.steps[0]).toEqual({
-    ...PINNED_GIT_OWNER,
-    uses: "openclaw/openclaw/.github/actions/git-owner@8743f1bfafa41aebdb3a33a7137eaa6d70bd0eb7",
-  });
   const sanitySteps: WorkflowStep[] = readWorkflowSanityWorkflow().jobs.actionlint.steps;
   const audit = sanitySteps.findIndex(
     ({ name }) => name === "Prepare trusted workflow audit configs",
