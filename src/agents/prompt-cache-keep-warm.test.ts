@@ -1956,6 +1956,7 @@ describe("keep-warm eligibility", () => {
             dueAtMs: replyTs + 28 * 60_000,
           });
         }
+        const routePeer: string | undefined = "routePeer" in row ? row.routePeer : undefined;
         vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
           agents: {
             defaults: {
@@ -1973,10 +1974,10 @@ describe("keep-warm eligibility", () => {
           ...("historyLimit" in row
             ? { channels: { telegram: { historyLimit: row.historyLimit } } }
             : {}),
-          ...("routePeer" in row
+          ...(routePeer
             ? {
                 channels: {
-                  telegram: { dmHistoryLimit: 50, dms: { [row.routePeer]: { historyLimit: 1 } } },
+                  telegram: { dmHistoryLimit: 50, dms: { [routePeer]: { historyLimit: 1 } } },
                 },
               }
             : {}),
