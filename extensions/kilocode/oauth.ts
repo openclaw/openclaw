@@ -981,7 +981,10 @@ export function resolveKilocodeOAuthDefaultModelId(
 
 export function assertCompatibleKilocodeOAuthConfig(
   config: OpenClawConfig,
-  options: { credentialOnly?: boolean } = {},
+  options: {
+    credentialOnly?: boolean;
+    existingProfiles?: readonly { profileId: string; credential: { type: string } }[];
+  } = {},
 ): void {
   const provider = findConfiguredKilocodeProvider(config);
   if (
@@ -996,17 +999,6 @@ export function assertCompatibleKilocodeOAuthConfig(
   }
   if (!provider) {
     return;
-  }
-  if (provider.baseUrl) {
-    try {
-      assertKilocodeOAuthGatewayBase(provider.baseUrl);
-    } catch (cause) {
-      throw new ProviderAuthFailure("client_misconfigured", {
-        providerDetail:
-          "Your existing Kilo Gateway connection is not compatible with OAuth sign-in: it uses a custom baseUrl. Remove the custom baseUrl override (or use https://ai-gateway.kilo.ai/api/v1), or open Models and choose Kilo Gateway API key.",
-        cause,
-      });
-    }
   }
   const requestAuth = provider.request?.auth;
   const hasOrganizationHeader =
@@ -1028,10 +1020,15 @@ export function assertCompatibleKilocodeOAuthConfig(
   let primaryModelId: string | undefined;
   if (primaryRef?.trim()) {
     const primaryProfile = splitTrailingAuthProfile(primaryRef.trim()).profile;
-    const pinnedToApiKey =
-      options.credentialOnly === true &&
-      primaryProfile !== undefined &&
-      config.auth?.profiles?.[primaryProfile]?.mode !== "oauth";
+    let pinnedToApiKey = false;
+    if (options.credentialOnly === true && primaryProfile !== undefined) {
+      const storedProfile = options.existingProfiles?.find(
+        (profile) => profile.profileId === primaryProfile,
+      );
+      pinnedToApiKey = storedProfile
+        ? storedProfile.credential.type === "api_key" || storedProfile.credential.type === "token"
+        : config.auth?.profiles?.[primaryProfile]?.mode === "api_key";
+    }
     if (!pinnedToApiKey) {
       const resolved = resolveModelRefFromString({
         raw: primaryRef,
@@ -1053,12 +1050,10 @@ export function assertCompatibleKilocodeOAuthConfig(
   }
   for (const [modelId, label] of modelsToValidate) {
     const model = provider.models?.find((candidate) => candidate.id === modelId);
-    if (!model) {
-      continue;
-    }
-    if (model.baseUrl) {
+    const effectiveBaseUrl = model?.baseUrl ?? provider.baseUrl;
+    if (effectiveBaseUrl) {
       try {
-        assertKilocodeOAuthGatewayBase(model.baseUrl);
+        assertKilocodeOAuthGatewayBase(effectiveBaseUrl);
       } catch (cause) {
         throw new ProviderAuthFailure("client_misconfigured", {
           providerDetail: `Your existing Kilo Gateway connection is not compatible with OAuth sign-in: the ${label} uses a custom baseUrl. Remove the custom baseUrl override (or use https://ai-gateway.kilo.ai/api/v1), or open Models and choose Kilo Gateway API key.`,
@@ -1067,12 +1062,36 @@ export function assertCompatibleKilocodeOAuthConfig(
       }
     }
     if (
-      model.headers &&
+      model?.headers &&
       Object.keys(model.headers).some((name) => name.trim().toLowerCase() === ORG_HEADER)
     ) {
       throw new ProviderAuthFailure("client_misconfigured", {
         providerDetail: `Your existing Kilo Gateway connection is not compatible with OAuth sign-in: the ${label} sets an X-KiloCode-OrganizationId header. Remove the X-KiloCode-OrganizationId header (Kilo OAuth binds the organization during sign-in), or open Models and choose Kilo Gateway API key.`,
       });
+    }
+  }
+  if (modelsToValidate.size === 0 && provider.baseUrl) {
+    const hasApprovedModelOverride = (provider.models ?? []).some((model) => {
+      if (!model.baseUrl) {
+        return false;
+      }
+      try {
+        assertKilocodeOAuthGatewayBase(model.baseUrl);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    if (!hasApprovedModelOverride) {
+      try {
+        assertKilocodeOAuthGatewayBase(provider.baseUrl);
+      } catch (cause) {
+        throw new ProviderAuthFailure("client_misconfigured", {
+          providerDetail:
+            "Your existing Kilo Gateway connection is not compatible with OAuth sign-in: it uses a custom baseUrl. Remove the custom baseUrl override (or use https://ai-gateway.kilo.ai/api/v1), or open Models and choose Kilo Gateway API key.",
+          cause,
+        });
+      }
     }
   }
 }

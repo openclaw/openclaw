@@ -1666,6 +1666,109 @@ describe("plugin wiring", () => {
     expect(result.profiles).toHaveLength(1);
   });
 
+  it("rejects a profile-pinned OAuth primary model header on credential-only login", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      credentialOnly: true,
+      existingProfiles: [{ profileId: "kilocode:manual", credential: storedCredential() }],
+      config: {
+        agents: { defaults: { model: { primary: "kilocode/team-legacy@kilocode:manual" } } },
+        models: {
+          providers: {
+            kilocode: {
+              models: [
+                {
+                  ...CATALOG_MODEL_ROW,
+                  id: "team-legacy",
+                  headers: { "X-KiloCode-OrganizationId": "org-123" },
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const error = await method.run(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
+    expect((error as ProviderAuthFailure).providerDetail).toMatch(
+      /selected model.*OrganizationId.*open Models/u,
+    );
+    expect(guardedFetch).not.toHaveBeenCalled();
+  });
+
+  it("allows a profile-pinned API-key primary model header on credential-only login", async () => {
+    reply(DEVICE_PAYLOAD);
+    reply(issuedTokens());
+    reply(profilePayload());
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      credentialOnly: true,
+      existingProfiles: [
+        {
+          profileId: "kilocode:manual",
+          credential: { type: "api_key", provider: "kilocode", key: "legacy-key" },
+        },
+      ],
+      config: {
+        agents: { defaults: { model: { primary: "kilocode/team-legacy@kilocode:manual" } } },
+        models: {
+          providers: {
+            kilocode: {
+              models: [
+                {
+                  ...CATALOG_MODEL_ROW,
+                  id: "team-legacy",
+                  headers: { "X-KiloCode-OrganizationId": "org-123" },
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const pending = method.run(ctx);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await pending;
+    expect(result.profiles).toHaveLength(1);
+  });
+
+  it("allows a custom provider baseUrl when the primary model overrides it", async () => {
+    reply(DEVICE_PAYLOAD);
+    reply(issuedTokens());
+    reply(profilePayload());
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      credentialOnly: true,
+      config: {
+        agents: { defaults: { model: { primary: "kilocode/oauth-model" } } },
+        models: {
+          providers: {
+            kilocode: {
+              baseUrl: "https://custom.example/v1",
+              models: [
+                {
+                  ...CATALOG_MODEL_ROW,
+                  id: "oauth-model",
+                  baseUrl: "https://ai-gateway.kilo.ai/api/v1",
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const pending = method.run(ctx);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await pending;
+    expect(result.profiles).toHaveLength(1);
+  });
+
   it("does not match an Organization credential to a Personal credential with the same subject", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     const method = provider.auth!.find((entry) => entry.id === "oauth")!;
