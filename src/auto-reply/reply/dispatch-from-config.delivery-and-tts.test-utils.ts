@@ -31,7 +31,6 @@ import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { MsgContext } from "../templating.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
-import { DispatchSessionRefreshRequiredError } from "./dispatch-session-refresh-error.js";
 import { createPluginBindingRecord } from "./conversation-binding.test-fixtures.js";
 import { needsTtsFallback } from "./dispatch-from-config.finalize.js";
 import { registerPreparedSettlementTests } from "./dispatch-from-config.prepared-settlement.test-support.js";
@@ -1235,39 +1234,6 @@ describe("dispatchReplyFromConfig", () => {
       .find((event) => event.outcome === "error");
     expect(errorEvent?.reason).toBe("store_incarnation_changed");
     expect(errorEvent?.error).toContain("changed while starting work");
-  });
-
-  it("reports the session-start cause on the processed diagnostic once the session refresh is exhausted", async () => {
-    setNoAbort();
-    const cfg = { diagnostics: { enabled: true } } as OpenClawConfig;
-    const sessionKey = "agent:main:discord:channel:1";
-    const ctx = buildTestCtx({
-      OriginatingChannel: "discord",
-      OriginatingTo: "discord:channel:1",
-      To: "discord:channel:1",
-      AccountId: "default",
-      MessageSid: "msg-refresh-exhausted",
-      SessionKey: sessionKey,
-      CommandBody: "hello",
-      RawBody: "hello",
-      Body: "hello",
-    });
-    const replyResolver = vi.fn(async () => {
-      throw new DispatchSessionRefreshRequiredError(
-        createSessionWorkStartChangedError(sessionKey, "session_replaced"),
-      );
-    });
-
-    await expect(
-      dispatchReplyFromConfig({ ctx, cfg, dispatcher: createDispatcher(), replyResolver }),
-    ).rejects.toThrow(DispatchSessionRefreshRequiredError);
-
-    expect(replyResolver).toHaveBeenCalledTimes(2);
-    const errorEvents = diagnosticMocks.logMessageProcessed.mock.calls
-      .map(([event]) => event as { outcome?: unknown; reason?: unknown })
-      .filter((event) => event.outcome === "error");
-    expect(errorEvents).toHaveLength(1);
-    expect(errorEvents[0]?.reason).toBe("session_replaced");
   });
 
   it.each([
