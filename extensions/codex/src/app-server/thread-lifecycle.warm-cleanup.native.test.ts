@@ -43,8 +43,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-// The loopback provider chooses deterministic actions; the pinned native binary
-// owns threads, subscriptions, shell execution, inventory, and notifications.
 describe.skipIf(process.platform === "win32")("native Codex warm cleanup", () => {
   it.for([
     "publication failure",

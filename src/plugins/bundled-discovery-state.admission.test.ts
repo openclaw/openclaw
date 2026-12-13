@@ -62,7 +62,6 @@ const readers = [
 ] as const;
 
 it.each(readers)("preserves invalidation and ordinary errors: %s", async (_name, reject, read) => {
-  // Codes preserve the owner's identity across source/require module graphs.
   const cause = Object.assign(new Error("Selected discovery read scope is closed"), {
     code: "STATE_DATABASE_READ_ADMISSION_INVALIDATED",
   });

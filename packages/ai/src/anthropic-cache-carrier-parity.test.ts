@@ -212,7 +212,6 @@ describe("Anthropic runtime-context cache lifecycle", () => {
       const prior: Context["messages"] = priorConversation
         ? [user("Earlier question", 0), answer]
         : [];
-      // The generated consult prompt was excluded from replay; both updates survive.
       const messages = [
         ...prior,
         user("Changed instructions", 2, false),

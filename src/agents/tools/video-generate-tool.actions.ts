@@ -37,7 +37,6 @@ export const createVideoGenerateListActionResult = createMediaGenerateProviderLi
     const supportedDurationSecondsByModel = activeModeCapabilities
       .map((capabilities) => capabilities.supportedDurationSecondsByModel)
       .find((value) => value && Object.keys(value).length > 0);
-    // Match the runtime's union of provider-level and mode-level options.
     const declaredProviderOptions = {
       ...provider.capabilities.providerOptions,
       ...generate?.providerOptions,

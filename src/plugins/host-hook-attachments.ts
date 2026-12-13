@@ -55,7 +55,6 @@ function normalizeOptionalThreadId(value: unknown): string | number | undefined 
   return normalizeOptionalString(value);
 }
 
-/** Resolves portable attachment delivery options while honoring shipped channel-specific hints. */
 function resolveAttachmentDelivery(params: {
   channel: string;
   captionFormat?: PluginSessionAttachmentCaptionFormat;
@@ -64,7 +63,6 @@ function resolveAttachmentDelivery(params: {
   const fallbackParseMode = params.captionFormat === "html" ? "HTML" : undefined;
   const channel = params.channel.trim().toLowerCase();
   const hints = params.channelHints;
-  // These nested fields shipped before attachment hints became transport-neutral.
   const legacyTelegram = channel === "telegram" ? hints?.telegram : undefined;
   const legacySlack = channel === "slack" ? hints?.slack : undefined;
   const parseMode =
@@ -87,7 +85,6 @@ function resolveAttachmentDelivery(params: {
   };
 }
 
-/** Sends a bundled-plugin session attachment through the session's active delivery route. */
 export async function sendPluginSessionAttachment(
   params: PluginSessionAttachmentParams & { config?: OpenClawConfig; origin?: PluginOrigin },
 ): Promise<PluginSessionAttachmentResult> {

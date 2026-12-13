@@ -122,7 +122,6 @@ describe("prompt cache request observer", () => {
   });
 
   it("retains the input change when a request has no usage callback", async () => {
-    // Deliberate prefix drift exercises production diagnostics instead of assertion mode.
     vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
     const observer = createObserver(scopedKey("unfinished-request"));
     await requestContext(observer, "before");
@@ -668,9 +667,7 @@ it("bounds diagnostic retention for resident hydrated histories across requests"
     residentMessages: number;
     sessionCount: number;
   };
-  // Full diagnostic hashes fit within 1 KiB/message; revision maps do not.
   expect(measured.retainedFinal).toBeLessThan(measured.residentMessages * 1024 + 128 * 1024);
-  // Re-observing the resident window must replace, rather than accumulate, baselines.
   expect(measured.retainedFinal - measured.retainedFirst).toBeLessThan(
     measured.sessionCount * 64 * 1024,
   );

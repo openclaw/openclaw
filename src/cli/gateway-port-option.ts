@@ -26,7 +26,6 @@ export function parseGatewayPortOption(raw: unknown, flagName = "--port"): numbe
   });
 }
 
-/** Gateway client commands report a bad --port like any other CLI input error. */
 export function parseGatewayClientPortOption(raw: unknown): number | undefined {
   return parsePort(raw, "--port", throwExpectedCliError);
 }

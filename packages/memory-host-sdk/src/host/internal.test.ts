@@ -309,7 +309,6 @@ describe("memory host SDK package internals", () => {
     expect(skipped("../other/memory/archive/old.md")).toBe(false);
     expect(skipped("..notes/report.md", ["..notes/**"])).toBe(true);
     expect(skipped("memory/archive/2025/old.md", [])).toBe(false);
-    // Dreaming's generated reports are skipped without configuration.
     expect(skipped("memory/dreaming", [])).toBe(true);
     expect(skipped("memory/dreaming/light/report.md", [])).toBe(true);
     expect(skipped("memory/dreaming-notes.md", [])).toBe(false);

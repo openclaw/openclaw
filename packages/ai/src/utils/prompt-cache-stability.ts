@@ -1,8 +1,3 @@
-/**
- * Prompt-cache normalization helpers. They keep generated prompt sections
- * deterministic across platform newlines, trailing whitespace, and input
- * ordering.
- */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeSurrogates } from "./sanitize-unicode.js";
 

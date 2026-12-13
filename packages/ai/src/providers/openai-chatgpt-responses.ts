@@ -588,14 +588,6 @@ function resolveCodexServiceTier(
 
 type CodexProviderRefusalCategory = "bio" | "cyber" | "misalignment";
 
-/**
- * Structured refusal code carried by the OpenAI Responses transport. Every
- * terminal Responses path preserves it: a non-OK HTTP body parsed by
- * {@link parseErrorResponse}, an SSE/WebSocket `error` event mapped by
- * {@link mapCodexEvents}, and a `response.failed` event normalized into
- * {@link ResponsesStreamFailure}. Only the app-server surface carries the
- * `codexErrorInfo` discriminator, so both shapes must be read here.
- */
 function readCodexProviderRefusal(
   error: unknown,
 ): { category: CodexProviderRefusalCategory; review?: ProviderRefusalReview } | undefined {

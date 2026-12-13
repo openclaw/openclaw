@@ -241,7 +241,6 @@ it.each([false, true])(
                   expect(inner.result.snapshotSource ?? inner.result.source).toEqual(source);
                 });
                 expect(qualify.mock.calls.length).toBe(count);
-                // The caller owns its live guard; this reader must not repeat its physical checks.
                 if (!inspection) {
                   expect(stat.mock.calls.length + realpath.mock.calls.length - ownerCalls).toBe(0);
                 }

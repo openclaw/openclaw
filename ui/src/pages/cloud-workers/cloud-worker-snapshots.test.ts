@@ -258,7 +258,6 @@ describe("Cloud environments", () => {
       flush();
       expect(rebuildUnavailable(page)).toBe(true);
       pending[2]!.resolve(inventory);
-      // Reconnect's permission receipt and initial load coalesce into one trailing refresh.
       await waitForSolid(() => expect(reads).toBe(5));
       await waitRebuild(page);
       expect(page.textContent).not.toContain("Retired inventory failure");

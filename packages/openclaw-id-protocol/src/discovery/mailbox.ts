@@ -4,7 +4,6 @@ import type { SignedStatement, UnixSeconds } from "../statements/types.js";
 export type MailboxRecipient = "gateway" | "owners" | "self" | KeyFingerprint;
 
 export const ENROLLMENT_STEPS = ["start", "accept", "key", "sealed", "abort"] as const;
-/** One of {@link ENROLLMENT_STEPS}. */
 export type EnrollmentStep = (typeof ENROLLMENT_STEPS)[number];
 
 export const MAILBOX_NOTICE_EVENTS = [
@@ -15,7 +14,6 @@ export const MAILBOX_NOTICE_EVENTS = [
   "rebind",
   "member_device_added",
 ] as const;
-/** One of {@link MAILBOX_NOTICE_EVENTS}. */
 export type MailboxNoticeEvent = (typeof MAILBOX_NOTICE_EVENTS)[number];
 
 export const MAILBOX_NOTICE_REF_MAX_LENGTH = 128;

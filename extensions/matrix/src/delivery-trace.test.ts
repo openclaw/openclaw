@@ -1,16 +1,3 @@
-// Matrix delivery trace goldens: replayable wire-level lifecycle recordings.
-//
-// Drives the real monitor handler (createMatrixRoomMessageHandler) end to end
-// through the shared handler test harness: IN steps map onto the captured
-// reply-dispatcher wiring (deliver, typing callbacks, onPartialReply,
-// onBlockReplyQueued, onAssistantMessageStart), OUT events are the raw Matrix
-// client calls (sendMessage/getEvent/redactEvent/setTyping/sendReadReceipt)
-// observed at a recording client. The room is plain (E2EE out of scope), so
-// goldens capture wire content and event-id semantics: every m.replace edit
-// mints a new event id while the logical target id stays stable, and previews
-// are mentions-inert until a final either edits in place or gets redacted and
-// re-sent as a fresh mention-bearing event.
-// Refresh goldens with OPENCLAW_TRACE_UPDATE=1 (see delivery-trace harness docs).
 import {
   deliveryTraceScenarios,
   expectDeliveryTraceMatchesGolden,
@@ -59,10 +46,6 @@ async function setupMatrixTrace(recorder: WireRecorder) {
     }
   };
 
-  // The scripted steps stand in for the model run: dispatchInboundMessage
-  // stays pending until the script's final/cancel step settles it, so the
-  // handler's post-dispatch flow (including the finally-block draft abandon
-  // path) runs exactly where the real run would settle.
   type DispatchResult = { queuedFinal: boolean; counts: { final: number; block: number } };
   const { promise: runGate, resolve: releaseRun } = Promise.withResolvers<DispatchResult>();
 
@@ -105,13 +88,8 @@ async function setupMatrixTrace(recorder: WireRecorder) {
       throw new Error("matrix handler settled before capturing dispatcher wiring");
     }),
   ]);
-  // Drain the fire-and-forget inbound read receipt so it lands at a fixed
-  // position (before the first scripted step) in every recording.
   await vi.advanceTimersByTimeAsync(0);
 
-  // Mirrors the runner's assistant message_start boundaries: the first index
-  // is minted at reply start and each tool round ends with the next assistant
-  // message beginning (handler resets its cumulative-text offsets there).
   let assistantMessageIndex = 0;
   const startAssistantMessage = () => {
     assistantMessageIndex += 1;
@@ -125,8 +103,6 @@ async function setupMatrixTrace(recorder: WireRecorder) {
         startAssistantMessage();
         break;
       case "partial":
-        // Cumulative text for the current assistant message; the handler
-        // slices it into per-generation draft updates.
         capturedReplyOptions?.onPartialReply?.({ text: step.text });
         break;
       case "block-final":
@@ -137,8 +113,6 @@ async function setupMatrixTrace(recorder: WireRecorder) {
         await capturedDeliver?.({ text: step.text }, { kind: "block" });
         break;
       case "tool-progress":
-        // Preview tool progress is not adopted here; a completed tool round
-        // means the next assistant message (generation) starts streaming.
         if (step.phase === "result") {
           startAssistantMessage();
         }
@@ -156,8 +130,6 @@ async function setupMatrixTrace(recorder: WireRecorder) {
         await handlerDone;
         break;
       case "cancel":
-        // An aborted run settles the dispatch without a final payload; the
-        // handler's finally block flushes and redacts the unconsumed draft.
         releaseRun?.({ queuedFinal: false, counts: { final: 0, block: 0 } });
         await handlerDone;
         break;
@@ -180,15 +152,7 @@ const IN_PLACE_FINAL = "Ship checklist complete. Tagging the release.";
 const MENTION_PARTIAL = "Paging @oncall:example.org";
 const MENTION_FINAL = "Paging @oncall:example.org for the deploy review.";
 
-// The draft stream throttles edits at 1000ms; each generation streams one
-// create plus one throttled m.replace edit before its boundary settles it.
-// Matrix records generation-scoped edit-streaming shapes the shared v1
-// library does not model; the scenario name only keys the golden filename.
 const MATRIX_TRACE_SCENARIOS: readonly DeliveryTraceScenario[] = [
-  // Two generations separated by a tool round: one preview event per
-  // generation, cumulative slices, block finalize-in-place for generation one,
-  // and a final replace-edit because the final text differs from the last
-  // rendered preview of generation two.
   {
     name: "streaming-happy-multi-generation",
     steps: [
@@ -208,8 +172,6 @@ const MATRIX_TRACE_SCENARIOS: readonly DeliveryTraceScenario[] = [
       { kind: "idle" },
     ],
   },
-  // Final text equals the last rendered preview: the draft is finalized in
-  // place with an edit that only clears the MSC4357 live marker.
   {
     name: "final-in-place",
     steps: [
@@ -222,9 +184,6 @@ const MATRIX_TRACE_SCENARIOS: readonly DeliveryTraceScenario[] = [
       { kind: "idle" },
     ],
   },
-  // Previews are mentions-inert and an edit cannot retro-notify, so a final
-  // whose text would activate mentions is sent fresh before the preview is
-  // redacted. A failed replacement therefore leaves the preview visible.
   {
     name: "final-mentions-fresh",
     steps: [
@@ -237,8 +196,6 @@ const MATRIX_TRACE_SCENARIOS: readonly DeliveryTraceScenario[] = [
       { kind: "idle" },
     ],
   },
-  // Shared abandon shape: the handler's finally block flushes the pending
-  // throttled edit, then redacts the unconsumed draft.
   deliveryTraceScenarios["cancel-mid-stream"],
 ];
 

@@ -57,7 +57,6 @@ export function shouldWarnPromptCacheDrop(observation: PromptCacheRequestObserva
   );
 }
 
-/** Pairs foreground request inputs with completion usage before billing aggregation. */
 export function createPromptCacheRequestObserver(
   params: Omit<
     Parameters<typeof beginPromptCacheObservation>[0],

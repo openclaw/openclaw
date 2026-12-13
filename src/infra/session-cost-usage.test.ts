@@ -176,7 +176,6 @@ it("counts only measured turns; a turn with unknown usage still counts as a mess
     );
   const sessionFile = await writeMessages(
     modelMessage("2026-02-05T12:00:00.000Z", 10),
-    // A request that failed before any output, and one interrupted after partial counters.
     unknown("2026-02-05T12:01:00.000Z", [], { input: 0, output: 0, totalTokens: 0 }),
     unknown("2026-02-05T12:02:00.000Z", [textBlock("partial")], { input: 500, totalTokens: 600 }),
   );
@@ -209,12 +208,10 @@ it("tracks input whose cache use the provider did not report", async () => {
     { type: "session", version: 1, id: "cache-telemetry" },
     call("2026-02-05T12:00:00.000Z", { state: "unavailable" }),
     call("2026-02-05T12:01:00.000Z", { state: "available" }),
-    // Usage recorded before cache telemetry existed counts as measured.
     call("2026-02-05T12:02:00.000Z"),
   ]);
   const expected = { input: 3_000, cacheUnmeasuredInput: 1_000 };
   expect(await readSummary({ sessionFile })).toMatchObject(expected);
-  // The cached daily totals carry it through the stored quarter summaries.
   const range = { startMs: Date.UTC(2026, 1, 5), endMs: Date.UTC(2026, 1, 6) - 1 };
   expect((await readCachedAggregate(range)).totals).toMatchObject(expected);
 });
@@ -562,7 +559,6 @@ it("includes sessions outside the refreshed range in the first aggregate read", 
     startMs: Date.UTC(2026, 1, 5),
     endMs: Date.UTC(2026, 1, 5) + 24 * 60 * 60 * 1000 - 1,
   };
-  // The read refreshes the uncached session before it answers.
   expect((await readCachedAggregate(range)).totals.totalTokens).toBe(230);
 });
 
@@ -809,7 +805,6 @@ it("aggregates exact UTC quarter-hour usage across midnight", async () => {
 });
 
 it("preserves sampled fields, stable ties, and cumulative values with fractional maxPoints", async () => {
-  // Tied timestamps cross a sampled bucket boundary and retain transcript order.
   const entries = [8, 3, 1, 5, 2, 4, 10, 6, 9, 7].map((idx) =>
     assistant(new Date(Date.UTC(2026, 1, 12, 10, idx === 5 ? 4 : idx)).toISOString(), {
       input: idx,
@@ -889,7 +884,6 @@ it.each<PricingCase>([
   ["zero pricing", 0, zeroPricing, { total: 0 }],
   ["interrupted placeholder", undefined, zeroPricing, { total: 0 }, undefined, "unavailable"],
   ["interrupted billing", undefined, undefined, interimBill, undefined, "unavailable"],
-  // A later catalog cannot recover the recorded call's service tier.
   ["flat estimate survives tiers", 0.001, tieredPricing, { total: 0.001 }],
   ["priority estimate survives tiers", 0.0084, tieredPricing, priorityBill, priorityParts],
   ["tiered estimate", 0.0042, tieredPricing, undefined, breakdown(0.002, 0.002, 0.0002)],
@@ -929,7 +923,6 @@ it.each<PricingCase>([
     ]);
 
     const summary = await loadSessionCostSummary(params);
-    // A turn with unknown usage adds no tokens, cost or missing-cost entry.
     expect(summary).toMatchObject({
       totalTokens: usageUnavailable ? 0 : 1_700,
       missingCostEntries: expectedCost === undefined && !usageUnavailable ? 1 : 0,

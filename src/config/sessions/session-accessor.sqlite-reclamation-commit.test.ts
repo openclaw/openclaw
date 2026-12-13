@@ -95,7 +95,6 @@ test("serves queued work during an accepted commit while retaining writer admiss
     value: 1,
     writes: [],
   });
-  // Retirement refuses pending work, but cannot abandon an already accepted commit.
   revokeSqliteReclamationCommit(fixture.gate);
   fixture.release();
   await expect(operation).resolves.toBe(true);

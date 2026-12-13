@@ -53,7 +53,6 @@ export const DISCOVERY_ERRORS = {
   unavailable: 503,
 } as const;
 
-/** One of the {@link DISCOVERY_ERRORS} codes. */
 export type DiscoveryErrorCode = keyof typeof DISCOVERY_ERRORS;
 
 export type DiscoveryErrorBody = {
@@ -69,7 +68,6 @@ export type DiscoveryErrorBody = {
 export type CreateEnrollmentCodeResponse = { code: string; expires_at: UnixSeconds };
 
 export type CheckClawNameRequest = { code: string; name: string };
-/** Response to {@link CheckClawNameRequest}. `available` is false once a claw ever used the hostname. */
 export type CheckClawNameResponse = {
   name: string;
   account_tag: string;
@@ -78,7 +76,6 @@ export type CheckClawNameResponse = {
 };
 
 export type RegisterClawRequest = { code: string; descriptor: ClawDescriptor };
-/** Response to {@link RegisterClawRequest}. */
 export type RegisterClawResponse = { claw_id: string; owner_account_id: string };
 
 export type GetRegistrationResponse = RegisterClawResponse & { descriptor: ClawDescriptor };
@@ -123,14 +120,12 @@ export type DeviceEntry = {
 export type ListDevicesResponse = { devices: DeviceEntry[] };
 
 export type SendMailRequest = { to: MailboxRecipient; payload: MailboxPayload };
-/** Response to {@link SendMailRequest}. */
 export type SendMailResponse = { message_id: string; expires_at: UnixSeconds };
 
 export type ReceiveMailResponse = { messages: MailboxMessage[]; cursor: string };
 export type AckMailRequest = { cursor: string };
 
 export type UnlinkClawRequest = { unlink: SignedStatement<"ClawUnlink"> };
-/** Response to {@link UnlinkClawRequest}. */
 export type UnlinkClawResponse = { claw_id: string; hostname: string; unlinked_at: UnixSeconds };
 
 export type IrohAdmitResponse = "true" | "false";

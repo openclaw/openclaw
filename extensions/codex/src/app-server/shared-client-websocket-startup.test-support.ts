@@ -11,7 +11,6 @@ import {
 } from "./shared-client.js";
 import { createClientHarness } from "./test-support.js";
 
-/** Share the owning suite's auth fixtures and physical-client cleanup. */
 export function registerSharedClientWebSocketStartupTests({
   createStartOptions,
   createInitializingClientHarness,

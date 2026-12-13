@@ -10,7 +10,6 @@ import type {
   SessionState,
 } from "./session-types.ts";
 
-/** Reads scoped roster facts without acquiring foreground query ownership. */
 export function createSessionRosterListReader(
   host: SessionListRefreshHost & { publish: (state: SessionState) => void },
   nextRevision: () => number,
@@ -58,8 +57,6 @@ export function createSessionRosterListReader(
     if (!scope) {
       return { status: "stale" };
     }
-    // A newer selection may have absorbed the foreground read. Reconcile the
-    // mutation's rows without replacing that selection or publishing unrelated errors.
     try {
       const read = await readList(options);
       if (!read || !host.connection.isCurrent(scope)) {

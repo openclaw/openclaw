@@ -6,7 +6,6 @@ import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.
 export type GitHubPublicationChange = { sessionKey: string; agentId: string };
 const workerChanges = new AsyncLocalStorage<GitHubPublicationChange[]>();
 
-/** A worker carries the native owner's exact notifications with its commit receipt. */
 export function captureGitHubPublicationChanges<T>(operation: () => T): {
   value: T;
   changes: GitHubPublicationChange[];
@@ -15,7 +14,6 @@ export function captureGitHubPublicationChanges<T>(operation: () => T): {
   return { value: workerChanges.run(changes, operation), changes };
 }
 
-/** The existing transaction owner discards these observers on rollback, including savepoints. */
 export function deferSharedGitHubPublicationChanged(
   db: EngineConnection,
   row: {

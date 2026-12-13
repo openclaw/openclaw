@@ -1,4 +1,3 @@
-// Buzz tests cover the lightweight config-backed directory contract.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it } from "vitest";
 import { buzzDirectoryContractPlugin } from "../directory-contract-api.js";

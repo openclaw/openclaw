@@ -228,18 +228,15 @@ it("ages newcomers from the agent's first sight of a tool, not each fresh sessio
         using lease = retainEmbeddedSessionPromptState(id);
         return await prepare(lease.state, now, catalogIds);
       };
-      // Tools present when tracking starts are not new.
       expect(await fresh("first-seen-a", start, [old])).toEqual({ [old]: 0 });
       expect(await fresh("first-seen-b", start + day, [old, added])).toEqual({
         [old]: 0,
         [added]: start + day,
       });
-      // A later fresh session keeps the original sighting, so the window can expire.
       expect(await fresh("first-seen-c", start + 20 * day, [old, added])).toEqual({
         [old]: 0,
         [added]: start + day,
       });
-      // A tool admitted by a mid-series catalog refresh keeps that sighting at the next boundary.
       using long = retainEmbeddedSessionPromptState("first-seen-long");
       await prepare(long.state, start + 20 * day, [old, added]);
       expect((await prepare(long.state, start + 21 * day, [old, added, late]))?.[late]).toBe(

@@ -12,7 +12,6 @@ describe("browser node join commands", () => {
       ["npx", commands.command],
       ["openclaw", commands.installedCommand],
     ]) {
-      // The shell executes only printf, not a join: parse the generated argument string.
       const argv = execFileSync("sh", ["-c", `set -- ${command}; printf '%s\\0' "$@"`], {
         encoding: "utf8",
       })
