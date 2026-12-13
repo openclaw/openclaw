@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import legacyReply from "../../test/fixtures/legacy-telegram-reply.json" with { type: "json" };
 import quotedRow from "../../test/fixtures/telegram-quote-v2026.12.10.json" with { type: "json" };
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
@@ -111,3 +112,17 @@ it("keeps an exact selected Telegram preview in history, delta and live session 
     ).toEqual(history);
   }
 });
+
+it.each([true, false])(
+  "loads a legacy saved reply without isQuote (Telegram transport: %s)",
+  (withTransport) => {
+    const { transport, ...metadata } = legacyReply.message["__openclaw"];
+    const message = {
+      ...legacyReply.message,
+      __openclaw: { ...metadata, ...(withTransport ? { transport } : {}) },
+    };
+    expect(isIndexedSessionEntry({ ...legacyReply, message })).toBe(true);
+    const [loaded] = projectChatDisplayMessagesWithState([message], { activity: false }).messages;
+    expect(loaded?.[META]).toEqual(message["__openclaw"]);
+  },
+);

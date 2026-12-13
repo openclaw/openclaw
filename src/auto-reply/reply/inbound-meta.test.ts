@@ -364,9 +364,9 @@ describe("buildInboundUserContext", () => {
     ]) {
       expect(projection).not.toContain("Reply target of current user message:");
       expect(projection?.match(/\[Quoted excerpt:/g)).toHaveLength(1);
-      expect(projection).toContain('"text":"dropped to 5%"');
-      expect(projection).toContain('"sender_label":"Morgan"');
-      expect(projection).toContain('"message_id":"101"');
+      expect(projection).toContain('"text":"rose to 8%"');
+      expect(projection).toContain('"sender_label":"Riley"');
+      expect(projection).toContain('"message_id":"202"');
       expect(projection).toContain(body);
     }
     expect(envelope.transcriptCommandBody).toBe(body);

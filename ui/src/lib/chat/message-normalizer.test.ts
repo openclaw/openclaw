@@ -322,7 +322,7 @@ describe("message-normalizer", () => {
     expect(result.content).toStrictEqual(content);
   });
 
-  it.each([undefined, "101", "transport-only"])(
+  it.each([undefined, "101"])(
     "keeps the selected text apart from a Telegram reply ID (%s)",
     (replyToId) => {
       const replyToPreview = { text: " dropped to 5%\n", senderLabel: "Morgan", isQuote: true };
@@ -338,6 +338,19 @@ describe("message-normalizer", () => {
       expect(result.replyTarget).toBeUndefined();
     },
   );
+
+  it("keeps a distinct transcript ID on a saved Telegram reply", () => {
+    const result = user({
+      content: "Why?",
+      __openclaw: {
+        replyToId: "entry-42",
+        transport: { channel: "telegram", replyToId: "101" },
+        replyToPreview: { text: "Old preview", senderLabel: "Morgan" },
+      },
+    });
+    expect(result.replyTarget).toEqual({ kind: "id", id: "entry-42" });
+    expect(result.replyPreview).toEqual({ text: "Old preview", senderLabel: "Morgan" });
+  });
 
   it("prefers trimmed transcript reply metadata over delivery facts", () => {
     const result = assistant([{ type: "image", url: "/media/image.png" }], {

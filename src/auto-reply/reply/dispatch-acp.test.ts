@@ -965,6 +965,7 @@ describe("tryDispatchAcpReplyCore", () => {
         ctxOverrides: {
           ...telegramPartialQuote,
           MessageSid: undefined,
+          ReplyToBody: partial ? telegramPartialQuote.ReplyToBody : "Traffic rose to 8%",
           ReplyToQuoteText: partial ? telegramPartialQuote.ReplyToQuoteText : " ",
           ReplyToIsQuote: true,
         },
@@ -976,7 +977,9 @@ describe("tryDispatchAcpReplyCore", () => {
       ]);
       const data = JSON.parse(parts[2]!);
       expect(data).toContain(
-        partial ? "[Quoted excerpt:" : '[Replying to: "Clicks from search dropped to 5%"]',
+        partial
+          ? '[Quoted excerpt: {"message_id":"202","sender_label":"Riley","text":"rose to 8%"}]'
+          : '[Replying to: "Traffic rose to 8%"]',
       );
       expect(parts.slice(3)).toEqual(["End OpenClaw runtime context.", "", body]);
       expectTranscript({ promptText: body });
@@ -1027,11 +1030,11 @@ describe("tryDispatchAcpReplyCore", () => {
           role: "user",
           content: "",
           __openclaw: expect.objectContaining({
-            replyToPreview: { text: "dropped to 5%", senderLabel: "Morgan", isQuote: true },
+            replyToPreview: { text: "rose to 8%", senderLabel: "Riley", isQuote: true },
             transport: expect.objectContaining({
               channel: "telegram",
-              messageId: "102",
-              replyToId: "101",
+              messageId: "302",
+              replyToId: "202",
             }),
           }),
         }),

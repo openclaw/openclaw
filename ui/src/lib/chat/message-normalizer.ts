@@ -400,6 +400,40 @@ function stripMessageDisplayMetadata(
     .filter((item) => item.type !== "text" || Boolean(item.text?.trim()));
 }
 
+function applyReplyMetadata(
+  message: NormalizedMessage,
+  meta: Record<string, unknown> | undefined,
+  deliveryId: string | undefined,
+  replyToCurrent: boolean,
+) {
+  const replyId = normalizeOptionalString(meta?.replyToId) ?? deliveryId;
+  if (replyId) {
+    const transport = message.role === "user" ? asOptionalRecord(meta?.transport) : undefined;
+    if (
+      transport?.channel !== "telegram" ||
+      normalizeOptionalString(transport.replyToId) !== replyId
+    ) {
+      message.replyTarget = { kind: "id", id: replyId };
+    }
+  } else if (replyToCurrent) {
+    message.replyTarget = { kind: "current" };
+  }
+  const preview = asOptionalRecord(meta?.replyToPreview);
+  const isQuote = preview?.isQuote === true;
+  const text = (isQuote ? readNonBlankString : normalizeOptionalString)(preview?.text);
+  const author = normalizeOptionalString(preview?.senderLabel);
+  if (text || author) {
+    const reply: NonNullable<NormalizedMessage["replyPreview"]> = { text: text ?? "" };
+    if (isQuote) {
+      reply.isQuote = true;
+    }
+    if (author) {
+      reply.senderLabel = author;
+    }
+    message.replyPreview = reply;
+  }
+}
+
 export function normalizeMessage(message: unknown): NormalizedMessage {
   const original = asOptionalRecord(message);
   const cached = original && readMessageDerivations(original)?.normalized;
@@ -591,14 +625,6 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
 
   const timestamp = asFiniteNumber(m.timestamp) ?? Date.now();
   const id = readStringField(m, "id");
-  const replyId =
-    (role === "user" && asOptionalRecord(openClawMeta?.transport)?.channel === "telegram"
-      ? undefined
-      : normalizeOptionalString(openClawMeta?.replyToId)) ?? deliveryId;
-  const preview = asOptionalRecord(openClawMeta?.replyToPreview);
-  const isQuote = preview?.isQuote === true;
-  const text = (isQuote ? readNonBlankString : normalizeOptionalString)(preview?.text);
-  const author = normalizeOptionalString(preview?.senderLabel);
   const metaSender = resolveAgentOpeningSender(m) ?? resolveMessageSender(openClawMeta);
   const senderLabel = resolveMessageSenderLabel(m, metaSender);
   const sender = metaSender ?? (senderLabel ? { name: senderLabel } : null);
@@ -621,21 +647,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
     ...(sourceClients.length ? { sourceClients } : {}),
     ...(audioAsVoice ? { audioAsVoice: true } : {}),
   };
-  if (text || author) {
-    const reply: NonNullable<NormalizedMessage["replyPreview"]> = { text: text ?? "" };
-    if (isQuote) {
-      reply.isQuote = true;
-    }
-    if (author) {
-      reply.senderLabel = author;
-    }
-    normalized.replyPreview = reply;
-  }
-  if (replyId) {
-    normalized.replyTarget = { kind: "id", id: replyId };
-  } else if (replyToCurrent) {
-    normalized.replyTarget = { kind: "current" };
-  }
+  applyReplyMetadata(normalized, openClawMeta, deliveryId, replyToCurrent);
   if (original && asFiniteNumber(m.timestamp) !== undefined) {
     getMessageDerivations(original).normalized = normalized;
   }

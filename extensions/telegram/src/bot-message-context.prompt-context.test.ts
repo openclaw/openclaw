@@ -16,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { describe, expect, it } from "vitest";
+import batchedSelection from "../../../test/fixtures/telegram-batched-selection.json" with { type: "json" };
 import { createTelegramMessageContextRuntime } from "./bot-handlers.message-context.js";
 import { buildTelegramMessageContextForTest } from "./bot-message-context.test-harness.js";
 import type { TelegramPromptContextEntry } from "./bot-message-context.types.js";
@@ -679,6 +680,88 @@ describe("Telegram prompt composition", () => {
     expect(context?.ctxPayload.CommandBody).toBe("ordinary note\nprivate forwarded note");
   });
 
+  it.each([101, 202])(
+    "pairs the newest buffered selection with its authenticated target (%i)",
+    async (id) => {
+      const selected = (
+        msgId: number,
+        targetId: number,
+        name: string,
+        source: string,
+        text: string,
+      ) => ({
+        ...message(msgId, "Explain this"),
+        reply_to_message: {
+          ...message(targetId, source),
+          reply_to_message: undefined,
+          from: {
+            id: name === "Morgan" ? 11 : 22,
+            first_name: name,
+            username: name.toLowerCase(),
+            is_bot: false,
+          },
+        },
+        quote: { text, position: source.indexOf(text) },
+      });
+      const first = selected(301, 101, "Morgan", "Clicks dropped to 5%", "dropped to 5%");
+      const latest = selected(
+        302,
+        id,
+        id === 101 ? "Morgan" : "Riley",
+        "Traffic rose to 8%",
+        "rose to 8%",
+      );
+      const ctx = await buildTelegramMessageContextForTest({
+        message: { ...first, text: "Explain this twice" },
+        replyChain: [
+          {
+            messageId: "101",
+            sender: "Morgan (verified)",
+            senderId: "11",
+            senderUsername: "cached_morgan",
+            body: "Earlier report",
+          },
+        ],
+        options: { bufferedMessages: [first, latest] },
+      });
+      const expectedSender = id === 101 ? "Morgan (verified)" : "Riley";
+      expect(ctx?.ctxPayload).toMatchObject({
+        ...batchedSelection,
+        ReplyToId: String(id),
+        ReplyToSender: expectedSender,
+        ReplyToQuotePosition: 8,
+        ReplyToQuoteSourceText: "Traffic rose to 8%",
+      });
+      expect(ctx?.ctxPayload.ReplyChain?.[0]).toMatchObject({
+        messageId: String(id),
+        sender: expectedSender,
+        senderId: id === 101 ? "11" : "22",
+        senderUsername: id === 101 ? "cached_morgan" : "riley",
+        body: "rose to 8%",
+      });
+    },
+  );
+
+  it("does not carry the first quote into an ordinary later reply", async () => {
+    const first = {
+      ...message(301, "First"),
+      reply_to_message: { ...message(101, "First source"), reply_to_message: undefined },
+      quote: { text: "First", position: 0 },
+    };
+    const latest = {
+      ...message(302, "Next"),
+      reply_to_message: { ...message(202, "Second source"), reply_to_message: undefined },
+    };
+    const ctx = await buildTelegramMessageContextForTest({
+      message: { ...first, text: "Combined" },
+      options: { bufferedMessages: [first, latest] },
+    });
+    expect(ctx?.ctxPayload).toMatchObject({ ReplyToId: "202", ReplyToBody: "Second source" });
+    expect(ctx?.ctxPayload.ReplyToIsQuote).not.toBe(true);
+    expect(ctx?.ctxPayload.ReplyToQuoteText).toBeUndefined();
+    expect(ctx?.ctxPayload.ReplyToQuoteSourceText).toBe("Second source");
+  });
+
   it("keeps authenticated cached ancestry behind an unknown quote-only follow-up", async () => {
     const target = {
       ...message(90, "the quoted source line"),
@@ -709,6 +792,8 @@ describe("Telegram prompt composition", () => {
         ],
       },
     });
+    expect(context?.ctxPayload.ReplyToId).toBeUndefined();
+    expect(context?.ctxPayload.ReplyToQuoteText).toBe("quote-only follow-up");
     expect(context?.ctxPayload.ReplyChain).toMatchObject([
       { sender: "unknown sender", body: "quote-only follow-up", isQuote: true },
       {
