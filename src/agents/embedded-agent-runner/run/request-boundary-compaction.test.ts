@@ -442,6 +442,22 @@ const completedCompactions = (events: AgentSessionEvent[]) =>
   events.filter((event) => event.type === "compaction_end" && event.outcome.status === "completed");
 
 describe("warm text compaction at the request boundary", () => {
+  it("sends a fitting request when the tool definitions alone reach the compaction threshold", async () => {
+    const history = SessionManager.inMemory();
+    await history.appendMessageAsync({ role: "user", content: "Look it up", timestamp: 1 });
+    await history.appendMessageAsync(
+      createAssistant(model, "Old detail. ".repeat(250), "stop", 6_100),
+    );
+    const f = await fixture({ history });
+    const description = "Read a record. ".repeat(1_400);
+    f.session.agent.state.tools[0]!.description = description;
+
+    await f.submit();
+
+    expect(requests.map(isSummaryRequest)).toEqual([false]);
+    expect(requests[0]?.tools).toMatchObject([{ name: "lookup", description }]);
+  });
+
   it("continues a fitting request with nothing to compact and fails clearly over the window", async () => {
     const f = await fixture({ history: SessionManager.inMemory() });
     const boundary = createRequestBoundaryCompaction({

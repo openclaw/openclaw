@@ -26,8 +26,11 @@ import {
   agentSessionRecoverPreparedCompaction,
 } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
-import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
-import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
+import {
+  SAFETY_MARGIN,
+  createFreshLlmBoundaryTokenEstimator,
+  type FixedRequestTokenPressure,
+} from "../../sessions/context-token-pressure.js";
 import {
   sessionManagerReadTranscriptBranch,
   sessionManagerReadTranscriptEntry,
@@ -406,6 +409,16 @@ export function createRequestBoundaryCompaction(params: {
         : (options?.maxTokens ?? params.maxOutputTokens ?? model.maxTokens),
       options?.reasoning,
     );
+    if (
+      !requestAnchor &&
+      outgoing.estimatedPromptTokens + maxOutputTokens <= contextTokens &&
+      createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({
+        messages: [],
+        prompt: "",
+      }) >= softTriggerTokens
+    ) {
+      return undefined;
+    }
     if (
       !failed &&
       context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
