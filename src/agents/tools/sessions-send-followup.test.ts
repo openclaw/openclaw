@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { decideTurnGrant } from "../../gateway/operator-admission.js";
 import type { GatewayClient } from "../../gateway/server-methods/types.js";
 import type { PreparedSessionMutationFacts } from "../../gateway/session-sharing-policy.js";
 import { rolePolicyConfig, sharingPolicyClient } from "../../gateway/session-sharing.test-utils.js";
@@ -21,6 +23,7 @@ import * as sendDelivery from "./sessions-send-tool.delivery.js";
 vi.mock("./sessions-send-reply-flow.js", () => ({ startSessionsSendReplyFlow: vi.fn() }));
 const mocks = vi.hoisted(() => ({
   config: vi.fn<() => OpenClawConfig>(),
+  inProcessContext: vi.fn(),
   client: vi.fn<() => GatewayClient | null>(),
   capture: vi.fn(),
   prepare: vi.fn(),
@@ -47,6 +50,10 @@ vi.mock("./gateway-caller-context.js", () => ({
     operatorAuthority: undefined,
     assertCurrent: () => {},
   }),
+}));
+vi.mock(import("./in-process-gateway.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  getInProcessGatewayToolContext: mocks.inProcessContext,
 }));
 const input = {
   runId: "followup",
@@ -124,6 +131,82 @@ function target() {
   return facts.get(input.targetSessionKey)!;
 }
 describe("followup retained session authorization", () => {
+  it("keeps ordinary peer dispatch when an invited sender cannot manage the requester session", async () => {
+    const scopes: GatewayOperatorRoleDefinition["scopes"] = ["operator.read", "operator.write"];
+    const client = sharingPolicyClient({ user: "requester", scopes });
+    const policy = {
+      agents: "*",
+      scopes,
+      sessions: { others: "invited", maxInvitedAccess: "send" },
+    } as const;
+    client.internal = {
+      operatorRunAuthority: {
+        profileId: "requester",
+        canonicalIdentity: { profileId: "requester" },
+        scopes,
+        grant: decideTurnGrant(scopes),
+        readCurrentRoleFacts: () => ({ assignedRole: "invited", githubLogin: null, policy }),
+      },
+    };
+    mocks.client.mockReturnValue(client);
+    const creator = { type: "human", source: "profile" } as const;
+    const requester = facts.get(input.requesterSessionKey)!;
+    requester.target!.entry.createdActor = { ...creator, id: "other" };
+    requester.memberAccess = { requester: "send" };
+    target().target!.entry.createdActor = { ...creator, id: "requester" };
+    mocks.inProcessContext.mockReturnValueOnce({ lifecycleRuntime: {} });
+    const activeDelivery = vi
+      .spyOn(sendDelivery, "trySessionsSendActiveRunDelivery")
+      .mockResolvedValue({});
+    const assertSendCurrent = vi.fn();
+    const start = vi
+      .spyOn(sendDelivery, "startSessionsSendAgentRun")
+      .mockImplementation(async (params) => {
+        expect(readFollowupRequest(input.runId, input.targetSessionKey)).toBeUndefined();
+        params.assertSendCurrent?.();
+        return { ok: true, runId: input.runId, targetDisposition: "queued" };
+      });
+    try {
+      const callGateway = async () => {
+        throw new Error("Unexpected transport call");
+      };
+      const result = await dispatchSessionsSendFollowup(
+        {
+          cfg: mocks.config(),
+          admissionConfig: mocks.config(),
+          callGateway,
+          runId: input.runId,
+          sessionKey: input.targetSessionKey,
+          sessionStoreTarget: storageTarget(input.targetSessionKey),
+          sendParams: {
+            agentId: "main",
+            message: "followup",
+            inputProvenance: { kind: "inter_session", sourceSessionKey: input.requesterSessionKey },
+            sourceReplyDeliveryMode: "message_tool_only",
+          },
+          assertSendCurrent,
+        },
+        {
+          ...input,
+          callGateway,
+          displayKey: input.targetSessionKey,
+          replyTimeoutMs: 0,
+          replyMode: "peer",
+          requesterSession: { sessionId: requester.target!.entry.sessionId },
+        },
+        { ...input, message: "followup", ownChild: false, nativeChild: true, watch: false },
+      );
+      expect(result.start).toMatchObject({ ok: true, runId: input.runId });
+      expect(result.completion).toBeUndefined();
+      expect(mocks.release).toHaveBeenCalledOnce();
+      expect(start).toHaveBeenCalledOnce();
+      expect(assertSendCurrent).toHaveBeenCalledOnce();
+    } finally {
+      activeDelivery.mockRestore();
+      start.mockRestore();
+    }
+  });
+
   it("retains exact requester incarnation and route when an accepted start loses its ACK", async () => {
     const request = await prepare();
     const completion = SessionFollowupCompletion.bind(request);

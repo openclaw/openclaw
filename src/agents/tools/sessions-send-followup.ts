@@ -129,6 +129,15 @@ export async function dispatchSessionsSendFollowup(
   const active = await trySessionsSendActiveRunDelivery(params, options.ownChild);
   const registryTurn = options.ownChild && !("ok" in active) ? requesterTurn : undefined;
   const completionTurn = isCronRequester ? undefined : registryTurn;
+  // A peer's result outlives its physical run when it yields to nested work.
+  const peerCompletion =
+    replyContext.replyMode === "peer" &&
+    options.nativeChild &&
+    !params.expectedSessionId &&
+    params.mode !== "steer" &&
+    options.requesterSessionKey !== params.sessionStoreTarget.canonicalKey &&
+    replyContext.requesterSession !== undefined &&
+    getInProcessGatewayToolContext()?.lifecycleRuntime !== undefined;
   // A queued self-send has no separate recipient to observe it with operator.write.
   // Keep the original run's result, without registering the session as its own child.
   const ownSessionCompletion =
@@ -136,12 +145,12 @@ export async function dispatchSessionsSendFollowup(
     options.requesterSessionKey === params.sessionStoreTarget.canonicalKey &&
     options.requesterAgentId === params.sendParams.agentId &&
     getInProcessGatewayToolContext()?.lifecycleRuntime !== undefined;
+  const requiredCompletion =
+    registryTurn ||
+    ownSessionCompletion ||
+    (replyContext.replyMode === "one-way" && options.ownChild);
   const request =
-    !("ok" in active) &&
-    (registryTurn ||
-      ownSessionCompletion ||
-      (replyContext.replyMode === "one-way" && options.ownChild)) &&
-    sameRequester
+    !("ok" in active) && (requiredCompletion || peerCompletion) && sameRequester
       ? await prepareSessionsSendFollowup({
           runId: params.runId,
           requesterTurnRunId: options.requesterTurnRunId,
@@ -150,6 +159,7 @@ export async function dispatchSessionsSendFollowup(
           requesterSessionKey: options.requesterSessionKey,
           targetAgentId: params.sendParams.agentId,
           targetSessionKey: params.sessionStoreTarget.canonicalKey,
+          ...(!requiredCompletion && { allowUnretainedSend: true }),
         })
       : undefined;
   const assertCurrent = () => request?.custody.assertCurrent();

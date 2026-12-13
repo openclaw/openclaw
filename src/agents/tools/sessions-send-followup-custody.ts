@@ -21,6 +21,7 @@ export async function prepareSessionsSendFollowup(params: {
   requesterSessionKey: string;
   targetAgentId: string;
   targetSessionKey: string;
+  allowUnretainedSend?: boolean;
 }): Promise<FollowupRequest | undefined> {
   const caller = getGatewayToolCallerIdentity();
   if (!caller) {
@@ -106,33 +107,35 @@ export async function prepareSessionsSendFollowup(params: {
         }
       }
     };
-    const admitTargets = () => {
-      const currentConfig = getRuntimeConfig();
-      for (const read of facts) {
-        const currentFacts = read.readCurrent(currentConfig);
-        const denied = authorizePreparedSessionMutation(
-          {
-            cfg: currentConfig,
-            client: policyClient,
-            sessionKey: read.storageTarget.canonicalKey,
-            agentId: read.storageTarget.agentId,
-          },
-          currentFacts,
-          {
-            // The role the sending turn was admitted with; a role change applies to its next turn.
-            policy:
-              actor.kind === "system"
-                ? undefined
-                : client.internal?.operatorRunAuthority?.readCurrentRoleFacts?.().policy,
-            aliases: new Set(profile?.aliases ?? []),
-          },
-        );
-        if (denied) {
+    const currentConfig = getRuntimeConfig();
+    for (const read of facts) {
+      const currentFacts = read.readCurrent(currentConfig);
+      const denied = authorizePreparedSessionMutation(
+        {
+          cfg: currentConfig,
+          client: policyClient,
+          sessionKey: read.storageTarget.canonicalKey,
+          agentId: read.storageTarget.agentId,
+        },
+        currentFacts,
+        {
+          // The role the sending turn was admitted with; a role change applies to its next turn.
+          policy:
+            actor.kind === "system"
+              ? undefined
+              : client.internal?.operatorRunAuthority?.readCurrentRoleFacts?.().policy,
+          aliases: new Set(profile?.aliases ?? []),
+        },
+      );
+      if (denied) {
+        if (!params.allowUnretainedSend) {
           throw new FollowupAccessChangedError("Followup session access was revoked.");
         }
+        // Optional peer custody must not replace the send's own admission decision.
+        release();
+        return undefined;
       }
-    };
-    admitTargets();
+    }
     assertCurrent();
     const requesterSessionId = facts[0]!.readCurrent(getRuntimeConfig()).target.entry.sessionId;
     if (params.requesterTurnRunId && params.withRequesterAuthority) {
