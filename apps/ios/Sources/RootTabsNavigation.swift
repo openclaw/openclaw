@@ -118,12 +118,6 @@ extension RootTabs {
         case chat, sessions, files, desktop, terminal, automations, usage
     }
 
-    static func notificationSettingsPath(servingEnabled: Bool, disclosureAccepted: Bool) -> String {
-        servingEnabled && disclosureAccepted
-            ? DashboardRouteMap.devicePermissionsSettingsPath
-            : DashboardRouteMap.deviceSettingsPath
-    }
-
     enum SidebarLayoutMode: Equatable {
         case drawer
         case split
