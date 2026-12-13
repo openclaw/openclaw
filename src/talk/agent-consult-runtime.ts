@@ -336,24 +336,10 @@ export function consultRealtimeVoiceAgentInSessionRuntime(params: ConsultRealtim
   return consultRealtimeVoiceAgentInternal(params, true);
 }
 
-/**
- * Owns the root admission shared by both realtime voice consult entry points.
- *
- * Voice bridges issue consults from callbacks (tool calls, spoken questions) that
- * were created while an earlier request root was still live; by consult time that
- * root is often released, which the session-effect admission correctly refuses.
- * Both entry points therefore own their root admission here, before any session
- * effect: under a live caller root the consult nests and counts once (the browser
- * Talk contract behind `consultRealtimeVoiceAgentInSessionRuntime`), under a
- * released or absent root it opens a fresh independent root (channel bridges such
- * as FaceTime, phone calls, and meeting bots), and during a genuine gateway restart
- * drain or suspension it still refuses the consult.
- */
 async function consultRealtimeVoiceAgentInternal(
   params: ConsultRealtimeVoiceAgentParams,
   dispatchesInSessionRuntime: boolean,
 ): Promise<RealtimeVoiceAgentConsultResult> {
-  params.abortSignal?.throwIfAborted();
   const admission = tryBeginGatewayRootWorkAdmission("realtime-voice-agent-consult");
   if (!admission) {
     throw new GatewayDrainingError();
