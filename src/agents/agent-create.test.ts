@@ -5,6 +5,10 @@ import { createTestConfigSnapshot } from "../commands/test-runtime-config-helper
 import type { LegacyMainSessionMigrationResult } from "../config/sessions/legacy-main-session-migration.contract.js";
 import { FsSafeError, type ReadResult } from "../infra/fs-safe.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
+import {
+  TEMPLATE_EXISTING_SESSION_CONFLICT_CODE,
+  TemplateAddMutationError,
+} from "../templates/add-mutation-error.js";
 
 const identityStat = statSync(new URL(import.meta.url));
 
@@ -33,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   rootRead: vi.fn<() => Promise<ReadResult>>(),
   rootWrite: vi.fn(),
   mkdir: vi.fn(),
+  rmdir: vi.fn(),
   recordAgentProvenance: vi.fn(),
   readAgentDeletionJournal: vi.fn(() => undefined as Record<string, unknown> | undefined),
   claimCompletedAgentDeletion: vi.fn(() => true),
@@ -41,7 +46,7 @@ const mocks = vi.hoisted(() => ({
   provisionDefaultProactiveJob: vi.fn(async () => undefined),
 }));
 
-vi.mock("node:fs/promises", () => ({ default: { mkdir: mocks.mkdir } }));
+vi.mock("node:fs/promises", () => ({ default: { mkdir: mocks.mkdir, rmdir: mocks.rmdir } }));
 
 vi.mock("../config/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/config.js")>()),
@@ -200,6 +205,7 @@ describe("createAgent", () => {
     mocks.rootRead.mockResolvedValue(identityReadResult(""));
     mocks.rootWrite.mockResolvedValue(undefined);
     mocks.mkdir.mockResolvedValue(undefined);
+    mocks.rmdir.mockResolvedValue(undefined);
     mocks.parseBindingSpecs.mockReturnValue({ bindings: [], errors: [] });
     mocks.withConfigMutationExclusive.mockImplementation(
       async (fn: (config: Record<string, unknown>) => Promise<unknown>) => await fn(mocks.config),
@@ -512,6 +518,84 @@ describe("createAgent", () => {
     expect(prepareConfigCommit).toHaveBeenCalledOnce();
     expect(commit).not.toHaveBeenCalled();
     expect(rollback).toHaveBeenCalledOnce();
+  });
+
+  const conflict = TEMPLATE_EXISTING_SESSION_CONFLICT_CODE;
+  it.each([
+    { deferred: true, dirCreated: true, code: conflict, remove: true },
+    { deferred: true, dirCreated: false, code: conflict, remove: false },
+    { deferred: false, dirCreated: true, code: conflict, remove: false },
+    { deferred: true, dirCreated: true, code: "agent_session_outcome_uncertain", remove: false },
+  ])(
+    "handles $code under the config lock (deferred=$deferred, created=$dirCreated)",
+    async ({ deferred, dirCreated, code, remove }) => {
+      let insideExclusive = false;
+      let rmdirInsideExclusive = false;
+      mocks.withConfigMutationExclusive.mockImplementationOnce(
+        async (fn: (cfg: Record<string, unknown>) => Promise<unknown>) => {
+          insideExclusive = true;
+          try {
+            return await fn({});
+          } finally {
+            insideExclusive = false;
+          }
+        },
+      );
+      mocks.rmdir.mockImplementation(async () => {
+        rmdirInsideExclusive = insideExclusive;
+      });
+      mocks.ensureAgentWorkspace.mockImplementationOnce(
+        async (params?: { onDirCreated?: (dir: string) => void }) => {
+          if (dirCreated) {
+            params?.onDirCreated?.("/tmp/default-researcher");
+          }
+          return { dir: "/tmp/default-researcher", bootstrapPending: false };
+        },
+      );
+      await expect(
+        createAgent({
+          name: "researcher",
+          deferInitialization: deferred ? true : undefined,
+          prepareConfigCommit: async () => {
+            throw new TemplateAddMutationError(code, "session preparation failed");
+          },
+        }),
+      ).rejects.toMatchObject({ code });
+
+      if (remove) {
+        expect(mocks.rmdir).toHaveBeenCalledWith("/tmp/default-researcher");
+        expect(rmdirInsideExclusive).toBe(true);
+      } else {
+        expect(mocks.rmdir).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("skips empty-workspace removal when creation authority is lost before rollback", async () => {
+    let authorityLost = false;
+    mocks.ensureAgentWorkspace.mockImplementationOnce(
+      async (params?: { onDirCreated?: (dir: string) => void }) => {
+        params?.onDirCreated?.("/tmp/default-researcher");
+        return { dir: "/tmp/default-researcher", bootstrapPending: false };
+      },
+    );
+    await expect(
+      createAgent({
+        name: "researcher",
+        deferInitialization: true,
+        prepareConfigCommit: async () => {
+          authorityLost = true;
+          throw new TemplateAddMutationError(conflict, "session conflict");
+        },
+        beforePersistentApply: () => {
+          if (authorityLost) {
+            throw new Error("creation lease expired");
+          }
+        },
+      }),
+    ).rejects.toMatchObject({ code: conflict });
+
+    expect(mocks.rmdir).not.toHaveBeenCalled();
   });
 
   it("does not publish config when identity setup is unsafe", async () => {

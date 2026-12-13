@@ -8,7 +8,11 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import { assertAgentInitializationCompleteInWorker } from "../../config/sessions/agent-initialization.js";
-import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  loadTranscriptEvents,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
 import { parseCanonicalSqliteSessionEntry } from "../../config/sessions/session-entry-json.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { resolveSessionWorkStartError } from "../../config/sessions/session-work-start.js";
@@ -26,6 +30,7 @@ import {
   buildGatewayTemplateAddPlan,
   planTemplateAddForGateway,
   projectGatewayTemplateAddPlan,
+  selectTemplateAgentWorkspace,
 } from "../../templates/gateway-add-plan.js";
 import { templateSourceDirectory } from "../../templates/manifest-contract.js";
 import { readTemplateManifestFile } from "../../templates/reader.js";
@@ -752,3 +757,106 @@ it("loads pre-Template stored session bytes without pending fields and permits o
     ).resolves.toBeUndefined();
   });
 });
+
+it.each([false, true])(
+  "returns a safe INVALID_REQUEST conflict without altering an unlisted agent's existing main session (preExistingEmptyWorkspace=%s)",
+  async (preExistingEmptyWorkspace) => {
+    await withOpenClawTestState(
+      {
+        label: preExistingEmptyWorkspace
+          ? "template-existing-main-session-preexisting-ws"
+          : "template-existing-main-session",
+      },
+      async (state) => {
+        const config: OpenClawConfig = {
+          gateway: { controlUi: { experimental: { templates: true } } },
+          agents: {
+            entries: {
+              main: {
+                workspace: preExistingEmptyWorkspace
+                  ? state.stateDir
+                  : state.path("existing-workspace"),
+              },
+            },
+            defaults: { model: "ollama/test-model" },
+          },
+        };
+        await state.writeConfig(config);
+        setRuntimeConfigSnapshot(config);
+
+        const existingSessionId = "preserved-existing-session";
+        const targetScope = { agentId, sessionKey };
+        await upsertSessionEntryCore(targetScope, {
+          sessionId: existingSessionId,
+          updatedAt: 1780000000000,
+          label: "Saved prior conversation",
+        });
+        await appendTranscriptMessage(
+          { ...targetScope, sessionId: existingSessionId },
+          {
+            eventId: "prior-user-turn",
+            message: { role: "user", content: "Keep this prior conversation intact." },
+          },
+        );
+        const originalEntry = await readSessionEntryReadOnlyInWorker(targetScope);
+        const originalTranscript = await loadTranscriptEvents({
+          ...targetScope,
+          sessionId: existingSessionId,
+        });
+        expect(originalEntry?.sessionId).toBe(existingSessionId);
+        expect(JSON.stringify(originalTranscript)).toContain(
+          "Keep this prior conversation intact.",
+        );
+
+        const plannedWorkspace = await selectTemplateAgentWorkspace(config, agentId);
+        if (preExistingEmptyWorkspace) {
+          await fs.mkdir(plannedWorkspace, { recursive: true });
+        }
+        const respond = vi.fn<RespondFn>();
+        const options = {
+          req: { type: "req", id: "conflict-reviewed-plan", method: "templates.add.apply" },
+          params: { source: coordinate, agentId, planIntegrity: "sha256:reviewed" },
+          respond,
+          client: {
+            connId: "original-administrator",
+            connect: {
+              role: "operator",
+              scopes: ["operator.admin"],
+              client: { mode: "ui" },
+            },
+          },
+          context: { getRuntimeConfig: () => config, broadcastToConnIds: vi.fn() },
+          isWebchatConnect: () => false,
+        } as unknown as GatewayRequestHandlerOptions;
+
+        await templatesAddHandlers["templates.add.apply"]!(options);
+
+        expect(resolveSource).not.toHaveBeenCalled();
+        expect(respond).toHaveBeenCalledOnce();
+        expect(respond.mock.calls[0]?.[0]).toBe(false);
+        const error = respond.mock.calls[0]?.[2];
+        expect(error?.code).toBe("INVALID_REQUEST");
+        expect(error?.message).toMatch(/main session/i);
+        expect(error?.message).toMatch(/unused agent id/i);
+        expect(error?.message).not.toMatch(/Review Gateway logs/i);
+        expect(error?.message).not.toContain(agentId);
+        expect(error?.message).not.toContain(sessionKey);
+        expect(error?.message).not.toContain(existingSessionId);
+        expect(error?.message).not.toContain(state.root);
+
+        expect(await readSessionEntryReadOnlyInWorker(targetScope)).toEqual(originalEntry);
+        expect(
+          await loadTranscriptEvents({ ...targetScope, sessionId: existingSessionId }),
+        ).toEqual(originalTranscript);
+        expect((await readConfigFileSnapshot()).config.agents?.entries?.[agentId]).toBeUndefined();
+        if (preExistingEmptyWorkspace) {
+          expect((await fs.stat(plannedWorkspace)).isDirectory()).toBe(true);
+          expect(await fs.readdir(plannedWorkspace)).toEqual([]);
+        } else {
+          await expect(fs.stat(plannedWorkspace)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+        expect(greeting).not.toHaveBeenCalled();
+      },
+    );
+  },
+);

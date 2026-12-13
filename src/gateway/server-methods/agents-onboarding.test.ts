@@ -3,8 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as config from "../../config/config.js";
 import * as snapshots from "../../config/runtime-snapshot.js";
 import {
+  appendTranscriptMessage,
   loadSessionEntryReadOnly,
   loadTranscriptEvents,
+  upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { AsyncWorkScope, getAsyncWorkSignal } from "../../shared/async-work-scope.js";
@@ -361,4 +363,84 @@ it("reports failed Template opening admission instead of completing silently", a
   await expect(
     startAgentOnboardingConversation(invocation(), "scout", "agent:scout:home", "template"),
   ).rejects.toThrow("Fixture model unavailable");
+});
+
+it("classifies an existing main session conflict without modifying history", async () => {
+  await withOpenClawTestState({ label: "onboarding-existing-session-direct" }, async () => {
+    snapshots.setRuntimeConfigSnapshot(cfg);
+    const targetAgentId = "existing-chat-agent";
+    const sessionKey = `agent:${targetAgentId}:home`;
+    const existingSessionId = "saved-main-session";
+    await upsertSessionEntryCore(
+      { agentId: targetAgentId, sessionKey },
+      { sessionId: existingSessionId, updatedAt: 1780000000000, label: "Saved history" },
+    );
+    await appendTranscriptMessage(
+      { agentId: targetAgentId, sessionKey, sessionId: existingSessionId },
+      {
+        eventId: "saved-turn",
+        message: { role: "user", content: "Preserve saved history." },
+      },
+    );
+    const originalEntry = loadSessionEntryReadOnly({ agentId: targetAgentId, sessionKey });
+    const originalTranscript = await loadTranscriptEvents({
+      agentId: targetAgentId,
+      sessionKey,
+      sessionId: existingSessionId,
+    });
+
+    const prospective: OpenClawConfig = {
+      ...cfg,
+      agents: { entries: { main: {}, [targetAgentId]: {} } },
+    };
+    const result = await completeAgentOnboarding(invocation(cfg), targetAgentId, {
+      config: prospective,
+    });
+
+    expect(result).toMatchObject({
+      status: "error",
+      sessionKey,
+      existingSessionConflict: true,
+    });
+    expect(loadSessionEntryReadOnly({ agentId: targetAgentId, sessionKey })).toEqual(originalEntry);
+    expect(
+      await loadTranscriptEvents({
+        agentId: targetAgentId,
+        sessionKey,
+        sessionId: existingSessionId,
+      }),
+    ).toEqual(originalTranscript);
+  });
+});
+
+it("does not expose existingSessionConflict on ordinary agents.create or pending initialization", async () => {
+  await withOpenClawTestState({ label: "onboarding-no-conflict-flag-controls" }, async () => {
+    snapshots.setRuntimeConfigSnapshot(cfg);
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: "agent:main:home" },
+      { sessionId: "existing-ordinary", updatedAt: 1780000000000 },
+    );
+    const ordinary = await completeAgentOnboarding(invocation(), "main");
+    expect(ordinary).toMatchObject({
+      status: "error",
+      sessionKey: "agent:main:home",
+      error: expect.stringMatching(/initial assistant transcript requires a new session/i),
+    });
+    expect(ordinary).not.toHaveProperty("existingSessionConflict");
+
+    await upsertSessionEntryCore(
+      { agentId: "pending-agent", sessionKey: "agent:pending-agent:home" },
+      { sessionId: "pending-session", updatedAt: 1780000000000, initializationPending: true },
+    );
+    const pending = await completeAgentOnboarding(invocation(cfg), "pending-agent", {
+      config: { ...cfg, agents: { entries: { main: {}, "pending-agent": {} } } },
+      initializationPending: true,
+    });
+    expect(pending).toMatchObject({
+      status: "error",
+      sessionKey: "agent:pending-agent:home",
+      error: expect.stringMatching(/still initializing/i),
+    });
+    expect(pending).not.toHaveProperty("existingSessionConflict");
+  });
 });
