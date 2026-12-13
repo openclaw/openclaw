@@ -17,10 +17,6 @@ const CODEX_MEDIA_PROVIDER_ID = "codex";
 const DEFAULT_CODEX_IMAGE_MODEL = "gpt-6-astra";
 const DEFAULT_CODEX_IMAGE_PROMPT = "Describe the image.";
 
-/**
- * Builds the media-understanding provider that delegates image tasks to an
- * isolated Codex app-server session.
- */
 export function buildCodexMediaUnderstandingProvider(
   options: CodexBoundedTurnOptions = {},
 ): MediaUnderstandingProvider {

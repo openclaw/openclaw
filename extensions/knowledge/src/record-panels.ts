@@ -16,9 +16,7 @@ import {
 } from "./page-dom.js";
 import { icon } from "./ui-icons.js";
 
-// Plural group headings for built-in claim kinds; other kinds use their humanized label.
 const CLAIM_GROUPS = new Set(["belief", "commitment", "decision", "preference", "fact", "event"]);
-/** Sections of an open record whose rows load after the primary content commits. */
 export type RecordPanels = {
   id: string;
   n: number;
@@ -41,7 +39,6 @@ export type RecordPanels = {
   historyList: HTMLElement;
 };
 
-/** Page claims and connections independently, then record history; settle per `waitForPanels`. */
 export async function recordPanels(ui: Page, view: RecordPanels) {
   const { s, feature, live, failure, agentName, open } = ui;
   const {
@@ -73,10 +70,6 @@ export async function recordPanels(ui: Page, view: RecordPanels) {
   if (r.kind === "page" && !merged) {
     claimSurface.append(claimsLoading);
   }
-  // Claims and rail connections page independently. A single mixed stream
-  // let a page of claims crowd out every relationship, so a person with
-  // many claims showed no attendance. Dependents are omitted: they repeat
-  // the claims list and incoming relationships.
   const railDirections: Array<"outgoing" | "incoming" | "links" | "backlinks"> =
     r.kind === "page"
       ? ["outgoing", "incoming", "backlinks"]
@@ -105,7 +98,6 @@ export async function recordPanels(ui: Page, view: RecordPanels) {
       throw new Error(t("knowledge.panels.changed"));
     }
     snapshot = page.snapshot;
-    // view=full rows always carry a complete record summary.
     return {
       ...page,
       connections: page.connections.filter(
@@ -125,8 +117,6 @@ export async function recordPanels(ui: Page, view: RecordPanels) {
         throw new Error(t("knowledge.panels.recordRequired"));
       }
       const card = claimCard(ui, link.record, n, id);
-      // A meeting's own event claim restates the meeting page and its
-      // attendance, so it isn't listed here or on attendees' pages.
       if (
         !card ||
         link.record.sourceEvent ||
@@ -188,7 +178,6 @@ export async function recordPanels(ui: Page, view: RecordPanels) {
     }
   }
   async function moreConnections() {
-    // Fill one page of up to 20 rows, moving through directions in order.
     let shown = 0;
     while (shown < 20 && railMore()) {
       const page = await connectionsPage(railDirections[railIndex]!, railOffset);
@@ -210,7 +199,6 @@ export async function recordPanels(ui: Page, view: RecordPanels) {
         if (!isFullSummary(target)) {
           throw new Error(t("knowledge.panels.endpointRequired"));
         }
-        // A wikilink to a record already shown as a typed connection adds nothing.
         if (
           (link.direction === "links" || link.direction === "backlinks") &&
           (railIds.has(target.id) || attendanceIds.has(target.id))
@@ -271,7 +259,6 @@ export async function recordPanels(ui: Page, view: RecordPanels) {
         railOffset = 0;
       }
     }
-    // Counts say "shown" only while more connections remain unloaded.
     const partial = railMore() ? "Shown" : "";
     if (attendanceIds.size && r.type === "person") {
       knownFrom.textContent = t(
@@ -315,7 +302,6 @@ export async function recordPanels(ui: Page, view: RecordPanels) {
     pageLoader(moreClaims, () => moreClaimsButton, claims),
     "knowledge-quiet",
   );
-  // Each panel owns its failure and retry; a slow sibling keeps its placeholder.
   const readPanel = async (
     read: () => Promise<void>,
     placeholder: HTMLElement,
@@ -435,15 +421,11 @@ export async function recordPanels(ui: Page, view: RecordPanels) {
         }
       }),
   );
-  // Commit the primary content now. Secondary panels retain this view's
-  // generation fence, so delayed responses cannot replace a newer page.
   const panels = Promise.all(pending).catch((error: unknown) => {
     if (live(n)) {
       connections.append(failure(error));
     }
   });
-  // Background replacement needs the complete tree to preserve existing
-  // expanded evidence, focus and scroll state. Only navigation streams it.
   if (waitForPanels) {
     await panels;
   }

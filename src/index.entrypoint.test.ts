@@ -1,4 +1,3 @@
-// Tests executable behavior for the legacy package entrypoint.
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -77,7 +76,6 @@ describe("legacy package executable entrypoint", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     vi.resetModules();
-    // Module resets retain mock factories; each entry case needs a fresh import witness.
     vi.doMock("./cli/failure-output.js", (importOriginal) => {
       lifecycleImports.failureOutput();
       return importOriginal<typeof import("./cli/failure-output.js")>();

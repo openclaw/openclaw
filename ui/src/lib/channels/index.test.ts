@@ -109,7 +109,6 @@ describe("channels controller WhatsApp wait", () => {
     staleWait.resolve(loginResult("stale", true));
     await stale;
 
-    // A fresh code replaces the Gateway's words; the stale link never applies.
     expect(channels.state.whatsappLoginMessage).toBeNull();
     expect(channels.state.whatsappLoginQrDataUrl).toBe("data:image/png;base64,fresh-qr");
     expect(channels.state.whatsappLoginConnected).toBe(false);
@@ -237,7 +236,6 @@ describe("channels controller WhatsApp linking", () => {
     ]);
     expect(shown).toContain("data:image/png;base64,second");
     expect(channels.state).toMatchObject({ whatsappLoginQrDataUrl: null, whatsappBusy: false });
-    // Status is probed once for the shown code and once for the link.
     await vi.waitFor(() =>
       expect(request.mock.calls.filter(([method]) => method === "channels.status")).toHaveLength(2),
     );
@@ -409,7 +407,6 @@ describe("channels controller WhatsApp mutation failures", () => {
       ).toHaveLength(0);
       expect(request.mock.calls.filter(([name]) => name === method)).toHaveLength(1);
       expect(updates.at(-1)).toEqual({ busy: false, message: "WhatsApp request rejected" });
-      // Nothing watches the code after a failed request, so it is not left on screen.
       expect(channels.state.whatsappLoginQrDataUrl).toBeNull();
       expect(channels.state.whatsappLoginConnected).toBeNull();
     },
@@ -607,7 +604,6 @@ describe("channel refresh sequencing", () => {
           params.probe ? slowProbe.promise : Promise.resolve(configured),
         )
         .mockReturnValueOnce(pending.promise);
-      // Keep the raw transport promise: the settling case depends on its microtask order.
       const { channels, emitEvent } = createHarness(request, undefined, { request });
       const refresh = channels.refresh();
       const initialRead = channels.state.channelsRead!;

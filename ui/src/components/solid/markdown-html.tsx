@@ -22,7 +22,6 @@ export function MarkdownHtml(props: {
             event.target instanceof Element &&
             event.target.closest(".code-block-wrapper button")
           ) {
-            // Keep an enclosing Markdown host from handling the same control twice.
             event.stopPropagation();
             handleMarkdownCodeBlockClick(event);
           }

@@ -124,7 +124,6 @@ it("round-trips admitted V1 depth and node boundaries without charging V2 framin
   for (let depth = 0; depth < 31; depth++) {
     nested = [nested];
   }
-  // Batch, state array, questions, question, and type consume five nodes.
   for (const state of [nested, Array.from({ length: 19_995 }, () => null)]) {
     const boundary: DecisionBatch = { state, questions: { q: { type: "boolean" } } };
     const converted = decisionBatchV1ToV2(boundary);

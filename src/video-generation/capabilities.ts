@@ -45,8 +45,6 @@ export function resolveVideoGenerationModeCapabilities(params: {
   >(
     caps: T,
   ): T => {
-    // Model-specific caps narrow the provider defaults without mutating the
-    // registered provider object shared across requests.
     const model = params.model?.trim();
     if (!caps || !model) {
       return caps;
@@ -78,8 +76,6 @@ export function resolveVideoGenerationModeCapabilities(params: {
     };
   }
   const videoToVideoCapabilities = withModelLimits(capabilities.videoToVideo);
-  // Mixed image+video references have no first-class mode label, but providers
-  // may support them through video-to-video capabilities that also accept images.
   if (
     inputImageCount > 0 &&
     inputVideoCount > 0 &&

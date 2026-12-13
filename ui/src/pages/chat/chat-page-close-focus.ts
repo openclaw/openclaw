@@ -3,7 +3,6 @@ import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { chatPanesWithin, unboundPanesWithin } from "./chat-pane-elements.ts";
 import type { ChatSplitLayout, ChatSplitPane } from "./split-layout-types.ts";
 
-/** Returns keyboard focus only while the closing pane still owns that intent. */
 export class ChatPageCloseFocus {
   private pending?: {
     source: Element;
@@ -24,7 +23,6 @@ export class ChatPageCloseFocus {
   capture(paneId: string): Element | null {
     this.clear();
     const source = this.host.ownerDocument.activeElement;
-    // Pane refs remain valid while retained siblings change their presentation.
     return source &&
       (chatPanesWithin(this.host).some((pane) => pane.paneId === paneId && pane.contains(source)) ||
         unboundPanesWithin(this.host).some(
@@ -59,7 +57,6 @@ export class ChatPageCloseFocus {
       this.clear();
       return;
     }
-    // MCP teardown can keep the closing pane mounted across the first render.
     if (retiring) {
       return;
     }

@@ -59,7 +59,6 @@ function fingerprintPublicKey(publicKeyPem: string): string {
   return crypto.createHash("sha256").update(raw).digest("hex");
 }
 
-/** Generate canonical Ed25519 material before entering a synchronous write transaction. */
 export function generateStoredDeviceIdentity(now = Date.now()): StoredDeviceIdentity {
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
   const publicKeyPem = publicKey.export({ type: "spki", format: "pem" });
@@ -88,7 +87,6 @@ function parseCreatedAtMs(value: unknown): number | null {
   return asSafeIntegerInRange(value, { min: 0 }) ?? null;
 }
 
-/** Validate persisted key material and return the canonical runtime shape. */
 export function validateStoredDeviceIdentity(
   value: StoredDeviceIdentity,
   identityKey = PRIMARY_DEVICE_IDENTITY_KEY,
@@ -150,8 +148,6 @@ export function salvageStoredIdentityRow(
   expectedIdentityKey: string,
   repairedAtMs: number,
 ): StoredDeviceIdentity | null {
-  // Device ids, timestamps, and PEM framing are repairable metadata. Preserve matching
-  // Ed25519 key bytes because rotating them would invalidate pairing and stored auth.
   if (
     row.identity_key !== expectedIdentityKey ||
     typeof row.public_key_pem !== "string" ||
