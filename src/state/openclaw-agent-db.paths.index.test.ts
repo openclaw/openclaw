@@ -35,6 +35,7 @@ let stateDir: string;
 beforeEach(() => {
   stateDir = fs.realpathSync(tempDirs.make("openclaw-missing-index-"));
   probe.model = undefined;
+  probe.calls = 0;
 });
 const at = (...parts: string[]) => path.join(stateDir, ...parts);
 
@@ -44,7 +45,6 @@ it("indexes missing sibling agent databases without probing every pair", () => {
     at("agents", `agent-${index}`, "agent", "openclaw-agent.sqlite"),
   );
   const key = createMatcher().createIndex();
-  probe.calls = 0;
   expect(paths.map(key)).toEqual(paths);
   expect(probe.calls).toBe(0);
 });
@@ -98,11 +98,13 @@ it("maps case and Unicode aliases to the first spelling on a folding filesystem"
   for (const order of [paths, paths.toReversed()]) {
     const keys = order.map(createMatcher().createIndex());
     order.forEach((pathname, index) => {
-      const first = order.find((candidate) => foldingFilesystem({
-        directory: stateDir,
-        left: path.basename(candidate),
-        right: path.basename(pathname),
-      }));
+      const first = order.find((candidate) =>
+        foldingFilesystem({
+          directory: stateDir,
+          left: path.basename(candidate),
+          right: path.basename(pathname),
+        }),
+      );
       expect(keys[index], pathname).toBe(first);
     });
     expect(new Set(keys).size).toBe(4);
