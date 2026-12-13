@@ -352,7 +352,9 @@ for the trigger gates and the full truth table.
 An active goal can wait on purpose for an external condition instead of polling it.
 `agents.defaults.experimental.goalWait` (default `false`) arms the feature; with the
 switch off the tool is absent from the run's agent-facing surface and a stored wait
-is inert. (The static Gateway inventory `tools.catalog` is built from static core
+is inert - with one measured exception on this base: a timer armed while the switch was on
+resolves the switch at arm time, so it can still deliver once after the switch is turned off.
+(The static Gateway inventory `tools.catalog` is built from static core
 tool sections, so it still lists the `goal_wait` label and profile with the switch
 off; the switch governs whether an agent's tool surface advertises it.)
 
@@ -420,6 +422,15 @@ Reachability needs three facts to agree: the opt-in switch (unchanged from the b
 profile, exactly like `update_goal`), and admission in the sandbox default allowlist.
 With the switch off the tool is absent from the run's agent-facing surface; the static
 `tools.catalog` inventory still lists the id.
+
+### Boundary on this base (measured, not fixed here)
+
+Waking is the base's mechanism and this change does not touch it. Four independent review rounds
+measured that overlapping reads/writes around the process timer can delay or lose a wake: the
+stored wait survives, but nothing resumes the goal until the next reconciliation (an admitted
+turn or a restart). "Exactly one wake" therefore holds on the ordinary path only. Delivering
+`goal_wait` to more sessions exposes that weakness - fix the wake path before relying on waits in
+production. Evidence: `reports/2026-12-13-goal-wait-sol-review{,2,3,4,5}.md`.
 
 ## Control UI
 

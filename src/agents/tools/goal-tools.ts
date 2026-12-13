@@ -349,7 +349,7 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
           ...(result.attentionRecorded ? { attention: "wait-budget" as const } : {}),
           nextAction:
             result.code === "goal-wait-already-armed"
-              ? "Exactly one wait exists per goal, so no second wait was stored. The standing wait names itself above: a user turn, update_goal, an operator /goal pause|complete|block or /goal resume clears it (and its own wake does, once it is delivered). Call goal_wait again only after that, and only for a NEW reason with new evidence."
+              ? "Exactly one wait exists per goal, so no second wait was stored. The standing wait names itself above: a user turn, update_goal, an operator /goal pause|complete|block, /goal resume or its own wake clears it when that wake fires. Call goal_wait again only after that, and only for a NEW reason with new evidence."
               : "No wait was stored. Keep working on the goal now — do not wait, and do not retry goal_wait with the same reason.",
         });
       }
