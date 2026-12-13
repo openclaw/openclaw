@@ -12,7 +12,10 @@ import { resolveConfigPath, resolveOAuthDir, resolveStateDir } from "../config/p
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runExec } from "../process/exec.js";
 import { LEGACY_IMPLICIT_AGENT_ID } from "../routing/session-key.js";
-import { visitConfiguredOpenInboundPolicies } from "./audit-open-inbound.js";
+import {
+  loadInboundPolicyMetadata,
+  visitConfiguredOpenInboundPolicies,
+} from "./audit-open-inbound.js";
 
 type SecurityFixAction = {
   path: string;
@@ -82,6 +85,7 @@ async function applyPermissionFix(
 async function applySecurityFixConfigMutations(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
+  stateDir: string;
   channelPlugins?: ChannelPlugin[];
 }) {
   let nextCfg = params.cfg;
@@ -117,6 +121,7 @@ async function applySecurityFixConfigMutations(params: {
   const cfg = structuredClone(nextCfg ?? {});
   const groupPaths: string[] = [];
   visitConfiguredOpenInboundPolicies(cfg, {
+    ...(await loadInboundPolicyMetadata(cfg, { env: params.env, stateDir: params.stateDir })),
     onOpenGroupPolicy: (policyPath, record) => {
       record.groupPolicy = "allowlist";
       groupPaths.push(policyPath);
@@ -205,6 +210,7 @@ export async function fixSecurityFootguns(opts?: {
   if (!snap.valid) {
     errors.push(...snap.issues.map((i) => `${i.path}: ${i.message}`));
     visitConfiguredOpenInboundPolicies(snap.resolved, {
+      ...(await loadInboundPolicyMetadata(snap.resolved, { env, stateDir })),
       onOpenGroupPolicy: (policyPath) => {
         errors.push(`${policyPath}: not changed because the config is invalid`);
       },
@@ -217,6 +223,7 @@ export async function fixSecurityFootguns(opts?: {
     const fixed = await applySecurityFixConfigMutations({
       cfg: snap.config,
       env,
+      stateDir,
       channelPlugins: opts?.channelPlugins,
     });
     if (fixed.groupPaths.length > 0 || fixed.channelChanges.length > 0) {

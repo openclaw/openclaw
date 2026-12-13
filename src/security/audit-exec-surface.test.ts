@@ -243,6 +243,24 @@ describe("security audit exec surface findings", () => {
       JSON.stringify({
         id: "audit-fixture",
         channels: ["audit-fixture"],
+        channelConfigs: {
+          "audit-fixture": {
+            schema: {
+              type: "object",
+              properties: {
+                accounts: {
+                  additionalProperties: {
+                    properties: {
+                      groups: {
+                        additionalProperties: { properties: { groupPolicy: { type: "string" } } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
         contracts: { tools: ["audit_fixture_tool"] },
         configSchema: { type: "object", additionalProperties: false, properties: {} },
       }),
