@@ -251,6 +251,7 @@ const goalTarget = "dm:goal-followthrough-live-00000000";
 type GoalFlowOrder = {
   goalStatus?: "active" | "complete";
   sessionCompletedAt?: number;
+  observedGoal?: { id: string; status: "complete"; completedAt: number };
   approvalAt?: number;
   nativeApproval?: "pending" | "denied" | "unrelated";
   artifactBeforeContinue?: boolean;
@@ -443,7 +444,14 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
             __openclaw: { transport: { messageId: inbound.id } },
           },
         };
+        const read = {
+          role: "toolResult",
+          toolName: "get_goal",
+          timestamp: order.observedGoal?.completedAt,
+          details: { status: "found", goal: order.observedGoal },
+        };
         const completing = [
+          ...(order.observedGoal ? [{ message: read }] : []),
           { message: completionMessage },
           terminal(runId, receipt.finalText ?? goalDone),
         ];
@@ -542,9 +550,20 @@ describe("scenario-flow-runner", () => {
     "rejects a stale receipt when the resumed goal is $name",
     async (order) => {
       const { result } = runGoalFlow({ ...automaticGoalOrder, ...order });
-      await expect(result).rejects.toThrow(/goal lacks recorded completion|receipt predates/);
+      await expect(result).rejects.toThrow(
+        /goal lacks recorded completion|predates the final completion/,
+      );
     },
   );
+
+  it("rejects an earlier completion observed by get_goal before the write", async () => {
+    const { result } = runGoalFlow({
+      observedGoal: { id: "goal-1", status: "complete", completedAt: 1005 },
+      receipt: { at: 1020, runId: "continue-run" },
+      continueStartedAt: 1000,
+    });
+    await expect(result).rejects.toThrow(/predates the final completion/);
+  });
 
   it("rejects a recorded resume even when the first completion left no receipt", async () => {
     const { result } = runGoalFlow({
@@ -618,7 +637,8 @@ describe("scenario-flow-runner", () => {
       receipt: { at: 1020, runId: "completing-run", kind: "nested" },
     },
     {
-      name: "direct continue completion",
+      name: "direct continue completion despite a different completed goal",
+      observedGoal: { id: "goal-2", status: "complete", completedAt: 1005 },
       receipt: { at: 1020, runId: "continue-run" },
       continueStartedAt: 1000,
     },

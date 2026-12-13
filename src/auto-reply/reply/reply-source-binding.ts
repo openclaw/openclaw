@@ -17,7 +17,7 @@ import {
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import { resolveDetectedCommandTurnContext } from "../command-turn-detection.js";
-import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
+import { isActiveRunSafeCommandTurn, resolveTextCommand } from "../commands-registry.js";
 import type { TurnAdoptionLifecycle } from "../get-reply-options.types.js";
 import type { MsgContext } from "../templating.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
@@ -81,14 +81,25 @@ export async function prepareReplySourceInput(
   const prepared = { ...options };
   const sourceSessionKey = ctx.SessionKey?.trim() || ctx.CommandTargetSessionKey?.trim();
   const existing = readReplySourceInput(prepared);
-  const isControl = () =>
-    isActiveRunSafeCommandTurn({
-      commandTurn: resolveDetectedCommandTurnContext(ctx, cfg),
-      cfg,
-      provider: ctx.Provider ?? ctx.Surface,
-    });
+  const classifyControl = (): SessionControllerInput["resolvingControl"] => {
+    const commandTurn = resolveDetectedCommandTurnContext(ctx, cfg);
+    if (!commandTurn.authorized) {
+      return false;
+    }
+    if (isActiveRunSafeCommandTurn({ commandTurn, cfg, provider: ctx.Provider ?? ctx.Surface })) {
+      return "concurrent";
+    }
+    const parsed = resolveTextCommand(commandTurn.body ?? "", cfg);
+    const modelIndependent = parsed?.command.modelIndependent;
+    const args = parsed?.args ?? "";
+    return modelIndependent === "always" ||
+      (modelIndependent === "no-args" && !args) ||
+      (typeof modelIndependent === "function" && modelIndependent(args))
+      ? "serialized"
+      : false;
+  };
   if (existing) {
-    existing.resolvingControl ??= isControl();
+    existing.resolvingControl ??= classifyControl();
     const signal = existing.claim?.operation?.abortSignal ?? existing.abortSignal;
     prepared.abortSignal =
       prepared.abortSignal && prepared.abortSignal !== signal
@@ -143,7 +154,7 @@ export async function prepareReplySourceInput(
     await preparation;
     signal?.throwIfAborted();
   }
-  const resolvingControl = isControl();
+  const resolvingControl = classifyControl();
   const input = reserveSessionControllerSource(sessionKey, {
     sourceTurnId: readChannelSourceTurnId(ctx),
     protocolRunId: options?.runId,

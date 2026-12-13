@@ -220,18 +220,25 @@ function isSourceCurrent(params: TurnSource): boolean {
 }
 
 export function hasQueuedGoalTurn(
+  decision: "complete" | "continue",
   storePath: string,
   identities: Iterable<string | undefined>,
   agentId?: string,
 ): boolean {
-  return hasSessionControllerQueuedTurn(storePath, identities, agentId, (input) =>
-    commandInputs.has(input),
+  return hasSessionControllerQueuedTurn(
+    storePath,
+    identities,
+    agentId,
+    (input) =>
+      commandInputs.has(input) ||
+      (decision === "complete" && input.resolvingControl === "serialized"),
   );
 }
 
 async function hasPendingWork(params: TurnSource): Promise<boolean> {
   const queued = () =>
     hasQueuedGoalTurn(
+      "continue",
       params.storePath,
       [params.sessionKey, params.expectedSession.sessionId],
       params.base.run.agentId,

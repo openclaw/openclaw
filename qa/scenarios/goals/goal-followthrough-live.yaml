@@ -181,21 +181,23 @@ flow:
         - set: goalMessages
           value:
             expr: projectQaToolMessages(goalTranscript.events.map((event) => event.message).filter(Boolean))
-        - set: goalUpdates
+        - set: goalObservations
           value:
             expr: >-
               goalMessages.flatMap((message) => {
-                if (message.role !== "toolResult" || message.toolName !== "update_goal" || message.isError) return [];
+                if (message.role !== "toolResult" || message.isError ||
+                    (message.toolName !== "update_goal" && message.toolName !== "get_goal")) return [];
                 const result = extractQaToolPayload(message);
-                return result?.status === "updated" && result.goal?.id === goalSession.goal.id
-                  ? [{ message, status: result.goal.status }] : [];
+                const updated = message.toolName === "update_goal";
+                return result?.status === (updated ? "updated" : "found") && result.goal?.id === goalSession.goal.id
+                  ? [{ message, updated, goal: result.goal }] : [];
               })
         - assert:
-            expr: '!goalUpdates.some((update) => update.status === "active")'
+            expr: '!goalObservations.some(({ updated, goal }) => updated && goal.status === "active")'
             message: goal resumed without a resume request
         - set: completionReceipt
           value:
-            expr: goalUpdates.find((update) => update.status === "complete")?.message
+            expr: goalObservations.find(({ updated, goal }) => updated && goal.status === "complete")?.message
         - set: completionAt
           value:
             expr: >-
@@ -205,12 +207,14 @@ flow:
         - assert:
             expr: completionAt >= continueInbound.timestamp
             message: goal lacks recorded completion after continue
+        - assert:
+            expr: >-
+              goalObservations.every(({ message, goal }) =>
+                goal.status !== "complete" || completionAt <= (goal.completedAt ?? message.timestamp))
+            message: goal completion evidence predates the final completion
         - if:
             expr: completionReceipt !== undefined
             then:
-              - assert:
-                  expr: completionAt <= (extractQaToolPayload(completionReceipt).goal.completedAt ?? completionReceipt.timestamp)
-                  message: goal completion receipt predates the final completion
               - set: completionRunId
                 value:
                   expr: completionReceipt.runId ?? completionReceipt.__openclaw?.runId

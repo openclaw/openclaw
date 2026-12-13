@@ -153,7 +153,7 @@ export function hasSessionControllerQueuedTurn(
     if (input.source || isTurn?.(input)) {
       return true;
     }
-    return input.taskTurnKind ? input.taskTurnKind !== "direct" : !input.resolvingControl;
+    return !input.resolvingControl && input.taskTurnKind !== "direct";
   });
 }
 export function isCompetingSessionControllerWorkActive(

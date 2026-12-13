@@ -169,7 +169,12 @@ export function createUpdateGoalTool(options: GoalToolOptions): AnyAgentTool {
           status === "complete" &&
           options.inputProvenance?.kind === "internal_system" &&
           options.inputProvenance.sourceTool === GOAL_CONTINUATION_SOURCE_TOOL &&
-          hasQueuedGoalTurn(scope.storePath, [scope.sessionKey, options.sessionId], scope.agentId)
+          hasQueuedGoalTurn(
+            "complete",
+            scope.storePath,
+            [scope.sessionKey, options.sessionId],
+            scope.agentId,
+          )
         ) {
           throw new SessionGoalTransitionError(
             "New input is waiting. Leave the goal active for the next turn.",

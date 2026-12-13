@@ -18,6 +18,7 @@ import {
 import { createCreateGoalTool, createUpdateGoalTool } from "../agents/tools/goal-tools.js";
 import { dispatchInboundMessageWithDispatcher } from "../auto-reply/dispatch.js";
 import * as statusReplies from "../auto-reply/reply/commands-status.js";
+import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import * as goalContinuation from "../auto-reply/reply/goal-continuation.js";
 import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import * as sessionEventTarget from "../auto-reply/reply/session-event-target.js";
@@ -70,8 +71,10 @@ export function registerGoalAutomaticContinuationCases(
     ["/status", 3, "dispatch"],
     ["/goal status", 2, "dispatch"],
     ["/goal", 3, "dispatch"],
+    ["/goal edit Verify the revised checklist", 3, "dispatch"],
     ["/status", 2, "sdk"],
   ] as const)("advances past %s until turn %i via %s", async (body, finishAt, route) => {
+    const editing = body.startsWith("/goal edit ");
     const entered = createDeferred();
     const release = createDeferred();
     const select = goalContinuation.enqueueTurnSuccessor;
@@ -126,7 +129,9 @@ export function registerGoalAutomaticContinuationCases(
                   cfg: getRuntimeConfig(),
                   ctx,
                   dispatcherOptions: { deliver: async () => {} },
-                  replyResolver: holdStatus,
+                  replyResolver: editing
+                    ? (input, opts) => getReplyFromConfig(input, opts)
+                    : holdStatus,
                 }),
           );
           await awaitGateBeforeSettlement(entered.promise, status, "status did not start");
@@ -137,7 +142,7 @@ export function registerGoalAutomaticContinuationCases(
           unsubscribe();
         }
       }
-      if (turn === finishAt) {
+      if (turn === finishAt || (editing && turn === 2)) {
         await createUpdateGoalTool({
           agentSessionKey: scope().sessionKey,
           config: { session: { store: scope().storePath } },
@@ -153,6 +158,12 @@ export function registerGoalAutomaticContinuationCases(
       release.resolve();
       selection.mockRestore();
       await status;
+    }
+    if (editing) {
+      expect(loadSessionEntry(scope())?.goal?.objective).toBe("Verify the revised checklist");
+      const next = runEmbeddedAgent.mock.calls[2]?.[0];
+      expect(next?.inputProvenance?.sourceTool).toBe("session_goal_continue");
+      expect(next?.currentInboundContext?.text).toContain("Verify the revised checklist");
     }
     expect(runEmbeddedAgent).toHaveBeenCalledTimes(finishAt);
     expect(loadSessionEntry(scope())?.goal?.status).toBe("complete");
