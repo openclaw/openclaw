@@ -66,10 +66,6 @@ export type NormalizedEvent = {
       type: "call.error";
       error: string;
       retryable?: boolean | undefined;
-      /**
-       * The carrier still holds the call (for example its media stream failed after answer), so
-       * the manager hangs it up instead of leaving the caller on a silent line.
-       */
       hangup?: boolean | undefined;
     }
 );

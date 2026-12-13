@@ -237,7 +237,6 @@ describe("TelnyxProvider Media Streaming (PCMU)", () => {
   });
 
   it("reports a failed media stream as a call error the manager must hang up", () => {
-    // Telnyx keeps the answered call up without its stream; the caller would hear nothing.
     const result = parseEvent(
       "streaming.failed",
       { call_control_id: "call-control-1", failure_reason: "connection_failed" },
@@ -290,7 +289,6 @@ describe("TelnyxProvider Media Streaming (PCMU)", () => {
 describe("TelnyxProvider noise suppression", () => {
   const ACTIONS = "https://api.telnyx.com/v2/calls/call-control-1/actions";
   const STREAM_URL = "wss://example.test/voice/stream/realtime/token-xyz";
-  // Wire order of the inline stream fields; streaming_start must reuse them unchanged.
   const STREAM_FIELDS = {
     stream_url: STREAM_URL,
     stream_track: "inbound_track",
@@ -315,14 +313,12 @@ describe("TelnyxProvider noise suppression", () => {
   const ok = () => new Response(JSON.stringify({ data: {} }), { status: 200 });
   const withSuppression = (noiseSuppression: TelnyxConfig["noiseSuppression"]) =>
     new TelnyxProvider({ ...PROVIDER_CONFIG, noiseSuppression });
-  // Caller-side Krisp with its telephony model: the one thing the setting turns on.
   const SUPPRESSION_START = request("suppression_start", {
     direction: "outbound",
     noise_suppression_engine: "Krisp",
     noise_suppression_engine_config: { model: "krisp-viva-tel-v2.kef" },
   });
 
-  /** Answer every Telnyx request with a 200 unless `fail` supplies a response or error. */
   function mockTelnyxApi(fail?: (url: string) => Response | Error | undefined) {
     apiMocks.fetchWithSsrFGuard.mockImplementation(async ({ url }) => {
       const failure = fail?.(url);
@@ -333,7 +329,6 @@ describe("TelnyxProvider noise suppression", () => {
     });
   }
 
-  /** URL and raw body of every mocked Telnyx request, in call order. */
   const readRequests = () =>
     apiMocks.fetchWithSsrFGuard.mock.calls.map(([{ url, init }]) => ({
       url,
@@ -364,7 +359,6 @@ describe("TelnyxProvider noise suppression", () => {
     mockTelnyxApi();
     await withSuppression(noiseSuppression).answerCall(input);
     expect(readRequests()).toEqual(requests);
-    // Telnyx bills for suppression, so the log says which calls it ran on, and only those.
     const started = log.mock.calls.filter(([line]) =>
       String(line).includes("Noise suppression started for call call-1"),
     );
@@ -372,7 +366,6 @@ describe("TelnyxProvider noise suppression", () => {
   });
 
   it("issues the stream token once, right before the request that carries it", async () => {
-    // The token expires 30s after it is issued, so it must not age while earlier steps run.
     const order: string[] = [];
     apiMocks.fetchWithSsrFGuard.mockImplementation(async ({ url }) => {
       order.push(url.slice(ACTIONS.length + 1));
@@ -387,7 +380,6 @@ describe("TelnyxProvider noise suppression", () => {
     await withSuppression(true).answerCall(input);
     expect(order).toEqual(["answer", "suppression_start", "issue stream token", "streaming_start"]);
 
-    // Without suppression the stream rides on the answer, so that is when it is issued.
     order.length = 0;
     await new TelnyxProvider(PROVIDER_CONFIG).answerCall(input);
     expect(order).toEqual(["issue stream token", "answer"]);
@@ -460,7 +452,6 @@ describe("TelnyxProvider noise suppression", () => {
     vi.useFakeTimers();
     try {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      // The request gives up at its five second limit, as the real one does.
       apiMocks.fetchWithSsrFGuard.mockImplementation(async ({ url }) => {
         if (url.endsWith("/suppression_start")) {
           await new Promise<void>((resolve) => {
@@ -476,7 +467,6 @@ describe("TelnyxProvider noise suppression", () => {
       await expect(answered).resolves.toBeUndefined();
 
       expect(readRequests().at(-1)).toEqual(STREAMING_START);
-      // Telnyx may still have applied it, so this is not reported as a failure.
       expect(warn).toHaveBeenCalledExactlyOnceWith(
         expect.stringContaining("Noise suppression unconfirmed for call call-1"),
       );

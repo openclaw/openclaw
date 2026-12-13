@@ -558,11 +558,6 @@ export class RealtimeCallHandler {
     return { token, streamUrl };
   }
 
-  /**
-   * The carrier opened the media stream and dropped it before any call media attached. Telnyx
-   * keeps the answered call up without a stream, so the caller would sit on silence until the
-   * call limit: end the call. Twilio ends such a call itself when its stream fails.
-   */
   private endCallWithoutMedia(session: StreamSessionRequest): void {
     if (session.providerName !== "telnyx" || this.closing) {
       return;

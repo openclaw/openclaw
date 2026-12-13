@@ -1,4 +1,3 @@
-// Voice Call tests cover how a running Telnyx runtime answers inbound realtime calls.
 import crypto from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
@@ -17,8 +16,6 @@ import { createVoiceCallBaseConfig } from "./test-fixtures.js";
 
 const apiMocks = vi.hoisted(() => ({ fetchWithSsrFGuard: vi.fn<typeof fetchWithSsrFGuard>() }));
 
-// Only the outbound Telnyx HTTP edge is simulated; config parsing, the webhook server,
-// event handling, stream session issuing, and the provider all run for real.
 vi.mock("../api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api.js")>()),
   fetchWithSsrFGuard: apiMocks.fetchWithSsrFGuard,
@@ -53,7 +50,6 @@ async function startRuntime(
   });
 }
 
-/** POST a Telnyx `call.initiated` webhook for a new inbound call and return its call control ID. */
 async function deliverInboundCall(runtime: VoiceCallRuntime): Promise<string> {
   const callControlId = `v3:${crypto.randomUUID()}`;
   const response = await fetch(await runtime.webhookServer.start(), {
@@ -71,7 +67,6 @@ async function deliverInboundCall(runtime: VoiceCallRuntime): Promise<string> {
   return callControlId;
 }
 
-/** Every Telnyx command sent for the call, as its action and parsed body. */
 function readCommands(callControlId: string) {
   const prefix = `https://api.telnyx.com/v2/calls/${callControlId}/actions/`;
   return apiMocks.fetchWithSsrFGuard.mock.calls.map(([{ url, init }]) => {
@@ -121,9 +116,7 @@ describe("voice-call runtime answering inbound Telnyx realtime calls", () => {
   ] as const)("$name", async (scenario) => {
     const { noiseSuppression, reject, actions, order, suppressionBody, warning } = scenario;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    // The answer path is done once its last command goes out.
     const lastCommandSent = createDeferred<void>();
-    // Telnyx commands and stream token issuing, in the order they happened.
     const happened: string[] = [];
     apiMocks.fetchWithSsrFGuard.mockImplementation(async ({ url }) => {
       happened.push(url.slice(url.lastIndexOf("/") + 1));
@@ -151,9 +144,7 @@ describe("voice-call runtime answering inbound Telnyx realtime calls", () => {
       const commands = readCommands(callControlId);
 
       expect(commands.map((command) => command.action)).toEqual(actions);
-      // The 30s stream token is issued only when the request that carries it is next.
       expect(happened).toEqual(order);
-      // The stream fields ride on the only answer when unset, otherwise on streaming_start.
       expect(commands.at(-1)?.body).toMatchObject(STREAM_FIELDS);
       if (suppressionBody) {
         expect(commands[0]?.body).not.toHaveProperty("stream_url");

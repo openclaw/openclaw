@@ -26,15 +26,8 @@ interface TelnyxProviderOptions {
   skipVerification?: boolean;
 }
 
-// The answered caller hears nothing until the stream starts, so a stalled suppression_start
-// gives up quickly and the call streams without suppression.
 const NOISE_SUPPRESSION_START_TIMEOUT_MS = 5_000;
 
-/**
- * What `telnyx.noiseSuppression` turns on: Krisp's telephony model on the caller's audio.
- * Telnyx names directions from the call's side, so `outbound` is the audio received from the
- * caller, which is what the realtime model hears.
- */
 const NOISE_SUPPRESSION_START_FIELDS = {
   direction: "outbound",
   noise_suppression_engine: "Krisp",
@@ -92,12 +85,6 @@ export class TelnyxProvider implements VoiceCallProvider {
   private readonly options: TelnyxProviderOptions;
   private readonly api: ReturnType<typeof createCarrierApi>;
 
-  /**
-   * Build a Telnyx Call Control provider. `config` supplies the API key and connection ID
-   * (both required; throws when either is missing), the optional webhook public key, and the
-   * optional `noiseSuppression` switch that `answerCall` applies to streamed calls.
-   * `options` carries provider flags such as `skipVerification`.
-   */
   constructor(config: TelnyxConfig, options: TelnyxProviderOptions = {}) {
     assertVoiceCallProviderSetting(config.apiKey, "Telnyx API key is required");
     assertVoiceCallProviderSetting(config.connectionId, "Telnyx connection ID is required");
@@ -204,8 +191,6 @@ export class TelnyxProvider implements VoiceCallProvider {
         };
 
       case "streaming.failed":
-        // The media stream is how a streamed call hears and speaks. Telnyx keeps the answered
-        // call up without it, so the caller would sit on silence until the call limit.
         return {
           ...baseEvent,
           type: "call.error",
@@ -256,36 +241,11 @@ export class TelnyxProvider implements VoiceCallProvider {
     );
   }
 
-  /**
-   * Answer an inbound Telnyx call and attach its media stream. `input.providerCallId` is the
-   * Telnyx call control ID, `input.callId` keys the idempotent `command_id`s, and
-   * `input.issueStream` issues the optional realtime media stream's URL and auth token.
-   * Resolves once every step has succeeded or been skipped.
-   *
-   * The stream token is short-lived, so it is issued once, right before the request that
-   * carries the streaming fields, and never ages while an earlier step runs.
-   *
-   * Without a stream or with `noiseSuppression` off, this sends a single `answer` carrying any
-   * streaming fields, and an `answer` failure rejects.
-   *
-   * With both, the steps must run in this order, because Telnyx rejects `suppression_start`
-   * while media streaming is active:
-   * 1. `answer` without streaming fields. Failure hangs the call up (best effort, since Telnyx may
-   *    have answered before its response was lost) and rejects with the `answer` error.
-   * 2. `suppression_start` for caller-side Krisp, capped at 5s so the caller is not left on
-   *    silence. A rejection is logged and the call streams without suppression; a timeout is
-   *    logged as unconfirmed, since Telnyx may still have applied it, and the call streams on.
-   * 3. `streaming_start` with freshly issued streaming fields. Failure, including no stream being
-   *    issued, hangs the answered call up (a failed hangup is only logged) and rejects with the
-   *    error as `cause`.
-   */
   async answerCall(input: AnswerCallInput): Promise<void> {
     const issueStreamingFields = () => {
       const stream = input.issueStream?.();
       return buildTelnyxStreamingFields(stream?.streamUrl, stream?.streamAuthToken);
     };
-    // Telnyx rejects suppression_start while media streaming is active (422, code 90045),
-    // so a suppressed call answers without its stream and starts it after suppression.
     const suppression = this.noiseSuppression && input.issueStream !== undefined;
     try {
       await this.api.request(`/calls/${input.providerCallId}/actions/answer`, {
@@ -293,8 +253,6 @@ export class TelnyxProvider implements VoiceCallProvider {
         ...(suppression ? {} : issueStreamingFields()),
       });
     } catch (err) {
-      // This answer carries no stream; if Telnyx answered but its response was lost, the
-      // caller would sit on silence, so release the call before reporting the failure.
       if (suppression) {
         await this.hangUpAfterFailedStep(input, "answer");
       }
@@ -310,13 +268,10 @@ export class TelnyxProvider implements VoiceCallProvider {
         { command_id: `openclaw-suppression-${input.callId}`, ...NOISE_SUPPRESSION_START_FIELDS },
         { timeoutMs: NOISE_SUPPRESSION_START_TIMEOUT_MS },
       );
-      // Telnyx bills for this, so an operator can see which calls it ran on.
       console.log(
         `[telnyx] Noise suppression started for call ${input.callId} (providerCallId=${input.providerCallId})`,
       );
     } catch (err) {
-      // Fail open: streaming without suppression beats dropping the call. With no reply inside
-      // the time limit, Telnyx may still have applied it, so that is not reported as a failure.
       const timedOut = Date.now() - suppressionRequestedAt >= NOISE_SUPPRESSION_START_TIMEOUT_MS;
       const call = `call ${input.callId} (providerCallId=${input.providerCallId})`;
       console.warn(
@@ -335,14 +290,12 @@ export class TelnyxProvider implements VoiceCallProvider {
         ...streaming,
       });
     } catch (err) {
-      // The call is already answered; without media the caller would sit on silence.
       await this.hangUpAfterFailedStep(input, "streaming_start");
       const message = `call answered but Telnyx streaming_start failed; hanging up: ${formatErrorMessage(err)}`;
       throw new Error(message, { cause: err });
     }
   }
 
-  /** Hang up a call whose answer setup failed; a failed hangup is only logged. */
   private async hangUpAfterFailedStep(input: AnswerCallInput, step: string): Promise<void> {
     await this.hangupCall({
       callId: input.callId,
@@ -425,7 +378,6 @@ interface TelnyxEvent {
     transcription?: string;
     is_final?: boolean;
     confidence?: number;
-    /** Why a media stream failed, on `streaming.failed`. */
     failure_reason?: string;
     transcription_data?: {
       transcript?: string;

@@ -39,10 +39,6 @@ const TelnyxConfigSchema = z
     apiKey: z.string().min(1).optional(),
     connectionId: z.string().min(1).optional(),
     publicKey: z.string().min(1).optional(),
-    /**
-     * Clean the caller's audio on inbound realtime calls with Telnyx's Krisp telephony voice
-     * isolation, before the realtime model hears it. Telnyx bills it per minute. Off when unset.
-     */
     noiseSuppression: z.boolean().optional(),
   })
   .strict();

@@ -14,7 +14,6 @@ export async function guardedJsonApiRequest<T = unknown>(params: {
   headers: Record<string, string>;
   body?: Record<string, unknown> | URLSearchParams;
   allowNotFound?: boolean;
-  /** Overrides the default provider API timeout for latency-sensitive requests. */
   timeoutMs?: number;
   allowedHostnames: string[];
   auditContext: string;

@@ -158,10 +158,6 @@ async function playDetectedCallMessage(
   }
 }
 
-/**
- * A carrier error that left the call connected (for example a media stream that failed after
- * answer): hang it up so the caller is not left on a silent line. A failed hangup is logged.
- */
 function hangUpAfterCarrierError(
   ctx: CallManagerContext,
   call: CallRecord,
@@ -466,8 +462,6 @@ async function processEventInQueue(
       if (activeCall.direction === "inbound" && inboundProviderCallId && answerInboundCall) {
         effects.push(() => {
           const issueStreamSession = ctx.streamSessionIssuer;
-          // The stream token expires 30s after it is issued, so the provider asks for it only
-          // when it is about to send the stream fields, not before it answers.
           const issueStream =
             ctx.config.realtime?.enabled && inboundProvider?.name === "telnyx" && issueStreamSession
               ? () => {

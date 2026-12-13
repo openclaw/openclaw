@@ -80,11 +80,6 @@ function mapVoiceCallConsultTranscript(
   return transcript;
 }
 
-/**
- * Load and construct the carrier provider selected by `config.provider`, passing it that
- * carrier's config section (the whole `telnyx` block for Telnyx) and shared webhook options.
- * Resolves with the provider; throws for an unsupported provider or invalid carrier config.
- */
 async function resolveProvider(config: VoiceCallConfig): Promise<VoiceCallProvider> {
   const allowNgrokFreeTierLoopbackBypass =
     config.tunnel.provider === "ngrok" &&

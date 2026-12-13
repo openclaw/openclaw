@@ -7,7 +7,7 @@ import type {
   RealtimeVoiceSessionHarness,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
-import { WebSocket, type RawData } from "openclaw/plugin-sdk/websocket-runtime";
+import { WebSocket, WebSocketServer, type RawData } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { VoiceCallRealtimeConfig } from "../config.js";
 import type { CallManager } from "../manager.js";
@@ -433,8 +433,6 @@ describe("RealtimeCallHandler path routing", () => {
   ] as const)(
     "ends a %s call whose stream closes before media attaches: %s",
     async (providerName, ends) => {
-      // Telnyx keeps the answered call up without its stream, so the caller would sit on
-      // silence until the call limit. Twilio ends such a call itself.
       vi.spyOn(console, "warn").mockImplementation(() => {});
       const { handler, endCall, createBridge } = makeCallHarness();
       handler.setPublicUrl("https://public.example/voice/webhook");
@@ -444,20 +442,25 @@ describe("RealtimeCallHandler path routing", () => {
         direction: "inbound",
       });
       const server = await startStreamSessionServer(handler, session.streamUrl);
+      const serverSocketClosed = createDeferred<void>();
+      const handleUpgrade = WebSocketServer.prototype.handleUpgrade;
+      const upgradeSpy = vi
+        .spyOn(WebSocketServer.prototype, "handleUpgrade")
+        .mockImplementation(function (this: WebSocketServer, request, socket, head, accept) {
+          handleUpgrade.call(this, request, socket, head, (serverSocket, upgradeRequest) => {
+            accept(serverSocket, upgradeRequest);
+            serverSocket.once("close", () => serverSocketClosed.resolve());
+          });
+        });
+      onTestFinished(() => upgradeSpy.mockRestore());
 
       const ws = await connectWs(server.url);
-      const closed = waitForClose(ws);
       ws.close();
-      await closed;
+      await serverSocketClosed.promise;
 
       if (ends) {
-        await waitFor(() =>
-          expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "error" }),
-        );
+        expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "error" });
       } else {
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, 50);
-        });
         expect(endCall).not.toHaveBeenCalled();
       }
       expect(createBridge).not.toHaveBeenCalled();

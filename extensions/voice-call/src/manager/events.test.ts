@@ -469,7 +469,6 @@ describe("processEvent (functional)", () => {
     ["hangs up a call the carrier still holds", true],
     ["leaves a carrier-ended call alone", false],
   ] as const)("on a call error, %s", async (_name, hangup) => {
-    // A failed media stream leaves the answered call connected and silent until someone ends it.
     const hangupCall = vi.fn(async (_input: HangupCallInput) => {});
     const work: Promise<unknown>[] = [];
     const { ctx, call, send } = fixture(
@@ -814,7 +813,6 @@ describe("processEvent (functional inbound calls)", () => {
 
     await processEvent(ctx, inboundEvent("evt-answer-stream", "call-control-1", "+15552222222"));
 
-    // The token expires 30s after it is issued, so nothing is issued until the provider asks.
     expect(streamSessionIssuer).not.toHaveBeenCalled();
     const input = answerCall.mock.calls[0]?.[0];
     expect(input?.issueStream?.()).toEqual({
