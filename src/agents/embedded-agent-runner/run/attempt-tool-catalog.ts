@@ -66,22 +66,13 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
   const catalogRef = input.preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef;
   let pinToolListing: ((tools: AnyAgentTool[], refresh: boolean) => AnyAgentTool[]) | undefined;
   let readToolPin: (() => readonly SessionToolDefinition[] | undefined) | undefined;
-  let readUnverifiedNames: (() => readonly string[] | undefined) | undefined;
+  let readReservations: ((tools: AnyAgentTool[]) => Set<string> | undefined) | undefined;
   let legacyRefusalAliases: ReadonlySet<string> | undefined;
   const restorePinPlacement = (tools: AnyAgentTool[]) => {
     const definitions = catalogRef?.current ? readToolPin?.() : undefined;
     let names: Set<string> | undefined;
-    let aliases: Set<string> | undefined;
-    const unverified = definitions ? undefined : readUnverifiedNames?.();
-    if (unverified?.length) {
-      const oldNames = new Set(unverified);
-      for (const tool of tools) {
-        if (oldNames.has(tool.name) && getPluginToolMeta(tool)?.mcp) {
-          (aliases ??= new Set()).add(tool.name);
-        }
-      }
-    }
-    legacyRefusalAliases = unverified?.length ? aliases : undefined;
+    let aliases = definitions ? undefined : readReservations?.(tools);
+    legacyRefusalAliases = aliases;
     if (definitions) {
       names = new Set();
       let available: ReturnType<typeof indexSessionTools> | undefined;
@@ -413,11 +404,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     installToolListingPin: async (
       pin: NonNullable<typeof pinToolListing>,
       readPinnedTools?: () => readonly SessionToolDefinition[] | undefined,
-      readLegacyNames?: () => readonly string[] | undefined,
+      readLegacyNames?: typeof readReservations,
     ) => {
       pinToolListing = pin;
       readToolPin = readPinnedTools;
-      readUnverifiedNames = readLegacyNames;
+      readReservations = readLegacyNames;
       const tools = input.bundleTools.uncompactedEffectiveTools;
       const restored = restorePinPlacement(tools);
       let catalogChanged = restored.aliasesRequireRefresh;

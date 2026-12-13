@@ -40,7 +40,7 @@ import {
   prepareSessionToolSurface,
   prepareSessionPublicationToolListing,
   readSessionPinnedTools,
-  readUnverifiedSessionToolNames,
+  readSessionToolReservations,
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { retireUserRowPromptUpdates } from "../session-prompt-update.js";
@@ -302,12 +302,15 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             }),
       forkPin
         ? undefined
-        : () =>
-            readUnverifiedSessionToolNames({
-              state: sessionPromptState,
-              entries: sessionManager[sessionManagerReadTranscriptBranch](),
-              historyBoundaryCount: sessionManager.getBoundaryCount(),
-            }),
+        : (tools) =>
+            readSessionToolReservations(
+              {
+                state: sessionPromptState,
+                entries: sessionManager[sessionManagerReadTranscriptBranch](),
+                historyBoundaryCount: sessionManager.getBoundaryCount(),
+              },
+              tools,
+            ),
     );
     if (changed) {
       const prepare = systemPrompt.prepareToolPrompt;

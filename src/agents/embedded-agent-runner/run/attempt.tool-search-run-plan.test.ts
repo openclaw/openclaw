@@ -33,7 +33,7 @@ import {
   prepareSessionSystemPrompt,
   prepareSessionToolSurface,
   readSessionPinnedTools,
-  readUnverifiedSessionToolNames,
+  readSessionToolReservations,
 } from "../session-prompt-state.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
@@ -238,6 +238,8 @@ const mcpPinModes = [
   "suffix",
   "legacy",
   "legacy-direct",
+  "legacy-direct-offline",
+  "legacy-direct-policy",
   "legacy-route",
   "legacy-direct-route",
   "legacy-policy",
@@ -246,7 +248,8 @@ const mcpPinModes = [
 it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   const manager = SessionManager.inMemory();
   const legacy = mode.startsWith("legacy");
-  const rebuilt = legacy && mode !== "legacy" && mode !== "legacy-direct";
+  const rebuilt =
+    mode.endsWith("-route") || mode === "legacy-policy" || mode === "legacy-requester";
   const direct = mode.startsWith("legacy-direct");
   const calls: string[] = [];
   const buildMcp = (...rawNames: string[]) =>
@@ -307,7 +310,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
       streamFn: wrapStreamFnTrimToolCallNames(
         createTurnSequenceStream([
           ...Array.from({ length: directCalls }, (_, i) => [makeCall(alias, `direct-${i}`)]),
-          ...(direct ? [[makeCall(alias + "-2", "current")]] : []),
+          ...(direct && listed.length > 1 ? [[makeCall(alias + "-2", "current")]] : []),
           ...(mode === "suffix" || direct
             ? []
             : [[dispatch(alias)], [dispatch("mcp:weather:" + alias)]]),
@@ -378,16 +381,20 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   toolPolicy = mode === "legacy-policy" ? "changed-policy" : toolPolicy;
   requesterMcpListingKey = mode === "legacy-requester" ? "another-requester" : undefined;
   for (const [tools, originalAvailable] of [
-    ...(mode === "legacy-direct" ? [[initial, true] as const] : []),
+    ...(mode === "legacy-direct-offline" ? [[[], false] as const] : []),
+    ...(direct && !rebuilt ? [[initial, true] as const] : []),
     [both, true],
     [buildMcp("weather-probe"), false],
   ] as const) {
+    if (mode === "legacy-direct-policy" && tools === both) {
+      toolPolicy = "changed-policy";
+    }
     if (mode === "suffix" && originalAvailable) {
       continue;
     }
     await plan({
       ...options,
-      uncompactedTools: tools,
+      uncompactedTools: [...tools],
       exerciseLiveCatalog: async (catalog) => {
         if (direct) {
           expect(catalog.toolSearch.catalogRegistered).toBe(false);
@@ -396,7 +403,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
         await catalog.installToolListingPin(
           (listing) => listing,
           () => readSessionPinnedTools(pin),
-          () => readUnverifiedSessionToolNames(pin),
+          (inventory) => readSessionToolReservations(pin, inventory),
         );
         const listed = prepareSessionToolSurface({
           ...pin,
@@ -408,6 +415,9 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
           expect(listed.find((definition) => definition.name === alias)?.description).toContain(
             "saved tool name is no longer available",
           );
+        }
+        if (tools.length === 0) {
+          expect(listed.map((tool) => tool.name)).toEqual([alias]);
         }
         await assertCalls(
           listed,
