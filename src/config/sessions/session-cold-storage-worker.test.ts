@@ -74,6 +74,11 @@ function largestEventBytes(events: Fixture["original"]["events"]) {
 
 it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps a late leftover", () =>
   withFixture(async (fixture) => {
+    const benchmark = process.env.OPENCLAW_COLD_SELECTION_BENCH === "1";
+    const escaped = JSON.stringify({
+      type: "message",
+      message: { role: "user", content: "\u001b[0m" + "x".repeat(benchmark ? 128 * 1024 : 4096) },
+    });
     const lastId = "discovery-09999";
     const boundaryId = "discovery-00000";
     const header = '{"type":"session","id":"synthetic","version":3}';
@@ -87,12 +92,18 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
       const event = db.prepare(
         "INSERT INTO transcript_events(session_id,seq,event_json,event_utf8_bytes,navigation_json,created_at) VALUES(?,?,?,?,?,1)",
       );
+      expect(payloads.prepareColdTranscriptPayload(db, escaped).navigation_json).toBeNull();
       for (let index = 0; index < 10_000; index++) {
         const id = `discovery-${String(index).padStart(5, "0")}`;
         window.run(id, fixture.scope.sessionKey);
         const hash = index.toString(16).padStart(64, "0");
         cold.run(id, `${hash}.jsonl.zst`, hash);
         event.run(id, 0, header, Buffer.byteLength(header), null);
+        if (index < (benchmark ? 128 : 1)) {
+          for (let seq = 1; seq <= 4; seq++) {
+            event.run(id, seq, escaped, Buffer.byteLength(escaped), null);
+          }
+        }
       }
       const oversized = JSON.stringify({
         type: "custom",
@@ -102,7 +113,7 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
       const leftover = '{"type":"message","message":{"role":"user","content":"leftover"}}';
       event.run(
         boundaryId,
-        1,
+        5,
         leftover.padEnd(payloads.MAX_COMPRESSED_EVENT_BYTES),
         payloads.MAX_COMPRESSED_EVENT_BYTES + 1,
         null,
@@ -175,6 +186,7 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
     let passes = 0;
     do {
       decode.mockClear();
+      const start = performance.now();
       const batch = selectSessionColdBatch({
         databaseOptions: fixture.options,
         admissionIdentities: [],
@@ -186,9 +198,9 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
         cleanupCursor,
       });
       assert(batch.found);
-      expect(counts.at(-1)!.archives).toBeLessThanOrEqual(128);
-      const eventLimit = streamsFilteredPages ? counts.at(-1)!.archives + 1 : 65_536;
-      expect(counts.at(-1)!.events).toBeLessThanOrEqual(eventLimit);
+      if (benchmark && passes < 2) {
+        console.log("COLD_SELECTION", passes, performance.now() - start, counts.at(-1)!.textBytes);
+      }
       expect(decode.mock.calls.length).toBeLessThanOrEqual(65_536);
       discovered.push(...batch.value.cleanupSessionIds);
       cleanupCursor = batch.value.cleanupCursor;
@@ -200,6 +212,11 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
     expect(continuedAfterSeq).toBeGreaterThan(65_536);
     expect(continuedAfterSeq).toBeLessThan(65_537 * 2);
     expect(discovered).toEqual([boundaryId, lastId]);
+    for (const pass of counts) {
+      expect(pass.archives).toBeLessThanOrEqual(128);
+      const eventLimit = streamsFilteredPages ? pass.archives + 1 : 65_536;
+      expect(pass.events).toBeLessThanOrEqual(eventLimit);
+    }
     if (streamsFilteredPages) {
       fixtureDb.exec("DROP VIEW temp.transcript_events");
       expect(oversizedByteCountReads).toBe(0);

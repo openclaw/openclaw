@@ -245,7 +245,9 @@ function projectColdCleanupCandidate(eb: ExpressionBuilder<DB, "transcript_event
       .then(eb.lit(RETAINED_WITH_NAVIGATION))
       .when("event_json", "is", null)
       .then(eb.ref("event_zstd"))
-      .when(eb(eb.fn<number>("octet_length", ["event_json"]), "<=", MAX_COMPRESSED_EVENT_BYTES))
+      .when(eb(eb.fn<number>("octet_length", ["event_json"]), ">", MAX_COMPRESSED_EVENT_BYTES))
+      .then(null)
+      .when(eb.fn<number>("instr", ["event_json", eb.val("\\u")]), "=", 0)
       .then(eb.ref("event_json"))
       .end()
       .as("candidate"),
