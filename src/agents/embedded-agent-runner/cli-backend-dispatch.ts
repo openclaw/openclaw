@@ -295,6 +295,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       onExecutionPhase: params.onExecutionPhase,
       onToolResultTaint: transcript?.noteToolResultTaint,
       ...toolSurface,
+      toolProgressDetail: params.toolProgressDetail,
       disableCliLiveSession: true,
       cleanupCliLiveSessionOnRunEnd: true,
       runtimeFactsInTurn: true,

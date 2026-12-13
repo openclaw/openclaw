@@ -2,7 +2,7 @@ import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-
 import type { ObservedToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { stripMixedSilentReplyTokens } from "../../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
-import { projectAgentToolActivity } from "../../infra/agent-activity-events.js";
+import { projectToolActivity } from "../../infra/agent-activity-events.js";
 import {
   emitAgentEvent,
   emitAgentEventWithAssistantSourceIfCurrent,
@@ -116,18 +116,19 @@ export function createCliEventHandlers(params: {
     }
   >();
   const emitToolEvent = (
-    data: Parameters<typeof projectAgentToolActivity>[0] & {
+    data: Parameters<typeof projectToolActivity>[0] & {
       result?: unknown;
       resultContentSource?: ObservedToolResultContentSource;
       followsAssistantText?: true;
     },
     execution?: { args: unknown; requestedArgs?: unknown },
   ) => {
-    let item = projectAgentToolActivity({
-      ...data,
-      name: stripOpenClawMcpToolPrefix(data.name),
-      args: execution ? execution.args : data.args,
-    });
+    const name = stripOpenClawMcpToolPrefix(data.name);
+    const args = execution ? execution.args : data.args;
+    let item = projectToolActivity(
+      { ...data, name, args },
+      { detailMode: runParams.toolProgressDetail },
+    );
     if (execution?.args === undefined && execution?.requestedArgs !== undefined) {
       item = projectAgentActivityItem(item, { args: execution.requestedArgs });
     }
