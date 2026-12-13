@@ -82,6 +82,7 @@ export function acquireLinuxChildSubreaper() {
   }
   const spawnedChildren = new Set<number>();
   const signaledChildren = new Map<number, "SIGTERM" | "SIGKILL">();
+  const deniedChildren = new Set<number>();
   let observingChildExits = false;
   const retainSpawnedChild = (pid: number, child: Pick<ChildProcess, "pid" | "once">) => {
     if (child.pid !== pid || !Number.isSafeInteger(pid) || pid <= 0) {
@@ -95,6 +96,7 @@ export function acquireLinuxChildSubreaper() {
     child.once("exit", () => {
       spawnedChildren.delete(pid);
       signaledChildren.delete(pid);
+      deniedChildren.delete(pid);
     });
   };
   if (childPids().length > 0) {
@@ -104,6 +106,11 @@ export function acquireLinuxChildSubreaper() {
   const owner = {
     retainSpawnedChild,
     children: childPids,
+    /** Adopted children that are still present and answered EPERM to a signal. */
+    denied(): number[] {
+      const present = new Set(childPids());
+      return [...deniedChildren].filter((pid) => present.has(pid));
+    },
     drain(signal?: "SIGTERM" | "SIGKILL"): boolean {
       if (closed) {
         return true;
@@ -111,6 +118,7 @@ export function acquireLinuxChildSubreaper() {
       for (const pid of childPids()) {
         const state = inspectChildWaitState(pid);
         if (state.kind === "none") {
+          deniedChildren.delete(pid);
           continue;
         }
         const previousSignal = signaledChildren.get(pid);
@@ -126,8 +134,11 @@ export function acquireLinuxChildSubreaper() {
             // A subreaper adopts every orphaned descendant, including one that
             // changed uid (sudo, a setuid helper, a sandbox that drops
             // privileges). Signalling it answers EPERM. Like ESRCH, that is not
-            // a cleanup failure: the loop keeps waiting for the child to exit.
-            if (!hasErrnoCode(error, "ESRCH") && !hasErrnoCode(error, "EPERM")) {
+            // a cleanup failure: the loop keeps waiting for the child to exit,
+            // and denied() names it so a bounded caller can report it.
+            if (hasErrnoCode(error, "EPERM")) {
+              deniedChildren.add(pid);
+            } else if (!hasErrnoCode(error, "ESRCH")) {
               throw error;
             }
           }
@@ -135,6 +146,7 @@ export function acquireLinuxChildSubreaper() {
         }
         if (state.kind === "exited" && !spawnedChildren.has(pid) && reapChild(pid)) {
           signaledChildren.delete(pid);
+          deniedChildren.delete(pid);
         }
       }
       if (inspectChildWaitState().kind !== "none") {
@@ -151,4 +163,32 @@ export function acquireLinuxChildSubreaper() {
     } catch {}
   };
   return owner;
+}
+
+/**
+ * Drains with SIGKILL until every adopted child is gone. A child the kernel
+ * denies signals to (it changed uid) is waited for like any other, but only for
+ * `budgetMs`: when the budget is spent and every remaining child is such a
+ * child, the drain stops and names them, so the caller reports cleanup as
+ * unconfirmed instead of polling and holding its descriptors without bound.
+ */
+export async function drainWithinBudget(
+  owner: Pick<ReturnType<typeof acquireLinuxChildSubreaper>, "children" | "denied" | "drain">,
+  budgetMs: number,
+  sleep: (ms: number) => Promise<unknown> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  now: () => number = () => performance.now(),
+): Promise<{ extinct: true } | { extinct: false; denied: number[] }> {
+  const startedAt = now();
+  while (!owner.drain("SIGKILL")) {
+    const denied = owner.denied();
+    if (
+      now() - startedAt >= budgetMs &&
+      denied.length > 0 &&
+      owner.children().every((pid) => denied.includes(pid))
+    ) {
+      return { extinct: false, denied };
+    }
+    await sleep(10);
+  }
+  return { extinct: true };
 }
