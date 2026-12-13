@@ -11,7 +11,8 @@ import { isRuntimeToolAllowed, isToolAllowedByPolicies } from "../tool-policy-ma
 import {
   describeAgentHarnessToolPolicyBlock,
   isSystemAgentOnlyAllowlist,
-  preparePluginHarnessToolPolicies,
+  prepareAgentHarnessNativeToolPolicies,
+  nativeHarnessPolicyRoute,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   type ResolvedPluginHarnessToolPolicies,
 } from "./execution-environment.js";
@@ -41,19 +42,10 @@ export async function preparePluginHarnessParams<
     currentInboundContext === params.currentInboundContext
       ? params
       : { ...params, model, resolvedApiKey, currentInboundContext };
-  const policies = await preparePluginHarnessToolPolicies(
+  const policies = await prepareAgentHarnessNativeToolPolicies(
     preparedParams,
-    harness.conversationToolPolicySupport === "exact"
-      ? harness.conversationToolPolicySafeDenyTools
-      : undefined,
-    harness.conversationToolPolicyNativeTools,
-    boundModel === undefined
-      ? {
-          provider: preparedParams.model.provider,
-          model: preparedParams.modelId,
-        }
-      : boundModel,
-    boundModel,
+    harness,
+    nativeHarnessPolicyRoute(preparedParams, preparedParams.config, boundModel),
   );
   if (policies.requiresLiveToolAuthority) {
     // Native-runtime consent does not waive a separate revocable delegation grant.

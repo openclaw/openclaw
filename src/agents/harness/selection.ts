@@ -44,6 +44,7 @@ import { beginContextEngineLogicalTurn } from "./context-engine-turn-begin.js";
 import { AgentHarnessPreflightError } from "./errors.js";
 import {
   assertAgentHarnessExecutionEnvironment,
+  nativeHarnessPolicyRoute,
   isSystemAgentOnlyAllowlist,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   resolvePluginHarnessToolPolicies,
@@ -296,11 +297,7 @@ export async function runAgentHarnessAttempt(
     assertAgentHarnessExecutionEnvironment(
       harness,
       input,
-      {
-        config,
-        provider: consentModel?.provider ?? input.provider,
-        modelId: consentModel?.model ?? input.modelId,
-      },
+      nativeHarnessPolicyRoute(input, config, consentModel),
       handedOffSafeDenies,
     );
   const runPreparedAttempt = async (

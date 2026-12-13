@@ -135,6 +135,70 @@ async function prepareRememberedOwnerConsent(
   };
 }
 
+it.each([true, false])(
+  "does not derive new authority from an unbound native model (inherited=%s)",
+  async (inherited) => {
+    const { attempt, nativeStart } = await prepareRememberedOwnerConsent(inherited, {
+      mode: "full",
+    });
+    const { harness } = getRegisteredAgentHarness("codex")!;
+    await runAgentHarnessAttempt(attempt, {
+      harness,
+      auth: "native",
+      assertCurrent: async () => {},
+    });
+    expect(nativeStart).toHaveBeenCalledOnce();
+    const [handoff] = nativeStart.mock.calls[0]!;
+    expect(handoff.preparedWebSearchPolicy).toMatchObject({
+      allowed: false,
+      persistentAllowed: false,
+    });
+    expect(handoff.permissionMode).toBe(inherited ? undefined : "full");
+  },
+);
+
+it.each(["handoff", "dispatch"] as const)(
+  "checks the prepared persistent search policy at %s",
+  async (phase) => {
+    const { attempt, nativeStart } = await prepareRememberedOwnerConsent(true, { mode: "full" });
+    attempt.messageProvider = "webchat";
+    const restricted: OpenClawConfig = {
+      ...attempt.config,
+      tools: { ...attempt.config?.tools, toolsBySender: { "*": { deny: ["web_search"] } } },
+    };
+    if (phase === "handoff") {
+      attempt.config = restricted;
+      setRuntimeConfigSnapshot(restricted);
+    }
+    const original = harnessLifecycle.runAgentHarnessLifecycleAttempt;
+    using dispatch = vi
+      .spyOn(harnessLifecycle, "runAgentHarnessLifecycleAttempt")
+      .mockImplementation(async (harness, prepared, execute) => {
+        if (phase === "dispatch") {
+          expect(prepared.permissionMode).toBe("full");
+          setRuntimeConfigSnapshot(restricted);
+        }
+        return original(harness, prepared, execute);
+      });
+    const run = runAgentHarnessAttempt(attempt);
+    if (phase === "dispatch") {
+      await expect(run).rejects.toThrow("revoked before dispatch");
+      expect(nativeStart).not.toHaveBeenCalled();
+    } else {
+      await run;
+      expect(nativeStart).toHaveBeenCalledOnce();
+      const [handoff] = nativeStart.mock.calls[0]!;
+      expect(handoff.pluginHarnessToolPolicyRestricted).toBe(false);
+      expect(handoff.preparedWebSearchPolicy).toMatchObject({
+        allowed: true,
+        persistentAllowed: false,
+      });
+      expect(handoff.permissionMode).toBeUndefined();
+    }
+    expect(dispatch).toHaveBeenCalledOnce();
+  },
+);
+
 it("withholds inherited Full access on a pre-Doctor session with retired exec policy", async () => {
   const { attempt, nativeStart, storePath } = await prepareRememberedOwnerConsent(true, {
     security: "full",
@@ -292,6 +356,7 @@ it.each([
     using dispatch = vi
       .spyOn(harnessLifecycle, "runAgentHarnessLifecycleAttempt")
       .mockImplementation(async (harness, prepared, execute) => {
+        expect(prepared.permissionMode).toBe("full");
         if (missing) {
           clearRuntimeConfigSnapshot();
         } else {
@@ -301,7 +366,11 @@ it.each([
       });
 
     await expect(runAgentHarnessAttempt(attempt)).rejects.toThrow(
-      missing ? /Runtime config is not prepared/ : /workspace-only|revoked/,
+      missing
+        ? /Runtime config is not prepared/
+        : inherited
+          ? /^Native runtime consent was revoked before dispatch\./
+          : /workspace-only|revoked/,
     );
     expect(dispatch).toHaveBeenCalledOnce();
     expect(nativeStart).not.toHaveBeenCalled();

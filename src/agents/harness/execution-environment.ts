@@ -208,23 +208,42 @@ type ExecutionEnvironmentParams = PluginHarnessToolPolicyContext &
     "sessionId" | "permissionMode" | "requireWorkspaceOnly" | "execOverrides"
   >;
 
+export function nativeHarnessPolicyRoute(
+  params: NativeToolPolicyScope & { model?: { provider?: string } },
+  config: OpenClawConfig | undefined,
+  boundModel?: ModelRef | null,
+): NativeToolPolicyScope {
+  const searchProvider = params.model?.provider ?? params.provider;
+  return {
+    config,
+    agentId: params.agentId,
+    provider: boundModel?.provider ?? params.provider,
+    modelId: boundModel?.model ?? params.modelId,
+    webSearchModel:
+      boundModel === undefined && searchProvider && params.modelId
+        ? { provider: searchProvider, model: params.modelId }
+        : boundModel,
+  };
+}
+
 /** Revalidates execution policy and returns whether this run has native permission consent. */
 export async function assertAgentHarnessExecutionEnvironment(
   harness: AgentHarnessExecutionMetadata,
   params: ExecutionEnvironmentParams,
-  route: Pick<NativeToolPolicyScope, "config" | "provider" | "modelId"> = params,
+  route?: NativeToolPolicyScope,
   handedOffSafeDenies?: readonly string[],
 ): Promise<boolean> {
   if (harness.executionEnvironment !== "host-only") {
     return false;
   }
-  const { config, provider, modelId } = route;
+  const { config, provider, modelId, webSearchModel } =
+    route ?? nativeHarnessPolicyRoute(params, params.config);
   const agentId = resolveSessionAgentId({
     config,
     agentId: params.agentId,
     sessionKey: params.sessionKey,
   });
-  const scope = { config, agentId, provider, modelId };
+  const scope = { config, agentId, provider, modelId, webSearchModel };
   const source = params.sessionKey
     ? captureSessionActorStorageOwner(
         {
@@ -334,6 +353,7 @@ async function assertPreparedAgentHarnessExecutionEnvironment(
   if (
     !explicit &&
     remembered === "defaults" &&
+    scope.webSearchModel !== null &&
     eligible &&
     !Object.hasOwn(entry, "execSecurity") &&
     !Object.hasOwn(entry, "execAsk") &&
@@ -342,17 +362,7 @@ async function assertPreparedAgentHarnessExecutionEnvironment(
     !workspaceOnly &&
     exec.host !== "node"
   ) {
-    const policies = await withPreparedSessionCapabilityRead(() =>
-      resolvePluginHarnessToolPolicies(
-        params,
-        harness.conversationToolPolicySupport === "exact"
-          ? harness.conversationToolPolicySafeDenyTools
-          : undefined,
-        harness.conversationToolPolicyNativeTools,
-        runtime,
-        scope,
-      ),
-    );
+    const policies = await prepareAgentHarnessNativeToolPolicies(params, harness, scope, runtime);
     consented =
       isUnrestrictedNativeToolPolicy(policies, handedOffSafeDenies) &&
       (await canInheritUnrestrictedHostExec(
@@ -457,6 +467,8 @@ function isUnrestrictedNativeToolPolicy(
 ): boolean {
   const safe = new Set(policies.safeDeniedToolNames);
   return (
+    policies.webSearchPolicy?.allowed !== false &&
+    policies.webSearchPolicy?.persistentAllowed !== false &&
     !policies.toolPolicyRestricted &&
     policies.safeDeniedToolNames.every((tool) => handedOffSafeDenies.includes(tool)) &&
     ![
@@ -481,6 +493,8 @@ export function resolvePluginHarnessPolicyToolsAllow(
 export async function prepareAgentHarnessNativeToolPolicies(
   params: PluginHarnessToolPolicyContext,
   harness: AgentHarnessExecutionMetadata,
+  scope: NativeToolPolicyScope = params,
+  sandbox?: ReturnType<typeof resolveSandboxRuntimeStatus>,
 ): Promise<ResolvedPluginHarnessToolPolicies> {
   return preparePluginHarnessToolPolicies(
     params,
@@ -488,6 +502,9 @@ export async function prepareAgentHarnessNativeToolPolicies(
       ? harness.conversationToolPolicySafeDenyTools
       : undefined,
     harness.conversationToolPolicyNativeTools,
+    scope.webSearchModel,
+    scope,
+    sandbox,
   );
 }
 
@@ -517,7 +534,8 @@ export async function preparePluginHarnessToolPolicies(
   safeDenyToolNames?: readonly string[],
   nativeToolNames?: readonly string[],
   webSearchModel?: ModelRef | null,
-  boundModel?: ModelRef | null,
+  scope: NativeToolPolicyScope = params,
+  preparedSandbox?: ReturnType<typeof resolveSandboxRuntimeStatus>,
 ): Promise<ResolvedPluginHarnessToolPolicies> {
   const consume = (sandbox: ReturnType<typeof resolveSandboxRuntimeStatus>) => {
     const requesterFacts = new Map<string, SessionCapabilitySnapshot>();
@@ -529,18 +547,12 @@ export async function preparePluginHarnessToolPolicies(
           safeDenyToolNames,
           nativeToolNames,
           sandbox,
-          boundModel
-            ? {
-                config: params.config,
-                agentId: params.agentId,
-                provider: boundModel.provider,
-                modelId: boundModel.model,
-              }
-            : params,
+          scope,
         );
         const webSearchPolicy = webSearchModel
           ? resolveWebSearchToolPolicy({
               ...params,
+              config: scope.config,
               modelProvider: webSearchModel.provider,
               modelId: webSearchModel.model,
               preparedRequesterPolicy: policies.requesterPolicy,
@@ -575,9 +587,12 @@ export async function preparePluginHarnessToolPolicies(
       },
     );
   };
+  if (preparedSandbox) {
+    return consume(preparedSandbox);
+  }
   const runtimeParams = {
-    cfg: params.config,
-    agentId: params.agentId,
+    cfg: scope.config,
+    agentId: scope.agentId,
     sessionKey: params.sessionKey ?? (params.agentId ? undefined : params.sandboxSessionKey),
     classificationSessionKey: params.sandboxSessionKey ?? params.sessionKey,
     classificationAgentId: params.sandboxAgentId,
@@ -614,7 +629,7 @@ export function resolvePluginHarnessDenyAllToolPolicyPrompt(
 type NativeToolPolicyScope = Pick<
   PluginHarnessToolPolicyContext,
   "config" | "agentId" | "provider" | "modelId"
->;
+> & { webSearchModel?: ModelRef | null };
 
 export function resolvePluginHarnessToolPolicies(
   params: PluginHarnessToolPolicyContext,
