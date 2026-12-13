@@ -197,6 +197,7 @@ function addJob(tools: CreatorTransportTools, name: string, overrides: Record<st
 }
 
 it("edits the requester’s personal automations from any conversation without borrowing its owner", async () => {
+  fixture.context.resolveGatewayContext = () => fixture.context;
   const alice = ensureProfileForEmail("automation-alice@example.test").id;
   const bob = ensureProfileForEmail("automation-bob@example.test").id;
   const first = { sessionKey: "agent:main:dashboard:first", sessionId: "first" };
