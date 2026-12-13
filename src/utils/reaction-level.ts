@@ -1,13 +1,11 @@
 import { isStringOption } from "./string-readers.js";
 
-// Channel adapters supply defaults; this helper owns the common flag expansion.
 export type ReactionLevel = "off" | "ack" | "minimal" | "extensive";
 
 export type ResolvedReactionLevel = {
   level: ReactionLevel;
   ackEnabled: boolean;
   agentReactionsEnabled: boolean;
-  /** Guidance level for agent reactions (minimal = sparse, extensive = liberal). */
   agentReactionGuidance?: "minimal" | "extensive";
 };
 

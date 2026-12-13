@@ -9,6 +9,8 @@ export {
   readPositiveIntegerParam,
   readToolStringParam as readStringParam,
 } from "../agents/tools/common.js";
+export { captureMemoryReadSource } from "../../packages/memory-host-sdk/src/host/read-source.js";
+export { memoryRecallResult } from "../agents/tools/tool-results.js";
 export type { AnyAgentTool } from "../agents/tools/common.js";
 export { resolveCronStyleNow } from "../agents/current-time.js";
 export { resolveConfiguredAgentId, resolveDefaultAgentId } from "../agents/agent-scope.js";
@@ -38,6 +40,7 @@ export type {
 } from "../plugins/memory-state.js";
 export {
   listMemoryArtifactProvenance,
+  normalizeMemoryArtifactRelativePath,
   readMemoryArtifactProvenance,
   recordCuratedMemoryArtifactRewrite,
 } from "../memory/memory-artifact-provenance.js";

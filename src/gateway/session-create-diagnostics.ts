@@ -42,9 +42,7 @@ export function startSessionCreateDiagnostics() {
       const fields = { elapsedMs: snapshot.totalMs, phaseDurationsMs };
       try {
         sessionLog.warn("slow session create", fields);
-      } catch {
-        // Diagnostic sinks cannot replace creation's response or original error.
-      }
+      } catch {}
     },
   };
 }

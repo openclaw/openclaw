@@ -14,7 +14,6 @@ it("preserves the focused transcript query when Escape cancels IME composition",
       onTranscriptSearchChange={vi.fn()}
       onTranscriptSearch={onSearch}
       onClearTranscriptSearch={vi.fn()}
-      onNavigateToChat={vi.fn()}
     />
   ));
   try {

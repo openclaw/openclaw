@@ -15,12 +15,8 @@ if (!/^\d+$/u.test(timeoutSeconds) || Number(timeoutSeconds) < 1) {
   throw new Error(`invalid timeout seconds: ${timeoutSeconds}`);
 }
 
-const agentRuntimePath = path.join(
-  path.resolve(packageRoot),
-  "dist",
-  "plugin-sdk",
-  "agent-runtime.js",
-);
+const sdkDir = path.resolve(packageRoot, "dist", "plugin-sdk");
+const agentRuntimePath = path.join(sdkDir, "agent-runtime.js");
 const startedAt = Date.now();
 const markPhase = (phase) => {
   const resources = new Map();
@@ -40,6 +36,9 @@ const markPhase = (phase) => {
 process.once("beforeExit", () => markPhase("followthrough:before-exit"));
 markPhase("followthrough:import-start");
 const { agentCommandFromIngress } = await import(pathToFileURL(agentRuntimePath).href);
+const { resolveStorePath, upsertSessionEntry } = await import(
+  pathToFileURL(path.join(sdkDir, "session-store-runtime.js")).href
+);
 markPhase("followthrough:import-complete");
 if (typeof agentCommandFromIngress !== "function") {
   throw new Error(
@@ -54,10 +53,19 @@ const quietRuntime = {
     throw new Error(`agent runtime exited with code ${code}`);
   },
 };
+// Message discovery uses the session's stored route, not the WebChat flags on this turn.
+const sessionKey = `agent:main:${sessionId}`;
+await upsertSessionEntry({
+  agentId: "main",
+  storePath: resolveStorePath(undefined, { agentId: "main" }),
+  sessionKey,
+  entry: { sessionId, updatedAt: Date.now(), delivery: { kind: "internal" } },
+});
 markPhase("followthrough:turn-start");
 const result = await agentCommandFromIngress(
   {
     agentId: "main",
+    sessionKey,
     sessionId,
     message: prompt,
     model: modelRef,

@@ -29,13 +29,7 @@ export async function buildGatewayRuntimeHints(
   }
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
-  const fileLog = await (async () => {
-    try {
-      return (await getResolvedLoggerSettings()).file;
-    } catch {
-      return null;
-    }
-  })();
+  const fileLog = (await getResolvedLoggerSettings()).file;
   const fileLogHints = fileLog ? [`File logs: ${fileLog}`] : [];
   const systemdDetail = runtime.inspectionFailure?.detail ?? runtime.detail;
   if (platform === "linux" && isSystemdUnavailableDetail(systemdDetail)) {
@@ -64,8 +58,6 @@ export async function buildGatewayRuntimeHints(
   const disabledTask = platform === "win32" && runtime.state === "Disabled";
   if (missingGuiSession || disabledTask || runtime.status === "stopped") {
     if (!missingGuiSession && platform === "linux" && isSystemdStartLimitHit(runtime)) {
-      // start-limit-hit means systemd gave up restarting after repeated crashes;
-      // a plain "exited immediately" hint would hide that recovery needs a restart.
       hints.push(
         "systemd stopped restarting the gateway after repeated crashes.",
         `Recover with: ${formatCliCommand("openclaw gateway restart", env)}, then inspect logs if it keeps crashing.`,

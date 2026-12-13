@@ -4,6 +4,18 @@ import { useLazyEnglishTest } from "./lazy-english.test-support.ts";
 
 const loadI18n = useLazyEnglishTest();
 
+it("loads config draft recovery wording with the editor, not at startup", async () => {
+  const { manager } = await loadI18n();
+  const key = "configView.rawDraftUnverified";
+  expect(manager.t(key)).toBe(key);
+
+  await import("../lib/config/config-draft-model.ts");
+
+  expect(manager.t(key)).toBe(
+    "Cannot verify the raw draft against the saved configuration; reload and retry.",
+  );
+});
+
 it("loads inspector-only context copy with the panel while keeping the breakdown readable", async () => {
   const { en, manager } = await loadI18n({
     common: { health: "Gesundheit" },
@@ -12,8 +24,11 @@ it("loads inspector-only context copy with the panel while keeping the breakdown
   const details = en.chat.sessionDetails;
   await manager.setLocale("de");
 
+  expect(manager.t("chat.sessionDetails.environment")).toBe("chat.sessionDetails.environment");
+
   await import("../pages/chat/components/chat-context-breakdown.tsx");
 
+  expect(manager.t("chat.sessionDetails.environment")).toBe("Environment");
   expect(manager.t("chat.sessionDetails.context")).toBe("Kontext");
   expect(manager.t("chat.sessionDetails.contextMessages")).toBe("Messages & other");
   expect(manager.t("chat.sessionDetails.contextFiles")).toBe("Workspace files");
@@ -42,7 +57,6 @@ it("loads inspector-only context copy with the panel while keeping the breakdown
     contextClientTools: "Client tools",
     contextAvailableOnDemand: "Tools loaded on use",
     contextDeferredEstimate: "Schema sizes, not current usage.",
-    contextFree: "Free space",
     contextUnavailable: "No matching context report. Send a message to capture one.",
     contextReserve: "{tokens} tokens reserved outside this budget",
     contextFreeShort: "{tokens} free",
@@ -108,6 +122,29 @@ it.each([false, true])(
   },
 );
 
+it("loads dictation and Talk relay errors only with their owners", async () => {
+  const { en, manager } = await loadI18n({});
+  const { registerChatComposerEnglish } = await import("./locales/en-chat-composer.ts");
+  registerChatComposerEnglish();
+  await manager.setLocale("de");
+  const composer = en.chat.composer;
+  const dictationKey = "chat.composer.dictationAudioUnsupported";
+  const relayKey = "chat.composer.realtimeTalkMissingTurnIdentity";
+  expect(manager.t(dictationKey)).toBe(dictationKey);
+  expect(manager.t(relayKey)).toBe(relayKey);
+
+  await import("../pages/chat/composer-dictation-session.ts");
+  expect(manager.t(dictationKey)).toBe("Dictation can’t use the Gateway’s audio format.");
+  expect(manager.t(relayKey)).toBe(relayKey);
+
+  await import("../pages/chat/talk/gateway-relay.ts");
+  registerChatComposerEnglish();
+  expect(manager.t(dictationKey)).toBe("Dictation can’t use the Gateway’s audio format.");
+  expect(manager.t(relayKey)).toBe("Realtime output is missing its turn identity.");
+  expect(manager.t("chat.composer.dictationInterruptedRecovery")).toBe("Text kept in your draft.");
+  expect(en.chat.composer).toBe(composer);
+});
+
 it("loads picker auth copy without loading Settings and preserves later Settings copy", async () => {
   const { manager } = await loadI18n({
     channels: { hub: { setUp: "Einrichten" } },
@@ -118,7 +155,7 @@ it("loads picker auth copy without loading Settings and preserves later Settings
 
   expect(manager.t("modelProviders.status.apiKey")).toBe("API-Schlüssel");
   expect(manager.t("channels.hub.setUp")).toBe("Einrichten");
-  expect(manager.t("modelProviders.title")).toBe("modelProviders.title");
+  expect(manager.t("modelProviders.noMatches")).toBe("modelProviders.noMatches");
   await manager.setLocale("en");
   expect(manager.t("modelProviders.status.apiKey")).toBe("API key");
   expect(manager.t("channels.hub.setUp")).toBe("Set up");
@@ -127,7 +164,7 @@ it("loads picker auth copy without loading Settings and preserves later Settings
   registerSettingsEnglish();
   const { registerModelProviderAuthEnglish } = await import("./locales/en-model-provider-auth.ts");
   registerModelProviderAuthEnglish();
-  expect(manager.t("modelProviders.title")).toBe("Configured providers");
+  expect(manager.t("modelProviders.noMatches")).toBe("No providers match your search.");
   expect(manager.t("modelProviders.status.ok")).toBe("Signed in");
 });
 
@@ -142,7 +179,16 @@ it.each([false, true])(
     const { registerChatSessionEnglish } = await import("./locales/en-chat-session.ts");
     const { registerChatSessionOptionalEnglish } =
       await import("./locales/en-chat-session-optional.ts");
+    registerChatSessionEnglish();
     await manager.setLocale("de");
+    expect(manager.t("chat.sessionDetails.title")).toBe("Details");
+    expect(manager.t("chat.sessionDetails.environment")).toBe("chat.sessionDetails.environment");
+    expect(manager.t("chat.sessionDetails.automationUpdateError")).toBe(
+      "chat.sessionDetails.automationUpdateError",
+    );
+    expect(manager.t("chat.sessionDetails.automationOffline")).toBe(
+      "chat.sessionDetails.automationOffline",
+    );
     const registrars = [registerChatDetailsEnglish, registerChatSessionOptionalEnglish];
     const ordered = optionalFirst ? registrars.toReversed() : registrars;
     registerEnglishCatalog(ordered[0]!);
@@ -151,6 +197,12 @@ it.each([false, true])(
     registerChatDetailsEnglish();
     registerChatSessionEnglish();
 
+    expect(manager.t("chat.sessionDetails.automationUpdateError")).toBe(
+      "Couldn’t load the latest automation list.",
+    );
+    expect(manager.t("chat.sessionDetails.automationOffline")).toBe(
+      "You’re disconnected from the Gateway. Any automations shown are from an earlier connection.",
+    );
     expect(manager.t("chat.sessionDetails.contextProject")).toBe("Project");
     expect(manager.t("chat.sessionDetails.contextFreeShort", { tokens: "1k" })).toBe("1k free");
     expect(manager.t("chat.sessionDetails.contextSearch", { category: "Skills" })).toBe(
@@ -248,6 +300,16 @@ it.each([
     "Continue in terminal",
     () => import("../pages/chat/components/continue-in-terminal-dialog.tsx"),
   ],
+  [
+    "chat.sessionHeader.continueInTerminal.disconnected",
+    "Reconnect to continue in a terminal.",
+    () => import("../pages/chat/components/chat-header-session-menu-content.tsx"),
+  ],
+  [
+    "chat.sessionHeader.versionsEmptyTitle",
+    "No earlier versions yet.",
+    () => import("../pages/chat/components/chat-session-versions-mobile.tsx"),
+  ],
 ] as const)("loads cold owner copy only with its consumer: %s", async (key, copy, load) => {
   const { en, manager } = await loadI18n({ common: { health: "Gesundheit" } });
   const { registerEnglishCatalog } = await import("../lib/reactive/i18n.ts");
@@ -262,7 +324,10 @@ it.each([
   await load();
 
   expect(manager.t(key)).toBe(copy);
-  if (key.startsWith("chat.sessionSharing.") || key.startsWith("chat.sessionSuggestions.")) {
+  if (key.startsWith("chat.sessionHeader.continueInTerminal.disconnected")) {
+    // The header menu also owns its sharing submenu.
+    expect(manager.t("chat.sessionSharing.copyPublicLink")).toBe("Copy public link");
+  } else if (key.startsWith("chat.sessionSharing.") || key.startsWith("chat.sessionSuggestions.")) {
     expect(manager.t("chat.sessionDetails.contextProject")).toBe(
       "chat.sessionDetails.contextProject",
     );
@@ -281,92 +346,6 @@ it.each([
   expect(en.chat.subagentsPanel).toBe(subagents);
   expect(en.chat.sessionHeader.continueInTerminal).toBe(terminal);
 });
-
-it.each([false, true])(
-  "preserves sharing, subagent, and terminal catalogs when leaves load first=%s",
-  async (leavesFirst) => {
-    const { en, manager } = await loadI18n({
-      chat: {
-        sessionSharing: { visibility: "Sichtbarkeit" },
-        subagentsPanel: { empty: "Keine Subagents.", nativeStatus: { running: "Läuft" } },
-        sessionHeader: { continueInTerminal: { authNote: "Ohne Zugangsdaten." } },
-      },
-    });
-    const { registerEnglishCatalog } = await import("../lib/reactive/i18n.ts");
-    const { registerChatSessionEnglish } = await import("./locales/en-chat-session.ts");
-    const { registerChatSessionOptionalEnglish } =
-      await import("./locales/en-chat-session-optional.ts");
-    const { registerChatSessionSharingEnglish } =
-      await import("./locales/en-chat-session-sharing.ts");
-    await manager.setLocale("de");
-    const registrars = [
-      registerChatSessionEnglish,
-      registerChatSessionOptionalEnglish,
-      registerChatSessionSharingEnglish,
-    ];
-    const ordered = leavesFirst ? registrars.toReversed() : registrars;
-    registerEnglishCatalog(ordered[0]!);
-    const sharing = en.chat.sessionSharing;
-    const panel = en.chat.subagentsPanel;
-    const header = en.chat.sessionHeader;
-    const terminal = header.continueInTerminal;
-    for (const register of ordered.slice(1)) {
-      registerEnglishCatalog(register);
-    }
-    registerChatSessionEnglish();
-
-    expect(manager.t("chat.sessionSharing.copyPublicLink")).toBe("Copy public link");
-    expect(manager.t("chat.sessionSharing.publicIndicator")).toBe("Public");
-    expect(manager.t("chat.sessionSharing.visibility")).toBe("Sichtbarkeit");
-    expect(manager.t("chat.sessionHeader.continueInTerminal.title")).toBe("Continue in terminal");
-    expect(manager.t("chat.sessionHeader.continueInTerminal.action")).toBe("Continue in terminal…");
-    expect(manager.t("chat.sessionHeader.continueInTerminal.authNote")).toBe("Ohne Zugangsdaten.");
-    expect(manager.t("chat.subagentsPanel.nativeTitle")).toBe("Live subagents");
-    expect(manager.t("chat.subagentsPanel.empty")).toBe("Keine Subagents.");
-    expect(manager.t("chat.subagentsPanel.nativeStatus.running")).toBe("Läuft");
-    expect(manager.t("chat.subagentsPanel.stop", { name: "Build" })).toBe("Stop Build");
-    expect(manager.getLocale()).toBe("de");
-    expect(en.chat.subagentsPanel).toBe(panel);
-    expect(en.chat.sessionSharing).toBe(sharing);
-    expect(en.chat.sessionHeader).toBe(header);
-    expect(en.chat.sessionHeader.continueInTerminal).toBe(terminal);
-    const status = panel.nativeStatus;
-    const filters = panel.desktopFilter;
-    registerChatSessionOptionalEnglish();
-    expect(en.chat.subagentsPanel.nativeStatus).toBe(status);
-    expect(en.chat.subagentsPanel.desktopFilter).toBe(filters);
-  },
-);
-
-it.each([false, true])(
-  "merges conflict notice copy without replacing transcript copy (optional first=%s)",
-  async (optionalFirst) => {
-    const { en, manager } = await loadI18n({
-      chat: { workspaceConflict: { summary: "Lokale Versionen beibehalten." } },
-    });
-    const { registerEnglishCatalog } = await import("../lib/reactive/i18n.ts");
-    const { registerChatSessionEnglish } = await import("./locales/en-chat-session.ts");
-    const { registerChatSessionOptionalEnglish } =
-      await import("./locales/en-chat-session-optional.ts");
-    await manager.setLocale("de");
-    const registrars = [registerChatSessionEnglish, registerChatSessionOptionalEnglish];
-    const ordered = optionalFirst ? registrars.toReversed() : registrars;
-    registerEnglishCatalog(ordered[0]!);
-    const namespace = en.chat.workspaceConflict;
-    registerEnglishCatalog(ordered[1]!);
-    registerChatSessionEnglish();
-
-    expect(manager.t("chat.workspaceConflict.summary")).toBe("Lokale Versionen beibehalten.");
-    expect(manager.t("chat.workspaceConflict.showCommands")).toBe("Show commands");
-    expect(manager.t("chat.workspaceConflict.eventTitleOne")).toBe(
-      "Cloud result applied with 1 conflict",
-    );
-    expect(manager.t("chat.workspaceConflict.stagedResult")).toBe("Staged cloud result");
-    expect(manager.t("chat.workspaceConflict.morePaths", { count: "2" })).toBe("+2 more paths");
-    expect(manager.getLocale()).toBe("de");
-    expect(en.chat.workspaceConflict).toBe(namespace);
-  },
-);
 
 it.each([false, true])(
   "merges creator copy in either registration order (creator first=%s)",
@@ -388,7 +367,7 @@ it.each([false, true])(
     registerTemplateCreatorEnglish();
     expect(manager.t("templatesDraft.title")).toBe("Create template");
     expect(manager.t("templatesDraft.sendFailed")).toBe(
-      "Couldn’t start template creation. Try again.",
+      "OpenClaw created a private draft but couldn’t confirm the request to start creating the Template. Select Retry to request a new draft.",
     );
     expect(manager.t("templatesDraft.reviewTitle")).toBe("Vorlage prüfen");
     expect(manager.t("agentsHome.pinnedAgents")).toBe("Angeheftete Agenten");
@@ -474,33 +453,6 @@ it("loads workspace actions with the session menu before session management", as
   expect(manager.t("sessionsView.groupDefaultsTitle")).toBe("sessionsView.groupDefaultsTitle");
 });
 
-it.each([false, true])(
-  "keeps menu and management copy after both load (menu first=%s)",
-  async (menuFirst) => {
-    const { en, manager } = await loadI18n({ sessionsView: { snooze: "Schlummern" } });
-    const { registerEnglishCatalog } = await import("../lib/reactive/i18n.ts");
-    const { registerSessionMenuEnglish } = await import("./locales/en-session-menu.ts");
-    const { registerSessionOrganizationEnglish } =
-      await import("./locales/en-session-organization.ts");
-    const namespace = en.sessionsView;
-    await manager.setLocale("de");
-    const registrars = [registerSessionOrganizationEnglish, registerSessionMenuEnglish];
-    for (const register of menuFirst ? registrars.toReversed() : registrars) {
-      registerEnglishCatalog(register);
-    }
-
-    expect(manager.t("sessionsView.snooze")).toBe("Schlummern");
-    expect(manager.t("sessionsView.searchGroups")).toBe("Search groups");
-    expect(manager.t("sessionsView.communication.send")).toBe("Send messages");
-    expect(manager.t("sessionsView.searchPlaceholder")).toBe("Search sessions…");
-    expect(manager.t("sessionsView.groupDefaultsTitle", { group: "Build" })).toBe(
-      "New session defaults for “Build”",
-    );
-    expect(manager.getLocale()).toBe("de");
-    expect(en.sessionsView).toBe(namespace);
-  },
-);
-
 it("keeps a cold roster metadata failure readable before its view catalog loads", async () => {
   const { en, manager } = await loadI18n();
   const agentsHome = en.agentsHome;
@@ -538,28 +490,6 @@ it("keeps a cold roster metadata failure readable before its view catalog loads"
   }
 });
 
-it("loads Details copy through its lazy view while preserving the active locale and namespace", async () => {
-  const { en, manager } = await loadI18n({
-    common: { health: "Gesundheit" },
-    chat: { sessionDetails: { context: "Kontext" } },
-  });
-  const details = en.chat.sessionDetails;
-  const { registerEnglishCatalog } = await import("../lib/reactive/i18n.ts");
-  const { registerChatSessionEnglish } = await import("./locales/en-chat-session.ts");
-  registerEnglishCatalog(registerChatSessionEnglish);
-  await manager.setLocale("de");
-  expect(manager.t("chat.sessionDetails.title")).toBe("Details");
-  expect(manager.t("chat.sessionDetails.environment")).toBe("chat.sessionDetails.environment");
-
-  await import("../pages/chat/components/chat-context-breakdown.tsx");
-
-  expect(manager.t("chat.sessionDetails.environment")).toBe("Environment");
-  expect(manager.t("chat.sessionDetails.context")).toBe("Kontext");
-  expect(manager.t("common.health")).toBe("Gesundheit");
-  expect(manager.getLocale()).toBe("de");
-  expect(en.chat.sessionDetails).toBe(details);
-});
-
 it("loads optional English copy at each view boundary while keeping shared labels eager", async () => {
   const { en, manager } = await loadI18n();
   const about = en.aboutPage;
@@ -588,7 +518,7 @@ it("loads optional English copy at each view boundary while keeping shared label
 
 it("loads optional chat copy with its view while keeping admission errors synchronous", async () => {
   const { en, manager } = await loadI18n({
-    chat: { composer: { menu: { back: "Zurück" } } },
+    chat: { composer: { menu: { tools: "Werkzeuge" } } },
   });
   const permissions = en.chat.permissions;
   const workspaceFiles = en.chat.workspaceFiles;
@@ -620,7 +550,7 @@ it("loads optional chat copy with its view while keeping admission errors synchr
   expect(manager.t("chat.composer.menu.toolAccess.noTools")).toBe(
     "No tools available for this MCP server.",
   );
-  expect(manager.t("chat.composer.menu.back")).toBe("Zurück");
+  expect(manager.t("chat.composer.menu.tools")).toBe("Werkzeuge");
   expect(manager.getLocale()).toBe("de");
   expect(en.chat.permissions).toBe(permissions);
   expect(en.chat.workspaceFiles).toBe(workspaceFiles);

@@ -170,9 +170,6 @@ describe("chat pane header state", () => {
 
       const pending = runPaneHeaderAction(pane, { kind: "delete" }, session);
       await waitForConfirmDialogActions();
-      // Mirrors a reconnect landing while the header's own confirm dialog is
-      // open: the chat header builds this scope independently of
-      // SessionDataController, so it needs its own signal retired here too.
       pane.applyGatewaySnapshot({
         ...pane.context.gateway.snapshot,
         phase: "reconnecting",
@@ -181,11 +178,7 @@ describe("chat pane header state", () => {
       await pending;
 
       expect(deleteOne).not.toHaveBeenCalled();
-      // The stale dialog must dismiss itself, not merely stop sending its request.
       expect(document.body.querySelector("openclaw-modal-dialog")).toBeNull();
-      // The abort resolves the dialog to `false`, same as a user cancel, so the
-      // operator needs a distinct, visible outcome or their lost intent reads
-      // as a click that simply did nothing.
       expect(showToast).toHaveBeenCalledWith({
         severity: "error",
         message: t("sessionsView.deleteSessionStale", { session: "Current session" }),
@@ -203,9 +196,9 @@ describe("chat pane header state", () => {
       const patch = vi.fn(async () => ({}));
       const session = { ...workspaceSession };
       const result = { ...sessionsResult([session]), path: "sessions.json" };
-      const groupsPut = vi.fn(() => catalogWrite.promise);
+      const groupsCreate = vi.fn(() => catalogWrite.promise);
       const sessions = createSessionCapabilityFixture({
-        groupsPut,
+        groupsCreate,
         patch,
         state: { error: null, groups: [], result },
       });
@@ -214,7 +207,7 @@ describe("chat pane header state", () => {
       const pending = runPaneHeaderAction(pane, { kind: "new-group" }, session);
       await waitForInputDialog();
       await submitInputDialog("Projects");
-      await vi.waitFor(() => expect(groupsPut).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(groupsCreate).toHaveBeenCalledOnce());
 
       result.sessions = [];
       catalogWrite.resolve("completed");
@@ -336,7 +329,6 @@ describe("chat pane header state", () => {
       { signal: expect.any(AbortSignal) },
     );
 
-    // The agent-workspace root keeps honoring the agent's workspaceGit flag.
     request.mockClear();
     const plain = sessionRow("agent:main:plain2");
     await pane.loadHeaderMenuData(plain, "/plain/agent-workspace", false);
@@ -356,8 +348,6 @@ describe("chat pane header state", () => {
     });
     await pane.loadHeaderMenuData(worktreeRow, "/src/agent-workspace", true);
 
-    // New Chat resets the same key in place and detaches the worktree; the
-    // branch probe must target the agent workspace, not the stale checkout.
     const resetRow = sessionRow("agent:main:reused");
     await pane.loadHeaderMenuData(resetRow, "/src/agent-workspace", true);
     expect(request).toHaveBeenLastCalledWith(
@@ -792,7 +782,11 @@ describe("chat pane session creation lifecycle", () => {
     const client = createGatewayBrowserClientFixture({ request });
     const { pane, state } = createTestChatPane({ client });
     const sessions = pane.context.sessions;
-    vi.spyOn(sessions, "create").mockImplementation(() => created.promise);
+    const createRequested = createDeferred();
+    vi.spyOn(sessions, "create").mockImplementation(() => {
+      createRequested.resolve();
+      return created.promise;
+    });
     state.sessionKey = "agent:main:dashboard:incognito-expired";
     state.chatMessage = "Unsent private draft";
     state.chatAttachments = [
@@ -815,11 +809,10 @@ describe("chat pane session creation lifecycle", () => {
 
     const pending = pane.createSession();
     await expect(pane.createSession()).resolves.toBe(false);
-    await vi.waitFor(() =>
-      expect(sessions.create).toHaveBeenCalledExactlyOnceWith(
-        { agentId: "main", incognito: true },
-        { signal: expect.any(AbortSignal) },
-      ),
+    await createRequested.promise;
+    expect(sessions.create).toHaveBeenCalledExactlyOnceWith(
+      { agentId: "main", incognito: true },
+      { signal: expect.any(AbortSignal) },
     );
     const nextKey = "agent:main:dashboard:incognito-fresh";
     created.resolve(nextKey);

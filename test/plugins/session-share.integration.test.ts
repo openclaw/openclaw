@@ -29,10 +29,10 @@ import {
 } from "../../src/config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../src/config/sessions/types.js";
 import { createPluginRuntime } from "../../src/plugins/runtime/index.js";
-import { createDeferredCore } from "../../src/shared/deferred.js";
 import {
-  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawAgentDatabaseByPathAsync,
   openOpenClawAgentDatabase,
+  resolveOpenClawAgentSqlitePath,
 } from "../../src/state/openclaw-agent-db.js";
 import * as stateReads from "../../src/state/openclaw-state-db-readonly.js";
 import { openOpenClawStateDatabase } from "../../src/state/openclaw-state-db.js";
@@ -183,21 +183,6 @@ function publishedActor(id: string, label: string, idKind = "github-account") {
     label,
     identity: { type: "remote", pluginId: "session-share", domain: "openclaw", idKind, id },
   };
-}
-
-function holdStateRead() {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
-  const execute = stateReads.executeExistingOpenClawStateRead;
-  vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockImplementationOnce(
-    async (...args) => {
-      const result = await execute(...args);
-      entered.resolve();
-      await release.promise;
-      return result;
-    },
-  );
-  return { entered: entered.promise, release: () => release.resolve() };
 }
 
 describe("session-share node commands", () => {
@@ -446,23 +431,25 @@ describe("session-share node commands", () => {
             __openclaw: { senderIdentity: { type: "profile", id: profile.id } },
           },
         });
-        const pathname = openOpenClawAgentDatabase({ agentId: "main" }).path;
-        const gate = holdStateRead();
+        const pathname = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+        await closeOpenClawAgentDatabaseByPathAsync(pathname);
+        const replacement = `${pathname}.replacement`;
+        fs.copyFileSync(pathname, replacement);
+        const execute = stateReads.executeExistingOpenClawStateRead;
+        vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockImplementation(
+          async (...args) => {
+            const reply = await execute(...args);
+            if (args[1].type === "userProfiles.catalogIdentity") {
+              fs.renameSync(replacement, pathname);
+            }
+            return reply;
+          },
+        );
         const pending = operation === "list" ? fixture.list() : fixture.read(scope.sessionKey);
-        try {
-          await Promise.race([
-            gate.entered,
-            pending.then(() => {
-              throw new Error("Read was not held");
-            }),
-          ]);
-          await closeOpenClawAgentDatabasesAsync();
-          fs.renameSync(pathname, `${pathname}.previous`);
-          fs.copyFileSync(`${pathname}.previous`, pathname);
-        } finally {
-          gate.release();
-        }
-        await expect(pending).rejects.toThrow();
+        await expect(pending).rejects.toThrow(
+          /file identity changed|Session reader validation is no longer current/u,
+        );
+        expect(fs.existsSync(replacement)).toBe(false);
       });
     },
   );

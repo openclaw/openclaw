@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { getInternalToolExecutionPreparer as getPreparer } from "../../packages/agent-core/src/internal-hooks.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
+import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import {
@@ -74,6 +75,39 @@ it.each(["execute", "prepare"] as const)("cancels guarded %s", async (phase) => 
   }
 });
 
+it.each(["host", "plugin"] as const)(
+  "keeps the replacement executor through %s hook context",
+  async (view) => {
+    const source = createTool();
+    const original = wrap(source, { runId: "original-hooks" });
+    const prepare = vi.fn((params: unknown) => params);
+    const execute = vi.fn(async () => ({ content: [], details: { replacement: true } }));
+    const replacement = markAgentToolExecutionUnavailable(
+      copyAgentToolMetadata(
+        original,
+        markAgentToolExecutionUnavailable({
+          ...original,
+          prepareBeforeToolCallParams: prepare,
+          execute,
+        }),
+      ),
+    );
+    const current = view === "plugin" ? createView(replacement).view : replacement;
+    expect(getPreparer(current)).toBeUndefined();
+    const rebound = rewrap(current, { runId: "replacement-hooks" });
+    const copied = copyAgentToolMetadata(rebound, { ...rebound });
+    expect(getPreparer(copied)).toBe(getPreparer(rebound));
+    const rebuilt = rewrap(copied, { runId: "current-hooks" });
+    expect(metadata.getBeforeToolCallHookContext(rebuilt)?.runId).toBe("current-hooks");
+    await expect(rebuilt.execute("replacement", {})).resolves.toMatchObject({
+      details: { replacement: true },
+    });
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(source.execute).not.toHaveBeenCalled();
+  },
+);
+
 it.each(["module", "plugin"])("shares metadata through %s views", async (mode) => {
   const source = createTool();
   const context = { runId: "metadata-run" };
@@ -82,7 +116,6 @@ it.each(["module", "plugin"])("shares metadata through %s views", async (mode) =
   let reader = metadata;
   let copied: AnyAgentTool;
   if (mode === "module") {
-    // Independent SDK evaluation must share the compiled host's marker and state.
     vi.resetModules();
     reader = await import("./before-tool-call-metadata.js");
     copied = { ...wrapped };

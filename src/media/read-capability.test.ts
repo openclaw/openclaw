@@ -50,31 +50,37 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
     expect(resolveAgentScopedHostOutboundMediaAccess(params).openFile).toBeTypeOf("function");
   });
 
-  it.each([false, true])("reads from the selected workspace (explicit=%s)", async (explicit) => {
+  it("reads from the selected workspace", async () => {
     const base = tempDirs.make("media-workspace-selection-");
-    const provided = path.join(base, "provided");
-    const override = path.join(base, "override");
-    for (const directory of [provided, override]) {
+    const selected = path.join(base, "selected");
+    const sibling = path.join(base, "sibling");
+    for (const directory of [selected, sibling]) {
       await fs.mkdir(directory);
       await fs.writeFile(path.join(directory, "report.txt"), path.basename(directory));
     }
-    const result = resolveAgentScopedOutboundMediaAccess({
-      cfg: {},
-      mediaAccess: { workspaceDir: provided },
-      ...(explicit ? { workspaceDir: override } : {}),
-    });
-    expect(result.workspaceDir).toBe(explicit ? override : provided);
+    const result = resolveAgentScopedOutboundMediaAccess({ cfg: {}, workspaceDir: selected });
+    expect(result.workspaceDir).toBe(selected);
     const bytes = await readOutboundMediaFile(result.readFile!, "report.txt", { maxBytes: 1024 });
-    expect(bytes.toString()).toBe(explicit ? "override" : "provided");
+    expect(bytes.toString()).toBe("selected");
     await expect(
-      readOutboundMediaFile(
-        result.readFile!,
-        path.join(explicit ? provided : override, "report.txt"),
-        {
-          maxBytes: 1024,
-        },
-      ),
+      readOutboundMediaFile(result.readFile!, path.join(sibling, "report.txt"), {
+        maxBytes: 1024,
+      }),
     ).rejects.toThrow(/not under an allowed directory/i);
+  });
+
+  it("sends with a supplied access as decided, without adding the workspace back", () => {
+    const workspaceDir = "/tmp/openclaw-home/workspace-main";
+    const decided = { localRoots: ["/tmp/openclaw-home/managed"], workspaceDir };
+    const result = resolveAgentScopedOutboundMediaAccess({
+      cfg: { tools: { allow: ["read"] } },
+      sessionKey: "agent:main:main",
+      mediaAccess: decided,
+      mediaSources: [`${workspaceDir}/plans.txt`],
+    });
+    expect(result.readFile).toBeUndefined();
+    expect(result.localRoots).toContain("/tmp/openclaw-home/managed");
+    expect(result.localRoots).not.toContain(workspaceDir);
   });
 
   it("carries the configured hostname deny list into plugin media downloads", async () => {
@@ -147,6 +153,28 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
       // Production call sites set messageProvider: undefined when sessionKey is present;
       // resolveGroupToolPolicy derives channel from the session key instead.
       requesterSenderId: "attacker",
+    });
+
+    expect(result.readFile).toBeUndefined();
+    expect(result.localRoots).not.toContain("/Users/peter/Pictures");
+  });
+
+  it("applies the requester's group policy in a session whose key names no group", () => {
+    const cfg: OpenClawConfig = {
+      tools: { allow: ["read"] },
+      channels: { requestchat: { groups: { ops: { tools: { deny: ["read"] } } } } },
+    };
+    const result = resolveAgentScopedOutboundMediaAccess({
+      cfg,
+      sessionKey: "agent:main:main",
+      mediaSources: ["/Users/peter/Pictures/photo.png"],
+      requesterOrigin: {
+        sessionKey: "agent:main:main",
+        messageProvider: "requestchat",
+        chatType: "group",
+        groupId: "ops",
+        senderId: "member",
+      },
     });
 
     expect(result.readFile).toBeUndefined();

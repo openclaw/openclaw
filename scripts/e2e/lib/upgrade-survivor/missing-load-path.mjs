@@ -96,7 +96,12 @@ if (stage === "seed") {
   if (stage === "post-update") {
     const raw = fs.readFileSync(path.join(artifactRoot, "update.json"), "utf8");
     const update = JSON.parse(raw.slice(raw.indexOf("{")));
-    const lifecycle = assertCompletedUpdate(update);
+    let completion = update;
+    if (update.phase === "activating" && update.status === "running") {
+      completion = readJson(path.join(artifactRoot, "update.json.settled"));
+      assert.equal(completion.runId, update.runId, "Activation settled a different update");
+    }
+    const lifecycle = assertCompletedUpdate(completion);
     const warnings = lifecycle
       ? update.origin?.releaseAdmission?.warnings
       : update.postUpdate?.plugins?.warnings;

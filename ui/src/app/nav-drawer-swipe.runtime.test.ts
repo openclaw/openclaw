@@ -6,6 +6,7 @@ const previousLayers = document.openClawModalLayers;
 let owner: NavDrawerSwipeOwner | undefined;
 let host: HTMLElement | undefined;
 afterEach(() => {
+  vi.restoreAllMocks();
   owner?.disconnect();
   host?.remove();
   document.openClawModalLayers = previousLayers;
@@ -19,14 +20,21 @@ it.each([
   { modal: "none", startX: 32 },
   { modal: "none", startX: 33 },
   { modal: "none", startX: 160 },
+  { modal: "none", startX: 56, android: true, target: "p", opens: true },
+  { modal: "none", startX: 56, android: true, target: "canvas", opens: false },
+  { modal: "none", startX: 81, android: true, target: "p", opens: false },
 ])(
   "opens only from the left edge when navigation is available ($modal, x=$startX)",
-  ({ modal, startX }) => {
+  ({ modal, startX, android, target = "video", opens }) => {
+    if (android) {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Android 14)");
+    }
     document.openClawModalLayers = new Set();
     const element = document.createElement("div");
     host = element;
     element.innerHTML =
-      '<div class="content"><video></video></div><nav class="shell-nav"></nav><div class="shell-nav-backdrop"></div>';
+      `<div class="content"><div class="chat-thread"><${target}></${target}></div></div>` +
+      '<nav class="shell-nav"></nav><div class="shell-nav-backdrop"></div>';
     document.body.append(element);
     const open = vi.fn();
     owner = new NavDrawerSwipeOwner(
@@ -50,7 +58,7 @@ it.each([
         touches: { value: type === "touchend" ? [] : points },
         changedTouches: { value: points },
       });
-      element.querySelector("video")!.dispatchEvent(event);
+      element.querySelector(target)!.dispatchEvent(event);
       return event;
     };
     if (modal === "before") {
@@ -62,7 +70,7 @@ it.each([
     }
     const move = touch("touchmove", startX + 100);
     touch("touchend", startX + 100);
-    const shouldOpen = modal === "none" && startX <= 32;
+    const shouldOpen = opens ?? (modal === "none" && startX <= 32);
     expect(move.defaultPrevented).toBe(shouldOpen);
     expect(open).toHaveBeenCalledTimes(shouldOpen ? 1 : 0);
   },

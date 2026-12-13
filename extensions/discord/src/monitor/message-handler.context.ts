@@ -1,5 +1,4 @@
 import {
-  buildChannelInboundEventContext,
   createCommandTurnContext,
   formatInboundEnvelope,
   formatInboundMediaUnavailableText,
@@ -33,10 +32,7 @@ import {
   buildDiscordInboundAccessContext,
   createDiscordSupplementalContextAccessChecker,
 } from "./inbound-context.js";
-import {
-  resolveDiscordMessageStickers,
-  resolveDiscordReferencedReplyMessageId,
-} from "./message-forwarded.js";
+import { resolveDiscordReferencedReplyMessageId } from "./message-forwarded.js";
 import {
   createDiscordHistorySenderProvenance,
   filterDiscordHistoryEntriesForContext,
@@ -46,9 +42,9 @@ import {
 import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
 import { recoverDiscordChannelHistory } from "./message-handler.recent-history.js";
 import { removeDiscordReplayHistoryEntry } from "./message-handler.retry.js";
-import { formatDiscordMediaText, resolveReferencedReplyMediaList } from "./message-media.js";
+import { resolveReferencedReplyMediaList } from "./message-media.js";
 import type { DiscordMediaInfo } from "./message-media.js";
-import { resolveDiscordMessageText } from "./message-text.js";
+import { formatDiscordMessageHistoryText, resolveDiscordMessageText } from "./message-text.js";
 import { buildDirectLabel, buildGuildLabel, resolveReplyContext } from "./reply-context.js";
 import { buildDiscordRoutePeer } from "./route-resolution.js";
 import { resolveDiscordAutoThreadReplyPlan, resolveDiscordThreadStarter } from "./threading.js";
@@ -94,6 +90,8 @@ export async function buildDiscordMessageProcessContext(params: {
     isDirectMessage,
     isGroupDm,
     baseText,
+    commandSource,
+    commandBody,
     preflightAudioTranscript,
     threadChannel,
     threadParentId,
@@ -203,10 +201,6 @@ export async function buildDiscordMessageProcessContext(params: {
   const isHistoryCurrent = () => !abortSignal?.aborted && ctx.isPolicyCurrent?.() !== false;
   const channelHistory = createChannelHistoryWindow({ historyMap: guildHistories });
   let visibleChannelHistory: DiscordHistoryEntry[] | undefined;
-  // Failed downloads (CDN error, SSRF block, size cap, timeout) produce
-  // path-less facts that core drops from the media projection. Record the
-  // outcome in the body like sibling channels so the turn never silently
-  // ignores an attachment the user sent.
   const unavailableMediaCount = mediaList.filter((media) => !media.path).length;
   const appendMediaUnavailableNotice = (body: string | undefined) =>
     unavailableMediaCount > 0
@@ -216,8 +210,6 @@ export async function buildDiscordMessageProcessContext(params: {
         })
       : body;
   const bodyWithMediaNotice = appendMediaUnavailableNotice(text) ?? text;
-  // Keep prepared message content separate from command provenance; machine
-  // transcriptions are always labeled untrusted for the model.
   const agentFacingBody =
     preflightAudioTranscript !== undefined
       ? formatAudioTranscriptForAgent(preflightAudioTranscript)
@@ -342,7 +334,9 @@ export async function buildDiscordMessageProcessContext(params: {
   const preflightAudioIndex =
     preflightAudioTranscript === undefined
       ? -1
-      : mediaList.findIndex((media) => media.contentType?.startsWith("audio/"));
+      : mediaList.findIndex(
+          (media) => media.kind === "audio" || media.contentType?.startsWith("audio/"),
+        );
   const threadKeys = resolveThreadSessionKeys({
     baseSessionKey,
     threadId: threadChannel ? messageChannelId : undefined,
@@ -352,6 +346,12 @@ export async function buildDiscordMessageProcessContext(params: {
   if (!isHistoryCurrent()) {
     return null;
   }
+  const batchMessageIds =
+    ctx.sourceMessageIds && ctx.sourceMessageIds.length > 1 ? [...ctx.sourceMessageIds] : undefined;
+  const replyThreading = resolveBatchedReplyThreadingPolicy(
+    replyToMode,
+    batchMessageIds !== undefined,
+  );
   const replyPlan = await resolveDiscordAutoThreadReplyPlan({
     client,
     message,
@@ -364,7 +364,7 @@ export async function buildDiscordMessageProcessContext(params: {
     channelDescription: channelInfo?.topic,
     baseText: baseText ?? "",
     combinedBody,
-    replyToMode,
+    replyToMode: replyThreading?.implicitCurrentMessage === "deny" ? "off" : replyToMode,
     agentId: route.agentId,
     channel: route.channel,
     cfg,
@@ -414,7 +414,6 @@ export async function buildDiscordMessageProcessContext(params: {
           sessionKey: effectiveSessionKey,
         });
 
-  // Auto-threading owns the dispatch session, so bind admission only after that session is final.
   const channelIngress = await resolveChannelIngress(
     {
       agentId: route.agentId,
@@ -432,9 +431,7 @@ export async function buildDiscordMessageProcessContext(params: {
     return null;
   }
 
-  const batchMessageIds =
-    ctx.sourceMessageIds && ctx.sourceMessageIds.length > 1 ? [...ctx.sourceMessageIds] : undefined;
-  const ctxPayload = await (ctx.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = await ctx.buildContext({
     channelIngress,
     channel: "discord",
     resolveSupplementalMedia: true,
@@ -451,7 +448,6 @@ export async function buildDiscordMessageProcessContext(params: {
       tag: sender.tag,
       roles: memberRoleIds,
       displayLabel: senderLabel,
-      // PluralKit replaces bot authors with human identity; mark only genuine non-PluralKit bots.
       isBot: author.bot && !sender.isPluralKit ? true : undefined,
     },
     conversation: {
@@ -488,15 +484,12 @@ export async function buildDiscordMessageProcessContext(params: {
     message: {
       inboundEventKind: ctx.inboundEventKind,
       body: combinedBody,
-      // RawBody/CommandBody keep only the typed text so machine-generated
-      // transcripts never enter command classification (telegram/whatsapp parity).
       rawBody: baseText,
-      // BodyForAgent wins over Body for the model's text, so the notice has to
-      // ride the agent-facing source too.
       bodyForAgent: appendMediaUnavailableNotice(agentFacingBody),
-      commandBody: baseText,
+      commandBody,
       inboundHistory,
     },
+    channelContext: { chat: { commandSource, commandInvocationText: baseText } },
     sessionTranscript: {
       historyLimit: shouldIncludeChannelHistory ? historyLimit : 0,
       historyKind: isGuildMessage ? "recent" : "pending",
@@ -516,7 +509,7 @@ export async function buildDiscordMessageProcessContext(params: {
     },
     commandTurn: createCommandTurnContext(hasControlCommand ? "text" : "message", {
       authorized: commandAuthorized,
-      body: baseText,
+      body: commandBody,
     }),
     media: await toInboundMediaFactsWithMetadata(mediaList, {
       transcribed: (_media, index) => index === preflightAudioIndex,
@@ -560,10 +553,7 @@ export async function buildDiscordMessageProcessContext(params: {
       MessageSids: batchMessageIds,
       MessageSidFirst: batchMessageIds?.[0],
       MessageSidLast: batchMessageIds?.at(-1),
-      ReplyThreading: resolveBatchedReplyThreadingPolicy(
-        replyToMode,
-        batchMessageIds !== undefined,
-      ),
+      ReplyThreading: autoThreadContext ? { implicitCurrentMessage: "deny" } : replyThreading,
       GroupThread: ctx.groupThread,
       ...(preflightAudioTranscript !== undefined ? { Transcript: preflightAudioTranscript } : {}),
       GroupSubject: isDirectMessage ? undefined : groupChannel,
@@ -578,11 +568,7 @@ export async function buildDiscordMessageProcessContext(params: {
   }
   const persistedSessionKey = ctxPayload.SessionKey ?? route.sessionKey;
   if (ctx.inboundEventKind === "room_event" && shouldIncludeChannelHistory) {
-    const nativeMediaText = formatDiscordMediaText({
-      attachments: message.attachments,
-      stickers: resolveDiscordMessageStickers(message),
-    });
-    const historyText = [text, nativeMediaText].filter(Boolean).join("\n");
+    const historyText = formatDiscordMessageHistoryText(message, text);
     await channelHistory.recordWithMedia({
       historyKey: messageChannelId,
       limit: historyLimit,
@@ -597,7 +583,10 @@ export async function buildDiscordMessageProcessContext(params: {
           memberRoleIds,
         }),
       },
-      media: toHistoryMediaEntries(mediaList, { messageId: message.id }),
+      media: toHistoryMediaEntries(
+        mediaList.filter((media) => media.messageId == null || media.messageId === message.id),
+        { messageId: message.id },
+      ),
       messageId: message.id,
     });
   }

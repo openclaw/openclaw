@@ -1,4 +1,3 @@
-/** Resolves the effective reply route from current context and persisted session route. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType, type ChatType } from "../../channels/chat-type.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
@@ -17,10 +16,8 @@ import {
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
 import type { FinalizedMsgContext } from "../templating.js";
 
-/** Persisted session fields used as route fallback/inheritance. */
 type EffectiveReplyRouteEntry = Pick<SessionEntry, "delivery" | "chatType">;
 
-/** Effective channel target selected for source reply delivery. */
 export type EffectiveReplyRoute = {
   channel?: string;
   to?: string;
@@ -30,7 +27,6 @@ export type EffectiveReplyRoute = {
   inheritedExternalRoute?: boolean;
 };
 
-/** Normalizes an external target without collapsing provider-owned topic suffixes. */
 export function normalizeEffectiveReplyTarget(
   raw: string | undefined,
   channel: string | null | undefined,
@@ -38,8 +34,6 @@ export function normalizeEffectiveReplyTarget(
 ): string | undefined {
   let target = normalizeOptionalString(raw);
   if (target && channel && threadId != null) {
-    // The channel owns whether a separate thread is part of its conversation ID.
-    // Use the same identity for stored-context matching and group policy lookup.
     target =
       getLoadedChannelPluginForRead(channel)?.threading?.resolveCurrentChannelId?.({
         to: target,
@@ -80,9 +74,7 @@ function resolveTrustedInheritedThreadId(
   return undefined;
 }
 
-/** Resolves current, inherited, or persisted reply route for a session turn. */
 export function resolveEffectiveReplyRoute(params: {
-  /** Current finalized context fields used for reply route resolution. */
   ctx: Pick<
     FinalizedMsgContext,
     | "Provider"

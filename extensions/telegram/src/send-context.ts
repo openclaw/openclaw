@@ -118,7 +118,6 @@ function createTelegramHttpLogger(cfg: OpenClawConfig) {
 }
 
 function closeCachedTelegramClientOptions(entry: CachedTelegramClientOptions): void {
-  // Cache churn beyond 64 account/network configurations may interrupt a send.
   void entry.transport.close().catch((err: unknown) => {
     diagLogger.warn(
       `telegram client options cache transport close failed: ${redactSensitiveText(
@@ -252,11 +251,6 @@ export function isTelegramMessageDeleteNoopError(err: unknown): boolean {
   return MESSAGE_DELETE_NOOP_RE.test(formatErrorMessage(err));
 }
 
-// Only absence proves the requested end state; the other no-op refusals leave the message visible.
-export function isTelegramMessageAlreadyDeletedError(err: unknown): boolean {
-  return /message to delete not found/i.test(formatErrorMessage(err));
-}
-
 export type TelegramApiContext = {
   cfg: OpenClawConfig;
   account: ResolvedTelegramAccount;
@@ -285,7 +279,6 @@ export async function withTelegramApiContext<T>(
   try {
     ownerAgentId = resolveTelegramAccountOwnerAgentId({ cfg, accountId: account.accountId });
   } catch (error) {
-    // Ownership is local preflight, before a Bot API operation.
     throw new PlatformMessageNotDispatchedError(formatErrorMessage(error), {
       cause: error,
       retryable: false,
@@ -306,8 +299,6 @@ export async function withTelegramApiContext<T>(
     const bot = new Bot(token, { client: clientOptions });
     bot.api.config.use(telegramUploadTimeoutTransformer);
     if (opts.signal || opts.assertPlatformSendAuthorized) {
-      // grammY wraps later transformers around earlier ones. Check authority
-      // after the account queue drains, immediately before its HTTP client runs.
       bot.api.config.use((prev, method, payload, signal) => {
         opts.signal?.throwIfAborted();
         opts.assertPlatformSendAuthorized?.();
@@ -336,7 +327,6 @@ export async function withTelegramApiContext<T>(
         opts.assertPlatformSendAuthorized?.();
       }
     : undefined;
-  // A caller-supplied API has no authority transformer; flood waits re-check here.
   return await runAuthorizedTelegramRequest(assertCurrent, () => operation(context));
 }
 
@@ -351,7 +341,6 @@ export function createTelegramRequestWithDiag(params: {
   retry?: RetryConfig;
   verbose?: boolean;
   shouldRetry?: (err: unknown) => boolean;
-  /** When true, the shouldRetry predicate is used exclusively without the TELEGRAM_RETRY_RE fallback. */
   strictShouldRetry?: boolean;
   useApiErrorLogging?: boolean;
 }): TelegramRequestWithDiag {

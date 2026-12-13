@@ -21,6 +21,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.paths.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
+import { readTrial, resolvePrefix } from "../../update/store.js";
 import { acpSessionRowMatchesEntry, buildAcpDatabaseSessionKey } from "./session-meta-keys.js";
 import { legacyAcpSessionKeyCandidates } from "./session-meta-migration-keys.js";
 import { resolveSessionStorePathForAcp } from "./session-meta-store.js";
@@ -46,6 +47,7 @@ export async function assertAcpSessionKeysMigratedForStartup(
   if (!result) {
     return;
   }
+  const trialPhase = (await readTrial(resolvePrefix(env)))?.phase;
   const candidateAgentIds = [...new Set([...listAgentIds(cfg), ...admittedAgentIds])];
   const admittedPath = admittedDatabase
     ? resolveOpenClawAgentSqlitePath(admittedDatabase)
@@ -69,7 +71,8 @@ export async function assertAcpSessionKeysMigratedForStartup(
       return false;
     }
     return admittedPath === undefined
-      ? !refusedPaths.some((refusedPath) => matchesPath(pathname, refusedPath))
+      ? !refusedPaths.some((refusedPath) => matchesPath(pathname, refusedPath)) &&
+          (trialPhase === "trial" || !readAgentDatabaseAdmissionRefusal(agentId, { env }))
       : matchesPath(pathname, admittedPath);
   };
   for (const row of result.rows) {

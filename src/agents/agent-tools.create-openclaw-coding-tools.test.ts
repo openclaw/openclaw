@@ -954,7 +954,6 @@ describe("createOpenClawCodingTools", () => {
     await provenance(workspaceDir, "memory/2026-07-29.md").toBeUndefined();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("createOpenClawCodingTools read behavior", () => {
   fsHelpers.registerSandboxReadTests(fileFixture, sandboxReadFixture, createHostSandboxFsBridge);

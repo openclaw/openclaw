@@ -23,6 +23,10 @@ export type RealtimeVoiceAgentControlProviderResult = {
 /** Stable provider-facing tool name for active-run voice control. */
 export const REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME = "openclaw_agent_control";
 
+/** Shown when a runtime accepted steered input but did not confirm it reached the transcript. */
+export const AGENT_INPUT_UNCONFIRMED_MESSAGE =
+  "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.";
+
 export const REALTIME_VOICE_AGENT_CONTROL_TOOL: RealtimeVoiceTool = {
   type: "function",
   name: REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME,

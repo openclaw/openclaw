@@ -16,13 +16,13 @@ import {
 } from "../cli/update-cli/update-command-database-receipts.js";
 import { runDoctorConfigPreflight } from "../commands/doctor-config-preflight.js";
 import { resolveDoctorUpdateAdmission } from "../commands/doctor-maintenance-admission.js";
+import { captureFreshDoctorMigrationTables } from "../commands/doctor-migration-backup.js";
 import { repairAuthProfileMigration } from "../commands/doctor/auth-profile-repair.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
 import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { openClawStateDatabaseCache } from "../state/openclaw-state-db-cache.js";
 import { repairDoctorStateSchemaAsync } from "../state/openclaw-state-db-doctor-repair.js";
-import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -47,6 +47,7 @@ import { storageProcessTestEntrypoints } from "./storage-process-runtime.test-su
 import {
   runUpdateStateInspectionWorker,
   parseUpdateStateInspectionWorker,
+  readUpdateSqliteDatabaseGenerationPairIsolated,
 } from "./update-candidate-state.inspection.js";
 import { readUpdateDatabaseGenerationsIsolated } from "./update-candidate-state.js";
 import { readUpdateStateDatabaseSizes } from "./update-candidate-state.sizes.js";
@@ -183,7 +184,6 @@ it.each([
     expect(fs.statSync(`${pathname}-wal`).size).toBe(0);
     expect(fs.readFileSync(`${pathname}-shm`).readUInt32LE(8)).not.toBe(0);
   }
-  // SQLite only removes the zero-write WAL index when a writable handle closes.
   const reader =
     transition === "last writable reader closes" ? new DatabaseSync(pathname) : undefined;
   reader?.prepare("SELECT * FROM retained").all();
@@ -386,7 +386,6 @@ it.each(["credential write", "WAL index rebuild"])(
       "credentials.sqlite",
       "INSERT INTO retained VALUES (7);",
     );
-    // A status reader outlives the parent's last ledger commit, so capture binds live WAL evidence.
     const reader = new DatabaseSync(pathname, { readOnly: true });
     reader.prepare("SELECT value FROM retained").all();
     const writer = new DatabaseSync(pathname);
@@ -398,7 +397,6 @@ it.each(["credential write", "WAL index rebuild"])(
       using credentials = new DatabaseSync(pathname);
       credentials.exec("INSERT INTO retained VALUES (9); PRAGMA wal_checkpoint(TRUNCATE);");
     }
-    // The next native open after the readers leave rebuilds the index without a commit.
     const rebuilt = new DatabaseSync(pathname, { readOnly: true });
     rebuilt.prepare("SELECT value FROM retained").all();
     rebuilt.close();
@@ -446,7 +444,6 @@ it.each(["credential write", "WAL index rebuild"])(
   },
 );
 
-// Published v2026.9.34's unversioned wire format, independent of the current digest owner.
 function legacyGeneration(file: string): string {
   const fingerprint = (pathname: string) => {
     const stat = fs.statSync(pathname, { bigint: true });
@@ -478,10 +475,91 @@ function legacyGeneration(file: string): string {
     .digest("hex");
 }
 
+it.each([
+  { format: "physical", companion: "none" },
+  { format: "committed", companion: "none" },
+  { format: "committed", companion: "created" },
+  { format: "committed", companion: "changed" },
+] as const)(
+  "migrates beside a retained ledger reader without unsafe rollback: %j",
+  async ({ format, companion }) => {
+    const env = {
+      ...process.env,
+      OPENCLAW_STATE_DIR: fs.realpathSync(directories.make("legacy-ledger-")),
+    };
+    const shared = resolveOpenClawStateSqlitePath(env);
+    const companionPath = path.join(env.OPENCLAW_STATE_DIR, "credentials.sqlite");
+    fs.mkdirSync(path.dirname(shared), { recursive: true });
+    using parent = new DatabaseSync(shared);
+    parent.exec(
+      "PRAGMA journal_mode=WAL; CREATE TABLE retained(value); INSERT INTO retained VALUES (7)",
+    );
+    const paths = companion === "none" ? [shared] : [shared, companionPath];
+    const observations = await readUpdateSqliteDatabaseGenerationPairIsolated(paths, { env });
+    const generations = observations[format];
+    const { receipt } = await runWithDoctorMigrationBackup(captureFreshDoctorMigrationTables, () =>
+      withCapture(env, generations, async () => {
+        using writer = new DatabaseSync(shared);
+        using credentials = companion === "none" ? undefined : new DatabaseSync(companionPath);
+        if (credentials && companion === "changed") {
+          credentials.exec("CREATE TABLE copied(value); INSERT INTO copied VALUES (99)");
+        }
+        const runMigration = () =>
+          runUpdateSqliteMigrationAsync(
+            writer,
+            shared,
+            () =>
+              sqliteTransactions.runSqliteImmediateTransactionSync(writer, () => {
+                const backup = getDoctorMigrationBackup(writer, {
+                  path: shared,
+                  env,
+                  tables: ["retained"],
+                });
+                expect(backup && fs.existsSync(backup.backupPath)).toBe(true);
+                writer.exec(
+                  "ALTER TABLE retained ADD COLUMN migrated; UPDATE retained SET migrated=1",
+                );
+                credentials?.exec("CREATE TABLE copied(value); INSERT INTO copied VALUES (7)");
+              }),
+            {
+              companions: credentials
+                ? [{ database: credentials, path: companionPath, created: true }]
+                : [],
+            },
+          );
+        if (companion === "changed") {
+          await expect(runMigration()).rejects.toThrow(
+            "Created SQLite migration family is no longer empty",
+          );
+          expect(parent.prepare("SELECT * FROM retained").all()).toEqual([{ value: 7 }]);
+        } else {
+          await runMigration();
+          parent.exec("INSERT INTO retained(value) VALUES (99)");
+        }
+      }),
+    );
+    expect(receipt).toMatchObject({ unchanged: false, fromGenerations: generations });
+    if (companion !== "changed") {
+      using verified = new DatabaseSync(shared, { readOnly: true });
+      expect(verified.prepare("SELECT value, migrated FROM retained ORDER BY value").all()).toEqual(
+        [
+          { value: 7, migrated: 1 },
+          { value: 99, migrated: null },
+        ],
+      );
+    }
+    if (companion !== "none") {
+      using verified = new DatabaseSync(companionPath, { readOnly: true });
+      expect(verified.prepare("SELECT value FROM copied").all()).toEqual([
+        { value: companion === "changed" ? 99 : 7 },
+      ]);
+    }
+  },
+);
+
 it.each(["unchanged", "changed data", "same-content commit", "replaced file"])(
   "verifies a 2026.9.34 inventory through migration and native close: %s",
   async (change) => {
-    // DELETE mode keeps same-content commit evidence after close, independent of timestamps.
     const { root, pathname, env } = fixture(
       "source.sqlite",
       `INSERT INTO retained VALUES (7); ${change === "same-content commit" ? "PRAGMA journal_mode=DELETE;" : ""}`,
@@ -539,15 +617,12 @@ it.each([
     const { root, env, pathname } = fixture("source.sqlite", "SELECT 1;");
     const parent = readUpdateRunDriver(ownsRun ? process.pid : process.ppid);
     createUpdateRun({ trigger: "cli", before: { version }, origin: { driver: parent } }, { env });
-    // The updater closes its ledger writer before handing the inventory to Doctor.
     await closeOpenClawStateDatabaseAsync();
     const shared = fs.realpathSync(resolveOpenClawStateSqlitePath(env));
     if (profile === "restored") {
-      // The published updater restores a standalone rollback-journal image.
       using restoredState = new DatabaseSync(shared);
       restoredState.exec("PRAGMA journal_mode=DELETE");
     }
-    // Earlier parents can inspect a single store without requesting the shared ledger.
     const missing = path.join(root, "missing.sqlite");
     const paths =
       version === "2026.9.8" || version === "2026.9.33" || version === "2026.9.34"
@@ -572,7 +647,6 @@ it.each([
       const { receipt } = await withCapture(env, capture, async () => {
         if (profile === "restored") {
           await openOpenClawStateDatabaseForDoctor({ env });
-          // Agent maintenance needs a second writer while Doctor retains its state handle.
           using leaseWriter = new DatabaseSync(shared, { timeout: 0 });
           leaseWriter.exec("BEGIN IMMEDIATE; ROLLBACK");
         }
@@ -598,7 +672,6 @@ it.each([
         z.record(z.string(), z.string().nullable()),
       );
       expect(restored).toEqual(receipt?.generations);
-      // A candidate-produced recapture must stay current even in the old updater's run.
       expect(await readUpdateDatabaseGenerationsIsolated([pathname], { env })).toEqual(
         readUpdateDatabaseGenerations([pathname]),
       );
@@ -696,11 +769,6 @@ it.each(
       expect(transactions.mock.calls.length > 0).toBe(writing);
       await openOpenClawStateDatabaseForDoctor({ env });
       resolveDoctorUpdateAdmission(env).assertCurrent();
-      await executeExistingOpenClawStateRead(
-        { env },
-        { type: "updateRuns.recoveryAdmission" },
-        shape === "clean" ? { current: true, live: true } : { current: true },
-      );
       const result = await migrateLegacyExecApprovals({
         env,
         stateDir,
@@ -791,7 +859,6 @@ it.each(["native", "worker"] as const)(
         await recordUpdateRunStepAsync(runId, completion, { env });
       }
       await observeUpdateParentDatabaseWrites(backup, { env });
-      // A separate Doctor process must acquire exclusion while the parent stays alive.
       const moduleUrl = (entry: Parameters<typeof resolveRuntimeWorkerUrl>[0]) =>
         JSON.stringify(resolveRuntimeWorkerUrl(entry).href);
       const child = spawnNodeEvalSync(

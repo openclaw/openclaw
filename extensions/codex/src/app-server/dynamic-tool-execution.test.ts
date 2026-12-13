@@ -149,7 +149,7 @@ describe("dynamic tool execution helpers", () => {
     ).toBe(180_000);
   });
 
-  it("uses default media and message dynamic tool deadlines", () => {
+  it("uses default media, message and browser dynamic tool deadlines", () => {
     const click = { action: "left_click", coordinate: [1, 1], timeoutMs: 1_000 };
     expect(resolveTimeout("computer", { action: "wait", duration: 100 })).toBe(220_000);
     expect(resolveTimeout("computer", click)).toBe(34_000);
@@ -157,6 +157,7 @@ describe("dynamic tool execution helpers", () => {
     expect(resolveTimeout("view_image", imageArgs)).toBe(60_000);
     expect(resolveTimeout("message", messageArgs)).toBe(600_000);
     expect(resolveTimeout("message", { ...messageArgs, timeoutMs: 30_000 })).toBe(600_000);
+    expect(resolveTimeout("browser", { action: "open", timeoutMs: 12_000 })).toBe(42_000);
   });
 
   it("uses media image config and caps excessive dynamic tool timeouts", () => {
@@ -177,7 +178,6 @@ describe("dynamic tool execution helpers", () => {
       timeoutSeconds: 600,
     });
     expect(fullWaitTimeoutMs).toBe(630_000);
-    expect(fullWaitTimeoutMs).toBeLessThan(660_000);
   });
 
   it("preserves the invalid fractional human question wait", () => {
@@ -514,6 +514,34 @@ describe("dynamic tool execution helpers", () => {
       expect(execute.mock.calls[0]?.[1]).toEqual(args);
     },
   );
+
+  it("preserves a tool-owned approval wait and completion budget", async () => {
+    vi.useFakeTimers();
+    const call = toolCall("github_publish", {
+      action: "create_comment",
+      issueNumber: 1,
+      body: "Proof",
+    });
+    const completed = textResponse("Comment posted after approval.");
+    const onTimeout = vi.fn();
+    const toolBridge = {
+      availableTools: [createTool("github_publish", { getExecutionTimeoutMs: () => 600_000 })],
+      handleToolCall: () =>
+        new Promise<CodexDynamicToolCallResponse>((resolve) => {
+          setTimeout(() => resolve(completed), 310_000);
+        }),
+    };
+    const response = executeTool({
+      call,
+      toolBridge,
+      timeoutMs: resolveDynamicToolCallTimeoutMs({ call, config: undefined, toolBridge }),
+      onTimeout,
+    });
+    await vi.advanceTimersByTimeAsync(310_000);
+    await expect(response).resolves.toEqual(completed);
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 
   it("retains the concrete tool owner when timeout wins before a snapshot", async () => {
     const ownerKey = '["memory-lancedb","memory_store"]';

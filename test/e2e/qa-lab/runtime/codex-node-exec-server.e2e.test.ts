@@ -552,9 +552,9 @@ describe("Codex paired-device exec-server carrier", () => {
         const gatewayPort = Number(new URL(gateway.baseUrl).port);
         const restartNode = async () => {
           await stopChild(node);
-          return startNodeProcess(gatewayPort, nodeEnv);
+          return startNodeProcess(gatewayPort, nodeEnv, signal);
         };
-        node = startNodeProcess(gatewayPort, nodeEnv);
+        node = await startNodeProcess(gatewayPort, nodeEnv, signal);
         const nodeId = await approvePairing(gateway, "device");
         const expectApprovedNode = async () => {
           const approved = (await readNode(gateway!, nodeId)) as NodeStatus | undefined;
@@ -717,7 +717,7 @@ describe("Codex paired-device exec-server carrier", () => {
           expect(await readNode(gateway!, nodeId)).toMatchObject({ connected: false });
         }, WAIT_OPTIONS);
 
-        node = startNodeProcess(gatewayPort, nodeEnv);
+        node = await startNodeProcess(gatewayPort, nodeEnv, signal);
         await vi.waitFor(async () => {
           const reconnected = await expectApprovedNode();
           expect(reconnected).toMatchObject({ paired: true });

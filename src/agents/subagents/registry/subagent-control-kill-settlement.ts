@@ -1,4 +1,3 @@
-import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
 import { logVerbose } from "../../../globals.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
@@ -40,7 +39,6 @@ type SubagentKillSettlementOwnerParams = {
   assertState: () => void;
   targetState: () => SubagentKillTargetState | undefined;
   getClaim: () => SubagentKillClaim | undefined;
-  releaseClaim: (claim: SubagentKillClaim) => Promise<boolean>;
   session: SubagentKillSession;
   stateContext: OpenClawStateWorkerContext;
   stopAcceptance: { accepted: boolean; queuedOnly?: boolean };
@@ -48,16 +46,14 @@ type SubagentKillSettlementOwnerParams = {
   withdrawQueuedReservation: () => void;
 };
 
-/** Identifies the terminal state produced by an accepted subagent kill. */
-export function isKilledSubagentTarget(state: SubagentKillTargetState): boolean {
+export function isKilledSubagentTarget(state: SubagentKillTargetState | undefined): boolean {
   return (
-    state.state === "terminal" &&
+    state?.state === "terminal" &&
     state.task.status === "cancelled" &&
     state.task.error === SUBAGENT_KILL_TASK_ERROR
   );
 }
 
-/** Owns durable kill-claim validation, release, and terminal settlement. */
 export function createSubagentKillSettlementOwner(params: SubagentKillSettlementOwnerParams) {
   const ownsIntent = (current: SubagentRunRecord | undefined, claim: SubagentKillClaim) =>
     matchesSubagentKillIntent(current?.killIntent, claim);
@@ -80,46 +76,13 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
     );
   };
 
-  const ownsSessionIncarnation = () => {
-    try {
-      params.assertState();
-      return true;
-    } catch (error) {
-      if (isSessionDeliveryGenerationRevokedError(error)) {
-        return false;
-      }
-      throw error;
-    }
-  };
-
-  // The claim is the kill's authority: only the claimed row and session incarnation stay checked.
   const assertClaimCurrent = () => {
-    if (!isCurrent() || !ownsSessionIncarnation()) {
-      throw new Error("Subagent ownership changed before cancellation; retry.");
+    params.assertState();
+    if (!isCurrent()) {
+      throw new Error("Subagent kill lost its original claim.");
     }
   };
 
-  const releaseChangedSession = async (
-    claim: SubagentKillClaim,
-  ): Promise<SubagentRunKillResult> => {
-    try {
-      await params.releaseClaim(claim);
-    } catch (error) {
-      if (hasSqliteWorkerOutcomeUnknown(error)) {
-        throw error;
-      }
-      return {
-        killed: false,
-        error: `Subagent session changed and its kill intent could not be released: ${formatErrorMessage(error)}`,
-      };
-    }
-    return {
-      killed: false,
-      error: "Subagent session changed while the kill was pending; retry.",
-    };
-  };
-
-  // A committed kill ends the row's completion obligation, including its owed inputs.
   const retireObligations = async (
     result: SubagentRunKillResult,
   ): Promise<SubagentRunKillResult> => {
@@ -128,7 +91,6 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
       return result;
     }
     try {
-      // The killed row may already have a successor; retirement binds to this exact row.
       await retireSubagentObligations(
         current,
         () => {
@@ -150,9 +112,6 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
   };
 
   const settleKill = async (claim: SubagentKillClaim): Promise<SubagentRunKillResult> => {
-    if (!ownsSessionIncarnation()) {
-      return releaseChangedSession(claim);
-    }
     if (!isCurrent()) {
       return { killed: false, superseded: true };
     }
@@ -166,22 +125,13 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
         runId: selected.runId,
         suppressSessionEffects: params.stopAcceptance.queuedOnly,
         session: params.session,
+        killClaim: claim,
         withdrawQueuedReservation: params.withdrawQueuedReservation,
         reason: "killed",
         suppressTaskDelivery: params.suppressTaskDelivery,
         context: params.stateContext,
-        assertCurrent: () => {
-          params.assertState();
-          if (!isCurrent()) {
-            throw new Error("Subagent kill settlement lost its original claim.");
-          }
-        },
-        assertPublicationCurrent: () => {
-          params.assertState();
-          if (!isCurrent()) {
-            throw new Error("Subagent kill publication lost its original claim");
-          }
-        },
+        assertCurrent: assertClaimCurrent,
+        assertPublicationCurrent: assertClaimCurrent,
         onPublished: (count) => {
           marked = count;
         },
@@ -215,8 +165,6 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
     assertClaimCurrent,
     isCurrent,
     ownsIntent,
-    ownsSessionIncarnation,
-    releaseChangedSession,
     retireObligations,
     settle,
   };
@@ -231,7 +179,6 @@ export async function markSubagentRunTerminatedBestEffort(
     if (hasSqliteWorkerOutcomeUnknown(error)) {
       throw error;
     }
-    // A persistence failure must not leave the other siblings running.
     logVerbose(
       `subagents control kill: failed to persist ${params.runId ?? params.childSessionKey ?? "unknown"}: ${formatErrorMessage(error)}`,
     );
@@ -239,16 +186,11 @@ export async function markSubagentRunTerminatedBestEffort(
   }
 }
 
-/** Raw disposal may need its own session mutation, so join only after releasing the kill fence. */
 export async function settleSubagentKillSources(params: {
   cleanup?: SessionControllerStopCapture;
   execution?: RpcSourceRef;
 }): Promise<{ failure?: { error: unknown; cleanupCompleted: boolean } }> {
   const current = getCurrentSessionControllerOwner();
-  // A synchronous abort observer can revoke authority before later captured owners
-  // are touched. Join interrupted or completed custody, never those untouched peers.
-  // The caller separately selects exact execution cleanup, including terminal rows
-  // whose controller turn is still finishing.
   const inputs = new Set(
     [
       ...(params.cleanup?.inputs ?? []).filter(

@@ -22,18 +22,17 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { withSessionColdBackupCustody } from "../infra/session-cold-backup-custody.js";
 import type { SqliteSnapshotValidator } from "../infra/sqlite-snapshot.types.js";
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
-import type {
-  BackupTask,
-  Capture,
-  Restore,
-  PostgresUpgradeInspection,
-} from "./database-backup.operations.js";
+import type { BackupTask, Capture, Restore } from "./database-backup.operations.js";
 import type { PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity, GitBackupManifest } from "./git-backup-codec.js";
 export { captureDatabaseArtifact, assertDatabaseArtifact } from "./database-backup-core.worker.js";
-export { verifyMatchedPostgresBackup } from "./database-backup.operations.js";
+export {
+  inspectPostgresUpgrade,
+  verifyMatchedPostgresBackup,
+} from "./database-backup.operations.js";
 export { readBackupEngine, readBackupEngineImage };
 export type { BackupEngine };
 
@@ -175,10 +174,11 @@ export function capturePostgresBackup(
     );
   }
   const { assertCurrent, ...input } = params;
-  return runBackupTask<PostgresExportEnvelope>(
-    { operation: "capture", params: input },
-    assertCurrent,
-  );
+  const capture = () =>
+    runBackupTask<PostgresExportEnvelope>({ operation: "capture", params: input }, assertCurrent);
+  return input.profile === "user-backup" && !input.carrier
+    ? withSessionColdBackupCustody(capture)
+    : capture();
 }
 
 /** Preserve the exact store and validate its captured rows before a migration can rewrite them. */
@@ -325,14 +325,6 @@ export function fingerprintPostgresBackup(
 ) {
   return runBackupTask<string>(
     { operation: "fingerprint", params: { sourcePath, config, pluginOwners } },
-    () => {},
-  );
-}
-
-/** Read physical PostgreSQL metadata without migrating the selected store. */
-export function inspectPostgresUpgrade(sourcePath: string, config: OpenClawConfig) {
-  return runBackupTask<PostgresUpgradeInspection>(
-    { operation: "inspect-upgrade", params: { sourcePath, config } },
     () => {},
   );
 }

@@ -19,6 +19,7 @@ import {
   saveAuthProfileStore as saveStore,
 } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore, ProfileUsageStats } from "./auth-profiles/types.js";
+import { getStoredRateLimitReset } from "./auth-profiles/usage-state.js";
 import {
   isProfileInCooldown,
   markAuthProfileFailure as markFailure,
@@ -122,6 +123,29 @@ describe("provider-driven rate-limit cooldowns", () => {
     return loadStore(agentDir);
   };
 
+  it("keeps a longer local timeout out of the provider reset after a 429", async () => {
+    const timeoutUntil = Date.now() + 5 * 60_000;
+    const auth = fixture({
+      [profileId]: { cooldownReason: "timeout", cooldownUntil: timeoutUntil, cooldownModel: model },
+    });
+    const recordRetry = (retryAfterMs: number) =>
+      markFailure({ ...auth, profileId, reason: "rate_limit", modelId: model, retryAfterMs });
+    await recordRetry(90_000);
+    await recordRetry(90_000);
+    const saved = reload(auth.agentDir);
+    expect(saved.usageStats?.[profileId]).toMatchObject({
+      cooldownUntil: timeoutUntil,
+      cooldownReason: "rate_limit",
+      lastRateLimitAt: expect.any(Number),
+    });
+    expect(getStoredRateLimitReset(saved, [profileId], model).rateLimitResetAt).toBeUndefined();
+
+    await recordRetry(10 * 60_000);
+    expect(
+      getStoredRateLimitReset(reload(auth.agentDir), [profileId], model).rateLimitResetAt,
+    ).toBeGreaterThan(timeoutUntil);
+  });
+
   it("cools a rate-limited model down for exactly the provider's retry window", async () => {
     const auth = fixture();
     const before = Date.now();
@@ -152,8 +176,8 @@ describe("provider-driven rate-limit cooldowns", () => {
 
   it("follows the latest provider deadline without escalating repeated failures", async () => {
     const auth = fixture();
-    const fail = (retryAfterMs: number) =>
-      markFailure({ ...auth, profileId, reason: "rate_limit", modelId: model, retryAfterMs });
+    const fail = (retryAfterMs: number, modelId = model) =>
+      markFailure({ ...auth, profileId, reason: "rate_limit", modelId, retryAfterMs });
     for (let attempt = 0; attempt < 6; attempt += 1) {
       await fail(60_000);
     }
@@ -165,9 +189,14 @@ describe("provider-driven rate-limit cooldowns", () => {
     await fail(2 * hour);
     const extended = reload(auth.agentDir).usageStats?.[profileId]?.cooldownUntil;
     expect(extended).toBeGreaterThanOrEqual(before + 2 * hour);
-    // A shorter answer for another concurrent request cannot reopen the window early.
     await fail(1_000);
     expect(reload(auth.agentDir).usageStats?.[profileId]?.cooldownUntil).toBe(extended);
+    await fail(1_000, "sibling");
+    const shared = reload(auth.agentDir);
+    expect(getStoredRateLimitReset(shared, [profileId], model).rateLimitResetAt).toBe(extended);
+    expect(
+      getStoredRateLimitReset(shared, [profileId], "sibling").rateLimitResetAt,
+    ).toBeUndefined();
   });
 
   it("releases a profile locked by the retired local rate-limit backoff on upgrade", async () => {
@@ -181,7 +210,6 @@ describe("provider-driven rate-limit cooldowns", () => {
       failureCounts: { rate_limit: 14 },
       lastFailureAt: now - 60_000,
     };
-    // Raw rows bypass the current writer, exactly as an older release left them.
     writePersistedAuthProfileStateRaw(
       { version: 1, usageStats: { [profileId]: legacy, "local:default": legacy } },
       auth.agentDir,
@@ -193,7 +221,6 @@ describe("provider-driven rate-limit cooldowns", () => {
       lastRateLimitAt: now - 60_000,
     });
 
-    // The first provider-timed failure after upgrade is not held to the old window.
     await markFailure({
       ...auth,
       store: upgraded,
@@ -248,7 +275,6 @@ describe("ClawRouter capacity ownership", () => {
     "openai/gpt-6.2-sol",
     "openai/gpt-6-astra",
   ];
-  // The policy comes from the bundled manifest, not a fixture declaration.
   const withBundledClawRouter = (run: () => Promise<void>) =>
     withPluginMetadataSnapshotScope(
       createPluginMetadataSnapshotFixture(
@@ -283,8 +309,6 @@ describe("ClawRouter capacity ownership", () => {
     const agentDir = clawRouterFixture();
     await withBundledClawRouter(async () => {
       const store = loadStore(agentDir);
-      // A second model's 429 inside the first window would widen a local
-      // cooldown to the shared profile and refuse every OpenAI model.
       for (const modelId of models.slice(0, 2)) {
         await markFailure({
           store,
@@ -301,7 +325,6 @@ describe("ClawRouter capacity ownership", () => {
     expect(readPersistedAuthProfileStateRaw(agentDir)).toBeNull();
   });
 
-  // Raw rows bypass the current writer, exactly as an earlier release left them.
   const storedClawRouterFixture = (stats: ProfileUsageStats) => {
     const agentDir = clawRouterFixture();
     writePersistedAuthProfileStateRaw(
@@ -334,7 +357,6 @@ describe("ClawRouter capacity ownership", () => {
     });
   });
 
-  // A timeout counted two failures before a capacity failure took over the shared window.
   it.each([
     { stored: "active rate-limit", reason: "rate_limit", untilOffsetMs: 98_971_000 },
     { stored: "active overload", reason: "overloaded", untilOffsetMs: 5 * 60_000 },
@@ -352,7 +374,6 @@ describe("ClawRouter capacity ownership", () => {
       });
       await withBundledClawRouter(async () => {
         const { failedAt, stats } = await failRouterKey(agentDir);
-        // Neither the stored deadline nor the stale count carries into the auth window.
         expect(stats).toMatchObject({
           cooldownReason: "auth",
           errorCount: 1,

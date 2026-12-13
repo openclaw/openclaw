@@ -185,7 +185,8 @@ it.each([0, 1, null])(
     const { promise: started, resolve: notifyStart } = Promise.withResolvers<void>();
     let finishStart: (() => void) | undefined;
     const events = { startedAt: 0, killedAt: 0, statusChecks: 0 };
-    // Mock only CLI/taskkill; lifecycle, deadlines, logs and RPC status stay real.
+    // Mock the CLI, PID probe, and taskkill. Lifecycle, deadlines, logs and RPC status stay real.
+    const pidProbe = vi.spyOn(process, "kill").mockReturnValue(true);
     vi.mocked(spawn).mockImplementation((_command, args) => {
       const argv = Array.isArray(args) ? args : [];
       const { child, finish } = makeChild();
@@ -245,6 +246,7 @@ it.each([0, 1, null])(
         );
       }
       if (startExit === null) {
+        expect(pidProbe).toHaveBeenCalledWith(4242, 0);
         expect(events.killedAt - events.startedAt).toBe(360_000);
         expect(spawnSync).toHaveBeenCalledExactlyOnceWith(
           expect.stringMatching(/taskkill\.exe$/u),
@@ -260,6 +262,7 @@ it.each([0, 1, null])(
     } finally {
       vi.mocked(spawn).mockReset();
       vi.mocked(spawnSync).mockReset();
+      pidProbe.mockRestore();
       vi.useRealTimers();
       platform.mockRestore();
     }

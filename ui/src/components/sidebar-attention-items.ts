@@ -28,7 +28,6 @@ export function buildSidebarAttentionEntries(params: {
       (provider.status === "expired" && !hasRoutineOAuthExpiry("expired", provider.profiles)),
   );
   for (const provider of expired) {
-    // Auth is agent-scoped; one agent's dismissal must not hide another's warning.
     const signature = params.modelAuthAgentId
       ? `agent:${params.modelAuthAgentId}\n${provider.provider}`
       : provider.provider;
@@ -37,7 +36,6 @@ export function buildSidebarAttentionEntries(params: {
     const failed = profiles.find(
       (candidate) => candidate.status === "expired" || candidate.status === "missing",
     );
-    // Inventory includes excluded credentials; mixed types cannot identify the failing auth method.
     const profile =
       failed && profiles.every((candidate) => candidate.type === failed.type) ? failed : undefined;
     const scope = profile?.profileId ?? params.modelAuthAgentId?.trim();
@@ -48,7 +46,6 @@ export function buildSidebarAttentionEntries(params: {
           ? "attention.apiKeyRequired"
           : "attention.authExpired",
     );
-    // Status snapshots refresh, so a known expiry keeps the row's arrival stable.
     const expiredAt = provider.expiry?.at;
     const arrivedAtMs =
       expiredAt !== undefined && expiredAt <= params.now
@@ -83,6 +80,7 @@ export function buildSidebarAttentionEntries(params: {
               : "attention.reconnect",
         ),
         routeId: "model-providers",
+        agentId: params.modelAuthAgentId ?? null,
       },
       signature,
       action: {

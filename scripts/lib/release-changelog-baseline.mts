@@ -12,7 +12,8 @@ function git(rootDir: string, args: string[]) {
   return execFileSync("git", args, {
     cwd: rootDir,
     encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
+    // Full-message logs across divergent stable baselines exceed 64 MiB.
+    maxBuffer: 1024 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   }).trimEnd();
 }
@@ -294,4 +295,26 @@ export function canonicalMainHistoryFor(section: string) {
     throw new Error("Malformed canonical main history provenance");
   }
   return commit;
+}
+
+// Evidence that a recorded exclusion shipped in an immutable stable tag: a PR number
+// cited by any commit (squash subject or backport carrier body) reachable from the tag.
+// Beta record rows are not evidence; they can describe work that never reached stable.
+// This only accepts an existing exclusion; it never widens the stable shipped set.
+export function loadShippedBaselineEvidencePullRequests(ref: string, rootDir = process.cwd()) {
+  const messages = execFileSync(
+    "git",
+    ["log", "--format=%s%n%b%x00", "--end-of-options", "refs/tags/" + ref],
+    {
+      cwd: rootDir,
+      encoding: "utf8",
+      maxBuffer: 512 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  const numbers = new Set<number>();
+  for (const match of messages.matchAll(/(?<![\w/])#(\d+)\b/gu)) {
+    numbers.add(Number(match[1]));
+  }
+  return numbers;
 }

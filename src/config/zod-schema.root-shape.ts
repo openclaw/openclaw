@@ -47,6 +47,95 @@ import { CommandsSchema, MessagesSchema, SessionSchema } from "./zod-schema.sess
 import { StorageConfigSchema } from "./zod-schema.storage.js";
 import { TelemetryConfigSchema } from "./zod-schema.telemetry.js";
 
+const browserProfilesSchema = z.util.cached(() =>
+  z
+    .record(
+      z.string().regex(/^[a-z0-9-]+$/, "Profile names must be alphanumeric with hyphens only"),
+      z
+        .strictObject({
+          engine: z.enum(["chromium", "lightpanda", "kitesurf"]).optional(),
+          cdpPort: z.number().int().min(1).max(65535).optional(),
+          cdpUrl: z.string().optional(),
+          userDataDir: z.string().optional(),
+          mcpCommand: z.string().optional(),
+          mcpArgs: z.array(z.string()).optional(),
+          driver: z
+            .union([
+              z.literal("openclaw"),
+              z.literal("clawd"),
+              z.literal("existing-session"),
+              z.literal("extension"),
+            ])
+            .optional(),
+          headless: z.boolean().optional(),
+          executablePath: z.string().optional(),
+          attachOnly: z.boolean().optional(),
+        })
+        .refine(
+          (value) =>
+            value.driver === "existing-session" ||
+            value.driver === "extension" ||
+            value.cdpPort ||
+            value.cdpUrl,
+          {
+            message: "Profile must set cdpPort or cdpUrl",
+          },
+        )
+        .refine((value) => value.driver === "existing-session" || !value.userDataDir, {
+          message: 'Profile userDataDir is only supported with driver="existing-session"',
+        })
+        .refine((value) => value.driver !== "extension" || !value.cdpUrl, {
+          message:
+            'Profile cdpUrl is not supported with driver="extension" (the relay owns the endpoint)',
+        })
+        .superRefine((value, ctx) => {
+          if (value.engine !== "lightpanda" && value.engine !== "kitesurf") {
+            return;
+          }
+          const label = value.engine === "kitesurf" ? "Kitesurf" : "Lightpanda";
+          const endpoint = value.cdpUrl ? URL.parse(value.cdpUrl) : null;
+          if (!endpoint || !["ws:", "wss:"].includes(endpoint.protocol)) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["cdpUrl"],
+              message: `${label} requires an explicit ws:// or wss:// CDP endpoint`,
+            });
+          }
+          if (value.attachOnly !== true) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["attachOnly"],
+              message: `${label} requires attachOnly: true; OpenClaw does not launch it`,
+            });
+          }
+          if (value.driver !== undefined && value.driver !== "openclaw") {
+            ctx.addIssue({
+              code: "custom",
+              path: ["driver"],
+              message: `${label} requires the default "openclaw" CDP driver`,
+            });
+          }
+          for (const key of [
+            "cdpPort",
+            "userDataDir",
+            "mcpCommand",
+            "mcpArgs",
+            "headless",
+            "executablePath",
+          ] as const) {
+            if (value[key] !== undefined) {
+              ctx.addIssue({
+                code: "custom",
+                path: [key],
+                message: `${label} does not support the profile ${key} setting`,
+              });
+            }
+          }
+        }),
+    )
+    .optional(),
+);
+
 const CronDefaultDeliveryDestinationSchema = z.strictObject({
   channel: z.string().optional(),
   to: z.string().trim().min(1),
@@ -137,142 +226,27 @@ export const OpenClawSchemaShape = {
   browser: z
     .strictObject({
       enabled: z.boolean().optional(),
-      /** Allow importing cookies from the user's real Chrome-family profile into a managed profile (macOS). Default: true. */
       allowSystemProfileImport: z.boolean().optional(),
-      /** If false, disable browser act:evaluate (arbitrary JS). Default: true */
       evaluateEnabled: z.boolean().optional(),
-      /** Base URL of the CDP endpoint (for remote browsers). Default: loopback CDP on the derived port. */
       cdpUrl: z.string().optional(),
-      /** Override the browser executable path (all platforms). */
       executablePath: z.string().optional(),
-      /** Local managed browsers default to headless; false requests a visible window. */
       headless: z.boolean().optional(),
-      /** Pass --no-sandbox to Chrome (Linux containers). Default: false */
       noSandbox: z.boolean().optional(),
-      /** If true: never launch; only attach to an existing browser. Default: false */
       attachOnly: z.boolean().optional(),
-      /** Default profile to use when profile param is omitted. Default: "openclaw" */
       defaultProfile: z.string().optional(),
-      /** Default snapshot options (applied by the browser tool/CLI when unset). */
       snapshotDefaults: BrowserSnapshotDefaultsSchema,
-      /** SSRF policy for browser navigation/open-tab operations. */
       ssrfPolicy: SsrFPolicyConfigSchema.optional(),
-      profiles: z
-        .record(
-          z.string().regex(/^[a-z0-9-]+$/, "Profile names must be alphanumeric with hyphens only"),
-          z
-            .strictObject({
-              /** Browser engine capability preset. Lightpanda and Kitesurf are external CDP services. */
-              engine: z.enum(["chromium", "lightpanda", "kitesurf"]).optional(),
-              /** CDP port for this profile. Allocated once at creation, persisted permanently. */
-              cdpPort: z.number().int().min(1).max(65535).optional(),
-              /** CDP/DevTools endpoint URL for this profile (remote CDP or existing-session endpoint attach). */
-              cdpUrl: z.string().optional(),
-              /** Explicit user data directory for existing-session Chrome MCP attachment. */
-              userDataDir: z.string().optional(),
-              /** Override the Chrome MCP command for existing-session profiles. */
-              mcpCommand: z.string().optional(),
-              /** Extra Chrome MCP arguments for existing-session profiles. */
-              mcpArgs: z.array(z.string()).optional(),
-              /**
-               * Profile driver (default: openclaw). "extension" attaches to the user's
-               * signed-in browser through the OpenClaw Chrome extension relay.
-               */
-              driver: z
-                .union([
-                  z.literal("openclaw"),
-                  z.literal("clawd"),
-                  z.literal("existing-session"),
-                  z.literal("extension"),
-                ])
-                .optional(),
-              /** If true, launch this profile in headless mode. Falls back to browser.headless. */
-              headless: z.boolean().optional(),
-              /** Browser executable path for this profile. Falls back to browser.executablePath. */
-              executablePath: z.string().optional(),
-              /** If true, never launch a browser for this profile; only attach. Falls back to browser.attachOnly. */
-              attachOnly: z.boolean().optional(),
-            })
-            .refine(
-              (value) =>
-                value.driver === "existing-session" ||
-                value.driver === "extension" ||
-                value.cdpPort ||
-                value.cdpUrl,
-              {
-                message: "Profile must set cdpPort or cdpUrl",
-              },
-            )
-            .refine((value) => value.driver === "existing-session" || !value.userDataDir, {
-              message: 'Profile userDataDir is only supported with driver="existing-session"',
-            })
-            .refine((value) => value.driver !== "extension" || !value.cdpUrl, {
-              message:
-                'Profile cdpUrl is not supported with driver="extension" (the relay owns the endpoint)',
-            })
-            .superRefine((value, ctx) => {
-              if (value.engine !== "lightpanda" && value.engine !== "kitesurf") {
-                return;
-              }
-              const label = value.engine === "kitesurf" ? "Kitesurf" : "Lightpanda";
-              const endpoint = value.cdpUrl ? URL.parse(value.cdpUrl) : null;
-              if (!endpoint || !["ws:", "wss:"].includes(endpoint.protocol)) {
-                ctx.addIssue({
-                  code: "custom",
-                  path: ["cdpUrl"],
-                  message: `${label} requires an explicit ws:// or wss:// CDP endpoint`,
-                });
-              }
-              if (value.attachOnly !== true) {
-                ctx.addIssue({
-                  code: "custom",
-                  path: ["attachOnly"],
-                  message: `${label} requires attachOnly: true; OpenClaw does not launch it`,
-                });
-              }
-              if (value.driver !== undefined && value.driver !== "openclaw") {
-                ctx.addIssue({
-                  code: "custom",
-                  path: ["driver"],
-                  message: `${label} requires the default "openclaw" CDP driver`,
-                });
-              }
-              for (const key of [
-                "cdpPort",
-                "userDataDir",
-                "mcpCommand",
-                "mcpArgs",
-                "headless",
-                "executablePath",
-              ] as const) {
-                if (value[key] !== undefined) {
-                  ctx.addIssue({
-                    code: "custom",
-                    path: [key],
-                    message: `${label} does not support the profile ${key} setting`,
-                  });
-                }
-              }
-            }),
-        )
-        .optional(),
-      /**
-       * Additional Chrome launch arguments.
-       * Useful for stealth flags, window size overrides, or custom user-agent strings.
-       * Example: ["--window-size=1920,1080", "--disable-infobars"]
-       */
+      get profiles() {
+        return browserProfilesSchema.value;
+      },
       extraArgs: z.array(z.string()).optional(),
-      /** Best-effort cleanup policy for tabs opened by primary-agent browser sessions. */
       tabCleanup: z
         .strictObject({
-          /** Enable best-effort cleanup for tracked primary-agent browser tabs. Default: true */
           enabled: z.boolean().optional(),
         })
         .optional(),
-      /** Chrome extension relay authentication compatibility settings. */
       extensionRelay: z
         .strictObject({
-          /** Temporarily accept legacy relay bearer/basic/subprotocol auth. Default: true. */
           allowLegacyAuth: z.boolean().optional(),
         })
         .optional(),
@@ -306,9 +280,6 @@ export const OpenClawSchemaShape = {
   ui: z
     .strictObject({
       seamColor: HexColorSchema.optional(),
-      // Operator display prefs. Canonical here (agent-writable via approval,
-      // synced across devices); the Control UI mirrors them into local
-      // storage for instant boot and offline fallback.
       prefs: z
         .strictObject({
           theme: z
@@ -446,27 +417,16 @@ export const OpenClawSchemaShape = {
   cron: z
     .strictObject({
       enabled: z.boolean().optional(),
-      /** Add to new nonempty agent-tool selections before creator policy and approval. */
       defaultTools: z.array(z.string().trim().min(1)).optional(),
-      /** Skip missed recurring slots at startup; one-shot catch-up is unchanged. Default: false. */
       skipMissedJobs: z.boolean().optional(),
       triggers: z
         .strictObject({
           enabled: z.boolean().optional(),
         })
         .optional(),
-      /** Bearer token for cron webhook POST delivery. */
       webhookToken: SecretInputSchema.optional().register(sensitive),
-      /** SSRF policy for all outbound cron webhook deliveries. */
       webhookSsrfPolicy: SsrFPolicyConfigSchema.optional(),
-      /**
-       * How long to retain completed cron run sessions before automatic pruning.
-       * Accepts a duration string (e.g. "24h", "7d", "1h30m") or `false` to disable pruning.
-       * A zero duration (e.g. "0h") also disables pruning; negative durations are invalid.
-       * Default: "24h".
-       */
       sessionRetention: z.union([z.string(), z.literal(false)]).optional(),
-      /** Default announce destination for jobs that do not name their own route. */
       delivery: CronDefaultDeliveryDestinationSchema.optional(),
       failureAlert: CronFailureAlertRouteSchema.extend({
         enabled: z.boolean().optional(),
@@ -474,12 +434,7 @@ export const OpenClawSchemaShape = {
         cooldownMs: z.number().int().min(0).optional(),
         includeSkipped: z.boolean().optional(),
       }).optional(),
-      /** Per-agent destinations that replace the Gateway-wide ones for that agent's jobs. */
       agents: z.record(AgentIdKeySchema, CronScopedDefaultsSchema).optional(),
-      /**
-       * Per-creator destinations keyed by the Gateway profile id of the human who
-       * created the job; they replace agent and Gateway-wide defaults for those jobs.
-       */
       creators: z.record(z.string().trim().min(1), CronScopedDefaultsSchema).optional(),
     })
     .superRefine((val, ctx) => {
@@ -584,21 +539,11 @@ export const OpenClawSchemaShape = {
   mcp: McpConfigSchema,
   skills: z
     .strictObject({
-      /** Optional bundled-skill allowlist (only affects bundled skills). */
       allowBundled: z.array(z.string()).optional(),
       load: z
         .strictObject({
-          /**
-           * Additional skill folders to scan (lowest precedence).
-           * Each directory should contain skill subfolders with `SKILL.md`.
-           */
           extraDirs: z.array(z.string()).optional(),
-          /**
-           * Real target directories that skill symlinks may resolve into even when they
-           * sit outside the configured source root.
-           */
           allowSymlinkTargets: z.array(z.string()).optional(),
-          /** Enable passive skill rescans; explicit changes and startup still refresh immediately. */
           watch: z.boolean().optional(),
         })
         .optional(),
@@ -608,21 +553,15 @@ export const OpenClawSchemaShape = {
           nodeManager: z
             .union([z.literal("npm"), z.literal("pnpm"), z.literal("yarn"), z.literal("bun")])
             .optional(),
-          /** Allow gateway clients to install zip archives staged through skills.upload.*. */
           allowUploadedArchives: z.boolean().optional(),
         })
         .optional(),
       limits: z
         .strictObject({
-          /** Max number of immediate child directories to consider under a skills root before treating it as suspicious. */
           maxCandidatesPerRoot: z.number().int().min(1).optional(),
-          /** Max number of skills to load per skills source (bundled/managed/workspace/extra). */
           maxSkillsLoadedPerSource: z.number().int().min(1).optional(),
-          /** Max number of skills to include in the model-facing skills prompt. */
           maxSkillsInPrompt: z.number().int().min(0).optional(),
-          /** Max characters for the model-facing skills prompt block (approx). */
           maxSkillsPromptChars: z.number().int().min(0).optional(),
-          /** Max size (bytes) allowed for a SKILL.md file to be considered. */
           maxSkillFileBytes: z.number().int().min(0).optional(),
         })
         .optional(),
@@ -631,23 +570,17 @@ export const OpenClawSchemaShape = {
     .optional(),
   plugins: z
     .strictObject({
-      /** Enable or disable plugin loading. */
       enabled: z.boolean().optional(),
-      /** Optional plugin allowlist (plugin ids). */
       allow: z.array(z.string()).optional(),
-      /** Optional plugin denylist (plugin ids). */
       deny: z.array(z.string()).optional(),
       load: z
         .strictObject({
-          /** Additional plugin/extension paths to load. */
           paths: z.array(z.string()).optional(),
         })
         .optional(),
       slots: z
         .strictObject({
-          /** Select which plugin owns the memory slot ("none" disables memory plugins). */
           memory: z.string().optional(),
-          /** Select which plugin owns the context-engine slot. */
           contextEngine: z.string().optional(),
         })
         .optional(),

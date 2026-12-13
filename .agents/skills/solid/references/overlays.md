@@ -2,7 +2,7 @@
 
 ## Platform floor
 
-macOS 26.2, iOS 26.2, Safari/WKWebView 26.2, and Chrome/Edge and Firefox from the last ~6 months. This floor landed in `1f634ad4`: deployment targets, appcast minimum, and the boot capability screen with its "Open in browser" path for older browsers. It is what makes the native-first overlay stack possible. Don't add polyfills or fallbacks below it.
+macOS 26.2, iOS 26.2, Safari/WKWebView 26.2, and Chrome/Edge and Firefox from the last ~6 months. This floor is enforced by deployment targets, appcast minimum, and the boot capability screen with its "Open in browser" path for older browsers. It is what makes the native-first overlay stack possible. Don't add polyfills or fallbacks below it.
 
 ## The native-first stack
 
@@ -37,7 +37,7 @@ Preserve:
 - prompt usable-state focus, and focus the user moved since
 - native Tab exit, and deepest-only nested Escape
 - vetoed transitions, and synchronous rollback of rejected controlled values
-- sibling-submenu switching that keeps parent navigation (the historical #135629 bug class)
+- sibling-submenu switching that keeps parent navigation
 
 ## Proving overlay changes
 

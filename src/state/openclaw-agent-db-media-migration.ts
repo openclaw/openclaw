@@ -18,7 +18,6 @@ import { assertSupportedAgentMigrationSchemas } from "./openclaw-agent-db-sessio
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 
-/** Upgrade older owned databases to the structural schema required by the media cutover. */
 export function* migrateOpenClawAgentDatabaseToMediaPrerequisiteSchemaSteps(
   db: DatabaseSync,
   options: OpenClawAgentDatabaseOptions & { integrityCheck?: "quick" | "full" },

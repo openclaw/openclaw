@@ -7,6 +7,16 @@ import { getHeapSpaceStatistics, writeHeapSnapshot } from "node:v8";
 import { isMainThread } from "node:worker_threads";
 
 const targets = [
+  "projectBundleMcpServerCatalog",
+  "buildBundleMcpToolsFromCatalog",
+  "renderMcpServerHeader",
+  "createCodeModeNamespaceRuntime",
+  "restoreSourceCatalog",
+  "bindFactoryResult",
+  "buildAttemptSystemPrompt",
+  "formatToolSearchControlResult",
+  "normalizePlainJson",
+  "settleSqliteWorkerJob",
   "admitProviderRateLimitStream",
   "buildRequest",
   "buildOpenAIResponsesParams",

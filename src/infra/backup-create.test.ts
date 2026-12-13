@@ -37,7 +37,7 @@ import {
   withIsolatedBackupState as withOpenClawTestState,
 } from "./backup-create.test-support.js";
 import type { BackupProgressEvent } from "./backup-progress.js";
-import { classifyBackupSqliteSource } from "./backup-sqlite-snapshot.js";
+import { classifyBackupSqliteSource } from "./backup-sqlite-discovery.js";
 import { writeTarArchiveWithRetry } from "./backup-tar-retry.js";
 import * as backupTarWalk from "./backup-tar-walk.js";
 import { acquireGatewayLock } from "./gateway-lock.js";
@@ -71,7 +71,7 @@ async function expectVerified(archive: string, runtime = createTestRuntime()) {
 async function extractArchive(state: OpenClawTestState, archive: BackupCreateResult) {
   const root = state.path("extract");
   await fs.mkdir(root, { recursive: true });
-  await tar.x({ file: archive.archivePath, gzip: true, cwd: root });
+  await tar.x({ file: archive.archivePath, cwd: root });
   return (entry: string) => path.join(root, entry);
 }
 
@@ -230,7 +230,6 @@ describe("volatile archive traversal", () => {
       });
       const discovery = vi.spyOn(fs, "readdir").mockImplementation(async (...args) => {
         const entries = await readdir(...args);
-        // Earlier discovery also lists logs; remove only after the payload walker lists its name.
         if (archiving && args[0] === path.dirname(volatilePath)) {
           rmSync(volatilePath, { force: true });
           removedBeforeStat = true;
@@ -270,9 +269,13 @@ describe("backup SQLite AppleDouble classification", () => {
         return open(pathname, flags, mode);
       });
       try {
-        expect(classifyBackupSqliteSource(filePath, createBackupClassificationInventory(dir))).toBe(
-          "sqlite",
-        );
+        expect(
+          classifyBackupSqliteSource(
+            filePath,
+            createBackupClassificationInventory(dir),
+            () => false,
+          ),
+        ).toBe("sqlite");
         expect(replaced).toBe(true);
       } finally {
         spy.mockRestore();
@@ -311,7 +314,11 @@ describe("backup SQLite AppleDouble classification", () => {
           : undefined;
         try {
           expect(
-            classifyBackupSqliteSource(filePath, createBackupClassificationInventory(dir)),
+            classifyBackupSqliteSource(
+              filePath,
+              createBackupClassificationInventory(dir),
+              () => false,
+            ),
           ).toBe(outcome === "signature" ? "excluded" : "sqlite");
         } finally {
           openSpy.mockRestore();
@@ -1181,7 +1188,7 @@ describe("createBackupArchive", () => {
   );
 
   it(
-    "fails when declared plugin SQLite appears after snapshot discovery: late.sqlite",
+    "refuses malformed declared plugin SQLite even when it appears after snapshot discovery",
     withState(async (state) => {
       const { outputDir, dbPath: latePath } = await pluginDatabaseFixture(state, "late.sqlite");
 
@@ -1218,7 +1225,7 @@ describe("createBackupArchive", () => {
 
       try {
         await expect(createStateArchive(outputDir)).rejects.toThrow(
-          /SQLite state appeared after snapshot discovery/,
+          /SQLite database cannot be compacted safely for backup/,
         );
         expect(createdLatePath).toBe(true);
         expect(stagedArchiveCleanupAttempts).toBeGreaterThanOrEqual(2);
@@ -1674,7 +1681,6 @@ describe("createBackupArchive", () => {
         await expectVerified(result.archivePath);
       } finally {
         db.close();
-        // Remove the cross-directory hardlink before recursive fixture cleanup.
         await fs.rm(hardlinkedDbPath, { force: true });
       }
     }),
@@ -1898,4 +1904,3 @@ describe("createBackupArchive", () => {
     }),
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

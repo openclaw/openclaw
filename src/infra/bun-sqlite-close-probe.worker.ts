@@ -4,7 +4,6 @@ import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 
 const retained: unknown[] = [];
-// Keep native wrappers and live cursors reachable until the parent joins this worker.
 parentPort?.on("message", () => retained.length);
 
 function probe(): string {

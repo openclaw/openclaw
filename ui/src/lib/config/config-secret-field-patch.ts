@@ -20,11 +20,6 @@ function hasItem(list: unknown, index: string | number): boolean {
 
 const sameValue = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
 
-/**
- * A secret inside a list takes its row from the form, which shows the draft, while the patch
- * rewrites the saved list. They agree only when the draft's list is the saved one or only adds
- * rows after it; otherwise the value could land on another row.
- */
 export function secretRowMatchesSavedList(params: {
   base: Record<string, unknown>;
   draft: Record<string, unknown> | null | undefined;
@@ -34,7 +29,6 @@ export function secretRowMatchesSavedList(params: {
   let draft: unknown = params.draft ?? params.base;
   for (const [index, segment] of params.path.entries()) {
     if (Array.isArray(base) || Array.isArray(draft)) {
-      // A list only the draft has goes out whole from the draft, so its rows are the form's.
       if (!Array.isArray(base) || sameValue(base, draft)) {
         return true;
       }
@@ -55,11 +49,6 @@ export function secretRowMatchesSavedList(params: {
   return true;
 }
 
-/**
- * A merge patch carrying one field and nothing else from the saved config.
- * Whatever the saved config doesn't hold yet comes from the draft, so a new entry
- * reaches the Gateway whole; arrays only merge whole, so they are replaced.
- */
 export function buildSecretFieldPatch(params: {
   base: Record<string, unknown>;
   draft: Record<string, unknown> | null | undefined;

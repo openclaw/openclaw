@@ -42,8 +42,8 @@ describe("persistent sidebar roots", () => {
       snoozedUntil,
     });
     const nested = expectPatchOk(await patch({ sidebarRoot: false }));
-    expect(nested).toMatchObject(lineage);
-    for (const field of ["sidebarRoot", "pinnedAt", "snoozedUntil", "snoozedAt"]) {
+    expect(nested).toMatchObject({ ...lineage, snoozedUntil });
+    for (const field of ["sidebarRoot", "pinnedAt"]) {
       expect(nested).not.toHaveProperty(field);
     }
     expectPatchError(

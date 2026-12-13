@@ -83,7 +83,6 @@ function createCurrentConversationBindingQueries(db: EngineConnection) {
     .selectFrom("current_conversation_bindings")
     .select(["binding_key", "binding_id", "target_session_key", "record_json"]);
   function lists(genericOnly: boolean) {
-    // Generic lookups must not load or decode rows belonging to account-owned adapters.
     const query = genericOnly
       ? select.where("binding_id", "like", `${CURRENT_BINDINGS_ID_PREFIX}%`)
       : select;
@@ -165,7 +164,6 @@ function createCurrentConversationBindingQueries(db: EngineConnection) {
         ),
       );
       const fields = sqliteStringSetEntries(encoded).as("field");
-      // A literal tuple width lets PostgreSQL match SELECT and GROUP BY expressions.
       const requested = bindingDb.with("requested", (query) =>
         query
           .selectFrom(fields)
@@ -268,7 +266,6 @@ function createCurrentConversationBindingQueries(db: EngineConnection) {
   };
 }
 
-// Cache SQL templates per handle; native statements and their invalidation remain executor-owned.
 const getCurrentConversationBindingQueries = createSqliteQueryCache(
   createCurrentConversationBindingQueries,
 );
@@ -360,8 +357,6 @@ function readCurrentConversationBindingRows(
     }
   }
   const rows = conversations.map((_, index) => selected.get(index));
-  // Each phase still admits a fresh revision. Retain only row bytes, so expiry and
-  // consumer metadata mutations cannot turn an earlier selection into authority.
   if (revision && selectionKey && getSqliteReadOperationRevision(db) === revision) {
     if (!retained) {
       const unregister = registerNodeSqliteDisposeCallback(sqlPublicationAnchor(db), () => {
@@ -385,7 +380,6 @@ export function updateCurrentConversationBindingRecordInDatabase(
   const existing = existingRow ? bindingRowToRecord(existingRow) : null;
   const previous = existing && !isBindingExpired(existing) ? existing : null;
   const current = update(previous);
-  // Returning a record still requests repair; only an explicit decline skips persistence.
   if (current === undefined) {
     return { previous, current: previous };
   }
@@ -487,7 +481,6 @@ function listCurrentConversationBindingRowsBySession(
   return list.bySession(targetSessionKey).rows;
 }
 
-/** Warm listings avoid writer admission unless an expired record requires the existing repair. */
 export function readCurrentConversationBindingListInDatabase(
   db: EngineConnection,
   targetSessionKey: string,
@@ -499,7 +492,6 @@ export function readCurrentConversationBindingListInDatabase(
   return { records, requiresPrune: records.some((record) => isBindingExpired(record)) };
 }
 
-/** Read every requested target from one SQLite statement, preserving request order and duplicates. */
 export function readCurrentConversationBindingListsInDatabase(
   db: EngineConnection,
   targetSessionKeys: readonly string[],
@@ -525,7 +517,6 @@ export function readCurrentConversationBindingListsInDatabase(
   });
 }
 
-/** Reread after writer admission; malformed rows keep the same expiry-triggered repair contract. */
 export function pruneCurrentConversationBindingListInTransaction(
   db: EngineConnection,
   targetSessionKey: string,
@@ -547,7 +538,6 @@ export function pruneCurrentConversationBindingListInTransaction(
   return active;
 }
 
-/** Same-target refreshes preserve committed metadata; target replacements do not inherit it. */
 export function bindCurrentConversationInDatabase(
   db: EngineConnection,
   input: CurrentConversationBindingBind,
@@ -573,7 +563,6 @@ export function applyCurrentConversationBindingBind(
       ? current
       : undefined;
   const metadata = { ...previous?.metadata, ...record.metadata };
-  // JSON capture omits undefined values, but those own keys still clear an older value.
   for (const key of input.metadataKeys ?? []) {
     metadata[key] = record.metadata?.[key];
   }

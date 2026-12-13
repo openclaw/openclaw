@@ -15,6 +15,7 @@ import {
   getSock,
   settleInboundWork,
   startInboxMonitor,
+  waitForInboundWorkDrained,
   waitForMessageCalls,
   type InboxMonitorOptions,
   type InboxOnMessage,
@@ -56,14 +57,17 @@ describe("web monitor inbox metadata cache", () => {
     const { listener } = await startInboxMonitor(onMessage as InboxOnMessage);
     sock.groupMetadata.mockRejectedValueOnce(new Error("group metadata unavailable"));
 
-    emitText(sock, nextMessageId("group-no-facts"));
+    try {
+      emitText(sock, nextMessageId("group-no-facts"));
+      await waitForInboundWorkDrained();
 
-    await waitForMessageCalls(onMessage, 1);
-    const inbound = inboundMessage(onMessage);
-    expect(inbound.admission?.conversation.kind).toBe("group");
-    expect(inbound.group).toBeUndefined();
-
-    await listener.close();
+      expect(onMessage).toHaveBeenCalledTimes(1);
+      const inbound = inboundMessage(onMessage);
+      expect(inbound.admission?.conversation.kind).toBe("group");
+      expect(inbound.group).toBeUndefined();
+    } finally {
+      await listener.close();
+    }
   });
 
   it("bounds hydrated group metadata and serves reconnects after live fetch failures", async () => {
@@ -223,7 +227,6 @@ describe("web monitor inbox metadata cache", () => {
         sock.ev.emit("group-participants.update", { id: "123@g.us" });
         resume.resolve();
         await sending;
-        // Baileys must miss the invalidated cache and fetch current recipients itself.
         await expectCacheMiss(baileysCache);
       } finally {
         resume.resolve();
@@ -331,7 +334,6 @@ describe("web monitor inbox metadata cache", () => {
         participants: [{ id: "555@s.whatsapp.net" }],
       });
 
-      // A backward wall-clock step must not keep expired entries alive.
       wallClock.mockReturnValue(1_700_000_000_000 - 600_000);
       elapsedClock.mockReturnValue(5 * 60 * 1000 + 1);
       await expectCacheMiss(baileysCache);

@@ -73,7 +73,6 @@ export function canSettleInterruptedUpdate(run: UpdateRunRecord): boolean {
   );
 }
 
-/** Only interrupted activation can be recovered using the matching readiness observation. */
 function canRecoverLegacyTrialRun(run: UpdateRunRecord): boolean {
   const abandoned = run.status === "failed" && run.reason === "abandoned";
   return (
@@ -104,7 +103,6 @@ function canRecoverLegacyTrialRun(run: UpdateRunRecord): boolean {
   );
 }
 
-/** Revalidate the captured run and recovery exclusion inside the worker's transaction. */
 export function persistInterruptedUpdateObservation(
   input: InterruptedUpdateSettlement,
   options: UpdateRunLedgerOptions,
@@ -142,7 +140,7 @@ export function persistInterruptedUpdateObservation(
           return { accepted: false };
         }
         if (
-          readUpdateRuns(db, { active: true, limit: 1, excludeRunId: run.runId }).length ||
+          readUpdateRuns(db, { active: true, limit: 1, excludeRunIds: [run.runId] }).length ||
           recordedUpdateRunDrivers(run).some((driver) => inspectUpdateRunDriver(driver) !== "dead")
         ) {
           return { accepted: false, retry: true };
@@ -165,7 +163,6 @@ export function persistInterruptedUpdateObservation(
       const completingCleanup =
         previous?.status === "failed" &&
         (input.cleanup === "unknown" || input.cleanup === "confirmed");
-      // Only this exact persisted observation may replace its own pending cleanup result.
       const eligible = completingCleanup
         ? { ...current, steps: current.steps.filter((step) => step !== previous) }
         : current;
@@ -184,7 +181,6 @@ export function persistInterruptedUpdateObservation(
         detail: input.detail,
       });
       if (!verification && previous) {
-        // Cleanup publication is diagnostic, not updater activity or a new abandonment window.
         const row = encodeRun(current, options);
         const persisted = executeSqliteQueryTakeFirstSync(
           db,

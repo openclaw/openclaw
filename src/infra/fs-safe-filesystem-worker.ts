@@ -8,6 +8,12 @@ import type {
 } from "../agents/workspace-filesystem.types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type {
+  FsSafeBundledIdentityCommand,
+  FsSafeBundledIdentityReply,
+  FsSafeCanonicalPathsCommand,
+  FsSafeCanonicalPathsReply,
+  FsSafeExecCommand,
+  FsSafeExecReply,
   FsSafeFilesystemCommand,
   FsSafeFilesystemReply,
   FsSafeStoreCommand,
@@ -27,6 +33,9 @@ type Runtime = {
 type Options = Pick<WorkerTaskOptions<FsSafeFilesystemCommand>, "onNotification" | "inputBytes">;
 
 export function runFsSafeFilesystemTask(
+  command: FsSafeCanonicalPathsCommand,
+): Promise<FsSafeCanonicalPathsReply | Extract<FsSafeStoreReply, { type: "failed" }>>;
+export function runFsSafeFilesystemTask(
   command: WorkspaceFilesystemReadCommand,
   options?: Options,
 ): Promise<WorkspaceFilesystemReadReply>;
@@ -34,6 +43,15 @@ export function runFsSafeFilesystemTask(
   command: WorkspaceFilesystemCommand,
   options?: Options,
 ): Promise<WorkspaceFilesystemReply>;
+export function runFsSafeFilesystemTask<T extends FsSafeExecCommand | FsSafeBundledIdentityCommand>(
+  command: T,
+  options?: Options,
+): Promise<
+  Extract<
+    FsSafeExecReply | FsSafeBundledIdentityReply | FsSafeStoreReply,
+    { type: T["type"] | "failed" }
+  >
+>;
 export function runFsSafeFilesystemTask(
   command: FsSafeStoreCommand,
   options?: Options,
@@ -66,17 +84,37 @@ export function runFsSafeFilesystemTask(
   return pool.run(command, options);
 }
 
-/** Keep store mutation checks and native policy inside the existing filesystem owner. */
 export async function runFsSafeStoreOperation(command: FsSafeStoreOperation): Promise<void> {
   const reply = await runFsSafeFilesystemTask({
     ...command,
     nativeMode: getFsSafeNativeConfig().mode,
   });
-  if (reply.type === "failed") {
-    const options =
-      reply.cause === undefined ? undefined : { cause: decodeNativeWorkerFailure(reply.cause) };
-    throw reply.fsSafeCode
-      ? new FsSafeError(reply.fsSafeCode, reply.message, options)
-      : Object.assign(new Error(reply.message, options), { code: reply.code });
+  assertFsSafeFilesystemSuccess(reply);
+}
+
+export async function resolveFilesystemPathPair(
+  paths: FsSafeCanonicalPathsCommand["paths"],
+  options?: Pick<FsSafeCanonicalPathsCommand, "requireExistingRoot">,
+): Promise<FsSafeCanonicalPathsReply["paths"]> {
+  const reply = await runFsSafeFilesystemTask({
+    type: "canonical-path-pair",
+    paths,
+    ...options,
+    nativeMode: getFsSafeNativeConfig().mode,
+  });
+  assertFsSafeFilesystemSuccess(reply);
+  return reply.paths;
+}
+
+export function assertFsSafeFilesystemSuccess<T extends FsSafeFilesystemReply>(
+  reply: T,
+): asserts reply is Exclude<T, { type: "failed" }> {
+  if (reply.type !== "failed") {
+    return;
   }
+  const options =
+    reply.cause === undefined ? undefined : { cause: decodeNativeWorkerFailure(reply.cause) };
+  throw reply.fsSafeCode
+    ? new FsSafeError(reply.fsSafeCode, reply.message, options)
+    : Object.assign(new Error(reply.message, options), { code: reply.code });
 }

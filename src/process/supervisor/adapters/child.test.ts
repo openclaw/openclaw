@@ -502,7 +502,6 @@ describe("createChildAdapter", () => {
   it("joins child closure after tree-first cancellation of blocked secret delivery", async () => {
     setPlatform("win32");
     signalMock.mockImplementationOnce(() => {});
-    // The default writer never acknowledges data, leaving construction blocked.
     const { child, killMock, emitClose, startSecret } = createSecretChild();
     const abort = new AbortController();
     const starting = startSecret({

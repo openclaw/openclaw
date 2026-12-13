@@ -7,12 +7,14 @@ import type {
   SessionMembersListEvidenceResult as SessionSharingResult,
   SessionVisibility,
 } from "../../api/types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { withoutMemberInvitations } from "../../lib/chat/human-mentions.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import { canInviteNewFromMentions } from "../../lib/openclaw-id/mention-invite-availability.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -75,11 +77,9 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       }
       return undefined;
     }
-    // A connected row can precede control admission; retain its geometry until replacement.
     return saved.headerSharing ?? undefined;
   }
 
-  /** Shared presentation facts; loading and mutations remain with this pane's native owner. */
   protected prepareSessionSharing(
     row: GatewaySessionRow | undefined,
     presentation: Pick<
@@ -119,7 +119,6 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       !row.sessionId || isIncognitoSessionKey(row.key)
         ? t("chat.sessionSharing.publicUnavailable")
         : writeReason("session.publicShare.set");
-    // Membership and Public need the evidence read; visibility can operate from the session row.
     const openDisabledReason =
       readAccess.allowed || visibilityDisabledReason === undefined ? undefined : readAccess.reason;
     const state = this.collaboration.sharingStates.get(this.sessionSharingCacheKey(row.key));
@@ -197,7 +196,6 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
           }),
         agentId,
       );
-      // A tab close may follow only the confirmed reset of its initiating session.
       return (
         this.isConnectionScopeCurrent(scope) &&
         scope.state.sessionKey === key &&
@@ -220,6 +218,7 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       inviteAccessAvailable:
         isGatewayMethodAdvertised(this.context.gateway.snapshot, "session.members.setAccess") ===
         true,
+      inviteNew: canInviteNewFromMentions(this.context),
       members: this.state
         ? this.collaboration.sharingStates.get(this.sessionSharingCacheKey(this.state.sessionKey))
             ?.result?.members
@@ -233,8 +232,10 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       state,
     );
     if (this.state && cacheKey === this.sessionSharingCacheKey(this.state.sessionKey)) {
-      for (const field of ["chatMentions", "chatMentionsBeforeHistory"] as const) {
-        this.state[field] = withoutMemberInvitations(this.state[field], state.result?.members);
+      for (const draft of [this.state, this.state.chatInputRecall?.draft]) {
+        if (draft) {
+          draft.chatMentions = withoutMemberInvitations(draft.chatMentions, state.result?.members);
+        }
       }
     }
   }
@@ -290,14 +291,7 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
     if (cached?.loading && !force) {
       return;
     }
-    // Another session generation under this key never seeds this read.
     const current = cached?.sessionId === currentRow.sessionId ? cached : undefined;
-    // Sharing data (membership + paired identities) is connection-scoped. A
-    // gateway/account change bumps the generation and clears this cache, so a
-    // request that resolves after the switch must be dropped rather than
-    // overwrite the new connection's menu with the previous account's data.
-    // Object identity also owns this key's request slot: same-key session
-    // replacement or a forced reload must not let an older request win.
     const completion = Promise.withResolvers<void>();
     const loadingState = { ...current, loading: true, error: undefined, read: completion.promise };
     const ownsLoadingState = () => this.collaboration.sharingStates.get(cacheKey) === loadingState;
@@ -352,7 +346,6 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       loading: false,
       error: formatUiError(error),
     });
-    // Sharing errors stay with their session; the visible slot belongs only to the selected session.
     if (areUiSessionKeysEquivalent(this.state?.sessionKey, session)) {
       this.publishHeaderError(error, scope.headerOutcomeOwner);
     }
@@ -413,7 +406,9 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
     const pending = { ...previous, loading: true, error: undefined };
     this.setSessionSharingState(cacheKey, pending);
     try {
-      const { setSessionPublicShare } = await import("./chat-pane-sharing-operations.ts");
+      const { setSessionPublicShare } = await retryControlUiImport(
+        () => import("./chat-pane-sharing-operations.ts"),
+      );
       return await setSessionPublicShare(scope, currentRow, {
         enabled,
         expectedSessionId,
@@ -533,7 +528,9 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
     const pending = { ...previous, loading: true, error: undefined };
     this.setSessionSharingState(cacheKey, pending);
     try {
-      const { mutateSessionSharing } = await import("./chat-pane-sharing-operations.ts");
+      const { mutateSessionSharing } = await retryControlUiImport(
+        () => import("./chat-pane-sharing-operations.ts"),
+      );
       return await mutateSessionSharing(scope, currentRow, method, params, {
         agentId,
         visibilityChanged: "visibility" in change,

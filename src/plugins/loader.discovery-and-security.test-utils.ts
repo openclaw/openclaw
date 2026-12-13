@@ -1,10 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { toSafeImportPath } from "../shared/import-specifier.js";
 import { withEnv, withEnvAsync } from "../test-utils/env.js";
-// Imported by loader.test.ts to keep its mocked suite in one Vitest module graph.
 import { refreshPersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import { warnWhenAllowlistIsOpen } from "./loader-provenance.js";
 import { loadOpenClawPluginCliRegistry, loadOpenClawPlugins } from "./loader.js";
@@ -394,9 +392,6 @@ describe("loadOpenClawPlugins", () => {
         label:
           "loads dreaming engine alongside a different memory slot plugin when dreaming is enabled",
         loadRegistry: () => {
-          // Active Memory grants private-transcript recall by resolved plugin id,
-          // so the real bundled sidecar must not lend its recall declarations to
-          // the resolved slot owner.
           setupBundledDreamingMemoryPlugins({
             coreBody: `module.exports = {
               id: "memory-core",
@@ -686,7 +681,6 @@ describe("loadOpenClawPlugins", () => {
       {
         label: "bundled beats auto-discovered global duplicate",
         pluginId: "demo-bundled-duplicate",
-        bundledFilename: "index.cjs",
         loadRegistry: () => {
           writeBundledPlugin({
             id: "demo-bundled-duplicate",
@@ -723,7 +717,6 @@ describe("loadOpenClawPlugins", () => {
       {
         label: "installed global beats bundled duplicate",
         pluginId: "demo-installed-duplicate",
-        bundledFilename: "index.cjs",
         loadRegistry: () => {
           writeBundledPlugin({
             id: "demo-installed-duplicate",
@@ -743,7 +736,6 @@ describe("loadOpenClawPlugins", () => {
       {
         label: "dev source bundled beats installed global duplicate",
         pluginId: "demo-dev-source-duplicate",
-        bundledFilename: "index.cjs",
         loadRegistry: () => {
           const devSourceRoot = makeOpenClawDevSourceRoot();
           const bundledPluginsDir = path.join(devSourceRoot, "extensions");
@@ -767,7 +759,6 @@ describe("loadOpenClawPlugins", () => {
       {
         label: "transient installed memory plugin beats bundled duplicate",
         pluginId: "memory-lancedb",
-        bundledFilename: "index.cjs",
         loadRegistry: () => {
           writeBundledPlugin({
             id: "memory-lancedb",
@@ -957,7 +948,6 @@ describe("loadOpenClawPlugins", () => {
       config: {
         plugins: {
           enabled: true,
-          // User configured a channel-style id that does not match the real plugin id.
           allow: ["warn-mismatch-allow-channel"],
         },
       },
@@ -987,7 +977,6 @@ describe("loadOpenClawPlugins", () => {
       config: {
         plugins: {
           enabled: true,
-          // Allow contains one real plugin id plus a stray channel-style entry.
           allow: ["warn-partial-allow-plugin", "warn-partial-allow-channel"],
         },
       },
@@ -1003,11 +992,6 @@ describe("loadOpenClawPlugins", () => {
   });
 
   it("stays quiet when plugins.allow matches only bundled plugin ids, even while workspace/global plugins are present", () => {
-    // Regression for Codex P2 feedback on #68389: the mismatch warning should be computed
-    // against the full discovered plugin set (bundled + workspace + global), not only the
-    // workspace/global subset that the warning talks about. An allowlist that intentionally
-    // trusts bundled ids like ["telegram"] is valid and must not trip the mismatch path just
-    // because some unrelated non-bundled plugin happens to be auto-discoverable.
     useNoBundledPlugins();
     clearPluginLoaderCache();
     writeBundledPlugin({
@@ -1025,7 +1009,6 @@ describe("loadOpenClawPlugins", () => {
       config: {
         plugins: {
           enabled: true,
-          // Allowlist intentionally only trusts a bundled plugin id.
           allow: ["warn-bundled-allow-only-plugin"],
         },
       },
@@ -1041,31 +1024,70 @@ describe("loadOpenClawPlugins", () => {
     ).toHaveLength(0);
   });
 
-  it("includes actionable plugins.allow remediation hints in the open allowlist warning", () => {
+  it("suggests explicit plugin enablement without restricting enabled bundled plugins", () => {
     useNoBundledPlugins();
     clearPluginLoaderCache();
+    writeBundledPlugin({ id: "bundled-helper" });
+    withStateDir((stateDir) => {
+      writePlugin({
+        id: "warn-open-allow-remediation",
+        dir: path.join(stateDir, "extensions", "warn-open-allow-remediation"),
+        filename: "index.cjs",
+        body: simplePluginBody("warn-open-allow-remediation"),
+      });
+      const warnings: string[] = [];
+      const config = {
+        plugins: { entries: { "bundled-helper": { enabled: true } } },
+      };
+      const registry = loadOpenClawPlugins({
+        cache: false,
+        logger: createWarningLogger(warnings),
+        config,
+      });
+      expectPluginOriginAndStatus({
+        registry,
+        pluginId: "bundled-helper",
+        origin: "bundled",
+        status: "loaded",
+        label: "before remediation",
+      });
 
-    const { workspaceDir } = writeWorkspacePlugin({
-      id: "warn-open-allow-remediation",
-    });
-    const warnings: string[] = [];
-    loadOpenClawPlugins({
-      cache: false,
-      workspaceDir,
-      logger: createWarningLogger(warnings),
-      config: {
-        plugins: {
-          enabled: true,
+      const openAllowWarning = warnings.find((msg) => msg.includes("plugins.allow is empty"));
+      expect(openAllowWarning).toContain("also restricts bundled plugins");
+      expect(openAllowWarning).toContain('"warn-open-allow-remediation": { "enabled": true }');
+      expect(openAllowWarning).not.toContain('"plugins": { "allow": [');
+      expect(openAllowWarning).toContain("openclaw plugins list --enabled --verbose");
+      expect(openAllowWarning).toContain("openclaw plugins inspect warn-open-allow-remediation");
+
+      warnings.length = 0;
+      const explicitlyEnabledRegistry = loadOpenClawPlugins({
+        cache: false,
+        logger: createWarningLogger(warnings),
+        config: {
+          plugins: {
+            entries: {
+              ...config.plugins.entries,
+              "warn-open-allow-remediation": { enabled: true },
+            },
+          },
         },
-      },
+      });
+      expectPluginOriginAndStatus({
+        registry: explicitlyEnabledRegistry,
+        pluginId: "bundled-helper",
+        origin: "bundled",
+        status: "loaded",
+        label: "bundled plugin after remediation",
+      });
+      expectPluginOriginAndStatus({
+        registry: explicitlyEnabledRegistry,
+        pluginId: "warn-open-allow-remediation",
+        origin: "global",
+        status: "loaded",
+        label: "third-party plugin after remediation",
+      });
+      expect(warnings.join("\n")).not.toContain("plugins.allow is empty");
     });
-
-    const openAllowWarning = warnings.find((msg) => msg.includes("plugins.allow is empty"));
-    expect(openAllowWarning).toBeDefined();
-    expect(openAllowWarning).toContain('"warn-open-allow-remediation"');
-    expect(openAllowWarning).toContain('"plugins": { "allow": [');
-    expect(openAllowWarning).toContain("openclaw plugins list --enabled --verbose");
-    expect(openAllowWarning).toContain("openclaw plugins inspect warn-open-allow-remediation");
   });
 
   it("distinguishes load permission from capability trust in the untracked-provenance warning", () => {
@@ -1149,7 +1171,8 @@ describe("loadOpenClawPlugins", () => {
     const message = warnings[0] ?? "";
     expect(message).toContain("plugins.allow is empty");
     expect(message).toContain("(+2 more)");
-    expect(message).not.toContain('"plugins": { "allow": [');
+    expect(message).not.toContain('"plugins":');
+    expect(message).toContain("also restricts bundled plugins");
     expect(message).toContain("openclaw plugins list --enabled --verbose");
     expect(message).toContain("openclaw plugins inspect <id>");
   });
@@ -1688,26 +1711,4 @@ describe("loadOpenClawPlugins", () => {
     const record = registry.plugins.find((entry) => entry.id === "source-runtime-shim");
     expect(record?.status).toBe("loaded");
   });
-
-  it("converts Windows absolute import specifiers to file URLs only for module loading", () => {
-    const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    try {
-      expect(toSafeImportPath("C:\\Users\\alice\\plugin\\index.mjs")).toBe(
-        "file:///C:/Users/alice/plugin/index.mjs",
-      );
-      expect(toSafeImportPath("C:\\Users\\alice\\plugin folder\\x#y.mjs")).toBe(
-        "file:///C:/Users/alice/plugin%20folder/x%23y.mjs",
-      );
-      expect(toSafeImportPath("\\\\server\\share\\plugin\\index.mjs")).toBe(
-        "file://server/share/plugin/index.mjs",
-      );
-      expect(toSafeImportPath("file:///C:/Users/alice/plugin/index.mjs")).toBe(
-        "file:///C:/Users/alice/plugin/index.mjs",
-      );
-      expect(toSafeImportPath("./relative/index.mjs")).toBe("./relative/index.mjs");
-    } finally {
-      platformSpy.mockRestore();
-    }
-  });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

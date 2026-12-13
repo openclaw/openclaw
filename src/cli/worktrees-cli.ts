@@ -50,7 +50,6 @@ function mutateWorktree<T>(
       );
     },
   }).catch(async (error: unknown) => {
-    // An id that names no record is operator input, so its message is the human output.
     const { WorktreeRecordNotFoundError } = await import("../agents/worktrees/errors.js");
     if (error instanceof WorktreeRecordNotFoundError) {
       throwExpectedCliError(error.message);
@@ -67,7 +66,6 @@ async function readExactStateRequest(filename: string | undefined) {
   const { exactStateRetirementSchema } =
     await import("../agents/worktrees/snapshot-exact-state-contract.js");
   try {
-    // Follow selected symlinks while refusing special files before owner admission can hang.
     const { buffer } = await readRegularFile({ filePath: realpathSync(filename) });
     return exactStateRetirementSchema.parse(JSON.parse(buffer.toString("utf8")));
   } catch (cause) {
@@ -183,7 +181,6 @@ export function registerWorktreesCli(program: Command): void {
         repoRoot: string,
         opts: JsonOption & { name?: string; baseRef?: string; sourceProfile?: string[] },
       ) => {
-        // Match the service's physical symlink/.. resolution before yielding to admission.
         const target = realpathSync.native(repoRoot);
         const identity = statSync(target, { bigint: true });
         const input = {

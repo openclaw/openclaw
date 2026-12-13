@@ -6,7 +6,7 @@ import { captureSidebarUiProof } from "./sidebar-customization.test-support.ts";
 const suite = createControlUiE2eSuite({ name: "The flat sidebar Other list continues on scroll" });
 
 suite.define(() => {
-  it("shows the flat list's next page each time its end scrolls into view", async () => {
+  it("keeps Collapse still, then continues on a new scroll with a catalog below the list", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 700 }, locale: "en-US" },
       async ({ page }) => {
@@ -16,12 +16,31 @@ suite.define(() => {
           label: "Conversation " + (index + 1),
           updatedAt: 1000 - index,
         }));
-        await installMockGateway(page, { sessions, sessionKey: sessions[0]!.key });
+        await installMockGateway(page, {
+          sessions,
+          sessionKey: sessions[0]!.key,
+          featureMethods: ["sessions.catalog.list"],
+          methodResponses: {
+            "sessions.catalog.list": {
+              catalogs: [
+                {
+                  id: "openclaw",
+                  label: "OpenClaw Sessions",
+                  capabilities: { continueSession: true, archive: false },
+                  requiresFreshList: true,
+                  hosts: [],
+                  error: { code: "UNAVAILABLE", message: "Catalog unavailable" },
+                },
+              ],
+            },
+          },
+        });
         await page.addInitScript(() => {
           localStorage.setItem("openclaw:sidebar:sessions:grouping", "none");
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessions[0]!.key));
         const list = page.locator('[data-session-section="ungrouped"]');
+        const catalog = page.locator('[data-session-section="catalog:openclaw"]');
         const body = page.locator(".sidebar-shell__body");
         const shown = async () =>
           Number(
@@ -31,17 +50,35 @@ suite.define(() => {
               .getAttribute("aria-setsize"),
           );
         await expect.poll(shown).toBe(30);
+        await catalog.getByRole("button", { name: "Retry", exact: true }).waitFor();
+        await body.hover({ position: { x: 60, y: 300 } });
 
-        for (const count of [45, 60]) {
-          await body.evaluate((element) => {
-            element.scrollTop = element.scrollHeight;
-          });
+        const scrollToEnd = () => page.mouse.wheel(0, 5_000);
+        for (const count of [45, 60, 75, 90, 100]) {
+          await scrollToEnd();
           await expect.poll(shown).toBe(count);
         }
-        await expect
-          .poll(() => list.getByRole("button", { name: "Show more", exact: true }).isVisible())
-          .toBe(true);
-        await captureSidebarUiProof(suite, page, "flat-list-end.png");
+        await list.getByRole("button", { name: "Collapse", exact: true }).click();
+        // Let browser layout callbacks settle; a transient compact render is
+        // the bug, not a pass.
+        await page.evaluate(async () => {
+          for (let frame = 0; frame < 3; frame++) {
+            await new Promise(requestAnimationFrame);
+          }
+        });
+        await captureSidebarUiProof(suite, page, "flat-list-after-collapse.png");
+        expect(await shown()).toBe(30);
+
+        // Move away from the boundary, then reach it again without using Show more.
+        await body.hover({ position: { x: 60, y: 300 } });
+        const scrollTop = () => body.evaluate((element) => element.scrollTop);
+        const afterCollapse = await scrollTop();
+        await page.mouse.wheel(0, -300);
+        await expect.poll(scrollTop).toBeLessThan(afterCollapse);
+        await scrollToEnd();
+        await expect.poll(shown).toBe(45);
+        await scrollToEnd();
+        await expect.poll(shown).toBe(60);
       },
     );
   });

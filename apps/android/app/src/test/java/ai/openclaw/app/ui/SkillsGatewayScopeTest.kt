@@ -1,17 +1,12 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.NodeRuntimeGatewayTestFixture
 import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
-import ai.openclaw.app.closeNodeRuntimeTestFixture
-import ai.openclaw.app.findTestField
-import ai.openclaw.app.gateway.GatewayEndpoint
-import ai.openclaw.app.gateway.GatewayRegistryEntry
-import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.content.Context
 import androidx.compose.runtime.mutableStateOf
@@ -24,7 +19,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -47,21 +42,6 @@ class SkillsGatewayScopeTest {
     val preferences =
       app.getSharedPreferences("skills-gateway-scope-${UUID.randomUUID()}", Context.MODE_PRIVATE)
     val prefs = SecurePrefs(app, preferences)
-    val gatewayA = GatewayEndpoint.manual("127.0.0.1", 18789)
-    val gatewayB = GatewayEndpoint.manual("127.0.0.1", 18790)
-    for (gateway in listOf(gatewayA, gatewayB)) {
-      prefs.gatewayRegistry.upsert(
-        GatewayRegistryEntry(
-          stableId = gateway.stableId,
-          kind = GatewayRegistryEntryKind.MANUAL,
-          name = gateway.name,
-          host = gateway.host,
-          port = gateway.port,
-          tls = false,
-        ),
-      )
-    }
-    prefs.gatewayRegistry.setActive(gatewayA.stableId)
     val runtime =
       NodeRuntime(
         app,
@@ -70,6 +50,9 @@ class SkillsGatewayScopeTest {
         initialForeground = false,
         initialReconnectSuppressed = true,
       )
+    val gateway = NodeRuntimeGatewayTestFixture(runtime)
+    val gatewayA = gateway.endpoint
+    val gatewayB = gateway.addGateway()
     val viewModels = ViewModelStore()
     val mounted = mutableStateOf(true)
     val gatewayAName = AtomicReference("Gateway A skill")
@@ -86,29 +69,20 @@ class SkillsGatewayScopeTest {
 
     try {
       bindNodeRuntimeTestFixture(app, runtime)
-      findTestField(runtime, "connectedEndpoint").set(runtime, gatewayA)
-      findTestField(runtime, "operatorConnected").set(runtime, true)
-      @Suppress("UNCHECKED_CAST")
-      val display =
-        findTestField(runtime, "_gatewayConnectionDisplay").get(runtime) as MutableStateFlow<GatewayConnectionDisplay>
-      display.value = display.value.copy(isConnected = true)
-      @Suppress("UNCHECKED_CAST")
-      val scopes =
-        findTestField(runtime, "_operatorScopes").get(runtime) as MutableStateFlow<List<String>>
-      scopes.value = listOf("operator.admin")
-      runtime.gatewayDataRequestOverrideForTests = { gatewayId, method, _ ->
-        check(method == "skills.status")
+      gateway.respond = respond@{ request ->
+        if (request.method != "skills.status") return@respond null
         val name =
-          when (gatewayId) {
+          when (request.gatewayId) {
             gatewayA.stableId -> gatewayAName.get()
             gatewayB.stableId -> "Gateway B skill"
-            else -> error("Unexpected gateway: $gatewayId")
+            else -> error("Unexpected gateway: ${request.gatewayId}")
           }
         """
         {"skills":[{"skillKey":"shared-skill","name":"$name",
         "source":"openclaw-managed","disabled":false,"eligible":true}]}
         """.trimIndent()
       }
+      runBlocking { gateway.connect(methods = setOf("agents.list", "skills.status")) }
       val viewModel = MainViewModel(app, prefs, SavedStateHandle())
       viewModels.put("skills", viewModel)
       viewModel.refreshSkills()
@@ -129,12 +103,9 @@ class SkillsGatewayScopeTest {
       composeRule.onNodeWithText(detailSubtitle).assertIsDisplayed()
       composeRule.onAllNodesWithText("Gateway A refreshed").onFirst().assertIsDisplayed()
 
-      // Drive the gateway identity and real summary owner without a service/network connection.
-      composeRule.runOnIdle {
-        findTestField(runtime, "connectedEndpoint").set(runtime, gatewayB)
-        prefs.gatewayRegistry.setActive(gatewayB.stableId)
-        viewModel.refreshSkills()
-      }
+      // A real connection to B replaces the active summary and detail owner.
+      runBlocking { gateway.connect(methods = setOf("agents.list", "skills.status"), endpoint = gatewayB) }
+      viewModel.refreshSkills()
       awaitSkills("Gateway B skill")
       composeRule.onNodeWithText(detailSubtitle).assertDoesNotExist()
       composeRule.onNodeWithText("Search installed skills").assertIsDisplayed()
@@ -150,7 +121,7 @@ class SkillsGatewayScopeTest {
         viewModels.clear()
       } finally {
         try {
-          closeNodeRuntimeTestFixture(runtime)
+          runBlocking { gateway.close() }
         } finally {
           bindNodeRuntimeTestFixture(app, originalRuntime)
         }

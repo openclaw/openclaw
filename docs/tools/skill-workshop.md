@@ -10,12 +10,12 @@ sidebarTitle: "Skill Workshop"
 ---
 
 Skill Workshop holds the skills an agent writes for itself, called **learned
-skills**. The agent saves a procedure after hard multi-step work and fixes a
+skills**. The agent saves a lesson after hard multi-step work and fixes a
 learned skill that misled it; skills nobody uses for 30 days are archived. Every
 change applies immediately, saves the previous version first, and can be undone.
 
-Learned skills are procedures, not memory: the method for a task the user
-repeats, so the agent does not work it out again each time. Facts about the
+Learned skills help the agent decide how to handle a recurring task. A decision
+rule can be enough, even without a sequence of steps. Facts about the
 user or the world belong in [memory](/concepts/memory). Knowledge about one
 codebase, such as its conventions, build commands, or architecture, belongs in
 that repository's docs or `AGENTS.md`, where every agent working there reads it,
@@ -42,15 +42,15 @@ Gateway, see [Personal library authoring](/tools/skill-workshop/personal-library
 
 - **During a turn:** when a learned skill the agent used turns out wrong or
   incomplete, it views the skill and patches the misleading step. After hard
-  multi-step work you are likely to repeat, it saves the working procedure,
+  multi-step work you are likely to repeat, it saves useful lessons,
   patching the skill that covers that kind of task or creating one when none does.
 - **Background review:** after 10 accumulated model iterations in a conversation,
   a background run reviews it and saves anything worth keeping. In `propose`
   mode it saves a [draft](#drafts) for you to review instead.
   See [Self-learning](/tools/self-learning).
 - **`/learn [request]`:** asks the agent to learn now, from the current
-  conversation or from sources you name. Procedures become skills; facts and
-  preferences go to memory when the memory plugin supports it. See [`/learn`](#learn).
+  conversation or from sources you name. Task guidance goes to skills; facts and
+  general preferences go to memory when the memory plugin supports it. See [`/learn`](#learn).
 - **Learn from history:** the Control UI button opens a normal chat
   in which the agent reviews earlier conversations and saves what it finds.
 - **Unused-skill cleanup:** learned skills nobody used for 30 days are archived.
@@ -70,8 +70,11 @@ a new one.
 ## Undo
 
 When a background run changes a skill, the Control UI chat shows a compact
-**Learned** row; each skill name opens that skill in the Workshop. Channel
-messages are off by default. Set `plugins.entries.skill-workshop.config.autonomous.channelNotices:
+**Learned** row; each skill name opens that skill in the Workshop. If a linked
+skill or draft is no longer available, the Workshop says so rather than opening
+another draft. Select **Back to workshop** to browse what is available.
+
+Channel messages are off by default. Set `plugins.entries.skill-workshop.config.autonomous.channelNotices:
 true` to post the notice to the conversation that triggered the review
 instead; that session's Control UI chat then shows it as plain text:
 
@@ -203,20 +206,19 @@ agent's primary model and sends the skill's text to that provider.
 ```
 
 `/learn` is a normal foreground turn. With no request, the agent saves the
-reusable workflow from the current conversation. With a request, it gathers the
+reusable lessons from the current conversation. With a request, it gathers the
 named paths, URLs, notes, or conversation references with its normal tools and
 honors any focus, scope, or naming you give. It views related skills first,
 patches the one that covers the task, and creates a new skill only when none
-does. Related skills that cover the same class of task get merged into one
-umbrella skill: it patches the survivor and archives the rest with
-`absorbed_into`. Then it tells you which skill changed. If there is nothing
-durable to learn, it changes nothing. `/learn drafts [skill] [focus]` reviews
+does. It leaves overlapping skills separate unless it can preserve their guidance
+and dependencies. It tells you which skill changed. If there is nothing durable
+to learn, it changes nothing. `/learn drafts [skill] [focus]` reviews
 the waiting [drafts](#drafts) and asks before saving.
 
 When the selected memory plugin supports learning (see
 [provider-neutral memory runtime](/plugins/sdk-overview/memory-and-context#provider-neutral-memory-runtime)),
-`/learn` covers both media: procedures for a
-repeatable class of task go to learned skills, and facts, preferences,
+`/learn` routes each lesson to one place. Guidance for recurring tasks goes
+to learned skills. Facts, general preferences,
 decisions, and knowledge about one codebase or person go to memory, following
 the memory plugin's guidance. With `skill_workshop` hidden, `/learn` learns into
 memory alone.
@@ -341,7 +343,9 @@ and why) lives in the state database and keeps the newest 500 entries per agent.
   The Workshop's **History** view lists the latest change per skill. Select a
   change to open the skill's own **History** tab, where you can compare versions,
   restore an earlier version, or undo a change. **Archive** and **Restore**
-  switch a skill between the Active and Archived lists. The **Drafts** list
+  move the skill to the other list immediately. The row says **Archiving…** or
+  **Restoring…** until the Gateway confirms. If the request is refused, the skill
+  returns to its original list and the Workshop shows the error. The **Drafts** list
   appears in `propose` mode or while drafts wait; see [Drafts](#drafts). The page
   header holds the learning mode switch and
   **Learn from history**. If the learning configuration cannot be loaded, the
@@ -399,8 +403,11 @@ files you need from them by hand; OpenClaw does not restore them.
 | A skill was split into references  | The daily [skill diet](#skill-diet) shrank it. Run `openclaw skills workshop restore <name>` to undo.                                                                                                                                           |
 
 In `auto` and `propose` modes, `openclaw doctor` runs the `skill-workshop/tool-policy`
-check for each agent. It names the sandbox setting or the config layer that
-hides `skill_workshop` and the exact `allow` or `alsoAllow` change to make.
+check for each agent. A sandbox default alone is informational: unsandboxed
+sessions can still use `skill_workshop`. To see these notices, run
+`openclaw doctor --lint --severity-min info`. Doctor still warns if a profile
+or allowlist blocks review even outside the sandbox. An explicit deny opts
+the agent out. Allowing the tool does not make it available inside the sandbox.
 
 ## Related
 

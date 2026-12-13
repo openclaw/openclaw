@@ -35,7 +35,7 @@ vi.mock("../daemon/systemd.js", async (importOriginal) => ({
 }));
 vi.mock("../daemon/service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/service.js")>()),
-  resolveGatewayService: () => ({}),
+  resolveGatewayService: () => ({ readCommand: async () => null }),
   readGatewayServiceState: async () => ({ loadState: { status: "loaded" } }),
 }));
 vi.mock("../commands/systemd-linger.js", async (importOriginal) => ({
@@ -140,9 +140,9 @@ describe("health-check contributions derive pending work from their repairs", ()
         decideDoctorContributionPending(failing, context()),
       ),
     ).resolves.toBe(true);
-    expect(lines.filter((line) => line.includes("doctor.pending."))).toEqual([
-      expect.stringMatching(/pending=undecidable check=owner /u),
-    ]);
+    expect(
+      lines.filter((line) => line.includes("doctor.pending.") && line.includes("pending=")),
+    ).toEqual([expect.stringMatching(/pending=undecidable check=owner /u)]);
   });
 });
 

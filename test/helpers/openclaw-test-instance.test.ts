@@ -1503,13 +1503,19 @@ describe("openclaw test instance", () => {
     "profile-legacy-refuse",
     "startup-no-advice",
     "startup-warning",
-  ])("does not classify %s as an explained legacy migration refusal", async (action) => {
+  ])("does not classify %s as an explained legacy migration refusal", async (action, context) => {
     const { instance, readAttempts } = await createFakeGateway(action);
     if (action === "profile-legacy-refuse") {
       instance.env.OPENCLAW_PROFILE = "different-fixture";
     }
-    const error = await instance.startGateway().catch((failure: unknown) => failure);
+    const { restoreClock } = freezePolicyClock(context.signal);
+    const error = await trackOperation(instance.startGateway())
+      .catch((failure: unknown) => failure)
+      .finally(restoreClock);
     expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({
+      message: expect.stringContaining("gateway exited before readiness"),
+    });
     expect(error).not.toBeInstanceOf(GatewayStartupRefusedError);
     expect(await readAttempts()).toHaveLength(1);
   });
@@ -2034,6 +2040,33 @@ describe("openclaw test instance", () => {
       "http://127.0.0.1:12345/readyz",
       "http://127.0.0.1:12345/startupz",
     ]);
+  });
+
+  it("ignores an older Gateway responder before startup settlement", async () => {
+    let firstProbe = true;
+    const fetchImpl = vi.fn<typeof fetch>(async (url) => {
+      if (url === "http://127.0.0.1:12345/startupz") {
+        return Response.json({ ok: true, status: "started" });
+      }
+      const uptimeMs = firstProbe ? 60_000 : 0;
+      firstProbe = false;
+      return Response.json({ ready: true, uptimeMs });
+    });
+    const record = vi.fn<(diagnostic: GatewayReadinessDiagnostic) => void>();
+
+    await expect(waitForReady(fetchImpl, 1_000, { record })).resolves.toBeUndefined();
+
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      "http://127.0.0.1:12345/readyz",
+      "http://127.0.0.1:12345/readyz",
+      "http://127.0.0.1:12345/startupz",
+    ]);
+    expect(record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: "ready",
+        lastFailedResponse: expect.objectContaining({ status: 200, error: "foreign-responder" }),
+      }),
+    );
   });
 
   it("reports terminal agent admission refusal before the startup deadline", async () => {

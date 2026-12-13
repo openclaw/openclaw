@@ -202,9 +202,6 @@ describe("createTelegramDraftStream", () => {
   it("converts <br> joins to newlines before parse_mode=HTML transport", async () => {
     const api = createMockDraftApi();
     const stream = createDraftStream(api, {
-      // Progress drafts join rendered lines with <br>; Bot API parse_mode=HTML
-      // has no <br> tag, so sending it verbatim 400s every multi-line edit and
-      // drops the preview to the unformatted plain fallback.
       renderText: (text) => ({
         text: `<b>Shelling</b><br>🧠 <i>${text}</i>`,
         parseMode: "HTML",
@@ -245,8 +242,6 @@ describe("createTelegramDraftStream", () => {
         expect(api.deleteMessage).toHaveBeenCalledWith(123, 17);
         expect(warn).toHaveBeenCalledWith(expect.stringContaining("cleanup failed"));
 
-        // The old message remains visible, so later pages must not reuse its
-        // single-use reply target after cleanup rejection.
         stream.forceNewMessage();
         await updateAndFlush(stream, "Later preview");
         expectNthPreviewSend(api, 3, "Later preview", { message_thread_id: 42 });
@@ -254,25 +249,59 @@ describe("createTelegramDraftStream", () => {
     },
   );
 
-  it("retries the same preview after a transient delete failure", async () => {
-    await withFakeTimers(async () => {
-      const api = createMockDraftApi();
-      api.deleteMessage.mockRejectedValueOnce(new Error("temporary failure"));
-      const stream = createDraftStream(api);
+  it.each(["network failure", "unconfirmed delete"])(
+    "retries only the cleared preview after %s without another clear",
+    async (failure) => {
+      await withFakeTimers(async () => {
+        const { api, stream } = createForceNewMessageHarness();
+        if (failure === "network failure") {
+          api.deleteMessage.mockRejectedValueOnce(new Error("socket hang up"));
+        } else {
+          api.deleteMessage.mockResolvedValueOnce(false);
+        }
 
-      await updateAndFlush(stream, "Test preview");
-      await vi.advanceTimersByTimeAsync(4_000);
-      await stream.clear();
-      await vi.advanceTimersByTimeAsync(0);
-      await stream.clear();
-      await vi.runAllTimersAsync();
+        await updateAndFlush(stream, "Old preview");
+        await stream.clear();
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(api.deleteMessage).toHaveBeenCalledOnce();
 
-      expect(api.deleteMessage.mock.calls).toEqual([
-        [123, 17],
-        [123, 17],
-      ]);
-    });
-  });
+        stream.forceNewMessage();
+        await updateAndFlush(stream, "New preview");
+        await vi.runAllTimersAsync();
+        expect(stream.messageId()).toBe(42);
+        expect(api.deleteMessage.mock.calls).toEqual([
+          [123, 17],
+          [123, 17],
+        ]);
+      });
+    },
+  );
+
+  it.each([
+    [502, "Bad Gateway", 2, true],
+    [403, "Forbidden", 1, true],
+    [429, "Too Many Requests", 1, true],
+    [400, "Bad Request: message to delete not found", 1, false],
+  ] as const)(
+    "bounds cleanup and settles the reply target after Telegram returns %i",
+    async (code, description, attempts, retained) => {
+      await withFakeTimers(async () => {
+        const api = createMockDraftApi();
+        api.deleteMessage.mockRejectedValue(
+          Object.assign(new Error(description), { error_code: code }),
+        );
+        const stream = createDraftStream(api, { replyToMessageId: 411, replyToMode: "first" });
+
+        await updateAndFlush(stream, "Test preview");
+        await stream.clear();
+        await vi.advanceTimersByTimeAsync(4_000);
+        await stream.clear();
+        await vi.runAllTimersAsync();
+        expect(api.deleteMessage).toHaveBeenCalledTimes(attempts);
+        expect(stream.hasConsumedReplyTarget()).toBe(retained);
+      });
+    },
+  );
 
   it("does not report a first preview cleared while its send is in flight", async () => {
     await withFakeTimers(async () => {
@@ -440,7 +469,6 @@ describe("createTelegramDraftStream", () => {
     stream.update("Hello final");
     await stream.stop();
 
-    // Skipped previews do not spend the failure budget that stops the stream.
     expect(api.editMessageText).toHaveBeenLastCalledWith(123, 17, "Hello final");
     expect(stream.lastDeliveredText()).toBe("Hello final");
     expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("preview failed"));
@@ -558,8 +586,6 @@ describe("createTelegramDraftStream", () => {
     const onSupersededPreview = vi.fn();
     const text = telegramDraftCodeFixture;
     const stream = createDraftStream(api, {
-      // Plain code body is shorter than HTML-wrapped rich text; keep the limit
-      // under the pre body so pagination still splits across messages.
       maxChars: 30,
       richMessages: true,
       onRetainedPage: onSupersededPreview,

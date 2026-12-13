@@ -26,6 +26,8 @@ const allowedTags = [
   "li",
   "ol",
   "openclaw-person-reference",
+  "openclaw-markdown-math",
+  "openclaw-template-artwork",
   "p",
   "pre",
   "s",
@@ -58,6 +60,7 @@ const allowedAttrs = [
   "src",
   "alt",
   "data-code",
+  "data-display",
   "data-code-encoding",
   "data-code-highlight",
   "data-file-kind",
@@ -80,6 +83,10 @@ const sanitizeOptions = {
   ALLOWED_TAGS: allowedTags,
   ALLOWED_ATTR: allowedAttrs,
   ADD_DATA_URI_TAGS: ["img"],
+  CUSTOM_ELEMENT_HANDLING: {
+    tagNameCheck: /^openclaw-markdown-math$/u,
+    attributeNameCheck: /^(?:class|data-display)$/u,
+  },
 };
 const progressSanitizeOptions = {
   ...sanitizeOptions,
@@ -92,8 +99,6 @@ const progressFragmentSanitizeOptions = { ...progressSanitizeOptions, RETURN_DOM
 const sanitizers = new Map<typeof sanitizeOptions, ReturnType<typeof DOMPurify>>();
 
 const DOCS_ORIGIN = "https://docs.openclaw.ai";
-// Published docs sections win over owner/name syntax in root-relative Markdown.
-// Explicit absolute or mounted app URLs remain available for colliding owner names.
 const DOCS_PLUGIN_SECTIONS = new Set([
   "architecture-internals",
   "codex-harness",
@@ -434,8 +439,6 @@ export function markdownSanitizer(
   if (cached) {
     return cached;
   }
-  // Persistent configs ignore per-call options; each policy and return shape
-  // owns its instance so one caller cannot change another's sanitizer contract.
   const sanitizer = DOMPurify(window);
   sanitizer.setConfig(options);
 

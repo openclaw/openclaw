@@ -2,8 +2,6 @@ import type { Page } from "playwright";
 import { expect } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 
-// Advanced setup owns these wizard scenarios; credential-only choices belong
-// to the Models connection picker and must not consume their setup methods.
 export function installSetupGateway(page: Page, options: Parameters<typeof installMockGateway>[1]) {
   return installMockGateway(page, {
     ...options,
@@ -22,10 +20,10 @@ export function installSetupGateway(page: Page, options: Parameters<typeof insta
 }
 
 export async function openModelSetup(page: Page, baseUrl?: string) {
-  // Preserve coverage of old bookmarks while subsequent visits use the actual
-  // Models entry point without replacing the current document or connection.
   const response = baseUrl ? await page.goto(`${baseUrl}settings/model-setup`) : null;
-  await page.locator("[data-models-login-discover]").click();
+  if (!(await page.locator(".model-setup-discovery").isVisible())) {
+    await page.locator("[data-models-login-discover]").click();
+  }
   await page.locator('.oc-dialog__header h2:text-is("Available models")').waitFor();
   expect(new URL(page.url()).pathname).toBe("/settings/model-providers");
   return response;

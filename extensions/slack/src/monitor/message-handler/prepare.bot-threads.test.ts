@@ -8,11 +8,13 @@ import { enqueueRoutedSystemEvent } from "openclaw/plugin-sdk/system-event-runti
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mergeSlackAccountConfig } from "../../accounts.js";
 import { SlackConfigSchema } from "../../config-schema.js";
+import { getSlackRuntime } from "../../runtime.js";
 import {
   clearSlackThreadParticipationCache,
   recordSlackThreadParticipation,
 } from "../../sent-thread-cache.js";
 import type { SlackMessageEvent } from "../../types.js";
+import { slackInboundLog } from "../inbound-log.js";
 import { createSlackMessageHandler } from "../message-handler.js";
 import { prepareSlackMessage } from "./prepare.js";
 import {
@@ -74,7 +76,7 @@ function fixture(
   });
   ctx.resolveUserName = async () => ({ name: "Synthetic sender" });
   ctx.resolveChannelName = async () => ({ name: "synthetic-room", type: "channel" });
-  const info = vi.spyOn(ctx.logger, "info").mockImplementation(() => undefined);
+  const info = vi.spyOn(slackInboundLog, "info").mockImplementation(() => undefined);
   const message: SlackMessageEvent = {
     type: "message",
     channel: "C123",
@@ -87,7 +89,10 @@ function fixture(
   };
   const prepare = () => prepareSlackMessage({ ctx, account, message, opts: { source: "message" } });
   const expectDrop = (reason: string) =>
-    expect(info).toHaveBeenCalledWith(expect.objectContaining({ reason }), expect.any(String));
+    expect(info).toHaveBeenCalledWith(
+      `Slack inbound dropped: reason=${reason} source=message channel=C123 ts=${message.ts}`,
+      expect.objectContaining({ reason }),
+    );
   return { ctx, message, replies, addReaction, prepare, threadTs, expectDrop };
 }
 
@@ -150,6 +155,30 @@ it("stops the real handler when mention policy changes during root lookup", asyn
   expect(test.addReaction).not.toHaveBeenCalled();
   expect(enqueueRoutedSystemEvent).not.toHaveBeenCalled();
   expect(onPrepared).not.toHaveBeenCalled();
+});
+
+it("admits a bot-started thread by participation only after the bot replies", async () => {
+  const test = fixture({
+    requireMention: true,
+    implicitMentions: { replyToBot: false, threadParticipation: true },
+  });
+  expect(await test.prepare()).toBeNull();
+  test.expectDrop("missing-mention");
+  recordSlackThreadParticipation("default", "C123", test.threadTs);
+  const prepared = await test.prepare();
+  expect(prepared?.ctxPayload.ImplicitMentionKinds).toEqual(["bot_thread_participant"]);
+});
+
+it("skips the participation store when a bot-started thread requires an explicit mention", async () => {
+  const test = fixture({
+    ...botThreads(true),
+    implicitMentions: { replyToBot: false, threadParticipation: true },
+  });
+  expect(await test.prepare()).toBeNull();
+  test.expectDrop("missing-mention");
+  expect(getSlackRuntime().state.openKeyedStoreV2).not.toHaveBeenCalledWith(
+    expect.objectContaining({ namespace: "slack.thread-participation" }),
+  );
 });
 
 it("requires an explicit mention despite reply and participation exemptions when the channel overrides true", async () => {

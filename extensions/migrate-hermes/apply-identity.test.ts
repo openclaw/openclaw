@@ -1,4 +1,3 @@
-// Migrate Hermes tests cover apply result identity.
 import type { MigrationPlan } from "openclaw/plugin-sdk/plugin-entry";
 import { describe, expect, it } from "vitest";
 import { applyHermesPlan } from "./apply.js";

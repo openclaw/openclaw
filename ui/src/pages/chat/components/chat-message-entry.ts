@@ -2,7 +2,6 @@ import { listen } from "../../../lib/reactive/listener.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
 import type { buildCachedChatItems } from "../chat-thread.ts";
 
-// The committed transcript owns arrivals; mounting a virtual row is not an arrival.
 export class ChatMessageEntryAnimations {
   private input: ReturnType<typeof buildCachedChatItems> | null = null;
   private projected: ReadonlyMap<string, string | null> = new Map();
@@ -18,16 +17,10 @@ export class ChatMessageEntryAnimations {
   }
 
   project(items: ReturnType<typeof buildCachedChatItems>): ReadonlyMap<string, string | null> {
-    // Live text is patched in place. Keys change with structural identity,
-    // so token paints do not need another history walk.
     if (this.input === items) {
       return this.projected;
     }
     const entries = new Map<string, string | null>();
-    // A reply can fill the viewport before its first paint, or finalize during
-    // arrival. Fading/translating that asynchronous body hides or snaps the text.
-    // Only prompts have a stable submission identity throughout their arrival.
-    // Other rows still anchor the order so a prepend is not mistaken for a first send.
     for (const item of items) {
       if (
         item.kind === "group" &&
@@ -87,7 +80,6 @@ export class ChatMessageEntryAnimations {
               this.active.delete(arriving);
               stopEnd();
               stopCancel();
-              // A completed class otherwise replays when the retained bubble is reparented.
               arriving.classList.remove("chat-bubble--enter");
             };
             const settled = (event: AnimationEvent) => {
@@ -109,7 +101,6 @@ export class ChatMessageEntryAnimations {
         this.refs.delete(key);
       }
     }
-    // Acknowledgement and remount are not new arrivals for a submitted prompt.
     for (const identity of entries.values()) {
       if (identity !== null) {
         this.seen.add(identity);
