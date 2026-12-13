@@ -860,6 +860,9 @@ merge_read() {
   for transport in "$first" "$second"; do
     status=0
     if [ "$transport" = rest ]; then
+      if [ "${MERGE_RETENTION_SYNC_REQUIRED:-false}" = true ] && [ -z "${MERGE_OUTCOME_OID:-}" ]; then
+        merge_outcome_stop "writer-specific fork retention requires synchronous GraphQL $mode evidence; no intent recorded" >&2; return 1
+      fi
       response=$(merge_rest "$mode" "$pr") || return 1
       if printf '%s\n' "$response" | jq -e '. == {restUnavailable:true}' >/dev/null 2>&1; then
         continue
@@ -1716,33 +1719,35 @@ merge_outcome_same_repository_ref() {
   pr_git check-ref-format "$ref" && printf '%s\n' "$ref"
 }
 
+merge_outcome_bind_completion_fork() {
+  MERGE_COMPLETION_FORK=$(jq -c --argjson inline "${1:-null}" '
+    .admittedFork // ($inline | del(.protection)) // .forkSource // empty' <<< "$MERGE_OUTCOME_RECORD") || return 1
+  [ -z "$MERGE_COMPLETION_FORK" ] || jq -e '.isCrossRepository == true' <<< "$MERGE_ENTRY_OBSERVATION" >/dev/null || {
+    merge_outcome_stop "cannot verify the original contributor fork; completion remains pending"; return 1;
+  }
+}
+
 merge_outcome_matches_acquired_head() {
-  jq -e --argjson entry "$MERGE_ENTRY_OBSERVATION" '
+  jq -e --argjson entry "$MERGE_ENTRY_OBSERVATION" --argjson source "${MERGE_COMPLETION_FORK:-null}" '
     .head == $entry.headRefOid and .ref == ("refs/heads/" + $entry.headRefName) and
     .repository.nameWithOwner == $entry.headRepository.nameWithOwner and .repository.url == $entry.headRepository.url and
     ($entry.headRepository.id | type == "string" and length > 0) and
     ($entry.isCrossRepository == ($entry.headRepository.id != $entry.baseRepository.id)) and
     ($entry.isCrossRepository == (.repository.id != $entry.baseRepository.databaseId)) and
-    .repositoryNodeId == $entry.headRepository.id
+    .repositoryNodeId == $entry.headRepository.id and
+    ($source == null or (.ownership == "fork" and .repository == $source.repository and .ref == $source.ref and
+      (($source | has("repositoryNodeId") | not) or .repositoryNodeId == $source.repositoryNodeId)))
   ' <<< "$1" >/dev/null
 }
 
 merge_outcome_verify_completion_fork() {
-  local pr="$1" source head remote
-  source=$(jq -c --argjson inline "${2:-null}" '
-    .admittedFork // ($inline | del(.protection)) // .forkSource // empty' <<< "$MERGE_OUTCOME_RECORD") || return 1
-  [ -n "$source" ] || return 0
+  local pr="$1" MERGE_COMPLETION_FORK head remote
+  merge_outcome_bind_completion_fork "${2:-null}" || return 1
+  [ -n "$MERGE_COMPLETION_FORK" ] || return 0
   head=$(merge_outcome_receipt_head) || return 1
-  jq -e '.isCrossRepository == true' <<< "$MERGE_ENTRY_OBSERVATION" >/dev/null &&
-    remote=$(merge_rest head-ownership "$pr" "$head") &&
-    merge_outcome_matches_acquired_head "$remote" &&
-    jq -e --argjson source "$source" --arg head "$head" '
-      .ownership == "fork" and .head == $head and
-      .repository == $source.repository and .ref == $source.ref and
-      (($source | has("repositoryNodeId") | not) or .repositoryNodeId == $source.repositoryNodeId)
-    ' <<< "$remote" >/dev/null || {
-      merge_outcome_stop "cannot verify the original contributor fork; completion remains pending"; return 1;
-    }
+  remote=$(merge_rest head-ownership "$pr" "$head") && merge_outcome_matches_acquired_head "$remote" || {
+    merge_outcome_stop "cannot verify the original contributor fork; completion remains pending"; return 1;
+  }
 }
 
 merge_outcome_default_fork_proof() {
@@ -1860,7 +1865,7 @@ merge_complete() {
   local pr="$1" expected_oid="$2" phase body="" audit
   local MERGE_OUTCOME_REF MERGE_OUTCOME_OID MERGE_OUTCOME_RECORD MERGE_REPO
   local MERGE_REPO_URL MERGE_REPO_HOST MERGE_REPO_NAME MERGE_OBSERVATION MERGE_ENTRY_OBSERVATION
-  local MERGE_COMPLETION_COMMENT_URL
+  local MERGE_COMPLETION_COMMENT_URL MERGE_COMPLETION_FORK=""
   merge_outcome_init "$pr" || return 1
   if [ "$MERGE_OUTCOME_OID" != "$expected_oid" ] ||
     ! printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e '.phase != "intent"' >/dev/null; then
@@ -1896,7 +1901,7 @@ merge_complete() {
     echo "Reconstructed after merge landing-parent audit: $(printf '%s\n' "$audit" | jq -c .)"
   fi
   # Delayed completion only observes cleanup; it never deletes recreated resources.
-  merge_outcome_verify_completion_fork "$pr" || return 1
+  merge_outcome_bind_completion_fork || return 1
   merge_outcome_require_cleanup_absent "$pr" || return 1
   merge_outcome_find_comment "$pr" || return 1
   if [ -n "$MERGE_COMPLETION_COMMENT_URL" ]; then
@@ -1908,7 +1913,6 @@ merge_complete() {
     echo "Completion comment is missing or uncertain; no second POST. Inspect the recorded attempt marker." >&2
     return 1
   fi
-  merge_outcome_verify_completion_fork "$pr" || return 1
   merge_outcome_require_cleanup_absent "$pr" || return 1
   merge_outcome_stable "$pr" || return 1
   merge_outcome_write "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -c '.phase="complete"')" || return 1

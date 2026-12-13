@@ -657,6 +657,7 @@ merge_run() {
   local retired_auto_admin=false stale_admin_head=false qualified_immediate_recovery=false
   local MERGE_REQUIRED_CHECKS_PASSED=false
   local retain_resources="${13:-false}" retention_resources="" retention_reader=retention default_fork_proof=""
+  local retention_fork_proof="" retention_strict_proof="" MERGE_RETENTION_SYNC_REQUIRED=false
   local MERGE_REFUSAL_DIRECTORY=""
   local MERGE_ADMIN_EVIDENCE="${9:-}" confirmed_admin="${10:-false}" MERGE_PRIOR_CI_PROOF=""
   local MERGE_USE_PRIOR_CI_ADMIN=false
@@ -794,6 +795,27 @@ merge_run() {
   fi
   if [ -n "$recovery_record" ] || [ "$auto_merge_requested" = true ] || [ "$MERGE_USE_PRIOR_CI_ADMIN" = true ] || [ "${OPENCLAW_PR_MERGE_METHOD:-squash}" != squash ]; then
     MERGE_TRANSPORT=graphql
+  elif [ "$retain_resources" = true ] && jq -e '.isCrossRepository == true' <<< "$MERGE_ENTRY_OBSERVATION" >/dev/null; then
+    local entry_head
+    entry_head=$(jq -er .headRefOid <<< "$MERGE_ENTRY_OBSERVATION") || return 1
+    retention_fork_proof=$(merge_rest retention-sync "$pr" "$entry_head") || return 1
+    merge_outcome_matches_acquired_head "$retention_fork_proof" || {
+      merge_outcome_stop "retention no longer matches the acquired PR head repository or ref"; return 1;
+    }
+    if jq -e '.protection.kind == "fork-writer-no-push"' <<< "$retention_fork_proof" >/dev/null; then
+      MERGE_TRANSPORT=graphql
+      local alternative
+      if alternative=$(merge_rest retention "$pr" "$entry_head" 2>/dev/null); then
+        if jq -e --argjson pinned "$retention_fork_proof" '
+          del(.protection) == ($pinned | del(.protection)) and (.protection.kind | IN("classic","ruleset"))
+        ' <<< "$alternative" >/dev/null; then
+          retention_strict_proof="$alternative"
+        elif [ "$alternative" != "$retention_fork_proof" ]; then
+          merge_outcome_stop "retained fork or its deletion proof changed during transport selection"; return 1
+        fi
+      fi
+      [ -n "$retention_strict_proof" ] || MERGE_RETENTION_SYNC_REQUIRED=true
+    fi
   fi
   review_artifact_preflight "$pr" prepared || return 1
   # Capture before gates or cwd changes; retained outcomes above reconcile even
@@ -1379,6 +1401,14 @@ merge_run() {
       jq -e '.remote.protection.kind == "fork-writer-no-push"' <<< "$retention_resources" >/dev/null; then
       merge_outcome_stop "writer-specific fork retention requires a synchronous exact-head GraphQL merge by the verified writer; no intent recorded"
       return 1
+    fi
+    if [ "$MERGE_TRANSPORT" = rest ] && [ -n "$retention_strict_proof" ]; then
+      retention_fork_proof="$retention_strict_proof"
+    fi
+    if [ -n "$retention_fork_proof" ] && ! jq -e --argjson proof "$retention_fork_proof" '
+      .remote == ($proof | del(.repositoryNodeId))
+    ' <<< "$retention_resources" >/dev/null; then
+      merge_outcome_stop "retained fork or its deletion proof changed during admission"; return 1
     fi
   fi
   attempt=$(node -e 'process.stdout.write(require("node:crypto").randomUUID())') || return 1

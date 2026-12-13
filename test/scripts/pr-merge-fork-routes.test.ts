@@ -1,7 +1,12 @@
 import { existsSync } from "node:fs";
 import { expect, it } from "vitest";
-import { configureMerge, expectExit } from "./pr-merge-assertions.test-support.js";
+import {
+  configureMerge,
+  expectExit,
+  expectGraphqlSquash,
+} from "./pr-merge-assertions.test-support.js";
 import { createMergeOutcomeFixtureHarness } from "./pr-merge-outcome.test-support.js";
+import { landingSnapshotQuery } from "./pr-merge-snapshot.test-support.js";
 
 const { describePosix, fixture, outcomeRef } = createMergeOutcomeFixtureHarness();
 const sourceRef = "refs/heads/topic";
@@ -259,6 +264,49 @@ describePosix("default fork landing", () => {
     },
   );
 
+  it("checks fork ownership once per delayed completion boundary and refuses a changed fork", () => {
+    const { f, assertNoDeletion } = forkFixture({ delete_branch_on_merge: false });
+    f.bindWorkflow();
+    configureMerge(f, { mode: "applied-open" });
+    expectExit(f.run(), 1);
+    f.recover();
+    const landed = f.git(["--git-dir=" + f.remote, "rev-parse", "main"]);
+    configureMerge(f, { pr: { state: "MERGED", mergeCommit: { oid: landed } } });
+    expectExit(f.run());
+    expect(f.record()).toMatchObject({ phase: "merged", head: f.head, landed });
+    f.git(["worktree", "remove", "--force", f.worktree]);
+    f.git(["branch", "-D", "pr-123-prep", "pr-123"]);
+
+    const { retentionSourceRepository, retentionForkRepository } = f.state();
+    const replacement = { ...retentionForkRepository, id: 333 };
+    configureMerge(f, {
+      retentionSourceAfterComment: replacement,
+      retentionForkAfterComment: replacement,
+    });
+    const binding = f.git(["rev-parse", bindingRef]);
+    const finish = (code: number) => {
+      const start = f.state().calls.length;
+      const result = expectExit(f.complete(f.git(["rev-parse", outcomeRef])), code);
+      const calls = f.state().calls.slice(start);
+      const marker = calls.findIndex((args) => args.some((arg) => arg.includes("/comments")));
+      expect(marker).toBeGreaterThan(-1);
+      const ownershipReads = (segment: typeof calls) =>
+        segment.filter((args) => args.includes("repos/fork/repo"));
+      expect(ownershipReads(calls.slice(0, marker))).toHaveLength(1);
+      expect(ownershipReads(calls.slice(marker + 1))).toHaveLength(1);
+      return result;
+    };
+    expect(finish(1).output).toContain("original contributor fork");
+    expect(f.record().phase).toBe("commented");
+    expect(f.git(["rev-parse", bindingRef])).toBe(binding);
+    configureMerge(f, { retentionSourceRepository, retentionForkRepository });
+    finish(0);
+    expect(f.record().phase).toBe("complete");
+    expect(f.state()).toMatchObject({ mutations: 1, posts: 1 });
+    expectLocalRetirement(f);
+    assertNoDeletion();
+  });
+
   it("keeps explicit v2 retention pending without restoring a moved fork branch", () => {
     const { f, fork, assertNoDeletion } = forkFixture({ delete_branch_on_merge: false });
     f.bindWorkflow();
@@ -340,8 +388,8 @@ describePosix("default fork landing", () => {
     assertNoDeletion();
   });
 
-  it.each(["immediate", "auto", "retained REST async"])(
-    "does not use writer-only no-push evidence for %s",
+  it.each(["immediate", "auto"])(
+    "does not use writer-only no-push evidence for default %s landing",
     (route) => {
       const { f, assertNoDeletion } = forkFixture({
         permissions: { admin: false, maintain: false, push: false },
@@ -349,23 +397,162 @@ describePosix("default fork landing", () => {
       if (route === "auto") {
         configureMerge(f, { pr: { mergeStateStatus: "BEHIND" } });
       }
-      if (route === "retained REST async") {
-        f.bindWorkflow();
-        configureMerge(f, { restPolicy: "supported", asyncMergeStatus: "pending" });
-      }
-      const result = expectExit(
-        route === "retained REST async" ? f.retain() : f.run(route === "auto"),
-        1,
-      );
-      expect(result.output).toContain(
-        route === "retained REST async" ? "synchronous" : "writer-specific",
-      );
+      const result = expectExit(f.run(route === "auto"), 1);
+      expect(result.output).toContain("writer-specific");
       expect(f.git(["for-each-ref", "--format=%(refname)", outcomeRef])).toBe("");
       expect(f.state()).toMatchObject({ mutations: 0, posts: 0, asyncPolls: 0 });
       expect(existsSync(f.worktree)).toBe(true);
       assertNoDeletion();
     },
   );
+});
+
+describePosix("hosted fork retention transport", () => {
+  function hostedFork() {
+    const result = forkFixture({
+      permissions: { admin: false, maintain: false, push: false },
+    });
+    result.f.bindWorkflow();
+    configureMerge(result.f, { restPolicy: "supported", asyncMergeStatus: "pending" });
+    return result;
+  }
+
+  it("qualifies GraphQL and submits one synchronous squash bound to the actual no-push writer", () => {
+    const { f, assertNoDeletion } = hostedFork();
+    expectExit(f.retain());
+    const state = f.state();
+    const record = f.record();
+    expect(record).toMatchObject({
+      version: 2,
+      phase: "retained",
+      route: "immediate",
+      head: f.head,
+      retention: {
+        remote: { protection: { kind: "fork-writer-no-push", writer: state.operator } },
+      },
+    });
+    expect(record).not.toHaveProperty("asyncMerge");
+    expect(record).not.toHaveProperty("transport");
+    expectGraphqlSquash(f, state.mergeBody);
+    expect(state.mergeBody).toContain(state.previewBody);
+    expect(state).toMatchObject({ mutations: 1, posts: 1, asyncPolls: 0, restMergePayload: null });
+    const mutation = state.calls.findIndex(
+      (call) => call.includes("graphql") && call.includes("--input"),
+    );
+    expect(state.calls[mutation]?.[0]).toBe("direct");
+    const admission = state.calls.slice(0, mutation);
+    const checks = admission.findIndex(
+      (call) => call[1] === "pr" && call[2] === "checks" && call.includes("--required"),
+    );
+    const preview = admission.findIndex((call) =>
+      call.some((arg) => arg.includes("viewerMergeBodyText")),
+    );
+    const observation = admission.findIndex((call) => call.includes(landingSnapshotQuery));
+    expect(checks).toBeGreaterThanOrEqual(0);
+    expect(preview).toBeGreaterThan(checks);
+    expect(observation).toBeGreaterThan(preview);
+    const finalObservation = admission.findLastIndex((call) => call.includes(landingSnapshotQuery));
+    expect(finalObservation).toBeGreaterThan(observation);
+    expect(admission.slice(finalObservation + 1)).toContainEqual([
+      "direct",
+      "api",
+      "--hostname",
+      "github.com",
+      "user",
+      "--include",
+    ]);
+    expect(
+      admission.some(
+        (call) =>
+          call[0] === "direct" && call.includes("repos/fork/repo") && call.includes("--include"),
+      ),
+    ).toBe(true);
+    expect(existsSync(f.worktree)).toBe(true);
+    expect(f.git(["rev-parse", "pr-123", "pr-123-prep"])).toBe(`${f.head}\n${f.head}`);
+    expect(f.git(["rev-parse", bindingRef])).toBe(record.retention.binding.oid);
+    assertNoDeletion();
+  });
+
+  it.each([
+    {
+      fault: "quota at checks",
+      changes: { quotaAt: "checks" },
+      observed: { quotaTriggered: true },
+    },
+    {
+      fault: "quota at final observation",
+      changes: { quotaAt: "observe", quotaAfterObservations: 1 },
+      observed: { quotaTriggered: true, observationReads: 1 },
+    },
+    {
+      fault: "unavailable preview",
+      changes: { unavailable: true },
+      observed: {
+        calls: expect.arrayContaining([
+          expect.arrayContaining([expect.stringContaining("viewerMergeBodyText")]),
+        ]),
+      },
+    },
+    {
+      fault: "writer changed during checks",
+      changes: { duringChecks: { operator: "different-writer" } },
+      observed: { operator: "different-writer" },
+    },
+    {
+      fault: "writer gained push",
+      changes: {
+        forkMetadataAtCandidate: { permissions: { admin: false, maintain: false, push: true } },
+      },
+      observed: { forkMetadataAtCandidate: null },
+    },
+  ])(
+    "refuses $fault without publishing an intent or using an async fallback",
+    ({ changes, observed }) => {
+      const { f, assertNoDeletion } = hostedFork();
+      configureMerge(f, changes);
+      expectExit(f.retain(), 1);
+      expect(f.state()).toMatchObject({
+        ...observed,
+        mutations: 0,
+        posts: 0,
+        asyncPolls: 0,
+        graphqlMergePayloads: [],
+        restMergePayload: null,
+      });
+      expect(f.git(["for-each-ref", "--format=%(refname)", outcomeRef])).toBe("");
+      expect(f.captures()).toEqual([]);
+      assertNoDeletion();
+    },
+  );
+
+  it("retains actor-independent protection on the REST route with one pinned async request", () => {
+    const { f, assertNoDeletion } = hostedFork();
+    configureMerge(f, { retentionProtected: true, quotaAt: "checks", asyncMergeStatus: "" });
+    expectExit(f.retain());
+    expect(f.record()).toMatchObject({
+      version: 2,
+      phase: "retained",
+      transport: "rest",
+      head: f.head,
+      retention: { remote: { protection: { kind: "classic" } } },
+    });
+    expect(f.state()).toMatchObject({
+      quotaTriggered: true,
+      mutations: 1,
+      posts: 1,
+      graphqlMergePayloads: [],
+      restMergePayload: { sha: f.head, merge_method: "squash" },
+    });
+    expect(
+      f
+        .state()
+        .calls.filter(
+          (call) =>
+            call.includes("PUT") && call.includes("repos/fixture/repo/pulls/123/merge-async"),
+        ),
+    ).toHaveLength(1);
+    assertNoDeletion();
+  });
 });
 
 describePosix("fork deletion protection with an omitted setting", () => {

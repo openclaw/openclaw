@@ -334,6 +334,7 @@ export function createMergeOutcomeFixtureHarness() {
       refusalCapture: "error: string rewrite protection blocked unsafe input\n",
       ciExit: 0,
       duringChecks: null as null | {
+        operator?: string;
         head?: string;
         preparedHead?: string;
         artifact?: string;
@@ -789,6 +790,7 @@ else if(args[0]==="api"&&args.some(arg=>arg.startsWith("repos/fixture/repo/actio
 }
 else if(args[0]==="pr"&&args[1]==="checks") {
   if(s.duringChecks?.bodyPath) fs.writeFileSync(s.duringChecks.bodyPath,"Changed later");
+  if(s.duringChecks?.operator) s.operator=s.duringChecks.operator;
   if(s.duringChecks?.head) s.pr.headRefOid=s.duringChecks.head;
   if(s.duringChecks?.preparedHead) git(["update-ref","refs/heads/pr-123-prep",s.duringChecks.preparedHead]);
   if(s.duringChecks?.artifact) {
