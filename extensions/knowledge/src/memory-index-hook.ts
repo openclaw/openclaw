@@ -97,7 +97,7 @@ export async function openPrivatePartition(
       return undefined;
     }
   } else {
-    await stores.ensure();
+    await stores.ensure(signal);
   }
   const principal = memoryPrincipal(context, ctx.agentId, false, "default", stores.grantFor);
   // An ungranted conversation gets nothing. A grant made or revoked mid-session

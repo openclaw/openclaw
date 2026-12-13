@@ -1,4 +1,3 @@
-import { adoptGoalContinuationReturn } from "../../../auto-reply/reply/goal-continuation-return.js";
 import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
 import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
@@ -729,7 +728,6 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
                 const admitted =
                   replaceParams.sessionEntry ?? replaceParams.successor?.childSessionIdentity;
                 adoptCliMcpStartup(value.source, next, admitted);
-                adoptGoalContinuationReturn(value.source, next, admitted);
               }
             }
             if (refreshCompletionAuthority && authority) {
