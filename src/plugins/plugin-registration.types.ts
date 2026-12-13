@@ -498,6 +498,7 @@ export type OpenClawPluginServiceContext = {
 export type OpenClawPluginService = {
   apiVersion?: 1;
   id: string;
+  validateCronEventOptions?: (options: Readonly<Record<string, unknown>>) => undefined;
   /** Path within this plugin's config to its operator-selected catalog IDs. */
   catalogExports?: { allowlistPath: readonly string[] };
   /** Restart this service with committed config when one of these paths changes. */

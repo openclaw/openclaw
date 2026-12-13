@@ -645,7 +645,8 @@ public final class OpenClawChatViewModel {
 
     @ObservationIgnored
     var completedHistoryRefresh: (
-        request: HistoryRequest,
+        id: UInt64,
+        sharingKey: HistoryRequest.SharingKey,
         policy: HistoryRefreshPolicy,
         result: RunHistoryRefreshResult)?
 
@@ -859,9 +860,7 @@ public final class OpenClawChatViewModel {
         self.deferredDeliveryIdentity = nil
         // A scoped key can be the main alias under either side of a contract
         // change. Check both or stale transcript state can survive the switch.
-        let contractRoutingChanged = contractChanged &&
-            (usesMutableContractRouting(for: sessionRoutingContract) ||
-                self.usesMutableContractRouting(for: nextContract))
+        let contractRoutingChanged = self.routingContractChangeAffectsSession(nextContract)
         if agentChanged, self.sidebarData == nil {
             self.sessions = ChatSessionSidebarModel.clearingForeignGlobalObserverDigest(
                 in: self.sessions,
@@ -912,8 +911,10 @@ public final class OpenClawChatViewModel {
         self.explicitSessionAgentID == nil && OpenClawChatSessionKey.agentID(from: self.sessionKey) == nil
     }
 
-    private func usesMutableContractRouting(for contract: String?) -> Bool {
-        self.usesMutableContractRouting(sessionKey: self.sessionKey, contract: contract)
+    func routingContractChangeAffectsSession(_ contract: String?) -> Bool {
+        contract != self.sessionRoutingContract &&
+            (self.usesMutableContractRouting(sessionKey: self.sessionKey, contract: contract) ||
+                self.usesMutableContractRouting(sessionKey: self.sessionKey, contract: self.sessionRoutingContract))
     }
 
     public var showsModelPicker: Bool {
@@ -973,12 +974,10 @@ extension OpenClawChatViewModel {
     }
 
     func isCurrentSession(_ snapshot: SessionSnapshot) -> Bool {
-        let contractSensitive = self.usesMutableContractRouting(for: snapshot.sessionRoutingContract) ||
-            self.usesMutableContractRouting(for: self.sessionRoutingContract)
-        return !self.isTransportDetached && self.sessionKey == snapshot.key &&
+        !self.isTransportDetached && self.sessionKey == snapshot.key &&
             self.sessionGeneration == snapshot.generation &&
             (!self.usesMutableAgentRouting || self.activeAgentId == snapshot.agentID) &&
-            (!contractSensitive || self.sessionRoutingContract == snapshot.sessionRoutingContract)
+            !self.routingContractChangeAffectsSession(snapshot.sessionRoutingContract)
     }
 
     func didRecoverBranch(from previous: SessionSnapshot) -> Bool {
@@ -1452,7 +1451,7 @@ extension OpenClawChatViewModel {
         self.clearProgressCard()
         self.updateActiveSessionRunWithoutChatSnapshot(false)
         self.activeSessionRunIDs = []
-        self.liveRunStateByRunID.removeAll()
+        self.clearLiveRunStates()
         resetSlashCommandCatalog()
         self.sessionBranches = []
         self.isLoadingSessionBranches = false

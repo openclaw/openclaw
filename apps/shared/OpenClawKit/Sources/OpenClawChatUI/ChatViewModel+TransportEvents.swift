@@ -602,10 +602,9 @@ extension OpenClawChatViewModel {
         if chat.state == "delta", let runID = explicitRunID {
             guard self.pendingRuns.isEmpty || self.pendingRuns.contains(runID) else { return nil }
             self.invalidateRunSnapshots()
-            self.adoptRun(
-                runId: runID,
-                bufferedText: OpenClawChatEventText.assistantText(from: chat) ?? "")
-            if let text = OpenClawChatEventText.assistantText(from: chat), !text.isEmpty {
+            let text = OpenClawChatEventText.assistantText(from: chat) ?? ""
+            self.adoptRun(runId: runID, bufferedText: text)
+            if !text.isEmpty {
                 self.reconcileRunStartup(ChatRunStartup(runID: runID, state: .answering, seq: nil))
             }
             return nil
@@ -859,7 +858,7 @@ extension OpenClawChatViewModel {
         switch evt.stream {
         case "assistant":
             if let text = evt.data["text"]?.value as? String {
-                self.liveRunStateByRunID[evt.runId, default: ChatLiveRunState()].hasAgentAssistantText = true
+                self.recordAgentAssistantText(for: evt.runId)
                 self.updateActiveSessionRunWithoutChatSnapshot(false)
                 if evt.data["itemId"]?.value as? String == "cli-assistant:\(evt.runId)" {
                     self.updateCLIAssistantText(text, runID: evt.runId)

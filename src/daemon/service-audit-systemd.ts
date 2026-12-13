@@ -125,6 +125,16 @@ function parseSystemdUnit(directives: UnitDirective[]) {
   return { after, wants, restartSec, killMode, stopTimeoutMs, delegate, delegateSubgroup };
 }
 
+export function isUnmanagedSystemdDefinition(
+  env: Record<string, string | undefined>,
+  command: GatewayServiceCommand | undefined,
+): boolean {
+  return (
+    command?.sourcePath !== undefined &&
+    path.resolve(command.sourcePath) !== path.resolve(resolveSystemdUnitPath(env))
+  );
+}
+
 export async function auditSystemdUnit(
   env: Record<string, string | undefined>,
   issues: ServiceConfigIssue[],
@@ -136,9 +146,7 @@ export async function auditSystemdUnit(
   const unitPath = resolveSystemdUnitPath(env);
   const backupInspectionError = await auditSystemdUnitBackup(unitPath, issues);
   let definitionDriftError =
-    definitionDrift &&
-    command?.sourcePath &&
-    path.resolve(command.sourcePath) !== path.resolve(unitPath)
+    definitionDrift && isUnmanagedSystemdDefinition(env, command)
       ? "Systemd definition inspection skipped: the selected service is outside the managed user-unit path."
       : backupInspectionError;
   let content;

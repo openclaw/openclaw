@@ -79,11 +79,12 @@ extension OpenClawChatViewModel {
     }
 
     var workingIndicatorIdentity: String {
-        let selectedRunIDs = self.liveUsageRunID.map { Set([$0]) } ?? []
+        let run = self.liveUsageRunID
+        let selectedRunIDs = run.map { Set([$0]) } ?? []
         var inputs = pendingLocalUserEchoMessageIDsByRunID
         // Adopting the Gateway's copy of the input ends its echo entry but keeps its ID. Without this the
         // line was rebuilt mid-turn: its claw restarted and its label went blank.
-        if let run = self.liveUsageRunID, inputs[run] == nil,
+        if let run, inputs[run] == nil,
            let input = self.messages.last(where: { $0.role == "user" && $0.workRunID == run })
         {
             inputs[run] = input.id
@@ -92,7 +93,7 @@ extension OpenClawChatViewModel {
             sessionKey: sessionKey,
             pendingRunIDs: selectedRunIDs,
             localUserMessageIDsByRunID: inputs,
-            fallbackGeneration: runOwnershipGeneration)
+            fallbackGeneration: self.runOwnershipGeneration)
     }
 
     @discardableResult
@@ -354,6 +355,7 @@ extension OpenClawChatViewModel {
         let optimisticMessageID: UUID?
         /// The composer had a stored draft at the tap; without one its text lives only in memory.
         let isDraftStored: Bool
+        var isRecalled = false
         /// People picked in the composer; spans are found in the text that is actually sent.
         var isImageComment = false
         var imageSourceMessageID: String?
@@ -568,6 +570,7 @@ extension OpenClawChatViewModel {
             composerRevision: composerRevision(for: sessionKey),
             optimisticMessageID: localSessionCommands.contains(trimmed.lowercased()) ? nil : UUID(),
             isDraftStored: composerDraftKey != nil)
+        draft.isRecalled = self.inputHistoriesBySession[draft.composerSessionKey]?.isRecalling == true
         draft.mentionPicks = Self.isSlashCommandDraft(trimmed) ? [] : self.composerMentionPicks
         return draft
     }
@@ -658,7 +661,7 @@ extension OpenClawChatViewModel {
             id: draft.sendID,
             text: draft.outgoingMessageText,
             draftInput: draft.isImageComment ? nil : draft.input,
-            draftRevision: draft.composerRevision,
+            draftRevision: draft.isRecalled ? nil : draft.composerRevision,
             draftComposerKey: draft.composerSessionKey,
             draftAttachments: draft.attachments,
             queueMode: draft.queueMode,
@@ -978,7 +981,7 @@ extension OpenClawChatViewModel {
         self.recordSuccessfulInput(
             draft.trimmed,
             transcriptEcho: draft.outgoingMessageText,
-            submittedRevision: draft.composerRevision,
+            submittedRevision: draft.isRecalled ? nil : draft.composerRevision,
             sessionKey: draft.composerSessionKey)
         self.consumeReplyTarget(draft.replyTarget, sessionKey: draft.composerSessionKey)
     }
