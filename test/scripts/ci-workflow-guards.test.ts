@@ -7272,17 +7272,53 @@ function expectProcessExit<
   return result;
 }
 
+it.skipIf(process.platform === "win32")(
+  "reserves a fresh checkout for the publisher Git owner",
+  () => {
+    const steps: WorkflowStep[] = readWorkflow(PUBLISH_GENERATED_PR_ACTION).runs.steps;
+    const reserve = requiredWorkflowStep(steps, "Reserve Git owner directory");
+    const workspace = tempDirs.make("openclaw-publisher-owner-");
+    const run = () =>
+      runWorkflowShellScript(expectDefined(reserve.run, "owner reservation"), {
+        cwd: workspace,
+        env: { ...process.env, GITHUB_WORKSPACE: workspace },
+      });
+    expectProcessExit(run(), 0);
+    const existing = path.join(workspace, ".publisher-owner", "existing");
+    writeFileSync(existing, "keep");
+    expectProcessExit(run(), 1);
+    expect(readFileSync(existing, "utf8")).toBe("keep");
+  },
+);
+
 it("pins generated publisher and maturity owners before credentials and selected checkout", () => {
   const action = readWorkflow(PUBLISH_GENERATED_PR_ACTION);
-  expect(action.runs.steps.map(({ name }: WorkflowStep) => name)).toEqual([
-    "Prepare Git owner",
-    "Create generated PR tokens",
-    "Publish generated pull request",
+  expect(action.runs.steps).toEqual([
+    {
+      name: "Reserve Git owner directory",
+      shell: "bash",
+      run: expect.any(String),
+    },
+    {
+      name: "Checkout pinned Git owner",
+      uses: CHECKOUT_V6,
+      with: {
+        repository: "openclaw/openclaw",
+        ref: "8743f1bfafa41aebdb3a33a7137eaa6d70bd0eb7",
+        path: ".publisher-owner",
+        "fetch-depth": 1,
+        filter: "blob:none",
+        "sparse-checkout":
+          "/.github/actions/git-owner/action.yml\n/.github/actions/git-owner/owner.py\n",
+        "sparse-checkout-cone-mode": false,
+        "persist-credentials": false,
+        submodules: false,
+      },
+    },
+    { name: "Prepare Git owner", uses: "./.publisher-owner/.github/actions/git-owner" },
+    expect.objectContaining({ name: "Create generated PR tokens" }),
+    expect.objectContaining({ name: "Publish generated pull request" }),
   ]);
-  expect(action.runs.steps[0]).toEqual({
-    ...PINNED_GIT_OWNER,
-    uses: "openclaw/openclaw/.github/actions/git-owner@8743f1bfafa41aebdb3a33a7137eaa6d70bd0eb7",
-  });
   const sanitySteps: WorkflowStep[] = readWorkflowSanityWorkflow().jobs.actionlint.steps;
   const audit = sanitySteps.findIndex(
     ({ name }) => name === "Prepare trusted workflow audit configs",
