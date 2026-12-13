@@ -695,60 +695,59 @@ describe("cron trigger evaluation", () => {
   });
 
   it.each([
-    { save: "attach with edit", session: false, grants: ["device"], armed: false },
-    { save: "attach separately", session: false, grants: [undefined, "device"], armed: true },
-    { save: "renew", session: true, grants: ["device"], armed: false },
-    { save: "replace", session: true, grants: ["device", "other"], armed: true },
-  ])(
-    "respects the execution source across a cron edit ($save)",
-    async ({ session, grants, armed }) => {
-      const sessionKey = "agent:main:main";
-      const source = (sourceRunId: string, device: string) => ({
-        version: 1 as const,
-        agentId: "main",
-        ...(session ? { sessionKey } : { kind: "gateway" as const }),
-        sourceRunId,
-        snapshot: operatorRecoverySnapshotFixture("owner", device),
-      });
-      const pending = await pendingWatcher(
-        { schedule: originalCron, owner: session ? { sessionKey, accountId: "work" } : undefined },
-        session
-          ? {
-              operatorSource: source("create", "device"),
-              sourceConversation: { sessionKey, sessionId: "parent" },
-              scheduledToolPolicy: {
-                version: 1,
-                mode: "account",
-                ownerSessionKey: sessionKey,
-                ownerAccountId: "work",
-              },
-            }
+    { save: "attach with edit", run: undefined, grants: ["device"], armed: false },
+    { save: "attach separately", run: undefined, grants: [undefined, "device"], armed: true },
+    { save: "same session run", run: "create", grants: ["device"], armed: false },
+    { save: "new session run", run: "save-0", grants: ["device"], armed: true },
+    { save: "replace grant", run: "create", grants: ["device", "other"], armed: true },
+  ])("respects the execution source across a cron edit ($save)", async ({ run, grants, armed }) => {
+    const session = run !== undefined;
+    const sessionKey = "agent:main:main";
+    const source = (sourceRunId: string, device: string) => ({
+      version: 1 as const,
+      agentId: "main",
+      ...(session ? { sessionKey } : { kind: "gateway" as const }),
+      sourceRunId,
+      snapshot: operatorRecoverySnapshotFixture("owner", device),
+    });
+    const pending = await pendingWatcher(
+      { schedule: originalCron, owner: session ? { sessionKey, accountId: "work" } : undefined },
+      session
+        ? {
+            operatorSource: source("create", "device"),
+            sourceConversation: { sessionKey, sessionId: "parent" },
+            scheduledToolPolicy: {
+              version: 1,
+              mode: "account",
+              ownerSessionKey: sessionKey,
+              ownerAccountId: "work",
+            },
+          }
+        : undefined,
+    );
+    const { h, jobId } = pending;
+    const current = h.cron.getJob(jobId)!;
+    expect(current.operatorSource?.source.sourceRunId).toBe(session ? "create" : undefined);
+    const operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision({
+      ...current,
+      schedule: editedCron,
+    });
+    for (const [index, grant] of grants.entries()) {
+      const runId = run ?? "browser-save";
+      const saved = await h.cron.update(
+        jobId,
+        index === 0 ? { schedule: editedCron } : { enabled: true },
+        grant
+          ? { operatorSource: source(runId, grant), operatorSourceExecutionRevision }
           : undefined,
       );
-      const { h, jobId } = pending;
-      const current = h.cron.getJob(jobId)!;
-      expect(current.operatorSource?.source.sourceRunId).toBe(session ? "create" : undefined);
-      const operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision({
-        ...current,
-        schedule: editedCron,
-      });
-      for (const [index, grant] of grants.entries()) {
-        const runId = session ? `save-${index}` : "browser-save";
-        const saved = await h.cron.update(
-          jobId,
-          index === 0 ? { schedule: editedCron } : { enabled: true },
-          grant
-            ? { operatorSource: source(runId, grant), operatorSourceExecutionRevision }
-            : undefined,
-        );
-        expect(saved.operatorSource?.source.sourceRunId).toBe(grant ? runId : undefined);
-      }
-      await finishWatcherRun({ ...pending, recover: false });
-      const job = h.cron.getJob(jobId)!;
-      expect(job).toMatchObject({ schedule: editedCron, enabled: armed });
-      expect(job.state.nextRunAtMs).toEqual(armed ? expect.any(Number) : undefined);
-    },
-  );
+      expect(saved.operatorSource?.source.sourceRunId).toBe(grant ? runId : undefined);
+    }
+    await finishWatcherRun({ ...pending, recover: false });
+    const job = h.cron.getJob(jobId)!;
+    expect(job).toMatchObject({ schedule: editedCron, enabled: armed });
+    expect(job.state.nextRunAtMs).toEqual(armed ? expect.any(Number) : undefined);
+  });
 
   it.each([
     { once: false, recover: false },

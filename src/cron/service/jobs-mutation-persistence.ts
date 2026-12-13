@@ -147,8 +147,12 @@ export async function persistUpdatedJob(params: {
         const oldSource = previousJob.operatorSource?.source;
         const newSource = committedJob.operatorSource?.source;
         const sameSource = oldSource
-          ? newSource !== undefined &&
-            isDeepStrictEqual(oldSource, { ...newSource, sourceRunId: oldSource.sourceRunId })
+          ? isDeepStrictEqual(
+              oldSource,
+              newSource?.kind === "gateway"
+                ? { ...newSource, sourceRunId: oldSource.sourceRunId }
+                : newSource,
+            )
           : !newSource || cadenceEdit;
         const sameDirectOperator =
           oldSource &&
