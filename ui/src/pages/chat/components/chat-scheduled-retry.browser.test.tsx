@@ -1,11 +1,54 @@
 import { createSignal } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { i18n } from "../../../i18n/index.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { ChatNotice } from "./chat-notice-view.tsx";
 import { createChatRetryTimer } from "./chat-scheduled-retry.tsx";
 
 afterEach(() => vi.useRealTimers());
+
+it("formats the retry time in the interface language, like the explanation above it", async () => {
+  const initialLocale = i18n.getLocale();
+  onTestFinished(() => i18n.setLocale(initialLocale));
+  await i18n.setLocale("de");
+  const resetAt = new Date(Date.now() + 86_400_000).setHours(14, 30, 0, 0);
+  const [armedRunId, setArmedRunId] = createSignal<string>();
+  const view = mountSolid(() => (
+    <ChatNotice
+      item={{
+        kind: "notice",
+        key: "failure",
+        label: "",
+        text: "",
+        timestamp: 1,
+        runError: {
+          runId: "failed-run",
+          summary: "Quota exhausted",
+          cause: { provider: "fixture", failoverReason: "rate_limit", rateLimitResetAt: resetAt },
+        },
+      }}
+      recovery={{
+        sessionKey: "agent:main:retry",
+        currentAgentId: "main",
+        failureActionsRunId: "failed-run",
+        onRetryRun: () => {},
+        retryTimer: { runId: armedRunId(), schedule: () => {}, cancel: () => {} },
+      }}
+    />
+  ));
+  const card = () => view.container.querySelector(".chat-run-failure--card");
+  const time = new Date(resetAt).toLocaleTimeString("de", { hour: "numeric", minute: "2-digit" });
+  await expect
+    .poll(() => card()?.querySelector(".chat-run-failure__description")?.textContent)
+    .toContain(time);
+  expect(
+    [...(card()?.querySelectorAll("button") ?? [])].map((button) => button.textContent?.trim()),
+  ).toContainEqual(expect.stringContaining(time));
+  setArmedRunId("failed-run");
+  flush();
+  expect(card()?.querySelector(".chat-run-failure__title")?.textContent).toContain(time);
+});
 
 it("retires a local wait when its scope changes without losing manual retry or the explanation", async () => {
   const now = Date.now();

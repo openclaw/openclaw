@@ -42,9 +42,12 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     );
   });
   const retryTime = createMemo(() =>
-    new Date(resetAt() ?? 0).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
+    new Date(resetAt() ?? 0).toLocaleTimeString(getLocale(), {
+      hour: "numeric",
+      minute: "2-digit",
+    }),
   );
-  const retryDate = createMemo(() => new Date(resetAt() ?? 0).toLocaleString());
+  const retryDate = createMemo(() => new Date(resetAt() ?? 0).toLocaleString(getLocale()));
   const waiting = () => {
     const timer = activeRecovery()?.retryTimer;
     const deadline = resetAt();
