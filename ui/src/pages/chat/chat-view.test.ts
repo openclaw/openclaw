@@ -217,7 +217,6 @@ describe("chat typing status", () => {
   ])(
     "renders $expectedText in the transcript",
     async ({ actors, expectedText, expectedAvatars }) => {
-      // This checks presentation; cold module compilation is separate fixture setup.
       await import("./components/chat-typing-indicator.tsx");
       const container = renderChatView({ typingActors: actors });
       await waitForSolid(() =>
@@ -450,7 +449,6 @@ describe("chat code-block copy", () => {
 
 describe("chat transcript rendering", () => {
   it("refreshes cached inline reply handlers when the callback identity changes", async () => {
-    // Freeze the separate minute-based timestamp dependency while checking callback rebinding.
     vi.spyOn(Date, "now").mockReturnValue(60_000);
     const transcript = createTestTranscript();
     const firstReply = vi.fn();
@@ -771,8 +769,6 @@ describe("chat loading skeleton", () => {
   });
 
   it("releases the embedded status when later work steals ownership from an unchanged reply", async () => {
-    // Rows memoize on their own item identity, so an unchanged reply that
-    // stops owning the status must still re-render without it.
     const replyGroup = {
       kind: "group",
       key: "group:assistant:reply",
@@ -841,8 +837,6 @@ describe("chat loading skeleton", () => {
       selectedSession: createContextUsageSessions().sessions[0],
     });
 
-    // The composer shows no working chrome; the thread spark is the visible
-    // signal and the sr-only region carries the phase announcement.
     const context = container.querySelector(".context-ring");
     const contextUsage = context?.closest(".context-usage");
     expect(container.querySelector(".agent-chat__run-status")).toBeNull();
@@ -895,8 +889,6 @@ describe("chat loading skeleton", () => {
       selectedSession: createContextUsageSessions().sessions[0],
     });
 
-    // The session provider matches a plan-usage group, so dollar estimates
-    // yield to the subscription windows.
     container.querySelector<HTMLElement>(".context-usage summary")!.click();
     await vi.dynamicImportSettled();
     expect(container.querySelector("[data-chat-usage-account='true']")?.textContent).toBe("OpenAI");
@@ -1754,7 +1746,6 @@ describe("chat slash menu accessibility", () => {
     replayInput(submittedTextarea, "submitted message");
     expect(submittedTextarea.value).toBe("submitted message");
     expect(drafts["replay-a"]).toBe("submitted message");
-    // Re-arm the submitted-value marker before checking replay across sessions.
     keydownComposer(container, "Enter");
     expect(getComposerTextarea(container).value).toBe("");
     expect(drafts["replay-a"]).toBe("");
@@ -2552,9 +2543,6 @@ describe("chat model controls", () => {
     if (!state.sessionsResult || !session) {
       throw new Error("Expected session fixture");
     }
-    // Defaults row advertises selectable windows, but the active session runs an
-    // override model without any: the switch must not fall back field-by-field
-    // to the defaults row and offer options the session's model cannot honor.
     state.sessionsResult = {
       ...state.sessionsResult,
       defaults: {
@@ -2975,7 +2963,6 @@ describe("chat model controls", () => {
 
       const switching = switchChatModel(host, "openai/gpt-agent-a-new");
       await waitForFast(() => expect(patch).toHaveBeenCalledOnce());
-      // Bare global follows the selector; an explicit agent key retains its conversation owner.
       host.assistantAgentId = "main";
       modelPatch.reject(new Error("agent A patch failed"));
 
@@ -3071,7 +3058,6 @@ describe("chat model controls", () => {
     pendingPatches[1]?.resolve();
     await expect(second).resolves.toBe(true);
 
-    // The newer selection keeps its own validation turn after the older failure.
     const row = host.sessionsResult?.sessions.find((entry) => entry.key === "main");
     expect(row?.fastMode).toBe(false);
   });
@@ -3247,7 +3233,6 @@ describe("right-click Reply", () => {
         document.querySelector('.chat-reply-context-menu [aria-label="Reply to message"] svg'),
       ).toBeNull();
 
-      // Another session's message uses the peer bubble but is not this viewer's prompt.
       group.className = "chat-group user chat-group--peer chat-group--inter-session";
       dispatchContextMenu(bubble);
       expect(

@@ -83,17 +83,14 @@ describe("Claude session gaps after a reset", () => {
             tools: [{ name: "sessions_history" }],
           })
         ).sessionGapContext;
-      // The first turn after the reset has no earlier messages in this chat.
       await expect(load()).resolves.toBeUndefined();
       await manager.appendMessageAsync(makeUserMessage("POST-RESET", 5000));
       await manager.appendMessageAsync(assistant("mock", 6000));
-      // Persisted row timestamps are wall-clock, so the window is asserted by count and models.
       const after =
         /^\[OpenClaw: 2 (earlier messages in this chat|messages occurred outside this Claude session) from \S+ to \S+, using "mock\/test-model"\. /;
       expect(await load()).toMatch(after);
       expect(await load()).toContain("earlier messages in this chat");
       if (!memory) {
-        // A durable native session resumed across the reset counts the same closed window.
         expect(await load("native-session")).toMatch(after);
         expect(await load("native-session")).toContain("outside this Claude session");
       }

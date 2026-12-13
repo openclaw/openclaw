@@ -1,4 +1,3 @@
-// File-backed TTS output is owned by the canonical media store.
 import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import { resolveGeneratedMediaMaxBytes } from "../media/configured-max-bytes.js";
 import { saveMediaBuffer } from "../media/store.js";

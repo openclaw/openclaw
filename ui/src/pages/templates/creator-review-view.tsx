@@ -45,7 +45,6 @@ function TemplatePublishCard(props: ReviewProps) {
   const review = () => state().review;
   const byline = (publisher: string) => t("templatesDraft.byCreator", { creator: "@" + publisher });
   const status = createMemo(() => cardStatus(state()));
-  // A preview belongs to the exact reviewed archive, never a replacement draft.
   const readyReview = () => status() === "unpublished" && review();
   const hint = () => {
     switch (status()) {

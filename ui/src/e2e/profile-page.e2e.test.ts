@@ -1,4 +1,3 @@
-// Control UI tests cover the settings profile page against a mocked Gateway.
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, type Page } from "playwright/test";
@@ -234,7 +233,6 @@ suite.define(() => {
       const section = page.locator("section.settings-section", {
         has: page.getByRole("heading", { name: "Saved accounts" }),
       });
-      // Where a sign-in lands is read while signing in, not on every visit.
       await expect(section.getByText("Person", { exact: true })).toHaveCount(0);
       await section.getByRole("button", { name: "Add account" }).click();
       const row = (title: string) =>
@@ -394,7 +392,6 @@ suite.define(() => {
       await expect(discord).toContainText("Not connected");
       await expect(discord.getByRole("button", { name: "Connect Discord" })).toBeEnabled();
       await screenshot(page, "31-explicit-available-selection.png");
-      // A status refresh must not overwrite the person's explicit selection.
       const beforeRefresh = (await gateway.getRequests("users.channelIdentity")).length;
       await gateway.emitGatewayEvent("sessions.changed", { reason: "profile-identity" });
       await expect
@@ -450,7 +447,6 @@ suite.define(() => {
         requestId: "test-request",
         authorizationUrl: "https://discord.example/consent",
       });
-      // Status, then the Discord ID as its identity, in the row itself.
       await expect(discord).toContainText("Verified");
       await expect(discord).toContainText("123456789012345678");
       await expect(page.locator("#settings-profile-identity .settings-disclosure")).toHaveCount(0);

@@ -1628,7 +1628,6 @@ describe("createTelegramBot", () => {
     { name: "live tap", durableReceivedAtMs: undefined },
     { name: "durable replay", durableReceivedAtMs: 1_736_381_700_000 },
   ])("stamps generic callbacks with receipt time for $name", async ({ durableReceivedAtMs }) => {
-    // Fixture card was sent at 1_736_380_800; the tap arrives 20 minutes later.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(1_736_382_000_000);
     try {
@@ -2087,7 +2086,6 @@ describe("createTelegramBot", () => {
       .spyOn(questionGatewayRuntime, "resolveOption")
       .mockRejectedValue(new Error("Unexpected duplicate question resolution"));
     try {
-      // Admission owns dedupe state; the duplicate handler must still acknowledge its button.
       await runTelegramMiddlewareChain({
         ctx: callbackCtx("cb-1", "ping"),
         finalHandler: callbackHandler,
@@ -2198,8 +2196,6 @@ describe("createTelegramBot", () => {
 
   it("retries a deferred spooled update after its queued turn is abandoned", async () => {
     configureOpenDm();
-    // The first dispatch hydrates the per-test message cache before getReply
-    // runs; wait on the lifecycle itself instead of racing a polling timeout.
     const queuedLifecycleReady = createDeferred<GetReplyOptions["turnAdoptionLifecycle"]>();
     replySpy
       .mockImplementationOnce(async (_ctx: MsgContext, opts?: GetReplyOptions) => {

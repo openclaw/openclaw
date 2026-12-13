@@ -89,8 +89,6 @@ export function registerWorkspaceBootstrapTests() {
     it("retries a transient bootstrap read instead of dropping the file for the turn", async () => {
       const tempDir = await agentsWorkspace("# AGENTS.md\n\nkeep me\n");
 
-      // The bounded fd reader consumes the descriptor via fs.read; inject the
-      // transient failure at that seam.
       const originalRead = syncFs.read.bind(syncFs);
       let readCalls = 0;
       let threwTransient = false;
@@ -107,8 +105,6 @@ export function registerWorkspaceBootstrapTests() {
 
       await expectLocalAgents(tempDir, "keep me");
       expect(threwTransient).toBe(true);
-      // The retry re-opens and reads again, so the failed first read is followed
-      // by at least one more successful read.
       expect(readCalls).toBeGreaterThanOrEqual(2);
     });
 
@@ -160,8 +156,6 @@ export function registerWorkspaceBootstrapTests() {
     it("retries a transient open failure before dropping a bootstrap file", async () => {
       const tempDir = await agentsWorkspace("# AGENTS.md\n\nopen retry\n");
 
-      // openRootFile reports a transient open failure as reason "io"; the reader
-      // must retry it (re-open) rather than drop the file for the turn.
       const originalOpen = boundaryFileRead.openRootFile;
       const agentsPath = path.join(syncFs.realpathSync(tempDir), DEFAULT_AGENTS_FILENAME);
       let threwTransientOpen = false;

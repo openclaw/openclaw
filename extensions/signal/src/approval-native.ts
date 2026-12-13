@@ -40,8 +40,6 @@ const signalApproval = createApproverRestrictedNativeApprovalCapabilityFromForwa
     normalizeTo: normalizeSignalMessagingTarget,
     resolveApprovers: getSignalApprovalApprovers,
     suppressExplicitTargetFallback: false,
-    // Group conversations require explicit approvers; implicit same-chat auth
-    // would otherwise let any participant approve the request.
     isOriginTargetAllowed: ({ cfg, accountId, target }) =>
       !isSignalGroupTarget(target.to) || getSignalApprovalApprovers({ cfg, accountId }).length > 0,
   },

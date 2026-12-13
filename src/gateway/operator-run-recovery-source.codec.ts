@@ -48,6 +48,7 @@ const handshakeRecoverySnapshotSchema = z.strictObject({
         origin: boundedString.optional(),
         isLocalClient: z.boolean().optional(),
         openclawIdTunnel: z.boolean().optional(),
+        managedTailscaleServe: z.boolean().optional(),
       })
       .optional(),
   }),

@@ -133,7 +133,6 @@ export type MemoryPublicationOperations = {
   };
   "cache.retire": {
     input: MemoryEmbeddingCacheRetirement;
-    /** The next page cursor, or null once the fenced rows are exhausted. */
     output: MemoryPublicationResult<MemoryEmbeddingCacheRetireCursor | null>;
   };
   "cache.stage.start": {

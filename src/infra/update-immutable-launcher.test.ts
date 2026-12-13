@@ -239,7 +239,6 @@ describe.runIf(process.platform === "linux" && process.getuid?.() === 0)(
       });
       try {
         await started;
-        // The real control marker is durable before the owned old process exits.
         f.write(f.operation("stopping"));
         original.stdin.end();
         expect(await closed).toBe(0);

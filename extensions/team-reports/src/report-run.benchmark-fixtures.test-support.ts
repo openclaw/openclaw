@@ -19,9 +19,7 @@ const emptyRepoActivity =
   /^\/repos\/fixture\/repo-\d+\/(?:issues\/comments|pulls\/comments|security-advisories)$/;
 const searchRange = /(?:created|updated|closed|merged|committer-date):([^ ]+)\.\.([^ ]+)/;
 
-/** Synthetic wire responses are generated per page, never retained as an input corpus. */
 async function fixtureFetch(input: string | URL): Promise<Response> {
-  // Every response arrives on a fresh event-loop turn, as real network I/O does.
   await setImmediate();
   const url = new URL(input);
   const path = url.pathname.replace(/^\/api\/v10/, "");
@@ -129,7 +127,6 @@ async function fixtureFetch(input: string | URL): Promise<Response> {
   throw new Error(`Unexpected fixture API request: ${url.href}`);
 }
 
-// The benchmark worker replaces only the HTTP boundary; parsers and collection remain real.
 export async function fetchWithSsrFGuard(params: { url: string; init?: RequestInit }) {
   return { response: await fixtureFetch(params.url), release: async () => {} };
 }

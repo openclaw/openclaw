@@ -10,7 +10,6 @@ export function projectedRunIdentity(agentId: string, value: string): string {
   return `${normalizeAgentId(agentId)}\0${value}`;
 }
 
-/** Activity selected by a session key must belong to the agent encoded in that key. */
 export function* iterateProjectedAgentRunSessionKeys(index: ProjectedAgentRunIndex) {
   for (const identity of index.sessionKeys.keys()) {
     const key = identity.slice(identity.indexOf("\0") + 1);
@@ -28,7 +27,6 @@ export function areAgentRunModelsEqual(
   return left?.provider === right?.provider && left?.model === right?.model;
 }
 
-/** Admission waits cannot hide an independently running or queued producer. */
 function mergeProjectedAgentRunStates(
   previous: ProjectedAgentRunState | undefined,
   next: ProjectedAgentRunState | undefined,
@@ -94,7 +92,6 @@ export function resolveAgentRunProjectionProgressState(
   return status;
 }
 
-/** Canonicalizes every run-context field consumed by the session projection. */
 export function projectedAgentRunInputKey(context: Readonly<AgentRunContext>): string {
   const agentId = context.agentId ?? parseAgentSessionKey(context.sessionKey)?.agentId;
   return JSON.stringify([
@@ -179,7 +176,6 @@ export function buildAgentRunProjectionIndex(params: {
       add(ownerlessSessionIds, context.sessionId, status);
     }
   }
-  // Admission and queue waits have no candidate yet; they must not hide an executing sibling.
   for (const key of pendingModelSessionIds) {
     if (!modelsBySessionId.has(key)) {
       modelsBySessionId.set(key, null);

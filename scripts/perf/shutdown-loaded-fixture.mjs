@@ -1,7 +1,3 @@
-// Offline synthetic shape: 5,000 sessions, 35GiB SQLite padding, 62k files / 1.1GB.
-// node scripts/perf/shutdown-loaded-fixture.mjs <new-directory-on-btrfs>
-// Padding is compressible zeroblob data, not a production transcript distribution.
-// The existing seed owner refuses an existing directory. The caller owns cleanup.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, statSync, writeFileSync } from "node:fs";

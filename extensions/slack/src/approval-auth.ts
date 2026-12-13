@@ -84,8 +84,6 @@ export function isSlackPluginApprovalAuthorizedSender(
   },
 ): boolean {
   if (!params.request) {
-    // /approve and callbacks cannot inspect the pending request locally. Let
-    // a validated sender reach Gateway custody, which checks the exact request.
     return params.cfg.approvals?.plugin?.slack
       ? Boolean(params.senderId && normalizeSlackApproverTarget(params.senderId))
       : isSlackApprovalAuthorizedSender(params);
@@ -115,8 +113,6 @@ export function getSlackApprovalApproversForTeam(
     const installedTeamId = getSlackInstallationTeamId(accountId);
     const originTeamId = resolveSlackApprovalOriginTeamId(params.request);
     const enterprise = getSlackInstallationKind(accountId) === "enterprise";
-    // Routing and custody use the same workspace-filtered list. A configured
-    // policy needs the bot's live identity, not merely a claimed request origin.
     if (
       (installedTeamId &&
         originTeamId &&

@@ -1,4 +1,3 @@
-/** Model-cost sources, captured pricing policies, and pricing fingerprints. */
 import { createHash } from "node:crypto";
 import path from "node:path";
 import {
@@ -43,7 +42,6 @@ const providerCostIndexByNormalizer = new WeakMap<
 
 function normalizeRawModelKey(provider: string, model: string): string {
   const providerId = normalizeProviderId(provider);
-  // Built-in aliases remain valid; a provider-shaped prefix alone is model data.
   return buildModelCatalogRef(
     providerId,
     normalizeBuiltInProviderModelId(providerId, model.trim()),
@@ -81,7 +79,6 @@ function getProviderCostIndex(
   if (!providers) {
     return EMPTY_PROVIDER_COST_INDEX;
   }
-  // Captured policy owns normalized keys; provider config identity alone is insufficient.
   let cache = providerCostIndexByNormalizer.get(normalizeKey);
   if (!cache) {
     cache = new WeakMap();
@@ -89,7 +86,6 @@ function getProviderCostIndex(
   }
   let index = cache.get(providers);
   if (!index) {
-    // Config publication replaces snapshots; in-place edits refresh on the next publication.
     index = new Map();
     for (const [providerKey, provider] of Object.entries(normalizeProviderMapKeys(providers))) {
       for (const model of provider?.models ?? []) {
@@ -137,8 +133,6 @@ function resolveCostAgentDir(config?: OpenClawConfig, agentDir?: string): string
     const defaultAgentId = tryResolveDefaultAgentId(config);
     return defaultAgentId ? resolveAgentDir(config, defaultAgentId) : undefined;
   }
-  // Config-less and pricing-only lookups are shipped APIs for the historical
-  // main models.json. Full runtime configs resolve their roster default above.
   return path.join(resolveStateDir(), "agents", "main", "agent");
 }
 
@@ -167,10 +161,6 @@ function serializeCostIndex(
   return Array.from(entries.entries()).toSorted(([a], [b]) => a.localeCompare(b));
 }
 
-/**
- * Fingerprints all model-pricing sources that can affect usage cost estimates.
- * Consumers cache this value to know when resolved cost entries need recomputation.
- */
 export async function resolveModelCostConfigFingerprint(
   config?: OpenClawConfig,
   agentDir?: string,
@@ -200,7 +190,6 @@ function fingerprintModelCostPricing(
 
 export type CapturedModelCostPricing = Awaited<ReturnType<typeof captureModelCostPricing>>;
 
-/** Captures hosted rows, normalization policy, and prices for one usage operation. */
 export async function captureModelCostPricing(
   config?: OpenClawConfig,
   agentDir?: string,
@@ -229,10 +218,6 @@ type ModelCostLookup = {
   allowPluginNormalization?: boolean;
 };
 
-/**
- * Resolves local models.json first, then authored overrides over effective catalog prices.
- * Complete direct prices need no plugin normalization or provider discovery.
- */
 export function resolveModelCostConfig(
   params: ModelCostLookup & { runtimeCost: RawModelCostConfig },
 ): Promise<RawModelCostConfig | undefined>;
@@ -241,7 +226,6 @@ export function resolveModelCostConfig(
 ): Promise<ModelCostConfig | undefined>;
 export async function resolveModelCostConfig(
   params: ModelCostLookup & {
-    /** Already resolved runtime row; retain its authored-provider override rules before discovery. */
     runtimeCost?: RawModelCostConfig;
   },
 ): Promise<RawModelCostConfig | undefined> {
@@ -297,15 +281,11 @@ function resolveModelCostConfigWithPricing(
     return undefined;
   }
   const rawKey = normalizeRawModelKey(provider, model);
-  // Favor direct configured keys first so local pricing/status lookups stay
-  // synchronous and do not drag plugin/provider discovery into the hot path.
   const rawModelsJsonCost = getModelsJsonCostIndex(modelsProviders).get(rawKey);
   if (hasModelCostRates(rawModelsJsonCost)) {
     return normalizeModelCostConfig(rawModelsJsonCost);
   }
 
-  // Materialized catalog defaults are not authored overrides. Preserve raw
-  // partial fields and empty tiers until merging with the inherited schedule.
   const sourceConfig = params.config
     ? projectConfigOntoRuntimeSourceSnapshot(params.config)
     : undefined;
@@ -328,8 +308,6 @@ function resolveModelCostConfigWithPricing(
   if (hasCompleteModelCost(configuredCost)) {
     return normalizeModelCostConfig(configuredCost);
   }
-  // Display-only lookups reuse prepared prices without discovering plugins;
-  // ordinary lookups inherit current catalog rates, never materialized defaults.
   const inheritedCost = pricingContext
     ? resolveModelPricing(pricingContext, pricingContext.normalizeKey(provider, model))
     : getProviderCostIndex(params.config?.models?.providers).get(rawKey);
