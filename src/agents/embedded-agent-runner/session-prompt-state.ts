@@ -11,6 +11,7 @@ import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { buildSafeToolName, normalizeReservedToolNames } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata, getAgentToolListingScope } from "../agent-tool-metadata.js";
+import type { ClientToolDefinition } from "../command/shared-types.js";
 import { getOpenClawSystemUpdateKind } from "../internal-runtime-context.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { shareSystemPromptPrefix } from "../sessions/system-prompt-pool.js";
@@ -42,6 +43,7 @@ import {
   sameToolParameters,
   sessionToolMcpIdentity,
 } from "./session-tool-definition.js";
+import { collectAllowedToolNames } from "./tool-name-allowlist.js";
 
 export type ToolResultPromptProjectionState = CacheTtlProjectionInput & {
   /** Null means an uncertain append requires a checkpoint, including for empty state. */
@@ -403,6 +405,7 @@ export function prepareSessionToolSurface(
     sessionId?: string;
     requesterMcpListingKey?: string;
     legacyRefusalAliases?: ReadonlySet<string>;
+    clientTools?: ClientToolDefinition[];
   },
 ): AnyAgentTool[] {
   const { known, historyId } = resolveSessionToolSurface(params);
@@ -461,7 +464,7 @@ export function prepareSessionToolSurface(
       }
       const mcp = getPluginToolMeta(tool)?.mcp;
       if (mcp) {
-        occupied ??= normalizeReservedToolNames([...reserved, ...params.tools.map((t) => t.name)]);
+        occupied ??= normalizeReservedToolNames([...reserved, ...collectAllowedToolNames(params)]);
         const name = buildSafeToolName({
           serverName: mcp.safeServerName,
           toolName: mcp.toolName,

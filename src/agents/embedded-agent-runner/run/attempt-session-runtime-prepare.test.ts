@@ -41,7 +41,12 @@ import {
   sessionManagerReadToolResultProjectionEntries,
   sessionManagerReadTranscriptBranch,
 } from "../../sessions/session-manager-view-types.js";
-import { createMcpStubTool, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { wrapToolDefinition } from "../../sessions/tools/tool-definition-wrapper.js";
+import {
+  createClientToolDefinition,
+  createMcpStubTool,
+  createStubTool,
+} from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import {
   createToolSearchTools,
@@ -588,6 +593,32 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       expect(refreshedPublication?.parameters).toEqual(refreshed.publicationSchema);
     },
   );
+  it("keeps a client function callable when a legacy MCP name needs a new suffix", async () => {
+    const { input, prepare } = createFixture();
+    const tool = createMcpStubTool("weather", "probe");
+    const client = tool.name + "-2";
+    tool.execute = vi.fn(async () => ({ content: [], details: {} }));
+    input.bundleTools.clientTools = [createClientToolDefinition(client)];
+    input.bundleTools.uncompactedEffectiveTools = [tool];
+    input.toolCatalog.effectiveTools = [tool];
+    input.toolCatalog.readLegacyRefusalAliases = () => new Set([tool.name]);
+    await prepare();
+    const { clientToolPreparation, attempt } = mocks.prepareAgentSession.mock.calls.at(-1)![0];
+    const surface = prepareEmbeddedAttemptClientTools({ ...clientToolPreparation, attempt });
+    const call = (name: string) =>
+      wrapToolDefinition(
+        expectDefined(
+          surface.allCustomTools.find((entry) => entry.name === name),
+          name,
+        ),
+      ).execute(name, {});
+    await call(client);
+    expect(surface.clientToolCallSlots).toMatchObject([{ name: client, completed: true }]);
+    expect(tool.execute).not.toHaveBeenCalled();
+    await call(tool.name + "-3");
+    expect(tool.execute).toHaveBeenCalledTimes(1);
+  });
+
   it("restores MCP identity before preparing the initial prompt", async () => {
     const fixture = createHistoryFixture();
     const config = {

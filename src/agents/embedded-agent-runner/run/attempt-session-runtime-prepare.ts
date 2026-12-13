@@ -414,6 +414,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           tools,
           requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
           legacyRefusalAliases: input.toolCatalog.readLegacyRefusalAliases(),
+          clientTools,
           sessionId: attempt.sessionId,
         });
         if (sessionPromptState.pendingToolSurface !== pending) {
