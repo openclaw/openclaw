@@ -166,7 +166,6 @@ export function createApplicationGateway(
   const setSnapshot = (patch: Partial<ApplicationGatewaySnapshot>) => {
     const previous = snapshot;
     snapshot = { ...previous, ...patch };
-    messageBodies.synchronize();
     presenceObserver.synchronize(snapshot.phase === "connected" ? snapshot.hello : null);
     if (snapshot.phase !== "connecting" && snapshot.phase !== "reconnecting") {
       snapshot.reconnectAt = undefined;
@@ -193,6 +192,7 @@ export function createApplicationGateway(
     if (metadataObserver.synchronize(previous, snapshot)) {
       notifyGatewayObservers(listeners, snapshot, "snapshot", (current) => current === snapshot);
     }
+    messageBodies.synchronize();
   };
   const setConnectionSnapshot = (patch: Partial<ApplicationGatewaySnapshot>) =>
     setSnapshot({
@@ -723,7 +723,9 @@ export function createApplicationGateway(
     subscribe: (listener) => registerListener(listeners, listener),
     subscribeEventLog: (listener) => {
       eventLogListeners.add(listener);
+      const release = options.retainRosterEvents?.();
       return () => {
+        release?.();
         eventLogListeners.delete(listener);
         if (eventLogListeners.size === 0) {
           eventLog.clear();
@@ -731,11 +733,19 @@ export function createApplicationGateway(
       };
     },
     subscribeEvents: (listener, eventOptions) => {
+      const interest = eventOptions?.rosterEvents ?? eventOptions?.includeMessageBodies;
+      const releaseRoster = interest
+        ? options.retainRosterEvents?.(
+            typeof interest === "string" ? interest : undefined,
+            eventOptions?.catchUpRoster,
+          )
+        : undefined;
       const releaseBodies = eventOptions?.includeMessageBodies ? messageBodies.retain() : undefined;
       const unsubscribe = registerListener(eventListeners, listener);
       return () => {
         unsubscribe();
         releaseBodies?.();
+        releaseRoster?.();
       };
     },
     loadSelfProfile: selfProfile.load,

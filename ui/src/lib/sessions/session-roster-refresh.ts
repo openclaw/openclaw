@@ -43,11 +43,16 @@ import type {
 } from "./session-types.ts";
 
 export function createSessionRosterRefresh(
-  host: SessionRosterRefreshHost & { initialRosterVisible?: boolean },
+  host: SessionRosterRefreshHost & {
+    initialRosterVisible?: boolean;
+    demandChanged: () => void;
+    presentationKey: () => number;
+  },
 ) {
   const navigation = {};
   const consumers = new Set<object>(host.initialRosterVisible === false ? [] : [navigation]);
   const demanded = () => consumers.size > 0;
+  const external = new Set<{ key?: string; owner: number; catchUp?: () => void }>();
   let gatewayAvailable = isGatewayAvailable(host.snapshot());
   let requestRevision = 0;
   // A queued foreground replacement owns publication; older loads may only finish for callers.
@@ -76,6 +81,7 @@ export function createSessionRosterRefresh(
     managedList,
     host.onWarmListsRetired,
     host.readState,
+    host.demandChanged,
   );
   const retireWarmLists = (matches: (entry: ManagedSessionList) => boolean = () => true) =>
     primaryWindows.invalidate(matches, lastListOptions);
@@ -356,6 +362,7 @@ export function createSessionRosterRefresh(
       consumers.delete(consumer);
     }
     if (before !== demanded()) {
+      host.demandChanged();
       eventRefreshCoordinator.setActive(pageActive && demanded());
       if (active) {
         requests.resumePrimary();
@@ -400,6 +407,72 @@ export function createSessionRosterRefresh(
     read: listReader.reconcile,
   });
   return {
+    invalidateEventCoverage() {
+      retireWarmLists();
+      if (host.readState().result || requests.primaryPending) {
+        void requests.refreshPrimary(
+          { ...lastListOptions, force: true, backgroundHydrate: true },
+          false,
+          undefined,
+          "automatic",
+          { requiresRoster: true },
+        );
+      }
+      invalidateManagedLists();
+    },
+    catchUpKeyReaders(keys?: ReadonlySet<string>) {
+      observations.catchUp(keys);
+      for (const item of external) {
+        if (
+          item.catchUp &&
+          item.owner === host.presentationKey() &&
+          (!keys || (item.key && keys.has(item.key)))
+        ) {
+          item.catchUp();
+        }
+      }
+    },
+    retainRosterEvents(this: void, key?: string, catchUp?: () => void) {
+      const interest = { key, owner: host.presentationKey(), catchUp };
+      external.add(interest);
+      host.demandChanged();
+      return () => {
+        external.delete(interest);
+        host.demandChanged();
+      };
+    },
+    eventSessionKeys() {
+      if (demanded()) {
+        return undefined;
+      }
+      const keys = new Set(observations.eventSessionKeys());
+      const epoch = host.connection.capture()?.epoch;
+      for (const entry of managedLists.values()) {
+        if (!entry.listeners.size) {
+          continue;
+        }
+        if (!entry.scope.spawnedBy || !keys.has(entry.scope.spawnedBy)) {
+          return undefined;
+        }
+        if (entry.connectionEpoch === epoch) {
+          for (const key of entry.receivedKeys) {
+            if (!key.startsWith("agent:")) {
+              return undefined;
+            }
+            keys.add(key);
+          }
+        }
+      }
+      for (const { key, owner } of external) {
+        if (!key) {
+          return undefined;
+        }
+        if (owner === host.presentationKey()) {
+          keys.add(key);
+        }
+      }
+      return keys.size <= 4096 ? [...keys].toSorted() : undefined;
+    },
     setPrimaryDemand,
     setNavigationRosterVisible: (visible: boolean) => setPrimaryDemand(navigation, visible),
     observeGateway(snapshot: SessionGateway["snapshot"], connectionChanged: boolean) {

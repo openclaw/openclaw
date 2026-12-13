@@ -187,6 +187,8 @@ function observationFixture(readResult: () => SessionsListResult | null = () => 
   const observations = createSessionRosterObservations(
     {
       connection,
+      demandChanged: () => {},
+      snapshot: () => ({ phase: "connected", client: connection.capture()!.client, hello: null }),
       observerError: () => null,
       readState: () => ({ result: readResult(), agentId: "main" }),
       decorate: (value) => value,

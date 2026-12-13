@@ -127,6 +127,7 @@ export function createActivityPageState(context: ApplicationContext) {
     reconcileSessions();
   }
 
+  let releaseRoster: (() => void) | undefined;
   function syncSessionActivity(reason: "query" | "retry" | "authority" = "query") {
     const snapshot = context.gateway.snapshot;
     // Session-scoped operators may read sessions.list, matching the roster activity store.
@@ -134,6 +135,12 @@ export function createActivityPageState(context: ApplicationContext) {
       snapshot.phase === "connected" &&
       snapshot.hello !== null &&
       !hasOperatorSelfReadAccess(snapshot.hello.auth ?? null);
+    if (!accessLost && (routeData?.mode === "sessions" || routeData?.mode === "live")) {
+      releaseRoster ??= context.sessions.retainRosterEvents();
+    } else {
+      releaseRoster?.();
+      releaseRoster = undefined;
+    }
     void sessionActivity.load(
       accessLost ? null : snapshot.client,
       routeData?.mode === "sessions"
@@ -373,6 +380,7 @@ export function createActivityPageState(context: ApplicationContext) {
     active = false;
     stopGateway();
     stopEvents();
+    releaseRoster?.();
     cancelInspectorRequest();
     sessionActivity.dispose();
   });

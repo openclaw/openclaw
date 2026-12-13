@@ -15,6 +15,7 @@ import type { SessionCreateOutcome } from "../../lib/sessions/create.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 import {
   areUiSessionKeysEquivalent,
+  scopedSessionArtifactKey,
   uiSessionEventMatches,
 } from "../../lib/sessions/session-key.ts";
 import { parseSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
@@ -73,27 +74,36 @@ async function waitForResumedSessionRun(
   yieldedAt: number | undefined,
 ): Promise<string | undefined> {
   const terminal = Promise.withResolvers<string | undefined>();
-  const stopEvents = context.gateway.subscribeEvents((event) => {
-    if (event.event !== "sessions.changed") {
-      return;
-    }
-    const parsed = parseSessionChangedEvent(event.payload);
-    if (!parsed) {
-      return;
-    }
-    const [row, envelope] = parsed;
-    if (
-      (envelope.phase !== "end" && envelope.phase !== "error") ||
-      !areUiSessionKeysEquivalent(row.key, key) ||
-      (row.agentId && row.agentId !== agentId)
-    ) {
-      return;
-    }
-    const runId = row.clientRunId ?? row.runId;
-    if (runId && (runId !== yieldedRunId || row.status === "killed")) {
-      terminal.resolve(runId);
-    }
-  });
+  const stopEvents = context.gateway.subscribeEvents(
+    (event) => {
+      if (event.event !== "sessions.changed") {
+        return;
+      }
+      const parsed = parseSessionChangedEvent(event.payload);
+      if (!parsed) {
+        return;
+      }
+      const [row, envelope] = parsed;
+      if (
+        (envelope.phase !== "end" && envelope.phase !== "error") ||
+        !areUiSessionKeysEquivalent(row.key, key) ||
+        (row.agentId && row.agentId !== agentId)
+      ) {
+        return;
+      }
+      const runId = row.clientRunId ?? row.runId;
+      if (runId && (runId !== yieldedRunId || row.status === "killed")) {
+        terminal.resolve(runId);
+      }
+    },
+    {
+      rosterEvents: scopedSessionArtifactKey(key, agentId),
+      catchUpRoster: () => {
+        connected = false;
+        observeConnection(context.gateway.snapshot);
+      },
+    },
+  );
   let connected = false;
   // Ignore the answer from a transport that dropped while its description was in flight.
   let currentRead: ReturnType<typeof context.sessions.describe> | undefined;

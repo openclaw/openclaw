@@ -79,6 +79,7 @@ export type SessionCapability = Pick<
     | "list"
     | "listSnapshot"
     | "setNavigationRosterVisible"
+    | "retainRosterEvents"
     | "subscribeList"
     | "observeList"
     | "refreshList"

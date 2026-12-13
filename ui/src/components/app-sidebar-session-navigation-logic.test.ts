@@ -22,7 +22,7 @@ import {
   type SidebarRecentSession,
   type SidebarSessionAttention,
 } from "./app-sidebar-session-types.ts";
-import { TeamSessionSlots } from "./solid/session-presentation.tsx";
+import { TeamSessionSlots } from "./sidebar-agent-roster.tsx";
 
 it("indexes held pin backing rows once while preserving route and source precedence", () => {
   const key = vi.fn(() => "agent:main:pin");
