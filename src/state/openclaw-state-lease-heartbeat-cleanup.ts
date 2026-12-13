@@ -51,7 +51,6 @@ export function createLeaseHeartbeatCleanup(params: {
   };
   const cleanup: LeaseHeartbeatCleanup = {
     get pending() {
-      // Publication precedes acquisition, so startup itself retains this owner.
       return (
         (!closed && carrier === undefined) ||
         carrier?.pending === true ||

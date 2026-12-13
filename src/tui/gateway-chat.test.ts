@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import {
   type HelloOk,
   validateSessionsDescribeParams,
@@ -251,6 +252,7 @@ describe("GatewayChatClient", () => {
         expect(options).toMatchObject({
           clientName: "openclaw-tui",
           mode: "ui",
+          caps: expect.arrayContaining([GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT]),
           scopes: ["operator.admin", "operator.read", "operator.write", "operator.approvals"],
           ...remote,
           notifyOnStartupRetry: true,
@@ -317,7 +319,6 @@ describe("GatewayChatClient", () => {
     vi.spyOn(identity, "loadOrCreateDeviceIdentityAsync").mockResolvedValue(
       createClientTestIdentity("fixture-tui-proxy-device"),
     );
-    // The preceding mock test resets modules; keep client and proxy ownership together.
     const { GatewayChatClient: CurrentGatewayChatClient } = await import("./gateway-chat.js");
     const { startProxy, stopProxy } = await import("../infra/net/proxy/proxy-lifecycle.js");
     const proxyHandle = await startProxy({

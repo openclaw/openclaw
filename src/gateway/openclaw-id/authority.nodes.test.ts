@@ -25,12 +25,10 @@ import { applyMailboxMessage } from "./mailbox-reader.js";
 import { linkedClaw, nowSeconds, serviceFor } from "./openclaw-id.test-support.js";
 import { createOpenClawIdService } from "./service.js";
 
-// Exercise the signed mailbox/authority boundary; transport and device pairing have separate owners.
 async function nodeInvite() {
   const claw = await linkedClaw();
   const stored = claw.authority.current()!;
   const { nodes: _nodes, node_invites: _invites, ...legacy } = stored.authority!;
-  // Exercise all node lifecycles after loading a persisted pre-node Labs claw.
   await claw.store.write({ ...stored, authority: legacy } as StoredClaw);
   claw.authority = createOpenClawIdAuthority(claw.store);
   claw.sign = async (target: MembershipTarget, signer?: StatementSigner) =>
@@ -88,7 +86,6 @@ describe("accountless node authority", () => {
     const { claw, cap, proofKey, redemption, approve, peerKey } = await nodeInvite();
     const { service } = serviceFor(claw.authority);
     const respond = vi.fn();
-    // The handler owns parameter decoding; the real service and authority verify the signature.
     await openclawIdHandlers["openclawId.authority"]!({
       params: { action: "register_node_invite", cap, proofKey: bytesToBase64url(proofKey) },
       client: { internal: { isLocalClient: true } },
@@ -141,7 +138,6 @@ describe("accountless node authority", () => {
           headers: { "x-test-peer": peer, "content-type": "application/json" },
           body: JSON.stringify({ cap: nextCap, proof_key: bytesToBase64url(proofKey) }),
         });
-      // Even an admitted node with a captured valid owner signature cannot register invitations.
       const denied = await post(peerKey);
       expect(denied.status).toBe(403);
       expect(await denied.json()).toMatchObject({ error: { code: "not_owner_device" } });
@@ -276,7 +272,6 @@ it("reconciles after late effect binding even with Labs off, without retiring cu
     createAuthority: async () => claw.authority,
     log: { info: vi.fn(), warn: vi.fn() },
   });
-  // Mirrors runtime preparation: token hydration happens before removal effects are bound.
   await service.loadTokenBindings();
   const reconciled = new Promise<void>((resolve, reject) => {
     service.bindEffects(async () => ({

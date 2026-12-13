@@ -41,8 +41,6 @@ function makeEntry(sequence: number): QueueEntry {
 function measureCancellationWork(count: number) {
   let operations = 0;
   const proxies = new WeakMap<object, object>();
-  // Count accesses to queue-owned objects instead of wall time. This keeps the
-  // work bound deterministic without depending on ring or list field names.
   function observe<T>(value: T): T {
     if (value === null || typeof value !== "object") {
       return value;
@@ -106,7 +104,6 @@ it("admits aging work in FIFO order while foreground arrivals continue", async (
     add("foreground", async () => {
       starts.push(["foreground", performance.now()]);
       vi.advanceTimersByTime(1_000);
-      // Wall-clock corrections must not extend priority's head start.
       vi.setSystemTime(Date.now() - 2_000);
       if (index < 39) {
         foreground(index + 1);

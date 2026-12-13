@@ -8,7 +8,10 @@ import { isCompactionFailureError } from "../../agents/embedded-agent-helpers/co
 import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { EmbeddedAgentExecutionPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
-import { CONTEXT_OVERFLOW_REPLY_CAUSE } from "../../agents/failover/assistant-request-failure-copy.js";
+import {
+  CONTEXT_OVERFLOW_REPLY_CAUSE,
+  SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE,
+} from "../../agents/failover/assistant-request-failure-copy.js";
 import { isClaudeCliAuthError } from "../../agents/failover/classification-rules.js";
 import { isLikelyContextOverflowError } from "../../agents/failover/context-overflow.js";
 import { isCliPartialOutputRejected } from "../../agents/failover/error.js";
@@ -26,7 +29,9 @@ import {
   resolveReplyExpectation,
 } from "../../agents/reply-completion.js";
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
+import { SessionReplayAdmissionConflictError } from "../../config/sessions/work-start-error.js";
 import { OperatorRefusalError, operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -110,8 +115,17 @@ export async function handleAgentExecutionError(params: {
 }): Promise<ErrorAction> {
   const turn = params.turn;
   const err = params.error;
-  // A failed candidate leaves its backstop pending; settlement takes it before later work.
-  // This keeps session-override failures from being mislabeled as model failures.
+  const settlementTrace = {
+    config: params.runtimeConfig,
+    attributes: { runId: params.runId },
+    omitErrorMessage: true,
+  };
+  const failModelPatch = () =>
+    measureDiagnosticsTimelineSpan(
+      "reply.failure_settlement.model_patch",
+      () => params.modelPatch.fail(err),
+      settlementTrace,
+    );
   const postCompactionModelFailure =
     params.state.postCompactionModelAttempted && params.state.pendingLifecycleTerminal
       ? true
@@ -146,7 +160,6 @@ export async function handleAgentExecutionError(params: {
     summaryAsTitle?: true;
     errorObservation?: RunFailureCause;
   }): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
-    // History can persist this terminal before the rendered reply is delivered.
     takePendingLifecycleTerminal().emit(
       "error",
       err,
@@ -162,7 +175,7 @@ export async function handleAgentExecutionError(params: {
           },
     );
     turn.replyOperation?.fail("run_failed", err);
-    await params.modelPatch.fail(err);
+    await failModelPatch();
     const replyExpectation = resolveReplyExpectation({
       ...turn.followupRun.run,
       replyOperation: turn.replyOperation,
@@ -174,7 +187,11 @@ export async function handleAgentExecutionError(params: {
       isGenericRunnerFailure,
       visibleReplyDelivered:
         replyExpectation === "optional" && isGenericRunnerFailure
-          ? await params.resolveVisibleReplyDelivery()
+          ? await measureDiagnosticsTimelineSpan(
+              "reply.failure_settlement.visible_reply_delivery",
+              params.resolveVisibleReplyDelivery,
+              settlementTrace,
+            )
           : false,
     });
     return {
@@ -198,7 +215,6 @@ export async function handleAgentExecutionError(params: {
     if (isCliPartialOutputRejected(abortError)) {
       turn.replyOperation?.fail("run_failed", abortError);
     }
-    // Preserve signal-owned timeout attribution; only normalized restart/supersession need metadata.
     const terminalMetadata = {
       ...(reason === "user" ? {} : { aborted: true, stopReason: reason }),
       ...(turn.replyOperation && !hasReplyOperationExecutionStarted(turn.replyOperation)
@@ -219,6 +235,10 @@ export async function handleAgentExecutionError(params: {
   const replyOperationAbortAction = resolveReplyOperationAbortAction(err);
   if (replyOperationAbortAction) {
     return replyOperationAbortAction;
+  }
+  if (err instanceof SessionReplayAdmissionConflictError) {
+    defaultRuntime.error(`Embedded agent failed before reply: ${err.code}: ${err.message}`);
+    return settleFailure({ text: SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE, summaryAsTitle: true });
   }
   if (err instanceof WorkerNodeLostError) {
     const runState = resolveReplyOperationRunState(turn.opts);
@@ -260,7 +280,7 @@ export async function handleAgentExecutionError(params: {
       errorNotice: operatorRefusalText("channel-access-ended", "start this request"),
     });
     turn.replyOperation?.fail("run_failed", err);
-    await params.modelPatch.fail(err);
+    await failModelPatch();
     defaultRuntime.log("Channel request dropped: source authorization is no longer current.");
     return {
       kind: "final",
@@ -284,7 +304,7 @@ export async function handleAgentExecutionError(params: {
           "The requested model may be temporarily unavailable. Please try again shortly."
         : "⚠️ Model switch could not be completed. The requested model may be temporarily unavailable. Please try again shortly.";
     turn.replyOperation?.fail("run_failed", err);
-    await params.modelPatch.fail(err);
+    await failModelPatch();
     return finalFailure(switchErrorText);
   }
   const message = formatErrorMessage(err);
@@ -318,8 +338,6 @@ export async function handleAgentExecutionError(params: {
     params.state.pendingLifecycleTerminal = undefined;
     return { kind: "retry" };
   }
-  // The exhausted preflight is deliberate, even if its diagnostic cause looks
-  // like HTTP/overload. Settle delivery and normal diagnostic policy without replay.
   if (isAgentHarnessPreflightError(err)) {
     if (turn.followupRun.strandedReplyRetry && err instanceof AgentHarnessToolPolicyError) {
       const text = renderUserFacingText(
@@ -376,7 +394,6 @@ export async function handleAgentExecutionError(params: {
     return { kind: "aborted", reason: "restart" };
   }
   if (findLocalWorkerTaskFailure(err)) {
-    // A provider-shaped wrapper does not change the work status of a local worker failure.
     return await settleFailure(buildExternalRunFailureReply({ message, error: err }));
   }
   if (isCompactionFailure) {
@@ -398,7 +415,6 @@ export async function handleAgentExecutionError(params: {
     config: params.runtimeConfig,
   });
   if (sharedText) {
-    // Keep the cause in the Gateway log; the channel gets only the shared notice.
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
     return await settleFailure({ text: sharedText });
   }

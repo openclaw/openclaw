@@ -99,7 +99,6 @@ function hasAuthoritativeSessionWork(
   );
 }
 
-/** Drain outside mutation locks; retain the closure until the final mutation owns ingress. */
 export async function prepareSessionLifecycleDrain(
   params: SessionLifecycleParams,
 ): Promise<SessionLifecycleDrain> {
@@ -169,8 +168,6 @@ export async function prepareSessionLifecycleDrain(
       policy: "allow-live",
       assertCurrent: params.authorize,
       prepare: async ({ operations }) => {
-        // Settle preceding mutations before selecting owners, but never await their
-        // cancellation completion here: it may need placement and lifecycle recovery.
         params.authorize?.();
         if (params.beforeCancel) {
           await params.beforeCancel();
@@ -212,7 +209,6 @@ export async function prepareSessionLifecycleDrain(
           }
         }
 
-        // Capture dispatch custody before cancellation can settle its placement.
         if (workerStop.startBeforeDrain) {
           reclaimed = workerStop.stop();
           void reclaimed.catch(() => {});
@@ -238,7 +234,6 @@ export async function prepareSessionLifecycleDrain(
             controllerTargets = targets;
           },
         });
-        // Observe failures immediately while the short mutation releases its queues.
         void cancellation.catch(() => {});
         preparedDrain = {
           workerStop,
@@ -266,12 +261,9 @@ export async function prepareSessionLifecycleDrain(
     if (abortResult.error) {
       throw new Error(abortResult.error.message);
     }
-    // Start the captured producers' drain deadline before later placement reads.
     const controllerDrain = prepared.controllerDrain();
     void controllerDrain.catch(() => {});
 
-    // Early reclaim owns dispatch cancellation and settlement. Join its writes before
-    // capturing runtime authority, or our own cleanup can invalidate that snapshot.
     await reclaimed;
     params.authorize?.();
     const placementService:
@@ -280,11 +272,9 @@ export async function prepareSessionLifecycleDrain(
       | undefined = params.context.workerSessionPlacementService;
     let placement: WorkerSessionPlacementRecord | undefined;
     if (params.sessionId) {
-      // Cleanup can advance placement while this consistent snapshot is in flight.
       const projection = await placementService?.readProjection?.([params.sessionId], {
         current: true,
       });
-      // Released custom readers may expose only the prepared-read contract.
       const preparedPlacement = projection
         ? undefined
         : await placementService?.prepareRuntimeRefresh?.(params.sessionId);
@@ -394,10 +384,7 @@ export async function prepareSessionLifecycleDrain(
         `Session work is still active after the lifecycle drain for ${params.sessionKey}. Wait for active work to end, then retry; session storage has been preserved.`,
       );
     }
-    // Failed placements keep cleanup custody without delaying archive visibility.
-    // Other placements and destructive deletion still require safe reclaim.
     await (reclaimed ?? prepared.workerStop.stop());
-    // Generic preparation effects have no turn for Stop to cancel; join their controller custody.
     await waitForDrain(admittedWork, "cleanup of pending session work");
     const placementTarget = { context: params.context, sessionId: params.sessionId };
     const assertPlacementCurrent =
@@ -405,7 +392,6 @@ export async function prepareSessionLifecycleDrain(
         ? (await prepareSessionWorkerPlacementArchiveCheckAsync(placementTarget)).assertCurrent
         : await prepareSessionWorkerPlacementMutationCheckAsync(placementTarget);
     return {
-      // Only the caller's active mutation may replace this mutex-free ingress lease.
       handoffToMutation: () => releaseAdmissions(),
       release,
       hasAuthoritativeWork: () => {
@@ -418,7 +404,6 @@ export async function prepareSessionLifecycleDrain(
       },
     };
   } catch (error) {
-    // Accepted worker writes retain cleanup custody even after a caller timeout.
     const settled = await Promise.allSettled([reclaimed, workerDrained]);
     const failures = new Set([
       error,

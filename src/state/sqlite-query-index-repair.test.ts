@@ -298,7 +298,6 @@ it.each(cases)(
   "admits $role readers on either side of the additive index upgrade",
   async (testCase) => {
     const { database, read } = createFixture(testCase);
-    // The preceding same-version reader knows every current contract except these additions.
     const names = testCase.indexes.map((index) => index.name).join("|");
     const previousSchema = testCase
       .schema()

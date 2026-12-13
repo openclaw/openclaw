@@ -9,9 +9,11 @@ import type {
   SessionContextBudgetStatus,
   SessionSystemPromptReport,
 } from "../../config/sessions/types.js";
+import type { AccessProgramFallback } from "../../shared/access-program-notice.js";
 import type { AgentRunTerminalReceipt } from "../agent-run-terminal-receipt.js";
 import type { AgentRunTerminalReplySnapshot } from "../agent-run-terminal-reply.types.js";
 import type { AgentTerminalSnapshot } from "../agent-terminal-snapshot.js";
+import type { FailoverReason } from "../failover/signal.js";
 import type { FallbackAttempt } from "../model-fallback.types.js";
 import type { ReplyExpectation } from "../reply-completion.js";
 import type { AgentRuntimeCredentialSource } from "../runtime-plan/credential-source.types.js";
@@ -20,6 +22,12 @@ import type { NormalizedUsage } from "../usage.js";
 export type EmbeddedAgentMeta = {
   sessionId: string;
   requestedFastMode?: FastMode;
+  cyberAccessProgram?: "standard" | "daybreak_blue" | "daybreak_red";
+  cyberAccessProgramFallback?: AccessProgramFallback;
+  cyberAccessProgramRepair?: {
+    previous: "standard" | "daybreak_blue" | "daybreak_red";
+    program: "standard" | "daybreak_blue" | "daybreak_red";
+  };
   sessionFile?: string;
   provider: string;
   model: string;
@@ -210,6 +218,8 @@ export type EmbeddedAgentRunMeta = {
       | "hook_block";
     message: string;
     code?: string;
+    reason?: FailoverReason;
+    rateLimitResetAt?: number;
     /** True only when model fallback can retry this terminal error without repeating side effects. */
     fallbackSafe?: boolean;
     /** True when the payload includes a trusted structured terminal tool summary. */

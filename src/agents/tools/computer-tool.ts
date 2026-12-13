@@ -271,6 +271,7 @@ export function createComputerTool(options?: {
   transport?: ComputerToolTransport;
   /** Host-prepared effective paired-node action surface for pre-execution serialization. */
   pairedNodeComputerUse?: PreparedPairedComputerUse;
+  boundComputerClose?: true;
   /** Attempt owner for deterministic provider-execution cleanup. */
   registerRunCleanup?: (cleanup: (reason: string) => Promise<void>) => void;
 }): AnyAgentTool {
@@ -346,6 +347,7 @@ export function createComputerTool(options?: {
       })}`;
     },
     registerRunCleanup: options?.registerRunCleanup,
+    boundComputerClose: options?.boundComputerClose,
     getOperationQueue: () => opQueue,
   });
   const disposesAtRunEnd = Boolean(options?.computerExecutionId) && !hasCleanupOwner;

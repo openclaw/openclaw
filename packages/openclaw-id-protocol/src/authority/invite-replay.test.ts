@@ -26,7 +26,6 @@ async function approvedInvite() {
 describe("approved invite re-redemption", () => {
   it("accepts the same account and keys without changing state or emitting effects", async () => {
     const f = await approvedInvite();
-    // A fresh signature/request timestamp from the same browser is also a replay.
     const again = await signStatement(
       "InviteRedemption",
       { ...f.redemption.body, requested_at: WORLD_NOW + 1 },

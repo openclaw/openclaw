@@ -1,4 +1,3 @@
-// Covers exact delegated approval authority and closure fences.
 import { afterEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
@@ -253,7 +252,6 @@ describe("prepareDelegatedSystemAgentApproval", () => {
           sessionId: "delegate-stop",
           delegation: { agentId: "main", sessionKey: "agent:main:main" },
         });
-        // Inference happens between admission and returning the proposed change.
         controller.abort();
         await expect(resolveProposal(proposal)).rejects.toThrow("system-agent approval ended");
       },

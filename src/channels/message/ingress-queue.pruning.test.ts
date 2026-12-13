@@ -1,4 +1,3 @@
-// Pruning keeps durable ingress retention bounded without loading retained rows.
 import { describe, expect, it } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
@@ -76,7 +75,6 @@ describe("channel ingress pruning", () => {
       );
       try {
         const options = { pendingMaxEntries: 2, protectIds: protectedIds };
-        // Instrument the worker-owned kernel's native row materialization.
         const prune = () =>
           runOpenClawStateWriteTransaction(
             (tx) => pruneChannelIngressInDatabase(tx.db, { queueName, options, now: 600 }),

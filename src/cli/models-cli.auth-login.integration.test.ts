@@ -1,4 +1,3 @@
-// Exercises the shipped models auth login command with a shared credential owner.
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { createOAuthRefreshCredential } from "../agents/auth-profiles/credential-fixtures.test-support.js";

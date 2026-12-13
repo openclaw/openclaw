@@ -36,6 +36,24 @@ function renderUpdates(overrides: UpdatesViewOverrides = {}) {
   mountUpdates(createProps(overrides));
 }
 
+function renderHistoryEntry(
+  run: ReturnType<typeof createUpdateRunFixture>,
+  { current, full }: { current?: boolean; full?: boolean } = {},
+) {
+  mountUpdates({
+    ...createProps({
+      update: { updateRun: current ? run : null },
+      historyClient: { request: async () => ({ runs: [run] }) } as never,
+    }),
+    full,
+  });
+  return waitForSolid(() => {
+    const entry = container.querySelector<HTMLElement>(`[data-run-id="${run.runId}"]`);
+    expect(entry).not.toBeNull();
+    return entry!;
+  });
+}
+
 function toggle(title: string) {
   return row(title).querySelector<HTMLInputElement>('input[role="switch"]')!;
 }
@@ -366,16 +384,7 @@ describe("renderUpdates", () => {
 
   it("lists the current failed run in the full history", async () => {
     const run = failedRun();
-    mountUpdates({
-      ...createProps({
-        update: { updateRun: run },
-        historyClient: { request: async () => ({ runs: [run] }) } as never,
-      }),
-      full: true,
-    });
-    await waitForSolid(() =>
-      expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
-    );
+    await renderHistoryEntry(run, { current: true, full: true });
     expect(container.textContent).not.toContain("No updates recorded yet.");
   });
 
@@ -402,17 +411,7 @@ describe("renderUpdates", () => {
           },
         ],
       });
-      mountUpdates({
-        ...createProps({
-          update: { updateRun: run },
-          historyClient: { request: async () => ({ runs: [run] }) } as never,
-        }),
-        full,
-      });
-      await waitForSolid(() =>
-        expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
-      );
-      const entry = container.querySelector(`[data-run-id="${run.runId}"]`)!;
+      const entry = await renderHistoryEntry(run, { current: true, full });
       expect.soft(entry.querySelector(".updates-event__title")?.textContent).toContain(target);
       expect.soft(entry.textContent).toContain(message);
     },
@@ -442,17 +441,7 @@ describe("renderUpdates", () => {
           },
         ],
       });
-      mountUpdates({
-        ...createProps({
-          update: { updateRun: run },
-          historyClient: { request: async () => ({ runs: [run] }) } as never,
-        }),
-        full,
-      });
-      await waitForSolid(() =>
-        expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
-      );
-      const entry = container.querySelector(`[data-run-id="${run.runId}"]`)!;
+      const entry = await renderHistoryEntry(run, { current: true, full });
       const explanation = entry.querySelector(".updates-event__body")!;
       expect(explanation.textContent).toContain('Gateway "rescue" still uses this installation');
       expect(explanation.textContent).toMatch(/Stop that Gateway.*retry the update.*start it/);
@@ -491,13 +480,7 @@ describe("renderUpdates", () => {
         },
       ],
     });
-    renderUpdates({
-      historyClient: { request: async () => ({ runs: [run] }) } as never,
-    });
-    await waitForSolid(() =>
-      expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
-    );
-    const entry = container.querySelector<HTMLElement>(`[data-run-id="${run.runId}"]`)!;
+    const entry = await renderHistoryEntry(run);
     expect(entry.dataset.tone).toBe("warn");
     expect(entry.querySelector(".updates-event__title")?.textContent).toBe(
       "Updated to 2026.9.2, but some plugins need attention",
@@ -525,11 +508,7 @@ describe("renderUpdates", () => {
         },
       ],
     });
-    renderUpdates({ historyClient: { request: async () => ({ runs: [run] }) } as never });
-    await waitForSolid(() =>
-      expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
-    );
-    const entry = container.querySelector(`[data-run-id="${run.runId}"]`)!;
+    const entry = await renderHistoryEntry(run);
     expect(entry.querySelector(".updates-event__body")?.textContent).toBe(retry);
     expect(entry.textContent!.split(retry)).toHaveLength(2);
     expect(entry.textContent).not.toContain("plugin-maintenance-retry");

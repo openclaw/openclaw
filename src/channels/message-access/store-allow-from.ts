@@ -1,10 +1,6 @@
 import type { PairingChannel } from "../../pairing/pairing-store.types.js";
 import type { ResolveChannelMessageIngressParams } from "./runtime-types.js";
 
-/**
- * Read pairing-store allowlist entries when a direct-message policy permits
- * store fallback.
- */
 export async function readChannelIngressStoreAllowFromForDmPolicy(params: {
   provider: PairingChannel;
   accountId: string;
@@ -22,7 +18,6 @@ export async function readChannelIngressStoreAllowFromForDmPolicy(params: {
   const readStore =
     params.readStore ??
     (async (provider: PairingChannel, accountId: string) => {
-      // Doctor contracts import this policy helper; defer the database graph until a store read.
       const { readChannelAllowFromStore } = await import("../../pairing/pairing-store.read.js");
       return await readChannelAllowFromStore(provider, process.env, accountId);
     });

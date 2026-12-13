@@ -4,7 +4,6 @@ import type { RespondFn } from "../server-methods/response-types.js";
 export type GatewayPolicyClient = {
   invalidated?: boolean;
   invalidatedReason?: string;
-  /** Committed source invalidation is independent of a tentative transport fence. */
   sourceInvalidated?: boolean;
   socket: { close: (code: number, reason: string) => void };
 };
@@ -34,7 +33,6 @@ export function hasCurrentGatewayPolicyClientSource(client: GatewayPolicyClient)
   return !(client.sourceInvalidated ?? client.invalidated ?? false);
 }
 
-/** Accepted work follows authentication invalidation even after its transport disconnects. */
 export function onGatewayPolicyClientInvalidated(
   client: GatewayPolicyClient,
   listener: () => void,
@@ -57,7 +55,6 @@ export function onGatewayPolicyClientInvalidated(
   };
 }
 
-/** The dispatcher owns response completion, including throws and handlers that return silently. */
 export function registerGatewayPolicyResponse(
   method: string,
   client: GatewayPolicyClient,
@@ -99,14 +96,12 @@ export function registerGatewayPolicyResponse(
   return response;
 }
 
-/** Claim only at the mutation owner, after request validation and before publication can revoke it. */
 export function holdGatewayPolicyResponse(respond: RespondFn | undefined): void {
   if (respond) {
     responses.get(respond)?.hold();
   }
 }
 
-/** Fence requests immediately; tentative reloads preserve already accepted source authority. */
 export function invalidateGatewayPolicyClient(
   client: GatewayPolicyClient,
   policy: {
@@ -133,9 +128,7 @@ export function invalidateGatewayPolicyClient(
       } else {
         client.socket.close(policy.code, policy.message);
       }
-    } catch {
-      // The connection may have closed independently while its write completed.
-    }
+    } catch {}
   };
   const state = clients.get(client);
   if (state) {

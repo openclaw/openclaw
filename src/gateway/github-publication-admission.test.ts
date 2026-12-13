@@ -1,4 +1,3 @@
-// Install the synthetic GitHub transport before loading the agent tool.
 // oxfmt-ignore
 import {
   SESSION_ID,
@@ -155,7 +154,7 @@ describe("GitHub publication selection admission", () => {
 
       expect(result).toBeInstanceOf(Error);
       expect(result).toMatchObject({
-        message: "GitHub publication lost the live session turn claim after verification.",
+        message: "GitHub publication turn ended. Retry the publication.",
       });
       expect(read("publish-stale")).toBeUndefined();
       expect(commands).toEqual([]);

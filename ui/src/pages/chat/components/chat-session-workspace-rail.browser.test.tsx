@@ -7,15 +7,23 @@ import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { SessionWorkspaceRail } from "./chat-session-workspace-rail-solid.tsx";
 import type { SessionWorkspaceProps } from "./chat-sidebar-view-types.ts";
 
+function desktopRailContainer(id?: string) {
+  const container = document.createElement("div");
+  if (id) {
+    container.id = id;
+  }
+  container.style.cssText = "position:fixed;left:0;top:0;width:440px;height:320px";
+  document.body.append(container);
+  onTestFinished(() => container.remove());
+  return container;
+}
+
 it.each([false, true])(
   "restores a loaded Files catalog after remount (search open: %s)",
   async (searchInitiallyOpen) => {
     const { page, userEvent } = await import("vitest/browser");
     await page.viewport(1200, 800);
-    const container = document.createElement("div");
-    container.style.cssText = "position:fixed;left:0;top:0;width:440px;height:320px";
-    document.body.append(container);
-    onTestFinished(() => container.remove());
+    const container = desktopRailContainer();
     let savedTop = 0;
     const [searchOpen, setSearchOpen] = createSignal(false);
     const [publication, setPublication] = createSignal(0);
@@ -98,10 +106,7 @@ it.each(["open", "threshold"])(
   async (attachment) => {
     const { page, userEvent } = await import("vitest/browser");
     await page.viewport(1200, 800);
-    const container = document.createElement("div");
-    container.style.cssText = "position:fixed;left:0;top:0;width:440px;height:320px";
-    document.body.append(container);
-    onTestFinished(() => container.remove());
+    const container = desktopRailContainer();
     const opening = attachment !== "threshold";
     const prefixes = ["a-prefix"];
     const [count, setCount] = createSignal(opening ? 250 : 99);
@@ -229,11 +234,7 @@ it.each(["open", "threshold"])(
 it("keeps native file navigation and selection while windowing a large leaf folder", async () => {
   const { page, userEvent } = await import("vitest/browser");
   await page.viewport(1200, 800);
-  const container = document.createElement("div");
-  container.id = "workspace-leaf-window-proof";
-  container.style.cssText = "position:fixed;left:0;top:0;width:440px;height:320px";
-  document.body.append(container);
-  onTestFinished(() => container.remove());
+  const container = desktopRailContainer("workspace-leaf-window-proof");
   const opened: string[] = [];
   const filename = (index: number) => "docs/file-" + String(index).padStart(4, "0") + ".ts";
   const [revision, setRevision] = createSignal(0);

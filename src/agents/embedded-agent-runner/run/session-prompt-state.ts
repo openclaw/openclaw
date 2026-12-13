@@ -26,7 +26,8 @@ type ActivePrompt = {
   override?: string;
   persisted: boolean;
   internal: boolean;
-  replayCurrentTranscript?: true;
+  replayCurrentTranscript?: EmbeddedRunAttemptParams["replayCurrentTranscript"];
+  includeToolFailureInstruction?: true;
   resumeAfterEngineCompaction?: true;
   afterRepetition?: true;
 };
@@ -82,7 +83,11 @@ export async function createEmbeddedRunSessionPromptState(input: {
     }
   };
   let compactionContinuationInstruction: string | undefined;
+  const handedOffTranscript = getAgentRunContext(params.runId)?.transcriptContinuation;
   const activePrompt: ActivePrompt = {
+    ...(handedOffTranscript?.includeToolFailureInstruction
+      ? { includeToolFailureInstruction: true }
+      : {}),
     get override() {
       const instruction = compactionContinuationInstruction;
       return instruction && basePromptOverride?.trim()
@@ -210,12 +215,17 @@ export async function createEmbeddedRunSessionPromptState(input: {
     includeToolFailureInstruction?: boolean;
     afterRepetition?: true;
   }) => {
+    if (options?.includeToolFailureInstruction) {
+      activePrompt.includeToolFailureInstruction = true;
+    }
     if (!options?.unsettledTail && canReplayCurrentUserTurn()) {
-      activePrompt.replayCurrentTranscript = true;
+      activePrompt.replayCurrentTranscript = activePrompt.includeToolFailureInstruction
+        ? "with_tool_failure_instruction"
+        : true;
       return;
     }
     activateInternalPrompt(
-      options?.includeToolFailureInstruction
+      activePrompt.includeToolFailureInstruction
         ? `${TRANSCRIPT_CONTINUATION_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`
         : TRANSCRIPT_CONTINUATION_PROMPT,
       options?.afterRepetition,
@@ -228,7 +238,6 @@ export async function createEmbeddedRunSessionPromptState(input: {
   };
   // An earlier model candidate handed this turn off after its tools settled. Start like
   // that candidate's own transcript retry: never as a new submission of the request.
-  const handedOffTranscript = getAgentRunContext(params.runId)?.transcriptContinuation;
   if (
     handedOffTranscript &&
     !params.pluginRuntimeRefreshContinuation &&

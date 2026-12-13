@@ -26,9 +26,9 @@ import {
   validateProviderModels,
 } from "../models-config.merge.js";
 import { materializeConfiguredProviderCatalogModels } from "../models-config.providers.catalog.js";
+import { legacyPluginModelCatalogWarning } from "../plugin-model-catalog-legacy-source.js";
 import {
   isGeneratedPluginModelCatalog,
-  inspectLegacyPluginModelCatalogs,
   loadPersistedPluginModelCatalogsReadOnly,
   type PersistedPluginModelCatalog,
   type PluginModelCatalogMetadataSnapshot,
@@ -66,7 +66,8 @@ import {
   type ProviderRequestConfig,
   type CustomModelsResult,
   readGeneratedPluginModelCatalogProviders,
-  readModelRegistryPluginCatalogs,
+  readModelRegistrySources,
+  type PreparedModelRegistrySources,
   type RegistryProviderSources,
   type ResolvedRequestAuth,
 } from "./model-registry-sources.js";
@@ -125,13 +126,10 @@ export class ModelRegistry {
   readonly authStorage: AuthStorage;
   private modelsJsonPath: string | undefined;
   private modelsJsonContents: string | null | undefined;
-  private pluginCatalogs: readonly PersistedPluginModelCatalog[] | undefined;
+  private readonly pluginCatalogs: readonly PersistedPluginModelCatalog[] | undefined;
   private readonly excludeGeneratedProviderIds: ReadonlySet<string>;
-  private pluginCatalogReadError: string | undefined;
-  private readonly reloadPluginCatalogs: boolean;
   private staticProviderConfigs: Readonly<Record<string, ModelProviderConfig>> | undefined;
   private pluginMetadataSnapshot: PluginModelCatalogMetadataSnapshot | undefined;
-  private includePluginCatalogs = true;
   private baseCatalogSnapshot: ModelRegistryCatalogSnapshot | undefined;
   private sourceSnapshot: ModelRegistryCatalogSnapshot | undefined;
   private modelScope?: {
@@ -144,13 +142,12 @@ export class ModelRegistry {
     modelsJsonPath: string | undefined,
     options: ModelRegistryOptions = {},
     publishedModels?: ReadonlyMap<string, readonly Model[]>,
-    preparedCatalogs?: { catalogs: readonly PersistedPluginModelCatalog[]; error?: string },
+    prepared?: PreparedModelRegistrySources,
   ) {
     this.authStorage = authStorage;
     this.config = options.config ?? options.sourceSnapshot?.config;
     this.excludeGeneratedProviderIds = new Set(options.excludeGeneratedProviderIds);
-    this.includePluginCatalogs = options.includePluginCatalogs !== false;
-    this.reloadPluginCatalogs = this.includePluginCatalogs && options.pluginCatalogs === undefined;
+    this.pluginCatalogs = options.includePluginCatalogs === false ? [] : options.pluginCatalogs;
     initializeModelRegistryRuntime(this);
     if (options.sourceSnapshot) {
       const source = options.sourceSnapshot;
@@ -179,8 +176,6 @@ export class ModelRegistry {
     }
     this.modelsJsonPath = modelsJsonPath;
     this.modelsJsonContents = options.modelsJsonContents;
-    this.pluginCatalogs = preparedCatalogs?.catalogs ?? options.pluginCatalogs;
-    this.pluginCatalogReadError = preparedCatalogs?.error;
     this.staticProviderConfigs = options.staticProviderConfigs;
     this.pluginMetadataSnapshot = resolveModelPluginMetadataSnapshot({
       config: this.config,
@@ -190,7 +185,7 @@ export class ModelRegistry {
       ...(options.workspaceDir ? { workspaceDir: options.workspaceDir } : {}),
       allowWorkspaceScopedCurrent: true,
     });
-    this.loadModels();
+    this.loadModels(prepared);
     this.baseCatalogSnapshot = this.captureCatalogSnapshot();
   }
 
@@ -244,9 +239,12 @@ export class ModelRegistry {
     options: ModelRegistryOptions = {},
   ): Promise<ModelRegistry> {
     const prepared =
-      options.pluginCatalogs === undefined && options.includePluginCatalogs !== false
-        ? await readModelRegistryPluginCatalogs(modelsJsonPath, options)
-        : undefined;
+      !modelsJsonPath ||
+      options.sourceSnapshot ||
+      (options.modelsJsonContents !== undefined &&
+        (options.pluginCatalogs !== undefined || options.includePluginCatalogs === false))
+        ? undefined
+        : await readModelRegistrySources(modelsJsonPath, options);
     return new ModelRegistry(authStorage, modelsJsonPath, options, undefined, prepared);
   }
 
@@ -284,34 +282,27 @@ export class ModelRegistry {
 
   /** @deprecated Await refreshAsync for disk-backed catalogs. Supported through 2026-12-31; removal ships in the first January 2027 stable release. */
   refresh(): void {
-    if (this.reloadPluginCatalogs && this.modelsJsonPath) {
+    if (this.pluginCatalogs === undefined && this.modelsJsonPath) {
       ModelRegistry.warnNativeCatalogRead("ModelRegistry.refresh", "ModelRegistry.refreshAsync");
-    }
-    this.refreshFromStorage();
-  }
-
-  private refreshFromStorage(): void {
-    if (this.reloadPluginCatalogs && this.modelsJsonPath) {
-      // Legacy SDK callers retain synchronous disk freshness through 2026-12-31.
-      this.pluginCatalogs = undefined;
-      this.pluginCatalogReadError = undefined;
     }
     this.reload();
   }
 
   async refreshAsync(): Promise<void> {
-    if (this.reloadPluginCatalogs && this.modelsJsonPath) {
-      const prepared = await readModelRegistryPluginCatalogs(this.modelsJsonPath, {
-        config: this.config,
-        modelsJsonContents: this.modelsJsonContents,
-      });
-      this.pluginCatalogs = prepared.catalogs;
-      this.pluginCatalogReadError = prepared.error;
-    }
-    this.reload();
+    const prepared =
+      this.modelsJsonPath &&
+      (this.modelsJsonContents === undefined || this.pluginCatalogs === undefined)
+        ? await readModelRegistrySources(this.modelsJsonPath, {
+            config: this.config,
+            modelsJsonContents: this.modelsJsonContents,
+            pluginCatalogs: this.pluginCatalogs,
+            staticProviderConfigs: this.staticProviderConfigs,
+          })
+        : undefined;
+    this.reload(prepared);
   }
 
-  private reload(): void {
+  private reload(prepared?: PreparedModelRegistrySources): void {
     this.providerRequestConfigs.clear();
     this.modelRequestHeaders.clear();
     this.loadError = undefined;
@@ -326,7 +317,7 @@ export class ModelRegistry {
         getAuthStorageOAuthProviderRegistry(this.authStorage).register(oauthProvider);
       }
     } else {
-      this.loadModels();
+      this.loadModels(prepared);
       // Forks start from the latest disk-backed base, then replay this registry's dynamic providers.
       this.baseCatalogSnapshot = this.captureCatalogSnapshot();
     }
@@ -346,50 +337,36 @@ export class ModelRegistry {
     return this.pluginMetadataSnapshot?.owners;
   }
 
-  private loadModels(): void {
-    // Keep authored models.json separate from rebuildable provider catalogs
-    // owned by the agent SQLite cache.
+  private loadModels(prepared?: PreparedModelRegistrySources): void {
     const replace = this.config?.models?.mode === "replace";
+    const contents = prepared ? prepared.contents : this.modelsJsonContents;
+    const catalogs = prepared?.catalogs ?? this.pluginCatalogs;
     const customResult =
-      !replace && this.modelsJsonPath && this.modelsJsonContents !== null
+      !replace && this.modelsJsonPath && contents !== null
         ? this.loadCustomModels(this.modelsJsonPath, {
-            ...(this.modelsJsonContents !== undefined ? { contents: this.modelsJsonContents } : {}),
-            includePluginCatalogs: this.includePluginCatalogs && this.pluginCatalogs === undefined,
+            contents,
+            includePluginCatalogs: catalogs === undefined,
           })
         : emptyCustomModelsResult();
     const capturedPluginResult =
-      !replace && this.includePluginCatalogs && this.pluginCatalogs !== undefined
-        ? this.loadCapturedPluginCatalogs(this.pluginCatalogs)
+      !replace && catalogs?.length
+        ? this.loadCapturedPluginCatalogs(catalogs)
         : emptyCustomModelsResult();
-    const errors = [
-      customResult.error,
-      capturedPluginResult.error,
-      this.pluginCatalogReadError,
-    ].filter((error): error is string => Boolean(error));
-
-    if (
-      !replace &&
+    const legacyWarning =
+      prepared?.legacyWarning ??
+      (!replace &&
       this.modelsJsonPath &&
-      this.modelsJsonContents === undefined &&
-      this.reloadPluginCatalogs &&
-      this.staticProviderConfigs === undefined &&
-      this.includePluginCatalogs
-    ) {
-      // Only explicit disk discovery/refresh inspects legacy sources; hot lookups
-      // and lifecycle-captured registries consume their existing catalog snapshot.
-      const inspected = inspectLegacyPluginModelCatalogs(dirname(this.modelsJsonPath));
-      const diagnostics = [
-        ...inspected.warnings,
-        ...inspected.catalogs.map(
-          ({ pathname }) => `Legacy generated provider catalog: ${pathname}`,
-        ),
-      ];
-      if (diagnostics.length > 0) {
-        errors.push(
-          `${diagnostics.join("\n")}\nRun openclaw doctor --fix to verify and import legacy provider catalogs.`,
-        );
-      }
-    }
+      contents === undefined &&
+      catalogs === undefined &&
+      this.staticProviderConfigs === undefined
+        ? legacyPluginModelCatalogWarning(dirname(this.modelsJsonPath))
+        : undefined);
+    const errors = [
+      customResult.error ?? prepared?.rootError,
+      capturedPluginResult.error,
+      prepared?.catalogError,
+      legacyWarning,
+    ].filter((error): error is string => Boolean(error));
 
     if (errors.length > 0) {
       this.loadError = errors.join("\n\n");
@@ -772,7 +749,7 @@ export class ModelRegistry {
    * @deprecated Use unregisterProviderAsync for disk-backed registries. Supported through 2026-12-31; removal ships in the first January 2027 stable release.
    */
   unregisterProvider(providerName: string): void {
-    if (this.reloadPluginCatalogs && this.modelsJsonPath) {
+    if (this.pluginCatalogs === undefined && this.modelsJsonPath) {
       ModelRegistry.warnNativeCatalogRead(
         "ModelRegistry.unregisterProvider",
         "ModelRegistry.unregisterProviderAsync",
@@ -781,7 +758,7 @@ export class ModelRegistry {
     if (!this.registeredProviders.delete(providerName)) {
       return;
     }
-    this.refreshFromStorage();
+    this.reload();
   }
 
   async unregisterProviderAsync(providerName: string): Promise<void> {

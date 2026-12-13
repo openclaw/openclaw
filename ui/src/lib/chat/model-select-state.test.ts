@@ -462,21 +462,54 @@ it("uses Standard for a model's authoritative Standard-only capability without c
   }
 });
 
-it.each<[string[], Partial<FastState>]>([
-  [
-    ["default", "priority"],
-    { active: true, currentOverride: "on", label: "Fast", disabled: false },
-  ],
-  [
-    ["default"],
-    { active: false, currentOverride: "off", label: "Standard", disabled: true, supported: false },
-  ],
-])("recovers saved Ultrafast with tiers %j", (serviceTiers, expected) => {
-  expectFast(fastRoute({ supportsServiceTierRecovery: true, serviceTiers }), {
-    ...expected,
-    ultrafastSupported: false,
-  });
-});
+it.each([
+  { serviceTiers: ["default", "priority"] },
+  { serviceTiers: ["default"] },
+  { serviceTiers: [] },
+])(
+  "keeps blocked Ultrafast saved without claiming another speed is selected (%j)",
+  ({ serviceTiers }) => {
+    expectFast(fastRoute({ supportsServiceTierRecovery: true, serviceTiers }), {
+      active: false,
+      currentOverride: "",
+      persistedOverride: "ultrafast",
+      disabled: false,
+      supported: true,
+      ultrafastSupported: false,
+    });
+  },
+);
+
+it.each([true, "auto"] as const)(
+  "runs saved %s at Standard without losing it when Fast returns",
+  (fastMode) => {
+    const selected = (serviceTiers: string[]) =>
+      fastRoute({ supportsServiceTierRecovery: true, serviceTiers }, { fastMode });
+    const saved = fastMode === true ? "on" : "auto";
+    expectFast(selected(["default"]), {
+      active: false,
+      currentOverride: "off",
+      label: "Standard",
+      persistedOverride: saved,
+      supported: false,
+    });
+    expectFast(selected(["default", "ultrafast"]), {
+      active: false,
+      currentOverride: "off",
+      label: "Standard",
+      persistedOverride: saved,
+      supported: true,
+      ultrafastSupported: true,
+      fastUnavailable: true,
+      nextValue: "off",
+    });
+    expectFast(selected(["default", "priority"]), {
+      active: true,
+      currentOverride: saved,
+      persistedOverride: saved,
+    });
+  },
+);
 
 it("preserves the wire preference without route recovery capability", () => {
   expectFast(

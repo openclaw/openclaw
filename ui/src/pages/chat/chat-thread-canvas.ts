@@ -74,7 +74,7 @@ export function collectCanvasTurns(
   matchesSearch: (message: unknown) => boolean,
 ) {
   let canvasTurn: {
-    previews: { preview: CanvasToolPreview; item: (typeof historyItems)[number] }[];
+    previews: { preview: CanvasToolPreview; item: (typeof historyItems)[number]; index: number }[];
     lastMatchingAssistantIndex: number;
   } = {
     previews: [],
@@ -97,7 +97,7 @@ export function collectCanvasTurns(
       }
       canvasTurn.previews.push(
         ...message.content.flatMap((block) =>
-          block.type === "canvas" ? [{ preview: block.preview, item }] : [],
+          block.type === "canvas" ? [{ preview: block.preview, item, index }] : [],
         ),
       );
     }
@@ -160,7 +160,20 @@ function projectTerminalCanvasMessage(
   ownedCanvas: ReturnType<typeof collectOwnedCanvasPreviews>,
 ): unknown {
   const runId = readLiveTerminalRunId(source);
-  const terminal = runId ? asRecord(source) : null;
+  return runId && ownedCanvas.length > 0
+    ? omitOwnedCanvasPreviews(source, (preview) =>
+        ownedCanvas.some(
+          (entry) => entry.runId === runId && canvasPreviewsMatch(entry.preview, preview),
+        ),
+      )
+    : source;
+}
+
+export function omitOwnedCanvasPreviews(
+  source: unknown,
+  isOwned: (preview: Pick<CanvasToolPreview, "viewId" | "url">) => boolean,
+): unknown {
+  const terminal = asRecord(source);
   if (!terminal) {
     return source;
   }
@@ -171,10 +184,6 @@ function projectTerminalCanvasMessage(
   if (!Array.isArray(sourceContent)) {
     return source;
   }
-  const isOwned = (preview: Pick<CanvasToolPreview, "viewId" | "url">) =>
-    ownedCanvas.some(
-      (entry) => entry.runId === runId && canvasPreviewsMatch(entry.preview, preview),
-    );
   let changed = false;
   const content = sourceContent.flatMap((value) => {
     const preview = readCanvasContentPreview(value);
@@ -194,7 +203,7 @@ function projectTerminalCanvasMessage(
   });
   const text =
     typeof terminal.text === "string"
-      ? stripOwnedCanvasShortcodes(terminal.text, runId, ownedCanvas)
+      ? extractCanvasShortcodes(terminal.text, isOwned).text
       : undefined;
   if (!changed && (text === undefined || text === terminal.text)) {
     return source;

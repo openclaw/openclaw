@@ -58,13 +58,18 @@ public enum OpenClawChatTheme {
     /// The user bubble: a muted accent tint over the canvas, like the web `--chat-participant-surface`
     /// (ui/src/lib/chat/participant-colors.ts:97-100). Bound the accent contribution so even its
     /// lightest/darkest extremes retain reading contrast for label-coloured text.
-    static func userBubbleSurface(in colorScheme: ColorScheme, accent: Color?) -> Color {
+    static func userBubbleSurface(in colorScheme: ColorScheme, accent: Color?, author: ChatPeerAuthor? = nil) -> Color {
+        switch author {
+        case let .person(_, hue): return OpenClawChatParticipantColors.bubble(hue: hue, scheme: colorScheme)
+        case .awaitingViewer, .unattributed: return self.assistantBubble
+        case nil: break
+        }
         #if os(iOS)
         let traits = UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
         return Color(uiColor: OpenClawIOSBrand.canvas.resolvedColor(with: traits))
             .mix(with: accent ?? Color(uiColor: OpenClawIOSBrand.accent), by: 0.15, in: .device)
         #else
-        self.desktopCanvas(in: colorScheme)
+        return self.desktopCanvas(in: colorScheme)
             .mix(with: accent ?? self.desktopAccent(in: colorScheme), by: 0.15, in: .device)
         #endif
     }

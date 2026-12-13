@@ -38,7 +38,6 @@ export function createGatewayCrashLoopRecovery(params: {
     if (!recoveredBootId) {
       throw new Error("Gateway crash-loop recovery did not commit");
     }
-    // Adopt a committed boot identity even if close overtook the worker's reply.
     params.onRecovered(recoveredBootId);
     return undefined;
   };

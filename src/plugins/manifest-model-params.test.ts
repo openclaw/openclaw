@@ -5,7 +5,6 @@ import { buildConfigSchemaCore, lookupConfigSchema } from "../config/schema.js";
 import { validateConfigObjectRawWithPlugins } from "../config/validation.js";
 import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
 
-// Load the public manifest only; config validation must not activate provider runtime.
 const rootDir = path.resolve("extensions/vllm");
 const manifestRegistry = loadPluginManifestRegistryCore({
   installRecords: {},

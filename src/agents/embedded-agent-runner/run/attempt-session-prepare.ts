@@ -2,6 +2,7 @@ import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { getOwnedSessionTranscriptReader } from "../../../config/sessions/transcript-write-context.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
+import { registerTurnObject } from "../../../infra/turn-object-census.js";
 import { toolRepeatDiagnostics } from "../../../logging/diagnostic-tool-loop.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
@@ -16,6 +17,7 @@ import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import { resolveUserTimezone } from "../../date-time.js";
 import { bootstrapHarnessContextEngine } from "../../harness/context-engine-lifecycle.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
+import { isOptionalTopLevelSettleWake } from "../../reply-completion.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
@@ -78,6 +80,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
   effectiveWorkspace: string;
   getCurrentAttemptPluginMetadataSnapshot: () => PluginMetadataSnapshot | undefined;
   initialSystemPrompt: string;
+  preserveSignedThinkingBeforeCompaction?: boolean;
   markStage: (stage: string) => void;
   onSessionCreated: (session: AgentSession) => void;
   onSystemPromptChanged: (systemPrompt: string) => void;
@@ -149,6 +152,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     resolveDeferredTool: createAttemptDeferredToolResolver(deferredToolInput),
     withSessionWriteSettlement: (operation) =>
       input.transcriptLifecycle.withTranscriptWrite(operation),
+    preserveSignedThinkingBeforeCompaction: input.preserveSignedThinkingBeforeCompaction,
     resolveCompactionThinkingLevel: createAttemptCompactionThinkingResolver(
       attempt,
       input.sessionAgentId,
@@ -197,6 +201,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     replyToMode: attempt.replyToMode,
     hasRepliedRef: attempt.hasRepliedRef,
     sessionKey: attempt.sessionKey,
+    isOptionalSettleWake: () => isOptionalTopLevelSettleWake(attempt),
   });
   input.markStage("agent-session");
 
@@ -358,6 +363,7 @@ export async function prepareEmbeddedAttemptSessionBoundary(
     // window where metadata can evict previously sent provider input.
     const repairedMessages = sanitizeCompactionReplayMessages(
       (await sessionManager[sessionManagerReadInitialContext]()).messages,
+      { preserveSignedThinking: input.preserveSignedThinkingBeforeCompaction },
     );
     // A preserved orphan is the final message in this canonical context. Keep
     // it durable, but omit it from this provider call because prompt assembly includes it.
@@ -517,6 +523,9 @@ export async function prepareEmbeddedAttemptSessionManager(
       : undefined;
   const unguardedSessionManager =
     attempt.sessionManager ?? openedSessionManager ?? SessionManager.inMemory(input.effectiveCwd);
+  if (!attempt.sessionManager) {
+    registerTurnObject("session_manager", unguardedSessionManager);
+  }
   // Publish ownership before awaiting preparation; outer cleanup must receive
   // this same manager even when replay validation or bootstrap fails.
   if (publishedSessionManager !== unguardedSessionManager) {

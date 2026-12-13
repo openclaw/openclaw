@@ -59,7 +59,7 @@ try {
     excludeRunId: process.env.GITHUB_RUN_ID,
   });
 } catch (error) {
-  console.error(`Child reuse verification failed: ${error.message}`);
+  console.error(`${role} reuse verification failed: ${error.message}`);
   process.exit(1);
 }
 if (selection) {

@@ -9,7 +9,7 @@ import { prepareUtilityCompletionForAgent } from "./utility-completion.js";
 
 // SHA-256 of the complete UTF-8 provider blocks at the frozen baseline. The
 // expectations are independent of the constants used to render today's prompt.
-const behaviorBytes = "7aa45cf5d1085928271c571a6f9c412e1f9c40650e0a7eed28bb4081d89c4b78";
+const behaviorBytes = "6a9e3320e15d6d58960e695dc21aae290a69a7af0301d18de3cbd2e371cb8800";
 const friendlyBytes = "422408d5a57f46c94354f8cdc86e2ea2ca562179e8ba430985709bac29738ba3";
 const digest = (text: string | undefined) =>
   text === undefined ? undefined : createHash("sha256").update(text, "utf8").digest("hex");

@@ -18,7 +18,6 @@ import { resolveIncognitoSessionStoreKey } from "./session-store-key.js";
 type MaterializationOwner = Parameters<typeof createSessionRowMaterializer>[0];
 type ExactRowPreparation = { completion: Deferred; store: string; bytes: number };
 type SelectionScope = { agentId?: string; paths: ReadonlyMap<string, number> };
-// Independent archived pages may retain their read scopes concurrently.
 const MAX_CONCURRENT_EXACT_ROW_READS = 2;
 const MAX_PENDING_EXACT_ROWS = DEFAULT_WORKER_PENDING_TASKS * MAX_SESSION_ROW_FACTS_KEYS;
 
@@ -26,7 +25,6 @@ function exactRowInputBytes(id: string) {
   return 6 * id.length + 3;
 }
 
-/** Refreshes borrow projection state; the projection retains revisions, rows, and archive custody. */
 export function createSessionRowRefresh(
   owner: Omit<MaterializationOwner, "isActive"> & {
     state: () => {
@@ -51,9 +49,9 @@ export function createSessionRowRefresh(
       prepare: () => Promise<void>;
       needsPreparation: boolean;
       needsPreparationIn: (paths: Iterable<string>) => boolean;
-      needsPreparationFor: (
-        ids: Iterable<string>,
-        resolve: (id: string) => records.Row | undefined,
+      needsPreparationFor: <T>(
+        candidates: Iterable<T>,
+        resolve: (candidate: T) => records.Row | undefined,
       ) => boolean;
     };
     metadataReady: () => boolean;
@@ -65,15 +63,12 @@ export function createSessionRowRefresh(
   });
   const exactReads = new Map<string, ExactRowPreparation>();
   const queuedExactReads = new Map<string, ExactRowPreparation>();
-  // Each row has one in-flight worker read: bulk batches skip exact-owned rows,
-  // and exact preparations join a bulk read already holding their row.
   const bulkReads = new Map<string, Promise<void>>();
   let activeExactReads = 0;
   let exactReadBytes = 0;
   let exactPreparations = 0;
   let exactPreparationsIdle: Deferred | undefined;
   const selectionPreparations = new Map<string, Promise<void>>();
-  // Admission and the background drain must share each pending database acquisition.
   let refreshing: Promise<void> | undefined;
   function owesTranscriptFacts(row: records.Row) {
     const facts = row.retainedDatabaseFacts;
@@ -95,7 +90,6 @@ export function createSessionRowRefresh(
           }),
         );
         if (selected.size > 0) {
-          // Cached selection facts that owe display facts are not this read's answer.
           for (const id of selected) {
             const row = owner.rows.get(id)!;
             if (row.pendingDatabaseFacts && owesTranscriptFacts(row)) {
@@ -105,7 +99,6 @@ export function createSessionRowRefresh(
           }
           await owner.runAsOwner(() => readRows(selected, { materializeCold: true }));
           for (;;) {
-            // Wake each key once its accepted slice finishes, not every page after every slice.
             for (const [id, read] of batch) {
               if (!owner.rows.get(id)?.pendingDatabaseFacts) {
                 releaseExactRead(id, read);
@@ -148,7 +141,6 @@ export function createSessionRowRefresh(
     while (activeExactReads < MAX_CONCURRENT_EXACT_ROW_READS && queuedExactReads.size > 0) {
       const batch = new Map<string, ExactRowPreparation>();
       let store: string | undefined;
-      // Coalesce the accepted FIFO prefix, keeping failures inside one physical store.
       for (const [id, read] of queuedExactReads) {
         if (batch.size === MAX_SESSION_ROW_FACTS_KEYS || (store && store !== read.store)) {
           break;
@@ -184,22 +176,18 @@ export function createSessionRowRefresh(
       }
       const id = records.identity(row);
       if (
-        // A display row reads owed transcript facts once per request.
         (!owner.dirty.has(id) &&
           records.ready(row) &&
           (!owesTranscriptFacts(row) || prepared?.has(id))) ||
         selected.has(id) ||
-        // A ready row republished after this request's worker read reaches the next request;
-        // retained facts still install without another read.
         (records.ready(row) &&
           prepared?.has(id) &&
           prepared.get(id) !== row.databaseFactsRevision &&
-          rowNeedsDatabaseRead(id))
+          rowNeedsDatabaseRead(row))
       ) {
         continue;
       }
       const bytes = exactRowInputBytes(id);
-      // A list reselects under its archive pins after each yield. Leave room for another reader.
       if (
         fromSelection &&
         selected.size > 0 &&
@@ -241,8 +229,6 @@ export function createSessionRowRefresh(
     ) {
       throw new WorkerTaskError("Session row preparation capacity reached", "overloaded");
     }
-    // Group the admitted agent/store-prefixed identities before
-    // appending to the FIFO so interleaved list rows share worker admissions.
     missing.sort();
     for (const id of missing) {
       const row = owner.rows.get(id)!;
@@ -282,7 +268,6 @@ export function createSessionRowRefresh(
         prepareRegistryFacts: owner.prepareRegistryFacts,
         cfg: owner.state().cfg,
         env: owner.env,
-        // Roster selection reads cached facts only; reads that materialize display rows derive the rest.
         transcript: options.materialize !== false,
       },
       {
@@ -314,12 +299,6 @@ export function createSessionRowRefresh(
       }
     }
   }
-  function selectCandidates(
-    keys: SessionRowSelectionPreparationOptions["keys"],
-    exactIds?: () => Iterable<string>,
-  ) {
-    return keys ? () => logicalIds(keys) : exactIds;
-  }
   function needsSelectionMembership(
     scope: ReturnType<typeof owner.selectScope> | undefined,
     candidateIds?: () => Iterable<string>,
@@ -349,9 +328,8 @@ export function createSessionRowRefresh(
   }
   function selectionNeedsPreparation(
     options: SessionRowSelectionPreparationOptions = {},
-    exactIds?: () => Iterable<string>,
+    exactRows?: readonly (records.Row | undefined)[],
   ) {
-    const candidateIds = selectCandidates(options.keys, exactIds);
     const metadataOnly = options.metadataOnly === true;
     const includeCatalog = !metadataOnly || options.includeCatalog === true;
     const state = owner.state();
@@ -365,23 +343,31 @@ export function createSessionRowRefresh(
     ) {
       return true;
     }
+    if (exactRows) {
+      return (
+        owner.membership.needsPreparationFor(exactRows, (row) =>
+          row?.privateSource ? undefined : row,
+        ) || exactRows.some((row) => rowNeedsDatabaseRead(row, metadataOnly))
+      );
+    }
+    const { keys } = options;
+    const candidateIds = keys && (() => logicalIds(keys));
     const scope = options.scope && owner.selectScope(options.scope);
     if (needsSelectionMembership(scope, candidateIds)) {
       return true;
     }
-    // Accepted database facts already own selection metadata, even while display is dirty.
     for (const id of selectionDirtyIds(scope, candidateIds)) {
-      if (rowNeedsDatabaseRead(id, metadataOnly)) {
+      if (rowNeedsDatabaseRead(owner.rows.get(id), metadataOnly)) {
         return true;
       }
     }
     return false;
   }
-  // Selection and its read loop must agree on this predicate, or preparation never settles.
-  function rowNeedsDatabaseRead(id: string, metadataOnly = false) {
-    const row = owner.rows.get(id);
+  function rowNeedsDatabaseRead(row: records.Row | undefined, metadataOnly = false) {
     if (metadataOnly) {
-      return row && (!row.storedEntry || records.hasPendingSessionRowMetadata(row));
+      return (
+        row && !row.privateSource && (!row.storedEntry || records.hasPendingSessionRowMetadata(row))
+      );
     }
     const facts = row?.retainedDatabaseFacts;
     return (
@@ -407,27 +393,27 @@ export function createSessionRowRefresh(
   }
   function prepareSelection(
     options: SessionRowSelectionPreparationOptions & { yieldForCatalog?: boolean } = {},
-    exactIds?: () => Iterable<string>,
+    exactRows?: readonly (records.Row | undefined)[],
   ): Promise<void> | undefined {
-    const candidateIds = selectCandidates(options.keys, exactIds);
     const metadataOnly = options.metadataOnly === true;
     const includeCatalog = !metadataOnly || options.includeCatalog === true;
     if (includeCatalog && !owner.state().disposed && !owner.catalog.needsInitialRead) {
       void owner.runAsOwner(() => owner.catalog.refresh());
     }
     if (options.yieldForCatalog && owner.catalog.isRefreshing) {
-      // Adopt completed catalog publications without waiting for a pending renewal.
       return yieldSessionListWork().then(() =>
-        prepareSelection({ ...options, yieldForCatalog: false }, exactIds),
+        prepareSelection({ ...options, yieldForCatalog: false }, exactRows),
       );
     }
-    // Committed metadata can serve a picker while full-row readiness is still pending.
-    if (!selectionNeedsPreparation(options, exactIds)) {
+    if (!selectionNeedsPreparation(options, exactRows)) {
       if (!owner.state().disposed) {
         owner.prepare();
       }
       return undefined;
     }
+    const { keys } = options;
+    const exactIds = exactRows?.flatMap((row) => (row ? [records.identity(row)] : []));
+    const candidateIds = keys ? () => logicalIds(keys) : exactIds && (() => exactIds);
     const mode = metadataOnly ? (includeCatalog ? "metadata-catalog" : "metadata") : "full";
     const preparationKey = options.scope
       ? JSON.stringify([mode, options.scope.agentId, options.scope.configuredAgentsOnly])
@@ -437,7 +423,6 @@ export function createSessionRowRefresh(
       return selectionPending;
     }
     const release = retainExactPreparation();
-    // Lists share metadata readiness, then only their exact pages build display rows.
     const preparation = owner.runAsOwner(async () => {
       try {
         const attempted = new Set<string>();
@@ -465,8 +450,6 @@ export function createSessionRowRefresh(
             await owner.membership.prepare();
           }
           if (!candidates) {
-            // Acquire lineage before any batch; keep the dirty cursor across accepted batches.
-            // Restart only when another preparation owner or a joined read changes readiness.
             if (owner.state().registryPrepared) {
               for (const id of selectionDirtyIds(scope, candidateIds)) {
                 const row = owner.rows.get(id);
@@ -488,7 +471,7 @@ export function createSessionRowRefresh(
           const selected = new Set<string>();
           for (let next = candidates.next(); !next.done; next = candidates.next()) {
             const id = next.value;
-            if (attempted.has(id) || !rowNeedsDatabaseRead(id, metadataOnly)) {
+            if (attempted.has(id) || !rowNeedsDatabaseRead(owner.rows.get(id), metadataOnly)) {
               continue;
             }
             const pending = bulkReads.get(id) ?? exactReads.get(id)?.completion.promise;
@@ -574,7 +557,6 @@ export function createSessionRowRefresh(
     const held = new Set<Promise<void>>();
     for (const id of owner.dirty) {
       const exact = exactReads.get(id);
-      // Accepted facts finish without a worker read, even while their exact read settles.
       if (exact && !owner.rows.get(id)?.pendingDatabaseFacts) {
         held.add(exact.completion.promise);
       } else if (selected.add(id).size === MAX_SESSION_ROW_FACTS_KEYS) {
@@ -583,9 +565,7 @@ export function createSessionRowRefresh(
     }
     await readSelectionBatch(selected);
     if (selected.size === 0) {
-      // Only exact-owned rows remain dirty; wait for them instead of spinning the drain.
       await Promise.allSettled(held);
-      // Let exact callers install their held snapshots before preparing placements again.
       await yieldSessionListWork();
     }
   }
@@ -613,7 +593,6 @@ export function createSessionRowRefresh(
     selectionNeedsPreparation,
     retainExactPreparation,
     async withSelectionPreparation<T>(this: void, consume: () => Promise<T>): Promise<T> {
-      // Preserve page priority across search/placement awaits and metadata preparation.
       const release = retainExactPreparation();
       try {
         return await consume();

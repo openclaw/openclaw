@@ -36,7 +36,7 @@ import { AgentFilePreview } from "./agent-file-preview.tsx";
 import type { AgentsPageView } from "./agents-page-state.ts";
 import { hasAgentFileContent, isAgentFileDirty, type AgentFileOutcome } from "./files.ts";
 import { AgentPanelAction } from "./panel-ui.tsx";
-import { AgentReadNotice, createAgentReadPending } from "./read-status.tsx";
+import { AgentReadNotice } from "./read-status.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -109,7 +109,6 @@ export function AgentFiles(
       canWrite: boolean;
     },
 ) {
-  const inventoryPending = createAgentReadPending(() => params.listRead);
   const contentRequest = createMemo(() => ({ request: params.readData().agentFileRead }), {
     equals: (previous, next) => previous.request === next.request,
   });
@@ -118,7 +117,7 @@ export function AgentFiles(
   });
   const loading = () =>
     params.readData().agentFilesLoading ||
-    inventoryPending() ||
+    params.listLoading ||
     (params.readData().agentFileRead !== null &&
       (isPending(contentRead) || latest(contentRead) === undefined));
   // The owner admits writes synchronously, including overwrite's preceding hash read.
@@ -272,7 +271,7 @@ export function AgentFiles(
       >
         {!list() ? (
           <Show
-            when={inventoryPending()}
+            when={params.listLoading}
             fallback={<SettingsEmpty message={t("agents.files.loadHint")} />}
           >
             <SettingsLoadingSkeleton rows={1} />
@@ -365,14 +364,16 @@ export function AgentFiles(
                           </button>
                           <AgentPanelAction
                             label={t("common.reset")}
-                            disabled={!params.canWrite || !hasBase() || !isDirty()}
+                            disabled={!params.canWrite || loading() || !hasBase() || !isDirty()}
                             onClick={() => params.onFileReset(entry().name)}
                           />
                           <button
                             class="btn btn--sm primary"
                             ref={(element) => (saveButton = element)}
                             disabled={
-                              !params.canWrite || !hasContent() || (!saving() && !isDirty())
+                              !params.canWrite ||
+                              !hasContent() ||
+                              (!saving() && (loading() || !isDirty()))
                             }
                             aria-disabled={saving() ? "true" : undefined}
                             tabindex={saving() ? -1 : undefined}

@@ -73,7 +73,6 @@ describe("Anthropic OAuth client identity", () => {
     },
   );
 
-  // Body shape captured from api.anthropic.com for claude-fable-5-2 on 2026-11-10.
   it("adopts the Claude Code version Anthropic requires and keeps it", async () => {
     for (const implementation of ["provider", "transport"] as const) {
       resetLearnedClaudeCodeVersionForTest();
@@ -117,7 +116,6 @@ describe("Anthropic OAuth client identity", () => {
     resetLearnedClaudeCodeVersionForTest();
   });
 
-  // Body shape captured from api.anthropic.com for claude-sonnet-5-5 on 2026-11-10.
   it("resends at standard speed when the model has no fast mode and tells the owner", async () => {
     const speedUnsupported = () =>
       new Response(

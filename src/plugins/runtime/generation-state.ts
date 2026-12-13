@@ -1,4 +1,3 @@
-// Keep retained registry reads independent of metadata discovery and plugin loading.
 import {
   getPluginExecutionFrame,
   runWithPluginExecutionFrame,
@@ -21,7 +20,6 @@ export function withPluginRuntimeGenerationRegistryScope<T>(
   );
 }
 
-/** Exact registry owned by the prepared generation, including empty selections. */
 export function getPluginRuntimeGenerationRegistry(): PluginRegistry | undefined {
   return getPluginRuntimeExecutionFrame()?.generationRegistry;
 }

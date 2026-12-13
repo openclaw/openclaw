@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs/promises";
 import {
   createServer,
@@ -266,10 +266,12 @@ async function startPresentationApi(
     rejectStop = false,
     clearOrigin,
     unidentifiedFinalMarker,
+    onAccepted,
   }: {
     rejectStop?: boolean;
     clearOrigin?: () => Promise<void>;
     unidentifiedFinalMarker?: string;
+    onAccepted?: (write: WireWrite) => void;
   } = {},
 ) {
   const manifest = adapter.manifest;
@@ -291,6 +293,7 @@ async function startPresentationApi(
           id,
           text: (readStringValue(message?.text ?? message?.content) ?? "").slice(0, 250),
         };
+        response.once("finish", () => onAccepted?.(wire));
       };
       const reply = (result: unknown, status = 200) => {
         response.writeHead(status, { "content-type": "application/json" });
@@ -1131,6 +1134,155 @@ describe("channel progress presentation through an isolated Gateway", () => {
     },
     180_000,
   );
+
+  it("posts the final outside a partial preview thread after a message-tool acknowledgement", async () => {
+    const directory = await createDirectory("slack-partial-preack-", cleanups);
+    const accepted = new EventEmitter();
+    const previewText =
+      "PREACK-MODEL-TEXT: I am checking the requested work before acknowledgement.";
+    const ackText = "PREACK-TOOL-ACK";
+    const finalText = "PREACK-ORDINARY-FINAL";
+    let toolReceipt: Record<string, unknown> | undefined;
+    const { writes, adapter, api } = await createPresentationTransport(
+      "slack",
+      cleanups,
+      directory,
+      {
+        onAccepted: (write) => {
+          if (write.accepted?.text === previewText) {
+            accepted.emit("preview", write);
+          }
+        },
+      },
+    );
+    const providerBaseUrl = await startProviderProxy(cleanups, async (request, response, raw) => {
+      if (!request.url?.endsWith("/chat/completions")) {
+        response.writeHead(200, { "content-type": "application/json" }).end('{"data":[]}');
+        return;
+      }
+      const body = parseBody(raw);
+      const messages = Array.isArray(body.messages) ? body.messages.map(asRecord) : [];
+      const toolResults = messages.filter((message) => message.role === "tool");
+      const chunk = (delta: Record<string, unknown>, finish_reason: string | null = null) =>
+        `data: ${JSON.stringify({
+          id: `chatcmpl-preack-${toolResults.length}`,
+          object: "chat.completion.chunk",
+          model: "progress-fixture",
+          choices: [{ index: 0, delta, finish_reason }],
+        })}\n\n`;
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      if (toolResults.length === 0) {
+        const previewAccepted = once(accepted, "preview", { signal: AbortSignal.timeout(30_000) });
+        response.write(chunk({ role: "assistant", content: previewText }));
+        await previewAccepted;
+        response.end(
+          chunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: "preack-message-tool",
+                type: "function",
+                function: {
+                  name: "message",
+                  arguments: JSON.stringify({
+                    action: "send",
+                    channel: "slack",
+                    target: "channel:D12345678",
+                    message: ackText,
+                    final: false,
+                  }),
+                },
+              },
+            ],
+          }) +
+            chunk({}, "tool_calls") +
+            "data: [DONE]\n\n",
+        );
+        return;
+      }
+      toolReceipt = parseBody(messageText(toolResults[0]!));
+      response.end(
+        chunk({ role: "assistant", content: finalText }) + chunk({}, "stop") + "data: [DONE]\n\n",
+      );
+    });
+    const owner = createQaGatewayChild();
+    cleanups.push(() => stopQaGatewayFixture(owner));
+    const gateway = await owner.start({
+      ...presentationGatewayOptions(adapter, api, providerBaseUrl),
+      mutateConfig: (config) => {
+        const configured = progressConfig(config, "slack", false, true);
+        const slack = configured.channels!.slack!;
+        slack.replyToMode = "first";
+        slack.replyToModeByChatType = { direct: "first" };
+        slack.streaming = { mode: "partial", nativeTransport: false };
+        slack.dmPolicy = "open";
+        slack.allowFrom = ["*"];
+        slack.joinIntro = false;
+        const qa = configured.agents!.entries!.qa!;
+        delete qa.identity;
+        qa.tools = { ...qa.tools, alsoAllow: [...(qa.tools?.alsoAllow ?? []), "message"] };
+        const provider = configured.models!.providers!["mock-openai"]!;
+        provider.api = "openai-completions";
+        for (const model of provider.models) {
+          model.api = "openai-completions";
+          model.reasoning = false;
+        }
+        return configured;
+      },
+    });
+    await waitForChannel(gateway, "slack", ["running"]);
+    const injected = await injectProviderMessage(
+      adapter,
+      "Show your model-text preamble, then use message(action=send, final=false) for a brief acknowledgement, then return a distinct ordinary final answer.",
+      "D12345678",
+    );
+    const event = asRecord(await injected.json()).event;
+    const inbound = asRecord(asRecord(event).event);
+    inbound.channel_type = "im";
+    await deliverSlackEvent(adapter, gateway, event);
+    await waitForFact(
+      () => writes.some((write) => write.accepted?.text === finalText),
+      "accepted distinct ordinary final",
+    );
+    await waitForFact(async () => {
+      const sessions = await listSessions(gateway);
+      return sessions.length > 0 && sessions.every((session) => session.hasActiveRun === false);
+    }, "partial preack turn settlement");
+    console.log(
+      "SLACK-PARTIAL-PREACK-PROOF " +
+        JSON.stringify({
+          event,
+          toolReceipt,
+          writes,
+          remainingMessages: [...api.messages.entries()],
+        }),
+    );
+    const preview = writes.find((write) => write.accepted?.text === previewText);
+    const ack = writes.find(
+      (write) => write.route === "/api/chat.postMessage" && write.accepted?.text === ackText,
+    );
+    expect(preview).toBeDefined();
+    expect(ack).toBeDefined();
+    expect(writes.indexOf(preview!)).toBeLessThan(writes.indexOf(ack!));
+    expect(preview?.body.thread_ts).toBe(inbound.ts);
+    expect(ack?.body.thread_ts).toBe(inbound.ts);
+    expect(toolReceipt).toMatchObject({
+      deliveryStatus: "sent",
+      result: {
+        receipt: {
+          primaryPlatformMessageId: ack?.accepted?.id,
+          threadId: inbound.ts,
+        },
+      },
+    });
+    const finals = [...api.messages.values()].filter((message) => message.text === finalText);
+    expect(finals).toHaveLength(1);
+    const finalCreation = writes.find(
+      (write) => write.route === "/api/chat.postMessage" && write.accepted?.id === finals[0]!.ts,
+    );
+    expect(finalCreation).toBeDefined();
+    expect(finalCreation?.body.thread_ts).toBeUndefined();
+  }, 150_000);
 
   it("retires unphased Slack previews across tool-only assistant messages", async () => {
     const directory = await createDirectory("slack-preview-", cleanups);

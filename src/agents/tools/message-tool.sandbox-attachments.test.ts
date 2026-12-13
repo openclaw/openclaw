@@ -4,18 +4,23 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import type { ChannelOutboundContext } from "../../channels/plugins/outbound.types.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as messageActionRunner from "../../infra/outbound/message-action-runner.js";
+import { STAGED_INPUT_GITIGNORE } from "../../media/staged-inputs.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
+import { createSandboxedReadTool } from "../agent-tools.read.js";
 import { createSandboxFsBridge } from "../sandbox/fs-bridge.js";
 import { createRemoteShellSandboxFsBridge } from "../sandbox/remote-fs-bridge.js";
 import { createLocalRemoteShellScriptRunner } from "../sandbox/remote-fs-bridge.test-helpers.js";
 import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
+import type { SandboxWorkspaceAccess } from "../sandbox/types.js";
 import { runWithAgentWorkspaceReadiness } from "../workspace-readiness.js";
 import { jsonResult } from "./common.js";
 import { createMessageTool } from "./message-tool-execution.js";
@@ -69,6 +74,7 @@ function registerAttachmentPlugin(options: {
 afterEach(() => {
   vi.restoreAllMocks();
   resetPluginRuntimeStateForTest();
+  clearRuntimeConfigSnapshot();
   vi.unstubAllEnvs();
 });
 
@@ -250,6 +256,121 @@ it.each([
     } finally {
       ready.resolve();
       await pending.catch(() => {});
+    }
+  });
+});
+
+it.each(["none", "ro"] as const)("stages download-file into sandbox (%s)", async (wa) => {
+  await withOpenClawTestState({ layout: "state-only", prefix: "dl-sbx-" }, async (st) => {
+    const dirs = [
+      st.statePath("a"),
+      st.statePath("b"),
+      st.statePath("media", "inbound"),
+      st.statePath("r"),
+      st.statePath("l"),
+    ] as const;
+    const [dir, other, media, remote, local] = dirs;
+    await Promise.all(dirs.map((d) => fs.mkdir(d, { recursive: true })));
+    const f = (n: string) => path.join(media, n);
+    const secret = path.join(st.root, "s.txt");
+    await Promise.all([
+      fs.writeFile(f("r.pdf"), "%PDF-1.4\n%%EOF\n"),
+      fs.writeFile(f("c.png"), "png"),
+      fs.writeFile(secret, "no"),
+    ]);
+    const runner = createLocalRemoteShellScriptRunner();
+    const mkCtx = (
+      workspaceDir: string,
+      containerWorkdir = workspaceDir,
+      workspaceAccess: SandboxWorkspaceAccess = wa,
+    ) =>
+      createSandboxTestContext({
+        overrides: {
+          workspaceDir,
+          agentWorkspaceDir: st.workspaceDir,
+          containerWorkdir,
+          workspaceAccess,
+        },
+      });
+    type Bridge = ReturnType<typeof createSandboxFsBridge>;
+    const mkBridge = (ws: string): Bridge =>
+      createSandboxFsBridge({ sandbox: { ...mkCtx(ws), backend: { runShellCommand: runner } } });
+    const bridge = mkBridge(dir);
+    const mkRes = (p: string, ct?: string) =>
+      jsonResult({ ok: true, path: p, media: { mediaUrl: p, contentType: ct, outbound: false } });
+    let reply = () => mkRes(f("r.pdf"), "application/pdf");
+    registerAttachmentPlugin({
+      actions: {
+        describeMessageTool: () => ({ actions: ["download-file"] }),
+        supportsAction: ({ action }) => action === "download-file",
+        handleAction: async () => reply(),
+      },
+    });
+    const sbx: OpenClawConfig = {
+      ...cfg,
+      agents: { defaults: { sandbox: { mode: "all", workspaceAccess: wa } } },
+    };
+    setRuntimeConfigSnapshot(sbx, sbx);
+    const dl = (sandboxRoot: string, sandboxFsBridge: Bridge) =>
+      createMessageTool({
+        config: sbx,
+        conversationReadOrigin: "direct-operator",
+        agentSessionKey: `agent:main:${channel}:direct:u1`,
+        workspaceDir: st.workspaceDir,
+        sandboxRoot,
+        sandboxContainerWorkdir: sandboxRoot,
+        sandboxFsBridge,
+      }).execute("dl", { action: "download-file", channel });
+    const pathOf = (r: { details?: unknown }) => (r.details as { path: string }).path;
+    const readStr = async (root: string, b: Bridge, p: string) =>
+      JSON.stringify(await createSandboxedReadTool({ root, bridge: b }).execute("r", { path: p }));
+    const res = await dl(dir, bridge);
+    const staged = pathOf(res);
+    expect(staged).toMatch(/^media\/inbound\/openclaw-staged-[\da-f-]+\/input-r\.pdf$/u);
+    expect(res.details).toMatchObject({ path: staged, media: { mediaUrl: staged } });
+    expect(JSON.parse((res.content[0] as { text: string }).text)).toMatchObject({ path: staged });
+    expect(await readStr(dir, bridge, staged)).toContain("[application/pdf]");
+    const gi = path.join(path.dirname(path.join(dir, staged)), ".gitignore");
+    await expect(fs.readFile(gi, "utf8")).resolves.toBe(STAGED_INPUT_GITIGNORE);
+    await expect(readStr(other, mkBridge(other), staged)).rejects.toThrow();
+    if (wa === "none") {
+      reply = () => ({
+        ...mkRes(f("c.png"), "image/png"),
+        content: [{ type: "image", data: "AA==", mimeType: "image/png" }],
+      });
+      const img = await dl(dir, bridge);
+      expect(img.content[0]?.type).toBe("image");
+      expect(pathOf(img)).toMatch(/input-c\.png$/u);
+      reply = () => mkRes(secret);
+      expect(pathOf(await dl(dir, bridge))).toBe(secret);
+    } else {
+      const rBridge = createRemoteShellSandboxFsBridge({
+        sandbox: mkCtx(local, remote, "none"),
+        runtime: {
+          remoteWorkspaceDir: remote,
+          remoteAgentWorkspaceDir: remote,
+          runRemoteShellScript: runner,
+        },
+      });
+      const rPath = pathOf(await dl(local, rBridge));
+      expect(rPath).toMatch(/input-r\.pdf$/u);
+      expect(await fs.readdir(local)).toEqual([]);
+      expect(await readStr(local, rBridge, rPath)).toContain("[application/pdf]");
+      await fs.writeFile(f("big.zip"), "");
+      await fs.truncate(f("big.zip"), 60 * 1024 * 1024);
+      reply = () =>
+        jsonResult({
+          ok: true,
+          fileId: "F1",
+          fileName: "report.zip",
+          path: f("big.zip"),
+          media: { mediaUrl: f("big.zip"), contentType: "application/zip", outbound: false },
+        });
+      const big = await dl(local, rBridge);
+      const note =
+        "[media unavailable: report.zip (60MB) is larger than the 50MB limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]";
+      expect(big.details).toEqual({ ok: false, fileId: "F1", error: note });
+      expect(JSON.stringify(big.content)).not.toContain(f("big.zip"));
     }
   });
 });
