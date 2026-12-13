@@ -222,26 +222,40 @@ it.each(["unmock", "replacement"])("recovers via a root-relative %s", async (act
   }
 });
 
-it("reports and clears a failed JavaScript mock through its TypeScript path", async () => {
-  const mocker = __vitest_mocker__;
-  using resolver = vi.spyOn(mocker, "resolveId");
-  resolver.mockRejectedValueOnce(new Error("alias failed"));
-  vi.doMock("../helpers/promise.js");
-  await expect(mocker.resolveMocks()).rejects.toThrow("alias failed");
-  await expect(import("../helpers/promise.js")).rejects.toThrow("alias failed");
-  await expect(import("../helpers/promise.ts")).rejects.toThrow("alias failed");
-  vi.doUnmock("/test/helpers/promise.ts");
-  await mocker.resolveMocks();
-});
-
-it("rejects a computed import of a failed aliased mock", async () => {
-  const specifier = "zod";
-  using resolver = vi.spyOn(__vitest_mocker__, "resolveId");
-  resolver.mockRejectedValueOnce(new Error("zod registration failed"));
-  vi.doMock("zod");
-  try {
-    await expect(import(specifier)).rejects.toThrow("zod registration failed");
-  } finally {
-    vi.doUnmock("zod");
-  }
-});
+it.each([
+  {
+    specifier: "../helpers/promise.js",
+    target: "/test/helpers/promise.ts",
+    literal: () => import("../helpers/promise.js"),
+    mapped: () => import("../helpers/promise.ts"),
+  },
+  {
+    specifier: "zod",
+    target: "/test/vitest/zod-runtime.ts",
+    literal: () => import("zod"),
+    mapped: () => import("../vitest/zod-runtime.ts"),
+  },
+])(
+  "retains the original $specifier error until unmocked by target",
+  async ({ specifier, target, literal, mapped }) => {
+    const mocker = __vitest_mocker__;
+    const failure = new Error("mock registration failed");
+    using resolver = vi.spyOn(mocker, "resolveId");
+    resolver
+      .mockRejectedValueOnce(failure)
+      .mockRejectedValueOnce(new Error("identity lookup failed"));
+    vi.doMock(specifier);
+    try {
+      await expect(mocker.resolveMocks()).rejects.toBe(failure);
+      await expect.soft(literal()).rejects.toThrow(failure.message);
+      await expect.soft(mapped()).rejects.toThrow(failure.message);
+      await expect.soft(import(specifier)).rejects.toThrow(failure.message);
+      expect((await import("node:os")).type()).toBe(osType());
+      vi.doUnmock(target);
+      await mocker.resolveMocks();
+      await expect(mapped()).resolves.toBeDefined();
+    } finally {
+      vi.doUnmock(specifier);
+    }
+  },
+);

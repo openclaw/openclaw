@@ -96,7 +96,7 @@ runner, so no standalone runner dependency or patch remains. The published
 package integrity is
 `sha512-VIa2wXV208WraXUbzH+dQUrGcFpPuaiRA8HlhXS8R6/sy9cynw6OMqGj8fmAlH1hot7huTCtWUE14+FdXU3eLw==`.
 The patch SHA-256 is
-`7dd98e19446900c0e193b2054752147c1cfb628d3bab24de20cbd5e494f082d7`
+`28778d79a0ca0e84e5312dc5b35c08a96a655c04c09281c4738598e55a022319`
 and it changes exactly these eleven published files:
 
 | Target | Published SHA-256 | Patched SHA-256 |
@@ -104,7 +104,7 @@ and it changes exactly these eleven published files:
 | `dist/chunks/cac.DnNTZKhD.js` | `aa4bac4020e4a3865bd2d84141a43e1278c4e1da69ccc59a5060ad502ebb9c99` | `59c45ccb054f66c39fd71f66a2267f0a17d8867b4580f7c8ad2f6934d57cfe40` |
 | `dist/chunks/cli-api.9v9AxcPO.js` | `ec71037bf16a77c400fa6d0226c00d98f1960fb4de80930793c1fafeb70483ac` | `bba9e15e002650b481d5ea2b2df69859a803350ba5ece044c03d9ba39cf47432` |
 | `dist/chunks/index.6pLw0FLK.js` | `cc5776f799b5b26a95ba1c203b5f5a4f5a1dfd3cc6a7c1ea9227bc8a16c53477` | `e2c7a6963e917e33a726bfb1fef837a72557522b9c3afd1566aabb5231b7b9c6` |
-| `dist/chunks/index.C7Nn66Gy.js` | `1a2d8609e46aec5834a7b8cb7e90abe8b8455d767305852d885fe3067c421ae3` | `ad67ee743dbd1e10efa2a038947bd5b32e8904a8c166fa9a53eaa9577594bab6` |
+| `dist/chunks/index.C7Nn66Gy.js` | `1a2d8609e46aec5834a7b8cb7e90abe8b8455d767305852d885fe3067c421ae3` | `d1047fa1460e3b64b6838ca8619bf86873bee5bb3ff275139bf8e334d08e502b` |
 | `dist/chunks/index.D5jWOaqm.js` | `4f7bf24ce16cc35efc5a5fdd463d4357049d8af142f3e9c10c38f28d59063654` | `25f01c20fd3054d180f7d73d1cd927c067af5f9a8b4924d19c6477dfc565caa8` |
 | `dist/chunks/init-forks.q4IoGYZe.js` | `e665b8262cd16ddb31f68db362673004939fbd052bc2c9890366b575468090ee` | `017cd6d236ad5314d4ac022ed6cfebae5cd2487fb0dc036e6bdfa7dd6089ee65` |
 | `dist/chunks/init.dGO4K2C0.js` | `13ec59ab69989fb154d1f27eec5822d6156e2f9223fd082dd592e10b5484511b` | `9013e2ebb557e84ab05bbfa471d4481b6c4d0ed9e03f4dc61ddddd1a8dc6fccd` |
@@ -136,7 +136,9 @@ The patch owns these temporary invariants and removal gates:
   registration rejects imports of that module until a replacement, unmock,
   or file reset. Vitest checks failures by URL and again by resolved module ID
   so a computed import through an alias also receives the original error.
-  Other mocks still register in queue order. Shared-worker cleanup
+  If both lookups fail, the registry keeps the specifier and importer so a
+  later import, replacement, or unmock can identify the same module through
+  Vite. Other mocks still register in queue order. Shared-worker cleanup
   reports failures even when it joins a registration with an empty queue.
   Remove this hunk when stock Vitest passes `test/scripts/vitest-mock-resolution.test.ts`
   and the cross-file checks in `test/non-isolated-runner.test.ts`.
