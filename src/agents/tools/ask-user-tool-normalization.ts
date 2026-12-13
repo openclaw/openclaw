@@ -18,7 +18,6 @@ const MAX_ASK_USER_TIMEOUT_SECONDS = 3600;
 
 export type NormalizedAskUserParams = ReturnType<typeof normalizeAskUserParams>;
 
-/** Validates and canonicalizes model-authored ask_user arguments. */
 export function normalizeAskUserParams(value: unknown) {
   if (!Value.Check(AskUserToolSchema, value)) {
     throw new ToolInputError("ask_user arguments do not match the model-facing question contract");
@@ -88,7 +87,6 @@ export function normalizeAskUserParams(value: unknown) {
   };
 }
 
-/** Shared human-question wait contract, including credential entry and harness watchdogs. */
 export function normalizeQuestionTimeoutSeconds(rawTimeoutSeconds: unknown): number {
   if (
     rawTimeoutSeconds !== undefined &&

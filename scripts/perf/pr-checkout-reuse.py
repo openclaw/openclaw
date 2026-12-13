@@ -99,7 +99,6 @@ process = subprocess.Popen(["git", "-C", str(origin), "fast-import", "--quiet"],
                            env=env, stdin=subprocess.PIPE)
 assert process.stdin
 stream = process.stdin
-# Fast-import avoids writing a separate 1.14 GB source checkout.
 for index in range(args.workspace_files):
     header = f"synthetic stable workspace file {index}\n".encode()
     alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\n "
@@ -150,7 +149,6 @@ assert reference.returncode != 0 and b"shallow" in reference.stderr
 seed_packs = packs(seed)
 seed_storage = storage(seed)
 
-# All paths are positional parameters, never interpolated shell source.
 recipes = {
     "full-clone": '''git clone --single-branch "$1" "$3"
 git -C "$3" fetch --no-tags origin refs/heads/topic:refs/remotes/origin/topic

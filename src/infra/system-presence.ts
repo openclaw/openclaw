@@ -1,4 +1,3 @@
-// Ephemeral connection presence and observed activity, shared by Gateway readers.
 import { randomUUID } from "node:crypto";
 import os from "node:os";
 import {
@@ -24,7 +23,6 @@ type StoredPresence = {
   pending: boolean;
 };
 
-// The gateway owns a private key; caller-supplied string identities remain peers.
 const SELF_KEY = Symbol("system-presence-self");
 const entries = new Map<string | symbol, StoredPresence>();
 const presenceKeys = new WeakMap<SystemPresence, string>();
@@ -40,7 +38,6 @@ function setPresence(
   pending = entries.get(key)?.pending ?? false,
   personalOwnerProfileId?: string | null,
 ) {
-  // Keys repeat in every delta's order. Keep them short and never reuse an expired row's ID.
   const existing = entries.get(key)?.presence;
   const wireKey = (existing && presenceKeys.get(existing)) ?? (++nextWireKey).toString(36);
   presenceKeys.set(presence, wireKey);
@@ -58,7 +55,6 @@ export function getSystemPresencePersonalOwner(presence: SystemPresence): string
   return personalOwners.get(presence);
 }
 
-/** Stable owner key without adding fields to legacy presence rows. */
 export function getSystemPresenceKey(presence: SystemPresence): string {
   const key = presenceKeys.get(presence);
   if (key === undefined) {
@@ -111,7 +107,6 @@ function parsePresence(text: string): SystemPresence {
   if (!match) {
     return { text: trimmed, ts: Date.now() };
   }
-  // Every capture is required by the matched pattern above.
   const [, host, ip, version, lastInputStr, mode, reason] = match;
   const lastInputSeconds = Number.parseInt(lastInputStr!, 10);
   return {
@@ -229,7 +224,6 @@ export function upsertPresence(
     const identity = operatorPresenceIdentity(merged);
     if (identity) {
       let hasLivePeer = false;
-      // Keep each live tab's facts, but only the last disconnect's offline metadata.
       for (const [peerKey, { presence: peer }] of entries) {
         if (peerKey === normalizedKey || operatorPresenceIdentity(peer) !== identity) {
           continue;
@@ -249,7 +243,6 @@ export function upsertPresence(
   setPresence(normalizedKey, merged, options?.pending, options?.personalOwnerProfileId);
 }
 
-/** Only the connection that staged a row may make it visible to other readers. */
 export function commitPresence(key: string, connectionId: string): void {
   const normalizedKey = normalizeOptionalLowercaseString(key);
   const entry = normalizedKey ? entries.get(normalizedKey) : undefined;
@@ -258,7 +251,6 @@ export function commitPresence(key: string, connectionId: string): void {
   }
 }
 
-/** Renews an existing connection-owned presence row without recreating expired metadata. */
 export function touchPresence(key: string): boolean {
   const normalizedKey = normalizeOptionalLowercaseString(key);
   if (!normalizedKey) {
@@ -273,9 +265,7 @@ export function touchPresence(key: string): boolean {
 }
 
 export function listSystemPresence(options?: { includeConnectionId?: string }): SystemPresence[] {
-  // The private self key is initialized once and excluded from every deletion path.
   setPresence(SELF_KEY, { ...entries.get(SELF_KEY)!.presence, ts: Date.now() });
-  // Presence is ephemeral; clock corrections use best-effort wall-time expiry.
   const now = Date.now();
   for (const [key, entry] of entries) {
     if (key !== SELF_KEY && now - entry.presence.ts > TTL_MS) {

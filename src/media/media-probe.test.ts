@@ -50,6 +50,22 @@ beforeEach(() => {
   runFfprobe.mockReset();
 });
 
+function mockPalVideoProbe(sampleAspectRatio: string, rotation: number) {
+  runFfprobe.mockResolvedValueOnce(
+    JSON.stringify({
+      streams: [
+        {
+          codec_type: "video",
+          width: 720,
+          height: 576,
+          sample_aspect_ratio: sampleAspectRatio,
+          side_data_list: [{ rotation }],
+        },
+      ],
+    }),
+  );
+}
+
 async function probeMediaFile(
   filePath: string,
   kind: MediaProbeKind | "image",
@@ -157,19 +173,7 @@ describe("probeMediaFile", () => {
   ])(
     "returns display dimensions for SAR $sampleAspectRatio at rotation $rotation",
     async (testCase) => {
-      runFfprobe.mockResolvedValueOnce(
-        JSON.stringify({
-          streams: [
-            {
-              codec_type: "video",
-              width: 720,
-              height: 576,
-              sample_aspect_ratio: testCase.sampleAspectRatio,
-              side_data_list: [{ rotation: testCase.rotation }],
-            },
-          ],
-        }),
-      );
+      mockPalVideoProbe(testCase.sampleAspectRatio, testCase.rotation);
       const display = { width: testCase.width, height: testCase.height };
       await expect(probeMediaFile(clipPath, "video")).resolves.toEqual(display);
     },
@@ -376,19 +380,7 @@ describe("probeMediaFilesWithinBudget", () => {
 describe("probeVideoDimensions", () => {
   it("returns rotated anamorphic display dimensions through the buffer probe", async () => {
     const buffer = Buffer.from("video");
-    runFfprobe.mockResolvedValueOnce(
-      JSON.stringify({
-        streams: [
-          {
-            codec_type: "video",
-            width: 720,
-            height: 576,
-            sample_aspect_ratio: "64:45",
-            side_data_list: [{ rotation: -90 }],
-          },
-        ],
-      }),
-    );
+    mockPalVideoProbe("64:45", -90);
 
     await expect(probeVideoDimensions(buffer)).resolves.toEqual({ width: 576, height: 1024 });
     expect(runFfprobe).toHaveBeenCalledWith(

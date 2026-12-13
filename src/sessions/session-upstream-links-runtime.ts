@@ -14,7 +14,6 @@ import type { SessionUpstreamSettlement } from "./session-upstream-links.worker-
 
 export type SessionUpstreamLinkReadSource = ReturnType<typeof captureSessionUpstreamLinkReadSource>;
 
-/** Missing-path admissions may later promote; this read keeps its original physical source. */
 export function captureSessionUpstreamLinkReadSource() {
   const context = captureOpenClawStateWorkerContext();
   return {
@@ -48,7 +47,6 @@ export async function prepareSessionUpstreamLink(
   return result.link;
 }
 
-/** Local history effects consume live writer facts after one asynchronous preparation. */
 export async function prepareSessionUpstreamPresence(
   source: SessionUpstreamLinkReadSource,
   sessionKey: string,

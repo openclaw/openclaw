@@ -1,8 +1,3 @@
-// In-place rewind and branch switch, inside the agent database worker.
-//
-// Rewind and branch switch only need the target entry, its visible predecessor
-// and the active leaf, so this reads index seeks instead of hydrating the whole
-// transcript into the worker heap, then appends one `leaf` control row.
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -55,24 +50,12 @@ type MessageCutProjection = {
   sourceRepositoryWorkspaceId?: string;
 };
 
-/**
- * Builds the indexed reader for one session inside the caller's transaction.
- *
- * The active-path projection is this path's source of truth for "on the active
- * branch". A lagging projection is reconciled through its own owner, which
- * streams rows in SQL, rather than by hydrating events here, so every reader
- * this returns answers from a current projection.
- */
 function createSessionMessageCutReader(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
 ): SessionMessageCutReader {
   reconcileSessionTranscriptIndexInTransaction(database.db, sessionId);
   const db = getActiveTranscriptKysely(database);
-  // One canonical navigation scan per cut, with the planned `leaf` control
-  // included, shared by the tip decision, the selection check and the repoint's
-  // path. Only paid when one of them needs it, so an ordinary rewind (whose
-  // predecessor is already active, with no later reset) never builds it.
   let scanned:
     | {
         targetId: string | null;
@@ -89,10 +72,6 @@ function createSessionMessageCutReader(
     }
     return scanned.tree;
   };
-  // The active projection is the canonical path owner: it is built by the
-  // transcript tree scan, which normalizes parentless continuations, leaf
-  // references and reset boundaries. Its order, not the raw payload parent,
-  // answers "what precedes this entry".
   const readActivePredecessorId = (activePosition: number) =>
     activePosition <= 0
       ? null
@@ -127,8 +106,6 @@ function createSessionMessageCutReader(
         .orderBy("seq", "desc")
         .limit(1),
     )?.event_id ?? null;
-  // The planned control's identity is allocated once, so the resolved tree below
-  // and the appended row are the same node.
   let controlId: string | undefined;
   const controlEventId = () => {
     for (; controlId === undefined;) {
@@ -139,11 +116,6 @@ function createSessionMessageCutReader(
     }
     return controlId;
   };
-  /**
-   * A `reset` after the selection re-roots the scanner's navigation, so the
-   * planned control can be normalized onto the current leaf instead of the
-   * requested target. This index seek keeps ordinary cuts off the scan.
-   */
   const hasResetAfterSelection = (targetId: string | null) => {
     const targetSeq = targetId === null ? -1 : (readIdentity(targetId)?.seq ?? -1);
     return (
@@ -159,13 +131,6 @@ function createSessionMessageCutReader(
       ) !== undefined
     );
   };
-  /**
-   * Identity, predecessor and tip lookups read navigation and projection columns
-   * only. A stored event can be arbitrarily large, and a branch switch never needs
-   * its body, so no payload is selected or decoded here: the message role comes
-   * from the same navigation predicate history visibility uses, and the stored
-   * byte count is carried for the budget check the editor read makes later.
-   */
   const readIdentity = (entryId: string) =>
     executeSqliteQueryTakeFirstSync(
       database.db,
@@ -207,9 +172,6 @@ function createSessionMessageCutReader(
       };
     },
     readEditorMessage(entryId) {
-      // The one payload an in-place cut reads, after the selection is validated:
-      // the rewind's editor text and attachments. Oversized rows are refused with
-      // the shared read-budget error instead of entering the worker heap.
       const row = readIdentity(entryId);
       if (!row) {
         return undefined;
@@ -234,10 +196,6 @@ function createSessionMessageCutReader(
       return asRecord(event?.message);
     },
     isBranchTip(entryId) {
-      // Raw child links are not canonical, and a tip the canonical owner cannot
-      // select is not offerable: resolving the planned control answers both. Tips
-      // are listed against the pre-cut leaf, because this tree already contains
-      // the control that would move it.
       const tree = resolve(entryId);
       return (
         tree.leafId === entryId &&
@@ -247,10 +205,6 @@ function createSessionMessageCutReader(
       );
     },
     selectedCompactions(targetId) {
-      // One compaction payload at a time, bounded by the per-event read budget.
-      // A payload the reader cannot verify (missing, or over the budget) counts
-      // as not degraded: compaction payloads are summaries, far under the budget
-      // in practice, and the cut must not fail for a flag it cannot see.
       const isDegradedCompactionSeq = (seq: number): boolean => {
         const payload = executeSqliteQueryTakeFirstSync(
           database.db,
@@ -279,8 +233,6 @@ function createSessionMessageCutReader(
       if (targetId === null) {
         return { count: 0, degraded: false };
       }
-      // Ordinary rewinds stay on the active projection. Read boundary types in
-      // path order and load bounded summaries only until degradation is known.
       const position = readIdentity(targetId)?.active_position;
       if (position == null) {
         return undefined;
@@ -309,14 +261,6 @@ function createSessionMessageCutReader(
   };
 }
 
-/**
- * Semantic precheck before a local workspace is retired.
- *
- * An invalid history selection must leave the retained runtime and its workspace
- * edits untouched, so this answer has to be trustworthy: the caller
- * runs it inside a write transaction whenever the active-path projection lags,
- * and the reader reconciles that projection through its owner before reading.
- */
 export function refuseInPlaceSessionMessageCutInDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -333,7 +277,6 @@ export function refuseInPlaceSessionMessageCutInDatabase(
   return plan.status === "prepared" ? undefined : plan;
 }
 
-/** True when the precheck above needs its own write transaction to stay trustworthy. */
 export function inPlaceSessionMessageCutPreflightNeedsWrite(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -341,15 +284,6 @@ export function inPlaceSessionMessageCutPreflightNeedsWrite(
   return sessionTranscriptIndexNeedsReconcile(database.db, sessionId);
 }
 
-/**
- * Rewind and branch switch append one `leaf` control row to the existing
- * transcript, so their cost does not depend on transcript size.
- *
- * Consumers that previously detected the cut through a new session id now see
- * the rotated transcript generation, and stale writers that captured the
- * pre-cut rows fail their own compare-and-swap against the bumped mutation
- * watermark.
- */
 export function installInPlaceSessionMessageCut(
   database: OpenClawAgentDatabase,
   resolved: ResolvedSqliteScope,
@@ -361,8 +295,6 @@ export function installInPlaceSessionMessageCut(
     return { status: "missing-session" };
   }
   const sessionId = currentEntry.sessionId;
-  // One reader per cut: its canonical navigation scan, when a switch needs it, is
-  // shared by the tip decision and the repoint's path.
   const reader = createSessionMessageCutReader(database, sessionId);
   const plan = planInPlaceSessionMessageCut(
     currentEntry,
@@ -375,8 +307,6 @@ export function installInPlaceSessionMessageCut(
   }
   commitSqliteSessionDeletion(params.sourceKey, currentEntry);
   rotateTranscriptGenerationInTransaction(database, sessionId);
-  // Plan the projection difference against the still-clean projection; the append
-  // below marks it dirty, and the repoint publishes the exact replacement rows.
   const repoint = prepareSessionTranscriptActivePathRepoint(
     database.db,
     sessionId,
@@ -385,8 +315,6 @@ export function installInPlaceSessionMessageCut(
   );
   const appended = appendTranscriptEventsInTransaction(
     database,
-    // An aliased store key owns its transcript rows, so the append must target
-    // the persisted owner, not the cut's target key.
     {
       ...resolved,
       sessionId,
@@ -403,15 +331,12 @@ export function installInPlaceSessionMessageCut(
       readNextTranscriptSeq(database, sessionId) - 1,
     );
   } else {
-    // The projection was already lagging, or the divergence exceeded its bound.
-    // Its reconcile owner publishes the result, as it does for any dirty session.
     projection?.onProjectionReconcileNeeded?.();
   }
   writeSessionEntry(database, params.targetKey, plan.result.entry);
   return plan.result;
 }
 
-/** Logical owner of the existing transcript rows, which may be an aliased key. */
 function readTranscriptOwnerSessionKey(
   database: OpenClawAgentDatabase,
   sessionId: string,

@@ -5,7 +5,6 @@ export function stripFormattedReasoningMessage(
   onRetainedBody?: (tagStripped: string, start: number, end: number) => void,
 ): string {
   const stripped = stripReasoningTagsFromText(text, { trim: "none" });
-  // Removed tags may leave blank lines before a preamble; untouched text keeps its boundary.
   const preamble = stripped === text ? stripped : stripped.trimStart();
   const firstNewline = preamble.indexOf("\n");
   const prefix = (firstNewline === -1 ? preamble : preamble.slice(0, firstNewline)).trim();
@@ -27,8 +26,6 @@ export function stripFormattedReasoningMessage(
     hasSummary ||= isSummary;
     offset = newline === -1 ? end : newline + 1;
   }
-  // Thinking needs an italic summary. Normalize CRLF and remove trailing newlines
-  // only after a preamble; preserve the remaining body indentation.
   if (thinking && !hasSummary) {
     return stripped;
   }

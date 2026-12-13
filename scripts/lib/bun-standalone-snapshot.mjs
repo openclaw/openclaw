@@ -16,6 +16,15 @@ export const STANDALONE_RUNTIME_ROOTS = [
   "docs",
 ];
 
+export function createStandaloneStagingRoot(destinationRoot) {
+  const parent = path.dirname(destinationRoot);
+  fs.mkdirSync(parent, { recursive: true });
+  const outputRoot = fs.mkdtempSync(path.join(parent, ".standalone-build-"));
+  // Bun applies path aliases from the nearest tsconfig above a file, before node_modules.
+  fs.writeFileSync(path.join(outputRoot, "tsconfig.json"), "{}\n");
+  return outputRoot;
+}
+
 // Preserve pnpm workspace links while taking a fresh, checkout-independent snapshot.
 export function copyStandaloneRuntime(sourceRoot, runtimeRoot) {
   fs.mkdirSync(runtimeRoot);

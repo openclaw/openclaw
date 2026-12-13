@@ -7,7 +7,6 @@ import { pathToFileURL } from "node:url";
 import { closeDefaultRetainedNativeWorkerSource } from "./worker-native-lifecycle.js";
 import { createOwnedWorkerTaskPool, WorkerTaskError, WorkerTaskPool } from "./worker-task-pool.js";
 
-// Attribute known tasks without publishing source paths or arbitrary input labels.
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), "private-task-attribution-"));
 const workerPath = path.join(directory, "manager-index.worker.mjs");
 await fs.writeFile(

@@ -1,6 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
-// Image sanitization limits shared by tools and provider payload builders.
 export type ImageSanitizationLimits = {
   maxDimensionPx?: number;
   maxBytes?: number;

@@ -66,7 +66,6 @@ export type NodeWorkerSupervisorTransport = {
   ): Promise<NodeWorkerSupervisorNodeProof | undefined>;
   listCurrentNodes(): Promise<readonly NodeWorkerSupervisorNodeProof[]>;
   hasCurrentRunner(nodeId: string): boolean;
-  /** Diagnostic connection presence, independent of session-host eligibility. */
   isConnected?(nodeId: string): boolean;
   getIssue?(nodeId: string): NodeRunnerInventoryIssue | undefined;
   getBundleStatus?(nodeId: string): NodeWorkerBundleStatusObservation | undefined;
@@ -89,7 +88,6 @@ export type NodeWorkerSupervisorTransport = {
     idempotencyKey?: string;
     authorizeDispatch?: () => Promise<boolean>;
     isDispatchAuthorized: () => boolean;
-    /** Completed effects may retain response custody after their dispatch snapshot changes. */
     isCompletionAuthorized?: () => boolean;
     onDispatchReady?: (invokeId: string) => void;
   }): Promise<NodeInvokeResult>;
@@ -146,11 +144,8 @@ async function invokeNodeRegistryCore(
   allowPrivateCommand: boolean,
   isCompletionAuthorized?: () => boolean,
 ): Promise<NodeInvokeResult> {
-  // Snapshot source facts before pairing/readiness can yield to caller mutation.
   const turnSource = params.turnSource ? { ...params.turnSource } : undefined;
   let timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 30_000, 0);
-  // Explicit budgets include pairing and serialization; omitted budgets retain
-  // the post-dispatch default, and zero keeps long-lived invokes unbounded.
   const deadlineAtMs =
     params.deadlineAtMs ??
     (Number.isFinite(params.timeoutMs) && timeoutMs > 0
@@ -281,9 +276,6 @@ async function invokeNodeRegistryCore(
     const dispatched = await runWithSessionSourceScope(
       params.isDispatchAuthorized,
       async () => {
-        // Serialization can consume the budget or close caller-owned authority.
-        // Revalidate both before arming pending state and handing off to transport.
-        // The authority callback may publish a deadline abort.
         systemRunEvent?.source?.expectedTarget.assertCurrent?.();
         if (params.isDispatchAuthorized?.() === false) {
           return { result: closedAuthority() };
@@ -313,8 +305,6 @@ async function invokeNodeRegistryCore(
           if (timeoutMs === 0) {
             return { result: nodeInvokeError("TIMEOUT", "node invoke timed out") };
           }
-          // Keep the precise monotonic budget for Gateway timers, but satisfy the integer
-          // node-event contract without turning a sub-millisecond budget into "unbounded".
           payload.timeoutMs = Math.min(Math.ceil(timeoutMs), workTimeoutLimit);
         }
         const result = new Promise<NodeInvokeResult>((resolve, reject) => {
@@ -329,7 +319,6 @@ async function invokeNodeRegistryCore(
             progressChunks: new Map(),
             nextInputSeq: 0,
             ...(params.onProgress ? { onProgress: params.onProgress } : {}),
-            // Lifecycle cleanup retains its exact owner through reply settlement.
             ...(isCompletionAuthorized ? { isCompletionAuthorized } : {}),
           };
           const generationController = params.expectedPairingGeneration
@@ -384,7 +373,6 @@ async function invokeNodeRegistryCore(
       },
       { checkAfter: false },
     );
-    // The prepared source ends at dispatch; the pending node reply owns its lifetime.
     return await dispatched.result;
   } finally {
     source?.release();
@@ -570,7 +558,6 @@ export function createNodeRegistryRuntime<TRegistry extends object>(create: () =
   };
 }
 
-/** Private session-host transport, retaining registry-owned pairing and connection checks. */
 export function getNodeWorkerSupervisorTransport(
   nodeRegistry: object,
 ): NodeWorkerSupervisorTransport {
@@ -584,7 +571,6 @@ export function setNodeRunnerStateChangedListener(
   requireNodeRegistryPrivateState(nodeRegistry).runnerState.setListener(listener);
 }
 
-/** Catalog readers retain prepared rows until a registry owner changes their inputs. */
 export function invalidateNodeCatalog(registry: object): void {
   requireNodeRegistryPrivateState(registry).catalogRevision++;
 }
@@ -699,7 +685,6 @@ export function forgetNodeRunnerInventory(nodeRegistry: object, connId: string):
   state.runnerState.reconcile(declaration.nodeId, true);
 }
 
-/** Capture the catalog's live metadata without reloading pairing or mutating registry state. */
 export function collectNodeCatalogRuntimeState(
   registry: object,
   connectedNodes: ReadonlyArray<

@@ -36,7 +36,9 @@ function LiveAutomation(props: { jobId: string; name: string }) {
   let watch: ReturnType<typeof watchCronJobDefinition> | undefined;
   onSettled(() => {
     if (app) {
-      const observer = watchCronJobDefinition(app.gateway, props.jobId, publish);
+      const observer = watchCronJobDefinition(app.gateway, props.jobId, publish, {
+        reuseForChat: true,
+      });
       watch = observer;
       return () => observer.dispose();
     }

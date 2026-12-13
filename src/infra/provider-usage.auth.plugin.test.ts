@@ -362,7 +362,6 @@ describe("provider usage auth boundary", () => {
             params.context.configuredCliBackends,
           ]),
         ).toEqual([["anthropic", ["claude-cli"]]]);
-        // The backend owns its login; the empty OpenClaw profile store stays closed.
         expect(storedOAuth).toBeNull();
         expect(loadStore).not.toHaveBeenCalled();
         expect(loadLocalStore).not.toHaveBeenCalled();

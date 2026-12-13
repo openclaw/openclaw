@@ -61,6 +61,7 @@ export type SessionListOptions = SchemaContract<
   >
 > & {
   source?: SessionsListParams["source"];
+  backgroundOnly?: boolean;
   /** Physical read size for a managed window that needs every page enriched. */
   pageSize?: number;
   archivedFilter?: SessionArchivedFilter;

@@ -301,10 +301,14 @@ export function createConfigPage(
       hiddenSessionCatalogIds,
     );
     updates.synchronize(pageId);
-    const campaign = context.overlays.snapshot.updateSchedule?.campaign;
+    const overlays = context.overlays.snapshot;
+    const campaign = overlays.updateSchedule?.campaign;
+    // Live elapsed time ticks only for a running update read on this connection.
     const ticking =
       pageId === "updates" &&
-      (campaign?.state === "countdown" || campaign?.state === "waiting-for-idle");
+      (campaign?.state === "countdown" ||
+        campaign?.state === "waiting-for-idle" ||
+        (overlays.updateRunLive && overlays.updateRun?.status === "running"));
     if (ticking) {
       countdown.start();
     } else {

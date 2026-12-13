@@ -5,6 +5,7 @@ import type {
   ControlUiLinkReaderDescriptor,
   ControlUiLinkReaderPreview,
 } from "../../../src/shared/control-ui-link-reader.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { i18n } from "../i18n/index.ts";
@@ -388,7 +389,7 @@ describe("openclaw-link-reader-hovercard-provider", () => {
     const { anchor, provider } = createLink(href, [
       { ...github, linkReader: { ...github.linkReader, previewMethod: undefined } },
     ]);
-    const pending = deferredPreview();
+    const pending = createDeferred<ControlUiLinkReaderPreview>();
     const request = connect(provider, vi.fn().mockReturnValue(pending.promise));
     await hover(anchor);
     expect(request).not.toHaveBeenCalled();
@@ -453,11 +454,3 @@ describe("openclaw-link-reader-hovercard-provider", () => {
     }
   });
 });
-
-function deferredPreview() {
-  let resolve!: (value: ControlUiLinkReaderPreview) => void;
-  const promise = new Promise<ControlUiLinkReaderPreview>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}

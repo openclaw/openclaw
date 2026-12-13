@@ -62,7 +62,6 @@ function createDeferredIsolatedRun() {
     runStarted: started.promise,
     completeRun: result.resolve,
     settle: async (run?: Promise<unknown>) => {
-      // The caller stops scheduling first; storage must outlive the admitted core and tick.
       result.resolve({ status: "ok", summary: "done" });
       try {
         await run;
@@ -291,7 +290,6 @@ describe("CronService read operations", () => {
       for (let index = 0; index < 40; index += 1) {
         sessionChanges.emit({ all: true, scope: "config" });
       }
-      // A newer mutation has its own publication boundary even before the first unlocks.
       pending.push(
         locked(state, async () => {
           await releaseLaterMutation.promise;
@@ -311,7 +309,6 @@ describe("CronService read operations", () => {
       expect(refreshes).toHaveLength(2);
       expect(state.schedulingPaused).toBe(true);
 
-      // A notification after dispatch must survive while an earlier reply remains pending.
       sessionChanges.emit({ all: true, scope: "config" });
       await nextEventLoopTurn();
       expect(refreshes).toHaveLength(3);

@@ -24,13 +24,11 @@ export function deviceAuthTokenForWire(entry: DeviceAuthToken): string {
     : entry.token;
 }
 
-/** Redacted token metadata safe for list/status responses. */
 export type DeviceAuthTokenSummary = Pick<
   DeviceAuthToken,
   "role" | "scopes" | "createdAtMs" | "rotatedAtMs" | "revokedAtMs" | "lastUsedAtMs"
 >;
 
-/** Build one freshly generated role token while preserving requested lifecycle fields. */
 export function createDeviceAuthToken(params: {
   role: string;
   scopes: string[];
@@ -68,7 +66,6 @@ export function createDeviceAuthToken(params: {
   };
 }
 
-/** Select scopes owned by one device-token role. */
 export function resolveRoleTokenScopes(role: string, scopes: string[] | undefined): string[] {
   const normalized = normalizeDeviceAuthScopes(scopes);
   if (role === "operator") {
@@ -77,7 +74,6 @@ export function resolveRoleTokenScopes(role: string, scopes: string[] | undefine
   return normalized.filter((scope) => !scope.startsWith(OPERATOR_SCOPE_PREFIX));
 }
 
-/** Summarize token metadata without exposing bearer token strings. */
 export function summarizeDeviceTokens(
   tokens: Record<string, DeviceAuthToken> | undefined,
 ): DeviceAuthTokenSummary[] | undefined {

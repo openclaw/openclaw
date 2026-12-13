@@ -5,7 +5,6 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { disposeSessionReadContexts } from "../session-read-contexts.test-support.js";
 
-/** Callers settle their readers and writers before clearing an admitted fixture store. */
 export async function deletePersistentSessionStoreRows({
   agentId,
   storePath,
@@ -25,9 +24,7 @@ export async function deletePersistentSessionStoreRows({
   }
 }
 
-/** Reset case-owned rows while retaining the suite Gateway's admitted store and workers. */
 export async function resetPersistentGatewaySessionStore(dir: string): Promise<void> {
-  // Handler fixtures use only row deletion and must not install the Gateway's mocks.
   const { settleGatewaySessionStoreFixture } =
     await import("./server-sessions-resources.test-helpers.js");
   const { projection } = await settleGatewaySessionStoreFixture(dir);

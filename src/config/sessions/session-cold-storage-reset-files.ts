@@ -14,8 +14,6 @@ export const SESSION_PURGE_COLD_FILES_SCOPE = "session-purge-cold-files";
 type Store = Pick<OpenClawAgentDatabase, "db">;
 type ColdFile = Pick<SessionColdArchive, "archive_name" | "archive_sha256">;
 
-// A backup can carry the row into a sibling store sharing the same cold directory.
-// Bind it to the admitted physical database (or PG anchor and namespace) across reopens.
 export function sessionColdResetStoreBinding(
   database: Store,
   postgres: { storeId: string; namespace: string } | undefined = isPostgresSqlConnection(

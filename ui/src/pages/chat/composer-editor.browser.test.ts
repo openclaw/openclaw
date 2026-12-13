@@ -77,7 +77,31 @@ function fixture(
   });
   const content = wrapper.querySelector<HTMLElement>('[data-composer-editor="true"]')!;
   const view = EditorView.findFromDOM(content)!;
-  return { input, surface, content, view, raw: () => raw, mentions: () => mentions, inputEvents };
+  function clipboard(type: "copy" | "cut" | "paste", clipboardData: DataTransfer) {
+    content.dispatchEvent(
+      new ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData }),
+    );
+  }
+  return {
+    input,
+    surface,
+    content,
+    view,
+    clipboard,
+    raw: () => raw,
+    mentions: () => mentions,
+    inputEvents,
+  };
+}
+
+function bobClipboard() {
+  const clipboard = new DataTransfer();
+  clipboard.setData("text/plain", "@Bob");
+  clipboard.setData(
+    "application/x-openclaw-mentions",
+    JSON.stringify([{ profileId: "bob", start: 0, end: 4 }]),
+  );
+  return clipboard;
 }
 
 async function layout() {
@@ -305,13 +329,7 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
       { profileId: "alex-two", start: 6, end: 11 },
     ]);
     selectComposerInput(f.input, 0, 6);
-    f.content.dispatchEvent(
-      new ClipboardEvent("cut", {
-        bubbles: true,
-        cancelable: true,
-        clipboardData: new DataTransfer(),
-      }),
-    );
+    f.clipboard("cut", new DataTransfer());
     expect(f.raw()).toBe("@Alex");
     expect(f.mentions()).toEqual([{ profileId: "alex-two", start: 0, end: 5 }]);
     for (let cycle = 0; cycle < 2; cycle++) {
@@ -331,15 +349,7 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
   it("pads incoming chip metadata when pasted into an ordinary word", () => {
     const f = fixture(kind);
     selectComposerInput(f.input, 12, 12);
-    const clipboard = new DataTransfer();
-    clipboard.setData("text/plain", "@Bob");
-    clipboard.setData(
-      "application/x-openclaw-mentions",
-      JSON.stringify([{ profileId: "bob", start: 0, end: 4 }]),
-    );
-    f.content.dispatchEvent(
-      new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clipboard }),
-    );
+    f.clipboard("paste", bobClipboard());
     expect(f.raw()).toBe("Ask @Alex af @Bob ter");
     expect(f.mentions()).toEqual([
       { profileId: "alex-one", start: 4, end: 9 },
@@ -351,13 +361,9 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
     const f = fixture(kind);
     selectComposerInput(f.input, 4, 9);
     const clipboard = new DataTransfer();
-    f.content.dispatchEvent(
-      new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: clipboard }),
-    );
+    f.clipboard("copy", clipboard);
     selectComposerInput(f.input, 4, 4);
-    f.content.dispatchEvent(
-      new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clipboard }),
-    );
+    f.clipboard("paste", clipboard);
     expect(f.raw()).toBe("Ask @Alex @Alex after");
     expect(f.mentions()).toEqual([
       { profileId: "alex-one", start: 4, end: 9 },
@@ -511,21 +517,15 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
     focusComposerInput(f.input);
     selectComposerInput(f.input, 4, 9);
     const copy = new DataTransfer();
-    f.content.dispatchEvent(
-      new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: copy }),
-    );
+    f.clipboard("copy", copy);
     expect(copy.getData("text/plain")).toBe("@Alex");
     const cut = new DataTransfer();
-    f.content.dispatchEvent(
-      new ClipboardEvent("cut", { bubbles: true, cancelable: true, clipboardData: cut }),
-    );
+    f.clipboard("cut", cut);
     expect(cut.getData("text/plain")).toBe("@Alex");
     expect(f.raw()).toBe("Ask  after");
     const paste = new DataTransfer();
     paste.setData("text/plain", "@Alex");
-    f.content.dispatchEvent(
-      new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: paste }),
-    );
+    f.clipboard("paste", paste);
     expect(f.raw()).toBe("Ask @Alex after");
     expect(f.inputEvents.at(-1)?.inputType).toBe("insertFromPaste");
     expect(f.inputEvents.at(-1)?.data).toBeNull();
@@ -536,9 +536,7 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
       { profileId: "alex-one", start: 0, end: 5 },
     ]);
     selectComposerInput(f.input, 4, 9);
-    f.content.dispatchEvent(
-      new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: cut }),
-    );
+    f.clipboard("paste", cut);
     expect(f.raw()).toBe("Ask @Alex after");
     expect(f.mentions()).toEqual([{ profileId: "alex-one", start: 4, end: 9 }]);
     await expect.poll(() => f.surface.querySelectorAll(".chat-composer-mention").length).toBe(1);
@@ -610,15 +608,7 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
       f.input[lock] = true;
       syncComposerInput(f.input);
       await expect.poll(() => f.view.state.readOnly).toBe(true);
-      const clipboard = new DataTransfer();
-      clipboard.setData("text/plain", "@Bob");
-      clipboard.setData(
-        "application/x-openclaw-mentions",
-        JSON.stringify([{ profileId: "bob", start: 0, end: 4 }]),
-      );
-      f.content.dispatchEvent(
-        new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clipboard }),
-      );
+      f.clipboard("paste", bobClipboard());
       expect(f.raw()).toBe("Ask @Alex after");
       f.content.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
       expect(f.raw()).toBe("Ask @Alex after");

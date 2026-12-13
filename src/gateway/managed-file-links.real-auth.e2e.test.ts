@@ -23,8 +23,6 @@ import {
 } from "./test-helpers.e2e.js";
 import { createAuthorityGatewayTestEnv } from "./test-helpers.env.js";
 
-// Real Gateway, identity admission, session ownership, download tickets and HTTP bytes.
-// Only the assistant's already-generated file/link is a fixture; no model is invoked.
 it(
   "downloads a linked ZIP for its authenticated guest without exposing another session",
   {
@@ -179,7 +177,6 @@ it(
               runId: own.runId,
               messageRole: "assistant",
             });
-            // Ticket URLs are bearer capabilities; do not print them in failure diagnostics.
             const { request } = await import("node:https");
             const fetchBytes = (url: string) =>
               new Promise<{ status: number; type?: string; bytes: Buffer }>((resolve, reject) => {

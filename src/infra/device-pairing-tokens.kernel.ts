@@ -32,7 +32,6 @@ import type {
   PairedDevice,
 } from "./device-pairing.types.js";
 
-/** Record use only if the current token still authorizes the request. */
 export function verifyDeviceTokenInWorker(params: {
   deviceId: string;
   token: string;
@@ -59,7 +58,6 @@ export function verifyDeviceTokenInWorker(params: {
   });
 }
 
-/** Return a reusable token for a role or issue one within the approved scope baseline. */
 export function ensureDeviceTokenInWorker(params: {
   deviceId: string;
   role: string;
@@ -127,8 +125,6 @@ function resolveDeviceTokenUpdateContext(params: { device: PairedDevice | null; 
   if (!role) {
     return null;
   }
-  // Token issuance and rotation must stay inside the role set that pairing
-  // approval recorded for this device.
   if (!listApprovedPairedDeviceRoles(device).includes(role)) {
     return null;
   }
@@ -137,7 +133,6 @@ function resolveDeviceTokenUpdateContext(params: { device: PairedDevice | null; 
   return { device, role, tokens, existing };
 }
 
-/** Rotate a role token inside the device's approved scope baseline. */
 export function rotateDeviceTokenInWorker(
   params: {
     deviceId: string;
@@ -221,7 +216,6 @@ export function rotateDeviceTokenInWorker(
   return { ok: true, entry: next };
 }
 
-/** Revoke one active role token after optional caller-scope authorization. */
 export function revokeDeviceTokenInWorker(params: {
   deviceId: string;
   role: string;

@@ -7,7 +7,6 @@ export type QaRestartTrace = {
 };
 
 export function readQaRestartCheckpoint(details?: string) {
-  // Transport errors may contain outbound text. Export only the observer's fixed diagnostic.
   return /^Pending restart checkpoint not observed; (checkpoint=[123] nativeWait=(?:matched|unconfirmed|not-recorded|unknown))$/u.exec(
     details ?? "",
   )?.[1];

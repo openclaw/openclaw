@@ -20,7 +20,7 @@ function containerFor(cssText: string) {
   return container;
 }
 
-describe.runIf("__vitest_browser__" in globalThis)("tool activity layout", () => {
+describe("tool activity layout", () => {
   it("derives details only for a visible generic row while retaining command identity and transitions", () => {
     const direct: ToolCard = {
       id: "retained-row",

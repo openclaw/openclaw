@@ -1,4 +1,3 @@
-/** Stateless convergence of the memory-core-owned dreaming cron job family. */
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import {
   LEGACY_MEMORY_LIGHT_DREAMING_CRON_NAME,
@@ -122,7 +121,6 @@ function buildManagedDreamingCronJob(
       message: MEMORY_DREAMING_SYSTEM_EVENT_TEXT,
       lightContext: true,
     },
-    // Dreaming is a maintenance sweep, not a user-facing announce job.
     delivery: {
       mode: "none",
     },
@@ -188,7 +186,6 @@ export async function reconcileShortTermDreamingCronJob(params: {
 
   const allJobs = await cron.list({ includeDisabled: true });
   const managed = allJobs.filter((job) => job.declarationKey === MANAGED_DREAMING_DECLARATION_KEY);
-  // Diagnosis reuses Doctor's classifier on the active rows already listed; it never grants ownership.
   let unresolvedLegacy = false;
   const ambiguousIds: string[] = [];
   for (const job of allJobs) {

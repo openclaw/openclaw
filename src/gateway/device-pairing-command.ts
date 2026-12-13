@@ -10,7 +10,6 @@ import {
 import type { ManualDevicePairingDecision } from "./server-methods/devices.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 
-/** The host captures admission here; plugins receive operations, never caller-selectable authority. */
 export function createCommandDevicePairing(params: {
   operatorAuthority?: AdmittedRunOperatorAuthority;
   channelOwner?: boolean;
@@ -26,7 +25,6 @@ export function createCommandDevicePairing(params: {
   if (!callerScopes.includes("operator.admin") && !callerScopes.includes("operator.pairing")) {
     return undefined;
   }
-  // Recovery-source capture uses the accepted token identity, not connect.device.
   const deviceTokenCaller = !channelOwner && authority?.authPolicy?.authMethod === "device-token";
   const callerDeviceId = deviceTokenCaller
     ? (authority.device ?? authority.recoverySnapshot?.device)?.deviceId

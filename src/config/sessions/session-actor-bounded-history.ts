@@ -24,7 +24,6 @@ import {
 
 export type SessionActorTranscriptRow = { rawSeq: number; event: unknown; serializedBytes: number };
 
-/** Select from bytes already held by the actor, using the same bounded-window policy. */
 export function readSessionActorBoundedHistory(
   state: { hot: SessionActorHotState; events: SessionActorTranscriptRow[] },
   limits: SessionTranscriptContextSelection,
@@ -43,7 +42,6 @@ export function readSessionActorBoundedHistory(
         node,
         activePosition,
         serialized_bytes: row.serializedBytes,
-        // Restart markers stay: they retire earlier prompt overrides for model context.
         prompt_checkpoint: Number(
           isRecord(event) &&
             event.type === "custom" &&
