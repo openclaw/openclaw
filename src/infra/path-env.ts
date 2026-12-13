@@ -6,6 +6,7 @@ import {
   normalizeUniqueStringEntries,
 } from "@openclaw/normalization-core/string-normalization";
 import { isGatewayServiceEnv } from "../daemon/constants.js";
+import { shellEscape } from "../shared/shell-quote.js";
 import { resolveBrewPathDirs } from "./brew.js";
 import { isTruthyEnvValue } from "./env.js";
 import { resolveExecutableFromPathEnv } from "./executable-path.js";
@@ -102,13 +103,16 @@ function isolateGatewayCli(existingPathParts: ReadonlySet<string>, execDir: stri
       throw new Error("The temporary directory cannot be used on PATH.");
     }
     const directory = fs.mkdtempSync(path.join(tmp, "openclaw-cli-"));
-    const link = path.join(directory, "openclaw");
+    const shim = path.join(directory, "openclaw");
     registerProcessExitCleanup(() => {
       fs.chmodSync(directory, 0o700);
-      fs.rmSync(link, { force: true });
+      fs.rmSync(shim, { force: true });
       fs.rmdirSync(directory);
     });
-    fs.symlinkSync(cli, link);
+    fs.writeFileSync(shim, `#!/bin/sh\nexec ${shellEscape(cli)} "$@"\n`, {
+      flag: "wx",
+      mode: 0o500,
+    });
     fs.chmodSync(directory, 0o500);
     return directory;
   } catch (error) {

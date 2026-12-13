@@ -252,12 +252,13 @@ describe("resolveDaemonServicePathDirs", () => {
           ensureOpenClawCliOnPath();
           expect(spawnSync("openclaw", [], { encoding: "utf8" }).stdout).toBe(profile);
           expect(spawnSync("which", ["node"], { encoding: "utf8" }).stdout.trim()).toBe(pinned);
-          fs.writeFileSync(path.join(root, "openclaw"), "#!/bin/sh\nprintf custom\n", {
-            mode: 0o755,
-          });
+          const script = '#!/bin/sh\ncat "$(dirname "$0")/$1"\n';
+          fs.writeFileSync(path.join(root, "openclaw"), script, { mode: 0o755 });
+          fs.writeFileSync(path.join(root, "cli label"), "custom");
           withEnv({ PATH: `${root}:${saved.PATH}`, OPENCLAW_PATH_BOOTSTRAPPED: undefined }, () => {
             ensureOpenClawCliOnPath();
-            expect(spawnSync("openclaw", [], { encoding: "utf8" }).stdout).toBe("custom");
+            const result = spawnSync("openclaw", ["cli label"], { encoding: "utf8" });
+            expect(result.stdout, result.stderr).toBe("custom");
           });
         },
       );
