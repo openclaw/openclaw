@@ -1,5 +1,44 @@
 import { expect, it } from "vitest";
-import { runExec } from "./exec.js";
+import { readCommandProcessFailure } from "./exec-result.js";
+import { runCommandWithTimeout, runExec } from "./exec.js";
+
+it.each(["one\ntwo\n", "trailing"])(
+  "rejects with the original line callback error and cleanup for %j",
+  async (output) => {
+    const failure = new Error("line selection failed");
+    const observed: string[] = [];
+    const command = runCommandWithTimeout(
+      [process.execPath, "-e", `process.stdout.write(${JSON.stringify(output)})`],
+      {
+        timeoutMs: 5_000,
+        preserveOutputLine(line) {
+          observed.push(line);
+          throw failure;
+        },
+      },
+    );
+    await expect(command).rejects.toBe(failure);
+    expect(observed).toEqual([output.split("\n")[0]]);
+    expect(readCommandProcessFailure(failure)).toMatchObject({
+      pid: expect.any(Number),
+      cleanup: expect.any(String),
+    });
+  },
+);
+
+it("rejects instead of reporting a byte limit when a chunk observer throws undefined", async () => {
+  const command = runCommandWithTimeout([process.execPath, "-e", "console.log('chunk')"], {
+    timeoutMs: 5_000,
+    onOutputChunk() {
+      // oxlint-disable-next-line typescript/only-throw-error -- JavaScript callbacks can throw the same value as an unset error.
+      throw undefined;
+    },
+  });
+  await expect(command).rejects.toMatchObject({
+    message: "Command output observer failed",
+    cleanup: expect.any(String),
+  });
+});
 
 it.each([0, 7])(
   "observes both streams before settlement without changing exit %s",

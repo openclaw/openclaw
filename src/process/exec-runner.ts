@@ -250,7 +250,8 @@ async function runCommandWithOutputEncoding(
   const combinedTailChunks: Array<{ stream: CommandOutputStream; buffer: Buffer }> = [];
   let noOutputTimer: ReturnType<typeof setProcessTimeout> | undefined;
   let eofGraceTimer: ReturnType<typeof setProcessTimeout> | undefined;
-  let outputObserverError: unknown;
+  // A callback may throw any value, including undefined.
+  let outputObserverFailure: { cause: unknown } | undefined;
   let outputErrorStream: CommandOutputStream | undefined;
   let terminatingOutputError: Error | undefined;
 
@@ -516,22 +517,6 @@ async function runCommandWithOutputEncoding(
     }
   };
 
-  const observeOutputChunk = (chunk: Buffer | string, stream: CommandOutputStream): Buffer => {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    if (termination || !options.onOutputChunk) {
-      return buffer;
-    }
-    try {
-      if (options.onOutputChunk(buffer, stream) === false) {
-        cancel("output-limit");
-      }
-    } catch (error) {
-      outputObserverError = error;
-      cancel("output-limit");
-    }
-    return buffer;
-  };
-
   const onOutputError = (error: unknown, stream: CommandOutputStream) => {
     outputErrorStream ??= stream;
     if (
@@ -549,15 +534,18 @@ async function runCommandWithOutputEncoding(
     { stream: "stdout", capture: stdoutCapture, maxBytes: maxStdoutBytes, mode: stdoutCaptureMode },
     { stream: "stderr", capture: stderrCapture, maxBytes: maxStderrBytes, mode: stderrCaptureMode },
   ] as const;
-  const finalizeOutput = () => {
-    for (const { stream, capture } of outputStreams) {
-      flushPreservedOutputLine({
-        capture,
-        stream,
-        preserveOutputLine: options.preserveOutputLine,
-        maxPreservedOutputLines,
-        maxPendingLineBytes: maxPreservedPendingLineBytes,
-      });
+  const lineOptions = {
+    preserveOutputLine: options.preserveOutputLine,
+    maxPreservedOutputLines,
+    maxPendingLineBytes: maxPreservedPendingLineBytes,
+  };
+  const finalizeOutput = (cleanup: SpawnResult["cleanup"]) => {
+    try {
+      for (const { stream, capture } of outputStreams) {
+        flushPreservedOutputLine({ capture, stream, ...lineOptions });
+      }
+    } catch (cause) {
+      throw failedProcess(toErrorObject(cause, "Command output observer failed"), cleanup);
     }
 
     if (usesCombinedTailCapture) {
@@ -594,20 +582,23 @@ async function runCommandWithOutputEncoding(
     streams.stdout?.once("error", (error) => onOutputError(error, "stdout"));
     streams.stderr?.once("error", (error) => onOutputError(error, "stderr"));
     for (const { stream, capture, maxBytes, mode } of outputStreams) {
-      streams[stream]?.on("data", (chunk) => {
+      streams[stream]?.on("data", (chunk: Buffer | string) => {
         if (!acceptingOutput) {
           return;
         }
         release?.onData();
-        const buffer = observeOutputChunk(chunk, stream);
-        appendPreservedOutputLines({
-          capture,
-          chunk: buffer,
-          stream,
-          preserveOutputLine: options.preserveOutputLine,
-          maxPreservedOutputLines,
-          maxPendingLineBytes: maxPreservedPendingLineBytes,
-        });
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (!outputObserverFailure) {
+          try {
+            if (!termination && options.onOutputChunk?.(buffer, stream) === false) {
+              cancel("output-limit");
+            }
+            appendPreservedOutputLines({ capture, chunk: buffer, stream, ...lineOptions });
+          } catch (cause) {
+            outputObserverFailure = { cause };
+            cancel("output-limit");
+          }
+        }
         captureOutput(capture, buffer, maxBytes, stream, mode);
         armNoOutputTimer();
       });
@@ -631,10 +622,10 @@ async function runCommandWithOutputEncoding(
     );
   }
   const throwOutputError = (cleanup: SpawnResult["cleanup"]) => {
-    if (terminatingOutputError || outputObserverError !== undefined) {
+    if (terminatingOutputError || outputObserverFailure) {
       throw failedProcess(
         terminatingOutputError ??
-          toErrorObject(outputObserverError, "Command output observer failed"),
+          toErrorObject(outputObserverFailure?.cause, "Command output observer failed"),
         cleanup,
       );
     }
@@ -672,7 +663,7 @@ async function runCommandWithOutputEncoding(
       });
       throwOutputError("uncertain");
       return recordCommandProcessCleanup(
-        { ...stopped, ...finalizeOutput() },
+        { ...stopped, ...finalizeOutput(stopped.cleanup) },
         supervised ||
           (killProcessTree &&
             nodeChild?.pid !== undefined &&
@@ -819,5 +810,5 @@ async function runCommandWithOutputEncoding(
     outputLimitExceeded: termination === "output-limit" || undefined,
     ...(outputErrorStream ? { outputErrorStream } : {}),
   };
-  return { ...settled, ...finalizeOutput() };
+  return { ...settled, ...finalizeOutput(cleanup) };
 }
