@@ -1,6 +1,10 @@
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { selectComposerInput, syncComposerInput } from "../../lib/composer-input.ts";
+import {
+  composerInputHasFocus,
+  selectComposerInput,
+  syncComposerInput,
+} from "../../lib/composer-input.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import type { ChatComposerState } from "./components/chat-composer-types.ts";
@@ -131,8 +135,11 @@ export class SidebarDraft {
     if (this.direct) {
       const { value, caret } = this.direct;
       const start = caret.selectionStart;
-      this.direct.value = value.slice(0, start) + field.value + value.slice(caret.selectionEnd);
-      this.direct.caret = selection(field, start);
+      this.direct = {
+        initial: this.direct.initial,
+        value: value.slice(0, start) + field.value + value.slice(caret.selectionEnd),
+        caret: selection(field, start),
+      };
       return;
     }
     this.caret = selection(field, this.prefix.length);
@@ -151,7 +158,10 @@ export class SidebarDraft {
       return;
     }
     let initial = this.direct?.initial ?? input.value;
-    if (this.direct) {
+    const paint = () => {
+      if (!this.direct) {
+        return;
+      }
       const { value, caret } = this.direct;
       input.value = value;
       selectComposerInput(
@@ -160,14 +170,47 @@ export class SidebarDraft {
         caret.selectionEnd,
         caret.selectionDirection,
       );
-    }
+    };
+    paint();
     const composition = sidebarComposition(input);
     this.composition = composition;
+    // Once focus moves from the temporary field, edit the resumed selection
+    // or the end of the painted tab draft, not a stale copy of either value.
+    const takeOver = () => {
+      if (!this.current() || composition.pending || (!this.direct && !input.value)) {
+        return;
+      }
+      if (!this.direct) {
+        initial = input.value;
+      }
+      const previous = this.direct;
+      flush();
+      if (!this.direct && this.prefix && this.caret) {
+        this.direct = {
+          initial,
+          value: initial + this.prefix,
+          caret: {
+            ...this.caret,
+            selectionStart: initial.length + this.caret.selectionStart,
+            selectionEnd: initial.length + this.caret.selectionEnd,
+          },
+        };
+        this.prefix = "";
+        this.caret = undefined;
+      }
+      // Replacing a selection with identical text still moves the caret.
+      if (previous !== this.direct) {
+        paint();
+      }
+    };
     // Tab hydration can paint after bind. Snapshot what the user actually
     // edits, then keep that baseline across later input and rebindings.
     const rememberBaseline = () => {
       if (!this.direct && !composition.pending) {
         initial = input.value;
+        if (initial && composerInputHasFocus(input)) {
+          takeOver();
+        }
       }
     };
     const binding = {
@@ -190,7 +233,9 @@ export class SidebarDraft {
       },
     };
     composer.sidebarInput = binding;
+    const stopFocus = listen(input, "focus", takeOver);
     this.stop = () => {
+      stopFocus();
       if (composer.sidebarInput === binding) {
         composer.sidebarInput = undefined;
         if (this.direct && input.value === this.direct.value) {
@@ -200,6 +245,9 @@ export class SidebarDraft {
         }
       }
     };
+    if (composerInputHasFocus(input)) {
+      takeOver();
+    }
   }
 
   unbind(): void {

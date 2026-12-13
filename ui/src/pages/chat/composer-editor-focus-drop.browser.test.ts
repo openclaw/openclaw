@@ -129,7 +129,7 @@ it.each([
 
 function coldSidebarFixture(context?: ApplicationContext) {
   const { host, link, retained, settle } = sidebarFixture(context);
-  function mount(sessionKey: string, initial = "") {
+  function mount(sessionKey: string, initial = "", shell?: HTMLDivElement) {
     const composerElement = document.createElement("textarea");
     composerElement.value = initial;
     const restoring = createDeferred();
@@ -145,7 +145,7 @@ function coldSidebarFixture(context?: ApplicationContext) {
         publishInput(composerElement.value);
       }
     });
-    const pane = Object.assign(document.createElement("div"), {
+    const pane = Object.assign(shell ?? document.createElement("div"), {
       paneId: "pane",
       sessionKey,
       presented: true,
@@ -165,8 +165,10 @@ function coldSidebarFixture(context?: ApplicationContext) {
       },
     });
     pane.append(composerElement);
-    host.append(pane);
-    onTestFinished(registerChatPane(pane));
+    if (!shell) {
+      host.append(pane);
+      onTestFinished(registerChatPane(pane));
+    }
     retained.retain([{ id: "pane", sessionKey }]);
     pane.dispatchEvent(new Event(CHAT_ROUTE_READY_EVENT, { bubbles: true }));
     return { input: composerElement, restoring, pane, composer, publishInput };
@@ -186,14 +188,51 @@ function coldSidebarFixture(context?: ApplicationContext) {
     runSessionNavigationIntent(link, { face: "chat", sessionKey, commit });
     expect(commit).toHaveBeenCalledOnce();
   }
-  function publish(sessionKey: string, initial = "") {
+  function publish(sessionKey: string, initial = "", shell?: HTMLDivElement) {
     settle(sessionKey);
-    const mounted = mount(sessionKey, initial);
+    const mounted = mount(sessionKey, initial, shell);
     outgoing = mounted.input;
     return mounted;
   }
-  return { navigate, publish, settle, origin, host, retained };
+  return { navigate, publish, settle, origin, host, retained, link };
 }
+
+it.each(["same", "replacement"])(
+  "keeps typing for a retained pane awaiting its first editor: %s shell",
+  async (mode) => {
+    const { host, link, retained, publish, origin } = coldSidebarFixture();
+    const sessionKey = "agent:main:b";
+    const shell = Object.assign(document.createElement("div"), {
+      paneId: "pane",
+      sessionKey,
+      presented: false,
+    });
+    host.append(shell);
+    const unregister = registerChatPane(shell);
+    onTestFinished(unregister);
+    retained.retain([{ id: "pane", sessionKey }]);
+    link.focus();
+    const commit = vi.fn(() => {
+      history.replaceState(null, "", `#${sessionKey}`);
+      return true;
+    });
+    runSessionNavigationIntent(link, { face: "chat", sessionKey, commit });
+    await expect.poll(() => commit.mock.calls.length).toBe(1);
+    await userEvent.keyboard("bravo");
+    if (mode === "replacement") {
+      unregister();
+      shell.remove();
+    }
+    const b = publish(sessionKey, "saved: ", mode === "same" ? shell : undefined);
+    expect(b.pane === shell).toBe(mode === "same");
+    expect(b.composer.sidebarInput).toBeDefined();
+    b.restoring.resolve();
+    await expect.poll(() => b.input.value).toBe("saved: bravo");
+    expect([b.input.selectionStart, b.input.selectionEnd]).toEqual([12, 12]);
+    expect(origin.value).toBe("origin");
+    expect(b.publishInput).not.toHaveBeenCalled();
+  },
+);
 
 it.each(["enter", "modifier-enter"] as const)(
   "keeps the configured %s send shortcut out of provisional text",

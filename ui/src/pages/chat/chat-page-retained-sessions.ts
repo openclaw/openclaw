@@ -67,6 +67,7 @@ export class ChatPageRetainedSessions {
     paneId: string;
     token: symbol;
     committedHref?: string;
+    visual?: boolean;
     draft?: SidebarDraft;
   } | null = null;
   private stopReady?: () => void;
@@ -244,13 +245,19 @@ export class ChatPageRetainedSessions {
       return;
     }
     const draft = preview.draft;
+    if (preview.visual) {
+      window.clearTimeout(this.previewTimer);
+      this.previewTimer = undefined;
+      preview.visual = false;
+      this.present(paneId, sessionKey);
+    }
     if (draft.bound) {
       return;
     }
     const ready = async () => {
       const pane = this.findPane(paneId, sessionKey);
       const input = pane?.composerElement;
-      if (!pane?.presented || !input) {
+      if (!pane?.presented || !input?.isConnected) {
         return;
       }
       this.stopReady?.();
@@ -369,9 +376,6 @@ export class ChatPageRetainedSessions {
 
   private captureTyping(paneId: string, key: string, retained?: ChatPaneElement) {
     const original = retained?.composerElement;
-    if (retained && !original) {
-      return undefined;
-    }
     const context = this.bindings.context();
     const { client, hello } = context?.gateway.snapshot ?? {};
     const sameScope = () =>
@@ -727,7 +731,10 @@ export class ChatPageRetainedSessions {
     if ((retained?.routeFace ?? "chat") !== intent.face) {
       return;
     }
-    if (retainedKey && !pending) {
+    // A retained slot can precede its pane, and a visual pane can precede
+    // its editor. Only a connected editor can supply a retained selection.
+    const needsDraft = intent.face === "chat" && !retained?.composerElement?.isConnected;
+    if (retained && retainedKey) {
       // The route remains authoritative for semantic/global ownership. Both
       // presentations stay inert until it settles; only visual ownership moves.
       this.present(activePane.id, retainedKey, true);
@@ -738,9 +745,10 @@ export class ChatPageRetainedSessions {
       paneId: activePane.id,
       sessionKey: retainedKey ?? intent.sessionKey,
       token: Symbol("sidebar-draft"),
+      visual: Boolean(retained),
       draft:
         pending ??
-        (!retainedKey
+        (needsDraft
           ? new SidebarDraft(
               activePane.id,
               intent.sessionKey,
@@ -751,7 +759,11 @@ export class ChatPageRetainedSessions {
     };
     this.preview = preview;
     if (intent.face === "chat") {
-      this.finishTyping = this.captureTyping(activePane.id, preview.sessionKey, retained);
+      this.finishTyping = this.captureTyping(
+        activePane.id,
+        preview.sessionKey,
+        needsDraft ? undefined : retained,
+      );
     }
     event.preventDefault();
     const commit = () => {
@@ -774,16 +786,27 @@ export class ChatPageRetainedSessions {
       // exact committed URL may extend the page's custody to the next click.
       this.preview.committedHref = window.location.href;
     };
-    if (preview.draft) {
+    if (!preview.visual) {
       // Only a retained visual preview has a rollback deadline. A cold route
       // keeps keyboard ownership until takeover, cancellation or suspension.
       commit();
       return;
     }
-    this.previewTimer = window.setTimeout(
-      this.cancelPreview,
-      SESSION_NAVIGATION_PREVIEW_TIMEOUT_MS,
-    );
+    this.previewTimer = window.setTimeout(() => {
+      if (this.preview !== preview) {
+        return;
+      }
+      if (preview.draft && this.preview.committedHref) {
+        // Roll back only the visual preview. The route still owns its edits.
+        preview.visual = false;
+        const pane = findPane(this.bindings.layout(), activePane.id)?.pane;
+        if (pane) {
+          this.present(pane.id, pane.sessionKey);
+        }
+        return;
+      }
+      this.cancelPreview();
+    }, SESSION_NAVIGATION_PREVIEW_TIMEOUT_MS);
     this.previewFrame = requestAnimationFrame(() => {
       if (this.preview !== preview) {
         return;
@@ -836,7 +859,7 @@ export class ChatPageRetainedSessions {
     this.preview = null;
     this.finishTyping?.();
     this.finishTyping = undefined;
-    if (!preview || preview.draft) {
+    if (!preview?.visual) {
       return;
     }
     // A commit can focus another split. Restore the pane whose presentation

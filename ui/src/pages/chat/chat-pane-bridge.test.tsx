@@ -115,6 +115,36 @@ it("records a late controlled tab paint before an input-only editor transaction"
   expect(insert).toHaveBeenCalledWith("", { original: "abcd", value: "abcdX" });
 });
 
+it("takes over a late tab paint in an already focused editor before input-only typing", () => {
+  const container = document.body.appendChild(createComposerContainer());
+  const props = createComposerProps();
+  const composer = getChatComposerState(props.paneId);
+  const draft = new SidebarDraft("pane", "agent:main:b", undefined, () => undefined);
+  onTestFinished(() => {
+    draft.unbind();
+    container.remove();
+  });
+  renderComposerInto(container, props);
+  const input = expectDefined(composer.composerTextarea, "empty editor");
+  input.focus();
+  expect(document.activeElement).toBe(input);
+  const field = document.createElement("textarea");
+  field.value = "X";
+  field.setSelectionRange(1, 1);
+  draft.append(field);
+  draft.bind(composer, vi.fn());
+  renderComposerInto(container, { ...props, draft: "abcd" });
+  flush();
+  expect(input.value).toBe("abcdX");
+  expect([input.selectionStart, input.selectionEnd]).toEqual([5, 5]);
+  input.setRangeText("Y", input.selectionStart, input.selectionEnd, "end");
+  input.dispatchEvent(new InputEvent("input", { bubbles: true, data: "Y" }));
+  draft.unbind();
+  const insert = vi.fn<SidebarInsertion>(() => 0);
+  draft.apply(insert);
+  expect(insert).toHaveBeenCalledWith("", { original: "abcd", value: "abcdXY" });
+});
+
 const sidebarScenarios = [
   "control",
   "direct",
@@ -127,6 +157,11 @@ const sidebarScenarios = [
   "unrelated-emoji",
   "selection",
   "before-mount",
+  "retained-before-mount",
+  "parked-direct-return",
+  "parked-identical-selection",
+  "parked-focused-input-only",
+  "saved-early-append",
   "reentry",
   "suspend",
   "suspend-before-edit",
@@ -169,7 +204,13 @@ it.each(sidebarScenarios)(
     const savedSuffix = scenario === "saved-suffix";
     const inputOnly = scenario === "input-only";
     const unrelatedEmoji = scenario === "unrelated-emoji";
-    const tabDraft = savedSuffix || inputOnly ? "abcd" : unrelatedEmoji ? "😀" : undefined;
+    const savedAppend = scenario === "saved-early-append";
+    const parkedDirect = scenario.startsWith("parked-");
+    const identical = scenario === "parked-identical-selection";
+    const alreadyFocused = scenario === "parked-focused-input-only";
+    const tabDraft =
+      savedSuffix || inputOnly || savedAppend ? "abcd" : unrelatedEmoji ? "😀" : undefined;
+    const storedText = savedSuffix || inputOnly ? "abcd!" : unrelatedEmoji ? "note" : "saved: ";
     if (tabDraft) {
       const target = storageTargetForGateway(
         context.theme.settings.gatewayUrl,
@@ -255,7 +296,16 @@ it.each(sidebarScenarios)(
         }
       }
     };
-    if (scenario !== "suspend-before-edit" && !tabDraft) {
+    if (scenario === "retained-before-mount") {
+      // The layout retained B, but no pane or editor was mounted before leaving.
+      publish(sessionKey);
+      navigate("agent:main:c");
+      publish("agent:main:c");
+      navigate(sessionKey);
+    }
+    if (savedAppend) {
+      type("X");
+    } else if (scenario !== "suspend-before-edit" && !tabDraft && !parkedDirect) {
       type("ab");
     }
     if (scenario === "before-mount") {
@@ -303,6 +353,37 @@ it.each(sidebarScenarios)(
       expect(composer.sidebarInput).toBeDefined();
       input.focus();
       type("ab");
+    }
+    if (parkedDirect) {
+      input.focus();
+      type("ab");
+      expect(input.value).toBe("ab");
+      if (identical) {
+        input.setSelectionRange(0, 2);
+      }
+      navigate("agent:main:c");
+      pane.presented = false;
+      publish("agent:main:c");
+      navigate(sessionKey);
+      type(identical ? "ab" : "cd");
+      pane.presented = true;
+      if (alreadyFocused) {
+        input.focus();
+        expect(document.activeElement).toBe(input);
+      }
+      publish(sessionKey);
+      if (!alreadyFocused) {
+        input.focus();
+      }
+      const caret = identical ? 2 : 4;
+      expect([input.selectionStart, input.selectionEnd]).toEqual([caret, caret]);
+      if (alreadyFocused) {
+        input.setRangeText("ef", input.selectionStart, input.selectionEnd, "end");
+        input.dispatchEvent(new InputEvent("input", { bubbles: true, data: "ef" }));
+      } else {
+        type("ef");
+      }
+      expect(input.value).toBe(identical ? "abef" : "abcdef");
     }
     if (scenario === "reentry") {
       navigate("agent:main:c");
@@ -355,6 +436,13 @@ it.each(sidebarScenarios)(
     }
     if (tabDraft) {
       await waitForSolid(() => expect(input.value).toBe(tabDraft));
+    }
+    if (savedAppend) {
+      input.focus();
+      expect(input.value).toBe("abcdX");
+      expect([input.selectionStart, input.selectionEnd]).toEqual([5, 5]);
+      type("Y");
+      expect(input.value).toBe("abcdXY");
     }
     if (inputOnly) {
       input.focus();
@@ -426,7 +514,7 @@ it.each(sidebarScenarios)(
     pending.resolve({
       status: "found",
       draft: {
-        text: savedSuffix || inputOnly ? "abcd!" : unrelatedEmoji ? "note" : "saved: ",
+        text: savedAppend ? "abcd" : storedText,
         revision: 7,
         writeId: "stored",
         attachments: [
@@ -449,6 +537,10 @@ it.each(sidebarScenarios)(
       "unrelated-emoji": "note😁",
       "saved-suffix": "aXcY!",
       "input-only": "abcdX!",
+      "saved-early-append": "abcdXY",
+      "parked-direct-return": "saved: abcdef",
+      "parked-identical-selection": "saved: abef",
+      "parked-focused-input-only": "saved: abcdef",
       selection: "saved: abxd",
     };
     const expected = captions[scenario] ?? `saved: ab${suffix}${committed}`;
@@ -459,7 +551,7 @@ it.each(sidebarScenarios)(
     }
     // Assert against the visible destination, not a draft found only on return.
     await waitForSolid(() => expect(pane.composerElement?.value).toBe(expected));
-    if (tabDraft || early || scenario === "direct" || scenario === "selection") {
+    if (tabDraft || early || parkedDirect || scenario === "direct" || scenario === "selection") {
       const beforeSuffix = inputOnly || scenario === "selection";
       const caret = savedSuffix ? 2 : beforeSuffix ? expected.length - 1 : expected.length;
       await waitForSolid(() => {
