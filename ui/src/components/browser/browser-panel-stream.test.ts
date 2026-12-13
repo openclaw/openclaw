@@ -305,22 +305,31 @@ describe("Browser panel streaming", () => {
   it("keeps a close failure when the streamed page disappears before the reply", async () => {
     const closing = createDeferred();
     let closed = false;
-    const { controller } = setup(async (envelope) => {
+    let running = false;
+    const { controller, calls } = setup(async (envelope) => {
       if (envelope.path === "/tabs/tab-a") {
         return closing.promise;
       }
-      return envelope.path === "/tabs" && closed ? { running: true, tabs: [] } : undefined;
+      return envelope.path === "/tabs" && closed ? { running, tabs: [] } : undefined;
     });
     const socket = await start(controller);
     const pending = controller.closeTab("tab-a");
     closed = true;
     socket.disconnect(4004, "target_closed");
     await flush();
-    expect(controller).toMatchObject({ activeTargetId: null, view: null });
-    closing.reject(new Error("Could not confirm close"));
+    expect(controller).toMatchObject({ activeTargetId: null, view: null, running: null });
+    closing.reject(new Error("HTTP 503 for raw-a"));
     const result = await pending;
-    expect(controller.errorText).toContain("Could not confirm close");
     expect(result).toBe(false);
+    const warning = "Couldn’t confirm whether the tab closed.";
+    expect(controller.errorText).toBe(warning);
+    await controller.retryEmptyError();
+    expect(controller.errorText).toBe(warning);
+    running = true;
+    await controller.retryEmptyError();
+    expect(controller.errorText).toBeNull();
+    expect(calls("/tabs/tab-a")).toHaveLength(1);
+    expect(calls("/start")).toHaveLength(0);
   });
 
   it("remembers unsupported streaming until the route or client changes", async () => {

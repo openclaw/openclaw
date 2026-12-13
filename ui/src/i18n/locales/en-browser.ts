@@ -25,6 +25,7 @@ const enBrowser = {
     resize: "Resize browser panel",
     newTab: "New tab",
     closeTab: "Close tab",
+    refreshTabs: "Refresh tabs",
     untitledTab: "New tab",
     back: "Back",
     forward: "Forward",
@@ -49,6 +50,7 @@ const enBrowser = {
     previewUnavailable: "This browser doesn’t provide a page preview.",
     start: "Start browser",
     errors: {
+      closeUnconfirmed: "Couldn’t confirm whether the tab closed.",
       pasteFailed: "Couldn’t paste. Reconnect to a managed browser and try again.",
       requestFailed: "Couldn’t complete the browser action. Try again.\n{error}",
       downloadFailed: "Couldn’t confirm the file was saved. Try again.\n{error}",

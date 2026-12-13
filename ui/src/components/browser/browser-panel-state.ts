@@ -13,7 +13,7 @@ export type BrowserPanelState = {
   passkeyPending: boolean;
   selectMenu: (BrowserSelectMenu & { x: number; y: number; dismiss(): void }) | null;
   errorText: string | null;
-  errorRetry: (() => Promise<unknown>) | null;
+  errorRetry: "refreshTabs" | (() => Promise<unknown>) | null;
   noticeText: string | null;
   mode: BrowserPanelMode;
   strokes: AnnotationStroke[];

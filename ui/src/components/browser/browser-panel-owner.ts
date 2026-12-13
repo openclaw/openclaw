@@ -45,10 +45,12 @@ registerBrowserEnglish();
 
 export type { BrowserPanelHost } from "./browser-panel-operation-ownership.ts";
 
+type BrowserAction = { passive?: boolean; close?: { confirmed: boolean } };
+
 export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   let activeClient: GatewayBrowserClient | null = null;
   let errorFromAction = false;
-  let pendingAction: (() => boolean) | undefined;
+  let pendingAction: BrowserAction | undefined;
   const operations = createBrowserPanelOperations(host);
   const pendingInput = new BrowserPanelPendingInput();
   const panel = {
@@ -80,10 +82,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     },
 
     setState<Key extends keyof BrowserPanelState>(key: Key, value: BrowserPanelState[Key]): void {
-      if (key === "errorText" && value === null) {
-        panel.errorRetry = null;
-      }
       if (key === "errorText") {
+        panel.errorRetry = null;
         errorFromAction = false;
       }
       if (Object.is(panel[key], value)) {
@@ -170,12 +170,16 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       const detail = isBrowserNavigationBlockedError(error)
         ? t("browser.navigationBlocked")
         : formatUiError(error);
-      panel.setState("errorRetry", retry);
       panel.setState("errorText", t("browser.errors.requestFailed", { error: detail }));
+      panel.setState("errorRetry", retry);
     },
 
     async retryEmptyError(): Promise<void> {
       if (!panel.errorText || !host.available || !host.isConnected || !host.browserPanelIsOpen()) {
+        return;
+      }
+      if (panel.errorRetry === "refreshTabs") {
+        await panel.refreshAll();
         return;
       }
       errorFromAction = false;
@@ -211,7 +215,13 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (!operations.acceptSnapshot(invocation, panel.activeTargetId, active?.id ?? null)) {
           return;
         }
-        panel.setState("running", snapshot.running);
+        const checkingClose = panel.errorRetry === "refreshTabs";
+        if (checkingClose && snapshot.running) {
+          panel.setState("errorText", null);
+        }
+        const uncertain =
+          !snapshot.running && (checkingClose || pendingAction?.close?.confirmed === false);
+        panel.setState("running", uncertain ? null : snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
         if (active) {
           control.probe(client);
@@ -243,7 +253,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.setState("view", null);
         }
       } catch (error) {
-        if (invocation.isCurrent()) {
+        if (invocation.isCurrent() && panel.errorRetry !== "refreshTabs") {
           panel.reportError(error);
         }
       } finally {
@@ -258,8 +268,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     async runAction(
       action: (client: BrowserRequestClient) => Promise<void>,
       refreshView = true,
-      { passive = false }: { passive?: boolean } = {},
+      options: BrowserAction = {},
     ): Promise<boolean> {
+      const { passive, close } = options;
       const client = operations.captureClient();
       if (!client) {
         return false;
@@ -269,7 +280,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       try {
         if (!passive) {
           panel.setState("errorText", null);
-          pendingAction = current;
+          pendingAction = options;
         }
         await action(client);
         if (current() && refreshView) {
@@ -280,21 +291,26 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         const ownsView = current();
         if (
           !ownsView &&
-          (pendingAction !== current || !operations.isLive(operations.epoch, client))
+          (pendingAction !== options || !operations.isLive(operations.epoch, client))
         ) {
           return false;
         }
         if (ownsView && isBrowserEvaluateDisabledError(error)) {
           panel.setState("evaluateUnavailable", true);
         }
-        panel.reportError(error);
+        if (close && !close.confirmed) {
+          panel.setState("errorText", t("browser.errors.closeUnconfirmed"));
+          panel.setState("errorRetry", "refreshTabs");
+        } else {
+          panel.reportError(error);
+        }
         errorFromAction = !passive;
         if (ownsView && !operations.hasPendingCapture) {
           panel.setState("loading", false);
         }
         return false;
       } finally {
-        if (pendingAction === current) {
+        if (pendingAction === options) {
           pendingAction = undefined;
         }
       }
@@ -530,11 +546,11 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (native.tabs.some((tab) => tab.id === targetId)) {
         return native.send({ type: "close", tabId: targetId });
       }
-      let closed = false;
-      await panel.runAction(async (client) => {
+      const close = { confirmed: false };
+      const closeRemoteTab = async (client: BrowserRequestClient) => {
         const epoch = operations.epoch;
         await closeBrowserTab(client, targetId);
-        closed = true;
+        close.confirmed = true;
         operations.forgetNavigation(client, targetId);
         if (!operations.isLive(epoch, client)) {
           if (operations.isLive(operations.epoch, client)) {
@@ -572,9 +588,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         } else {
           panel.setState("loading", false);
         }
-      }, false);
+      };
+      await panel.runAction(closeRemoteTab, false, { close });
       await host.updateComplete;
-      return closed;
+      return close.confirmed;
     },
 
     toggleControl(): void {
