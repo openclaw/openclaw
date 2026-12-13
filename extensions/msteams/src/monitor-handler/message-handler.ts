@@ -123,9 +123,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       graphChannelId,
       conversationRef,
     } = facts;
-    const historyBody = [text, formatMediaPlaceholderText(advertisedMedia)]
-      .filter(Boolean)
-      .join("\n");
+    const mediaLabel = formatMediaPlaceholderText(advertisedMedia);
     if (!from?.id) {
       log.debug?.("skipping message without from.id");
       return;
@@ -198,8 +196,8 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
 
     const historyEdits = createChannelHistoryWindow({ owner: deps, historyKey: facts.historyKey });
     if (isEdit) {
-      if (historyBody) {
-        historyEdits.edit(activity.id, senderId, historyBody);
+      if (text || mediaLabel) {
+        historyEdits.edit(activity.id, senderId, text);
       }
       return;
     }
@@ -322,7 +320,8 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
           requireMention,
           mentioned,
         });
-        if (historyBody) {
+        if (text || mediaLabel) {
+          let caption = params.historyEdit?.body || text;
           enqueuePrimaryMessageSystemEvent();
           createChannelHistoryWindow({ historyMap: conversationHistories }).record({
             historyKey: facts.historyKey,
@@ -330,7 +329,12 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
             entry: historyEdits.track(
               {
                 sender: senderName,
-                body: params.historyEdit?.body || historyBody,
+                get body() {
+                  return [caption, mediaLabel].filter(Boolean).join("\n");
+                },
+                set body(value: string) {
+                  caption = value;
+                },
                 timestamp: timestamp?.getTime(),
                 messageId: activity.id,
               },

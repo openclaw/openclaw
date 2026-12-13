@@ -67,8 +67,7 @@ export async function recoverDiscordChannelHistory(params: {
       }
       const window = page.slice(0, limit);
       remaining -= window.length;
-      for (const raw of window) {
-        const row: HistoryMessage = raw;
+      const candidates = window.flatMap((row: HistoryMessage) => {
         const timestamp = parseDateStringTimestampMs(row.timestamp);
         if (
           row.channel_id !== ctx.messageChannelId ||
@@ -84,7 +83,7 @@ export async function recoverDiscordChannelHistory(params: {
           row.type === MessageType.ContextMenuCommand ||
           row.author.id === ctx.botUserId
         ) {
-          continue;
+          return [];
         }
         excludedIds.add(row.id);
         const message = new Message(ctx.client, row);
@@ -109,8 +108,36 @@ export async function recoverDiscordChannelHistory(params: {
             text: body,
           })
         ) {
-          continue;
+          return [];
         }
+        const mediaIds = resolveDiscordHistoryMediaIds(message);
+        const cached = cachedMedia.get(row.id);
+        const media =
+          mediaIds.length > 0 &&
+          cached?.mediaIds?.length === mediaIds.length &&
+          cached.mediaIds.every((id, index) => id === mediaIds[index])
+            ? cached.media
+            : undefined;
+        const missingMedia = mediaIds.length > (media?.length ?? 0);
+        const entry = {
+          get body() {
+            return missingMedia
+              ? formatInboundMediaUnavailableText({
+                  body,
+                  notice: "[discord historical attachment unavailable]",
+                })
+              : body;
+          },
+          set body(value: string) {
+            body = value;
+          },
+          timestamp,
+          messageId: row.id,
+          ...(media?.length ? { media } : {}),
+        };
+        return [{ row, message, entry: edits.track(entry, row.author.id) }];
+      });
+      for (const { row, message, entry } of candidates) {
         const needsPluralKitLookup = Boolean(
           ctx.discordConfig?.pluralkit?.enabled && message.webhookId,
         );
@@ -151,34 +178,7 @@ export async function recoverDiscordChannelHistory(params: {
           sender,
           memberRoleIds: member?.roles ?? [],
         });
-        const mediaIds = resolveDiscordHistoryMediaIds(message);
-        const cached = cachedMedia.get(row.id);
-        const media =
-          mediaIds.length > 0 &&
-          cached?.mediaIds?.length === mediaIds.length &&
-          cached.mediaIds.every((id, index) => id === mediaIds[index])
-            ? cached.media
-            : undefined;
-        const missingMedia = mediaIds.length > (media?.length ?? 0);
-        const entry: DiscordHistoryEntry = {
-          sender: sender.label,
-          get body() {
-            return missingMedia
-              ? formatInboundMediaUnavailableText({
-                  body,
-                  notice: "[discord historical attachment unavailable]",
-                })
-              : body;
-          },
-          set body(value) {
-            body = value;
-          },
-          timestamp,
-          messageId: row.id,
-          senderProvenance,
-          ...(media?.length ? { media } : {}),
-        };
-        entries.push(edits.track(entry, row.author.id));
+        entries.push(Object.assign(entry, { sender: sender.label, senderProvenance }));
       }
       const nextBefore = window.at(-1)?.id;
       if (

@@ -185,18 +185,28 @@ describe("Discord native recent history through process context", () => {
       const roles = access === "roles";
       const body = roles ? "role-permitted discussion" : "permitted bot discussion";
       const messages = roles
-        ? [nativeMessage(900, body)]
+        ? [nativeMessage(900, "before role lookup")]
         : [
             nativeMessage(900, "blocked discussion", {
               author: { ...nativeMessage(900).author, id: "222" },
             }),
             nativeMessage(899, body, { author: { ...nativeMessage(899).author, bot: true } }),
           ];
-      const get = vi.fn(async (route: string) =>
-        route === "/channels/c1/messages" ? messages : { roles: ["333"], nick: "Reviewer" },
-      );
+      const guildHistories = new Map<string, DiscordHistoryEntry[]>();
+      const get = vi.fn(async (route: string) => {
+        if (route === "/channels/c1/messages") {
+          return messages;
+        }
+        createChannelHistoryWindow({ owner: guildHistories, historyKey: "c1" }).edit(
+          "900",
+          "111",
+          body,
+        );
+        return { roles: ["333"], nick: "Reviewer" };
+      });
       const ctx = await recentContext({
         get,
+        guildHistories,
         historyLimit: roles ? 20 : 2,
         discordConfig: roles ? {} : { allowBots: "mentions" },
         channelConfig: { allowed: true, [access]: [roles ? "333" : "111"] },

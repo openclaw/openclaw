@@ -782,6 +782,14 @@ describe("msteams message authorization and supplemental context", () => {
 
   describe("pending history", () => {
     const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+    it("retains the original image label when an edit supplies only a caption", async () => {
+      const { handle } = setup({ groupPolicy: "open", requireMention: true, historyLimit: 10 });
+      await handle({ id: "photo", text: "Thursday", attachments: [{ contentType: "image/png" }] });
+      await handle({ id: "photo", type: "messageUpdate", text: "Friday" });
+      await handle({ text: "when?", entities: [{ type: "mention", mentioned: { id: "bot-id" } }] });
+      expect(context().InboundHistory).toMatchObject([{ body: "Friday\n<media:image>" }]);
+    });
+
     function historyHandler(conversationType = "channel") {
       const tempDir = tempDirs.make("msteams-history-");
       const { handle } = setup(
