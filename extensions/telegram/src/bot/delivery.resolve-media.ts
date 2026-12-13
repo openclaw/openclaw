@@ -351,8 +351,24 @@ export async function resolveMedia(params: {
     }
     const apiBase = resolveTelegramApiBase(downloadOptions.apiRoot);
     const url = `${apiBase}/file/bot${downloadOptions.token}/${filePath}`;
+    // A relative path switches from getFile to HTTP. Renew the claim only on
+    // actual body progress, keeping the idle timeout and batch budget intact.
+    let lastProgressAt: number | undefined;
     return await saveRemoteMedia({
       url,
+      onBodyProgress:
+        localBackendHeartbeat && localBackendHeartbeat.intervalMs > 0
+          ? () => {
+              const now = Date.now();
+              if (
+                lastProgressAt === undefined ||
+                now - lastProgressAt >= localBackendHeartbeat.intervalMs
+              ) {
+                lastProgressAt = now;
+                localBackendHeartbeat.heartbeat();
+              }
+            }
+          : undefined,
       fetchImpl,
       dispatcherAttempts: transport?.dispatcherAttempts,
       trustExplicitProxyDns:
