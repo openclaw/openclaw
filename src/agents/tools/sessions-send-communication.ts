@@ -70,7 +70,7 @@ export async function prepareSessionsSendCommunication(params: {
   /** Host annotation and source identity checked at the final admission boundary. */
   dispatchMessage?: string;
   inputProvenance?: InputProvenance;
-  postBeforeInput?: RoomPostBeforeInput;
+  roomHandoff?: { postBeforeInput: RoomPostBeforeInput; isClaimed: () => boolean };
   access?: {
     sandboxed?: boolean;
     requesterOwned?: boolean;
@@ -161,7 +161,7 @@ export async function prepareSessionsSendCommunication(params: {
         "Child is controlled by another active session; wait for that work to finish before continuing it.",
       );
     }
-    if (currentPolicyConfig() !== currentConfig) {
+    if (!params.roomHandoff?.isClaimed() && currentPolicyConfig() !== currentConfig) {
       throw new Error("Communication policy changed; send the message again for a new decision.");
     }
     // The tool preflight may have captured an older opt-in. Admission owns the
@@ -185,6 +185,9 @@ export async function prepareSessionsSendCommunication(params: {
       return;
     }
     if ("all" in change) {
+      if (change.scope === "config" && params.roomHandoff?.isClaimed()) {
+        return;
+      }
       // Creating the selected target can register its first physical store.
       // The post-creation refresh still verifies every endpoint binding.
       if (
@@ -575,7 +578,7 @@ export async function prepareSessionsSendCommunication(params: {
           sessionId: endpoint.entry.sessionId,
           lifecycleRevision: endpoint.entry.lifecycleRevision ?? null,
           runId,
-          ...(params.postBeforeInput ? { postBeforeInput: params.postBeforeInput } : {}),
+          ...(params.roomHandoff ? { postBeforeInput: params.roomHandoff.postBeforeInput } : {}),
         });
       }
       const expectedInput = structuredClone(input);

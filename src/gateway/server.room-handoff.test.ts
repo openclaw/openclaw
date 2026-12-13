@@ -25,6 +25,7 @@ import {
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
 import { PlatformMessageNotDispatchedError } from "../infra/outbound/deliver-types.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { waitForAgentJob } from "./agent-turn/agent-job.js";
@@ -61,7 +62,7 @@ installGatewayTestHooks({
   cleanup: async () => harness?.close(),
 });
 
-it("completes an admitted handoff when its message capability expires at the post and observes replay once", async () => {
+it("completes a claimed handoff across a neutral config reload and source capability expiry without replaying it", async () => {
   const agentId = "main",
     channel = "nextcloud-talk",
     accountId = "default";
@@ -101,6 +102,7 @@ it("completes an admitted handoff when its message capability expires at the pos
         writes.push({ to, text });
         if (text === question) {
           expect(revokeMessageActionTurnCapability(token)).toBe(true);
+          sessionChanges.emit({ all: true, scope: "config" });
         }
         return { channel, messageId: String(writes.length) };
       },

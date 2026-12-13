@@ -67,6 +67,7 @@ export async function executeRoomHandoff(params: {
   let phase = "post_permission_denied";
   let communication: Awaited<ReturnType<typeof prepareSessionsSendCommunication>> | undefined;
   let released = false;
+  let claimed = false;
   const inSender = AsyncLocalStorage.snapshot();
   try {
     const { config, authorization, hasChannelTurnContext } = params.getTurn();
@@ -144,7 +145,7 @@ export async function executeRoomHandoff(params: {
     phase = "post_permission_denied";
     const assertSourceCurrent = () => {
       signal?.throwIfAborted();
-      if (released || getLoadedChannelPlugin(channel) !== plugin) {
+      if (released || (!claimed && getLoadedChannelPlugin(channel) !== plugin)) {
         throw new Error("Room handoff source is no longer current.");
       }
     };
@@ -292,7 +293,6 @@ export async function executeRoomHandoff(params: {
         }
         phase = "post_permission_denied";
         const post = bindAgentToolGatewayRequest({ hostedOnly: true, forwardAbortSignal: false });
-        let claimed = false;
         const sent = await post<{ status: string }>({
           method: "conversations.send",
           config,
@@ -359,7 +359,7 @@ export async function executeRoomHandoff(params: {
       access: { expectedSessionId: binding.sessionId },
       allowApproval: false,
       signal,
-      postBeforeInput,
+      roomHandoff: { postBeforeInput, isClaimed: () => claimed },
       callGateway: bindAgentToolGatewayRequest({ hostedOnly: true, forwardAbortSignal: false }),
     });
     phase = "room_binding_unavailable";
