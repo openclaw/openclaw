@@ -3,6 +3,8 @@ import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/re
 import type { NormalizeReplyOutcome } from "../../auto-reply/reply/normalize-reply.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
+import { trimTextPreservingCode } from "../../shared/text/trim-code-text.js";
+import { createInlineReplyTagReader } from "../../utils/inline-reply-tags.js";
 
 type CronChannelTransform = {
   apply: (payload: ReplyPayload) => ReplyPayload | null;
@@ -117,9 +119,24 @@ export function labelCronDeliveryPayloads(
     return payloads;
   }
   const payload = payloads[index]!;
-  const directives = /^(?:\s*\[\[[^\]]*\]\])*/.exec(payload.text ?? "")?.[0] ?? "";
-  const body = (payload.text ?? "").slice(directives.length).trimStart();
-  const text = `${directives}[${normalizeOptionalString(job.name) ?? job.id}]\n${body}`;
+  const source = payload.text ?? "";
+  const readReply = createInlineReplyTagReader(source);
+  const audio = /\[\[\s*audio_as_voice\s*\]\]/iuy;
+  let body = trimTextPreservingCode(source, "start");
+  let directives = "";
+  while (body.startsWith("[[")) {
+    const start = source.length - body.length;
+    audio.lastIndex = start;
+    const end = audio.test(source) ? audio.lastIndex : readReply(start)?.end;
+    if (end === undefined) {
+      break;
+    }
+    directives = source.slice(0, end);
+    const rest = source.slice(end);
+    body = /^[\t ]*[\r\n]/.test(rest) ? trimTextPreservingCode(rest, "start") : rest.trimStart();
+  }
+  const separator = /^[\t ]/.test(body) ? "\n\n" : "\n";
+  const text = `${directives}[${normalizeOptionalString(job.name) ?? job.id}]${separator}${body}`;
   const labeled = copyReplyPayloadMetadata(payload, { ...payload, text });
   return payloads.map((entry, at) => {
     if (at === index) {
