@@ -138,7 +138,7 @@ function qualifyCaptureSet(source, label, expected, verify, allowExtra = false) 
   return files;
 }
 
-function verifyForkDispatchRefusal(outcome, ...sources) {
+function verifyForkDispatchRefusal(inspectRecord, outcome, ...sources) {
   const label = "native fork pre-dispatch refusal";
   requireEvidence(oid.test(outcome), label);
   const record = (commit) => JSON.parse(git(["show", `${commit}:outcome.json`]));
@@ -152,7 +152,32 @@ function verifyForkDispatchRefusal(outcome, ...sources) {
     git(["diff-tree", "--quiet", before, after, "--", ":(top,exclude)outcome.json"]);
   const captures = (source) =>
     new Map(readCaptures(source, label).map(({ name, oid: blob }) => [name, blob]));
-  const { forkDispatchRefusal, ...unchanged } = record(outcome);
+  let refused = record(outcome);
+  if (inspectRecord && refused.phase !== "intent") {
+    let cursor = outcome;
+    const priorPhases = {
+      merged: ["intent"],
+      commenting: ["merged"],
+      commented: ["merged", "commenting", "commented"],
+      complete: ["commented"],
+    };
+    while (refused.phase !== "intent") {
+      const parent = predecessor(cursor);
+      const prior = record(parent);
+      requireEvidence(
+        priorPhases[refused.phase]?.includes(prior.phase) &&
+          oid.test(refused.landed) &&
+          (prior.phase === "intent" || prior.landed === refused.landed) &&
+          isDeepStrictEqual(refused, { ...prior, phase: refused.phase, landed: refused.landed }),
+        `${label} settlement did not preserve the refused attempt`,
+      );
+      evidenceUnchanged(parent, cursor);
+      cursor = parent;
+      refused = prior;
+    }
+    return verifyForkDispatchRefusal(false, cursor);
+  }
+  const { forkDispatchRefusal, ...unchanged } = refused;
   const intent = forkDispatchRefusal?.intent;
   requireEvidence(
     oid.test(intent) &&
@@ -1393,8 +1418,8 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
       verifyForkRecoveryReader(args[0]);
       process.exit(0);
     }
-    if (mode === "fork-dispatch-refusal") {
-      verifyForkDispatchRefusal(...args);
+    if (mode === "fork-dispatch-refusal" || mode === "fork-refusal-record") {
+      verifyForkDispatchRefusal(mode === "fork-refusal-record", ...args);
       process.exit(0);
     }
     const result =

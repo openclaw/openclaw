@@ -300,7 +300,7 @@ merge_outcome_load_local() {
             (.outcome | oid) and (.attempt | attempt) and (.actor | type == "string" and length > 0) and
             (if has("workflow") then (.workflow | keys == ["binding","from","to"] and all(.[]; oid)) else true end))
          else true end) and
-        (if has("forkDispatchRefusal") then has("forkSource") and .phase == "intent" and .accepted == false
+        (if has("forkDispatchRefusal") then has("forkSource") and .accepted == false
          else true end) and
         (.accepted | type == "boolean") and
         (if has("asyncMerge") then . as $record |
@@ -321,7 +321,7 @@ merge_outcome_load_local() {
     }
     parents=$(GIT_NO_LAZY_FETCH=1 pr_git cat-file commit "$MERGE_OUTCOME_OID" | awk 'NF == 0 {exit} $1 == "parent" {printf "%s ", $2}') || return 1
     if jq -e 'has("forkDispatchRefusal")' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
-      merge_outcome_verify_fork_refusal "$MERGE_OUTCOME_OID" || return 1
+      merge_outcome_verify_fork_refusal_record "$MERGE_OUTCOME_OID" || return 1
     fi
     if jq -e 'has("forkRefusalRecovery")' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
       retained=$(jq -er .forkRefusalRecovery.outcome <<< "$MERGE_OUTCOME_RECORD") || return 1
@@ -506,6 +506,10 @@ merge_outcome_verify_fork_refusal() {
   node "${BASH_SOURCE[0]%/*}/merge-prior-ci.mjs" fork-dispatch-refusal "$@" >/dev/null
 }
 
+merge_outcome_verify_fork_refusal_record() {
+  node "${BASH_SOURCE[0]%/*}/merge-prior-ci.mjs" fork-refusal-record "$@" >/dev/null
+}
+
 merge_outcome_record_fork_refusal() {
   local gate="$1" refused
   refused=$(jq -ce --arg intent "$MERGE_OUTCOME_OID" --arg gate "$gate" '
@@ -516,7 +520,11 @@ merge_outcome_record_fork_refusal() {
 }
 
 merge_outcome_fork_refusal_guidance() {
-  echo "Native fork admin check refused before dispatch. After investigation, retry only with fresh admission: scripts/pr merge-recover ${MERGE_OUTCOME_REF##*/} $MERGE_OUTCOME_OID --confirmed-operator-recovery --admin-evidence <path> --confirmed-operator-admin" >&2
+  local workflow=""
+  if jq -e '.workflowAdmission != null or .workflowRecovery != null or .forkRefusalRecovery.workflow != null' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
+    workflow=" --current-workflow"
+  fi
+  echo "Native fork admin check refused before dispatch. After investigation, retry only with fresh admission: scripts/pr merge-recover ${MERGE_OUTCOME_REF##*/} $MERGE_OUTCOME_OID --confirmed-operator-recovery --admin-evidence <path> --confirmed-operator-admin$workflow" >&2
   return 1
 }
 
@@ -715,7 +723,7 @@ merge_outcome_write() {
   tree=$(printf '%s\n' "$entries" | pr_git mktree) || return 1
   next=$(printf 'Native PR merge outcome\n' | pr_git -c commit.gpgsign=false commit-tree "$tree" "${parents[@]}") || return 1
   if jq -e 'has("forkDispatchRefusal")' <<< "$record" >/dev/null; then
-    merge_outcome_verify_fork_refusal "$next" .local || return 1
+    merge_outcome_verify_fork_refusal_record "$next" .local || return 1
   elif jq -e 'has("forkDispatchRefusal")' <<< "${MERGE_OUTCOME_RECORD:-null}" >/dev/null &&
     jq -e '.phase == "intent"' <<< "$record" >/dev/null; then
     merge_outcome_verify_fork_refusal "$MERGE_OUTCOME_OID" "git:$next" .local || return 1

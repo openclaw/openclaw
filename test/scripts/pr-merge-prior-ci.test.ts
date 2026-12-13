@@ -422,6 +422,55 @@ describePosix("explicit prior-CI admin landing", () => {
     ).toEqual([]);
   });
 
+  it("reconciles a historical settled fork refusal without admitting it for retry", () => {
+    const { f, expectBranchesRetained } = forkMatrixCandidate();
+    configureMerge(f, { forkMetadataAtIntent: { delete_branch_on_merge: true } });
+    expectExit(f.adminPriorCi(f.path), 1);
+    const refusal = f.git(["rev-parse", outcomeRef]);
+    const refused = f.record();
+    const landed = f.commit(f.git(["merge-tree", "--write-tree", f.base, f.head]), [f.base]);
+    f.git(["push", "-q", "origin", `${landed}:refs/heads/main`]);
+    configureMerge(f, { pr: { state: "MERGED", mergeCommit: { oid: landed } } });
+
+    const blob = f.git(
+      ["hash-object", "-w", "--stdin"],
+      JSON.stringify({ ...refused, phase: "merged", landed }),
+    );
+    const tree = f.git(["mktree"], `100644 blob ${blob}\toutcome.json\n`);
+    const retained = f
+      .git(["rev-parse", `${refusal}^@`])
+      .split("\n")
+      .slice(0, -1);
+    const merged = f.commit(tree, [...retained, landed, refusal]);
+    f.git(["update-ref", outcomeRef, merged, refusal]);
+    expectExit(f.run());
+    expect(expectExit(f.adminPriorCi(f.path, true, merged), 1).output).toContain(
+      "no attempt was authorized",
+    );
+    expect(f.git(["rev-parse", outcomeRef])).toBe(merged);
+
+    f.git(["worktree", "remove", "--force", f.worktree]);
+    f.git(["branch", "-D", "pr-123-prep", "pr-123"]);
+    expectExit(f.complete(merged));
+    expectExit(f.run());
+    expect(f.record()).toEqual({ ...refused, phase: "complete", landed });
+    expectAncestors(f, [refused.forkDispatchRefusal.intent, refusal, merged], outcomeRef);
+    const complete = f.git(["rev-parse", outcomeRef]);
+    const missingWitness = f.commit(tree, [
+      ...retained,
+      landed,
+      complete,
+      refused.forkDispatchRefusal.intent,
+    ]);
+    f.git(["update-ref", outcomeRef, missingWitness, complete]);
+    expect(expectExit(f.run(), 1).output).toContain(
+      "settlement did not preserve the refused attempt",
+    );
+    expect(f.git(["rev-parse", outcomeRef])).toBe(missingWitness);
+    expect(f.state()).toMatchObject({ mutations: 0, posts: 1 });
+    expectBranchesRetained();
+  });
+
   it.each([
     ["a capture for the refused attempt", /fork pre-dispatch refusal capture set changed/],
     ["a different fork at the same SHA", /requires the original fork and branch/],

@@ -1447,15 +1447,17 @@ merge_run() {
     intent=$(printf '%s\n' "$intent" | jq -c --argjson provenance "$admission" '.workflowAdmission=$provenance') || return 1
   fi
   if [ -n "${PR_WORKFLOW_RECOVERY_PROVENANCE:-}" ]; then
-    if [ -n "$refused_fork_source" ]; then
+    if [ -n "$fork_source" ]; then
       local provenance
       provenance=$(pr_batch_wrapper_git workflow-recovery-provenance "$canonical_repo_root" "$pr" \
-        "$recovery_oid" "" "$PR_WORKFLOW_TRUST_ANCHOR" "$PR_WORKFLOW_SOURCE_REVISION") || return 1
+        "$recovery_oid" "$replacement_head" "$PR_WORKFLOW_TRUST_ANCHOR" "$PR_WORKFLOW_SOURCE_REVISION") || return 1
       [ "$provenance" = "$PR_WORKFLOW_RECOVERY_PROVENANCE" ] || {
-        merge_outcome_stop "workflow binding changed before fork refusal recovery"; return 1;
+        merge_outcome_stop "workflow binding changed before fork admin recovery"; return 1;
       }
       node "$script_parent_dir/pr-lib/merge-prior-ci.mjs" fork-recovery-reader "$provenance" || return 1
-      intent=$(jq -c --argjson workflow "$provenance" '.forkRefusalRecovery.workflow=$workflow' <<< "$intent") || return 1
+    fi
+    if [ -n "$refused_fork_source" ]; then
+      intent=$(jq -c --argjson workflow "$PR_WORKFLOW_RECOVERY_PROVENANCE" '.forkRefusalRecovery.workflow=$workflow' <<< "$intent") || return 1
     else
       intent=$(jq -c --argjson provenance "$PR_WORKFLOW_RECOVERY_PROVENANCE" '.workflowRecovery=$provenance' <<< "$intent") || return 1
     fi

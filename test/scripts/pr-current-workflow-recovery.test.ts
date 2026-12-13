@@ -8,6 +8,7 @@ import {
   expectAncestors,
   expectCapturedFiles,
   expectExit,
+  expectRetained,
 } from "./pr-merge-assertions.test-support.js";
 import { createMergeOutcomeFixtureHarness } from "./pr-merge-outcome.test-support.js";
 import { createPriorCiCandidateFactory } from "./pr-merge-prior-ci.test-support.js";
@@ -31,6 +32,7 @@ function sourceCommit(
   parent: string,
   directory: string,
   current: boolean,
+  originalCleanup?: string,
 ) {
   copyPrWrapperSources(directory);
   writeFileSync(join(directory, "owner.txt"), f.git(["show", `${parent}:owner.txt`]) + "\n");
@@ -42,6 +44,10 @@ function sourceCommit(
     writeFileSync(
       outcome,
       readFileSync(outcome, "utf8")
+        .replace(
+          /^merge_outcome_require_cleanup_absent\(\) \{[\s\S]*?^}$/m,
+          (cleanup) => originalCleanup ?? cleanup,
+        )
         .replace(",.workflowAdmission.binding,.workflowAdmission.from,.workflowAdmission.to", "")
         .replaceAll("workflowRetirement", "unknownFutureWorkflowRetirement")
         .replace(
@@ -344,13 +350,41 @@ describePosix("current-main first admission with a retained workflow", () => {
   );
 });
 
-const rejectedAdmin = reuseCompletedSetup(() => {
+const releaseCleanupV20261210 = String.raw`merge_outcome_require_cleanup_absent() {
+  local pr="$1" root worktrees branch ref_status=0
+  root=$(repo_root) || return 1
+  worktrees=$(pr_git worktree list --porcelain) || return 1
+  if [ -e "$root/.worktrees/pr-$pr" ] || [ -L "$root/.worktrees/pr-$pr" ] ||
+    printf '%s\n' "$worktrees" | grep -Fxq "worktree $root/.worktrees/pr-$pr"; then
+    echo "Completion requires the native worktree to be absent; inspect its ownership before cleanup." >&2
+    return 1
+  fi
+  merge_outcome_head_branch "$pr" || return 1
+  for branch in "temp/pr-$pr" "pr-$pr" "pr-$pr-prep"; do
+    ref_status=0
+    pr_git show-ref --verify --quiet "refs/heads/$branch" || ref_status=$?
+    [ "$ref_status" -eq 1 ] || { echo "Completion requires local branch $branch to be absent; no deletion attempted." >&2; return 1; }
+  done
+  ref_status=0
+  pr_remote_branch_sha "https://$MERGE_REPO_HOST/$MERGE_HEAD_REPO.git" "$MERGE_HEAD_REF" >/dev/null || ref_status=$?
+  [ "$ref_status" -eq 2 ] || { echo "Completion requires authoritative remote branch absence; no deletion attempted." >&2; return 1; }
+}`;
+
+const rejectedAdmin = reuseCompletedSetup((fromFork = false) => {
   const f = preExistingCandidate();
+  const fork = fromFork ? f.fork() : undefined;
+  if (fork) {
+    const state = f.state();
+    state.retentionForkRepository.delete_branch_on_merge = false;
+    Object.assign(state.priorCi.sourceRepository, state.retentionForkRepository);
+    f.save(state);
+  }
   const retainedDirectory = join(f.root, "retained-source");
-  const source = sourceCommit(f, f.base, retainedDirectory, false);
+  const source = sourceCommit(f, f.base, retainedDirectory, false, releaseCleanupV20261210);
   f.git(["push", "-q", "origin", `${source}:refs/heads/main`]);
   f.workflowSource(source, retainedDirectory);
   f.bindWorkflow();
+  f.useScripts(join(retainedDirectory, "scripts"));
   const refusal = readFileSync("test/fixtures/pr-admin-base-modified-405.txt", "utf8");
   configureMerge(f, { restMergeRefusal: refusal });
   expectExit(f.adminPriorCi(f.path), 1);
@@ -366,7 +400,7 @@ const rejectedAdmin = reuseCompletedSetup(() => {
   f.useScripts(join(directory, "scripts"));
   useOfficialOrigin(f);
   configureMerge(f, { restMergeRefusal: "", comment: "lost" });
-  return { f, outcome, binding, source, current };
+  return { f, outcome, binding, source, current, fork };
 });
 
 describePosix("current-workflow selection handoff", () => {
@@ -468,8 +502,11 @@ describePosix("current-main recovery of a retained workflow", () => {
     Object.assign(state.priorCi.sourceRepository, state.retentionForkRepository);
     state.forkMetadataAtIntent = { delete_branch_on_merge: true };
     f.save(state);
-    expectExit(runCurrent(f, { admin: f.path }), 1);
+    const stopped = expectExit(runCurrent(f, { admin: f.path }), 1);
     const refusal = f.git(["rev-parse", outcomeRef]);
+    expect(stopped.output).toContain(
+      `merge-recover 123 ${refusal} --confirmed-operator-recovery --admin-evidence <path> --confirmed-operator-admin --current-workflow`,
+    );
     const refused = f.record();
     expect(refused).toMatchObject({
       accepted: false,
@@ -650,6 +687,28 @@ describePosix("current-main recovery of a retained workflow", () => {
     expect(f.git(["rev-parse", bindingRef])).toBe(binding);
     expectAncestors(f, [outcome, binding, source, current], outcomeRef);
     expectCapturedFiles(f, captures, outcomeRef);
+  });
+
+  it("retains a qualified fork HTTP 405 when the bound reader requires remote branch absence", () => {
+    const { f, outcome, binding, fork } = rejectedAdmin(true);
+    const captures = f.captures();
+    expect(captures).toEqual([
+      [
+        `merge-output.${f.record().attempt}.log`,
+        readFileSync("test/fixtures/pr-admin-base-modified-405.txt", "utf8"),
+      ],
+    ]);
+    expect(f.state()).toMatchObject({ mutations: 1, posts: 0 });
+    const result = expectExit(runCurrent(f, { outcome, admin: f.path }), 1);
+    expect(f.state()).toMatchObject({ mutations: 1, posts: 0, pr: { state: "OPEN" } });
+    expect(result.output).toContain(
+      "cannot qualify the original bound workflow to complete with the contributor fork intact",
+    );
+    expectRetained(f, outcome, captures);
+    expect(f.git(["rev-parse", bindingRef])).toBe(binding);
+    for (const remote of [f.remote, fork]) {
+      expect(f.git(["--git-dir=" + remote, "rev-parse", "refs/heads/topic"])).toBe(f.head);
+    }
   });
 
   it.each(["capture", "head", "admin", "security"])(
