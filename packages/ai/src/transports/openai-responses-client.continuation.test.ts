@@ -582,8 +582,21 @@ describe("native OpenAI Responses SSE continuation", () => {
   it.each([true, false])("links settled Persistent turns only when stored: %s", async (stored) => {
     const requestModel = { ...astra, id: "gpt-6.3-astra", reasoning: true };
     const first = completedEvent("resp_done", "finished");
+    const deadline = {
+      type: "reasoning_deadline",
+      id: "rd_first",
+      deadline: "2026-12-12T12:00:00Z",
+      reason: "activated",
+    };
     sseState.outcomes.push(
-      sdkEvents({ ...first, response: { ...first.response, store: stored } }),
+      sdkEvents(outputItem("done", deadline, 0), {
+        ...first,
+        response: {
+          ...first.response,
+          store: stored,
+          output: [deadline, ...first.response.output],
+        },
+      }),
       sdkUncitedCompletion("resp_next", "next"),
     );
     const messages: Context["messages"] = [userMessage("start", 1)];
@@ -612,7 +625,12 @@ describe("native OpenAI Responses SSE continuation", () => {
       expect(sseState.requests[1]?.input).toHaveLength(1);
     } else {
       expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
-      expect(sseState.requests[1]?.input).toHaveLength(3);
+      expect(sseState.requests[1]?.input).toMatchObject([
+        { role: "user" },
+        deadline,
+        { role: "assistant" },
+        { role: "user" },
+      ]);
     }
   });
 
