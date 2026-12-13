@@ -34,7 +34,6 @@ type RecoveryMessageActionCapabilityParams = Pick<
   | "timeoutMs"
 >;
 
-/** Reconstructs a one-run action capability from host-only restart correlation. */
 export function createRecoveryMessageActionTurnCapability(
   params: RecoveryMessageActionCapabilityParams,
 ): string | undefined {

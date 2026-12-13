@@ -32,8 +32,6 @@ export async function isNodePairingWorkCurrent(params: {
   if (!(await isNodePairingGenerationCurrent(params.generation))) {
     return false;
   }
-  // Pairing mutation owners invalidate the lifecycle after persistence. Check
-  // it again because the keyed generation lookup may yield before side effects.
   return isNodeWakeLifecycleCurrent(params.nodeId, params.lifecycle, params.generation.key);
 }
 

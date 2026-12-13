@@ -13,11 +13,6 @@ const loadDecisionHttp = createLazyRuntimeModule(
   () => import("openclaw/plugin-sdk/decisions-http-runtime"),
 );
 
-/**
- * Field that carries the documents. Cohere, Jina, Voyage, vLLM, Infinity and
- * llama.cpp read `documents`; Hugging Face TEI reads `texts`. The first
- * rejected request per endpoint retries once with `texts` and remembers it.
- */
 const documentsFieldByUrl = new Map<string, "documents" | "texts">();
 
 export async function evaluateRerankDecision(
@@ -33,7 +28,6 @@ export async function evaluateRerankDecision(
   const { evaluateDecisionHttp } = await loadDecisionHttp();
   const scores: number[][] = [];
   for (const call of plan.requests) {
-    // Each request, including the field retry, checks admission when it starts.
     const request = (field: "documents" | "texts") =>
       evaluateDecisionHttp<number[]>(context, {
         provider: RERANK_PROVIDER_ID,
@@ -44,7 +38,6 @@ export async function evaluateRerankDecision(
           query: call.query,
           [field]: call.documents,
         }),
-        // Keyless local servers resolve to the synthetic marker; never send it.
         authHeaders: (apiKey): Record<string, string> =>
           apiKey === CUSTOM_LOCAL_AUTH_MARKER ? {} : { Authorization: `Bearer ${apiKey}` },
         decode: (payload) =>

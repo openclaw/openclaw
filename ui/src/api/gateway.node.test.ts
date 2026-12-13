@@ -188,8 +188,6 @@ type RequestTimingPayload = Parameters<
   NonNullable<GatewayBrowserClientOptions["onRequestTiming"]>
 >[0];
 function stubInsecureCrypto() {
-  // Real insecure contexts keep randomUUID/getRandomValues; only crypto.subtle
-  // is gated to secure contexts.
   vi.stubGlobal("crypto", {
     randomUUID: () => "req-insecure",
     getRandomValues: (array: Uint8Array) => array.fill(7),
@@ -1147,9 +1145,11 @@ describe("GatewayBrowserClient", () => {
 
   it.each([
     { code: "AUTH_DEVICE_TOKEN_MISMATCH", clear: true },
+    { code: "AUTH_DEVICE_TOKEN_STALE", clear: true },
+    { code: "AUTH_DEVICE_TOKEN_LEGACY", clear: true },
     { code: "AUTH_SCOPE_MISMATCH", clear: false },
   ])(
-    "stops reconnecting on $code and clears the token only when revoked",
+    "stops reconnecting on $code and clears credentials that need replacing",
     async ({ code, clear }) => {
       useNodeFakeTimers();
       const { ws, connectFrame } = await startConnect(createClient());

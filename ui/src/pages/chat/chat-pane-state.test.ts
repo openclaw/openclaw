@@ -393,7 +393,6 @@ describe("SessionParticipationTracker", () => {
       const tracker = new SessionParticipationTracker();
       expect(resolve(tracker, { session: { visibility, sharingRole } })).toBe(blocked);
       expect(resolve(tracker, { listLoading: true })).toBe(blocked);
-      // Completed absence is not a revocation (filtering, pagination, and deletion).
       expect(resolve(tracker)).toBe(false);
       expect(resolve(tracker, { session: { visibility: "shared", sharingRole: "member" } })).toBe(
         false,
@@ -435,6 +434,7 @@ describe("failed run recovery actions", () => {
       canSend: true,
       isCurrent: () => current,
       latestFailedRunId: () => "run-a",
+      model: () => ["fixture", "model"],
     });
     actions.onRetryRun?.("old-run");
     expect(state.handleSendChat).not.toHaveBeenCalled();
@@ -446,6 +446,33 @@ describe("failed run recovery actions", () => {
     actions.onRetryRun?.("run-a");
     expect(state.handleSendChat).toHaveBeenCalledOnce();
   });
+  it("rejects a retained recovery action after its provider changes", () => {
+    const state = {
+      sessionKey: "session-a",
+      connected: true,
+      chatRunId: null,
+      chatSending: false,
+      handleSendChat: vi.fn(async () => {}),
+    };
+    let provider = "original-provider";
+    const options = {
+      canSend: true,
+      isCurrent: () => true,
+      latestFailedRunId: () => "run-a",
+      model: (): readonly [string, string] => [provider, "same-model-id"],
+      onStartNewSession: vi.fn(async () => true),
+    };
+    const actions = createChatPaneRunRecoveryActions(state, options);
+    provider = "replacement-provider";
+    actions.onRetryRun?.("run-a");
+    expect(state.handleSendChat).not.toHaveBeenCalled();
+    actions.onStartNewSession?.("run-a", "Recover in a new session");
+    expect(options.onStartNewSession).toHaveBeenCalledExactlyOnceWith("Recover in a new session");
+    provider = "original-provider";
+    actions.onRetryRun?.("run-a");
+    expect(state.handleSendChat).toHaveBeenCalledOnce();
+  });
+
   it("does not expose actions without their capabilities", () => {
     const state = {
       sessionKey: "session-a",
@@ -459,6 +486,7 @@ describe("failed run recovery actions", () => {
         canSend: false,
         isCurrent: () => true,
         latestFailedRunId: () => "run-a",
+        model: () => ["fixture", "model"],
       }),
     ).toEqual({ onRetryRun: undefined });
   });

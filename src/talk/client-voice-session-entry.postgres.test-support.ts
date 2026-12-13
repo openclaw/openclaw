@@ -165,7 +165,11 @@ try {
           assertTargetCurrent: () => sessionTarget.assertCurrent(config),
         },
         respond(ok, result, error) {
-          assert.equal(ok, true, error && `${error.code}: ${error.message}`);
+          assert.equal(
+            ok,
+            true,
+            error ? `${error.code}: ${error.message}` : "talk.client.toolCall must succeed",
+          );
           assert.partialDeepStrictEqual(result, {
             agentId,
             agentSessionKey: sessionKey,

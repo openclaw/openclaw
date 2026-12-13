@@ -14,7 +14,6 @@ import type { CronRunRecoveryInput, CronRunRecoveryOutcome } from "./run-recover
 import { loadCronRuntimeAuthorities } from "./runtime-authority-store.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
 
-/** One startup command restores committed outcomes before scheduling can dispatch work. */
 export function recoverCronRunsInWorker(
   database: OpenClawStateDatabase,
   input: CronRunRecoveryInput,
@@ -24,9 +23,7 @@ export function recoverCronRunsInWorker(
       ensureCronRunReceiptSchema(db);
       const receiptSchema = prepareCronRunReceiptWriteSchema(db);
       const jobs = loadedCronStoreFromRows(loadCronRows(db, input.storeKey)).store.jobs;
-      // Persist confirmed ends through the runtime codec before the original history expires.
       restoreLegacyTimedEnds(db, input.storeKey, jobs);
-      // Recovery publishes whole jobs back to the Gateway, including their private authority.
       loadCronRuntimeAuthorities({ db, storeKey: input.storeKey, jobs });
       const liveReceiptIds = new Set(input.liveReceiptIds);
       const liveJobIds = new Set<string>();
@@ -62,7 +59,6 @@ export function recoverCronRunsInWorker(
         },
       };
       for (const job of jobs) {
-        // Its owner in this process settles the receipt, as when a cron reload's replacement starts.
         if (liveJobIds.has(job.id)) {
           outcome.jobs.push(job);
           continue;

@@ -1,37 +1,13 @@
-/**
- * Sanitize untrusted strings before embedding them into an LLM prompt.
- *
- * Threat model (OC-19): attacker-controlled directory names (or other runtime strings)
- * that contain newline/control characters can break prompt structure and inject
- * arbitrary instructions.
- *
- * Strategy (Option 3 hardening):
- * - Strip Unicode "control" (Cc) + "format" (Cf) characters (includes CR/LF/NUL, bidi marks, zero-width chars).
- * - Strip explicit line/paragraph separators (Zl/Zp): U+2028/U+2029.
- *
- * Notes:
- * - This is intentionally lossy; it trades edge-case path fidelity for prompt integrity.
- * - If you need lossless representation, escape instead of stripping.
- */
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 
 export function sanitizeForPromptLiteral(value: string): string {
   return value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, "");
 }
 
-/**
- * Prevent external text from opening or closing application-owned prompt regions.
- *
- * Prompt refresh and cache splitting are driven by HTML-comment delimiters emitted by
- * OpenClaw, not by the model. Escaping the opener makes an injected `<!--` harmless so
- * external prose cannot terminate an owned region early (for example with
- * `<!-- /openclaw:attempt:DYNAMIC -->`).
- */
 export function neutralizePromptControlMarkers(value: string): string {
   return value.replaceAll("<!--", "&lt;!--");
 }
 
-/** True when the shared prompt sanitizer would strip any character. */
 export function hasPromptUnsafeControlCharacter(value: string): boolean {
   return sanitizeForPromptLiteral(value) !== value;
 }
@@ -42,25 +18,15 @@ type PromptDataBlockParams = {
   maxChars?: number;
   maxEscapedChars?: number;
   truncationMarker?: string;
-  /**
-   * `markup` (default) escapes every angle bracket. `verbatim` keeps the text's own
-   * characters, tabs included, for results a reader may quote exactly; it escapes only
-   * a `<` that would start a data-block tag, an owned prompt-region marker, or an
-   * OpenClaw `<<<DELIMITER>>>` such as the internal runtime-context markers.
-   */
   encoding?: "markup" | "verbatim";
 };
 
-// Only these can end a data block early, open a forged one, split an owned prompt region,
-// or close an enclosing runtime-context or untrusted-content block.
 const PROMPT_DATA_STRUCTURAL_MARKUP_RES = [
   /<(?=\s*\/?\s*(?:prompt-data|untrusted-text)|!--\s*\/?\s*openclaw:)/giu,
-  // OpenClaw delimiters: an uppercase marker name, optional attributes, closed by >>>.
   /<(?=<<[A-Z][A-Z0-9_]*(?:[ \t][^\n>]*)?>>>)/gu,
 ];
 const PROMPT_UNSAFE_EXCEPT_TAB_RE = /(?!\t)[\p{Cc}\p{Cf}\u2028\u2029]/gu;
 
-/** Encode per code point so a bound can never split a character or an escape. */
 function encodePromptData(value: string, encoding: PromptDataBlockParams["encoding"]): string[] {
   if (encoding !== "verbatim") {
     return Array.from(value, (char) => (char === "<" ? "&lt;" : char === ">" ? "&gt;" : char));
@@ -93,7 +59,6 @@ function joinPromptDataPrefix(
   return { text, truncated: false };
 }
 
-/** Quote text into a prompt as an escaped `<prompt-data>` block under a source label. */
 export function wrapPromptDataBlock(params: PromptDataBlockParams): string {
   const verbatim = params.encoding === "verbatim";
   const normalizedLines = params.text.replace(/\r\n?/g, "\n").split("\n");

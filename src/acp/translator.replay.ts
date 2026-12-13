@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { CHAT_MESSAGE_MAX_CHARS } from "../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ChatHistoryCursorResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { missingMessageBoundarySeparator } from "../agents/cli-output-records.js";
 import type { GatewayClient } from "../gateway/client.js";
 
 /** Gateway transcript message shape accepted by ACP replay extraction. */
@@ -13,6 +14,8 @@ type GatewayTranscriptMessage = {
     truncatedField?: "activity" | "details";
   };
   role?: unknown;
+  endTurn?: unknown;
+  excludeFromContext?: unknown;
   content?: unknown;
 };
 
@@ -123,6 +126,7 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
     return result;
   };
   const pages: ReplayChunk[][] = [];
+  let narrationRows: Map<ReplayChunk, GatewayTranscriptMessage> | undefined;
   let page = first;
   let offset = 0;
   let cursor: string | undefined;
@@ -134,6 +138,7 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
     if (!useOffsets && page.hasMore && !page.olderCursor && (first.nextOffset ?? 0) > 0) {
       useOffsets = true;
       pages.length = 0;
+      narrationRows = undefined;
       page = first;
     }
     const rows = (page.messages ?? []).filter((m) => m.role === "user" || m.role === "assistant");
@@ -168,7 +173,14 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
         emitted.add(id);
         readFullMessage = true;
       }
-      chunks.push(...extractReplayChunks(message));
+      const parts = extractReplayChunks(message);
+      if (message.endTurn === false && message.excludeFromContext === true) {
+        narrationRows ??= new Map();
+        for (const part of parts) {
+          narrationRows.set(part, message);
+        }
+      }
+      chunks.push(...parts);
     }
     pages.push(chunks);
     const nextOffset = page.nextOffset;
@@ -212,5 +224,23 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
       }
     }
   }
-  return pages.toReversed().flat();
+  const replay = pages.toReversed().flat();
+  if (!narrationRows) {
+    return replay;
+  }
+  let previous: ReplayChunk | undefined;
+  for (const chunk of replay) {
+    if (chunk.sessionUpdate === "agent_thought_chunk") {
+      continue;
+    }
+    if (
+      previous?.sessionUpdate === "agent_message_chunk" &&
+      chunk.sessionUpdate === "agent_message_chunk" &&
+      narrationRows.get(previous) !== narrationRows.get(chunk)
+    ) {
+      chunk.text = missingMessageBoundarySeparator(previous.text, chunk.text) + chunk.text;
+    }
+    previous = chunk;
+  }
+  return replay;
 }

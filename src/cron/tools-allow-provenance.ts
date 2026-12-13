@@ -11,7 +11,6 @@ import {
 } from "./scheduled-tool-policy.js";
 import type { CronStoredJob, CronToolsAllowProvenance } from "./types.js";
 
-/** Authority facts must be authored data, never inherited fields or accessor results. */
 function snapshotProvenanceRecord(value: unknown): Record<string, unknown> | undefined {
   if (!isRecord(value)) {
     return undefined;
@@ -79,7 +78,6 @@ export function normalizeCronToolsAllowProvenance(
   };
 }
 
-/** Caller origin is usable only within the job's persisted account policy. */
 export function resolveCronAuthenticatedCallerOrigin(
   job: Pick<CronStoredJob, "payload" | "owner" | "scheduledToolPolicy" | "toolsAllowProvenance">,
 ) {
@@ -95,7 +93,6 @@ export function resolveCronAuthenticatedCallerOrigin(
   return callerOrigin?.kind === "unknown" ? undefined : callerOrigin;
 }
 
-/** Requester facts are usable only within the existing job owner and account policy. */
 export function resolveCronAuthenticatedChannelRequester(
   job: Pick<CronStoredJob, "payload" | "owner" | "scheduledToolPolicy" | "toolsAllowProvenance">,
 ): CronAuthenticatedChannelRequester | undefined {

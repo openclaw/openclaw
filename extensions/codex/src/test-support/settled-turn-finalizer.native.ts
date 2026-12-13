@@ -18,8 +18,6 @@ export const HOST_PROFILE = "openai:host-fixture";
 export const OTHER_PROFILE = "openai:other-fixture";
 export const SUMMARY = "The action completed once.";
 export const LIVE = process.env.OPENCLAW_LIVE_CODEX_SETTLED_FINALIZATION === "1";
-// The shared hooks scrub provider credentials before each test. Only the proxy
-// retains this key; native processes and their tools receive synthetic auth.
 const liveProvider = LIVE
   ? {
       apiKey: process.env.OPENAI_API_KEY?.trim(),
@@ -71,7 +69,6 @@ async function createNativeFixture(
   const respond = async (request: http.IncomingMessage, response: http.ServerResponse) => {
     try {
       const body = (await buffer(request)).toString("utf8");
-      // A 426 selects HTTP immediately instead of retrying this SSE-only fixture.
       if (request.url === "/v1/responses" && request.method === "GET") {
         response.writeHead(426).end();
         return;
@@ -259,7 +256,6 @@ export async function withNativeFixture(
   const cleanups: Cleanup[] = [
     async () => run(await createNativeFixture(root, cleanups, failures, live), cleanups),
   ];
-  // Run the fixture first, then join its children in LIFO order before their homes are removed.
   for (let action = cleanups.pop(); action; action = cleanups.pop()) {
     try {
       await action();

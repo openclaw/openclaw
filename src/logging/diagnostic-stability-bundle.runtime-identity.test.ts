@@ -24,8 +24,6 @@ it("records the loaded build after the installation changes before failure", asy
         commit: "a".repeat(40),
       }),
     );
-    // Redirect only the metadata dependency; exercise the real runtime identity
-    // owner before loading the failure writer, as Gateway startup does.
     vi.doMock("node:module", (importOriginal) =>
       mockNodeBuiltinModule(
         () => importOriginal<typeof import("node:module")>(),

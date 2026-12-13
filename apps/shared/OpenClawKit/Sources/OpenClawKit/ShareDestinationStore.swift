@@ -24,9 +24,8 @@ public final class ShareDestinationStore: @unchecked Sendable {
         self.fileURL = directoryURL.appendingPathComponent(Self.filename, isDirectory: false)
     }
 
-    /// Replaces the saved destinations; nil removes them.
     public func save(_ destinations: ShareRecentDestinations?) {
-        self.queue.sync {
+        self.queue.async {
             do {
                 guard let destinations else {
                     try self.removeAll()
@@ -41,20 +40,28 @@ public final class ShareDestinationStore: @unchecked Sendable {
     }
 
     /// Only a list saved for the same Gateway is returned; another Gateway's sessions are not reachable.
-    public func load(gatewayStableID: String?) -> ShareRecentDestinations? {
-        self.queue.sync {
-            do {
-                return try self.read(gatewayStableID: gatewayStableID)
-            } catch {
-                shareDestinationLogger
-                    .error("share destinations read failed: \(String(describing: error), privacy: .public)")
-                return nil
+    public func load(gatewayStableID: String?) async -> ShareRecentDestinations? {
+        await withCheckedContinuation { continuation in
+            self.queue.async {
+                do {
+                    try continuation.resume(returning: self.read(gatewayStableID: gatewayStableID))
+                } catch {
+                    shareDestinationLogger
+                        .error("share destinations read failed: \(String(describing: error), privacy: .public)")
+                    continuation.resume(returning: nil)
+                }
             }
         }
     }
 
     public func clear() {
         self.save(nil)
+    }
+
+    public func waitForPendingWrites() async {
+        await withCheckedContinuation { continuation in
+            self.queue.async { continuation.resume() }
+        }
     }
 
     // MARK: - SQLite

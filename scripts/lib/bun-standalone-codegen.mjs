@@ -274,6 +274,54 @@ function protectBuiltinWrites(originalContents, parse) {
   return { contents, count: edits.length };
 }
 
+function rewriteComputedSelfGetters(source, parse) {
+  if (!/\bget\s*\[[\w$]+\]\s*\(\s*\)\s*\{\s*return this\b/.test(source)) {
+    return source;
+  }
+  const pending = [parse(source, { ecmaVersion: "latest", sourceType: "module" })];
+  const edits = [];
+  while (pending.length) {
+    const node = pending.pop();
+    if (!node || typeof node !== "object") {
+      continue;
+    }
+    if (node.type === "ClassBody") {
+      const getters = node.body.filter(
+        (member) =>
+          member.type === "MethodDefinition" &&
+          member.kind === "get" &&
+          member.computed &&
+          !member.static &&
+          member.key.type === "Identifier" &&
+          member.value.body.body.length === 1 &&
+          member.value.body.body[0].type === "ReturnStatement" &&
+          member.value.body.body[0].argument?.type === "ThisExpression",
+      );
+      // A leading block keeps the getters installed before static fields read them.
+      for (const { start, end, key } of getters) {
+        edits.push([start, end, ""]);
+        edits.push([
+          node.start + 1,
+          node.start + 1,
+          ` static { Object.defineProperty(this.prototype, ${key.name}, { configurable: true, get() { return this; } }); }`,
+        ]);
+      }
+    }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) {
+        pending.push(...value);
+      } else if (value && typeof value === "object") {
+        pending.push(value);
+      }
+    }
+  }
+  let contents = source;
+  for (const [start, end, replacement] of edits.toSorted((left, right) => right[0] - left[0])) {
+    contents = contents.slice(0, start) + replacement + contents.slice(end);
+  }
+  return contents;
+}
+
 /** Capture only fixed source programs, then emit their functions into the compiled graph. */
 export async function createStandaloneCodegenAdapter({
   runtimeRoot,
@@ -472,7 +520,7 @@ export function createStandaloneCodegenTransform({ programs, parse, aot = false,
         typeboxAccelerationDisabled = true;
       }
       const guarded = aot ? protectBuiltinWrites(contents, parse) : { contents, count: 0 };
-      contents = guarded.contents;
+      contents = aot ? rewriteComputedSelfGetters(guarded.contents, parse) : guarded.contents;
       const calls = staticProgramCalls(contents, parse);
       const imports = new Map();
       const fixedFunction = (signature) => {

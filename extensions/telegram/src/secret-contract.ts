@@ -11,7 +11,6 @@ export const channelSecrets = createChannelSecretContract({
   channelKey: "telegram",
   account: ["botToken", "webhookSecret"],
   channel: ["botToken", "webhookSecret"],
-  // Mirrors the implicit default that account listing starts from root or env credentials.
   hasImplicitDefaultAccount: ({ channel, context }) =>
     hasConfiguredAccountValue(channel.botToken) ||
     hasConfiguredAccountValue(channel.tokenFile) ||

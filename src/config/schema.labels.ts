@@ -403,6 +403,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "agents.defaults.typingIntervalSeconds": "Typing Interval (Seconds)",
   "agents.entries.*.typingMode": "Agent Typing Mode",
   "agents.entries.*.sandbox.browser.network": "Agent Sandbox Browser Network",
+  "agents.entries.*.sandbox.dangerous_network_mode": "Agent Sandbox Allow Host Services",
   "agents.entries.*.sandbox.browser.cdpSourceRange": "Agent Sandbox Browser CDP Source Range",
   "agents.entries.*.sandbox.docker.dangerouslyAllowContainerNamespaceJoin":
     "Agent Sandbox Docker Allow Container Namespace Join",
@@ -434,6 +435,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "agents.defaults.sessionStore": "Legacy Session Store Target",
   "agents.defaults.sessionStore.agentId": "Legacy Session Store Owner",
   "agents.defaults.sandbox.browser.network": "Sandbox Browser Network",
+  "agents.defaults.sandbox.dangerous_network_mode": "Sandbox Allow Host Services",
   "agents.defaults.sandbox.browser.cdpSourceRange": "Sandbox Browser CDP Source Port Range",
   "agents.defaults.sandbox.docker.dangerouslyAllowContainerNamespaceJoin":
     "Sandbox Docker Allow Container Namespace Join",

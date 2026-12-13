@@ -1,4 +1,3 @@
-/** Resolves the plugin-owned provider scope for configured and live catalog discovery. */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import type { OpenClawConfig } from "../config/types.openclaw.js";

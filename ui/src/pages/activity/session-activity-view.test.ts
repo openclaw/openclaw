@@ -65,7 +65,6 @@ function show(input: Parameters<typeof props>[0] = {}, target = container) {
 beforeEach(() => {
   container = document.createElement("div");
   document.body.replaceChildren(container);
-  // Identity and navigation fixtures do not admit viewport-driven media discovery.
   vi.stubGlobal(
     "IntersectionObserver",
     class extends IntersectionObserver {
@@ -317,7 +316,6 @@ describe("session activity semantics", () => {
         },
       });
     });
-    // Identify each image by its content type, not the order concurrent fetches finish.
     vi.spyOn(URL, "createObjectURL").mockImplementation((blob) =>
       "type" in blob && blob.type === "image/png" ? "blob:human" : "blob:agent",
     );
@@ -517,7 +515,9 @@ describe("session activity people filter", () => {
     expect(text('.activity-feed__loading [role="status"]')).toContain("Loading");
 
     show(input);
-    expect(find(".activity-feed__not-found")).not.toBeNull();
+    expect(text(".activity-feed__not-found p")).toBe(
+      "This person doesn’t appear in your current Activity results. Choose Everyone to clear the person filter.",
+    );
     expect(find("[data-activity-identity]")).toBeNull();
     expect(find("[data-activity-session]")).toBeNull();
   });

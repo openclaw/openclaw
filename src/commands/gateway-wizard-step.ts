@@ -2,7 +2,6 @@ import type { WizardStep } from "../../packages/gateway-protocol/src/schema/wiza
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 
-/** Project a Gateway wizard's input contract onto a terminal prompter. */
 export async function answerGatewayWizardStep(
   step: WizardStep,
   prompter: WizardPrompter,

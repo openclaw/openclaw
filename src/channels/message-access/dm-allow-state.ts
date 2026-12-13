@@ -1,4 +1,3 @@
-/** Merges configured and persisted allowFrom entries for channel security audit. */
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import type { AccessGroupConfig } from "../../config/types.access-groups.js";
 import { isPlainObject } from "../../infra/plain-object.js";

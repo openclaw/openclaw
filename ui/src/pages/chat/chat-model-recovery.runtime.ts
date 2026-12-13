@@ -29,11 +29,6 @@ async function confirmChatNativeRuntimeRecovery(
   retriesMessage = false,
 ): Promise<boolean> {
   const { owner, ownsSelection, agentScope } = selection;
-  const explanation = t(`chat.nativeRuntimeRecovery.reasons.${restriction.reason}`, {
-    runtime: restriction.runtimeLabel,
-  });
-  const blocked = () =>
-    setChatError(host, `${explanation} ${t("chat.nativeRuntimeRecovery.chooseAnother")}`);
   const canRecover = () => ownsSelection() && selectionUnchanged();
   try {
     const materializedSessionId = restriction.recovery?.sessionId;
@@ -49,7 +44,6 @@ async function confirmChatNativeRuntimeRecovery(
     if (!ownsSelection()) {
       return false;
     }
-    // Consent is a refusal-only action, not part of ordinary settings or send startup.
     const { confirmNativeRuntimePermissionRecovery } = await retryControlUiImport(
       () => import("./chat-native-runtime-recovery.ts"),
     );
@@ -67,7 +61,10 @@ async function confirmChatNativeRuntimeRecovery(
       },
     );
     if (!recovered && canRecover()) {
-      blocked();
+      const explanation = t(`chat.nativeRuntimeRecovery.reasons.${restriction.reason}`, {
+        runtime: restriction.runtimeLabel,
+      });
+      setChatError(host, `${explanation} ${t("chat.nativeRuntimeRecovery.chooseAnother")}`);
     }
     if (!ownsSelection() || !recovered) {
       return false;

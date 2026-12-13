@@ -8,9 +8,17 @@ import {
   createConfigServerMock,
 } from "./config-test-harness.ts";
 
-it.each(["Settings", "external"])(
+it.each([
+  ["Settings", "not-restored", "Settings weren’t restored.", undefined],
+  [
+    "external",
+    "unknown",
+    "OpenClaw can’t confirm whether settings were restored.",
+    "/settings/openclaw.json.bak",
+  ],
+] as const)(
   "%s config.set retains publication recovery through queued writes, Raw errors and reads",
-  async (origin) => {
+  async (origin, rollbackStatus, outcome, backupPath) => {
     vi.useFakeTimers();
     const firstWrite = deferred<unknown>();
     const server = createConfigServerMock();
@@ -47,15 +55,19 @@ it.each(["Settings", "external"])(
         message: "included config changed since last load",
         details: {
           publication: "partial",
-          rollbackStatus: "unknown",
+          rollbackStatus,
           configPath: "/settings/openclaw.json",
-          recoveryBackupPath: "/settings/openclaw.json.bak",
+          ...(backupPath ? { recoveryBackupPath: backupPath } : {}),
         },
       }),
     );
     await failedWrite;
     const recovery = state.configRecoveryError;
-    expect(recovery).toContain("/settings/openclaw.json.bak");
+    expect(recovery).toBe(
+      outcome +
+        " Any unsaved edits are still here. Ask the person who manages this Gateway to check /settings/openclaw.json on the Gateway host." +
+        (backupPath ? "\nInspect the recovery backup at /settings/openclaw.json.bak." : ""),
+    );
     await expect(queuedWrite).resolves.toMatchObject({ ok: false, error: recovery });
     await expect(externalWrite()).resolves.toMatchObject({ ok: false, error: recovery });
 

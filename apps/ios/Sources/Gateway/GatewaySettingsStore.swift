@@ -616,7 +616,7 @@ enum GatewaySettingsStore {
             guard let registry = try? JSONDecoder().decode(GatewayRegistry.self, from: Data(json.utf8)),
                   (1...2).contains(registry.version)
             else { return }
-            _ = self.saveGatewayRegistry(registry)
+            _ = self.saveGatewayRegistry(registry, ifChangedFrom: json)
             _ = GenericPasswordKeychainStore.delete(
                 service: self.gatewayService,
                 account: self.lastGatewayConnectionAccount)
@@ -935,6 +935,16 @@ extension GatewaySettingsStore {
     }
 
     static func saveGatewayRegistry(_ registry: GatewayRegistry) -> Bool {
+        self.saveGatewayRegistry(registry, ifChangedFrom: nil)
+    }
+
+    private static func saveGatewayRegistry(_ registry: GatewayRegistry, ifChangedFrom snapshot: String?) -> Bool {
+        let normalized = self.normalizedGatewayRegistry(registry)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(normalized) else { return false }
+        if let snapshot, snapshot.utf8.elementsEqual(data) { return true }
+
         let stored = GenericPasswordKeychainStore.loadString(
             service: self.gatewayService,
             account: self.gatewayRegistryAccount)
@@ -943,19 +953,12 @@ extension GatewaySettingsStore {
                   (1...2).contains(existing.version)
             else { return false }
         }
-        let normalized = self.normalizedGatewayRegistry(registry)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(normalized),
-              let json = String(data: data, encoding: .utf8)
-        else { return false }
-        if let stored, stored.utf8.elementsEqual(json.utf8) {
-            return true
-        }
-        guard GenericPasswordKeychainStore.saveString(
-            json,
-            service: self.gatewayService,
-            account: self.gatewayRegistryAccount)
+        if let stored, stored.utf8.elementsEqual(data) { return true }
+        guard let json = String(data: data, encoding: .utf8),
+              GenericPasswordKeychainStore.saveString(
+                  json,
+                  service: self.gatewayService,
+                  account: self.gatewayRegistryAccount)
         else { return false }
         NotificationCenter.default.post(name: self.gatewayRegistryDidChange, object: normalized.activeStableID)
         return true

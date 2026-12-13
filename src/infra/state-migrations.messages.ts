@@ -46,14 +46,11 @@ function boundStartupMigrationDetails(details: string): string {
   });
 }
 
-/** The running Gateway owns this boot fact; status and Doctor must not rerun migrations to infer it. */
 export function recordStartupMigrationWarnings(warnings: readonly string[]): void {
   if (warnings.length === 0) {
     return;
   }
   const details = formatStartupMigrationDetails(warnings);
-  // Keep this boot fact until restart: a repeated preflight can skip already-checked migrations.
-  // Bound model-visible diagnostics; the startup log retains the full redacted report.
   const summary = boundStartupMigrationDetails(details);
   if (startupMigrationDetails !== summary) {
     startupMigrationDetails = summary;
@@ -64,7 +61,6 @@ export function recordStartupMigrationWarnings(warnings: readonly string[]): voi
 }
 
 export function readStartupMigrationWarning(includeSensitive = true): string | undefined {
-  // Admission owns preparation outcomes; pending work is not a retained migration failure.
   const admissionWarnings = listAgentDatabaseAdmissionRefusals()
     .filter((refusal) => refusal.code !== "agent-database-inspection-pending")
     .map((refusal) => `${refusal.reason}\n${refusal.repairHint}`);
@@ -79,7 +75,6 @@ export function readStartupMigrationWarning(includeSensitive = true): string | u
   if (!details) {
     return undefined;
   }
-  // Migration errors can contain host paths; read-only status keeps only the repair hint.
   return includeSensitive
     ? `${boundStartupMigrationDetails(details)}${needsAttention ? `\n${STARTUP_MIGRATION_FOLLOW_UP}` : ""}`
     : needsAttention
@@ -171,7 +166,6 @@ export class DoctorStateMigrationRefusalError extends Error {
           ? "Doctor stopped because an agent database ownership mismatch remains. Independent state repairs were run; repairs requiring the refused database were skipped. Resolve the reported ownership mismatch before retrying."
           : "Doctor stopped because a state migration refused to continue. Resolve the reported migration failure before retrying. Later repairs were not run.",
         ...failureFacts.map(formatUpdateFailureFact),
-        // Actionable commands must survive the persisted failure facts' length limit.
         ...mergeNotices(refused).map((notice) => formatStartupMigrationDetails([notice])),
       ].join("\n"),
     );
@@ -181,7 +175,6 @@ export class DoctorStateMigrationRefusalError extends Error {
   }
 }
 
-/** Call after the writer closes its receipts, never from its per-step callback. */
 export function throwIfDoctorStateMigrationRefused(
   stepReceipts: readonly LegacyStateMigrationStepReceipt[] = [],
 ): void {

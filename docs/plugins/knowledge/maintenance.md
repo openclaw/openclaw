@@ -150,4 +150,5 @@ fixes such as a broken citation or a fact a newer claim contradicts.
 Restructuring or splitting a page needs a reason the report names, and dated
 sections and written Timelines are retired into State, claims and source notes
 without losing any citation. Scribe runs review the unlinked residue, retire up
-to 10 written Timelines, and review up to 5 pages, tracked on a checkpoint note.
+to 10 written Timelines, and review up to 5 pages, tracked as
+[scribe progress](/plugins/knowledge/scribes#scribe-progress).

@@ -264,9 +264,10 @@ it("keeps solo defaults, counts aliases once, and never creates library tables o
   expect((await lib.list(admin)).multipleProfiles).toBe(false);
   ensureProfileForEmail("bob@example.test", options);
   expect(await lib.list(admin)).toMatchObject({
-    defaultTarget: "personal",
+    defaultTarget: "workspace",
     multipleProfiles: true,
   });
+  expect(await lib.list()).toMatchObject({ defaultTarget: "personal", multipleProfiles: true });
 });
 
 it("skips empty-session SQL and refreshes committed profile and library facts", async () => {
@@ -311,7 +312,7 @@ it("skips empty-session SQL and refreshes committed profile and library facts", 
   ensureProfileForEmail("second@example.test", options);
   expect((await prepareSession(admin, options)).presentation).toMatchObject({
     multipleProfiles: true,
-    defaultTarget: "personal",
+    defaultTarget: "workspace",
     canManageWorkspace: true,
   });
   setUserProfileRole(alice.profileId!, "reader", options);

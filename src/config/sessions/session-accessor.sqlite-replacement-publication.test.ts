@@ -449,7 +449,6 @@ it.each(["commit", "rollback", "unknown"] as const)(
           !scheduled
         ) {
           scheduled = true;
-          // Subscribe after this notification: listeners added during it see the live Set.
           queueMicrotask(() => {
             acquired = retainConversationBindingFacts([conversationRef], scope.storePath);
             acquired.acknowledge(snapshot);
@@ -479,7 +478,6 @@ it.each(["commit", "rollback", "unknown"] as const)(
               request,
               request.stage === "commit" && boundary === "rollback"
                 ? () => {
-                    // The real owner has begun publication; refusal makes its native writer roll back.
                     throw failure;
                   }
                 : grant,
@@ -492,7 +490,6 @@ it.each(["commit", "rollback", "unknown"] as const)(
         delivered++;
         expect(acquired).toBeDefined();
         withoutSql(() => {
-          // Real COMMIT has finished; the publication owner has not installed its receipt yet.
           expect(() => acquired!.currentSessionKey(conversationRef)).toThrow(
             "Conversation binding publication is unavailable",
           );
@@ -500,7 +497,6 @@ it.each(["commit", "rollback", "unknown"] as const)(
         if (boundary === "unknown") {
           const owned = nativeAdmission!;
           expect(owned.committed).toBeDefined();
-          // Withhold real receipt/result delivery; do not invent a committed postimage.
           vi.spyOn(owned, "committed", "get").mockReturnValue(undefined);
           vi.spyOn(owned, "settlement", "get").mockReturnValue({ kind: "completed" });
           throw failure;
@@ -523,7 +519,6 @@ it.each(["commit", "rollback", "unknown"] as const)(
           if (boundary === "commit") {
             expect(acquired!.currentSessionKey(conversationRef)).toBe(scope.sessionKey);
           } else {
-            // No received COMMIT receipt retires the old view even after confirmed native rollback.
             expect(() => acquired!.currentSessionKey(conversationRef)).toThrow(
               "Conversation binding publication is unavailable",
             );

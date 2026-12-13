@@ -177,7 +177,6 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
             ]);
             await metadataEntered.promise;
             releaseMetadata.resolve();
-            // Acceptance stays addressable to both callers when optional metadata closes.
             const receipts = await closingSpawns;
             expect(receipts).toEqual([receipts[0], receipts[0]]);
             expect(receipts[0]).toMatchObject({
@@ -203,8 +202,6 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
             fastMode: false,
           });
           expect(subagentRuns.get(childRunId)?.completionRequesterSessionId).toBe("parent-session");
-          // Same replay input in another plugin has independent native custody.
-          // Discard acceptance before plugin persistence, then recover solely from native custody.
           await makeNative("another-plugin").spawn(request);
           const [recovered] = await expectDefined(
             makeNative("another-plugin").list,
@@ -213,7 +210,6 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
           const sibling = expectDefined(recovered, "accepted child without a plugin receipt");
           expect(sibling.runId).not.toBe(accepted.runId);
           expect(subagentRuns.size).toBe(2);
-          // Recover accepted native custody in a fresh invocation without any plugin receipt store.
           const listed = [
             {
               runId: accepted.runId,
@@ -223,8 +219,6 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
             },
           ];
           expect(await expectDefined(makeNative().list, "native listing")()).toEqual(listed);
-          // Persisted listing tests own owner filters; native command /stop tests own
-          // collection after a requester reset. This case covers live acceptance custody.
           bound.admission.close();
           bound.parent.cleanup();
           source.closeRequest();
@@ -382,7 +376,6 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
         const completion = () => subagentRuns.get(acceptedRunId)?.collectorCompletion?.status;
         releaseSwarmRun("host-capacity");
         if (scopes?.length === 0) {
-          // Explicit [] reaches Gateway admission unchanged. Refusal is not a failed child run.
           await expect(settleRootWork(true)).rejects.toMatchObject({
             errors: expect.arrayContaining([
               expect.objectContaining({
@@ -442,7 +435,6 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
                 status: "done",
               }),
             ]);
-            // The collector has the terminal result when a publication invalidates the receipt read.
             using read = vi.spyOn(registry, "prepareSubagentRunsByRunIds");
             const parse = collector.readNativeSubagentCollection;
             using _ = vi

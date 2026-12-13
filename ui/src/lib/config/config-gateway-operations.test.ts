@@ -174,7 +174,6 @@ describe("config gateway operations", () => {
     runtimeConfig.patchForm(["count"], 2);
     const save = runtimeConfig.save();
     await vi.advanceTimersByTimeAsync(0);
-    // config.set acked; the post-save reload is held open while a new edit lands.
     runtimeConfig.patchForm(["count"], 3);
     reloadGate.resolve({});
     await expect(save).resolves.toBe(true);
@@ -231,7 +230,6 @@ describe("config gateway operations", () => {
     await staleRefresh;
     expect(runtimeConfig.state.configSnapshot?.hash).toBe("hash-2");
     expect(runtimeConfig.state.configForm).toEqual({ count: 1, patched: true });
-    // A refresh requested after the ack still owns its new snapshot.
     await runtimeConfig.refresh();
     expect(runtimeConfig.state.configSnapshot?.hash).toBe("hash-1");
     expect(runtimeConfig.state.configForm).toEqual({ count: 1 });

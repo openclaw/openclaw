@@ -78,7 +78,6 @@ export class TemplateCreatorSignIn {
       () => {
         if (version === this.version) {
           this.checking = false;
-          // Normal review owns other failures, e.g. a missing publisher handle.
           this.connected();
         }
       },
@@ -131,7 +130,6 @@ export class TemplateCreatorSignIn {
         this.apply(target, result);
       }
     } catch {
-      // Cancellation is not confirmed. Observe the original request, not a new one.
       if (version === this.version) {
         this.schedule(target, pending);
       }
@@ -150,7 +148,6 @@ export class TemplateCreatorSignIn {
     }
     if (result.status === "pending") {
       this.schedule(target, result);
-      // Keep the verified URL obtained by start for this request.
       this.state = {
         ...result,
         verificationUrl:
@@ -181,7 +178,6 @@ export class TemplateCreatorSignIn {
       }
     } catch {
       if (version === this.version) {
-        // A lost reply may follow a committed connection. Keep observing the same request.
         if (Date.now() <= pending.expiresAt + 10_000) {
           this.schedule(target, {
             ...pending,

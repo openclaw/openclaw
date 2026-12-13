@@ -39,7 +39,6 @@ import { createRuntimeMedia } from "./runtime-media.js";
 import { subscribeRuntimeSessionChanges } from "./session-changes.js";
 import type { PluginRuntimeFactory, PluginRuntime } from "./types.js";
 
-// The host loader resolves this synchronous operation only when a plugin enqueues a turn.
 export { enqueueSessionEventForHost };
 
 const loadTtsRuntime = createLazyRuntimeModule(() => import("../../tts/tts.js"));
@@ -64,6 +63,7 @@ function createRuntimeGateway(): PluginRuntime["gateway"] {
       (await loadGatewayPluginRuntime()).readTrustedPluginSessionFacts(params),
     withSessionFacts: async (select, run) =>
       (await loadGatewayPluginRuntime()).withTrustedPluginSessionFacts(select, run),
+    notifyPage: async (params) => (await loadGatewayPluginRuntime()).notifyPluginPage(params),
     appendAgentMessage: async (params) =>
       (await loadGatewayPluginRuntime()).appendTrustedPluginAgentMessage(params),
     subscribeSessionChanges: subscribeRuntimeSessionChanges,
@@ -305,7 +305,6 @@ function createRuntimeSandbox(agent: PluginRuntime["agent"]): PluginRuntime["san
   };
 }
 
-// Loaded by path from the plugin loader, so static export analysis cannot see this contract.
 export const createPluginRuntime: PluginRuntimeFactory = (
   _options = {},
   base = createRuntimeBase(enqueueSessionEventForHost),
@@ -373,7 +372,6 @@ export const createPluginRuntime: PluginRuntimeFactory = (
     get modelConfig() {
       return (modelConfig ??= resolveNativePluginModelConfig());
     },
-    // Listings stay synchronous; execution loads only when requested.
     imageGeneration: {
       generate: async (params) =>
         (await import("../../image-generation/runtime.js")).generateImage(params),
@@ -391,7 +389,6 @@ export const createPluginRuntime: PluginRuntimeFactory = (
     },
     llm: base.llm,
   };
-  // SDK consumers retain these getter-only descriptors after lazy runtime materialization.
   for (const key of [
     "tts",
     "mediaUnderstanding",

@@ -639,7 +639,7 @@ const MLX_SETTINGS_PROOF_INPUTS = new Set([
   "packages/gateway-protocol/src/index.ts",
   "packages/gateway-protocol/src/schema/channels.ts",
   "packages/gateway-protocol/src/validators/integrations.ts",
-  "packages/gateway-protocol/src/compiled/protocol.generated/validators-integrations.js",
+  "scripts/generate-gateway-validators.mts",
 ]);
 
 /**

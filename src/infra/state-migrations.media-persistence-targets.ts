@@ -16,7 +16,6 @@ import {
   isPersistentOpenClawAgentDatabasePath,
 } from "../state/openclaw-agent-db.paths.js";
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
-import { isTransientSqliteBackupPath } from "./backup-volatile-filter.js";
 import { hasErrnoCode } from "./errno.js";
 import { isPathInside } from "./path-guards.js";
 import { resolveSqliteDatabaseFilePaths, SQLITE_SIDECAR_SUFFIXES } from "./sqlite-files.js";
@@ -33,7 +32,6 @@ type CandidateTarget = Omit<AgentDatabaseMigrationTarget, "realPath">;
 
 export type PreparedAgentDatabaseMigrationDiscovery = {
   preparedTranscriptArchives?: Set<string>;
-  /** Earlier committed version steps defer historical content repair for this invocation. */
   versionMigrations?: readonly { path: string; foundVersion: number }[];
   stateDir: string;
   configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
@@ -83,7 +81,6 @@ export function prepareAgentDatabaseMigrationDiscovery(params: {
   };
 }
 
-/** Discover maintenance targets without mutating the registry or creating stores. */
 export function discoverAgentDatabaseMigrationTargets(params: {
   configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
   registeredAgentDatabases: readonly { agentId: string; path: string }[];
@@ -125,8 +122,6 @@ export function discoverAgentDatabaseMigrationTargets(params: {
       registryRemovals.push({ agentId: candidate.agentId, path: candidate.path, change });
     }
   };
-  // Owner authority is explicit config, then the recorded registry fact, then
-  // directory-name inference. Recorded identity must beat a stale directory basename.
   const candidates: CandidateTarget[] = [
     ...params.configuredAgentDatabaseTargets.map((target) => ({
       ...target,
@@ -194,14 +189,7 @@ export function discoverAgentDatabaseMigrationTargets(params: {
   const unverifiedTargets: AgentDatabaseMigrationTarget[] = [];
   const seenTargets = new Set<string>();
   for (const candidate of candidates) {
-    // Preserve the original locator: lexical normalization of `link/../file`
-    // can select a different file than filesystem symlink traversal does.
     const pathname = candidate.path;
-    // Older reconstruction receipts can name coordination files; preserve them without
-    // treating their SQLite lease as an agent store or granting restoration authority.
-    if (isTransientSqliteBackupPath(pathname)) {
-      continue;
-    }
     if (!isPersistentOpenClawAgentDatabasePath(pathname, params.env)) {
       discard(
         candidate,
@@ -272,9 +260,7 @@ export function discoverAgentDatabaseMigrationTargets(params: {
           failure(pathname, `Could not inspect held database family ${pathname}: ${String(error)}`);
         }
       }
-      // A partial upgrade shadow may deliberately omit a registered database.
       if (candidate.source === "registry") {
-        // Only explicit deletion removes the registration; name it for retired agents.
         const retirable =
           !isReservedSystemAgentId(candidate.agentId) &&
           !params.configuredAgentDatabaseTargets.some(
@@ -296,8 +282,6 @@ export function discoverAgentDatabaseMigrationTargets(params: {
       );
       continue;
     }
-    // Recovery holds retain every owner/locator; adjacent credentials belong to
-    // their agent directory even when two locators share one physical database.
     const targetIdentity =
       typeof deletion === "string"
         ? JSON.stringify([normalizeAgentId(candidate.agentId), pathname])
@@ -306,7 +290,6 @@ export function discoverAgentDatabaseMigrationTargets(params: {
       continue;
     }
     if (deletion) {
-      // A deleted alias must not claim a surviving owner's physical file.
       if (classifyDeletion(pathname)) {
         seenTargets.add(targetIdentity);
         if (typeof deletion === "string") {
@@ -354,7 +337,6 @@ export function discoverAgentDatabaseMigrationTargets(params: {
   };
 }
 
-/** Held-only inventories need no writer lease; their advisory must survive unavailable admission. */
 export function agentDatabaseMigrationAdvisory(
   discovery: PreparedAgentDatabaseMigrationDiscovery["discovery"],
 ): MigrationMessages | undefined {
@@ -374,7 +356,6 @@ export function agentDatabaseMigrationAdvisory(
   };
 }
 
-/** Migration alone owns cleanup of stale registry entries discovered above. */
 export function resolveAgentDatabaseMigrationTargets(params: {
   changes: string[];
   configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
@@ -387,7 +368,6 @@ export function resolveAgentDatabaseMigrationTargets(params: {
   recoverableWarningCount: number;
 } {
   const snapshot = readAgentDatabaseDeletionSnapshot(params.env);
-  // Rediscover after schema repair and admission; initialization cannot replace unknown history.
   const deletionJournal: AgentDeletionJournalDisposition =
     params.preparedDiscovery?.stateDir === resolveStateDir(params.env) &&
     params.preparedDiscovery.discovery.deletionJournal.status === "unavailable"
@@ -409,8 +389,6 @@ export function resolveAgentDatabaseMigrationTargets(params: {
     }
   }
   params.warnings.push(...discovery.warnings);
-  // Deliberate registry omissions are reported without blocking authorized stores.
-  // Failed discovery never grants that disposition, even if it also omitted a foreign entry.
   return {
     targets: discovery.targets,
     pendingDeletionTargets: discovery.pendingDeletionTargets,

@@ -21,7 +21,7 @@ export function releaseFastTrackDigest(value: unknown): string {
     .update(JSON.stringify(canonicalizeJsonValue(value)))
     .digest("hex")}`;
 }
-export function parseFastTrackPacket(value: unknown) {
+function parseFastTrackPacket(value: unknown) {
   const packet = packetSchema.parse(typeof value === "string" ? JSON.parse(value) : value);
   const request = parseFastTrackRequest(packet.request);
   if (packet.digest !== fastTrackRequestDigest(request)) {

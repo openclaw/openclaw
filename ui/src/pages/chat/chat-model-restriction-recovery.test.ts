@@ -52,6 +52,7 @@ function fixture(
     details?: Partial<AgentRuntimeRestrictionErrorDetails>;
     scopes?: string[];
     rejectRecovery?: boolean;
+    listRefreshError?: string;
     send?: boolean;
     repeatRefusal?: boolean;
     unbound?: boolean;
@@ -106,7 +107,12 @@ function fixture(
     chatMessage: "Keep this draft; never replay it",
     currentSessionId: options.unbound ? undefined : recovery.sessionId,
     requestHandlers: {
-      "sessions.list": () => (materialized ? result : initialResult),
+      "sessions.list": () => {
+        if (patches > 1 && options.listRefreshError) {
+          throw new GatewayRequestError({ code: "UNAVAILABLE", message: options.listRefreshError });
+        }
+        return materialized ? result : initialResult;
+      },
       "config.get": () => ({
         hash: "config-revision",
         config: {
@@ -152,7 +158,6 @@ function fixture(
     : undefined;
   onTestFinished(async () => {
     stopSessionUpdates?.();
-    // Cancellation must also join a selection still loading its recovery dialog.
     const pendingSelections = Object.values(host.chatModelSwitchPromises ?? {});
     retireChatModelSelectionOwnership(host);
     try {
@@ -260,6 +265,18 @@ it.each([false, true])(
   },
 );
 
+it("reports the saved native recovery when the separate session read fails", async () => {
+  const { host, selection, modal } = await selecting({
+    listRefreshError: "Fixture session roster temporarily unavailable.",
+  });
+  click(modal, "Continue for this session");
+  await expect(selection).resolves.toBe(true);
+  expectRequestCounts(host.request, { "sessions.patch": 2, "chat.send": 0, "config.patch": 0 });
+  expect(host.chatError).toBe(
+    "OpenClaw saved the session update but couldn’t refresh this session. Reload to see the saved model and permissions.\nFixture session roster temporarily unavailable.",
+  );
+});
+
 it.each([
   { sessionKey: "global", rememberedAgentId: "selected-agent" },
   { sessionKey: "agent:selected-agent:chat", rememberedAgentId: "selected-agent" },
@@ -365,7 +382,6 @@ it("rechecks a confirmed recovery after the shared settings tail, before dispatc
   await waitForFast(() => expect(requestCalls(host.request, "sessions.patch")).toHaveLength(2));
   const previousTail = getPendingChatPickerPatch(host, "global", "selected-agent");
   click(modal, "Continue for this session");
-  // Observe admission behind the held mutation before revoking UI authority.
   await waitForFast(() =>
     expect(getPendingChatPickerPatch(host, "global", "selected-agent")).not.toBe(previousTail),
   );

@@ -20,7 +20,6 @@ it("keeps exact-millisecond ties resident and applies real native title notifica
   );
   for (const [i, id] of ids.entries()) {
     const file = path.join(directory, `rollout-2025-01-01T00-00-00-${id}.jsonl`);
-    // One newer row precedes the otherwise tied native inventory.
     const mtime = i === 0 ? 1_789_520_400 : 1_735_689_600;
     await fs.utimes(file, mtime, mtime);
   }

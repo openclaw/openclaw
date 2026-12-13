@@ -128,16 +128,12 @@ it("shares ref serialization and deferred retention between snapshots and result
       retainedRefs: readRetainedRefs,
     });
     void Promise.allSettled([move, cleanup]);
-    // Both writers must capture their environment before the redirect below.
     await discovered.promise;
-    // An independent full ref operation must progress while this repository's
-    // writer is parked; a quick read alone can outrun the queued caller's discovery.
     await moveStagedWorkerWorkspaceResultToCleanup({ root: other, stagedResultRef });
     await expect(hasRef(stagedResultRef, linked)).resolves.toBe(true);
     expect(mutations).toBe(1);
     expect(await requireGit(root, ["rev-parse", `${snapshotRef}^{commit}`])).toBe(snapshotHead);
     expect(readRetainedRefs).not.toHaveBeenCalled();
-    // A queued result writer must not adopt a later repository redirect.
     vi.stubEnv("GIT_COMMON_DIR", path.join(other, ".git"));
   } finally {
     retainedRefs.add(retainedRef);

@@ -10,7 +10,6 @@ const ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions"
 const AGENT = "deep-research-preview-04-2026";
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_REPORT_BYTES = 256 * 1024;
-// Leave room for the feature job/request inside the host's 1 MiB retained-value limit.
 const MAX_REPORT_JSON_BYTES = 384 * 1024;
 const MAX_CITATIONS_JSON_BYTES = 64 * 1024;
 const MAX_CITATIONS = 100;
@@ -23,16 +22,13 @@ export type GoogleResearchInput =
   | { action: "poll" | "cancel"; handle: GoogleResearchHandle };
 
 export type GoogleResearchContext = GoogleResearchAuthContext & {
-  /** Provider owner binds the selected credential before any HTTP effect. */
   prepareAccount: (identity: string) => Promise<void>;
-  /** Record an accepted native handle before normalizing or publishing its report. */
   recordReceipt: (handle: GoogleResearchHandle) => Promise<void>;
 };
 
 type GoogleResearchCitation = {
   url: string;
   title?: string;
-  /** UTF-8 byte offsets into report, not JavaScript string indices or source excerpts. */
   startByte?: number;
   endByte?: number;
 };
@@ -59,7 +55,6 @@ export const googleResearchDescriptor = {
   idempotentStart: false,
 };
 
-/** No original provider/network error is retained: it may contain credentials or private traces. */
 export class GoogleResearchError extends Error {
   constructor(
     message: string,
@@ -141,9 +136,7 @@ export function parseGoogleResearchInput(value: unknown): GoogleResearchInput {
         },
       };
     }
-  } catch {
-    // Invalid caller values must not be echoed into an error or a paid request.
-  }
+  } catch {}
   throw new GoogleResearchError("Invalid Google managed-research input.", "blocked");
 }
 
@@ -159,7 +152,6 @@ function jsonTextBytes(bytes: Buffer): number {
   return Buffer.byteLength(JSON.stringify(bytes.toString("utf8")), "utf8") - 2;
 }
 
-/** Bound encoded storage as well as display bytes without splitting UTF-8. */
 function reportPrefix(bytes: Buffer, rawLimit: number, jsonLimit: number): Buffer {
   const retained = utf8Prefix(bytes, rawLimit);
   if (jsonTextBytes(retained) <= jsonLimit) {
@@ -282,7 +274,6 @@ function normalizeInteraction(
         continue;
       }
       citationJsonBytes += citationSize;
-      // The API attributes generated text; it supplies no fetched source excerpt.
       result.citations.push(citation);
     }
   }
@@ -298,7 +289,6 @@ function normalizeInteraction(
       result.usageTokens = total;
     }
   }
-  // Do not forward diagnostic messages: they can include prompts or private tool traces.
   const errorCount = array(interaction.errors).length;
   if (status === "requires_action") {
     result.reason =
@@ -363,7 +353,6 @@ export async function executeGoogleResearch(
             handle,
           );
         }
-        // Never pass through the ordinary Gemini OAuth/key parser or configurable base URL.
         const headers = new Headers({ "x-goog-api-key": auth.apiKey });
         let body: string | undefined;
         let url = ENDPOINT;
@@ -458,8 +447,6 @@ export async function executeGoogleResearch(
           if (error instanceof GoogleResearchError) {
             throw error;
           }
-          // Once a create reached the transport, absence of a usable response cannot prove failure.
-          // There is no documented idempotency key or client-key reconciliation; never retry here.
           throw new GoogleResearchError(
             attempted
               ? "Google research outcome is indeterminate; do not repeat a start request."

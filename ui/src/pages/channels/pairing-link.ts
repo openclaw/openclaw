@@ -1,4 +1,3 @@
-// Presentation for linking an approved DM sender to a Gateway person.
 import {
   GATEWAY_OWNER_PROFILE_ID,
   type UserProfile,
@@ -10,12 +9,10 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import type { ChannelPairingLinkTargets } from "./view.types.ts";
 
-/** The Gateway's people; reading it starts the shared directory load. */
 export function projectPairingPeople(gateway: ApplicationGateway) {
   return projectOwner(profileDirectory(gateway), (owner) => owner.result?.profiles ?? []);
 }
 
-/** People who can receive a link; the shared Owner and merged aliases are not people. */
 export function readPairingLinkTargets(
   profiles: readonly UserProfile[],
   selfId: string | undefined,
@@ -40,7 +37,6 @@ export function pairingLinkLabel(profiles: readonly UserProfile[], profileId: st
   );
 }
 
-/** One notice for the approval and each optional follow-up the administrator chose. */
 export function formatPairingApprovalNotice(
   result: ChannelsPairingApproveResult,
   linkedName: string,

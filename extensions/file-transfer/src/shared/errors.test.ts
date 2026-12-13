@@ -1,4 +1,3 @@
-// File Transfer tests cover errors plugin behavior.
 import { describe, expect, it } from "vitest";
 import { throwFromNodePayload } from "./errors.js";
 

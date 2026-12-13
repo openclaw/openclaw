@@ -149,8 +149,6 @@ export async function prepareMessageRoute(params: {
   let actionParams = params.actionParams;
 
   applyImplicitSourceReplySendPolicy(input, actionParams);
-  // Missing targets must fail before channel discovery, which can bootstrap or
-  // probe configured plugins. Non-standard params may still be owner aliases.
   if (actionRequiresTarget(action) && !hasPotentialActionTargetInput(input, actionParams)) {
     throw missingMessageActionTargetError(action, {
       hasCurrentSourceConversation: Boolean(
@@ -163,7 +161,6 @@ export async function prepareMessageRoute(params: {
   const { channel, plugin: channelPlugin } = await resolveMessageChannelSelection({
     cfg,
     channel: requestedChannel,
-    // Explicit reads must never fall back to the source conversation's provider.
     fallbackChannel:
       action === "read" && requestedChannel ? undefined : input.toolContext?.currentChannelProvider,
     agentId,
@@ -188,8 +185,6 @@ export async function prepareMessageRoute(params: {
     args: actionParams,
     toolContext: input.toolContext,
     targetAliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action] ?? null,
-    // Trusted direct operators retain opaque resource-id workflows. Native conversation
-    // aliases still normalize above and remain subject to the shared cross-context policy.
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
   });
   let accountId = explicitAccountId ?? input.defaultAccountId;
@@ -205,8 +200,6 @@ export async function prepareMessageRoute(params: {
   const delegatesActionToGateway =
     Boolean(input.gateway) &&
     channelPlugin.actions?.resolveExecutionMode?.({ action, args: actionParams }) === "gateway";
-  // Resolve once for locally owned sends so formatting and delivery share an
-  // identity. Remote calls must retain omitted input for the Gateway to resolve.
   if (
     !accountId &&
     action === "send" &&
@@ -233,9 +226,6 @@ export async function prepareMessageRoute(params: {
   const dryRun = Boolean(input.dryRun ?? readBooleanParam(actionParams, "dryRun"));
   const currentProvider = input.toolContext?.currentChannelProvider;
   if (currentProvider && currentProvider !== channel) {
-    // Cross-provider egress needs no target lookup, so reject it before provider I/O.
-    // Same-provider aliases still wait for canonicalization below; direct operators
-    // bypass conversation-read visibility, never the shared egress policy.
     enforceCrossContextPolicy({
       channel,
       action,
@@ -321,7 +311,6 @@ export async function resolveMessageTarget(params: {
 }): Promise<ResolvedMessagingTarget | undefined> {
   let resolvedTarget: ResolvedMessagingTarget | undefined;
   const restrictions = params.telegramPostingRestrictions;
-  // An account-wide denial needs no directory lookup.
   if (!params.deferExternalTargetResolution && !restrictions?.some((rule) => !rule.conversations)) {
     for (const key of ["to", "channelId"] as const) {
       const input = normalizeOptionalString(params.args[key]);
@@ -372,7 +361,6 @@ export async function resolveMessageTarget(params: {
         "message-account:scheduled-telegram",
       );
     }
-    // Gateway dispatch normalizes target again. Carry the exact destination we authorized.
     params.args.target = resolvedTarget.to;
   }
 

@@ -67,7 +67,6 @@ it.each(["success", "caller-revoked", "session-replaced", "native-denied"] as co
     );
     fixture.context.getGatewayMethodRegistry = () => registry;
     if (scenario === "native-denied") {
-      // The runtime owner decides eligibility; onboarding must not bypass its refusal.
       vi.spyOn(chatSession, "prepareChatSendNativeRuntimeRestriction").mockResolvedValue({
         code: "FORBIDDEN",
         message: "Native runtime admission refused",

@@ -2,7 +2,6 @@ import type { AgentEvent } from "../../packages/gateway-protocol/src/schema/agen
 import type { AgentRunContext, AgentRunEventState } from "./agent-run-registry.types.js";
 import type { captureAgentRunTerminalPersistence } from "./agent-run-terminal-writes.js";
 
-/** Payload for approval requests and their later resolution events. */
 export type AgentApprovalEventData = {
   phase: "requested" | "resolved";
   kind: "exec" | "plugin" | "unknown";
@@ -19,7 +18,6 @@ export type AgentApprovalEventData = {
   message?: string;
 };
 
-/** Stream name for agent events delivered to gateway listeners and plugin host hooks. */
 export type AgentEventStream =
   | "lifecycle"
   | "tool"
@@ -35,7 +33,6 @@ export type AgentEventStream =
   | "thinking"
   | (string & {});
 
-/** Enriched event delivered to subscribers after sequencing and context stamping. */
 export type AgentEventPayload = {
   readonly execSourceRunId?: string;
   runId: string;
@@ -44,37 +41,27 @@ export type AgentEventPayload = {
   ts: number;
   data: Record<string, unknown>;
   preamble?: AgentEvent["preamble"];
-  /** Internal, non-enumerable gateway lifecycle generation that owns this run. */
   lifecycleGeneration?: string;
   sessionKey?: string;
-  /**
-   * sessionId the run was bound to when it started. Lifecycle persistence uses
-   * this to reject terminal events from a pre-`sessions.reset` run that would
-   * otherwise clobber the rotated session row resolved by the shared sessionKey.
-   */
   sessionId?: string;
   agentId?: string;
 };
 
 export type AgentAssistantSourceReceipt = {
-  /** Stable occurrence identity for buffer scopes and worker forwarding. */
   itemId?: string;
-  /** Undefined until commit; null is durable without an available transcript position. */
   committedMessageSeq?: number | null;
-  /** Exact transcript occurrence assigned by the persistence owner after commit. */
   committedMessageId?: string;
 };
 
 export type AgentAssistantProjection = {
   itemId: string;
   replace: boolean;
-  /** Raw append prepared by the producer; display corrections can differ from HTTP output. */
   rawDelta?: string;
 } & ({ text: string; delta?: never } | { delta: string; text?: never });
 
-/** Gateway-only routing metadata stamped onto events after public input validation. */
 export type AgentEventRuntimePayload = AgentEventPayload & {
   readonly terminalPersistence?: ReturnType<typeof captureAgentRunTerminalPersistence>;
+  readonly replayAdmissionConflict?: true;
   readonly admitLifecyclePublication?: () => boolean;
   readonly assistantSource?: AgentAssistantSourceReceipt;
   readonly assistantProjection?: AgentAssistantProjection;

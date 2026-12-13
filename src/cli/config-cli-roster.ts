@@ -4,7 +4,6 @@ import { parseLegacyAgentRoster } from "../config/legacy.roster.js";
 import type { ConfigSetOperation } from "./config-cli-input.js";
 import { getAtPath, type PathSegment } from "./config-cli-path.js";
 
-/** Keeps the documented list input and keyed input on one mutable roster. */
 export class ConfigMutationAgentRoster {
   private legacyOrder: string[] | undefined;
 
@@ -34,7 +33,6 @@ export class ConfigMutationAgentRoster {
       path.length === 1 ? readAgentRosterProperty({ agents: operation.value }) : undefined;
     const kind = path.length === 1 ? submittedRoster?.kind : path[1];
     const roster = readAgentRosterProperty(this.root);
-    // A removed roster's indexes cannot select entries in its replacement.
     if (!roster) {
       this.legacyOrder = undefined;
     }
@@ -42,8 +40,6 @@ export class ConfigMutationAgentRoster {
     if ((kind !== "list" && kind !== "entries") || !isRecord(agents)) {
       return;
     }
-    // Whole replacements discard the old representation without validating it.
-    // A list deletion still needs projection so unset can find its keyed target.
     if (path.length <= 2 && !merge && (kind === "entries" || operation.mutation !== "delete")) {
       delete agents[kind === "entries" ? "list" : "entries"];
       this.legacyOrder = undefined;
@@ -67,8 +63,6 @@ export class ConfigMutationAgentRoster {
       );
     }
     const entries = roster.value;
-    // Integer-like ids enumerate numerically in objects. A keyed leaf edit must not
-    // change the index selected by a later operation in the same submitted list.
     const order = [...new Set([...(this.legacyOrder ?? []), ...Object.keys(entries)])].filter(
       (id) => Object.hasOwn(entries, id),
     );
