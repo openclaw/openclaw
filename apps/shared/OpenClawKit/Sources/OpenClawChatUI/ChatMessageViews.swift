@@ -55,7 +55,21 @@ struct ChatSystemNoticeRow: View {
 /// chevron, 44 pt target) that never moves, with content easing in below it. A default
 /// DisclosureGroup there turns into an outline row that the label tap does not toggle.
 struct ChatInlineDisclosureStyle: DisclosureGroupStyle {
-    enum Header { case plain, toolGroup, activity, systemNotice }
+    enum Header {
+        case plain, toolGroup, activity, reasoning, systemNotice
+
+        var asset: String? {
+            switch self {
+            case .plain, .activity, .systemNotice: nil
+            case .toolGroup: "wrench"
+            case .reasoning: "brain"
+            }
+        }
+
+        var symbol: String? {
+            self == .activity ? "rectangle.stack" : nil
+        }
+    }
 
     var header: Header = .plain
 
@@ -87,8 +101,8 @@ private struct ChatInlineDisclosure: View {
                 }
             } label: {
                 let label = ChatToolRowLabel(
-                    asset: self.header == .toolGroup ? "wrench" : nil,
-                    symbol: self.header == .activity ? "rectangle.stack" : nil,
+                    asset: self.header.asset,
+                    symbol: self.header.symbol,
                     disclosure: .degrees(self.configuration.isExpanded ? 90 : 0))
                 {
                     self.configuration.label
@@ -1615,6 +1629,49 @@ extension AssistantTextSegment.Kind {
     }
 }
 
+#if os(iOS)
+private struct ChatReasoningDisclosure<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    private var iconColumn = ChatTranscriptIconColumn()
+
+    var body: some View {
+        DisclosureGroup {
+            self.content()
+                .padding(.leading, self.iconColumn.width + self.iconColumn.spacing)
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(Color(uiColor: .separator))
+                        .frame(width: 2)
+                        .frame(width: self.iconColumn.width)
+                        .accessibilityHidden(true)
+                }
+        } label: {
+            Text("Reasoning")
+        }
+        .disclosureGroupStyle(ChatInlineDisclosureStyle(header: .reasoning))
+    }
+}
+#endif
+
+extension AssistantTextSegment.Kind {
+    @MainActor @ViewBuilder
+    fileprivate func render(
+        defaultColor: Color,
+        isListItem: Bool = false,
+        @ViewBuilder content: @escaping (Color) -> some View) -> some View
+    {
+        #if os(iOS)
+        if self == .thinking, !isListItem {
+            ChatReasoningDisclosure { content(Color(uiColor: .secondaryLabel)) }
+        } else {
+            content(defaultColor)
+        }
+        #else
+        content(defaultColor)
+        #endif
+    }
+}
+
 private struct ChatAssistantTextBody: View {
     let text: String
     let markdownVariant: ChatMarkdownVariant
@@ -1625,14 +1682,16 @@ private struct ChatAssistantTextBody: View {
         let segments = AssistantTextParser.segments(from: self.text, includeThinking: self.includesThinking)
         return VStack(alignment: .leading, spacing: 10) {
             ForEach(segments) { segment in
-                ChatMarkdownRenderer(
-                    text: segment.text,
-                    context: .assistant,
-                    variant: self.markdownVariant,
-                    typography: segment.kind.markdownTypography,
-                    textColor: self.textColor,
-                    isComplete: true)
-                    .chatMarkdownFileLinks()
+                segment.kind.render(defaultColor: self.textColor) { color in
+                    ChatMarkdownRenderer(
+                        text: segment.text,
+                        context: .assistant,
+                        variant: self.markdownVariant,
+                        typography: segment.kind.markdownTypography,
+                        textColor: color,
+                        isComplete: true)
+                        .chatMarkdownFileLinks()
+                }
             }
         }
     }
@@ -1641,6 +1700,7 @@ private struct ChatAssistantTextBody: View {
 @MainActor
 struct ChatStreamingAssistantTextBody: View {
     private let inputSnapshot: Snapshot
+    private let isListItem: Bool
     let markdownVariant: ChatMarkdownVariant
     let textColor: Color
 
@@ -1654,8 +1714,10 @@ struct ChatStreamingAssistantTextBody: View {
         text: ChatStreamingAssistantText,
         markdownVariant: ChatMarkdownVariant,
         textColor: Color,
-        preparation: MarkdownPreparation? = nil)
+        preparation: MarkdownPreparation? = nil,
+        isListItem: Bool = false)
     {
+        self.isListItem = isListItem
         self.markdownVariant = markdownVariant
         self.textColor = textColor
 
@@ -1708,14 +1770,16 @@ struct ChatStreamingAssistantTextBody: View {
             ForEach(Array(self.snapshot.segments.enumerated()), id: \.offset) { entry in
                 let segment = entry.element
                 let reveal = self.reveal(segmentIndex: entry.offset)
-                ChatMarkdownRenderer(
-                    snapshot: segment.markdown,
-                    context: .assistant,
-                    variant: self.markdownVariant,
-                    typography: segment.kind.markdownTypography,
-                    textColor: self.textColor,
-                    reveal: reveal)
-                    .chatMarkdownFileLinks()
+                segment.kind.render(defaultColor: self.textColor, isListItem: self.isListItem) { color in
+                    ChatMarkdownRenderer(
+                        snapshot: segment.markdown,
+                        context: .assistant,
+                        variant: self.markdownVariant,
+                        typography: segment.kind.markdownTypography,
+                        textColor: color,
+                        reveal: reveal)
+                        .chatMarkdownFileLinks()
+                }
             }
         }
     }

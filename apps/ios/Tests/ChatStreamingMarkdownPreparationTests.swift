@@ -1,8 +1,28 @@
+import SwiftUI
 import XCTest
 @testable import OpenClawChatUI
 
 @MainActor
 final class ChatStreamingMarkdownPreparationTests: XCTestCase {
+    func testReasoningStartsCollapsedOnlyForVisibleNonemptySegments() {
+        func height(_ text: String, visible: Bool = true) -> CGFloat {
+            let bubble = ChatStreamingAssistantBubble(
+                text: ChatStreamingAssistantText(sourceText: text, includesThinking: visible),
+                markdownVariant: .standard,
+                showsAssistantAvatar: false)
+            return UIHostingController(rootView: bubble)
+                .sizeThatFits(in: CGSize(width: 320, height: 2000)).height
+        }
+
+        let prose = "I’ll compare the dates."
+        let short = "<think>Dates</think>" + prose
+        let long = "<think>" + String(repeating: "Compare the two dates. ", count: 24) + "</think>" + prose
+        XCTAssertGreaterThan(height(short), height(prose))
+        XCTAssertEqual(height(short), height(long))
+        XCTAssertEqual(height(long, visible: false), height(prose))
+        XCTAssertEqual(height("<think> \n </think>" + prose), height(prose))
+    }
+
     func testRenderedPrefixesMatchFreshSnapshots() {
         let fixtures = [
             "# First\n\nStyled **prose** and `/one/src/file.swift`.\n\n## Next\n\nTail `/two/src/file.swift`.",
