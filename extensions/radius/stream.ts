@@ -87,7 +87,6 @@ async function* readEvents(body: ReadableStream<Uint8Array>, signal?: AbortSigna
   }
 }
 
-/** Radius speaks Pi's native message protocol, not an OpenAI-compatible API. */
 export function createRadiusStreamFn(): StreamFunction<string, RadiusStreamOptions> {
   return (model, context, options) => {
     const stream = createAssistantMessageEventStream();
@@ -108,8 +107,6 @@ export function createRadiusStreamFn(): StreamFunction<string, RadiusStreamOptio
         const output = number(rawUsage.output);
         const cacheRead = number(rawUsage.cacheRead);
         const cacheWrite = number(rawUsage.cacheWrite);
-        // An upstream context snapshot is the provider's own fact; otherwise Pi's usage splits
-        // the measured prompt into uncached input and cache reads and writes.
         const upstream = asOptionalRecord(rawUsage.contextUsage);
         const promptTokens = input + cacheRead + cacheWrite;
         const contextUsage: Usage["contextUsage"] =
@@ -284,7 +281,6 @@ export function createRadiusStreamFn(): StreamFunction<string, RadiusStreamOptio
           options: {
             temperature: options.temperature,
             maxTokens: options.maxTokens,
-            // Pi represents disabled reasoning by omitting the option.
             reasoning: options.reasoning === "off" ? undefined : options.reasoning,
             cacheRetention: options.cacheRetention,
             sessionId: options.sessionId,

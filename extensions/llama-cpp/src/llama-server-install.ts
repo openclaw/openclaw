@@ -17,6 +17,11 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { resolveLlamaCppDataDir } from "./defaults.js";
 import {
+  cleanupLlamaCppModelDownloads,
+  cleanupLlamaCppRuntimeDownloads,
+} from "./download-cleanup.js";
+import {
+  CUSTOM_LLAMA_SERVER_GUIDE,
   LLAMA_SERVER_BUILD,
   LLAMA_SERVER_COMMIT,
   LLAMA_SERVER_RELEASE,
@@ -71,8 +76,6 @@ async function extractVerifiedArchive(
     archivePath,
     destDir,
     kind: isTar ? "tar" : "zip",
-    // The installer owns destination cleanup, so keep extraction joined instead of racing
-    // fs-safe's internal transaction against a caller-side timeout.
     timeoutMs: 0,
     limits: {
       ...limits,
@@ -83,7 +86,6 @@ async function extractVerifiedArchive(
     onFiltered: "skip-entry",
   });
   const rootDir = path.join(destDir, asset.archiveRoot);
-  // Paths come from the private pinned asset manifest, not archive entries.
   for (const file of requiredFiles) {
     await assertRegularFile(path.join(rootDir, file), `file ${file}`);
   }
@@ -113,10 +115,8 @@ async function runExpand(command: string, args: string[], signal?: AbortSignal):
   });
 }
 
-const DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
+const DOWNLOAD_IDLE_TIMEOUT_MS = 5 * 60_000;
 const PROBE_TIMEOUT_MS = 15_000;
-// Version checks initialize backends and can trigger macOS security assessment.
-// Publication or a previous successful launch does not guarantee a warm runtime.
 const VERSION_TIMEOUT_MS = 120_000;
 
 export type LlamaDownloadProgress = (status: {
@@ -139,7 +139,6 @@ function compareVersion(left: string, right: string): number {
   return 0;
 }
 
-/** The verified build cannot run on this host; rerunning setup cannot change that. */
 export class UnsupportedLlamaServerHostError extends Error {
   override name = "UnsupportedLlamaServerHostError";
 }
@@ -152,18 +151,17 @@ function assertSupportedLinuxRuntime(asset: LlamaServerAsset): void {
   const glibc = typeof header?.glibcVersionRuntime === "string" ? header.glibcVersionRuntime : "";
   if (!glibc) {
     throw new UnsupportedLlamaServerHostError(
-      "The verified Ubuntu llama-server build requires glibc and cannot run on musl/Alpine. Install llama-server manually for this host and configure its absolute path.",
+      `The verified Ubuntu llama-server build requires glibc and cannot run on musl/Alpine. To use a compatible build, follow ${CUSTOM_LLAMA_SERVER_GUIDE}`,
     );
   }
   const minimum = asset.arch === "arm64" ? "2.38" : "2.34";
   if (compareVersion(glibc, minimum) < 0) {
     throw new UnsupportedLlamaServerHostError(
-      `The verified llama-server build requires glibc ${minimum}+ on Linux ${asset.arch}; this host has ${glibc}. Install a compatible llama-server manually and configure its absolute path.`,
+      `The verified llama-server build requires glibc ${minimum}+ on Linux ${asset.arch}; this host has ${glibc}. To use a compatible build, follow ${CUSTOM_LLAMA_SERVER_GUIDE}`,
     );
   }
 }
 
-// The verified macOS archives link Accelerate's ILP64 LAPACK interface, added in macOS 13.3.
 const MACOS_MINIMUM = "13.3";
 
 async function assertSupportedMacosRuntime(
@@ -177,7 +175,6 @@ async function assertSupportedMacosRuntime(
   const version = await runServerCommand("/usr/bin/sw_vers", ["-productVersion"], signal).catch(
     () => {
       signal?.throwIfAborted();
-      // An unreadable version leaves the post-extraction launch check as the guard.
       return "";
     },
   );
@@ -185,7 +182,7 @@ async function assertSupportedMacosRuntime(
     return;
   }
   throw new UnsupportedLlamaServerHostError(
-    `The verified llama-server ${LLAMA_SERVER_RELEASE} build requires macOS ${MACOS_MINIMUM}+; this Mac runs macOS ${version}. Build llama-server for this Mac and set models.providers.llama-cpp.localService.command to its absolute path, or use a remote model or embedding provider.`,
+    `The verified llama-server ${LLAMA_SERVER_RELEASE} build requires macOS ${MACOS_MINIMUM}+; this Mac runs macOS ${version}. Use a remote model or embedding provider, or configure a compatible build for this Mac: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
     cause === undefined ? undefined : { cause },
   );
 }
@@ -202,6 +199,33 @@ const VERIFIED_FILE_LIMIT = 16;
 
 function fileIdentity(stat: BigIntStats): string {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+export async function watchVerifiedLlamaFile(filePath: string, digest: string) {
+  const changed = new AbortController();
+  const invalidate = () => changed.abort();
+  const identity = fileIdentity(await fsp.stat(filePath, { bigint: true }));
+  try {
+    fs.watch(filePath, { persistent: false, signal: changed.signal }, (event) => {
+      if (event === "rename") {
+        invalidate();
+      } else {
+        void fsp.stat(filePath, { bigint: true }).then((stat) => {
+          if (fileIdentity(stat) !== identity) {
+            invalidate();
+          }
+        }, invalidate);
+      }
+    }).once("error", invalidate);
+    if ((await sha256File(filePath)) !== digest) {
+      throw new Error(`File changed during integrity verification: ${filePath}. Retry setup.`);
+    }
+    changed.signal.throwIfAborted();
+    return changed;
+  } catch (error) {
+    invalidate();
+    throw error;
+  }
 }
 
 function rememberVerifiedFile(filePath: string, stat: BigIntStats, sha256: string): void {
@@ -263,15 +287,18 @@ export async function downloadVerifiedFile(params: {
 }): Promise<void> {
   const partialPath = `${params.destination}.partial-${randomUUID()}`;
   await fsp.mkdir(path.dirname(params.destination), { recursive: true });
-  // Setup/doctor closure must not cold-load the SSRF barrel (DNS, proxy state,
-  // logging); defer it to actual download time per the closure guard contract.
+  await cleanupLlamaCppModelDownloads(
+    path.dirname(params.destination),
+    [path.basename(params.destination)],
+    params.signal,
+  );
   const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedOrigin } =
     await import("openclaw/plugin-sdk/ssrf-runtime");
   try {
-    const { response, release } = await fetchWithSsrFGuard({
+    const { response, release, refreshTimeout } = await fetchWithSsrFGuard({
       url: params.url,
       signal: params.signal,
-      timeoutMs: DOWNLOAD_TIMEOUT_MS,
+      timeoutMs: DOWNLOAD_IDLE_TIMEOUT_MS,
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.url),
       requireHttps: true,
       auditContext: "llama-cpp-download",
@@ -297,8 +324,8 @@ export async function downloadVerifiedFile(params: {
       let previousAt = Date.now();
       let rollingBytesPerSecond = 0;
       try {
-        // Unlock on every exit; the guard owns aborting an unfinished download.
         for await (const value of response.body.values({ preventCancel: true })) {
+          refreshTimeout?.();
           const chunk = Buffer.from(value);
           await handle.writeFile(chunk);
           hash.update(chunk);
@@ -330,8 +357,6 @@ export async function downloadVerifiedFile(params: {
         params.signal?.throwIfAborted();
         await fsp.rename(partialPath, params.destination);
         const published = await handle.stat({ bigint: true });
-        // Rename can change ctime. Retain the verified open file's publication identity so
-        // setup and cold chat preparation do not rescan a multi-GB download in this process.
         if (completed.size === published.size && completed.mtimeNs === published.mtimeNs) {
           rememberVerifiedFile(params.destination, published, actualSha256);
         }
@@ -406,8 +431,6 @@ async function validateCudaServer(
   signal?: AbortSignal,
 ): Promise<void> {
   if (asset.backend === "cuda") {
-    // --version succeeds even if a dynamically loaded CUDA backend fails. Device
-    // enumeration must prove CUDA is usable before this installation is published.
     const devices = await runServerCommand(command, ["--list-devices"], signal);
     if (!/^\s*CUDA\d+: .+\(\d+ MiB, \d+ MiB free\)$/mu.test(devices)) {
       throw new Error(
@@ -451,7 +474,7 @@ async function downloadLlamaServerArchive(
     options.signal?.throwIfAborted();
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(
-      `Cannot download verified llama.cpp runtime artifact ${archive.name} from ${new URL(url).hostname}. If this source is unreachable, check the Gateway host's network/proxy access to this source and its download redirects, then retry setup; or install a compatible llama-server manually and set models.providers.llama-cpp.localService.command to its absolute path. Detail: ${detail}`,
+      `Cannot download verified llama.cpp runtime artifact ${archive.name} from ${new URL(url).hostname}. If this source is unreachable, check the Gateway host's network/proxy access to this source and its download redirects, then retry setup. To use a compatible build without the download, follow ${CUSTOM_LLAMA_SERVER_GUIDE} (download error: ${detail})`,
       { cause: error },
     );
   }
@@ -480,7 +503,6 @@ async function installLlamaServer(
       .then((stat) => stat.isFile())
       .catch(() => false)
   ) {
-    // A build that validates is reused on any macOS, including one built for an older release.
     try {
       await validateInstalledServer(command, asset, options.signal);
     } catch (error) {
@@ -494,6 +516,7 @@ async function installLlamaServer(
   const archivePath = path.join(dataDir, `.download-${randomUUID()}-${asset.name}`);
   const extractDir = path.join(dataDir, `.extract-${randomUUID()}`);
   await fsp.mkdir(dataDir, { recursive: true });
+  await cleanupLlamaCppRuntimeDownloads(options.signal);
   try {
     await downloadLlamaServerArchive(asset, archivePath, options);
     const serverExtractDir = path.join(extractDir, "server");
@@ -672,8 +695,6 @@ export async function ensureLlamaServerInstalled(options: LlamaServerInstallOpti
   const asset = options.asset ?? selectLlamaServerAsset();
   const key = resolveManagedLlamaServerPaths(asset).command;
   const previous = installationPromises.get(key);
-  // Each caller owns its cancellation. Serialize attempts so a cancelled setup
-  // cannot poison another caller or race its archive cleanup/publication.
   const pending = Promise.resolve(previous)
     .catch(() => undefined)
     .then(() => installLlamaServer(asset, options))

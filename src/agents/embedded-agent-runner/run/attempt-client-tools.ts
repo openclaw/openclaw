@@ -8,6 +8,7 @@ import { toClientToolDefinitions, toToolDefinitions } from "../../agent-tool-def
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { isCodeModeExecTool } from "../../code-mode-control-tools.js";
 import { isCoreToolResultMediaTrustedName } from "../../embedded-agent-tool-media.js";
+import type { ModelProfileToolSearchDefaults } from "../../model-profile.types.js";
 import type { AgentTool } from "../../runtime/index.js";
 import {
   createToolDefinitionFromAgentTool,
@@ -20,7 +21,9 @@ import {
   isAgentToolReplaySafe,
 } from "../../tool-replay-safety.js";
 import { addClientToolsToToolCatalog } from "../../tool-search-catalog.js";
-import { resolveToolSearchConfig, type ToolSearchCatalogRef } from "../../tool-search.js";
+import { resolveToolSearchConfig } from "../../tool-search-config.js";
+import type { ToolSearchConfig } from "../../tool-search-protocol.js";
+import type { ToolSearchCatalogRef } from "../../tool-search.js";
 import { bindToolUsageIds } from "../../tool-usage-bindings.js";
 import { isToolUsageRecordingEnabled } from "../../tool-usage-recorder.js";
 import {
@@ -41,23 +44,20 @@ export function prepareEmbeddedAttemptClientTools(params: {
   codeModeControlsEnabledForRun: boolean;
   deferredDirectoryToolsCallable: boolean;
   effectiveTools: AgentTool[];
-  /** Applies the session tool pin each time the surface is built, including permission refreshes. */
   pinTools?: (tools: AgentTool[]) => AgentTool[];
-  /** Records an on-demand catalog tool the model just called by name as a session direct tool. */
-  onPromoteTool?: (tool: AgentTool) => void;
   replaySafetyOptions: Parameters<typeof isAgentToolReplaySafe>[1];
   sandboxSessionKey?: string;
   sessionAgentId: string;
   toolSearchCatalogRef?: ToolSearchCatalogRef;
+  toolSearchConfig: ToolSearchConfig;
+  toolSearchProfileDefaults?: Readonly<Partial<ModelProfileToolSearchDefaults>>;
   toolSearchRuntimeConfig: EmbeddedRunAttemptParams["config"];
   uncompactedEffectiveTools: AgentTool[];
   clientTools: EmbeddedRunAttemptParams["clientTools"];
   getToolAbortSignal?: () => AbortSignal;
 }) {
-  // Reserve synchronously so parallel client-tool batches preserve assistant source order.
   const clientToolCallSlots: EmbeddedAttemptClientToolCallSlot[] = [];
   const clientToolCallSlotsById = new Map<string, EmbeddedAttemptClientToolCallSlot>();
-  // Provider call ids repeat across assistant responses; slots are per issuing response.
   const clientToolCallSlotKey = (toolCallId: string) =>
     `${getAgentToolAssistantTurnId() ?? ""}\u0000${toolCallId}`;
   const reserveClientToolCallSlot = (toolCallId: string, toolName: string) => {
@@ -100,9 +100,8 @@ export function prepareEmbeddedAttemptClientTools(params: {
         },
       )
     : [];
-  const buildSurface = () => {
+  const buildSurface = (search: ToolSearchConfig) => {
     const effectiveTools = params.pinTools?.(params.effectiveTools) ?? params.effectiveTools;
-    // Raw names gate trusted local media passthrough; normalized aliases are insufficient.
     const builtinToolNames = new Set<string>();
     const trustedLocalMediaToolNames = new Set<string>();
     for (const tool of params.uncompactedEffectiveTools) {
@@ -129,14 +128,9 @@ export function prepareEmbeddedAttemptClientTools(params: {
       params.uncompactedEffectiveTools,
       params.replaySafetyOptions,
     );
-    // Only the marked Code Mode exec owns a resumable run; a plain shell exec of
-    // the same name must never be mistaken for one at tool completion. The marked
-    // controls exist only on the post-catalog `effectiveTools` surface.
     const codeModeExecToolNames = new Set(
       effectiveTools.filter((tool) => isCodeModeExecTool(tool)).map((tool) => tool.name),
     );
-    // Only a tool author can opt a tool into delivering its result as the source reply.
-    // Names are policy-normalized because completion and terminal hooks compare them so.
     const sourceReplyCapableToolNames = new Set(
       params.uncompactedEffectiveTools
         .filter((tool) => "canDeliverSourceReply" in tool && tool.canDeliverSourceReply === true)
@@ -159,8 +153,6 @@ export function prepareEmbeddedAttemptClientTools(params: {
         wrapToolWithAbortSignal(wrapToolDefinition(definition), params.getToolAbortSignal?.()),
       ),
     );
-    // Terminal observations are name-only, so ownership is valid only when one
-    // concrete OpenClaw or client tool owns the normalized name.
     const sideEffectToolOwners = collectSideEffectToolOwners(
       [...params.uncompactedEffectiveTools, ...clientToolDefs],
       {
@@ -170,7 +162,6 @@ export function prepareEmbeddedAttemptClientTools(params: {
           ),
       },
     );
-    const search = resolveToolSearchConfig(params.toolSearchRuntimeConfig);
     const clientToolSearch = addClientToolsToToolCatalog({
       tools: clientToolDefs,
       enabled:
@@ -196,7 +187,9 @@ export function prepareEmbeddedAttemptClientTools(params: {
     const allCustomTools = [...customTools, ...clientToolDefs];
     const toolUsageIdsByName = isToolUsageRecordingEnabled(params.attempt)
       ? bindToolUsageIds(
-          params.deferredDirectoryToolsCallable ? params.uncompactedEffectiveTools : effectiveTools,
+          params.toolSearchCatalogRef?.current || params.deferredDirectoryToolsCallable
+            ? params.uncompactedEffectiveTools
+            : effectiveTools,
           clientToolDefs.map((tool) => tool.name),
         )
       : undefined;
@@ -217,11 +210,13 @@ export function prepareEmbeddedAttemptClientTools(params: {
       trustedLocalMediaToolNames,
     };
   };
-  const current = buildSurface();
+  const current = buildSurface(params.toolSearchConfig);
   return {
     ...current,
     refreshTools: () => {
-      const next = buildSurface();
+      const next = buildSurface(
+        resolveToolSearchConfig(params.toolSearchRuntimeConfig, params.toolSearchProfileDefaults),
+      );
       const replaceItems = <T>(target: T[], source: T[]) =>
         target.splice(0, target.length, ...source);
       replaceItems(current.allCustomTools, next.allCustomTools);

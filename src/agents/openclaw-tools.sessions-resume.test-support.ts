@@ -53,7 +53,6 @@ export function registerSessionsSendResumeTests({
   it.each([
     ["explicit resume", { mode: "resume" }, true],
     ["newer completed sibling", {}, true],
-    ["automatic resume with reply options", { timeoutSeconds: 30, watch: true }, true],
     ["explicit separate followup", { mode: "followup" }, false],
     ["unrelated caller", {}, false],
     ["completion unspecified", {}, false],
@@ -130,15 +129,16 @@ export function registerSessionsSendResumeTests({
               completion: "task",
             }
           : {
-              status: "no_reply",
-              message: expect.any(String),
+              status: "accepted",
+              targetDisposition: "queued",
+              delivery: { status: "skipped" },
             }),
       });
       expect(Value.Check(tool.outputSchema!, result.details)).toBe(true);
       const callsFor = (method: string) =>
         callGatewayMock.mock.calls.filter(([request]) => request.method === method);
       expect(callsFor("agent")).toHaveLength(1);
-      expect(callsFor("agent.wait")).toHaveLength(resumes ? 0 : 1);
+      expect(callsFor("agent.wait")).toHaveLength(0);
       const request = callsFor("agent")[0]?.[0];
       expect({
         resume: readInProcessSubagentResume(request),

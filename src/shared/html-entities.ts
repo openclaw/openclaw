@@ -12,14 +12,11 @@ function isUnicodeScalar(codePoint: number): boolean {
   );
 }
 
-/** Decodes semicolon-terminated HTML5 named and numeric entities exactly once. */
 export function decodeHtmlEntities(html: string): string {
   if (!html.includes("&")) {
     return html;
   }
 
-  // Decode only references present in the original input so decoded ampersands cannot trigger a
-  // second pass. Keep OpenClaw's direct numeric scalar mapping and legacy mixed-case XML names.
   return html.replace(
     HTML_ENTITY_RE,
     (entity, hex: string | undefined, decimal: string | undefined, name: string | undefined) => {

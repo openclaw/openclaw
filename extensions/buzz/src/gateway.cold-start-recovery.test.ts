@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { finalizeEvent, getPublicKey, matchFilter, type Event, type Filter } from "nostr-tools";
 import type { ChannelGatewayContextV2 } from "openclaw/plugin-sdk/channel-contract";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   createPluginStateKeyedStoreForTests,
@@ -98,7 +99,6 @@ vi.mock("./inbound.js", () => ({
   handleBuzzInbound: inboundMocks.handleBuzzInbound,
 }));
 
-// Reconnect scenarios wait on produced state; do not spend wall-clock time on backoff.
 vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/runtime-env")>()),
   computeBackoff: () => 0,
@@ -123,7 +123,6 @@ const BOT_PUBLIC_KEY = getPublicKey(Uint8Array.from(Buffer.from(PRIVATE_KEY, "he
 const SENDER_PUBLIC_KEY = getPublicKey(SENDER_SECRET);
 const RELAY_PUBLIC_KEY = "f".repeat(64);
 const LOOKBACK_SECONDS = 24 * 60 * 60;
-// Worker-backed replay expiry uses the real clock; keep the scenario epoch aligned.
 const START_SECONDS = Math.floor(Date.now() / 1_000);
 
 let tempDir: string | undefined;
@@ -204,6 +203,7 @@ function startGatewayProcess(channelIds: string[] = [CHANNEL_ID]): {
   const account = resolveBuzzAccount({ cfg });
   const abort = new AbortController();
   const ctx = {
+    channelRuntime: createPluginRuntimeMock().channel,
     scheduler: createTestPluginServiceScheduler(),
     cfg,
     accountId: account.accountId,
@@ -219,7 +219,6 @@ function startGatewayProcess(channelIds: string[] = [CHANNEL_ID]): {
 
 async function waitForSettled(predicate: () => boolean | Promise<boolean>): Promise<void> {
   for (;;) {
-    // Capture before reading: subscription/inbound publication can happen during an async read.
     const changed = stateChanged.promise;
     if (await predicate()) {
       return;

@@ -35,7 +35,6 @@ suite.define(() => {
       await suite.withPage({ timezoneId, locale: "en-US" }, async ({ page }) => {
         const since = Date.parse(start);
         const hour = 3_600_000;
-        // On Lord Howe the cutoff falls just after the offset change, but the first bin starts before it.
         await page.clock.setFixedTime(new Date(since + 24 * hour + 45 * 60_000));
         const list = chatSessionListResponse([
           {
@@ -136,7 +135,7 @@ suite.define(() => {
           const unavailable = await recap(keys.unavailable).textContent();
           expect(unavailable).toContain("Couldn’t refresh the recap. Try again.");
           expect(unavailable).not.toContain("Recap unavailable");
-          expect(await recap(keys.initial).locator(".skeleton").count()).toBe(2);
+          await recap(keys.initial).getByText("Updating recap…", { exact: true }).waitFor();
           expect(await gateway.getRequests("chat.history")).toEqual([]);
           await gateway.emitGatewayEvent(
             CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,

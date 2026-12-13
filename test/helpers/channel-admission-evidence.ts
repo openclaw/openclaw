@@ -26,7 +26,6 @@ export function createTestChannelIngressOwner(params: {
   };
 }
 
-/** Build test evidence through the same host-owned binding path used by channel resolvers. */
 export function createChannelParticipantAdmissionEvidence(params: {
   audit: ChannelAdmissionAudit;
   channelId: string;
@@ -37,7 +36,6 @@ export function createChannelParticipantAdmissionEvidence(params: {
   return bindTestChannelParticipantAdmissionEvidence({ ...params, context: {} });
 }
 
-/** Bind test evidence through an exact resolver result at the host-owned boundary. */
 export function bindTestChannelParticipantAdmissionEvidence(params: {
   audit: ChannelAdmissionAudit;
   context: object;
@@ -72,25 +70,10 @@ export function bindTestChannelParticipantAdmissionEvidence(params: {
       },
     },
   });
-  const contextParams = {
-    channel: params.channelId,
-    accountId: params.accountId,
-    sender: { id: params.participantId },
-    conversation: { kind: "direct", id: "test-conversation" },
-    route: {
-      agentId: "main",
-      routeSessionKey: "agent:main:test:dm:test-conversation",
-    },
-    reply: {},
-    message: {},
-  };
-  const preparation = prepareHostChannelContextAdmissionEvidence({
+  const { preparation } = prepareHostChannelContextAdmissionEvidence({
     owner,
     channelId: params.channelId,
-    accountId: params.accountId,
     ingress,
-    rawPrincipalRef: params.participantId,
-    contextParams,
   });
   bindHostChannelContextAdmissionEvidence({ context: params.context, preparation });
   return readChannelContextAdmissionEvidence(params.context);

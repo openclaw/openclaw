@@ -16,7 +16,8 @@ when a new version can restart each process. Part of the [Updating](/install/upd
 Long-running packaged headless nodes update automatically by default. This
 includes foreground `openclaw node run` and installed node services. After its
 first authenticated connection, the node checks for a newer release and repeats
-the check hourly. It prepares a separate copy of its program
+the check hourly. Each later reconnect to the Gateway starts the next check
+early, unless a check is already running. It prepares a separate copy of its program
 files and dependencies, and activates it only when the node is idle. The global
 CLI package and any Gateway using that package are not replaced by a node update.
 
@@ -36,6 +37,9 @@ The replacement process reconnects with the same identity, pairing, settings,
 and launch options. The separate runtime changes program files, not the node's
 state directory. Activation requires the candidate to reconnect successfully;
 if startup fails, the launcher falls back to the previous runtime.
+When a node starts, it keeps its own runtime, the selected runtime, one earlier
+version for rollback, and any newer staged runtime under
+`node-runtime/releases`, and removes older runtimes.
 
 With Node.js on macOS and Linux, packages that advertise `byte-pipe-v1` use a private,
 length-prefixed JSON stream between the launcher and node. This channel carries

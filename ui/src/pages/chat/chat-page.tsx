@@ -15,7 +15,6 @@ type ChatPageElement = ChatPageHost & {
 defineSolidBridge<ChatPageProps>(
   "openclaw-chat-page",
   (props, host) => {
-    // The fallback application is lifetime-stable; page state follows replacement props.context.
     const application = host.context ?? useApplication();
     const state = createChatPageState(host, props, application);
     Object.defineProperty(host, "sessionSplitAvailable", {
@@ -25,10 +24,8 @@ defineSolidBridge<ChatPageProps>(
     onSettled(() => registerSessionSplitHost(host, state.sessionSplitAvailable));
     return (
       <ChatPageBody
-        context={application}
         snapshot={state.snapshot()}
         indicator={props.data?.creation?.admitted === false ? null : state.sessionDrop.indicator()}
-        containerRef={state.sessionDrop.containerRef}
       />
     );
   },

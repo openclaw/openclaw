@@ -233,6 +233,12 @@ Register each capability inside `register(api)` alongside your existing
     Shared browser-meeting adapters capture remote playback separately from
     native virtual-microphone injection for that purpose.
 
+    Set `bridge.announcesResponseStart: false` when a response-based provider
+    never sends `response.created`, such as Google Live. The Gateway relay then
+    lets the first output or tool call after a finished response start the next
+    one, even without participant input in between. Output of a cancelled
+    response stays suppressed until the provider reports its end.
+
     Set `bridge.pacesInputAudio: true` when the provider buffers incoming PCM
     at its sample rate and supplies silence between microphone writes. This
     prevents transports such as Discord from appending an extra silence burst

@@ -3,7 +3,6 @@ import { HUMAN_MENTION_CLIPBOARD_TYPE, readHumanMentions } from "./human-mention
 
 export type HumanMentionTransfer = { text: string; mentions: readonly HumanMention[] };
 
-/** Untrusted transfer metadata; plain @Name text alone never creates a recipient. */
 export function parseHumanMentionTransfer(
   text: string,
   raw: string,
@@ -22,7 +21,6 @@ export function parseHumanMentionTransfer(
 export function readHumanMentionClipboard(
   data: DataTransfer | null,
 ): HumanMentionTransfer | undefined {
-  // Files belong to the attachment owner; read no text for them.
   return data && !data.files.length
     ? parseHumanMentionTransfer(
         data.getData("text/plain"),
@@ -31,11 +29,9 @@ export function readHumanMentionClipboard(
     : undefined;
 }
 
-// The protocol requires a boundary around "@Name".
 export const MENTION_BEFORE = /[\p{L}\p{N}\p{M}_@.%+-]$/u;
 export const MENTION_AFTER = /^[\p{L}\p{N}\p{M}_-]/u;
 
-/** Reserve protocol boundaries for incoming chips, not just existing chips. */
 export function prepareHumanMentionPaste(
   value: string,
   start: number,

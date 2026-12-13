@@ -26,7 +26,6 @@ it("does not repeat accounting over the full history when its bounded tail has n
     });
     expect(estimate?.contextTokens).toBeGreaterThan(600);
     expect(estimate?.contextTokens).toBeLessThan(10_000);
-    // Missing usage falls through to bounded model context, never a second history-sized read.
     expect(accounting).toHaveBeenCalledTimes(1);
   } finally {
     accounting.mockRestore();

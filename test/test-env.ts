@@ -351,7 +351,7 @@ function restoreClaudeConfigFromBackupIfNeeded(tempHome: string): void {
   copyFileIfExists(path.join(backupsDir, latestBackup), targetPath);
 }
 
-function sanitizeLiveConfig(raw: string): string {
+async function sanitizeLiveConfig(raw: string): Promise<string> {
   const JSON5 = requireFromHere("json5") as typeof import("json5");
   try {
     const parsed: {
@@ -399,7 +399,17 @@ function sanitizeLiveConfig(raw: string): string {
     }
 
     const { applyLegacyDoctorMigrations } = loadLegacyConfigCompatApi();
-    const migrated = applyLegacyDoctorMigrations(parsed, { sourceConfigBeforeMigrations: parsed });
+    // Test setup must not load plugin discovery into every hermetic worker.
+    const { readPluginDoctorContracts } =
+      await import("../src/plugins/doctor-contract-registry.js");
+    const migrated = applyLegacyDoctorMigrations(parsed, {
+      sourceConfigBeforeMigrations: parsed,
+      pluginCompatibility: await readPluginDoctorContracts({
+        config: parsed,
+        env: process.env,
+        surface: "configRepair",
+      }),
+    });
     if (!migrated.next) {
       return `${JSON.stringify(parsed, null, 2)}\n`;
     }
@@ -432,11 +442,11 @@ function copyLiveAuthProfiles(realStateDir: string, tempStateDir: string): void 
   );
 }
 
-function stageLiveTestState(params: {
+async function stageLiveTestState(params: {
   env: NodeJS.ProcessEnv;
   realHome: string;
   tempHome: string;
-}): void {
+}): Promise<void> {
   const realOpenClawHome =
     resolveEffectiveHomeDir(params.env, () => params.realHome) ?? params.realHome;
   const rawStateDir = params.env.OPENCLAW_STATE_DIR?.trim();
@@ -464,7 +474,7 @@ function stageLiveTestState(params: {
     const rawConfig = fs.readFileSync(realConfigPath, "utf8");
     fs.writeFileSync(
       path.join(tempStateDir, "openclaw.json"),
-      sanitizeLiveConfig(rawConfig),
+      await sanitizeLiveConfig(rawConfig),
       "utf8",
     );
   }
@@ -490,10 +500,10 @@ function stageLiveTestState(params: {
   restoreClaudeConfigFromBackupIfNeeded(params.tempHome);
 }
 
-export function installTestEnv(options?: InstallTestEnvOptions): {
+export async function installTestEnv(options?: InstallTestEnvOptions): Promise<{
   cleanup: () => void;
   tempHome: string;
-} {
+}> {
   const {
     hermetic,
     live,
@@ -556,7 +566,7 @@ export function installTestEnv(options?: InstallTestEnvOptions): {
         path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "extensions"),
       );
     } else if (live) {
-      stageLiveTestState({ env: liveEnvSnapshot, realHome, tempHome });
+      await stageLiveTestState({ env: liveEnvSnapshot, realHome, tempHome });
     }
 
     return {
@@ -574,9 +584,9 @@ export function installTestEnv(options?: InstallTestEnvOptions): {
   }
 }
 
-export function withIsolatedTestHome(options?: InstallTestEnvOptions): {
+export async function withIsolatedTestHome(options?: InstallTestEnvOptions): Promise<{
   cleanup: () => void;
   tempHome: string;
-} {
+}> {
   return installTestEnv(options);
 }

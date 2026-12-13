@@ -1,5 +1,3 @@
-// Plugin management mutation tests cover consent, publication, and cleanup outcomes.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -59,7 +57,6 @@ async function callHandler(
     ...authority,
     params,
     req: {} as never,
-    // Local RPCs carry both admitted administrator authority and host-attested ingress.
     client: (localClient
       ? {
           connect: { role: "operator", scopes: ["operator.admin"] },
@@ -369,17 +366,19 @@ describe("plugin management Gateway mutation handlers", () => {
     },
   );
 
-  it.each(["precommit", "persisted", "persisted-after-publication"] as const)(
+  it.each(["precommit", "persisted", "drain", "persisted-after-publication"] as const)(
     "reports persistence independently of runtime (%s)",
     async (stage) => {
+      const timedOut = stage === "drain" || stage === "persisted-after-publication";
       const runtimeFailure = new PluginRuntimeApplicationError(
         "candidate activation failed",
         {
           ...activation,
           operationId: "failed-activation",
+          phase: timedOut ? "drain" : "activate",
           generation: 2,
         },
-        { cause: new Error("plugin startup failure") },
+        { cause: new Error("plugin startup failure"), retryAfterDrain: timedOut },
       );
       const original = stage === "precommit" ? new Error("config write rejected") : runtimeFailure;
       managementMocks.install.mockImplementation(async (options) => {
@@ -392,6 +391,12 @@ describe("plugin management Gateway mutation handlers", () => {
       });
       const result = await callHandler("plugins.install", official());
       const persisted = stage !== "precommit";
+      expect(result.error?.details).toEqual(
+        stage === "drain"
+          ? expect.objectContaining({ retryActivation: true })
+          : expect.not.objectContaining({ retryActivation: true }),
+      );
+      expect(result.error?.retryable).not.toBe(true);
       expectFailure(result, {
         code: "UNAVAILABLE",
         message: persisted ? expect.stringContaining(original.message) : original.message,

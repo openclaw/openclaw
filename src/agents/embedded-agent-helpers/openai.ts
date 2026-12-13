@@ -3,7 +3,6 @@ import {
   normalizeOpenAIResponsesFunctionCallId,
   shouldNormalizeOpenAIResponsesToolCallId,
 } from "../../../packages/ai/src/transports/openai-responses-tool-call-id-shape.js";
-import { replaceCompactionReplayOwnerContent } from "../../../packages/ai/src/transports/provider-compaction-checkpoint.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { rewriteToolResultIds } from "../tool-call-id.js";
 
@@ -12,7 +11,7 @@ type OpenAIToolCallBlock = {
   id?: unknown;
 };
 
-export function hasOpenAIReasoningSignature(value: unknown): boolean {
+function hasOpenAIReasoningSignature(value: unknown): boolean {
   if (!value) {
     return false;
   }
@@ -60,14 +59,7 @@ function rewriteReplayMessages(
   return changed ? result : messages;
 }
 
-/**
- * OpenAI Responses rejects replayed `function_call.call_id`,
- * `function_call.id`, and matching `function_call_output.call_id` values
- * that exceed its 64-char `call_*` / `fc_*` shape. pi-ai skips its own
- * normalizer for same-model replay, then splits persisted `call_id|fc_id`
- * pairs directly into the provider payload, so OpenClaw must normalize here.
- */
-export function createOpenAIResponsesReplayIdResolver(): (id: string) => string {
+function createOpenAIResponsesReplayIdResolver(): (id: string) => string {
   const rewrittenByOriginalId = new Map<string, string>();
   const resolveId = (id: string): string => {
     const rewritten = rewrittenByOriginalId.get(id);
@@ -117,7 +109,7 @@ export function normalizeOpenAIResponsesToolCallIds(messages: AgentMessage[]): A
           id: nextId,
         } as typeof block;
       });
-      return changed ? replaceCompactionReplayOwnerContent(assistantMsg, content) : assistantMsg;
+      return changed ? { ...assistantMsg, content } : assistantMsg;
     }
 
     if (role === "toolResult") {
@@ -130,9 +122,6 @@ export function normalizeOpenAIResponsesToolCallIds(messages: AgentMessage[]): A
   });
 }
 
-/**
- * Used when dropping the paired msg_* id so phase metadata can be preserved independently.
- */
 function extractTextSignaturePhase(signature: string): "commentary" | "final_answer" | undefined {
   if (!signature.startsWith("{")) {
     return undefined;
@@ -142,17 +131,11 @@ function extractTextSignaturePhase(signature: string): "commentary" | "final_ans
     if (parsed.v === 1 && (parsed.phase === "commentary" || parsed.phase === "final_answer")) {
       return parsed.phase;
     }
-  } catch {
-    // Not a structured signature; nothing to preserve.
-  }
+  } catch {}
   return undefined;
 }
 
-/**
- * Drops reasoning from before a model route switch and clears paired message ids.
- * The transport owns orphan detection after preparing the actual replay payload.
- */
-export function dropStaleOpenAIReasoningWithAdapter<T, B>(
+function dropStaleOpenAIReasoningWithAdapter<T, B>(
   messages: T[],
   dropBefore: number | undefined,
   adapter: {
@@ -241,8 +224,6 @@ export function dropStaleOpenAIReasoning(
         : rest;
     },
     replace: (message, content) =>
-      message.role === "assistant"
-        ? replaceCompactionReplayOwnerContent(message, content)
-        : message,
+      message.role === "assistant" ? { ...message, content } : message,
   });
 }

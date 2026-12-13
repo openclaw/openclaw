@@ -171,7 +171,6 @@ suite.define(() => {
               throw new Error("The peer's profile must still be unresolved");
             }
           });
-          // Flush the peer's native pending publication before reloading another route.
           await peer.evaluate(() => window.dispatchEvent(new Event("pagehide")));
           const saveScroll = (offset: number) =>
             page.evaluate(async (scrollTop) => {
@@ -192,9 +191,12 @@ suite.define(() => {
             await gateway.resolveDeferred("connect");
             await page
               .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
+              .locator(
+                ".sidebar-session-pagination:not(.sidebar-session-pagination--catalog) button",
+              )
+              .first()
               .waitFor();
             const inputOffset = 1400;
-            // A changed scroll position can legitimately dedupe the same top-window receipt.
             expect(await saveScroll(inputOffset)).toBe(inputOffset);
             await page.reload();
             await gateway.waitForRequest("connect");

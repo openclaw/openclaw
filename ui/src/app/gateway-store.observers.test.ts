@@ -4,7 +4,7 @@ import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { buildBrowserGatewayConnectPlan } from "../api/gateway-connect-plan.ts";
-import { loadCommandPaletteCatalogItems } from "../components/command-palette-catalog-search.ts";
+import { commandPaletteCatalogReads } from "../components/command-palette-catalog-search.ts";
 import { t } from "../i18n/index.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
 import { isGatewayConnectionAttemptPending } from "../lib/gateway-status.ts";
@@ -119,7 +119,6 @@ describe("createApplicationGateway connection ownership", () => {
       const catalog = { models: [{ id: "current", provider: "fixture", name: "Current" }] };
       ({ gateway, current } = createStore({ getModelCatalogTarget: () => scope }));
       gateway.start();
-      // Authentication is unrelated to whether this peer negotiated catalog publication.
       vi.stubGlobal("crypto", undefined);
       const plan = await buildBrowserGatewayConnectPlan({
         opts: current().testOptions,
@@ -630,7 +629,6 @@ describe("createApplicationGateway connection ownership", () => {
           }
         });
       }
-      // The protocol drops the gapped frame and owns socket reconnection.
       stale.testOptions.onGap?.({ expected: 2, received: 5 });
       expect(clients).toHaveLength(observer ? 2 : 1);
       if (observer) {
@@ -777,12 +775,12 @@ describe("createApplicationGateway connection ownership", () => {
         : { models: [] },
     );
     const load = () =>
-      loadCommandPaletteCatalogItems({
+      commandPaletteCatalogReads({
         client,
         agentId: "main",
         agents: async () => null,
         methodAvailable: (method) => method === "cron.list",
-      });
+      }).automations();
     const count = () =>
       current().request.mock.calls.filter(([method]) => method === "cron.list").length;
     const [first, shared] = await Promise.all([load(), load()]);

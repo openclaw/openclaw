@@ -147,7 +147,6 @@ it("authorizes exact rows independently of bulk validation and fences corrupt su
       database.db.exec(`UPDATE session_nodes SET entry_json = entry_json || ' '
         WHERE session_key != 'agent:main:clean'; UPDATE session_nodes SET entry_valid = 1`);
       markCanonicalSessionValidationPending(database, dirtyKeys);
-      // Reopening creates an unadmitted reader, as after startup or idle reader retirement.
       await closeOpenClawAgentDatabaseByPathAsync(database.path);
       sessionChanges.emitBatch(
         dirtyKeys.map((sessionKey) => ({

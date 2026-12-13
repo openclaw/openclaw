@@ -30,6 +30,7 @@ import {
 } from "../infra/sqlite-snapshot-source.js";
 import type { DatabaseFileIdentity } from "../infra/sqlite-worker-identity.js";
 import { isUpdateRunAdmissionReadCommand } from "../infra/update-run-admission.types.js";
+import { prepareStateReadAdmission } from "./artifact-preserving-state-reads.js";
 import {
   borrowOpenClawStateDatabaseForAsyncRead,
   retainOpenClawStateDatabaseForIndependentRead,
@@ -69,10 +70,6 @@ export function isStateReadReply<Type extends OpenClawStateReadCommand["type"]>(
   return reply.ok && reply.type === type;
 }
 
-/**
- * Reads repeat far more often than this owner commits, and each backup copies the whole
- * file. A retained owner of a replaced path keeps its own bytes, so it never shares them.
- */
 async function prepareOwnedStateReadImage(
   database: DatabaseSync,
   pathname: string,
@@ -123,13 +120,11 @@ type Selection = {
   mapError: OpenClawStateReadOptions["mapError"];
 };
 
-/** Adopts the producer's command and joins the query and cleanup before releasing its snapshot. */
 export function startOpenClawStateReadOperation(
   command: OpenClawStateReadCommand,
   selection: Selection,
 ): OpenClawStateReadCompletion {
-  const { pathname, snapshot, scopes, context, preserveArtifacts, controller, signal, receipt } =
-    selection;
+  const { pathname, snapshot, scopes, context, controller, signal, receipt } = selection;
   type ReadTransport = ReturnType<
     ReturnType<typeof captureOpenClawStateReadSource>["createTransport"]
   >;
@@ -220,12 +215,10 @@ export function startOpenClawStateReadOperation(
   const resource: ReadResource = {
     async close() {
       controller.abort(new Error("Shared-state read admission closed"));
-      // Pending preparation must stop, but a published snapshot still belongs to its reader.
       if (!prepared) {
         preparationClose ??= preparation?.startClose();
       }
       await closeTransport();
-      // The public result reports query failures; shutdown still joins native cleanup.
       await producer.catch(() => undefined);
       await cleanup();
     },
@@ -306,6 +299,16 @@ export function startOpenClawStateReadOperation(
     if (command.type === "admit") {
       return query(selectedTransport);
     }
+    const metadataRead =
+      command.type === "plugins.metadata.read" ||
+      command.type === "config.health.read" ||
+      isUpdateRunAdmissionReadCommand(command);
+    const privateMetadata =
+      metadataRead &&
+      !isStatePostgres() &&
+      stateAccess?.role === "agent-embedded" &&
+      !stateAccess.processNamespace;
+    const preserveArtifacts = selection.preserveArtifacts || privateMetadata;
     const native =
       !snapshot && preserveArtifacts
         ? borrowOpenClawStateDatabaseForAsyncRead(pathname, "cached-read", stateAccess)
@@ -323,19 +326,25 @@ export function startOpenClawStateReadOperation(
         pathname,
         context.admission.identity.key,
       );
-    if (!snapshot && !borrowed && !(await statIfExists(pathname))) {
-      authority.assertCurrent();
-      return undefined;
+    if (!snapshot && !borrowed) {
+      const admitExisting = prepareStateReadAdmission(pathname, signal, async () => {
+        if (await statIfExists(pathname)) {
+          return true;
+        }
+        authority.assertCurrent();
+        return false;
+      });
+      if (!(await admitExisting())) {
+        return undefined;
+      }
     }
     if (!snapshot && !independentWarmSource) {
-      // The live Gateway reads its own plugin ledger through the shared-state worker.
-      // External and sealed readers still need the isolated startup inspection.
       const ownedPluginRead = context.liveStateReads && stateAccess?.role === "gateway";
       const currentMetadata =
         !isStatePostgres() &&
-        ((command.type === "plugins.metadata.read" && !ownedPluginRead) ||
-          command.type === "config.health.read" ||
-          isUpdateRunAdmissionReadCommand(command)) &&
+        metadataRead &&
+        !privateMetadata &&
+        !(command.type === "plugins.metadata.read" && ownedPluginRead) &&
         !context.existingSchemaPath &&
         !context.maintenanceScope &&
         !getStateDatabaseSchemaLease(pathname) &&
@@ -351,9 +360,6 @@ export function startOpenClawStateReadOperation(
         await selectedTransport.startValidateFresh(context, authority);
       }
       if (currentMetadata) {
-        // Metadata reads pin the admitted source in a child before copying a warm
-        // writer's unrelated state. Replaced paths and retained/private snapshots
-        // keep their original recovery owner; the native borrow lasts through close.
         authority.assertCurrent();
         const inspected = await runSqliteReadOnlyOperation(
           pathname,
@@ -411,6 +417,7 @@ export function startOpenClawStateReadOperation(
           expectedSourceIdentity: sourceIdentity,
           reuse: true,
           allowLiveOwner:
+            !privateMetadata &&
             selection.snapshotPreparation === "awaited" &&
             command.type === "plugins.metadata.read" &&
             context.maintenanceScope?.ownsSchemaMaintenance !== true &&

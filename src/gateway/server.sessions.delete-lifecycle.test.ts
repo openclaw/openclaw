@@ -11,14 +11,17 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
 import { seedCanonicalAcpSessionMeta } from "../acp/runtime/session-meta-fixture.test-support.js";
 import { readAcpSessionEntry } from "../acp/runtime/session-meta.js";
+import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntry,
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
+import * as archiveWorker from "../config/sessions/session-accessor.sqlite-archive.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { acquireSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
@@ -153,6 +156,50 @@ function lifecycleHold<T>(result: T) {
     },
   };
 }
+
+test("sessions.delete recovers a pending default-store archive with a custom configured store", async ({
+  signal,
+}) => {
+  const { dir } = await createSessionStoreDir();
+  const configured = path.join(dir, "agents", "{agentId}", "sessions", "sessions.json");
+  testState.sessionStorePath = configured;
+  await writeSessionStore({
+    storePath: configured.replace("{agentId}", "main"),
+    entries: { "agent:main:other": sessionStoreEntry("other") },
+  });
+  const key = "agent:main:retry";
+  const sessionId = "retry-export";
+  const storePath = resolveDefaultSessionStorePath("main");
+  await replaceSessionEntry({ storePath, sessionKey: key }, sessionStoreEntry(sessionId));
+  const event = { type: "session", id: sessionId, content: "retain these bytes" };
+  await replaceTranscriptEvents({ storePath, sessionKey: key, sessionId }, [event]);
+
+  const { ws } = await openClient();
+  try {
+    const materialize = archiveWorker.materializeSessionStateDeletePlans;
+    let archivePath = "";
+    using collision = vi.spyOn(archiveWorker, "materializeSessionStateDeletePlans");
+    collision.mockImplementationOnce(async (...args) => {
+      const plans = await materialize(...args);
+      archivePath = path.join(path.dirname(storePath), plans[0]!.archive!.archiveName);
+      await fs.writeFile(archivePath, "occupied", { flag: "wx" });
+      return plans;
+    });
+    const first = await rpcReq(
+      ws,
+      "sessions.delete",
+      { key, expectedSessionId: sessionId },
+      signal,
+    );
+    expect(first.error?.message).toContain("transcript archive file export(s) remain pending");
+    await fs.unlink(archivePath);
+    const retry = await rpcReq(ws, "sessions.delete", { key, expectedSessionId: null }, signal);
+    expect(retry).toMatchObject({ ok: true, payload: { deleted: false, archived: [archivePath] } });
+    expect(readSessionArchiveText(archivePath)).toBe(`${JSON.stringify(event)}\n`);
+  } finally {
+    ws.close();
+  }
+});
 
 test("sessions.delete protects the sole explicit agent's global session before cleanup", async () => {
   testState.agentsConfig = { ownership: "explicit", entries: { ops: {} } };
@@ -474,7 +521,6 @@ test("sessions.delete serializes a patch behind asynchronous runtime cleanup", a
   let patchSettled = false;
   const patchPreflight = createDeferred();
   const prepareTargets = patchPreparation.prepareSessionPatchTargets;
-  // Placement reads also run during fixture initialization, before patch captures its target.
   const preflight = vi
     .spyOn(patchPreparation, "prepareSessionPatchTargets")
     .mockImplementation((input) => {
@@ -656,7 +702,6 @@ test("sessions.delete closes child ACP runtimes spawned from the deleted parent"
   }
   await expectSessionDeleteSucceeds({ key: "acp-parent" });
 
-  // Both runtimes must close, otherwise the child's ACP process is orphaned (#68916).
   const closedKeys = (
     acpManagerMocks.closeSession.mock.calls as unknown as Array<[{ sessionKey?: string }]>
   ).map((call) => call[0]?.sessionKey);
@@ -723,7 +768,6 @@ test("sessions.delete returns unavailable when active run does not stop", async 
       ),
       signal,
     );
-    // The short mutation releases before draining; its admission closure stays held.
     expect(readSessionControllerAdmissionError({ target })).toMatchObject({
       code: "OPENCLAW_DIRECT_ABORT",
     });

@@ -1,4 +1,3 @@
-// Doctor-only import for the retired device-auth JSON store.
 import fs from "node:fs";
 import path from "node:path";
 import { root } from "@openclaw/fs-safe";
@@ -45,7 +44,6 @@ function sourceCandidates(stateDir: string, source: LegacyDeviceAuthSource): str
   return [sourcePath, `${sourcePath}.doctor-importing`, `${sourcePath}.native-importing`];
 }
 
-/** Detect the retired device-auth store only when an explicit Doctor flow opts in. */
 export function detectLegacyDeviceAuth(params: {
   stateDir: string;
   doctorOnlyStateMigrations?: boolean;
@@ -92,8 +90,6 @@ function parseStore(value: unknown) {
       },
     ];
   });
-  // JSON object order is the legacy contract; later aliases of the same
-  // normalized role replace earlier entries before SQLite conflict handling.
   return {
     deviceId: value.deviceId,
     entries: [...new Map(entries.map((entry) => [entry.role, entry])).values()],
@@ -147,7 +143,6 @@ async function readLegacyDeviceAuthSource(stateDir: string, source: LegacyDevice
   return { snapshot, store: parseStore(parsed) };
 }
 
-/** Preparation shares the importer parser and never reopens a consumed JSON input. */
 export async function prepareLegacyDeviceAuth(params: {
   stateDir: string;
   legacyImports: ClientCredentialReceipt["legacyImports"];
@@ -162,7 +157,6 @@ export async function prepareLegacyDeviceAuth(params: {
   }
 }
 
-/** Import retired device-auth JSON while excluding Gateways that can rewrite it. */
 export async function migrateLegacyDeviceAuth(params: {
   detected: LegacyStateDetection["deviceAuth"];
   stateDir: string;

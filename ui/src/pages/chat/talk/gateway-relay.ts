@@ -5,7 +5,7 @@ import {
 } from "../../../../../packages/gateway-protocol/src/index.js";
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
 import { t } from "../../../i18n/index.ts";
-import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
+import { registerChatTalkRelayEnglish } from "../../../i18n/locales/en-chat-talk-relay.ts";
 import { bytesToBase64 } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { RealtimeTalkAudioInputBudget } from "./audio-input-budget.ts";
@@ -28,7 +28,7 @@ import {
   type RealtimeTalkTransportStartResult,
 } from "./shared.ts";
 
-registerChatComposerEnglish();
+registerChatTalkRelayEnglish();
 
 const BARGE_IN_RMS_THRESHOLD = 0.02;
 const BARGE_IN_PEAK_THRESHOLD = 0.08;
@@ -38,7 +38,6 @@ const RELAY_CLOSE_TIMEOUT_MS = 8_000;
 const MAX_PENDING_ACTIVATION_EVENTS = 32;
 const MAX_PENDING_ACTIVATION_EVENT_BYTES = 256 * 1024;
 
-// Owns the Gateway event subscription and browser media; stopLocal releases both.
 export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport {
   private readonly input = this.ctx.input;
   private inputContext: AudioContext | null = null;
@@ -112,8 +111,6 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
       }
       return "cancelled";
     }
-    // Talk-only clients may not read the catalog. Keep audio flowing and leave
-    // interruption with the provider unless local cancellation is supported.
     this.supportsBargeIn = catalog
       ? catalog.realtime.providers.find(
           (provider) =>
@@ -197,7 +194,6 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
     this.abortPendingAudioAppends();
     this.inputMeter?.stop();
     this.inputMeter = null;
-    // Mark callbacks recurse until playback drains, so shutdown must cancel every owned timer.
     this.markAckTimers.forEach((timer) => window.clearTimeout(timer));
     this.markAckTimers.clear();
     this.discardDelayedToolResults();
@@ -226,8 +222,6 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
       if (!abortController || abortController.signal.aborted || this.pendingOutputCancellations) {
         return;
       }
-      // Drop stale frames past the budget without ending the call, but make the loss
-      // visible so the user repeats it. Only a lack of progress fails a slow relay.
       if (!this.audioInputBudget.reserve(frameMs)) {
         return;
       }
@@ -284,12 +278,10 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
     if (this.closed) {
       return;
     }
-    // Status callbacks can synchronously stop Talk; commit detachment first.
     void this.stop({ disposition: "detach" });
     this.ctx.callbacks.onStatus?.("error", formatUiError(error));
   }
 
-  // Keep callback-written errors outside start()'s field narrowing.
   private currentStartupError(): Error | null {
     return this.startupError;
   }
@@ -311,25 +303,17 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
           ? (this.lastRelayError ?? "Realtime relay closed before browser setup completed")
           : "Realtime relay closed before browser setup completed",
       );
-      // The server already declared this relay terminal; local cleanup must not
-      // replay its callbacks or send a redundant close request.
       this.stopLocal();
       return;
     }
-    // Gateway events already crossed the JSON boundary. Browser strings may use
-    // two bytes per code unit; avoid allocating a second encoded copy here.
     const eventBytes = JSON.stringify(event).length * 2;
     if (
       this.pendingActivationEvents.length >= MAX_PENDING_ACTIVATION_EVENTS ||
       eventBytes > MAX_PENDING_ACTIVATION_EVENT_BYTES - this.pendingActivationEventBytes
     ) {
-      // The relay starts before browser media permission settles. Keep that provisional
-      // window bounded and fail the candidate instead of dropping authoritative events.
       this.startupError = new Error(
         "Realtime relay emitted too much data before browser setup completed",
       );
-      // Overflow is locally terminal, so release the server relay immediately even
-      // if the browser's microphone permission prompt never settles.
       void this.stop({ disposition: "detach" });
       return;
     }
@@ -431,7 +415,6 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
       }
       throw error;
     } finally {
-      // The provider has ended this relay; consumer exceptions must not retain browser media.
       if (closesRelay && !this.closed) {
         this.stopLocal();
       }
@@ -637,8 +620,6 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
       return;
     }
     this.completedToolCalls.add(callId);
-    // The Gateway broadcasts acceptance before resolving the matching RPC.
-    // Do not turn our own accepted result into a late consult cancellation.
     if (!cancelled && this.submittingToolCalls.has(callId)) {
       return;
     }
@@ -664,8 +645,6 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
       return;
     }
     this.cancelRequestedForPlayback = true;
-    // Keep completed consult results until the Gateway records this cancellation.
-    // Releasing earlier can let the provider answer from a turn the user interrupted.
     this.pendingOutputCancellations += 1;
     this.pauseDelayedToolResults();
     this.stopOutput(false);

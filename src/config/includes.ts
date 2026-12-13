@@ -1,15 +1,3 @@
-/**
- * Config includes: $include directive for modular configs
- *
- * @example
- * ```json5
- * {
- *   "$include": "./base.json5",           // single file
- *   "$include": ["./a.json5", "./b.json5"] // merge multiple
- * }
- * ```
- */
-
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -28,12 +16,8 @@ import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 export const INCLUDE_KEY = "$include";
 export const MAX_INCLUDE_DEPTH = 10;
 
-// Container traversal inside one document runs on an explicit work stack, so
-// document depth costs heap instead of call frames; only the $include file
-// chain keeps a nesting budget (MAX_INCLUDE_DEPTH) plus cycle detection.
 const MAX_INCLUDE_FILE_BYTES = 2 * 1024 * 1024;
 
-/** Maximum length for $include path and resolved path (CWE-22 hardening). */
 const MAX_INCLUDE_PATH_LENGTH = 4096;
 
 export function hashConfigIncludeRaw(raw: string | null): string {
@@ -47,7 +31,6 @@ export function hashConfigIncludeRaw(raw: string | null): string {
   return hash.digest("hex");
 }
 
-/** Resolve an include write target through its current ancestors and allowed roots. */
 export function resolveConfigIncludeWritePath(params: {
   configPath: string;
   includePath: string;
@@ -57,7 +40,6 @@ export function resolveConfigIncludeWritePath(params: {
   const roots = [path.dirname(params.configPath), ...(params.allowedRoots ?? [])]
     .filter((root) => path.isAbsolute(root))
     .map((root) => path.normalize(root));
-  // The canonical spelling decides; the lexical check only picks the clearer error message.
   const canonical = realpathViaExistingPrefixSync(resolvedPath);
   const canonicalPath = canonical ? path.normalize(canonical) : undefined;
   const realRoots = roots.map((root) => path.normalize(canonicalizeContainmentRootSync(root)));
@@ -78,12 +60,6 @@ export function resolveConfigIncludeWritePath(params: {
   return canonicalPath;
 }
 
-/**
- * Whether an include target canonically resolves inside the config directory.
- * Write eligibility must use the canonical form: a symlink beneath the config
- * directory can point at an external OPENCLAW_INCLUDE_ROOTS file that reads
- * accept but the guarded include writer rejects.
- */
 export function isInternalIncludeWriteTarget(params: {
   configPath: string;
   includePath: string;
@@ -101,14 +77,11 @@ export function isInternalIncludeWriteTarget(params: {
 }
 
 export type IncludeResolver = {
-  /** Projects archived paths before the normal containment and file-open checks. */
   mapPath?: (absolutePath: string) => string;
   readFile: (path: string) => string;
   readFileWithGuards?: (params: IncludeFileReadParams) => string;
   parseJson: (raw: string) => unknown;
-  /** Reports lexically contained paths before canonical/open checks for watcher repair flows. */
   onLexicalPath?: (resolvedPath: string) => void;
-  /** Reports the resolved value and exact authored ownership of an include. */
   onIncludeResolved?: (event: ConfigIncludeResolutionEvent) => void;
 };
 
@@ -116,7 +89,6 @@ export type ConfigIncludeOwnership = {
   path: readonly string[];
   kind: "single" | "multiple";
   hasSiblingOverrides: boolean;
-  /** Whether the authored include sits at or below an actual array entry; absent means false. */
   hasArrayAncestor?: boolean;
   targetPath?: string;
   targetPaths?: readonly string[];
@@ -144,23 +116,15 @@ type IncludeBoundary = {
 };
 
 type ResolveConfigIncludesOptions = {
-  /**
-   * Additional directories outside the config directory that `$include` paths
-   * may resolve into. Typically populated from `OPENCLAW_INCLUDE_ROOTS`.
-   * Each entry must be an absolute path; symlinks are resolved before the
-   * containment check, consistent with the config-directory boundary check.
-   */
   allowedRoots?: ReadonlyArray<string>;
 };
 
 type TraversalContext = {
   basePath: string;
-  /** Include chain from the root document to this one, for cycle detection. */
   visited: ReadonlySet<string>;
   depth: number;
 };
 
-/** Lexical path as a linked list, so per-frame cost stays O(1) at any depth. */
 type IncludePathLink = {
   parent: IncludePathLink | null;
   key: string;
@@ -190,13 +154,13 @@ export class ConfigIncludeError extends Error {
     message: string,
     public readonly includePath: string,
     public override readonly cause?: Error,
+    public readonly parseErrorPath?: string,
   ) {
     super(message);
     this.name = "ConfigIncludeError";
   }
 }
 
-/** File access failed; the included configuration has not been validated. */
 export class ConfigIncludeReadError extends ConfigIncludeError {
   override name = "ConfigIncludeReadError";
 }
@@ -211,7 +175,6 @@ export class CircularIncludeError extends ConfigIncludeError {
   }
 }
 
-/** Deep merge: arrays concatenate, objects merge recursively, primitives: source wins */
 function deepMerge(target: unknown, source: unknown): unknown {
   return mergeDeepValues(target, source, { arrays: "concat", undefinedValues: "replace" });
 }
@@ -228,7 +191,6 @@ class IncludeProcessor {
     return this.boundary.configRoot.rootDir;
   }
 
-  // Suspend child traversals on the heap so config depth cannot exhaust the call stack.
   process(obj: unknown): unknown {
     const stack: Array<Generator<TraversalYield, unknown, unknown>> = [];
     let current = this.traverseValue(obj, null, false, {
@@ -435,19 +397,13 @@ class IncludeProcessor {
       );
     }
 
-    // SECURITY: Reject paths outside the config directory and any caller-allowed
-    // roots (CWE-22: Path Traversal). Allowed roots come from
-    // OPENCLAW_INCLUDE_ROOTS and let operators opt into shared include trees
-    // without weakening the default lock-down.
-    // An aliased spelling of an in-root path matches through its canonical form; the realpath
-    // recheck below still decides for existing files.
     const canonicalInclude = realpathViaExistingPrefixSync(normalized);
-    const lexicalMatch =
+    const candidateRoot =
       this.findContainingRoot(normalized, "rootDir") ??
       (canonicalInclude
         ? this.findContainingRoot(path.normalize(canonicalInclude), "rootRealDir")
         : null);
-    if (!lexicalMatch) {
+    if (!candidateRoot) {
       throw new ConfigIncludeError(
         `Include path escapes config directory: ${includePath} (root: ${this.rootDir})`,
         includePath,
@@ -455,27 +411,22 @@ class IncludeProcessor {
     }
     this.resolver.onLexicalPath?.(normalized);
 
-    // SECURITY: Resolve symlinks and re-validate to prevent symlink bypass.
-    // The realpath may legitimately land in a different allowed root than the
-    // lexical path (e.g. config dir contains a symlink into an allowed root),
-    // so we recheck across all roots rather than pinning to the lexical match.
     try {
       const real = fs.realpathSync(normalized);
-      const realMatch = this.findContainingRoot(real, "rootRealDir");
-      if (!realMatch) {
+      const verifiedRoot = this.findContainingRoot(real, "rootRealDir");
+      if (!verifiedRoot) {
         throw new ConfigIncludeError(
           `Include path resolves outside config directory (symlink): ${includePath} (root: ${this.rootDir})`,
           includePath,
         );
       }
-      return { resolvedPath: normalized, root: realMatch };
+      return { resolvedPath: normalized, root: verifiedRoot };
     } catch (err) {
       if (err instanceof ConfigIncludeError) {
         throw err;
       }
       if (isMissingPathError(err)) {
-        // File doesn't exist yet - lexical containment check above is sufficient.
-        return { resolvedPath: normalized, root: lexicalMatch };
+        return { resolvedPath: normalized, root: candidateRoot };
       }
       throw new ConfigIncludeReadError(
         `Failed to resolve include file realpath: ${includePath} (resolved: ${normalized})`,
@@ -503,8 +454,6 @@ class IncludeProcessor {
   private readFile(includePath: string, resolvedPath: string, root: IncludeRoot): string {
     try {
       if (this.resolver.readFileWithGuards) {
-        // This guard revalidates the opened file against root.rootRealDir, so
-        // symlink swaps between resolvePath() and read are rejected at open time.
         return this.resolver.readFileWithGuards({
           includePath,
           resolvedPath,
@@ -532,6 +481,7 @@ class IncludeProcessor {
         `Failed to parse include file: ${includePath} (resolved: ${resolvedPath})`,
         includePath,
         err instanceof Error ? err : undefined,
+        resolvedPath,
       );
     }
   }
@@ -541,7 +491,6 @@ function safeRealpath(target: string): string {
   return canonicalizeContainmentRootSync(target);
 }
 
-/** Capture the lexical and canonical include roots once for a resolver traversal. */
 function createConfigIncludeBoundary(
   configPath: string,
   allowedRoots: ReadonlyArray<string> = [],
@@ -568,9 +517,7 @@ export function readConfigIncludeFileWithGuards(params: IncludeFileReadParams): 
     const raw = ioFs.readFileSync(params.resolvedPath, "utf-8");
     try {
       params.onResolvedPath?.(path.normalize(ioFs.realpathSync(params.resolvedPath)));
-    } catch {
-      // The guarded read succeeded; target tracking is best-effort on reduced fs shims.
-    }
+    } catch {}
     return raw;
   }
 
@@ -580,9 +527,6 @@ export function readConfigIncludeFileWithGuards(params: IncludeFileReadParams): 
     rootRealPath: params.rootRealDir,
     boundaryLabel: "config directory",
     skipLexicalRootCheck: true,
-    // Operator-authored config may symlink include files; fs-safe 0.5.2
-    // rejects symlinks by default, but the include resolution session owns
-    // the root policy and the pinned open keeps type/hardlink/byte checks.
     rejectSymlinks: false,
     maxBytes,
     ioFs,
@@ -616,10 +560,6 @@ const defaultResolver: IncludeResolver = {
   parseJson: parseJsonWithJson5Fallback,
 };
 
-/**
- * Creates a resolver that shares one immutable root snapshot across independent
- * include resolutions. Used when callers must isolate malformed sibling graphs.
- */
 export function createConfigIncludeResolutionSession(
   configPath: string,
   allowedRoots: ReadonlyArray<string> = [],
@@ -629,9 +569,6 @@ export function createConfigIncludeResolutionSession(
     new IncludeProcessor(basePath, resolver, boundary).process(obj);
 }
 
-/**
- * Resolves all $include directives in a parsed config object.
- */
 export function resolveConfigIncludes(
   obj: unknown,
   configPath: string,
@@ -642,11 +579,6 @@ export function resolveConfigIncludes(
   return new IncludeProcessor(configPath, resolver, boundary).process(obj);
 }
 
-/**
- * Resolves one top-level config field through the canonical include graph while
- * leaving unrelated top-level branches untouched. Early bootstrap readers use
- * this when a malformed sibling must not hide an independently valid setting.
- */
 export function resolveConfigIncludesForTopLevelKey(
   obj: unknown,
   configPath: string,

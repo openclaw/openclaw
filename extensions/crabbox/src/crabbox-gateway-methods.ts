@@ -84,7 +84,6 @@ function sendError(respond: Request["respond"], error: unknown, invalidRequest =
 function profileStatus(settings: Readonly<Record<string, unknown>>) {
   try {
     const configured = parseCrabboxProfile(settings);
-    // Snapshot status uses secret references without opening the secret store.
     const profile = resolveCrabboxWarmImageProfile(configured);
     const warmImages = profile.warmImage && profile.class ? "on" : "off";
     const reason =

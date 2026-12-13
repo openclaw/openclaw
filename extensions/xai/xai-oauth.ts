@@ -54,15 +54,12 @@ type XaiOAuthFetchOptions = {
 };
 
 function fetchXaiOAuth(url: string, options: XaiOAuthFetchOptions, body?: Record<string, string>) {
-  // The guard rechecks authority after DNS and each redirect; raw fetch follows
-  // redirects internally and cannot fence the next request after owner retirement.
   return fetchWithSsrFGuard({
     url,
     beforeRequest: options.assertCurrent,
     onResponse: options.onResponse,
     mode: "trusted_explicit_proxy",
     resolveDispatcherPolicy: (target) => {
-      // Operator-owned proxies may be local; NO_PROXY must be reevaluated for every hop.
       const proxies = resolveEnvHttpProxyAgentOptions();
       const proxyUrl = target.protocol === "https:" ? proxies?.httpsProxy : proxies?.httpProxy;
       return proxyUrl && !matchesNoProxy(target.toString())
@@ -155,9 +152,6 @@ function parseXaiOAuthTokenResponse(
     );
   }
   const idToken = readNonBlankString(json.id_token);
-  // RFC 6749 expires_in preferred; access-token JWT exp is the only legitimate
-  // fallback for an access-token expiry — id_token exp reflects the OIDC
-  // session, not the access token, and may extend it past actual expiry.
   const expires =
     resolveExpiresAtMsFromDurationSeconds(json.expires_in, { nowMs: Date.now() }) ??
     resolveExpiresAtMsFromEpochSeconds(decodeJwtPayload(accessToken).exp);
@@ -172,7 +166,6 @@ function parseXaiOAuthTokenResponse(
   };
 }
 
-// RFC 6749 final codes that the shared refresh-reason reader does not classify.
 const XAI_FINAL_OAUTH_ERRORS = new Set(["invalid_request", "access_denied"]);
 
 async function requestXaiOAuthRefresh(
@@ -206,12 +199,9 @@ async function requestXaiOAuthRefresh(
         },
       );
     } catch (cause) {
-      // No headers does not mean the server did not consume a rotating grant.
       throw unknownRefreshError("transport failed", "token-response", cause);
     }
     const { response } = result;
-    // Cloudflare documents this header as an intermediary response replacing the origin response.
-    // HTML alone is not nonconsumption evidence, and must never replay a rotating grant.
     if (response.status === 403 && response.headers.get("cf-mitigated") === "challenge") {
       try {
         await response.body?.cancel();
@@ -238,17 +228,12 @@ async function requestXaiOAuthRefresh(
       const oauthError = asOptionalRecord(body.json)?.error;
       const code =
         readStringValue(oauthError) ?? readStringValue(asOptionalRecord(oauthError)?.code);
-      // Jason's 2026-10-21 product decision for xAI (PR #178646): a 429/5xx keeps the
-      // stored sign-in for a later refresh unless its OAuth error is final. The shared
-      // helper already keeps refresh-specific terminal reasons rejected. xAI does not
-      // document grant reuse, so lost or unreadable responses stay fenced.
       const error = createOAuthRefreshResponseError(
         context,
         response.status,
         body.json,
         code && XAI_FINAL_OAUTH_ERRORS.has(code) ? undefined : "owner-accepted-provider-retry",
       );
-      // HTML is not OAuth JSON; the status above decides recovery and this only adds a hint.
       if (
         !asOptionalRecord(body.json)?.error &&
         (response.headers.get("cf-mitigated") === "challenge" ||
@@ -329,15 +314,11 @@ function isLegacyXaiOAuthTokenEndpoint(endpoint: string): boolean {
 
 async function resolveXaiOAuthRefreshTokenEndpoint(credential: OAuthCredential): Promise<string> {
   const cachedEndpoint = normalizeOptionalString(credential.tokenEndpoint);
-  // Rediscover when there is no cached endpoint, or when an older persisted
-  // credential still points at the retired endpoint, so refresh writes back the
-  // current OAuth token endpoint.
   if (!cachedEndpoint || isLegacyXaiOAuthTokenEndpoint(cachedEndpoint)) {
     let discovery: Record<string, unknown>;
     try {
       discovery = await fetchXaiOAuthDiscoveryDocument();
     } catch (cause) {
-      // Discovery is a GET before the refresh grant is submitted at all.
       throw createOAuthRefreshError(
         "xAI OAuth discovery failed before refresh dispatch",
         {
@@ -487,7 +468,6 @@ export async function loginXaiDeviceCode(ctx: ProviderAuthContext): Promise<Prov
         );
       }
 
-      // The poll deadline is the code's expires_in.
       throw new ProviderAuthFailure("device_code_expired");
     };
     const tokens = await pollXaiDeviceCodeToken();
@@ -525,7 +505,6 @@ export async function loginXaiDeviceCode(ctx: ProviderAuthContext): Promise<Prov
       ],
     });
   } catch (err) {
-    // Cancels and failures reach core unchanged; core prints the message once.
     progress.stop();
     throw err;
   }
@@ -540,7 +519,6 @@ export async function refreshXaiOAuthCredential(
   }
   const tokenEndpoint = await resolveXaiOAuthRefreshTokenEndpoint(credential);
   const tokens = await requestXaiOAuthRefresh(tokenEndpoint, refreshToken);
-  // Token rotation must not overwrite or restore a locally managed account label.
   const { displayName: _providerDisplayName, ...identity } = resolveXaiOAuthIdentity(tokens);
   return {
     ...credential,

@@ -195,7 +195,6 @@ it.each([true, false])(
       expect(registry.plugins[0]?.status).toBe("loaded");
       const expected = (phase: string) => ({
         phase,
-        // Admitted registration and callbacks can share scratch state without global activation.
         set: true,
         value: { phase },
         event: activate
@@ -333,7 +332,6 @@ it("preserves an adopted published instance across cache retirement", async () =
 it("keeps a module-scope resource open for the republished instance after the old one retires", async () => {
   useNoBundledPlugins();
   const id = "module-resource-republish";
-  // Canonical external-plugin pattern: open a resource at import, close it in onDispose.
   const plugin = writeToolPlugin({
     id,
     tool: "resource_probe",
@@ -349,7 +347,6 @@ it("keeps a module-scope resource open for the republished instance after the ol
         });
       } };`,
   });
-  // A republish loads the unchanged plugin through a fresh inventory, then retires the old one.
   const load = (cache: PluginCache) =>
     withPluginCache(cache, () =>
       loadOpenClawPlugins({

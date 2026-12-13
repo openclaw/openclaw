@@ -31,6 +31,7 @@ interface BrowserPanelSnapshotHost extends BrowserPanelStateWriter<
   | "loading"
   | "evaluateUnavailable"
   | "screenshotUnavailable"
+  | "selectMenu"
 > {
   readonly host: Pick<
     BrowserPanelHost,
@@ -69,7 +70,6 @@ interface BrowserPanelSnapshotHost extends BrowserPanelStateWriter<
   reportError(error: unknown): void;
 }
 
-/** Coordinates remote tab snapshots and their owned page images and input metrics. */
 export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost) {
   function scheduleRefresh(epoch: number, current: () => boolean): void {
     controller.pendingInput.scheduleRefresh(
@@ -139,8 +139,6 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
       }
       return "rejected";
     } catch {
-      // Best-effort tab reconciliation must not let an older failure settle
-      // loading or advance a document owned by a newer operation.
       return current() && invocation.isCurrent() ? "failed" : "rejected";
     }
   }
@@ -191,11 +189,13 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
       captureRevision = stream.frameRevision;
       const route = controller.operations.route;
       const host = controller.host;
-      const shot = await captureBrowserScreenshot(client, targetId);
+      const shot = await captureBrowserScreenshot(client, targetId, controller.selectMenu?.id);
       if (!captureCurrent()) {
         return;
       }
-      // Media transfer and page geometry are independent once the screenshot exists.
+      if (shot.closedSelectMenuId && shot.closedSelectMenuId === controller.selectMenu?.id) {
+        controller.selectMenu.dismiss();
+      }
       const [dataUrl, observedMetrics] = await Promise.all([
         fetchBrowserScreenshotDataUrl({
           resourceBasePath: host.resourceBasePath,
@@ -217,7 +217,6 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
       if (!captureCurrent()) {
         return;
       }
-      // A navigation between screenshot and evaluation changes the coordinate document.
       const metrics =
         shot.url && observedMetrics?.url && shot.url !== observedMetrics.url
           ? null
@@ -230,8 +229,6 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
         metrics,
         ...(route ? { browserTab: { ...route, targetId } } : {}),
       };
-      // Tab snapshots can lag history and in-page navigation. Keep the stable
-      // identity aligned with the document this capture owns.
       controller.setState(
         "tabs",
         controller.operations.capturedTabs(controller.tabs, targetId, metrics, view.url),
@@ -243,8 +240,6 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
       }
     } catch (error) {
       if (captureCurrent()) {
-        // A capture denial describes the selected tab; a denied navigation
-        // describes the destination and must keep the valid source screenshot.
         if (isBrowserCapabilityUnsupportedError(error)) {
           controller.setState("screenshotUnavailable", true);
           controller.syncUrlDraft(controller.tabs.find((tab) => tab.id === targetId)?.url ?? "");
@@ -274,7 +269,6 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
   return { scheduleRefresh, listTabs, refreshTabs, capture };
 }
 
-/** A stale gateway must not disable evaluation on the replacement browser. */
 async function readBrowserPanelOwnedMetrics(
   client: BrowserRequestClient,
   targetId: string,

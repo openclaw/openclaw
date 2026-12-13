@@ -97,28 +97,30 @@ public final class OpenClawChatSpeechController: ChatMediaPlaybackOwner {
     public private(set) var phase: Phase = .idle
 
     private let synthesize: OpenClawChatSpeechSynthesis
-    private let clipPlayer: any ChatSpeechClipPlaying
-    private let localSpeech: any ChatSpeechLocalSpeaking
+    private let makeClipPlayer: @MainActor () -> any ChatSpeechClipPlaying
+    private let makeLocalSpeech: @MainActor () -> any ChatSpeechLocalSpeaking
+    @ObservationIgnored private var clipPlayer: (any ChatSpeechClipPlaying)?
+    @ObservationIgnored private var localSpeech: (any ChatSpeechLocalSpeaking)?
     private let playbackCoordinator: ChatMediaPlaybackCoordinator
     @ObservationIgnored private var playbackTask: Task<Void, Never>?
 
     public convenience init(synthesize: @escaping OpenClawChatSpeechSynthesis) {
         self.init(
             synthesize: synthesize,
-            clipPlayer: ChatSpeechClipPlayer(),
-            localSpeech: ChatSpeechLocalSpeaker(),
+            makeClipPlayer: { ChatSpeechClipPlayer() },
+            makeLocalSpeech: { ChatSpeechLocalSpeaker() },
             playbackCoordinator: .shared)
     }
 
     init(
         synthesize: @escaping OpenClawChatSpeechSynthesis,
-        clipPlayer: any ChatSpeechClipPlaying,
-        localSpeech: any ChatSpeechLocalSpeaking,
+        makeClipPlayer: @escaping @MainActor () -> any ChatSpeechClipPlaying,
+        makeLocalSpeech: @escaping @MainActor () -> any ChatSpeechLocalSpeaking,
         playbackCoordinator: ChatMediaPlaybackCoordinator = .shared)
     {
         self.synthesize = synthesize
-        self.clipPlayer = clipPlayer
-        self.localSpeech = localSpeech
+        self.makeClipPlayer = makeClipPlayer
+        self.makeLocalSpeech = makeLocalSpeech
         self.playbackCoordinator = playbackCoordinator
     }
 
@@ -149,8 +151,8 @@ public final class OpenClawChatSpeechController: ChatMediaPlaybackOwner {
     public func stop() {
         self.playbackTask?.cancel()
         self.playbackTask = nil
-        self.clipPlayer.stop()
-        self.localSpeech.stop()
+        self.clipPlayer?.stop()
+        self.localSpeech?.stop()
         self.playbackCoordinator.release(self)
         guard self.phase != .idle else { return }
         self.phase = .idle
@@ -175,7 +177,9 @@ public final class OpenClawChatSpeechController: ChatMediaPlaybackOwner {
         self.activateAudioSession()
         self.phase = .speaking(messageID)
         if let clip, !clip.data.isEmpty {
-            let finished = await self.clipPlayer.play(clip: clip)
+            let player = self.clipPlayer ?? self.makeClipPlayer()
+            self.clipPlayer = player
+            let finished = await player.play(clip: clip)
             guard !Task.isCancelled else { return }
             if finished {
                 self.finish()
@@ -184,7 +188,9 @@ public final class OpenClawChatSpeechController: ChatMediaPlaybackOwner {
         }
         // Gateway clip unavailable or unplayable: on-device synthesis keeps
         // Listen working when no TTS provider is configured.
-        _ = await self.localSpeech.speak(text: text)
+        let speaker = self.localSpeech ?? self.makeLocalSpeech()
+        self.localSpeech = speaker
+        _ = await speaker.speak(text: text)
         self.finish()
     }
 

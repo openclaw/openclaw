@@ -21,6 +21,13 @@ it("formats pairing senders as channel-scoped command owners", () => {
       formatCommandOwnerFromChannelSender({ channel: "telegram", id }),
     ),
   ).toEqual(["telegram:123", "telegram:123"]);
+  expect(
+    formatCommandOwnerFromChannelSender({
+      channel: "telegram",
+      accountId: "TEAM",
+      id: "telegram:123",
+    }),
+  ).toBe("account:telegram:team:123");
 });
 
 it.each([{}, { channels: {} }, owners(), owners("*"), owners("telegram:*")])(
@@ -39,6 +46,17 @@ it.each([{}, { channels: {} }, owners(), owners("*"), owners("telegram:*")])(
     expect(message).toContain("commands.ownerAllowFrom");
   },
 );
+
+it("explains opt-in owner bootstrap and setup for an already-approved sender", () => {
+  noteCommandOwnerHealth({});
+
+  const message = note.mock.calls[0]?.[0];
+  expect(message).toContain("pairing approve <channel> <code> --owner");
+  expect(message).toContain("only when no command owner is configured");
+  expect(message).toContain("Without --owner, approval grants DM access only");
+  expect(message).toContain("For an existing channel sender");
+  expect(message).toContain(`openclaw config set commands.ownerAllowFrom '["telegram:123456789"]'`);
+});
 
 it.skipIf(process.platform === "win32")(
   "quotes a sender id without overriding the selected profile",

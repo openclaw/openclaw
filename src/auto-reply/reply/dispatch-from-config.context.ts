@@ -71,7 +71,6 @@ export async function resolveSessionStoreLookup(
     resolveSessionStorePathCore(cfg.session?.store, { agentId });
   const target = { agentId, sessionKey, storePath };
   try {
-    // Incognito databases are process-owned and unavailable to read workers.
     const entry = isIncognitoSessionKey(sessionKey)
       ? loadSessionEntryReadOnly({ ...target, readConsistency: "latest", clone: false })
       : await readSessionEntryReadOnlyInWorker(
@@ -90,7 +89,6 @@ export async function resolveSessionStoreLookup(
   }
 }
 
-/** Legacy free-harness keys retain storage identity but use the inspected channel owner. */
 export function resolveBoundAcpDispatchRuntimeOwner(params: {
   ctx: FinalizedMsgContext;
   cfg: OpenClawConfig;

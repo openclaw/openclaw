@@ -136,6 +136,15 @@ struct ChatToolOperationCopyTests {
             #"{"ok":false,"reason":"disabled"}"#,
             nil,
             "Clear reactions"),
+        ("knowledge_merge", #"{"undo":true}"#, .succeeded, #"{"state":"published"}"#, nil, nil, "Undid a page merge"),
+        ("knowledge_history", #"{"sequence":2}"#, .succeeded, nil, nil, nil, "Inspected knowledge revision"),
+        ("knowledge_status", #"{"view":"diagnostics"}"#, .succeeded, nil, nil, nil, "Checked knowledge vault"),
+        (
+            "knowledge_timeline", #"{"mode":"last_seen","entity":"notebook"}"#, .succeeded, nil, nil, nil,
+            "Read latest dated context"),
+        (
+            "knowledge_timeline", #"{"mode":"day","date":"2026-12-04"}"#, .succeeded, nil, nil, nil,
+            "Read knowledge for a day"),
         (
             "knowledge_attach",
             #"{"final":true}"#,

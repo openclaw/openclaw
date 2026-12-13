@@ -8,17 +8,16 @@ import { setProviderTransportDispatcherPoolActive } from "./provider-runtime-lif
 
 let activePool: PinnedDispatcherPool | undefined;
 
-/** Reuse provider connections without exposing their lifecycle-owned pool to callers. */
 export function fetchWithProviderHttpGuard(
   options: Omit<GuardedFetchOptions, "dispatcherPool">,
 ): Promise<GuardedFetchResult> {
   return fetchWithSsrFGuard({
     ...options,
+    outboundHttpFamily: options.outboundHttpFamily ?? "provider",
     dispatcherPool: getProviderTransportDispatcherPool(),
   });
 }
 
-/** Returns the current process-lifecycle provider dispatcher pool generation. */
 function getProviderTransportDispatcherPool(): PinnedDispatcherPool {
   if (!activePool) {
     activePool = new PinnedDispatcherPool();
@@ -27,7 +26,6 @@ function getProviderTransportDispatcherPool(): PinnedDispatcherPool {
   return activePool;
 }
 
-/** Closes the current generation while allowing an in-process Gateway restart to create another. */
 export async function closeProviderTransportDispatcherPool(): Promise<void> {
   const pool = activePool;
   if (pool) {

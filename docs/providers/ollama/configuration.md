@@ -9,6 +9,11 @@ sidebarTitle: "Configuration"
 
 ## Configuration
 
+For native Ollama chat, a `baseUrl` explicitly set on a model overrides the
+provider URL for that model. Without a model override, the configured provider
+URL takes precedence over model defaults, including localhost defaults in
+Docker setups.
+
 <Tabs>
   <Tab title="Basic (implicit discovery)">
     ```bash
@@ -65,7 +70,7 @@ sidebarTitle: "Configuration"
             apiKey: "ollama-local",
             baseUrl: "http://ollama-host:11434", // No /v1 - native Ollama API URL
             api: "ollama", // Explicit: guarantees native tool-calling behavior
-            timeoutSeconds: 300, // Optional: longer connect/stream budget for cold local models
+            timeoutSeconds: 600, // First event and chunk gaps: 10 minutes
             models: [
               {
                 id: "qwen3:32b",

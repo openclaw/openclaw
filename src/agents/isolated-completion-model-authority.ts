@@ -34,7 +34,6 @@ export function resolveIsolatedStreamParams(
   },
   model?: Model,
 ): AgentHarnessIsolatedCompletionParamsV2["streamParams"] {
-  // Native harnesses build their own request body, so apply the transport temperature gate here.
   const supported =
     model && streamParams?.temperature !== undefined && !supportsOpenAITemperature(model)
       ? { maxTokens: streamParams.maxTokens }
@@ -44,8 +43,12 @@ export function resolveIsolatedStreamParams(
     return supported;
   }
   const modelMaxTokens = model?.maxTokens ?? Number.POSITIVE_INFINITY;
-  if (answerTokenBudget !== undefined && model?.reasoning && thinkLevel !== "off") {
-    maxTokens = adjustMaxTokensForThinking(answerTokenBudget, modelMaxTokens, "medium").maxTokens;
+  if (answerTokenBudget !== undefined && model?.reasoning) {
+    maxTokens = adjustMaxTokensForThinking(
+      answerTokenBudget,
+      modelMaxTokens,
+      thinkLevel === "off" ? "minimal" : "medium",
+    ).maxTokens;
   }
   return {
     ...supported,
@@ -55,12 +58,10 @@ export function resolveIsolatedStreamParams(
 
 export function prepareIsolatedHostAuthorization<
   T extends Pick<AgentHarnessIsolatedCompletionParams, "model" | "auth">,
->(harness: AgentHarness, authorization: T): T {
+>(harness: Pick<AgentHarness, "id">, authorization: T): T {
   if (harness.id === "openclaw") {
     return authorization;
   }
-  // External harnesses are the provider egress boundary. Keep credentials
-  // sentinelized until this owner is selected, then hand it usable values.
   const boundary = "plugin harness isolated completion handoff";
   const apiKey = authorization.auth.apiKey
     ? unwrapSecretSentinelsForProviderEgress(authorization.auth.apiKey, boundary)
@@ -76,7 +77,6 @@ export function prepareIsolatedHostAuthorization<
   };
 }
 
-/** A completion keeps its selected-model fence through the runtime's physical cleanup. */
 export function createIsolatedCompletionModelAuthority(params: {
   operatorAuthority?: AdmittedRunOperatorAuthority;
   mapOperatorAuthorizationError?: (error: unknown) => Error;

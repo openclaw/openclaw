@@ -17,8 +17,6 @@ const cfg: OpenClawConfig = {
   },
 };
 
-// The Telegram plugin is not active: the first announcement after startup bootstraps it
-// into a caller-owned registry, like a cold Gateway.
 const { bootstrapOutboundChannelPluginMock } = vi.hoisted(() => ({
   bootstrapOutboundChannelPluginMock: vi.fn(),
 }));

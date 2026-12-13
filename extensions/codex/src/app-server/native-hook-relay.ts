@@ -23,7 +23,10 @@ import type { CodexAppServerRuntimeOptions } from "./config.js";
 import type { CodexInferenceThreadQualification } from "./inference-qualification.js";
 import { createCodexNativeHookRemoteCredential } from "./native-hook-relay-remote.js";
 import { nativeHookRelayUnregisterQueue } from "./native-hook-relay-state.js";
-import type { CodexNativeModelInputTools } from "./native-model-input-tools.js";
+import type {
+  CodexNativeModelInputTools,
+  CodexNativeToolNames,
+} from "./native-model-input-tools.js";
 import type { CodexNativeProcessAuthority } from "./native-process-authority.js";
 import { NativeModelInputReceiverLineageError } from "./native-subagent-model-input.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
@@ -45,7 +48,6 @@ const CODEX_NATIVE_HOOK_RELAY_EVENTS: readonly NativeHookRelayEvent[] = [
 const CODEX_NATIVE_HOOK_RELAY_EVENTS_WITH_APP_SERVER_APPROVALS =
   CODEX_NATIVE_HOOK_RELAY_EVENTS.filter((event) => event !== "permission_request");
 const CODEX_NATIVE_HOOK_RELAY_MIN_TTL_MS = 30 * 60_000;
-/** Extra relay lifetime after the expected turn budget, preventing late hook drops. */
 export const CODEX_NATIVE_HOOK_RELAY_TTL_GRACE_MS = 5 * 60_000;
 const CODEX_NATIVE_HOOK_RELAY_COMMAND_MIN_PARENT_MARGIN_MS = 250;
 const CODEX_NATIVE_HOOK_RELAY_COMMAND_MAX_PARENT_MARGIN_MS = 1_000;
@@ -53,21 +55,6 @@ const CODEX_NATIVE_HOOK_RELAY_DEFAULT_TIMEOUT_SEC = 10;
 const CODEX_NATIVE_HOOK_RELAY_UNREGISTER_GRACE_MS = 10_000;
 const CODEX_NATIVE_HOOK_RELAY_UNREGISTER_EXTRA_GRACE_MS = 5_000;
 const MAX_PENDING_DIRECT_CHILD_ADMISSIONS = 32;
-const CODEX_NATIVE_SPAWN_HOOK_NAMES: readonly string[] = ["spawn_agent", "Agent"];
-
-const CODEX_HOOK_MATCHER_NAMES_BY_TOOL_ID: Readonly<Record<string, readonly string[]>> = {
-  exec: ["Bash", "exec", "exec_command"],
-  process: ["process", "write_stdin"],
-  read: ["read", "Read", "read_file"],
-  write: ["write", "Write"],
-  edit: ["edit", "Edit"],
-  ls: ["ls", "list_dir"],
-  grep: ["grep", "Grep", "grep_files"],
-  find: ["find", "Glob"],
-  view_image: ["view_image"],
-  apply_patch: ["apply_patch", "Write", "Edit"],
-  spawn_agent: CODEX_NATIVE_SPAWN_HOOK_NAMES,
-};
 
 type CodexHookEventName = "PreToolUse" | "PostToolUse" | "PermissionRequest" | "Stop";
 
@@ -94,7 +81,6 @@ export class CodexManagedHooksOnlyError extends Error {
   }
 }
 
-/** Enterprise managed-only policy silently drops the session-layer hooks that enforce OpenClaw. */
 export async function assertCodexNativeHookRelayAllowed(
   client: Pick<CodexAppServerClient, "request">,
   signal?: AbortSignal,
@@ -123,7 +109,6 @@ export async function assertCodexNativeHookRelayAllowed(
   }
 }
 
-/** Defers relay unregister so late native hook subprocesses can still resolve. */
 export function scheduleCodexNativeHookRelayUnregister(params: {
   relay: ReturnType<typeof registerNativeHookRelayForBundledRuntime>;
   hookTimeoutSec?: number;
@@ -139,7 +124,6 @@ export function scheduleCodexNativeHookRelayUnregister(params: {
   );
 }
 
-/** Records a native pre-tool failure that Codex does not project as a tool item. */
 export function emitCodexNativePreToolUseFailureDiagnostic(params: {
   agentId: string | undefined;
   sessionId: string;
@@ -207,6 +191,7 @@ export function createCodexNativeHookRelay(params: {
     tools?: CodexNativeModelInputTools;
     readQualification: (threadId: string) => CodexInferenceThreadQualification | undefined;
   };
+  nativeToolNames: CodexNativeToolNames;
   remoteCallback?: {
     config: NonNullable<CodexAppServerRuntimeOptions["nativeHookRelay"]>;
     client: CodexAppServerClient;
@@ -265,6 +250,7 @@ export function createCodexNativeHookRelay(params: {
     sessionId: params.sessionId,
     ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
     ...(params.config ? { config: params.config } : {}),
+    nativeToolNames: params.nativeToolNames,
     autoApproveMcpTools: params.autoApproveMcpTools,
     projectedMcpServers: params.projectedMcpServers,
     runId: params.runId,
@@ -302,15 +288,12 @@ export function createCodexNativeHookRelay(params: {
             ],
             admit: async (invocation, assertAdmissionCurrent, preparation) => {
               const payload = invocation.rawPayload;
-              const toolName = CODEX_NATIVE_SPAWN_HOOK_NAMES.includes(invocation.toolName ?? "")
-                ? "spawn_agent"
-                : invocation.toolName;
+              const toolName = invocation.toolName;
               if (params.nativeModelAdmission && toolName && modelInputTools.includes(toolName)) {
                 const admission = params.nativeModelAdmission;
                 if (toolName.endsWith("spawn_agent")) {
                   return () => {
                     assertAdmissionCurrent();
-                    // An admitted child's inherited relay has its own source custody.
                     if (!readCodexNativeChildThreadId(payload)) {
                       try {
                         params.hostCapabilities.assertNativeSubagentSpawnAllowed?.();
@@ -361,7 +344,7 @@ export function createCodexNativeHookRelay(params: {
               }
               if (
                 !params.nativeProcessAuthority ||
-                !["Bash", "exec", "exec_command"].includes(invocation.toolName ?? "")
+                !["Bash", "exec"].includes(invocation.toolName ?? "")
               ) {
                 return undefined;
               }
@@ -394,8 +377,6 @@ export function createCodexNativeHookRelay(params: {
     assertActiveAsync: params.assertCurrentAsync,
     retention: {
       readClaim: readCodexNativeChildThreadId,
-      // A child claim identifies the subject; successful parent finalization
-      // separately authorizes its lifetime beyond foreground closure.
       shouldRetainAfterForegroundClose: () =>
         successfulYieldRetentionAuthorized && directChildClaims.size > 0,
       allowPreToolUse: (childThreadId) => directChildClaims.has(childThreadId),
@@ -424,8 +405,6 @@ export function createCodexNativeHookRelay(params: {
         )
           .then((claim) => assertClaim(childThreadId, claim))
           .finally(() => {
-            // Duplicate callbacks share admission, but each owns its wait. A
-            // disconnected last waiter releases capacity without revoking a child.
             admission.waiters--;
             if (
               admission.waiters === 0 &&
@@ -556,10 +535,6 @@ export function resolveCodexNativeHookRelayEvents(params: {
   if (params.configuredEvents?.length) {
     return params.configuredEvents;
   }
-  // Codex emits PermissionRequest before the app-server approval reviewer has
-  // resolved the command. In native approval modes, let Codex's app-server
-  // approval bridge own the real escalation instead of surfacing a stale
-  // pre-guardian OpenClaw plugin approval prompt.
   return params.appServer.approvalPolicy === "never"
     ? CODEX_NATIVE_HOOK_RELAY_EVENTS
     : CODEX_NATIVE_HOOK_RELAY_EVENTS_WITH_APP_SERVER_APPROVALS;
@@ -613,6 +588,7 @@ const CODEX_SESSION_FLAGS_HOOK_SOURCE_PATHS = [
 
 export function buildCodexNativeHookRelayConfig(params: {
   relay: NativeHookRelayCommandPlan;
+  nativeToolNames: CodexNativeToolNames;
   events?: readonly NativeHookRelayEvent[];
   hookTimeoutSec?: number;
   clearOmittedEvents?: boolean;
@@ -646,9 +622,10 @@ export function buildCodexNativeHookRelayConfig(params: {
       timeoutMs: resolveCodexNativeHookRelayCommandTimeoutMs(timeout),
       ...(params.remoteCredentialPath ? { remoteCredentialPath: params.remoteCredentialPath } : {}),
     });
-    const matcher = buildCodexNativeToolMatcher(params.relay.toolMatcherForEvent(event));
-    // Codex hashes the installed matcher group; retain the omitted match-all
-    // matcher because null becomes an empty TOML string before native hashing.
+    const matcher = buildCodexNativeToolMatcher(
+      params.relay.toolMatcherForEvent(event),
+      params.nativeToolNames,
+    );
     const group = {
       ...(matcher ? { matcher } : {}),
       hooks: [
@@ -703,31 +680,24 @@ function resolveCodexNativeHookRelayCommandTimeoutMs(hookTimeoutSec: number | un
   return Math.max(1, parentTimeoutMs - parentMarginMs);
 }
 
-function buildCodexNativeToolMatcher(toolNames: readonly string[] | undefined): string | undefined {
+function buildCodexNativeToolMatcher(
+  toolNames: readonly string[] | undefined,
+  nativeToolNames: CodexNativeToolNames,
+): string | undefined {
   if (toolNames === undefined) {
     return undefined;
   }
   if (toolNames.length === 0) {
     throw new TypeError("Codex native hook matcher requires at least one tool name");
   }
-  const nativeNames = new Set<string>();
-  let hasCustomToolName = false;
-  for (const toolName of toolNames) {
-    const canonicalToolName = toolName.trim();
-    if (!canonicalToolName || canonicalToolName === "*") {
-      throw new TypeError("Codex native hook matcher requires canonical OpenClaw tool ids");
-    }
-    const nativeAliases = CODEX_HOOK_MATCHER_NAMES_BY_TOOL_ID[canonicalToolName];
-    if (!nativeAliases) {
-      hasCustomToolName = true;
-    }
-    for (const nativeName of nativeAliases ?? [canonicalToolName]) {
-      nativeNames.add(nativeName);
+  const toolIds = new Set(toolNames.map((toolName) => toolName.trim()));
+  if (toolIds.has("") || toolIds.has("*")) {
+    throw new TypeError("Codex native hook matcher requires canonical OpenClaw tool ids");
+  }
+  for (const [nativeName, toolId] of nativeToolNames) {
+    if (toolIds.has(toolId)) {
+      toolIds.add(nativeName);
     }
   }
-  const sortedNames = Array.from(nativeNames).toSorted();
-  if (!hasCustomToolName && sortedNames.every((toolName) => /^[A-Za-z0-9_]+$/.test(toolName))) {
-    return sortedNames.join("|");
-  }
-  return `(?i)^(?:${sortedNames.map(escapeRegExp).join("|")})$`;
+  return `(?i)^(?:${Array.from(toolIds).toSorted().map(escapeRegExp).join("|")})$`;
 }

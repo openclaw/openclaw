@@ -566,10 +566,12 @@ failures. A rejected launch or failed child must not discard results from other
 accepted children. Keep the returned run IDs for recovery. Do not repeat
 successful launches or automatically rerun failed work.
 
-Each `agents_wait` call accepts 1–1000 run ids. Use `awaitResults: true` to keep
-collection owned until **all** authorized requested collectors settle, without
-an observer polling timeout. It is mutually exclusive with `timeoutSeconds`;
-child and agent-run deadlines, tool watchdogs, cancellation, and ownership
+Each `agents_wait` call accepts 1–1000 run ids in `ids`: the `runId` values
+from the spawn results. A `groupId` is not a run id. Use `awaitResults: true` to
+keep collection owned until **all** authorized requested collectors settle,
+without an observer polling timeout. Add `timeoutSeconds` to bound that join: it
+then returns the completed results and the pending ids when the time passes.
+Child and agent-run deadlines, tool watchdogs, cancellation, and ownership
 checks still apply. In OpenClaw Code Mode this also makes the enclosing cell
 required, so the runtime—not repeated model calls—waits for registry completion
 events. An ordinary call keeps its existing first-completion and timeout behavior.

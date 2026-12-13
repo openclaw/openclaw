@@ -8,13 +8,11 @@ import { hashPublishedFileSync } from "./sqlite-snapshot-file.js";
 import { createVerifiedSqliteSnapshot } from "./sqlite-snapshot.js";
 import { readDatabaseIdentityBirthtime } from "./sqlite-worker-identity.js";
 
-/** Prepare evidence without replaying the source journal; only its live owner may admit rollback. */
 export async function prepareSqliteRollbackRecovery<T>(params: {
   path: string;
   scratchRoot: string;
   assertIdentity: () => void;
   assertFileSafe: (file: string, stat: fs.BigIntStats) => void;
-  /** The storage owner bounds and decodes its exact committed record or row set. */
   read: (database: DatabaseSync) => T;
 }): Promise<{
   record: T;
@@ -30,7 +28,6 @@ export async function prepareSqliteRollbackRecovery<T>(params: {
       throw new Error("SQLite recovery requires regular unshared database and sidecar files.");
     }
     params.assertFileSafe(file, stat);
-    // Recovery is cold: no pager lock is held while these raw descriptors close.
     const content = hashPublishedFileSync(file, stat);
     return `${stat.dev}:${stat.ino}:${readDatabaseIdentityBirthtime(stat)}:${stat.size}:${content.sha256}`;
   };
@@ -50,7 +47,6 @@ export async function prepareSqliteRollbackRecovery<T>(params: {
         write: false,
         busyTimeoutMs: 0,
         assertIdentity: params.assertIdentity,
-        // The bounded owner reader validates its schema and decoded records together.
         validate: () => undefined,
       },
       params.read,

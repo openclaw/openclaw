@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   validateDockerReleaseManifest,
@@ -348,8 +349,9 @@ it("digests full-size validation manifests beyond the source-admission byte cap"
   expect(releaseFastTrackDigest({ runId: "1", childEvidence, version: 4 })).toBe(digest);
 });
 
-it("recomputes the bounded delta against a shipped baseline release, not a previous fast-track", async () => {
+it.each([20, 21])("checks a %i-commit stable delta from a depth-one publisher", async (commits) => {
   const root = roots.make("fast-track-publisher-baseline-");
+  const checkout = roots.make("fast-track-publisher-depth-one-");
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", root, ...args], {
       encoding: "utf8",
@@ -360,6 +362,9 @@ it("recomputes the bounded delta against a shipped baseline release, not a previ
   git("config", "user.name", "Synthetic proof");
   git("config", "user.email", "proof@example.invalid");
   git("config", "commit.gpgsign", "false");
+  for (let i = 0; i < 22; i++) {
+    git("commit", "--allow-empty", "-m", "unrelated history");
+  }
   writeFileSync(join(root, "source.txt"), "baseline\n");
   git("add", "source.txt");
   git("commit", "-m", "baseline");
@@ -367,7 +372,11 @@ it("recomputes the bounded delta against a shipped baseline release, not a previ
   writeFileSync(join(root, "source.txt"), "baseline\nchange\n");
   git("add", "source.txt");
   git("commit", "-m", "candidate");
+  for (let i = 1; i < commits; i++) {
+    git("commit", "--allow-empty", "-m", "candidate follow-up");
+  }
   const candidateSha = git("rev-parse", "HEAD");
+  git("clone", "--no-tags", "--depth=1", pathToFileURL(root).href, checkout);
   const f = candidatePublicationFixture({ candidateSha, releaseProfile: "stable" });
   assert(f.source.projection);
   const request: FastTrackRequest = {
@@ -382,7 +391,7 @@ it("recomputes the bounded delta against a shipped baseline release, not a previ
       releaseTag: "v2026.8.27",
       targetSha: baselineSha,
     },
-    delta: { commits: 1, added: 1, deleted: 0 },
+    delta: { commits: Math.min(commits, 20), added: 1, deleted: 0 },
     artifacts: [
       {
         name: "publication-artifacts",
@@ -408,12 +417,34 @@ it("recomputes the bounded delta against a shipped baseline release, not a previ
     packet,
     manifest: f.manifest,
     jobs: [],
-    repositoryRoot: root,
+    repositoryRoot: checkout,
     readPublishedRelease: () => release,
+    readComparison: (base: string, head: string) => {
+      expect([base, head]).toEqual([baselineSha, candidateSha]);
+      return { status: "ahead", ahead_by: commits, merge_base_commit: { sha: baselineSha } };
+    },
   };
+  if (commits === 21) {
+    await expect(authenticateFastTrackPolicy(operation)).rejects.toThrow(
+      "within the fetched history",
+    );
+    expect(git("-C", checkout, "rev-list", "--count", "HEAD")).toBe("21");
+    return;
+  }
   await expect(authenticateFastTrackPolicy(operation)).resolves.toMatchObject({
     disposition: "validation skipped by approved fast-track",
   });
+  expect(git("-C", checkout, "rev-parse", "--is-shallow-repository")).toBe("true");
+  await expect(
+    authenticateFastTrackPolicy({
+      ...operation,
+      readComparison: () => ({
+        status: "ahead",
+        ahead_by: 0,
+        merge_base_commit: { sha: baselineSha },
+      }),
+    }),
+  ).rejects.toThrow("does not match the complete GitHub comparison");
   for (const changedRelease of [
     { ...release, fastTracked: true },
     { ...release, targetSha: candidateSha },
@@ -423,7 +454,7 @@ it("recomputes the bounded delta against a shipped baseline release, not a previ
       authenticateFastTrackPolicy({ ...operation, readPublishedRelease: () => changedRelease }),
     ).rejects.toThrow("published release that was not itself fast-tracked");
   }
-  const wrongDelta = { ...request, delta: { commits: 1, added: 0, deleted: 0 } };
+  const wrongDelta = { ...request, delta: { commits, added: 0, deleted: 0 } };
   await expect(
     authenticateFastTrackPolicy({
       ...operation,
@@ -464,6 +495,9 @@ it("admits a beta-prerelease fast-track without a baseline release or delta ceil
       jobs: [],
       repositoryRoot: roots.make("fast-track-beta-no-history-"),
       readPublishedRelease,
+      readComparison: () => {
+        throw new Error("Beta fast-track must not compare commit history");
+      },
     }),
   ).resolves.toMatchObject({ disposition: "validation skipped by approved fast-track" });
   expect(readPublishedRelease).not.toHaveBeenCalled();

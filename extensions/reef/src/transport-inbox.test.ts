@@ -188,7 +188,6 @@ it("retries a parked live entry after a later separate frame completes", async (
 
   await notify(9);
   expect([completed, socket.closed, f.errors]).toEqual([[9], false, []]);
-  // Continue through recovery even if the earlier frame's cursor barrier was lost.
   expect.soft(f.persisted).toEqual([]);
 
   parked = false;

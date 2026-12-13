@@ -6,7 +6,6 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 const MAX_SANITIZED_PROJECT_LENGTH = 200;
 
 export function resolveClaudeCliProjectsDir(homeDir?: string): string {
-  // An explicit home scopes offline reads; ordinary runs share Claude's selected config root.
   const configuredDir = homeDir === undefined ? process.env.CLAUDE_CONFIG_DIR?.trim() : undefined;
   const configDir = configuredDir
     ? path.resolve(configuredDir)
@@ -14,8 +13,6 @@ export function resolveClaudeCliProjectsDir(homeDir?: string): string {
   return path.join(configDir.normalize("NFC"), "projects");
 }
 
-// Claude CLI stores project state under a sanitized workspace key. Add a stable
-// hash when the key is truncated so long paths do not collide silently.
 function simpleHash36(input: string): string {
   let hash = 0;
   for (let index = 0; index < input.length; index += 1) {
@@ -32,8 +29,6 @@ function sanitizeClaudeCliProjectKey(workspaceDir: string): string {
   return `${sanitized.slice(0, MAX_SANITIZED_PROJECT_LENGTH)}-${simpleHash36(workspaceDir)}`;
 }
 
-// Realpath when possible so symlinked workspaces reuse the same Claude project
-// directory as their canonical path.
 function canonicalizeWorkspaceDir(workspaceDir: string): string {
   const resolved = path.resolve(workspaceDir).normalize("NFC");
   try {
@@ -46,10 +41,13 @@ function canonicalizeWorkspaceDir(workspaceDir: string): string {
 export function resolveClaudeCliProjectDirForWorkspace(params: {
   workspaceDir: string;
   homeDir?: string;
+  configDir?: string;
 }): string {
   const canonicalWorkspaceDir = canonicalizeWorkspaceDir(params.workspaceDir);
   return path.join(
-    resolveClaudeCliProjectsDir(params.homeDir),
+    params.configDir
+      ? path.resolve(params.configDir, "projects")
+      : resolveClaudeCliProjectsDir(params.homeDir),
     sanitizeClaudeCliProjectKey(canonicalWorkspaceDir),
   );
 }

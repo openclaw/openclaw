@@ -791,6 +791,7 @@ it("packages candidate code only in an isolated image and verifies the sealed pa
     '[[ "$(git -C .release-harness rev-parse HEAD)" == "$EXPECTED_SHA" ]]',
   );
   const download = step(producer, "Download exact candidate source archive");
+  expect(download.run).toContain("curl --http1.1 --fail --location --silent --show-error");
   expect(download.run).toContain(
     '"https://codeload.github.com/${TARGET_REPOSITORY}/tar.gz/${TARGET_SHA}"',
   );
