@@ -302,6 +302,7 @@ describe("keep-warm eligibility", () => {
     direct?: true;
     earlierProvider?: string;
     firstAnswer?: { provider: string; bytes: number };
+    silentFirst?: { provider: string; bytes: number };
     middleProvider?: string;
     copiedFork?: true;
     awaiting?: "none" | "command" | "retired";
@@ -359,7 +360,10 @@ describe("keep-warm eligibility", () => {
     for (let turn = 0; turn < 3; turn++) {
       await manager.appendMessageAsync({
         role: "user",
-        content: `earlier question ${turn}`,
+        content:
+          turn === 0 && params.silentFirst
+            ? "q".repeat(params.silentFirst.bytes)
+            : `earlier question ${turn}`,
         timestamp: earlierAt + turn * 2,
         ...(turn === 2 && params.originProvenance ? { provenance: params.originProvenance } : {}),
       });
@@ -369,18 +373,19 @@ describe("keep-warm eligibility", () => {
           {
             type: "text",
             text:
-              turn === 0 && params.firstAnswer
-                ? "x".repeat(params.firstAnswer.bytes)
-                : `earlier answer ${turn}. `.repeat(200),
+              turn === 0 && params.silentFirst
+                ? "NO_REPLY"
+                : turn === 0 && params.firstAnswer
+                  ? "x".repeat(params.firstAnswer.bytes)
+                  : `earlier answer ${turn}. `.repeat(200),
           },
         ],
         api: "openai-responses",
         provider:
-          turn === 0 && params.firstAnswer
-            ? params.firstAnswer.provider
-            : turn === 1 && params.middleProvider
-              ? params.middleProvider
-              : (params.earlierProvider ?? "openai"),
+          (turn === 0 ? (params.firstAnswer ?? params.silentFirst)?.provider : undefined) ??
+          (turn === 1 && params.middleProvider
+            ? params.middleProvider
+            : (params.earlierProvider ?? "openai")),
         model: "gpt-5.6",
         usage: {
           input: 10,
@@ -1624,6 +1629,17 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 200_000 },
       slot: "ping",
     },
+    // Replay drops another model's silent reply, so its large request joins this route's next
+    // turn: the foreground replays the history whole and the idle summary reuses its prefix. An
+    // automation session checks the full source before its summary.
+    {
+      name: "a large automation session whose only other-model reply was silent",
+      promptTokens: 160_000,
+      pings: 2,
+      automation: true,
+      silentFirst: { provider: "anthropic", bytes: 200_000 },
+      slot: "summary",
+    },
     // The group's history window holds only this route's answers, so the foreground replays it
     // whole; the window still leaves out the earlier turns a summary would replace.
     {
@@ -1912,6 +1928,7 @@ describe("keep-warm eligibility", () => {
           ...("nativeMemory" in row && !("group" in row) ? { direct: true as const } : {}),
           ...("earlier" in row ? { earlierProvider: row.earlier } : {}),
           ...("firstAnswer" in row ? { firstAnswer: row.firstAnswer } : {}),
+          ...("silentFirst" in row ? { silentFirst: row.silentFirst } : {}),
           ...("middleProvider" in row ? { middleProvider: row.middleProvider } : {}),
           ...("copiedFork" in row ? { copiedFork: true as const } : {}),
         });

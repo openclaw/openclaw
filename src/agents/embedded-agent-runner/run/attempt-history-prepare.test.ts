@@ -58,6 +58,8 @@ const mocks = vi.hoisted(() => ({
     vi.fn<typeof import("../../../config/sessions/session-accessor.js").patchSessionEntryCore>(),
   /** Replay rewrites tool call ids, as strict provider id formats do. */
   rewriteCallIds: { on: false },
+  /** Replay runs the production sanitizer and turn validation. */
+  realReplay: { on: false },
 }));
 const rewriteCallId = (id: string) => id.replaceAll("_", "");
 
@@ -75,25 +77,34 @@ vi.mock("../../../config/sessions/session-accessor.js", () => ({
   },
 }));
 // mock-isolation: Keep normalization real while isolating recovery-history setup.
-vi.mock("../replay-history.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../replay-history.js")>()),
-  sanitizeSessionHistory: async ({ messages }: { messages: AgentMessage[] }) =>
-    mocks.rewriteCallIds.on
-      ? messages.map((message) =>
-          message.role === "toolResult"
-            ? { ...message, toolCallId: rewriteCallId(message.toolCallId) }
-            : message.role === "assistant"
-              ? {
-                  ...message,
-                  content: message.content.map((part) =>
-                    part.type === "toolCall" ? { ...part, id: rewriteCallId(part.id) } : part,
-                  ),
-                }
-              : message,
-        )
-      : [...messages],
-  validateReplayTurns: async ({ messages }: { messages: AgentMessage[] }) => messages,
-}));
+vi.mock("../replay-history.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../replay-history.js")>();
+  return {
+    ...actual,
+    sanitizeSessionHistory: async (params: Parameters<typeof actual.sanitizeSessionHistory>[0]) => {
+      if (mocks.realReplay.on) {
+        return await actual.sanitizeSessionHistory(params);
+      }
+      const { messages } = params;
+      return mocks.rewriteCallIds.on
+        ? messages.map((message) =>
+            message.role === "toolResult"
+              ? { ...message, toolCallId: rewriteCallId(message.toolCallId) }
+              : message.role === "assistant"
+                ? {
+                    ...message,
+                    content: message.content.map((part) =>
+                      part.type === "toolCall" ? { ...part, id: rewriteCallId(part.id) } : part,
+                    ),
+                  }
+                : message,
+          )
+        : [...messages];
+    },
+    validateReplayTurns: async (params: Parameters<typeof actual.validateReplayTurns>[0]) =>
+      mocks.realReplay.on ? await actual.validateReplayTurns(params) : params.messages,
+  };
+});
 
 function createFixture() {
   const messages: AgentMessage[] = [{ role: "user", content: "Continue", timestamp: 1 }];
@@ -173,6 +184,7 @@ function createFixture() {
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.rewriteCallIds.on = false;
+  mocks.realReplay.on = false;
 });
 
 it.each(["operator", "channel", "spawn", "reset", "rewind"] as const)(
@@ -563,6 +575,80 @@ it.each([
       expect(sent.filter((message) => Reflect.get(message, key) === value)).toHaveLength(1);
     }
     expect(sent.filter((message) => message === steer)).toHaveLength(1);
+  },
+);
+
+it.each([
+  { engine: "legacy", bytes: 80_000 },
+  { engine: "none", bytes: 80_000 },
+  { engine: "legacy", bytes: 1_000 },
+  { engine: "none", bytes: 1_000 },
+])(
+  "bounds a $bytes-byte request a silent reply answered before a switch ($engine engine)",
+  async ({ engine, bytes }) => {
+    mocks.realReplay.on = true;
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(undefined);
+    const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    const earlier = createAssistantOutput(previous);
+    earlier.content = [{ type: "text", text: "earlier answer" }];
+    const request = { role: "user" as const, content: "R".repeat(bytes), timestamp: 2 };
+    // Replay drops the silent reply, which leaves the request beside the admitted turn.
+    const silent = createAssistantOutput(previous);
+    silent.content = [{ type: "text", text: "NO_REPLY" }];
+    const user = {
+      role: "user" as const,
+      content: "Next request",
+      idempotencyKey: "turn",
+      timestamp: 3,
+    };
+    fixture.messages.splice(
+      0,
+      fixture.messages.length,
+      { role: "user", content: "GOAL: ship the handoff", timestamp: 1 },
+      earlier,
+      request,
+      silent,
+      user,
+    );
+    if (engine === "legacy") {
+      Object.assign(fixture.input, {
+        activeContextEngine: new LegacyContextEngine(),
+        resolveActiveContextEnginePluginId: () => "legacy",
+        agentDir: "/tmp/s11-hierarchy/agent",
+      });
+      Object.assign(fixture.input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
+    }
+    Object.assign(fixture.input.attempt, {
+      replayCurrentTranscript: true,
+      userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },
+      contextTokenBudget: 64_000,
+    });
+    Object.assign(fixture.input.prepared.sessionRuntime, {
+      sessionManager: SessionManager.inMemory("/tmp/s11-hierarchy"),
+    });
+    Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+      capabilityToolNames: new Set(["sessions_history"]),
+      replayAllowedToolNames: new Set(["sessions_history"]),
+    });
+    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    const sent = fixture.agent.state.messages;
+    const texts = sent.map((message) => JSON.stringify(message));
+    expect(texts.some((text) => text.includes("NO_REPLY"))).toBe(false);
+    expect(sent.at(-1)).toEqual(user);
+    expect(
+      sent.filter((message) => Reflect.get(message, "idempotencyKey") === "turn"),
+    ).toHaveLength(1);
+    if (bytes > 64_000) {
+      // The request is history the cap bounds, not part of the admitted turn.
+      expect(texts[0]).toContain("[OpenClaw context handoff]");
+      expect(texts.some((text) => text.includes(request.content))).toBe(false);
+    } else {
+      expect(texts.some((text) => text.includes("[OpenClaw context handoff]"))).toBe(false);
+      expect(sent.flatMap((message) => (message.role === "user" ? [message.content] : []))).toEqual(
+        ["GOAL: ship the handoff", request.content, user.content],
+      );
+    }
   },
 );
 

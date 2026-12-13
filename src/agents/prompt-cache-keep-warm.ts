@@ -62,6 +62,7 @@ import {
   limitHistoryTurns,
 } from "./embedded-agent-runner/history.js";
 import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
+import { normalizeAssistantReplayContent } from "./embedded-agent-runner/replay-history-sanitization.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import { handoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
 import {
@@ -385,8 +386,11 @@ async function readPlan(
   // ineligible (a copied chat's, or an automation session's on its way to a summary), the
   // whole history is checked before the first ping.
   const replayModel = resolved.model;
-  // The foreground request reads this window of the history: heartbeat rows filtered and the
+  // The foreground request reads this window of the history: replay rows normalized as its
+  // sanitizer does (silent and failed replies dropped), heartbeat rows filtered and the
   // conversation's history-turn limit applied.
+  const replayed = (messages: readonly AgentMessage[]) =>
+    filterHeartbeatTranscriptArtifacts(normalizeAssistantReplayContent([...messages]));
   const historyLimit = getHistoryLimitFromSessionKey(candidate.sessionKey, cfg, {
     accountId: deliveryContextFromSession(entry)?.accountId,
     peerId: (await resolveCurrentSessionPrimaryConversation(scope))?.routeContext?.peerId,
@@ -405,9 +409,7 @@ async function readPlan(
   const maxActiveTranscriptBytes = resolveMaxActiveTranscriptBytes(cfg);
   const replaysWhole = (messages: readonly AgentMessage[]) =>
     replaysWholeHistory({
-      messages: limitHistoryTurns(filterHeartbeatTranscriptArtifacts([...messages]), historyLimit, {
-        groupConsecutiveUserTurns,
-      }),
+      messages: limitHistoryTurns(replayed(messages), historyLimit, { groupConsecutiveUserTurns }),
       route: `${route.provider}/${route.model}`,
       maxBytes: handoffMaxBytes(contextWindow, maxActiveTranscriptBytes),
       maxSerializedBytes: maxActiveTranscriptBytes,
@@ -440,7 +442,7 @@ async function readPlan(
   // The summary request reads the foreground window and the transcript byte cut, but its cut
   // replaces all history before the kept tail, so either leaving out earlier messages only pings.
   const windowCovers = (messages: readonly AgentMessage[]) => {
-    const filtered = filterHeartbeatTranscriptArtifacts([...messages]);
+    const filtered = replayed(messages);
     const windowed = limitHistoryTurns(filtered, historyLimit, { groupConsecutiveUserTurns });
     return (
       windowed.length === filtered.length &&

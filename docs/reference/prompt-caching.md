@@ -482,8 +482,9 @@ A session whose next request on its current model carries a bounded switch view
 pings warm that view, while a summary has to read the whole history. A history
 that fits the switch cap, or that the model returned to while its cache was
 warm, is replayed whole and keeps its idle summary. Keep-warm judges this from
-the same history window the next request reads, with heartbeat rows filtered,
-the channel's history limit applied and the
+the same history window the next request reads, with silent and failed replies
+dropped as replay drops them, heartbeat rows filtered, the channel's history
+limit applied and the
 `agents.defaults.compaction.maxActiveTranscriptBytes` cut, if set. When either
 leaves out earlier messages, an interactive session gets pings but no idle
 summary, and an automation-driven session gets neither: the summary request

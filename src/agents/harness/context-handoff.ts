@@ -462,8 +462,8 @@ type ReplayTurn = { start: number; end: number; route?: string; bytes: number };
  *
  * Turns start at a user message that follows a non-user row; a turn's route is its last
  * model-written reply, and a turn without one inherits the previous route. The pending turn
- * (from `pendingStart`, the same boundary the next turn sees as a turn start) is never
- * selected from. The anchor is where this route's run began, or where its previous run
+ * (from `pendingStart`, the admitted turn's first row) is never selected from; every row
+ * before it is history the cap bounds. The anchor is where this route's run began, or where its previous run
  * began when the turns it missed since fit the cap and its prompt cache was still alive
  * when this run's first request was sent (a warm return reuses its prefix; a cold one gets
  * the bounded view). The cache clock starts at that route's last request in its previous
@@ -476,7 +476,10 @@ type ReplayTurn = { start: number; end: number; route?: string; bytes: number };
 export function selectSwitchView(params: {
   /** Sanitized replay history, oldest first; may end with the pending turn. */
   messages: readonly AgentMessage[];
-  /** First row of the pending turn, or `messages.length` when it is not in history yet. */
+  /**
+   * First row of the admitted turn, or `messages.length` when it is not in history yet. Rows
+   * before it are history, including user rows a dropped silent reply left adjacent.
+   */
   pendingStart: number;
   /** `provider/model` of this request. */
   route: string;
@@ -503,10 +506,7 @@ export function selectSwitchView(params: {
   const { messages, route, maxBytes } = params;
   const hasSummary = messages[0]?.role === "compactionSummary";
   const first = hasSummary ? 1 : 0;
-  let pendingStart = params.pendingStart;
-  while (pendingStart > first && messages[pendingStart - 1]?.role === "user") {
-    pendingStart--;
-  }
+  const { pendingStart } = params;
   // Skip measuring when this route has read the whole history.
   if (!mayUseSwitchView(messages, route, first, pendingStart)) {
     return undefined;
