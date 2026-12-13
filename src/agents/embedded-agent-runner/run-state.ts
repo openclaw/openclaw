@@ -31,6 +31,7 @@ import {
 import type { SessionTarget } from "../../sessions/session-controller.target.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { OperationalRunInstanceRef } from "../admitted-run-context.js";
+import { beginAgentRunPersonWait } from "../agent-run-approval-wait.js";
 export {
   embeddedRunCleanupAttachment,
   type EmbeddedAgentQueueHandle,
@@ -295,6 +296,10 @@ export function registerActiveEmbeddedRunHumanInputWait(
   }
   const waits = (registration.humanInputWaits ??= new Set());
   waits.add(isPending);
+  const endRunClockPause = beginAgentRunPersonWait({
+    runId: authority.operationalRunInstance.runId,
+    sessionId: registration.sessionId,
+  });
   const wait = registration.watchdogAttempt?.beginWait({
     kind: "human_question",
     isCurrent: () =>
@@ -306,6 +311,7 @@ export function registerActiveEmbeddedRunHumanInputWait(
   });
   return (resolved) => {
     wait?.close();
+    endRunClockPause();
     if (
       waits.delete(isPending) &&
       resolved &&

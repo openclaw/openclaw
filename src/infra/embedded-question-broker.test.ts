@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { QuestionRequestParams } from "../../packages/gateway-protocol/src/index.js";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
+import { MAX_AGENT_RUN_PERSON_WAIT_PAUSE_MS } from "../agents/agent-run-approval-wait.js";
 import { resolveActiveEmbeddedRunRecoveryBlocker } from "../agents/embedded-agent-runner/run-state.js";
+import { prepareEmbeddedAttemptTimeout } from "../agents/embedded-agent-runner/run/attempt-timeout-prepare.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
   createEmbeddedRunHandle,
@@ -162,6 +164,55 @@ describe("EmbeddedQuestionBroker", () => {
             "no longer active",
           );
         }
+      });
+    },
+  );
+
+  it.each(["answer", "pause cap"] as const)(
+    "pauses the asking run's time limit until the %s",
+    async (ending) => {
+      vi.useFakeTimers();
+      const admission = prepareSystemAgentRunAdmission({}, "question-run", "main", "test");
+      cleanups.push(() => admission.close());
+      const caller = createAdmittedGatewayToolCallerIdentity({
+        admittedRunContext: await admission.admit("embedded"),
+        agentId: "main",
+        sessionKey,
+      });
+      await withGatewayToolCallerIdentity(caller, async () => {
+        const handle = createEmbeddedRunHandle({ runId: "question-run", isStreaming: false });
+        setActiveEmbeddedRun(sessionId, handle, sessionKey);
+        cleanups.push(() => clearActiveEmbeddedRun(sessionId, handle, sessionKey));
+        const abortRun = vi.fn();
+        const runClock = prepareEmbeddedAttemptTimeout({
+          attempt: { runId: "question-run", sessionId, timeoutMs: 60_000 },
+          activeSession: { isCompacting: false, isStreaming: false },
+          compactionState: { isCompacting: () => false },
+          compactionTimeoutMs: 0,
+          runAbortSignal: new AbortController().signal,
+          isProbeSession: true,
+          abortRun,
+          markTimedOutDuringCompaction: vi.fn(),
+          markTimedOutByRunBudget: vi.fn(),
+        });
+        cleanups.push(runClock.clearTimers);
+        await vi.advanceTimersByTimeAsync(10_000);
+
+        const { id, answer } = ask({ ...requestParams, timeoutMs: 24 * 60 * 60_000 });
+        await vi.advanceTimersByTimeAsync(
+          ending === "answer" ? 30 * 60_000 : MAX_AGENT_RUN_PERSON_WAIT_PAUSE_MS,
+        );
+        expect(abortRun).not.toHaveBeenCalled();
+        if (ending === "answer") {
+          broker.resolve({ id, answers: stagingAnswers });
+          expect(await answer).toMatchObject({ status: "answered" });
+        }
+
+        // The run keeps the 50 s it had left when it asked.
+        await vi.advanceTimersByTimeAsync(49_999);
+        expect(abortRun).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(abortRun).toHaveBeenCalledWith(true);
       });
     },
   );
