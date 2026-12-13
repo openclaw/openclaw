@@ -420,6 +420,49 @@ describe("web-provider-runtime-shared", () => {
     },
   );
 
+  it.each<[string, string, string[]]>([
+    ["excludes", "unrelated", []],
+    ["allows", "prepared-search", ["prepared-search:shared-search"]],
+  ])(
+    "keeps a caller allowlist that %s the prepared owner when plugins are disabled",
+    (_label, allowed, expected) => {
+      const caller: OpenClawConfig = { plugins: { enabled: false, allow: [allowed] } };
+      const generationRegistry = createEmptyPluginRegistry();
+      generationRegistry.plugins.push(pluginRecord("prepared-search", "loaded"));
+      generationRegistry.webSearchProviders.push(searchEntry("prepared-search", "shared-search"));
+      commitGeneration(
+        generationRegistry,
+        { "prepared-search": true, "lazy-search": true },
+        { "prepared-search": ["shared-search"], "lazy-search": ["shared-search"] },
+      );
+      loadSearchPlugins(() => "shared-search");
+      const deps = resolution({
+        resolveBundledResolutionConfig: ({ manifestRecords }) => ({
+          config: caller,
+          activationSourceConfig: caller,
+          autoEnabledReasons: {},
+          manifestRecords,
+        }),
+        resolveCandidatePluginIds: ({ onlyPluginIds }) =>
+          onlyPluginIds ? [...onlyPluginIds] : ["lazy-search", "prepared-search"],
+        mapRegistryProviders: listEntries,
+      });
+
+      withPluginRuntimeGenerationRegistryScope(generationRegistry, () => {
+        expect(
+          resolvePluginWebProviders({ config: caller, includeUnloadedCandidates: true }, deps),
+        ).toEqual(expected);
+        expect(
+          resolvePluginWebProviders(
+            { config: caller, onlyPluginIds: ["prepared-search"], providerId: "shared-search" },
+            deps,
+          ),
+        ).toEqual(expected);
+      });
+      expect(mocks.loadOpenClawPlugins).not.toHaveBeenCalled();
+    },
+  );
+
   it("applies the caller allowlist to a registered alternate owner", () => {
     const caller: OpenClawConfig = { plugins: { allow: ["lazy-search"] } };
     const generationRegistry = createEmptyPluginRegistry();
