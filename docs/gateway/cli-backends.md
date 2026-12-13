@@ -415,6 +415,15 @@ conversation continuity when the Gateway or subprocess restarts.
 Per-turn owner-only and completion requester restrictions gate bridged tool calls
 without removing their definitions from the session's MCP catalog.
 
+Before starting another warm CLI process, OpenClaw checks for at least 1024 MiB
+of available host memory. Below that threshold, it closes idle processes one at a
+time and checks again. If memory is still low, even the first session can fail.
+
+On a small VPS, set `agents.defaults.cliLiveSessionMinFreeMiB` to a lower whole
+number such as `512` if you know the process fits. Set it to `0` to skip the
+memory check. Lower values increase the risk of running out of memory. The
+16-session limit still applies, and reusing a warm session needs no memory check.
+
 For local plugin-managed turns, prompt-build hook context stays private: Claude
 receives it as a native hook attachment, while OpenClaw history preserves the original user message. The
 native session retains the context for resume. Imported visible history and
