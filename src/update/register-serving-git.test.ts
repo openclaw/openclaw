@@ -68,7 +68,7 @@ beforeEach(() => {
 afterEach(() => dirs.cleanup());
 
 const systemd = { scope: "user", unit: "openclaw.service" };
-async function fixture() {
+async function fixture(service: "main" | "linked" | "foreign" = "main") {
   const base = fs.realpathSync(dirs.make("registration-"));
   const state = path.join(base, "state");
   fs.mkdirSync(state, { mode: 0o700 });
@@ -128,7 +128,13 @@ async function fixture() {
   git("commit", "--allow-empty", "-qm", "serving");
   const sha = git("rev-parse", "HEAD");
   git("worktree", "add", "--detach", release);
-  runtime(root, "serving", sha);
+  const direct = service === "main" ? root : path.join(base, "direct");
+  if (service === "foreign") {
+    git("init", "-q", direct);
+  } else if (service === "linked") {
+    git("worktree", "add", "--detach", direct);
+  }
+  runtime(direct, "serving", sha);
   runtime(release, "serving", sha);
   runtime(npm, "package", "b".repeat(40));
   const previous = path.relative(prefix, npm);
@@ -153,7 +159,7 @@ async function fixture() {
     unitPath: "/fixture/user/openclaw.service",
   });
   host.command.mockResolvedValue({
-    programArguments: [process.execPath, path.join(root, "dist/index.js"), "gateway"],
+    programArguments: [process.execPath, path.join(direct, "dist/index.js"), "gateway"],
     environment: env,
   });
   host.runtime.mockImplementation(async () =>
@@ -182,8 +188,20 @@ async function fixture() {
       timeoutMs: 2000,
       notify,
     });
+  function retain() {
+    const id = "git-older-1234abcd";
+    const retained = path.join(prefix, "releases", id, "openclaw");
+    git("worktree", "add", "--detach", retained, "HEAD^");
+    runtime(retained, "older", git("rev-parse", "HEAD^"));
+    const lease = path.join(prefix, "releases", ".leases", id, `${process.pid}-unknown-abcd`);
+    fs.mkdirSync(path.dirname(lease), { recursive: true });
+    fs.writeFileSync(lease, "");
+    return { retained, lease };
+  }
   return {
     root,
+    direct,
+    retain,
     env,
     sha,
     trial,
@@ -197,6 +215,26 @@ async function fixture() {
     legacy,
   };
 }
+
+it.skipIf(process.platform === "win32")("preserves a leased, retained Git release", async () => {
+  const f = await fixture();
+  const { retained, lease } = f.retain();
+  await f.repair();
+  expect(fs.realpathSync(f.slot)).toBe(f.release);
+  expect(fs.readFileSync(path.join(retained, "dist/index.js"), "utf8")).toBe("older");
+  expect(fs.readFileSync(lease, "utf8")).toBe("");
+});
+
+it.skipIf(process.platform === "win32")(
+  "uses the linked service build, not the unbuilt primary checkout",
+  async () => {
+    const f = await fixture("linked");
+    await f.repair();
+    expect(fs.realpathSync(f.slot)).toBe(f.release);
+    expect(fs.readFileSync(path.join(f.direct, "dist/index.js"), "utf8")).toBe("serving");
+    await checkUpdateInstallationSlot(f.direct, f.env);
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "repairs only the proven Git installation, preserving trial and direct fallback",
@@ -259,6 +297,10 @@ it
     "loader",
     "lost custody",
     "restore evidence",
+    "retained restore",
+    "leased trial",
+    "service inside releases",
+    "foreign service",
     "modified fallback",
     "restarting",
     "replacement PID",
@@ -268,7 +310,7 @@ it
     "start during admission",
     "start after fence",
   ])("refuses %s without selecting the trial", async (kind) => {
-  const f = await fixture();
+  const f = await fixture(kind === "foreign service" ? "foreign" : "main");
   const change = (fields: Record<string, unknown>) =>
     fs.writeFileSync(f.trial, JSON.stringify({ ...f.record, ...fields }));
   switch (kind) {
@@ -359,6 +401,26 @@ it
     case "loader":
       host.check.mockResolvedValue({ ok: false });
       break;
+    case "retained restore":
+      fs.writeFileSync(path.join(path.dirname(f.retain().retained), ".restore"), "{}");
+      break;
+    case "leased trial": {
+      const leases = path.join(
+        path.dirname(f.trial),
+        ".leases",
+        path.basename(path.dirname(f.legacy)),
+      );
+      fs.mkdirSync(leases, { recursive: true });
+      fs.writeFileSync(path.join(leases, `${process.pid}-unknown-abcd`), "");
+      break;
+    }
+    case "service inside releases": {
+      host.command.mockResolvedValue({
+        programArguments: [process.execPath, path.join(f.release, "dist/index.js"), "gateway"],
+        environment: f.env,
+      });
+      break;
+    }
     case "restore evidence":
       fs.writeFileSync(path.join(path.dirname(f.legacy), ".restore"), "{}");
       break;
@@ -415,6 +477,13 @@ it
   }
   const bytes = fs.readFileSync(f.trial, "utf8");
   await expect(f.repair()).rejects.toThrow();
+  if (
+    ["service inside releases", "foreign service", "retained restore", "leased trial"].includes(
+      kind,
+    )
+  ) {
+    expect(f.notify).not.toHaveBeenCalled();
+  }
   expect(fs.readlinkSync(f.slot)).toBe(f.previous);
   if (kind.startsWith("start ")) {
     expect(JSON.parse(fs.readFileSync(f.trial, "utf8")).attempts).toBe(1);

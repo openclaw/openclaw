@@ -8,6 +8,7 @@ import { syncDirectoryIfSupported } from "../infra/directory-durability.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { matchesLegacyGitLauncher } from "../infra/git-release-launcher.js";
 import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
+import { readPackageReleaseLeases } from "../infra/package-release-lease.js";
 import {
   capturePackageReleaseSlot,
   readPackageReleaseIdentity,
@@ -41,9 +42,11 @@ import { legacyTrialSchema } from "./legacy-trial-record.js";
 import { captureServingRelease, verifyServingRelease } from "./serving-release.js";
 import { acquireUpdateLock, resolvePrefix } from "./store.js";
 
+const legacyTarget = /^releases\/git-[a-z0-9]+-[a-f0-9]{8}\/openclaw$/u;
+
 const deferred = legacyTrialSchema
   .extend({
-    target: z.string().regex(/^releases\/git-[a-z0-9]+-[a-f0-9]{8}\/openclaw$/u),
+    target: z.string().regex(legacyTarget),
     attempts: z.literal(0),
     pending: z.literal(true),
     config: z.string(),
@@ -150,17 +153,32 @@ export async function registerServingGit(params: {
     requireRegistration(!held.reclaimedRunId, "interrupted updater");
     const lockId = stamp(lock);
     function owned() {
-      const allowed = new Set([
-        ".update.lock",
-        ".trial",
-        releaseId,
-        path.basename(path.dirname(legacy)),
-      ]);
-      requireRegistration(
-        fs.readdirSync(releases).every((name) => allowed.has(name)) &&
-          [legacy, release].every((dir) => fs.readdirSync(path.dirname(dir)).length === 1),
-        "unexpected release or restoration evidence",
-      );
+      for (const name of fs.readdirSync(releases)) {
+        if (name === ".update.lock" || name === ".trial") {
+          continue;
+        }
+        const dir = path.join(releases, name);
+        stamp(dir, "directory");
+        if (name === ".leases") {
+          continue;
+        }
+        const tree = path.join(dir, "openclaw");
+        requireRegistration(
+          (name === releaseId || legacyTarget.test(path.relative(prefix, tree))) &&
+            fs.readdirSync(dir).length === 1 &&
+            fs.lstatSync(tree).isDirectory() &&
+            fs.lstatSync(path.join(tree, ".git")).isFile(),
+          "unexpected release or restoration evidence",
+        );
+      }
+      for (const tree of [legacy, release]) {
+        const id = path.basename(path.dirname(tree));
+        const leases = path.join(releases, ".leases", id);
+        if (exists(leases)) {
+          stamp(leases, "directory");
+          requireRegistration(!readPackageReleaseLeases(prefix, id).live, "release in use");
+        }
+      }
       requireRegistration(
         stamp(lock) === lockId &&
           JSON.parse(fs.readFileSync(lock, "utf8")).runId === runId &&

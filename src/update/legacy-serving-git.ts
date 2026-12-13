@@ -13,6 +13,7 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
 import { readPackageReleaseIdentity } from "../infra/package-release-slot.js";
+import { isPathInside } from "../infra/path-guards.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
 import {
   readBuiltRuntimeCommit,
@@ -21,7 +22,7 @@ import {
 } from "../infra/update-git-runtime.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
-import { detectUpdateInstall } from "./installation-identity.js";
+import { resolveUpdateInstallationIdentity } from "./installation-identity.js";
 import { preflight } from "./preflight.js";
 import { runCheckRelease } from "./run.js";
 import { resolvePrefix } from "./store.js";
@@ -80,16 +81,19 @@ export async function observeServingGit(invokingRoot: string, env: NodeJS.Proces
   );
   const serviceEnv = mergeGatewayServiceEnv(env, command);
   const entry = resolveServiceEntrypoint(command);
-  const install = await detectUpdateInstall(invokingRoot);
+  requireRegistration(entry && path.isAbsolute(entry), "expected a direct service entry");
+  const root = path.dirname(path.dirname(entry));
+  const install = await resolveUpdateInstallationIdentity(invokingRoot, env);
   requireRegistration(
-    install.kind === "git" &&
-      entry === path.join(install.checkout, "dist", "index.js") &&
+    entry === path.join(root, "dist", "index.js") &&
+      !isPathInside(path.join(resolvePrefix(env), "releases"), root) &&
+      "gitCommonDir" in install &&
+      isDeepStrictEqual(await resolveUpdateInstallationIdentity(root, env), install) &&
       command.programArguments.includes("gateway") &&
       resolveStateDir(serviceEnv) === owner.stateDir &&
       resolveConfigPath(serviceEnv) === resolveConfigPath(env),
     "service, profile and invoking Git checkout must agree",
   );
-  const root = install.checkout;
   const identity = await readPackageReleaseIdentity(root);
   const { listeners } = await inspectPortUsage(owner.port);
   requireRegistration(
@@ -118,6 +122,7 @@ export async function observeServingGit(invokingRoot: string, env: NodeJS.Proces
   );
   return {
     root,
+    install,
     target,
     command,
     identity,
@@ -139,10 +144,8 @@ export async function verifyGitWorktrees(
   env: NodeJS.ProcessEnv,
 ) {
   for (const root of [legacy, release]) {
-    const install = await detectUpdateInstall(root);
     requireRegistration(
-      install.kind === "git" &&
-        install.checkout === serving.root &&
+      isDeepStrictEqual(await resolveUpdateInstallationIdentity(root, env), serving.install) &&
         fs.lstatSync(path.join(root, ".git")).isFile() &&
         !fs.lstatSync(path.join(root, ".openclaw-launcher"), { throwIfNoEntry: false }),
       "both releases must be linked worktrees of the serving checkout",
@@ -165,9 +168,11 @@ export async function verifyGitWorktrees(
     }
   }
   requireRegistration(
-    ![".openclaw-launcher", ".git/openclaw-launcher"].some((name) =>
-      fs.lstatSync(path.join(serving.root, name), { throwIfNoEntry: false }),
-    ),
+    !fs.lstatSync(path.join(serving.root, ".openclaw-launcher"), { throwIfNoEntry: false }) &&
+      !(
+        fs.lstatSync(path.join(serving.root, ".git")).isDirectory() &&
+        fs.lstatSync(path.join(serving.root, ".git/openclaw-launcher"), { throwIfNoEntry: false })
+      ),
     "direct service already forwards to a launcher",
   );
   const old = await readBuiltRuntimeCommit(legacy);
@@ -229,7 +234,11 @@ export async function assertStoppedService(serving: ServingGit, env: NodeJS.Proc
   const service = resolveGatewayService();
   const runtime = await readUserRuntime(env, serving.target);
   requireRegistration(
-    isDeepStrictEqual(await readPackageReleaseIdentity(serving.root), serving.identity) &&
+    isDeepStrictEqual(
+      await resolveUpdateInstallationIdentity(serving.root, env),
+      serving.install,
+    ) &&
+      isDeepStrictEqual(await readPackageReleaseIdentity(serving.root), serving.identity) &&
       isDeepStrictEqual(await readGitRuntimeArtifactIdentity(serving.root), serving.artifact),
     "direct fallback changed",
   );
