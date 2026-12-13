@@ -29,7 +29,7 @@ import {
   readTranscriptPayload,
 } from "./transcript-payload.js";
 
-export function selectSessionColdBatch(input: SessionColdBatchInput) {
+export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurrent?: () => void) {
   return withOpenClawAgentDatabaseReadOnly(
     (database) =>
       runSqliteReadSnapshotSync(
@@ -76,6 +76,8 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
               database,
               input.beforeMs,
               new Set(input.liveSessionKeys),
+              undefined,
+              assertCurrent,
             );
             for (const id of [...admissions, ...cooled]) {
               excluded.add(id);
@@ -326,6 +328,7 @@ function selectSessionColdCleanupSessions(
 export function readSessionAdmissionProtectionKeys(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionIds: readonly string[],
+  assertCurrent?: () => void,
 ): Set<string> {
   const selected = new Set(sessionIds);
   const keys = new Set<string>();
@@ -348,6 +351,7 @@ export function readSessionAdmissionProtectionKeys(
           .as("entry_json"),
       ),
   )) {
+    assertCurrent?.();
     // Admitted rows without optional references need only their canonical current ID.
     const entry =
       row.entry_json === null
@@ -368,6 +372,7 @@ export function readSessionAdmissionProtectionKeys(
       .select("session_key")
       .where("session_id", "in", sqliteStringSet(sessionIds)),
   )) {
+    assertCurrent?.();
     keys.add(normalizeStoreSessionKey(row.session_key));
   }
   return keys;
