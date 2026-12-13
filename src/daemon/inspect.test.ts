@@ -313,6 +313,10 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
     "/bin/sh -c 'NODE_ENV=production exec /usr/bin/openclaw --profile rescue gateway run'",
   );
   await writeCommand(
+    "shell-expansion",
+    "/bin/sh -c 'exec \"$HOME/.local/bin/openclaw\" gateway run'",
+  );
+  await writeCommand(
     "shell-node",
     `/bin/sh -c 'exec /usr/bin/openclaw node run --display-name "Home Gateway"'`,
   );
@@ -324,10 +328,10 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
 
   const managed = await expectProjections(home, {
     managed: unitLabels(
-      "clawdbot-upgraded openclaw-gateway-dev openclaw-gateway openclaw@ rescue shell vendor-gateway",
+      "clawdbot-upgraded openclaw-gateway-dev openclaw-gateway openclaw@ rescue shell shell-expansion vendor-gateway",
     ),
     extras: unitLabels(
-      "clawdbot-gateway clawdbot-upgraded env openclaw@ rescue runtime-options shell vendor-gateway",
+      "clawdbot-gateway clawdbot-upgraded env openclaw@ rescue runtime-options shell shell-expansion vendor-gateway",
     ),
     selected: unitLabels("rescue clawdbot-gateway clawdbot-upgraded vendor-gateway"),
     selector: "OPENCLAW_SYSTEMD_UNIT",

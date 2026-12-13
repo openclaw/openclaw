@@ -1719,7 +1719,7 @@ describe("systemd service install and uninstall", () => {
     await expectFiles({ [unitPath]: "[Service]\n", [legacy]: definition });
     expect(execFileMock).not.toHaveBeenCalledWith(
       "systemctl",
-      ["--user", "disable", "--now", "clawdbot-gateway.service"],
+      ["--user", "disable", "clawdbot-gateway.service"],
       expect.anything(),
     );
   });
@@ -1749,7 +1749,7 @@ describe("systemd service install and uninstall", () => {
 
       await uninstallSystemdService({ env, stdout: captureOutput().stdout });
 
-      const disable = ["--user", "disable", "--now", name];
+      const disable = ["--user", "disable", name];
       expect(execFileMock).toHaveBeenCalledWith("systemctl", disable, expect.anything());
       await expectFiles({ [unitPath]: null, [legacy]: null });
     },
@@ -2009,6 +2009,47 @@ describe("isSystemUnitActiveAndEnabled", () => {
 });
 
 describe("uninstallLegacySystemdUnits", () => {
+  it.each(["argv", "environment"])(
+    "preserves an effective named profile from %s",
+    async (source) => {
+      const env = { HOME: tempDirs.make("openclaw-profile-legacy-") };
+      const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+      const definition = legacyGatewayUnit("2026.6.35");
+      await writeUnit(unitPath, definition);
+      vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+        programArguments:
+          source === "argv"
+            ? ["/usr/bin/openclaw", "--profile", "work", "gateway", "run"]
+            : ["/usr/bin/openclaw", "gateway", "run"],
+        ...(source === "environment" ? { environment: { OPENCLAW_PROFILE: "work" } } : {}),
+        sourcePath: unitPath,
+      });
+      execFileMock.mockResolvedValue(nativeExit());
+
+      await expect(
+        uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+      ).rejects.toThrow("retry uninstall before deleting Gateway data");
+      await expectFiles({ [unitPath]: definition });
+      expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
+    },
+  );
+
+  it.each([
+    ["argv", "[Service]\nExecStart=/usr/bin/clawdbot --profile work gateway run\n"],
+    ["environment", legacyGatewayUnit("2026.6.35", "Environment=OPENCLAW_PROFILE=work")],
+  ])("preserves an orphaned named-profile backup: %s", async (_source, backup) => {
+    const env = { HOME: tempDirs.make("openclaw-profile-backup-") };
+    const backupPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service.bak");
+    await writeUnit(backupPath, backup);
+    execFileMock.mockResolvedValue(nativeExit());
+
+    await expect(
+      uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+    ).resolves.toEqual([]);
+    await expectFiles({ [backupPath]: backup });
+    expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
+  });
+
   it.each(["", ".bak"])("does not skip managerless legacy artifacts: %s", async (suffix) => {
     const env = { HOME: tempDirs.make("openclaw-managerless-legacy-") };
     const unitPath = path.join(env.HOME, `.config/systemd/user/clawdbot-gateway.service${suffix}`);

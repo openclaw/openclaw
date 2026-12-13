@@ -3,7 +3,7 @@ import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { hasErrnoCode } from "../infra/errno.js";
 import { resolveGatewaySystemdServiceName, isNodeLaunchAgentLabel } from "./constants.js";
-import { detectSystemdGatewayServiceMarker, hasGatewayServiceMarker } from "./inspect-markers.js";
+import { detectMarkerLineWithGateway, hasGatewayServiceMarker } from "./inspect-markers.js";
 import { parseSystemdInlineEnvironment } from "./systemd-unit.js";
 
 export type ExtraGatewayService = {
@@ -103,7 +103,7 @@ export async function scanSystemdDir(params: {
   for (const { entry, name, fullPath, contents: bytes } of candidates) {
     const contents = bytes.toString("utf8");
     const serviceMarker = hasGatewayServiceMarker(parseSystemdInlineEnvironment(contents));
-    const marker = detectSystemdGatewayServiceMarker(contents);
+    const marker = serviceMarker ? "openclaw" : detectMarkerLineWithGateway(contents);
     if (!marker) {
       continue;
     }

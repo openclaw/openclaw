@@ -5,25 +5,30 @@ import { mergeProcessEnv, resolveEnvironmentValue } from "../infra/process-env.j
 import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import type { GatewayServiceCommandConfig, GatewayServiceEnv } from "./service-types.js";
 
-export function resolveWindowsServiceCommandProfile(
-  command: Pick<GatewayServiceCommandConfig, "programArguments" | "environment">,
-):
+export type ServiceCommandProfile =
   | { kind: "resolved"; profile: string; source: "argv" | "environment" | "default" }
-  | { kind: "unavailable" } {
-  if (!command.programArguments[0]?.trim()) {
-    return { kind: "unavailable" };
+  | { kind: "unavailable" };
+
+export function resolveServiceCommandProfile(
+  command: Pick<GatewayServiceCommandConfig, "programArguments" | "environment">,
+  platform: NodeJS.Platform,
+): ServiceCommandProfile {
+  let parsed: ReturnType<typeof parseCliProfileArgs>;
+  if (command.programArguments.length === 0) {
+    parsed = { ok: true, profile: null, argv: [] };
+  } else {
+    const { position } = resolveRuntimeScriptPosition(command.programArguments);
+    if (typeof position !== "number" && position.kind !== "not-runtime") {
+      return { kind: "unavailable" };
+    }
+    const entryIndex = typeof position === "number" ? position : 0;
+    if (!command.programArguments[entryIndex]?.trim()) {
+      return { kind: "unavailable" };
+    }
+    parsed = parseCliProfileArgs(["node", ...command.programArguments.slice(entryIndex)]);
   }
-  const { position } = resolveRuntimeScriptPosition(command.programArguments);
-  if (typeof position !== "number" && position.kind !== "not-runtime") {
-    return { kind: "unavailable" };
-  }
-  const entryIndex = typeof position === "number" ? position : 0;
-  if (!command.programArguments[entryIndex]?.trim()) {
-    return { kind: "unavailable" };
-  }
-  const parsed = parseCliProfileArgs(["node", ...command.programArguments.slice(entryIndex)]);
   const saved = normalizeOptionalString(
-    resolveEnvironmentValue(command.environment, "OPENCLAW_PROFILE", "win32"),
+    resolveEnvironmentValue(command.environment, "OPENCLAW_PROFILE", platform),
   );
   if (!parsed.ok || (saved !== undefined && !isValidProfileName(saved))) {
     return { kind: "unavailable" };
@@ -40,6 +45,14 @@ export function resolveWindowsServiceCommandProfile(
     profile: normalizeProfileName(saved) ?? "default",
     source: saved === undefined ? "default" : "environment",
   };
+}
+
+export function resolveWindowsServiceCommandProfile(
+  command: Pick<GatewayServiceCommandConfig, "programArguments" | "environment">,
+): ServiceCommandProfile {
+  return command.programArguments[0]?.trim()
+    ? resolveServiceCommandProfile(command, "win32")
+    : { kind: "unavailable" };
 }
 
 function projectWindowsServiceEnv(

@@ -4,8 +4,9 @@ import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budge
 import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "./constants.js";
 import {
   detectGatewayCommandMarker,
-  detectSystemdGatewayServiceMarker,
+  detectDefaultSystemdGatewayServiceMarker,
   hasGatewayServiceMarker,
+  resolveGatewayCommandProfile,
 } from "./inspect-markers.js";
 import { formatLine } from "./output.js";
 import { parseKeyValueOutput } from "./runtime-parse.js";
@@ -180,7 +181,8 @@ async function findLegacySystemdUnits(
       unitPath,
       present: definition !== undefined,
       backupOnly,
-      owned: definition !== undefined && Boolean(detectSystemdGatewayServiceMarker(definition)),
+      owned:
+        definition !== undefined && Boolean(detectDefaultSystemdGatewayServiceMarker(definition)),
     });
   }
   return results;
@@ -300,9 +302,12 @@ export async function uninstallLegacySystemdUnits({
       (hasGatewayServiceMarker(command.environment) ||
         Boolean(detectGatewayCommandMarker(command.programArguments)));
 
+    const profile = command ? resolveGatewayCommandProfile(command) : undefined;
     if (
       !command ||
       !effectiveOwned ||
+      profile?.kind !== "resolved" ||
+      profile.profile !== "default" ||
       command.sourcePath !== unit.unitPath ||
       command.reloadPending ||
       hasGatewayServiceLauncherOverride(command)
@@ -311,7 +316,7 @@ export async function uninstallLegacySystemdUnits({
     }
     const backupPath = `${unit.unitPath}.bak`;
     const backup = await fs.readFile(backupPath, "utf8").catch(ignoreMissingPath);
-    const ownedBackup = backup !== undefined && detectSystemdGatewayServiceMarker(backup);
+    const ownedBackup = backup !== undefined && detectDefaultSystemdGatewayServiceMarker(backup);
     await disableAndStopSystemdUserUnitForRemoval(env, unitName);
     await assertLegacySystemdRuntimeQuiescent(env, unitName);
 

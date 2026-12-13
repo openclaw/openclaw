@@ -24,6 +24,8 @@ import {
 } from "./constants.js";
 import { resolveGeneratedEnvWrapperLayout } from "./launchd-plist.js";
 import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
+import { resolveServiceCommandProfile, type ServiceCommandProfile } from "./service-env-merge.js";
+import type { GatewayServiceCommandConfig } from "./service-types.js";
 import {
   parseSystemdExecStart,
   parseSystemdInlineEnvironment,
@@ -87,7 +89,7 @@ export function hasGatewaySubcommandArg(programArguments: string[]): boolean {
   return classifyGatewayCommand(programArguments) === "run";
 }
 
-function detectMarkerLineWithGateway(contents: string): Marker | null {
+function readSystemdExecStartCommands(contents: string): string[][] {
   const commands: string[][] = [];
   let section = "";
   for (const line of splitSystemdLogicalLines(contents)) {
@@ -114,8 +116,36 @@ function detectMarkerLineWithGateway(contents: string): Marker | null {
       commands.push(parseSystemdExecStart(value));
     }
   }
-  const markers = commands.map(detectGatewayCommandMarker);
-  return markers.length > 0 && markers.every((marker) => marker !== null) ? markers[0]! : null;
+  return commands;
+}
+
+export function detectMarkerLineWithGateway(contents: string): Marker | null {
+  for (const line of splitSystemdLogicalLines(contents)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) {
+      continue;
+    }
+    const assignment = trimmed.indexOf("=");
+    if (assignment > 0) {
+      const key = normalizeLowercaseStringOrEmpty(trimmed.slice(0, assignment));
+      if (
+        key !== "execstart" ||
+        !hasGatewaySubcommandArg(parseSystemdExecStart(trimmed.slice(assignment + 1).trim()))
+      ) {
+        continue;
+      }
+    }
+    const normalized = normalizeLowercaseStringOrEmpty(trimmed);
+    if (!normalized.includes("gateway")) {
+      continue;
+    }
+    for (const marker of EXTRA_MARKERS) {
+      if (normalized.includes(marker)) {
+        return marker;
+      }
+    }
+  }
+  return null;
 }
 
 export function hasGatewayServiceMarker(value: unknown): boolean {
@@ -126,10 +156,33 @@ export function hasGatewayServiceMarker(value: unknown): boolean {
   );
 }
 
-export function detectSystemdGatewayServiceMarker(contents: string): Marker | null {
-  return hasGatewayServiceMarker(parseSystemdInlineEnvironment(contents))
+export function detectDefaultSystemdGatewayServiceMarker(contents: string): Marker | null {
+  const environment = parseSystemdInlineEnvironment(contents);
+  const commands = readSystemdExecStartCommands(contents);
+  const markers = commands.map(detectGatewayCommandMarker);
+  const marker = hasGatewayServiceMarker(environment)
     ? "openclaw"
-    : detectMarkerLineWithGateway(contents);
+    : markers.length > 0 && markers.every((value) => value !== null)
+      ? markers[0]!
+      : null;
+  if (!marker) {
+    return null;
+  }
+  return (commands.length > 0 ? commands : [[]]).every((programArguments) => {
+    const profile = resolveGatewayCommandProfile({ programArguments, environment });
+    return profile.kind === "resolved" && profile.profile === "default";
+  })
+    ? marker
+    : null;
+}
+
+export function resolveGatewayCommandProfile(
+  command: Pick<GatewayServiceCommandConfig, "programArguments" | "environment">,
+): ServiceCommandProfile {
+  const programArguments = resolveGatewayCommandArgv(command.programArguments, true);
+  return programArguments
+    ? resolveServiceCommandProfile({ ...command, programArguments }, "linux")
+    : { kind: "unavailable" };
 }
 
 export function detectSystemdGatewayExecutionMarker(

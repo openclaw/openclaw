@@ -308,7 +308,10 @@ async function disableSystemdUserUnitForRemovalInternal(
   unitName: string,
   confirmStop: boolean,
 ): Promise<void> {
-  const result = await execSystemctlUser(env, ["disable", "--now", unitName]);
+  const result = await execSystemctlUser(
+    env,
+    confirmStop ? ["disable", unitName] : ["disable", "--now", unitName],
+  );
   const detail = readSystemctlDetail(result);
   if (
     result.code !== 0 &&

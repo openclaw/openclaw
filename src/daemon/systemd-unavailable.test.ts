@@ -286,7 +286,9 @@ esac`,
         }
       } else {
         const recorded = await calls();
-        expect(recorded).toContain(`--user disable --now ${unitName}`);
+        expect(recorded).toContain(
+          `--user disable ${unitName === "clawdbot-gateway.service" ? "" : "--now "}${unitName}`,
+        );
         expect(recorded.includes("--user daemon-reload")).toBe(!disableFails);
         expect(output()).not.toContain("systemctl unavailable");
       }
