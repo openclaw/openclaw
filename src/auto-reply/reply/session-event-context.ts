@@ -129,6 +129,7 @@ export async function stageSessionEventInput(
   runId: string,
   assertCurrent: SessionSourceAssertion,
   readmissionAttempt: number,
+  beforePrepareMessage?: () => Promise<void> | undefined,
 ): Promise<void> {
   if (
     !recorder.stageApproved ||
@@ -136,6 +137,7 @@ export async function stageSessionEventInput(
       runId,
       assertCurrent,
       retryCancelled: readmissionAttempt > 0,
+      beforePrepareMessage,
     }))
   ) {
     throw new Error("Session event input was not durably admitted");

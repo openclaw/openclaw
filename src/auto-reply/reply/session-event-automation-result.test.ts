@@ -32,6 +32,7 @@ import {
 import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-writable.js";
 import { listSessionPendingInputs } from "../../config/sessions/session-pending-input-history.js";
+import * as pendingInputs from "../../config/sessions/session-pending-input-store.js";
 import { resolveAdmittedCronCompletionStatus } from "../../cron/completion-status.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { memberSourceCase } from "../../cron/isolated-agent/run.invalid-source.test-support.js";
@@ -238,9 +239,9 @@ it.for(["closed window", "cancelled mailbox"] as const)(
     }),
 );
 
-it.for([false, true])(
-  "recovers an edited one-shot notice only if unread (hook read: %s)",
-  (read, { signal, onTestFinished }) =>
+it.for(["before staging", "snapshot failure", "hook read"])(
+  "recovers an edited one-shot notice only if unread (%s)",
+  (phase, { signal, onTestFinished }) =>
     runEventFixture("edited-notice", onTestFinished, async (state) => {
       const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
       const scope = { agentId: "main", sessionKey: "agent:main:notice" };
@@ -270,7 +271,17 @@ it.for([false, true])(
       now = edited.state.nextRunAtMs!;
       edited.state.runningAtMs = now;
       await adapter.restoreDeferredSessionEvents(edited);
-      if (read) {
+      const read = phase === "hook read";
+      if (phase !== "before staging") {
+        const prepare = pendingInputs.preparePendingInputStore;
+        using store = vi.spyOn(pendingInputs, "preparePendingInputStore");
+        if (!read) {
+          store.mockImplementationOnce(async (...args) => {
+            const input = await prepare(...args);
+            vi.spyOn(input, "read").mockRejectedValueOnce(new Error("Interrupted snapshot"));
+            return input;
+          });
+        }
         const block = vi.fn((_event: unknown) => ({ block: true }));
         globalHooks.initializeGlobalHookRunner(
           createMockPluginRegistry([{ hookName: "before_message_write", handler: block }]),
@@ -285,7 +296,12 @@ it.for([false, true])(
           deliveryAttemptFence: null,
           abortSignal: signal,
         });
-        expect(JSON.stringify(block.mock.calls)).toContain(text);
+        if (read) {
+          expect(JSON.stringify(block.mock.calls)).toContain(text);
+        } else {
+          expect(outcome.error).toContain("Interrupted snapshot");
+          expect(block).not.toHaveBeenCalled();
+        }
         expect(outcome.executionStarted).toBe(false);
       }
       resetSystemEventsForTest();

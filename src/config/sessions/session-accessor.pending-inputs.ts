@@ -239,6 +239,7 @@ type PendingInputStageOptions = PendingInputRequest & {
   reclaimCancelledSourceTurn?: boolean;
   assertCurrent: () => void;
   assertFreshInputCurrent?: SessionSourceAssertion;
+  beforePrepareMessage?: () => Promise<void> | undefined;
   assertAdmittedCurrent?: () => void;
   assertCompletionCurrent?: () => void;
 };
@@ -665,9 +666,19 @@ async function stagePreparedPendingInput(
       existing && !owed ? undefined : options.assertFreshInputCurrent,
       async () => {
         phase.mark("persist.stage.message");
-        const prepareMessage = () => {
+        const assertMessageCurrent = () => {
           options.assertCurrent();
           options.assertFreshInputCurrent?.();
+        };
+        if (fresh && options.beforePrepareMessage && options.prepareMessageAfterIdempotencyCheck) {
+          assertMessageCurrent();
+          const pending = options.beforePrepareMessage();
+          if (pending) {
+            await pending;
+          }
+        }
+        const prepareMessage = () => {
+          assertMessageCurrent();
           return options.prepareMessageAfterIdempotencyCheck!(message);
         };
         const prepared =

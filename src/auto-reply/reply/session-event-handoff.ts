@@ -569,18 +569,15 @@ export function enqueueSessionEventForHost(
               assertCurrent();
             };
             try {
-              if (
-                options.scheduledAutomation?.beforeNoticeExposure &&
-                hasGlobalHooks("before_message_write")
-              ) {
-                assertInputCurrent();
-                await options.scheduledAutomation.beforeNoticeExposure(assertInputCurrent);
-              }
+              const handoff = options.scheduledAutomation?.beforeNoticeExposure;
+              const beforePrepareMessage = () =>
+                hasGlobalHooks("before_message_write") ? handoff?.(assertInputCurrent) : undefined;
               await stageSessionEventInput(
                 recorder,
                 occurrenceId,
                 assertInputCurrent,
                 retry.attempt,
+                handoff ? beforePrepareMessage : undefined,
               );
               assertInputCurrent();
               inputRecorder = recorder;
