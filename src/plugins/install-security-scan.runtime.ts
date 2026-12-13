@@ -26,6 +26,7 @@ import type {
   InstallPolicyWarningDetails,
   InstallSafetyOverrides,
 } from "./install-security-scan.types.js";
+import { resolveSkillInstallPolicySource } from "./install-skill-policy-source.js";
 import {
   collectInstalledRuntimePackageGraph,
   type InstalledRuntimePackageGraph,
@@ -379,28 +380,7 @@ function resolvePolicySource(params: {
   origin?: InstallPolicyOrigin;
 }): InstallPolicySource {
   if (params.requestKind === "skill-install") {
-    switch (params.origin?.type) {
-      case "clawhub":
-        return { kind: "clawhub", authority: "openclaw", mutable: false, network: true };
-      case "git":
-        return {
-          kind: "git",
-          authority: "third-party",
-          mutable: isMutableGitOrigin(params.origin),
-          network: true,
-        };
-      case "path":
-        return { kind: "local-path", authority: "user", mutable: true, network: false };
-      case "upload":
-        return { kind: "upload", authority: "user", mutable: false, network: false };
-      case "openclaw-bundled":
-        return { kind: "bundled", authority: "openclaw", mutable: false, network: false };
-      case "openclaw-managed":
-      case "openclaw-extra":
-        return { kind: "managed", authority: "openclaw", mutable: false, network: false };
-      default:
-        return { kind: "workspace", authority: "user", mutable: true, network: false };
-    }
+    return resolveSkillInstallPolicySource(params.origin, isMutableGitOrigin(params.origin));
   }
 
   switch (params.requestKind) {
