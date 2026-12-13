@@ -469,7 +469,7 @@ export function resolveVisibleMessagePositions(
   };
 }
 
-function selectVisibleMessageRanges(
+export function selectVisibleMessageRanges(
   projection: CurrentTranscriptProjection,
   start: number,
   endExclusive: number,
@@ -589,41 +589,6 @@ export function hasOversizedVisibleMessages(
     assertTranscriptNavigationValid(row?.navigation_valid);
     return row !== undefined;
   });
-}
-
-export function readVisibleConversationPrefix(
-  projection: CurrentTranscriptProjection,
-  start: number,
-  endExclusive: number,
-  maxBytes: number,
-): SessionTranscriptMessageEvent[] {
-  const { database, resolved } = projection;
-  const validity = transcriptPredicateSql(database.db, "navigation_valid", "event");
-  const role = transcriptPredicateSql(database.db, "message_role", "event");
-  const positions: number[] = [];
-  let remaining = maxBytes;
-  ranges: for (const range of selectVisibleMessageRanges(projection, start, endExclusive)) {
-    const query = selectMessageMetadata(selectMessageRows(database, resolved.sessionId, range))
-      .select(validity.as("navigation_valid"))
-      .where((eb) => eb.or([eb(role, "in", ["user", "assistant"]), eb(validity, "=", 0)]));
-    for (const row of iterateSqliteQuerySync(database.db, query)) {
-      assertTranscriptNavigationValid(row.navigation_valid);
-      if (row.serialized_bytes > remaining) {
-        break ranges;
-      }
-      remaining -= row.serialized_bytes;
-      positions.push(row.message_position);
-    }
-  }
-  if (!positions.length) {
-    return [];
-  }
-  const payloads = selectMessagePayload(
-    selectMessageRows(database, resolved.sessionId, { positions }),
-  );
-  return executeSqliteQuerySync(database.db, payloads).rows.map((row) =>
-    parseActiveTranscriptMessageRow(row, projection),
-  );
 }
 
 export function* iterateVisibleMessageMetadata(
