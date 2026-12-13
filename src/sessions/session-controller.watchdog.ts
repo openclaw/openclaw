@@ -46,7 +46,6 @@ function live(assertion: () => boolean): boolean {
   }
 }
 
-/** State and timer belong to one exact operation; there is no recovery registry. */
 export function createSessionControllerWatchdog(params: {
   startedAtMs: number;
   isCurrent: () => boolean;
@@ -58,7 +57,6 @@ export function createSessionControllerWatchdog(params: {
   expireCleanup: (
     effect: SessionWatchdogEffect,
   ) => SessionWatchdogEffectResult | Promise<SessionWatchdogEffectResult>;
-  /** Reports each stop or cleanup expiry it requests, and a hung one once as blocked. */
   onRecovery?: (decision: SessionWatchdogDecision) => void;
 }): SessionControllerWatchdog {
   const now = Date.now;
@@ -68,12 +66,6 @@ export function createSessionControllerWatchdog(params: {
   let transportAt = params.startedAtMs;
   let reason: string | undefined;
   let semanticSequence = 0;
-  // While an opted-in runtime-owned wait is live, the native runtime owns liveness, so
-  // that interval is never semantically stale. Its release (a native turn that just
-  // completed) starts the semantic horizon; it must not make the masked interval
-  // retroactively expire and stop a run that is finalizing. Nested maintenance
-  // (compaction) owns liveness the same way until its own execution deadline. Other
-  // waits keep their retroactive horizon and publish progress themselves when they end.
   let runtimeOwnedThroughAt: number | undefined;
   const progressOrigin = () => Math.max(semanticAt, runtimeOwnedThroughAt ?? semanticAt);
   let retryAllowanceAt: number | undefined;
@@ -99,7 +91,6 @@ export function createSessionControllerWatchdog(params: {
   const finalizationWork = new Set<{ deadlineAtMs: number }>();
   const current = () => !closed && live(params.isCurrent);
   const releaseMaintenance = (work: OwnedExecution) => {
-    // Releasing live maintenance starts the semantic horizon, never retroactively.
     if (maintenance.delete(work) && work.deadlineAtMs !== undefined && current() && !recovery) {
       runtimeOwnedThroughAt = Math.max(runtimeOwnedThroughAt ?? 0, now());
     }
@@ -128,7 +119,6 @@ export function createSessionControllerWatchdog(params: {
     if (!valid()) {
       return inertWait;
     }
-    // An approval deadline is supplied by the real approval owner, never invented here.
     if (
       (input.kind === "approval" || input.kind === "retry" || input.kind === "backend") &&
       !Number.isFinite(input.deadlineAtMs)
@@ -186,7 +176,6 @@ export function createSessionControllerWatchdog(params: {
     const liveWaits = currentWaits.map<SessionWatchdogSnapshot["waits"][number]>((wait) => ({
       kind: wait.kind,
       admission: wait.admission,
-      // Mechanical traffic/retry rearming never moves the logical semantic horizon.
       deadlineAtMs:
         wait.kind === "backend"
           ? Math.min(wait.deadlineAtMs!, semanticDeadline())
@@ -301,7 +290,6 @@ export function createSessionControllerWatchdog(params: {
             (execution) => executionDeadline(execution) === decision.deadlineAtMs,
           )
         : [];
-    // A lane mirrors its deadline onto the attempt; retain its recovery owner on ties.
     const targetExecution =
       matchingExecutions.find((execution) => execution.recoverDeadline) ?? matchingExecutions[0];
     const targetsAttemptExecution =
@@ -345,13 +333,11 @@ export function createSessionControllerWatchdog(params: {
     if (!effect.isCurrent()) {
       return { action: "observe", reason: "retired" };
     }
-    // Install before invoking an effect: cancellation can synchronously reenter tick.
     const ownedRecovery: NonNullable<SessionWatchdogSnapshot["recovery"]> = {
       status: "pending",
       startedAtMs: at,
     };
     recovery = ownedRecovery;
-    // Recovery can abort and drain tools before abortForStall describes this stop.
     recoveryPendingTools = readPendingTools();
     recoveryAction = decision.action;
     params.onRecovery?.(decision);
@@ -387,7 +373,6 @@ export function createSessionControllerWatchdog(params: {
           }
           return { action: "observe", reason: "retired" };
         }
-        // A committed Stop may close its attempt; recovery still belongs to this owner.
         if (
           recovery === ownedRecovery &&
           recovery.status !== "settled" &&
@@ -409,7 +394,6 @@ export function createSessionControllerWatchdog(params: {
         ? { action: "blocked", reason: "cleanup_pending" }
         : decision;
     })();
-    // The owner timer reports a hung cleanup as blocked; custody stays until real settlement.
     return Promise.race([effectResult, deadlineResult]);
   };
   const schedule = () => {
@@ -418,7 +402,6 @@ export function createSessionControllerWatchdog(params: {
     }
     timer = setTimeout(() => {
       timer = undefined;
-      // Schedule independently of pending cleanup; a hung effect becomes visibly blocked.
       void tick().catch(() => {});
       schedule();
     }, 1_000);
@@ -465,7 +448,6 @@ export function createSessionControllerWatchdog(params: {
     progress,
     beginWait: (input) => beginWait(input),
     describeStop() {
-      // A stop during a rate-limit backoff reports the limit, not a stall.
       const rateLimitMessage = [...waits].find(
         (wait) =>
           wait.kind === "retry" && wait.rateLimitStopMessage !== undefined && live(wait.isCurrent),
@@ -542,7 +524,6 @@ export function createSessionControllerWatchdog(params: {
       } else {
         previousAttempt?.close();
       }
-      // Maintenance owns its deadline and resources, not the enclosing run's binding.
       const maintenanceExecution: OwnedExecution | undefined = parent ? {} : undefined;
       if (maintenanceExecution) {
         executions.add(maintenanceExecution);
@@ -661,7 +642,6 @@ export function createSessionControllerWatchdog(params: {
           if (!valid()) {
             return noop;
           }
-          // Keep the request owner's live deadline rather than a start-time copy.
           requests.add(request);
           const close = (recoveryDeadlineAtMs?: number) => {
             if (!requests.delete(request)) {

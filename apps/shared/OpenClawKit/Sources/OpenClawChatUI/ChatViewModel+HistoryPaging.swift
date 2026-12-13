@@ -71,6 +71,11 @@ extension OpenClawChatViewModel {
             }
             let payload = try await request
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
+            let next = payload.hasMore == false ? nil : payload.olderCursor
+            if !self.provisionalOlderHistoryIDs.isEmpty, payload.windowReset == true || next == cursor {
+                guard try await self.waitToPublishOlderHistory(cursor: cursor, session: session)
+                else { return .stopped }
+            }
             if payload.windowReset == true {
                 guard cursorGeneration == self.historyCursorGeneration else { return .stopped }
                 _ = self.replaceProvisionalOlderHistory(with: [])
@@ -87,7 +92,6 @@ extension OpenClawChatViewModel {
                 }
                 return .stopped
             }
-            let next = payload.hasMore == false ? nil : payload.olderCursor
             if next == cursor {
                 // Retrying the same boundary cannot make progress (web `chat-pane-history.ts:499-501`).
                 chatUILogger.error("older history returned the same boundary")
@@ -167,7 +171,7 @@ extension OpenClawChatViewModel {
             if !ids.isSubset(of: canonicalIDs) { self.readerHistoryDeletionRevision &+= 1 }
             self.replaceMessages(updated)
         }
-        return true
+        return finishing || !canonical.isEmpty
     }
 
     private func ownsOlderHistoryBoundary(_ cursor: String, session: SessionSnapshot) -> Bool {
@@ -226,7 +230,7 @@ extension OpenClawChatViewModel {
         return true
     }
 
-    static func historySourceIdentity(for message: OpenClawChatMessage) -> String? {
+    nonisolated static func historySourceIdentity(for message: OpenClawChatMessage) -> String? {
         if let id = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID) { return "id:\(id)" }
         if let seq = message.sourceMetadata?.seq, seq > 0 { return "seq:\(seq)" }
         return nil

@@ -378,19 +378,15 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     expect({ lastGood: after.lastGood, usageStats: after.usageStats }).toEqual(expectedBookkeeping);
   });
 
-  it("allows another auth refresh after a successful retry", async () => {
+  it("exhausts reactive auth refresh for the same account after a settings retry", async () => {
     await writeCopilotAuthStore(agentDir);
-    const now = Date.now();
+    const expiresAt = Date.now() + 10 * 60_000;
 
     // Avoid an immediate scheduled refresh racing the explicit auth retry.
-    for (const [token, minutes] of [
-      ["copilot-initial", 10],
-      ["copilot-refresh-1", 10],
-      ["copilot-refresh-2", 40],
-    ] as const) {
+    for (const token of ["copilot-initial", "copilot-refreshed"]) {
       resolveCopilotApiTokenMock.mockResolvedValueOnce({
         token,
-        expiresAt: now + minutes * 60 * 1000,
+        expiresAt,
         source: "mock",
         baseUrl: "https://api.copilot.example",
       });
@@ -417,19 +413,19 @@ describe("runEmbeddedAgent auth profile rotation", () => {
           },
         }),
       )
-      .mockResolvedValueOnce(copilotError("token has expired"))
-      .mockResolvedValueOnce(
-        makeSuccessfulAttempt({ provider: "github-copilot", model: copilotModelId }),
-      );
+      .mockResolvedValueOnce(copilotError("token has expired"));
 
-    await runTurn({
-      config: makeConfig({ copilot: true }),
-      provider: "github-copilot",
-      model: copilotModelId,
-      runId: "run:copilot-auth-repeat",
-    });
-    expect(runEmbeddedAttemptMock).toHaveBeenCalledTimes(4);
-    expect(resolveCopilotApiTokenMock).toHaveBeenCalledTimes(3);
+    await expectFailoverError(
+      runTurn({
+        config: makeConfig({ copilot: true }),
+        provider: "github-copilot",
+        model: copilotModelId,
+        runId: "run:copilot-auth-exhausted",
+      }),
+      { reason: "auth", status: 401 },
+    );
+    expect(runEmbeddedAttemptMock).toHaveBeenCalledTimes(3);
+    expect(resolveCopilotApiTokenMock).toHaveBeenCalledTimes(2);
   });
 
   it("rotates for overloaded prompt failures across auto-pinned profiles", async () => {

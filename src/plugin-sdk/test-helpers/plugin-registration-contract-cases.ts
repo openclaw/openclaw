@@ -1,6 +1,3 @@
-/**
- * Installs bundled plugin registration contract cases used across provider tests.
- */
 import type { PluginRegistrationContractParams } from "./plugin-registration-contract.js";
 
 export const pluginRegistrationContractCases = {

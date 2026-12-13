@@ -211,7 +211,6 @@ async function createStaleSource(sameNamedNode = false) {
       baseDir: "node://worker/skills/stale",
     });
   } else {
-    // The producer advertised the stale skill; the worker catalog must drop its whole entry.
     snapshot.prompt = formatSkillsCompactForPrompt(snapshot.resolvedSkills!);
   }
   await fs.rm(staleBaseDir, { recursive: true });
@@ -224,7 +223,6 @@ async function expectRejectedResourceRequest(
   mutate: (input: string) => string,
   message = "Skill resource transfer failed",
 ) {
-  // Keep malformed field tests below the independent transport-size boundary.
   const { snapshot } = await createSource(16);
   const transport = await createCarrier(carrier);
   let injected = false;
@@ -280,7 +278,6 @@ it.each(["prompt", "discovery"])(
     await fs.writeFile(filePath, "Changed host instructions after transfer");
     try {
       await withSessionSkillResources(resources!, async () => {
-        // Paired-node placement deliberately has no host filesystem bridge.
         const { sandbox, catalogOptions, getCatalog } = resourceCatalog(
           resources!,
           carrier.workspace,
@@ -565,7 +562,6 @@ it("preserves a replacement turn's resources when an old SSH command arrives lat
         dispatched.resolve();
         await executeReceiver.promise;
       }
-      // SSH already accepted this request; its receiver cannot call back into the Gateway.
       const { assertCurrent: _assertCurrent, ...received } = command;
       return received;
     },
@@ -618,7 +614,6 @@ it("keeps node resources private across a project path collision and partial cle
       let dispatched = command;
       if (op === "cleanup" && failCleanup) {
         failCleanup = false;
-        // Fail after deleting one payload, as when another resource is still open.
         const partialCleanup = `{
                 const fs = require('node:fs'), remove = fs.rmSync;
                 fs.rmSync = (entry, options) => {
@@ -658,7 +653,6 @@ it("rejects remote directory identities that collide when rounded to numbers", a
     transfer(carrier, snapshot, {
       before: (command, op) => {
         const initializing = op === "init";
-        // Model adjacent Windows file indexes while retaining the real filesystem flow.
         const identityShim = `{
                 const fs = require('node:fs');
                 for (const method of ['lstatSync', 'statSync']) {

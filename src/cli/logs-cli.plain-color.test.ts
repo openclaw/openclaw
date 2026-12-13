@@ -8,7 +8,6 @@ const { callGatewayFromCli } = vi.hoisted(() => ({ callGatewayFromCli: vi.fn() }
 
 vi.mock("../../packages/terminal-core/src/theme.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../packages/terminal-core/src/theme.js")>();
-  // Force real ANSI styling independently of the test runner's terminal settings.
   const styled = new Chalk({ level: 1 });
   return {
     ...actual,

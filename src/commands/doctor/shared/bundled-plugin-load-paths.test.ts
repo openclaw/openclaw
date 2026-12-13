@@ -27,7 +27,6 @@ const currentBundledPath = bundledDistPluginRootAt(path.resolve("node_modules/op
 
 describe("bundled plugin load path repair", () => {
   beforeEach(() => {
-    // Layout cases use inspected metadata rather than filesystem discovery.
     vi.spyOn(discovery, "discoverConfiguredPluginLoadPaths").mockReturnValue({
       candidates: [],
       diagnostics: [],

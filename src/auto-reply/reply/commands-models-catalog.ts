@@ -66,9 +66,7 @@ export type ModelsProviderData = {
   byProvider: Map<string, Set<string>>;
   pendingProviders?: readonly string[];
   providers: string[];
-  /** Display name per listed provider id; the id stays what people type. */
   providerNames?: ReadonlyMap<string, string>;
-  /** Undefined when the agent has no configured model. */
   resolvedDefault?: { provider: string; model: string };
   modelNames: Map<string, string>;
   modelMenu?: ModelsMenu;
@@ -94,7 +92,6 @@ export type ModelsRuntimeChoice = {
   description: string;
 };
 
-/** Undefined is unknown; an empty list is an authoritative refusal. */
 export function getModelsRuntimeChoices(
   data: ModelsProviderData,
   provider: string,
@@ -129,9 +126,7 @@ export async function loadModelsProviderData(
     ...(options.workspaceDir ? { workspaceDir: options.workspaceDir } : {}),
     readOnly: true,
   });
-  // The owner records refresh outcomes; a sent menu must not wait for acquisition or be rewritten.
   void owner.loadFullModelCatalog?.().catch(() => undefined);
-  // Channel pickers, like models.list, pick up a CLI sign-in made after Gateway start.
   void owner.recheckNativeLogin?.();
   const cfg = owner.config;
   const runtimeNormalization = resolveRuntimeNormalization(cfg);
@@ -183,7 +178,6 @@ export async function loadModelsProviderData(
     runtimeOverride: options.sessionEntry?.agentRuntimeOverride,
   };
   const decisions = await prepareModelCatalogDecisions(decisionParams);
-  // Selecting the default clears the session runtime pin; other model callbacks retain it.
   const defaultDecisions =
     decisionParams.runtimeOverride &&
     resolvedDefault &&
@@ -203,8 +197,6 @@ export async function loadModelsProviderData(
     const selection = decisionsForEntry(entry);
     return selection.evaluateNative(entry, selection.evaluateEntry(entry, variants));
   };
-  // Configured/default rows may remain visible without auth, but must not
-  // reintroduce a model that its provider route contract rejected.
   const incompatibleModelKeys = new Set<string>();
   const modelAvailability = new Map<string, ModelReadiness>();
   const twinRoutes = new Map<string, { twin: CliRuntimeTwinRoute; runtime?: { id: string } }>();
@@ -233,7 +225,6 @@ export async function loadModelsProviderData(
             resolveOpenAIProviderRoutes: decisionsForEntry(entry).resolveOpenAIProviderRoutes,
           })
         : undefined;
-    // An unavailable canonical row must not hide the only usable CLI choice.
     if (twin && (twin.alias || evaluation.availability === true)) {
       twinRoutes.set(key, { twin, runtime });
     } else {
@@ -289,7 +280,6 @@ export async function loadModelsProviderData(
   });
   const restrictToProviderWildcards =
     options.view !== "all" && visibilityPolicy.hasProviderWildcards;
-  // Preserve legacy/unrestricted CLI browsing without widening an explicit policy.
   const useUnfilteredCliCatalog =
     options.view === "all" ||
     visibilityPolicy.allowAny ||
@@ -416,8 +406,6 @@ export async function loadModelsProviderData(
     }
   }
 
-  // Selection needs the prepared capabilities, with selected physical routes
-  // ahead of other inventory rows for the same logical model.
   const selectionCatalog = [...visibleCatalog, ...catalog];
   const runtimeChoicesByProvider = new Map<string, ModelsRuntimeChoice[]>();
   const runtimeChoicesByModel = new Map<string, ModelsRuntimeChoice[]>();

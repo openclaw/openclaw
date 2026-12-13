@@ -37,7 +37,6 @@ const GOAL_ACTIONS = new Set([
   "status",
 ]);
 
-/** Parses /goal action text, defaulting unknown actions to goal creation. */
 export function parseGoalCommand(raw: string): { action: string; text: string } | null {
   const argText = matchSlashCommandToken(raw, GOAL_COMMAND_PREFIX);
   if (argText === null) {
@@ -90,7 +89,6 @@ function formatGoalResumeContinuationPrompt(note: string): string {
     : `Continue pursuing the current goal. Note: ${trimmed}`;
 }
 
-/** Returns true for internally generated goal continuation prompts. */
 export function isFormattedGoalContinuationPrompt(message: string): boolean {
   const trimmed = message.trim();
   return (
@@ -101,7 +99,6 @@ export function isFormattedGoalContinuationPrompt(message: string): boolean {
 
 type ParsedGoalCommand = NonNullable<ReturnType<typeof parseGoalCommand>>;
 
-/** Execute goal storage policy once for auto-reply, Gateway, and embedded callers. */
 export async function executeSessionGoalCommand(params: {
   parsed: ParsedGoalCommand;
   sessionKey: string;
@@ -194,7 +191,6 @@ export async function executeSessionGoalCommand(params: {
   }
 }
 
-/** Command handler for /goal lifecycle commands. */
 export const handleGoalCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/goal", match: parseGoalCommand },
   async (params, parsed) => {
@@ -214,8 +210,6 @@ export const handleGoalCommand: CommandHandler = defineAuthorizedTextCommand(
         markCommandSessionMetadataChanged(params);
       }
       if (result.startedGoalId) {
-        // A collected batch runs as its last source, so the starter is whoever that turn is
-        // admitted as. Accepted: a /goal start collected behind another message transfers it.
         const starter = readReplySourceInput(params.opts)?.sourceAdapter
           ?.initiatingPersonalOperator;
         recordGoalStarter({ sessionKey: params.sessionKey, goalId: result.startedGoalId }, starter);

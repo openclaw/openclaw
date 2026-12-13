@@ -8,7 +8,6 @@ type PositionedMarkdownNode = {
   children?: PositionedMarkdownNode[];
 };
 
-/** Returns parser-owned source spans for links, images, and reference definitions. */
 export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   const tree: PositionedMarkdownNode = fromMarkdown(markdown);
@@ -25,7 +24,6 @@ export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, nu
       if (start !== undefined && end !== undefined) {
         spans.push([start, end]);
       }
-      // The outer link owns nested image source, so overlapping spans are not useful to callers.
       continue;
     }
     for (const child of node.children ?? []) {
@@ -45,7 +43,6 @@ function attachmentDestination(url: string): string | undefined {
   return SANDBOX_PATH_LINK.test(url) ? `file://${url.slice(8)}` : undefined;
 }
 
-/** Explicit file links are attachment requests; references and images retain their own contracts. */
 export function findMarkdownFileLinkSpans(markdown: string): Array<{
   start: number;
   end: number;
@@ -63,7 +60,6 @@ export function findMarkdownFileLinkSpans(markdown: string): Array<{
       continue;
     }
     let node = span;
-    // Emphasis with no other content belongs to the attachment, not the surrounding prose.
     while ((node.type === "strong" || node.type === "emphasis") && node.children?.length === 1) {
       node = expectDefined(node.children[0], "Sole emphasis child");
     }

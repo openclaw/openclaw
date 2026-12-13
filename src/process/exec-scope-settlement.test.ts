@@ -139,7 +139,6 @@ function commandFixture() {
 beforeEach(() => {
   transport.spawn.mockReset();
   transport.settle.mockReset();
-  // Synthetic PIDs never reach the operating system.
   vi.spyOn(process, "kill").mockImplementation(() => {
     throw Object.assign(new Error("synthetic group has exited"), { code: "ESRCH" });
   });
@@ -422,7 +421,6 @@ it.skipIf(process.platform === "win32").each([false, true])(
           return true;
         }
         throw Object.assign(new Error("synthetic group probe"), {
-          // The denial canary's impossible group gets the kernel's ESRCH, so EPERM stays a kernel EPERM.
           code: pid !== -(4_194_304 + 1) && Date.now() < disappearsAt ? "EPERM" : "ESRCH",
         });
       });

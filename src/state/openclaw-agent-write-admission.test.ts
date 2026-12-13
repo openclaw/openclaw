@@ -319,7 +319,6 @@ it.each(["single", "batch"] as const)(
           entered.resolve();
           await requestPrune.promise;
           pruning = workerWrite(options, record("prune"), undefined, undefined, "background");
-          // Let failure cleanup release the synthetic turn without stranding the FIFO.
           await Promise.race([pruning, releaseTurn.promise]);
         });
         await entered.promise;
@@ -417,7 +416,6 @@ it("reserves an admitted database without filesystem probes and refuses a replac
   signal,
 }) => {
   const { options } = makeFixture();
-  // Host descriptor custody is intentionally unavailable in an unhosted Vitest worker.
   const result = await runNodeScript(
     createNodeEvalArgs(
       `
@@ -705,7 +703,6 @@ it.each([
     clock.now = 100;
     const follow = async () => {
       order.push("follower");
-      // The holder's diagnostic continuation may run after the follower starts.
       await releaseFollower.promise;
       clock.now += 25;
       return value;

@@ -5,7 +5,6 @@ import { resolveEmbeddedCompactionThinkingLevel } from "../compaction-runtime-co
 import { mapThinkingLevel } from "../utils.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
-/** Keep summary policy bound to the run's config while rechecking the active model and session level. */
 export function createAttemptCompactionThinkingResolver(
   attempt: Pick<EmbeddedRunAttemptParams, "config" | "sessionKey" | "sandboxSessionKey">,
   agentId: string,
@@ -19,7 +18,6 @@ export function createAttemptCompactionThinkingResolver(
         api: model.api,
         reasoning: model.reasoning,
         ...(model.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
-        // Deployment aliases name their backing model here (params.canonicalModelId).
         ...(model.params ? { params: model.params } : {}),
         ...(compat ? { compat } : {}),
       },
@@ -38,7 +36,6 @@ export function createAttemptCompactionThinkingResolver(
       model: model.id,
       level,
     });
-    // Summaries take the chat turn's concrete conversion, so provider-native Adaptive runs as high.
     return mapThinkingLevel(providerLevel);
   };
 }

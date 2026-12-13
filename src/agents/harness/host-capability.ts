@@ -10,6 +10,7 @@ import {
 } from "../../infra/installation-target-context.js";
 import { registerMcpToolApprovalBinding } from "../../infra/mcp-tool-approval-binding.js";
 import { prepareSystemRunMutableFileApproval } from "../../infra/system-run-approval-binding.js";
+import { registerTurnObject } from "../../infra/turn-object-census.js";
 import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
 import {
   getGatewayContextResolver,
@@ -506,6 +507,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         scheduledToolSources.set(tool, { targetTool: tool.name, execute: tool.execute });
       }
     }
+    registerTurnObject("prepared_tools", tools);
     return tools;
   };
   const withToolConstructionScope = <T>(run: () => T): T =>

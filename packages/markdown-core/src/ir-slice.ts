@@ -22,8 +22,6 @@ function normalizeSliceRange(ir: MarkdownIR, start: number, end: number): Markdo
     integerEnd < 0 ? Math.max(textLength + integerEnd, 0) : Math.min(integerEnd, textLength);
 
   if (normalizedStart < normalizedEnd) {
-    // Normalize once so text, formatting, links, and structural metadata share
-    // the same complete-code-point boundaries.
     const safeStart = avoidTrailingHighSurrogateBreak(ir.text, 0, normalizedStart);
     if (safeStart !== normalizedStart) {
       normalizedStart = safeStart < normalizedStart ? safeStart : normalizedStart - 1;
@@ -107,7 +105,6 @@ function sliceNormalizedMarkdownIR(
   return copyHtmlTags(ir, attachBlockMetadata(sliced, blocks), normalizedStart, normalizedEnd);
 }
 
-/** Chunkers supply ordered, disjoint ranges; metadata itself need not be sorted. */
 export function sliceMarkdownIRRanges(ir: MarkdownIR, ranges: MarkdownIRRange[]): MarkdownIR[] {
   const partitions: Array<{ range: MarkdownIRRange; metadata: MarkdownIRWithMetadata }> =
     ranges.map(({ start, end }) => ({
@@ -144,8 +141,6 @@ export function sliceMarkdownIRRanges(ir: MarkdownIR, ranges: MarkdownIRRange[])
     }
   }
 
-  // Inclusive candidate boundaries retain block points. The single-slice owner
-  // still decides exact overlap, clipping, provenance, and metadata descriptors.
   for (const span of ir.styles) {
     visitRanges(span.start, span.end, (metadata) => metadata.styles.push(span));
   }
@@ -174,7 +169,6 @@ export function sliceMarkdownIRRanges(ir: MarkdownIR, ranges: MarkdownIRRange[])
     visitRanges(block.start, block.end, (metadata) => (metadata.blocks ??= []).push(block));
   }
   for (const tag of ir.htmlTags ?? []) {
-    // Search by the tag's end so a long tag split across many chunks costs O(log n).
     for (let index = firstRangeEndingAtOrAfter(tag.end); index < partitions.length; index += 1) {
       const partition = partitions[index];
       if (!partition || partition.range.start > tag.start) {

@@ -37,7 +37,7 @@ const { resolveSource, greeting, instructionFailure, checkpointFailure } = vi.ho
   greeting: vi.fn(async () => {}),
 }));
 // mock-isolation: Fail the configured session write before commit; admission,
-// config publication, disk instructions and the fresh retry use their real owners.
+
 vi.mock("../session-create-target.js", async (original) => {
   const owner = await original<typeof import("../session-create-target.js")>();
   return {
@@ -64,7 +64,7 @@ const pluginIo = vi.hoisted(() => ({
   staged: vi.fn(async (_directory: string) => {}),
 }));
 // mock-isolation: Inject one disk write failure; real filesystem ownership, rollback,
-// canonical continuation and the subsequent request remain unchanged.
+
 vi.mock("../../infra/fs-safe.js", async (original) => {
   const filesystem = await original<typeof import("../../infra/fs-safe.js")>();
   return {
@@ -103,7 +103,7 @@ vi.mock("../../infra/fs-safe.js", async (original) => {
   };
 });
 // mock-isolation: Fixed registry responses only; all probes, artifact transactions,
-// Template consent, installed-index writes and config publication remain real.
+
 vi.mock("../../infra/clawhub-packages.js", async (original) => ({
   ...(await original<typeof import("../../infra/clawhub-packages.js")>()),
   fetchClawHubPackageDetail: pluginIo.detail,
@@ -123,8 +123,7 @@ vi.mock("../../plugins/official-external-plugin-catalog.js", async (original) =>
   })),
 }));
 // mock-isolation: Suspend the genuine installer after staging and its original
-// artifact review, before publication. Preserve the private transaction carrier
-// and every original final-effect guard; never emulate an authority check here.
+
 vi.mock("../../plugins/install.runtime.js", async (original) => {
   const runtime = await original<typeof import("../../plugins/install.runtime.js")>();
   return {
@@ -145,7 +144,7 @@ vi.mock("../../plugins/install.runtime.js", async (original) => {
   };
 });
 // mock-isolation: Registry delivery is held external I/O. Request authority, planning,
-// config writes, leases, ordinary admission and session finalization stay real.
+
 vi.mock("../../templates/clawhub-source.js", async (original) => ({
   ...(await original<typeof import("../../templates/clawhub-source.js")>()),
   withResolvedClawHubSource: resolveSource,
@@ -536,7 +535,7 @@ it("publishes a Template plugin artifact through its original request", async ()
         getRuntimeConfigWriteApplication(event)?.claim()?.settle("applied");
       });
       // mock-isolation: Runtime activation is a supplied Gateway dependency;
-      // reload ownership, expected-source checks and persistent effects stay real.
+
       const activate = vi.fn<PluginLifecycleRuntimeApply>(async (input) => {
         input.assertInvokerOwned?.();
         return {
@@ -600,7 +599,6 @@ it("publishes a Template plugin artifact through its original request", async ()
             pluginId
           ],
         ).toBeFalsy();
-        // Verified instructions are ready before optional plugin installation.
         expect(greeting).toHaveBeenCalledOnce();
         expect(
           (await readSessionEntryReadOnlyInWorker({ agentId, sessionKey }))?.initializationPending,
@@ -644,7 +642,6 @@ it("loads pre-Template stored session bytes without pending fields and permits o
   await withOpenClawTestState({ label: "template-session-compatibility" }, async () => {
     const config: OpenClawConfig = { agents: { entries: { main: {} } } };
     setRuntimeConfigSnapshot(config);
-    // Fixed persisted bytes, not an entry produced by the new creation path.
     const entry = parseCanonicalSqliteSessionEntry({
       entry_json:
         '{"sessionId":"existing-session","updatedAt":1780000000000,"label":"Existing conversation","delivery":{"kind":"none"}}',

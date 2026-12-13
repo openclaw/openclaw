@@ -72,7 +72,6 @@ vi.mock("../infra/sqlite-snapshot-source.js", async (importOriginal) => ({
 }));
 vi.mock("../infra/sqlite-readonly-location-cleanup.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/sqlite-readonly-location-cleanup.js")>()),
-  // Preparation is mocked; this fixture has no private directory to retain.
   retainSnapshotTempDirectory: () => () => {},
 }));
 
@@ -598,7 +597,6 @@ it.each([false, true])(
   },
 );
 
-// Escaped continuations retain ALS, but admission ends before private bytes are removed.
 async function expectRetiredAdmission() {
   const attempts = {
     fork: () => forkSnapshot(options),

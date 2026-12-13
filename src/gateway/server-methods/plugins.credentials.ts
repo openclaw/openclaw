@@ -33,8 +33,6 @@ export const pluginCredentialHandlers: GatewayRequestHandlers = {
       }
       try {
         const snapshot = await readConfigFileSnapshot();
-        // Both references and revealed literals are private authoring data. Recheck
-        // the admitted connection after I/O, before reading the unredacted snapshot.
         if (!authorized()) {
           denied();
           return;
@@ -71,7 +69,6 @@ export const pluginCredentialHandlers: GatewayRequestHandlers = {
           undefined,
         );
       } catch {
-        // Config loader failures can contain authored data; keep the public error bounded.
         respond(
           false,
           undefined,

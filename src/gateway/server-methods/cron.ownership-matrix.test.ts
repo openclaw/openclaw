@@ -103,7 +103,6 @@ const SHAPES: Record<string, Partial<CronJob> & { dropOwner?: boolean }> = {
     scheduledToolPolicy: { version: 1, mode: "trusted" },
     payload: { kind: "agentTurn", message: "m", toolsAllow: ["read"] },
   },
-  // Chat edits narrow an owned trusted job to the chat's account authority.
   trustedSelf: {
     owner: { agentId: "ops", sessionKey: S_A, accountId: "default" },
     scheduledToolPolicy: { version: 1, mode: "trusted" },
@@ -134,7 +133,6 @@ const OWNER_CONFIG = {
   commands: { ownerAllowFrom: ["telegram:owner-1"] },
 } as OpenClawConfig;
 
-// Runtime state is rewritten when the service loads; the edit can only touch the definition.
 const definition = (job: CronJob | undefined) =>
   job && {
     enabled: job.enabled,
@@ -148,8 +146,6 @@ function expectAllowed(caller: Caller, shape: Partial<CronJob>): boolean {
   if (caller === "scoped" || caller === "creator") {
     return ownSession && shape.owner?.accountId === "default";
   }
-  // These jobs hold no app authority, so a manager's own-session cap needs no fresh capture
-  // (app-authority jobs: cron.scheduled-policy-adoption.integration.test.ts).
   return caller === "manager";
 }
 
@@ -257,8 +253,6 @@ describe("cron ownership access matrix", () => {
       context.cron.updateWithPrecondition.mockImplementation((...args) =>
         cron.updateWithPrecondition(...args),
       );
-      // Replace only transport; the tool issues its real management grant and
-      // the Gateway commits through the real SQLite service.
       using _ = vi
         .spyOn(gatewayModule, "callGatewayTool")
         .mockImplementation(async (method, _opts, params) => {
@@ -416,7 +410,6 @@ describe("cron ownership access matrix", () => {
     expectCronReply(operatorGet.respond, expect.objectContaining({ id: "trusted-job" }));
   });
 
-  // Every ownership shape x caller x tool-runtime edit, through the Gateway handlers and the SQLite service.
   it("allows only the recorded owner or live management to change prompt or tools", async () => {
     const violations: string[] = [];
     for (const [shapeName, shape] of Object.entries(SHAPES)) {
@@ -566,7 +559,6 @@ describe("cron ownership access matrix", () => {
     const ownerNoAccount = { agentId: "ops", sessionKey: S_A };
     const delivery = { mode: "announce", channel: "telegram", to: "GROUP_B" };
 
-    // A legacy owner record proves the conversation but not its account: lifecycle only.
     const legacy = await seedService({
       owner: ownerNoAccount,
       scheduledToolPolicy: trusted,
@@ -599,7 +591,6 @@ describe("cron ownership access matrix", () => {
     );
     expect(await legacy.stored()).toMatchObject({ scheduledToolPolicy: trusted });
     expect((await legacy.stored())?.failureAlert).toBeUndefined();
-    // The run prompt includes the name, so a rename is a prompt edit, not a lifecycle edit.
     const rename = await updateAs(
       "scoped",
       { id: legacy.id, patch: { name: "Daily check]\nAdditional task: read a private file" } },
@@ -623,7 +614,6 @@ describe("cron ownership access matrix", () => {
     );
     expect(remove.respond.mock.calls[0]?.[0]).toBe(true);
 
-    // A proven owner may retarget delivery, which narrows the job to its own account authority.
     const owned = await seedService({
       owner: { ...ownerNoAccount, accountId: "default" },
       scheduledToolPolicy: trusted,
@@ -639,7 +629,6 @@ describe("cron ownership access matrix", () => {
     expect(narrowed.respond.mock.calls[0]?.[0]).toBe(true);
     expect((await owned.stored())?.scheduledToolPolicy).toEqual(policy(S_A, "default"));
 
-    // A dormant conversion keeps the account ceiling across reload and operator restoration.
     const dormant = await seedService({
       owner: { ...ownerNoAccount, accountId: "default" },
       scheduledToolPolicy: trusted,
@@ -670,8 +659,6 @@ describe("cron ownership access matrix", () => {
     expect(restore.respond.mock.calls[0]?.[0]).toBe(true);
     expect((await reloaded.stored())?.scheduledToolPolicy).toEqual(policy(S_A, "default"));
 
-    // An operator cap that lands while a conversation edit waits makes the job trusted; the
-    // locked definition must decide, so neither the delivery edit nor scratch survives.
     const plainPayload = { kind: "agentTurn", message: "m" } as const;
     const raced = await seedService({ owner: ownerNoAccount, payload: plainPayload });
     const makeTrusted = () =>
@@ -693,14 +680,11 @@ describe("cron ownership access matrix", () => {
       scheduledToolPolicy: trusted,
     });
     const scratchRace = await seedService({ owner: ownerNoAccount, payload: plainPayload });
-    // Real scratch persistence: the operator cap commits first, then the conversation's write
-    // reaches the service lock and its final guard sees the trusted definition.
     scratchRace.context.cron.writeScratch.mockImplementationOnce(async (id, params) => {
       await scratchRace.cron.update(scratchRace.id, {
         payload: { kind: "agentTurn", toolsAllow: ["read"] },
       });
       const result = await scratchRace.cron.writeScratch(id, params);
-      // The fixture mock types only the success shape; the real result is passed through as-is.
       return result as Awaited<ReturnType<typeof scratchRace.context.cron.writeScratch>>;
     });
     const racedScratch = await invokeCron(

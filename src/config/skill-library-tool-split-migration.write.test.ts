@@ -46,7 +46,6 @@ it("a fresh config write records the split without repair, and later post-split 
   }
   expect(deliberate.tools).toEqual({ allow: ["read", "skill_library"], deny: ["skill_workshop"] });
 
-  // The same lists without the marker are pre-split policy, so Doctor extends the deny once.
   const { meta: _meta, ...unmarked } = deliberate;
   const repaired = doctor(unmarked);
   expect(repaired.config?.tools?.deny).toEqual(["skill_workshop", "skill_library"]);

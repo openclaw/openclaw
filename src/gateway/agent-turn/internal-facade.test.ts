@@ -201,7 +201,6 @@ it.for([
   const releaseMutation = vi.fn();
   const releaseAccess = vi.fn();
   if (cold) {
-    // Each case drains its execution before replacing the mocked import.
     vi.resetModules();
     startTurn.mockImplementation(async ({ io }) => accept(io, "guarded-run"));
     waitForTurn.mockResolvedValue({ result: { status: "timeout" } });

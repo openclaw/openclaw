@@ -182,7 +182,6 @@ function createResponsesTransportExecutor(config: {
           createResponsesRequestFetch(model, {
             stream: config.streamRequest,
             lifecycle: requestLifecycle,
-            // The SDK replaces the fetch signal; retain the watchdog caller signal.
             onSseComment: () =>
               notifyLlmRequestActivity(options?.signal, false, RESPONSES_BOOKKEEPING_TIMEOUT_MS),
           }),
@@ -299,8 +298,6 @@ function createResponsesTransportExecutor(config: {
           params.model === "gpt-6-astra" &&
           params.multi_agent?.enabled !== true;
         const providerState = responsesOptions?.[PROVIDER_STATE_SCOPE];
-        // Custom routes require an explicit capability; native routes retain
-        // their existing eligibility and final request storage checks below.
         const httpContinuationEligible =
           config.httpContinuation &&
           !websocketMode &&
@@ -572,7 +569,6 @@ function createResponsesTransportExecutor(config: {
             throw transportAbortError(options.signal);
           }
           if (output.stopReason === "aborted" || output.stopReason === "error") {
-            // Keep the provider's terminal fact; the catch-side projection would overwrite it.
             throw new Error(output.errorMessage ?? "An unknown error occurred");
           }
           const admitted = transport === "websocket" ? websocketBaseline : continuationBaseline;
@@ -645,8 +641,6 @@ export function createOpenAIResponsesTransportStreamFn(): StreamFn {
     buildRequest: buildOpenAIResponsesParams,
     pricingOptions: (options, model, baseUrl) => ({
       serviceTier: options?.serviceTier,
-      // One canonical service-tier pricing table; a transport-local copy drifted
-      // from provider pricing (gpt-5.5 priority 2.5x) and understated costs.
       applyServiceTierPricing: (usage, serviceTier) =>
         applyResponsesServiceTierPricing(usage, serviceTier, model, baseUrl),
     }),

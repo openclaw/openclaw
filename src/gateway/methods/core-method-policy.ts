@@ -13,7 +13,6 @@ type CoreGatewayMethodMetadata = Pick<CoreGatewayMethodSpec, "name" | "scope" | 
 
 export type CoreGatewayHandlerFamily = Exclude<(typeof CORE_GATEWAY_METHOD_SPECS)[number][1], null>;
 
-// Rows are `as const`, so a present policy flag is already the exact literal the spec allows.
 const CORE_GATEWAY_METHOD_SPEC_LIST: readonly CoreGatewayMethodSpec[] =
   CORE_GATEWAY_METHOD_SPECS.map(([name, family, scope, since, policy]) =>
     Object.assign({ name, scope, since, ...(family ? { family } : {}) }, policy),
@@ -23,7 +22,6 @@ const CORE_GATEWAY_METHOD_SPEC_BY_NAME: ReadonlyMap<string, CoreGatewayMethodSpe
   CORE_GATEWAY_METHOD_SPEC_LIST.map((spec) => [spec.name, spec]),
 );
 
-/** Core methods that are listed early but return retryable unavailable until sidecars are ready. */
 export const STARTUP_UNAVAILABLE_GATEWAY_METHODS = CORE_GATEWAY_METHOD_SPEC_LIST.filter(
   (spec) => spec.startup === true,
 ).map((spec) => spec.name);
@@ -42,7 +40,6 @@ export function listCoreGatewayMethodMetadata(): readonly CoreGatewayMethodMetad
   return CORE_GATEWAY_METHOD_SPEC_LIST.map(({ name, scope, since }) => ({ name, scope, since }));
 }
 
-/** Groups lazy-owned core methods by the module family that dispatches them. */
 export function listCoreGatewayHandlerMethodNames(): ReadonlyMap<
   CoreGatewayHandlerFamily,
   readonly string[]
@@ -58,7 +55,6 @@ export function listCoreGatewayHandlerMethodNames(): ReadonlyMap<
   return methodsByFamily;
 }
 
-/** Looks up an operator-only core method scope, excluding node and dynamic methods. */
 export function resolveCoreOperatorGatewayMethodScope(method: string): OperatorScope | undefined {
   const scope = CORE_GATEWAY_METHOD_SPEC_BY_NAME.get(method)?.scope;
   return scope === NODE_GATEWAY_METHOD_SCOPE || scope === DYNAMIC_GATEWAY_METHOD_SCOPE
@@ -115,8 +111,6 @@ export function createCoreGatewayMethodDescriptors(
   }
   for (const name of Object.keys(handlers)) {
     if (!CORE_GATEWAY_METHOD_SPEC_BY_NAME.has(name)) {
-      // Unclassified core handlers would bypass scope/startup/write metadata, so fail before the
-      // dispatcher can expose a method with missing policy.
       throw new Error(`gateway method handler is missing a descriptor: ${name}`);
     }
   }

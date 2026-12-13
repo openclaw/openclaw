@@ -614,7 +614,6 @@ describe("startup retained deletion", () => {
         const seedDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-current-agent-"));
         dirs.push(seedDir);
         const seedPath = path.join(seedDir, "agents", "main", "agent", "openclaw-agent.sqlite");
-        // Publish genuine deletion custody before Doctor discovers the agent.
         openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: seedDir } });
         fs.mkdirSync(path.dirname(seedPath), { recursive: true });
         {
@@ -627,7 +626,6 @@ describe("startup retained deletion", () => {
             (session_key, current_session_id, entry_json, updated_at)
             VALUES ('agent:main:main', 'active-session', '{"sessionId":"active-session"}', 1)`);
         }
-        // Prepare both Doctor content owners before treating the agent as current.
         const prepared = await autoMigrateLegacyState({
           cfg: {},
           env: { OPENCLAW_STATE_DIR: seedDir },
@@ -734,7 +732,6 @@ describe("startup retained deletion", () => {
         dev: activeIdentity.dev,
         ino: activeIdentity.ino,
       });
-      // Doctor refreshes optimizer statistics; every user row and schema stays intact.
       expect(snapshotActive()).toEqual(activeSnapshot);
     },
   );
@@ -843,7 +840,6 @@ describe("canonical in-place migration", () => {
       const rename = fs.renameSync;
       const publication = vi.spyOn(fs, "renameSync").mockImplementation((source, destination) => {
         if (String(destination) === manifestPath) {
-          // The durable restore intent must precede the first canonical mutation.
           using live = new DatabaseSync(statePath, { readOnly: true });
           expect(live.prepare("PRAGMA user_version").get()).toEqual({ user_version: 41 });
           using agent = new DatabaseSync(agentPath, { readOnly: true });
@@ -882,7 +878,6 @@ describe("canonical in-place migration", () => {
       const stage = vi.spyOn(snapshotStaging, "createSqliteSnapshotStagingDirectory");
       const result = await withLiveStateReads(() => upgrade());
       expect(result, JSON.stringify(result)).toEqual({ status: "upgraded" });
-      // After the recovery image is published, session repair reads the live database.
       expect(stage).not.toHaveBeenCalled();
       stage.mockRestore();
       publication.mockRestore();
@@ -1087,7 +1082,6 @@ describe("upgradeStateDirectory version zero", () => {
     dirs.push(stateDir);
     fs.mkdirSync(path.join(stateDir, "state"));
     fs.writeFileSync(path.join(stateDir, "state", "openclaw.sqlite"), "");
-    // Fresh agent catalogs also belong to bootstrap.
     fs.mkdirSync(path.join(stateDir, "agents", "main", "agent"), { recursive: true });
     fs.writeFileSync(path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"), "");
     const env = {
@@ -1128,7 +1122,6 @@ it("admits the convergence receipt off the host thread without repeating the mai
       } finally {
         await lock?.release();
       }
-      // The later Gateway opener must consume the worker's proof, not scan again.
       openOpenClawStateDatabase({ env: state.env });
       expect(observation.queries.filter((sql) => /integrity_check/iu.test(sql))).toEqual([]);
       expect(warning).not.toHaveBeenCalled();
