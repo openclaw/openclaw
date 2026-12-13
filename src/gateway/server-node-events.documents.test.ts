@@ -1,0 +1,118 @@
+import { readFile } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentCommandOpts } from "../agents/command/types.js";
+import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import { buildNodeEventContext, runtimeMocks } from "./server-node-events.test-support.js";
+
+// Load the event handler after the shared Gateway mocks have been registered.
+const { handleNodeEvent } = await import("./server-node-events.js");
+const {
+  agentCommandFromGatewayIngress: dispatch,
+  upsertSessionEntryCore: touchSession,
+  persistInboundImagesForTranscript: persistImages,
+  parseMessageWithAttachments: parseAttachments,
+} = runtimeMocks;
+const request = (
+  attachments: Array<{ type: string; fileName: string; mimeType: string; content: string }>,
+) =>
+  handleNodeEvent(buildNodeEventContext(), "proof-node", {
+    event: "agent.request",
+    payloadJSON: JSON.stringify({
+      sessionKey: "agent:main:main",
+      message: "Read the attachment",
+      attachments,
+    }),
+  });
+const actual =
+  await vi.importActual<typeof import("./chat-attachments.js")>("./chat-attachments.js");
+beforeEach(() => {
+  resetGatewayWorkAdmission();
+  vi.clearAllMocks();
+  parseAttachments.mockImplementation(actual.parseMessageWithAttachments);
+  persistImages.mockImplementation(actual.persistInboundImagesForTranscript);
+});
+afterEach(resetGatewayWorkAdmission);
+
+describe("node document attachments", () => {
+  it("hands the shared PDF bytes and durable reference to the agent", async () => {
+    const pdf = Buffer.from("%PDF-1.4\n% node document fixture\n%%EOF");
+    const receipt = await request([
+      {
+        type: "file",
+        fileName: "sample.pdf",
+        mimeType: "application/pdf",
+        content: pdf.toString("base64"),
+      },
+    ]);
+    expect(receipt).toMatchObject({ handled: true, reason: "accepted" });
+    const input: AgentCommandOpts | undefined = dispatch.mock.calls[0]?.[0];
+    expect(input).toMatchObject({
+      sessionKey: "agent:main:main",
+      media: [
+        {
+          contentType: "application/pdf",
+          fileName: "sample.pdf",
+          url: expect.stringMatching(/^media:\/\/inbound\//u),
+        },
+      ],
+      transcriptMessage: "Read the attachment",
+      transcriptMedia: [{ contentType: "application/pdf", fileName: "sample.pdf" }],
+    });
+    const source = input?.media?.[0]?.path;
+    expect(source).toBeDefined();
+    if (!source) {
+      throw new Error("Missing managed document");
+    }
+    expect(await readFile(source)).toEqual(pdf);
+  });
+  it("includes the shared document text in the agent request, not the transcript", async () => {
+    const content = "Sample packing slip D3-9507";
+    expect(
+      await request([
+        {
+          type: "file",
+          mimeType: "text/plain",
+          fileName: "packing-slip.txt",
+          content: Buffer.from(content).toString("base64"),
+        },
+      ]),
+    ).toMatchObject({ handled: true });
+    expect(dispatch.mock.calls[0]?.[0]).toMatchObject({
+      message: expect.stringContaining(content),
+      transcriptMessage: "Read the attachment",
+    });
+  });
+  it.each([
+    [
+      "unknown",
+      "application/octet-stream",
+      "data.bin",
+      "AAECAwQF",
+      128,
+      "unsupported_attachment_type",
+    ],
+    [
+      "executable",
+      "application/x-msdownload",
+      "program.exe",
+      "TVqQAAMAAAA=",
+      128,
+      "unsupported_attachment_type",
+    ],
+    ["oversized", "application/pdf", "sample.pdf", "JVBERi0xLjQK", 4, "attachment_too_large"],
+    ["oversized image", "image/jpeg", "photo.jpg", "/9j/4AAQSkZJRg==", 4, "invalid_attachments"],
+  ] as const)(
+    "refuses attachments before dispatch: %s",
+    async (_name, mimeType, fileName, content, maxBytes, reason) => {
+      runtimeMocks.resolveChatAttachmentMaxBytes.mockReturnValueOnce(maxBytes);
+      expect(
+        await request([
+          { type: mimeType.startsWith("image/") ? "image" : "file", mimeType, fileName, content },
+        ]),
+      ).toMatchObject({ handled: false, reason });
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(touchSession).not.toHaveBeenCalled();
+      expect(persistImages).not.toHaveBeenCalled();
+    },
+  );
+});

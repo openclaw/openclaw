@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { readMemorySearchManagerStatus } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import {
   defaultRuntime,
@@ -8,6 +9,7 @@ import {
 } from "openclaw/plugin-sdk/memory-core-host-runtime-cli";
 import { resolveMemoryRemDreamingConfig } from "openclaw/plugin-sdk/memory-core-host-status";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
+import { terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import { resolveMemoryPluginConfig, withMemoryCommand } from "./cli-runtime-common.js";
 import type { MemoryRemBackfillOptions, MemoryRemHarnessOptions } from "./cli.types.js";
 import { removeBackfillDiaryEntries, writeBackfillDiaryEntries } from "./dreaming-dreams-file.js";
@@ -16,7 +18,11 @@ import { seedHistoricalDailyMemorySignals } from "./dreaming-phases.js";
 import type { MemoryCoreRuntimeHost } from "./memory/runtime-host.js";
 import { previewGroundedRemMarkdown } from "./rem-evidence.js";
 import { previewRemHarness } from "./rem-harness.js";
-import { runSessionBackfill, type MemorySessionBackfillOptions } from "./session-backfill.js";
+import {
+  assertSessionBackfillRollbackOptions,
+  type MemorySessionBackfillOptions,
+} from "./session-backfill-contract.js";
+import { runSessionBackfill } from "./session-backfill.js";
 import {
   recordShortTermRecalls,
   removeGroundedShortTermCandidates,
@@ -37,14 +43,7 @@ export async function runMemorySessionBackfill(
       if (!workspaceDir) {
         throw new Error("Memory session-backfill requires a resolvable workspace directory.");
       }
-      if (
-        opts.rollback &&
-        (opts.apply || opts.rem || opts.from || opts.to || opts.archiveFiles?.length)
-      ) {
-        throw new Error(
-          "Memory session-backfill --rollback cannot be combined with input, range, --rem, or --apply options.",
-        );
-      }
+      assertSessionBackfillRollbackOptions(opts);
       const pluginConfig = resolveMemoryPluginConfig(cfg);
       const remConfig = resolveMemoryRemDreamingConfig({
         pluginConfig,
@@ -53,6 +52,7 @@ export async function runMemorySessionBackfill(
       const result = await runSessionBackfill({
         agentId,
         workspaceDir,
+        workspaceFileMode: resolveAgentConfig(cfg, agentId)?.workspaceFileMode,
         pluginConfig,
         from: opts.from,
         to: opts.to,
@@ -80,7 +80,7 @@ export function printSessionBackfillResult(
     defaultRuntime.log(
       [
         `${heading("Session Backfill")} ${muted("(rollback)")}`,
-        muted(`workspace=${shortenHomePath(result.workspaceDir)}`),
+        muted(terminalText`workspace=${shortenHomePath(result.workspaceDir)}`),
         muted(`removedDiaryEntries=${result.rollback.removedDiaryEntries}`),
         muted(`removedStagedEntries=${result.rollback.removedStagedEntries}`),
       ].join("\n"),
@@ -88,8 +88,8 @@ export function printSessionBackfillResult(
     return;
   }
   const lines = [
-    `${heading("Session Backfill")} ${muted(`(${result.agentId})`)}`,
-    muted(`workspace=${shortenHomePath(result.workspaceDir)}`),
+    `${heading("Session Backfill")} ${muted(terminalText`(${result.agentId})`)}`,
+    muted(terminalText`workspace=${shortenHomePath(result.workspaceDir)}`),
     muted(
       `batches=${result.batchCount ?? 1} days=${result.days.length} candidates=${result.candidateCount} staged=${result.stagedEntries}`,
     ),
@@ -101,9 +101,14 @@ export function printSessionBackfillResult(
       ),
     );
   }
+  if (result.legacyProgress?.length) {
+    lines.push(
+      "Some earlier messages couldn’t be matched to a past import, so they were left out to avoid duplicates.",
+    );
+  }
   for (const day of result.days) {
-    lines.push("", heading(day.day), muted(`candidates=${day.candidateCount}`));
-    lines.push(...day.topCandidates.map((candidate) => `- ${candidate}`));
+    lines.push("", heading(terminalText`${day.day}`), muted(`candidates=${day.candidateCount}`));
+    lines.push(...day.topCandidates.map((candidate) => terminalText`- ${candidate}`));
   }
   if (result.days.length === 0) {
     lines.push("", "No new hash-untracked trusted session candidates.");
@@ -200,18 +205,18 @@ export async function runMemoryRemHarness(
         return;
       }
       const lines = [
-        `${heading("REM Harness")} ${muted(`(${agentId})`)}`,
-        muted(`workspace=${shortenHomePath(workspaceDir)}`),
+        `${heading("REM Harness")} ${muted(terminalText`(${agentId})`)}`,
+        muted(terminalText`workspace=${shortenHomePath(workspaceDir)}`),
         ...(opts.path
           ? [
-              muted(`sourcePath=${shortenHomePath(path.resolve(opts.path))}`),
+              muted(terminalText`sourcePath=${shortenHomePath(path.resolve(opts.path))}`),
               muted(
                 `historicalFiles=${sourceFiles.length} importedFiles=${importedFileCount} importedSignals=${importedSignalCount}`,
               ),
               ...(skippedPaths.length > 0
                 ? [
                     warn(
-                      `skipped=${skippedPaths.map((entry) => shortenHomePath(entry)).join(", ")}`,
+                      terminalText`skipped=${skippedPaths.map((entry) => shortenHomePath(entry)).join(", ")}`,
                     ),
                   ]
                 : []),
@@ -220,7 +225,7 @@ export async function runMemoryRemHarness(
         ...(opts.grounded
           ? [
               muted(
-                `groundedInputs=${groundedInputPaths.length > 0 ? groundedInputPaths.map((entry) => shortenHomePath(entry)).join(", ") : "none"}`,
+                terminalText`groundedInputs=${groundedInputPaths.length > 0 ? groundedInputPaths.map((entry) => shortenHomePath(entry)).join(", ") : "none"}`,
               ),
             ]
           : []),
@@ -229,14 +234,17 @@ export async function runMemoryRemHarness(
         ),
         "",
         heading("REM Preview"),
-        ...remPreview.bodyLines,
+        ...remPreview.bodyLines.map((line) => terminalText`${line}`),
         ...(groundedPreview
           ? [
               "",
               heading("Grounded REM"),
               ...groundedPreview.files.flatMap((file) => [
-                muted(file.path),
-                file.renderedMarkdown,
+                muted(terminalText`${file.path}`),
+                file.renderedMarkdown
+                  .split("\n")
+                  .map((line) => terminalText`${line}`)
+                  .join("\n"),
                 "",
               ]),
             ]
@@ -248,7 +256,7 @@ export async function runMemoryRemHarness(
               .slice(0, 10)
               .map(
                 (candidate) =>
-                  `${candidate.score.toFixed(3)} ${candidate.snippet} [${shortenHomePath(candidate.path)}:${candidate.startLine}-${candidate.endLine}]`,
+                  terminalText`${candidate.score.toFixed(3)} ${candidate.snippet} [${shortenHomePath(candidate.path)}:${candidate.startLine}-${candidate.endLine}]`,
               )
           : ["- No deep candidates."]),
       ];
@@ -306,16 +314,18 @@ export async function runMemoryRemBackfill(
         defaultRuntime.log(
           [
             `${heading("REM Backfill")} ${muted("(rollback)")}`,
-            muted(`workspace=${shortenHomePath(workspaceDir)}`),
+            muted(terminalText`workspace=${shortenHomePath(workspaceDir)}`),
             ...(diaryRollback
               ? [
-                  muted(`dreamsPath=${shortenHomePath(diaryRollback.dreamsPath)}`),
+                  muted(terminalText`dreamsPath=${shortenHomePath(diaryRollback.dreamsPath)}`),
                   muted(`removedEntries=${diaryRollback.removed}`),
                 ]
               : []),
             ...(shortTermRollback
               ? [
-                  muted(`shortTermStorePath=${shortenHomePath(shortTermRollback.storePath)}`),
+                  muted(
+                    terminalText`shortTermStorePath=${shortenHomePath(shortTermRollback.storePath)}`,
+                  ),
                   muted(`removedShortTermEntries=${shortTermRollback.removed}`),
                 ]
               : []),
@@ -360,6 +370,7 @@ export async function runMemoryRemBackfill(
             .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
           const written = await writeBackfillDiaryEntries({
             workspaceDir,
+            workspaceFileMode: resolveAgentConfig(cfg, agentId)?.workspaceFileMode,
             entries,
             timezone: remConfig.timezone,
           });
@@ -418,9 +429,9 @@ export async function runMemoryRemBackfill(
       }
       defaultRuntime.log(
         [
-          `${heading("REM Backfill")} ${muted(`(${agentId})`)}`,
-          muted(`workspace=${shortenHomePath(workspaceDir)}`),
-          muted(`sourcePath=${shortenHomePath(path.resolve(opts.path))}`),
+          `${heading("REM Backfill")} ${muted(terminalText`(${agentId})`)}`,
+          muted(terminalText`workspace=${shortenHomePath(workspaceDir)}`),
+          muted(terminalText`sourcePath=${shortenHomePath(path.resolve(opts.path))}`),
           muted(
             `historicalFiles=${sourceFiles.length} writtenEntries=${written.written} replacedEntries=${written.replaced}`,
           ),
@@ -431,7 +442,7 @@ export async function runMemoryRemBackfill(
                 ),
               ]
             : []),
-          muted(`dreamsPath=${shortenHomePath(written.dreamsPath)}`),
+          muted(terminalText`dreamsPath=${shortenHomePath(written.dreamsPath)}`),
         ].join("\n"),
       );
     },

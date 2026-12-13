@@ -24,11 +24,13 @@ function lineSpoolQueueAccess(
   return access;
 }
 
-/** Doctor-owned upgrade migration for pre-drain (#109655) webhook spool rows. */
+/** Doctor-owned upgrade migration for pre-drain webhook spool rows. */
 export const stateMigrations: PluginDoctorStateMigration[] = [
   {
     id: "line-pre-drain-spool-rows",
     label: "LINE pre-drain webhook spool rows",
+    // The host recovery inventory already captures shared-state ingress queues.
+    collectBackupResources: () => [],
     async detectLegacyState(params) {
       const spool = lineSpoolQueueAccess(params.context);
       const preview: string[] = [];

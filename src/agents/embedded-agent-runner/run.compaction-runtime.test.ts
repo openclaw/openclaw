@@ -1,24 +1,30 @@
 import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { prepareCompaction } from "../../../packages/agent-core/src/harness/compaction/compaction.js";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { refreshSessionEntryFromStore } from "../../auto-reply/reply/agent-runner-core.js";
-import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
 import type { ContextEngineRuntimeContext } from "../../context-engine/types.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.session-reader.js";
-import { resolveCompactionTimeoutMs } from "./compaction-safety-timeout.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import {
   type RecoveryFixture,
   recoveryCompaction,
   unchangedMaintenance,
-  waitForCompactionAbort,
   withRecoveryFixture,
 } from "./run.compaction-runtime.test-support.js";
+import { readCompactionAccountingRecorder as readRecoveryAccountingRecorder } from "./run/compaction-accounting-bridge.js";
 
 type Snapshot = Awaited<ReturnType<RecoveryFixture["snapshot"]>>;
 
@@ -54,77 +60,131 @@ function realCompactor(fixture: RecoveryFixture) {
   );
 }
 
-// Only deadline tests control timers; real persistence must reach its checkpoint first.
-async function recoverAtSafetyDeadline(
-  fixture: RecoveryFixture,
-  kind: Parameters<RecoveryFixture["recover"]>[0],
-  checkpoint: Promise<void>,
-) {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const pending = fixture.recover(kind);
-  try {
-    await awaitGateBeforeSettlement(
-      checkpoint,
-      pending,
-      "Recovery settled before the safety-timeout checkpoint",
-    );
-    await vi.advanceTimersByTimeAsync(resolveCompactionTimeoutMs());
-    return await pending;
-  } catch (error) {
-    fixture.stop();
-    throw error;
-  } finally {
-    await pending.catch(() => undefined);
-    vi.useRealTimers();
-  }
-}
-
 describe("embedded compaction recovery authority", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it.each(["truncate", "small", "beyond-reader-window"] as const)(
-    "preserves archived resets while recovering %s output",
-    async (mode) => {
-      await withRecoveryFixture(
-        {
-          historicalTurns: 4,
-          ...(mode === "small" ? { oversized: false } : {}),
-          ...(mode === "beyond-reader-window"
-            ? { contextTokenBudget: 200_000, toolResultText: "x".repeat(1_200_000) }
-            : {}),
-        },
-        async (fixture) => {
-          const before = await fixture.snapshot();
-          if (mode === "beyond-reader-window") {
-            fixture.compact.mockRejectedValueOnce(new Error("independent engine failure"));
-          }
-          await expect(
-            fixture.recover("overflow", mode !== "beyond-reader-window"),
-          ).resolves.toEqual({ action: "retry" });
-          const after = await fixture.snapshot();
-          expectArchivedEvents(before, after);
-          expect(after).toMatchObject({ resetCount: before.resetCount });
-          if (mode === "small") {
-            expect(after).toMatchObject({ toolResultChars: before.toolResultChars });
-            expect(after.eventDigests).toHaveLength(before.eventDigests.length + 1);
-          } else {
-            expect(after.toolResultChars).toBeLessThan(before.toolResultChars);
-            if (mode === "truncate") {
-              expect(after.eventDigests.length - before.eventDigests.length).toBeLessThanOrEqual(5);
-              fixture.assertActive();
-            }
-          }
-        },
+  it("keeps the admitted request identity after compaction rotates the session", async () => {
+    await withRecoveryFixture({ oversized: false }, async (fixture) => {
+      const writer = await fixture.openWriter();
+      const request = {
+        role: "user" as const,
+        content: "Review this patch; do not publish it.",
+        timestamp: 10,
+        idempotencyKey: `${fixture.runId}:user`,
+      };
+      const appended = await writer.appendMessageWithTranscriptAnchorAsync(request);
+      const admission = expectDefined(
+        appended.anchor,
+        "Fixture requires a durable input admission",
       );
-    },
-  );
+      const recorder = createUserTurnTranscriptRecorder({
+        target: { ...fixture.target, sessionEntry: fixture.loadEntry() },
+        message: request,
+      });
+      recorder.markRuntimePersisted(request, admission, { appended: false });
+      await recorder.waitForRuntimePersistence();
+      fixture.runParams.userTurnTranscriptRecorder = recorder;
+
+      const successorId = randomUUID();
+      fixture.compact.mockResolvedValueOnce(recoveryCompaction({ sessionId: successorId }));
+      await expect(fixture.recover()).resolves.toEqual({ action: "retry" });
+      const successorTarget = expectDefined(
+        fixture.getSessionTarget(),
+        "Compaction must install a successor session target",
+      );
+      expect(successorTarget.sessionId).toBe(successorId);
+
+      const observation: PersistedUserTurnMessage = {
+        role: "user",
+        content: "A child reports progress on the active request.",
+        timestamp: 12,
+        provenance: { kind: "inter_session" },
+      };
+      await appendTranscriptMessage(successorTarget, {
+        cwd: fixture.runParams.workspaceDir,
+        eventId: admission.entryId,
+        parentId: null,
+        message: request,
+        now: request.timestamp,
+      });
+      const observationAppend = await appendTranscriptMessage(successorTarget, {
+        cwd: fixture.runParams.workspaceDir,
+        message: observation,
+        now: observation.timestamp,
+      });
+      await appendTranscriptMessage(successorTarget, {
+        cwd: fixture.runParams.workspaceDir,
+        message: makeAgentAssistantMessage({
+          content: [{ type: "text", text: "The active review continues." }],
+          timestamp: 13,
+        }),
+        now: 13,
+      });
+
+      fixture.compact.mockImplementationOnce(async (params) => {
+        const accounting = readRecoveryAccountingRecorder(params.runtimeContext);
+        expect(accounting?.requestFromEntryId).toBe(admission.entryId);
+        const requestBoundary = accounting?.requestFromEntryId
+          ? {
+              requestBoundary: {
+                entryId: accounting.requestFromEntryId,
+                preserve: false,
+              },
+            }
+          : undefined;
+        const compactionTarget = expectDefined(
+          params.sessionTarget,
+          "Recovery compaction must receive the successor target",
+        );
+        const compactionSessionId = expectDefined(
+          compactionTarget.sessionId,
+          "Recovery compaction target must identify the successor session",
+        );
+        expect(compactionSessionId).toBe(successorId);
+        const { SessionManager } = await import("../sessions/session-manager.js");
+        const successor = await SessionManager.openAsync(
+          { ...fixture.target, sessionId: compactionSessionId },
+          fixture.runParams.workspaceDir,
+        );
+        expect(successor.getBranch().at(-2)?.id).toBe(observationAppend.messageId);
+        const missingRequest = prepareCompaction(
+          successor.getBranch().filter((entry) => entry.id !== admission.entryId),
+          { enabled: true, reserveTokens: 1_000, keepRecentTokens: 1 },
+          "unresolved",
+          requestBoundary,
+        );
+        expect(missingRequest).toMatchObject({
+          ok: false,
+          error: { code: "invalid_session" },
+        });
+        const preparation = prepareCompaction(
+          successor.getBranch(),
+          { enabled: true, reserveTokens: 1_000, keepRecentTokens: 1 },
+          "unresolved",
+          requestBoundary,
+        );
+        if (!preparation.ok) {
+          throw preparation.error;
+        }
+        if (!preparation.value) {
+          throw new Error("Expected compactable successor history");
+        }
+        expect(preparation.value.latestUnresolvedUserRequest).toBe(request.content);
+        return recoveryCompaction();
+      });
+      // A successful model call between the two overflows re-arms the one recovery.
+      fixture.recoveryState.overflowRecoveryAttempted = false;
+      await expect(fixture.recover()).resolves.toEqual({ action: "retry" });
+    });
+  });
 
   it.for(["success", "failure", "abort", "hook notices"] as const)(
     "publishes %s compaction without waiting for optional progress callbacks",
     async (outcome, { signal }) => {
-      await withRecoveryFixture({ oversized: false }, async (fixture) => {
+      await withRecoveryFixture({ oversized: outcome === "abort" }, async (fixture) => {
+        const before = outcome === "abort" ? await fixture.snapshot() : undefined;
         const entered = createDeferred(),
           release = createDeferred();
         const callbackRelease = createDeferred(),
@@ -162,7 +222,7 @@ describe("embedded compaction recovery authority", () => {
         const callbackEvents = () => fixture.onAgentEvent.mock.calls.map(([event]) => event);
         const phases = (events: readonly { data: { phase?: unknown } }[]) =>
           events.map((event) => event.data.phase);
-        const pending = fixture.recover("overflow");
+        const pending = fixture.recover();
         const settled = pending.then(
           (value) => ({ value }),
           (error: unknown) => ({ error }),
@@ -178,6 +238,11 @@ describe("embedded compaction recovery authority", () => {
           const result = await withinTest(settled, signal);
           if (outcome === "abort") {
             expect(result).toEqual({ error: fixture.callerError });
+            expect(await fixture.snapshot()).toEqual(before);
+            expect(fixture.beforeHook).toHaveBeenCalledOnce();
+            expect(fixture.maintain).not.toHaveBeenCalled();
+            expect(fixture.recoveryState.autoCompactionCount).toBe(0);
+            expectStoppedBeforePublication(fixture);
           } else if (outcome === "failure") {
             expect(result).toMatchObject({ value: { action: "surface" } });
           } else {
@@ -228,11 +293,10 @@ describe("embedded compaction recovery authority", () => {
       const entry = fixture.loadEntry();
       fixture.compact.mockResolvedValueOnce({ ok: true, compacted: false, reason: "proof no-op" });
 
-      await fixture.recover("overflow");
+      await fixture.recover();
 
       expect(fixture.beforeHook).toHaveBeenCalledTimes(1);
-      expect(fixture.afterHook).toHaveBeenCalledTimes(1);
-      expect(fixture.afterHook).toHaveBeenCalledWith(
+      expect(fixture.afterHook).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ compactedCount: 0 }),
         expect.objectContaining({ sessionKey: fixture.getSessionTarget()?.sessionKey }),
       );
@@ -244,14 +308,29 @@ describe("embedded compaction recovery authority", () => {
     });
   });
 
-  it.each(["overflow", "timeout"] as const)(
+  it.each(["overflow", "checkpoint-failed"] as const)(
     "accepts a healthy declared successor through the host writer (%s)",
     async (kind) => {
       await withRecoveryFixture({ oversized: false, replyAdmission: true }, async (fixture) => {
         const before = fixture.loadEntry();
-        expect(before).toHaveProperty("activeWriterRunId", fixture.runId);
+        const checkpoint = vi.fn(async (context: unknown) => {
+          expect(context).toEqual({
+            sessionId: before?.sessionId,
+            provider: "fixture-provider",
+            model: "fixture-model",
+            authProfileIdSource: "auto",
+            contextTokenBudget: 4_096,
+          });
+          expect(fixture.loadEntry()).toEqual(before);
+          if (kind === "checkpoint-failed") {
+            throw new Error("Memory checkpoint unavailable");
+          }
+          return "completed";
+        });
+        fixture.runParams.beforeRecoveryCompaction = checkpoint;
         const successorId = randomUUID();
         fixture.compact.mockImplementationOnce(async ({ sessionTarget }) => {
+          expect(checkpoint).toHaveBeenCalledOnce();
           // Only the host transfers the durable row and its private writer facts.
           expect(sessionTarget).not.toHaveProperty("expectedWriterRunId");
           expect(fixture.loadEntry()?.sessionId).toBe(before?.sessionId);
@@ -262,20 +341,9 @@ describe("embedded compaction recovery authority", () => {
           });
         });
 
-        await expect(fixture.recover(kind)).resolves.toEqual(
-          kind === "overflow" ? { action: "retry" } : true,
-        );
+        await expect(fixture.recover()).resolves.toEqual({ action: "retry" });
 
         const after = fixture.loadEntry();
-        expect(after).toMatchObject({
-          sessionId: successorId,
-          activeWriterRunId: fixture.runId,
-        });
-        expect(after?.lifecycleRevision).toBe(before?.lifecycleRevision);
-        expect(fixture.getSessionTarget()).toMatchObject({
-          sessionId: successorId,
-          threadId: "thread-hint",
-        });
         expect(fixture.getCommittedSuccessor()?.entry).toEqual(after);
         expectCompactionAccounting(fixture);
         expect(fixture.afterHook).toHaveBeenCalledWith(
@@ -324,7 +392,7 @@ describe("embedded compaction recovery authority", () => {
       });
       fixture.compact.mockResolvedValueOnce(recoveryCompaction({ sessionId: successorId }));
       try {
-        await expect(fixture.recover("overflow")).rejects.toBe(fixture.callerError);
+        await expect(fixture.recover()).rejects.toBe(fixture.callerError);
         expect(atObserver).toMatchObject({
           accepted: {
             sessionId: successorId,
@@ -366,7 +434,7 @@ describe("embedded compaction recovery authority", () => {
       });
       fixture.updates.mockClear();
 
-      await expect(fixture.recover("overflow")).resolves.toEqual({ action: "retry" });
+      await expect(fixture.recover()).resolves.toEqual({ action: "retry" });
 
       expect(await fixture.snapshot()).toEqual(before);
       expect(fixture.loadEntry()).toEqual(entryBefore);
@@ -388,7 +456,7 @@ describe("embedded compaction recovery authority", () => {
       fixture.updates.mockClear();
 
       // The default backend opens a portable SessionManager without a writer claim.
-      const outcome = await fixture.recover("overflow");
+      const outcome = await fixture.recover();
 
       expect(fixture.compact).toHaveBeenCalledOnce();
       await expect.soft(fixture.compact.mock.results[0]?.value).rejects.toBeInstanceOf(Error);
@@ -405,30 +473,9 @@ describe("embedded compaction recovery authority", () => {
     },
   );
 
-  it("preserves the exact caller error without post-abort overflow work", async () => {
-    await withRecoveryFixture({ oversized: true }, async (fixture) => {
-      const before = await fixture.snapshot();
-      fixture.updates.mockClear();
-      fixture.compact.mockImplementationOnce(({ abortSignal }) =>
-        waitForCompactionAbort(abortSignal, () => queueMicrotask(fixture.stop)),
-      );
-
-      await expect.soft(fixture.recover("overflow")).rejects.toBe(fixture.callerError);
-      expect.soft(await fixture.snapshot()).toEqual(before);
-      expect(fixture.compact).toHaveBeenCalledOnce();
-      expect(fixture.beforeHook).toHaveBeenCalledOnce();
-      expect(fixture.maintain).not.toHaveBeenCalled();
-      expect(fixture.recoveryState.autoCompactionCount).toBe(0);
-      expectStoppedBeforePublication(fixture);
-    });
-  });
-
-  it.each([
-    { kind: "overflow", loss: "closed" },
-    { kind: "overflow", loss: "replaced" },
-  ] as const)(
-    "stops $kind recovery when authority is $loss without a caller signal",
-    async ({ kind, loss }) => {
+  it.each(["closed", "replaced"] as const)(
+    "stops overflow recovery when authority is %s without a caller signal",
+    async (loss) => {
       await withRecoveryFixture({}, async (fixture) => {
         const before = await fixture.snapshot();
         fixture.updates.mockClear();
@@ -437,7 +484,7 @@ describe("embedded compaction recovery authority", () => {
           throw new Error("engine failed after losing its owner");
         });
 
-        await expect.soft(fixture.recover(kind)).rejects.toBeInstanceOf(Error);
+        await expect.soft(fixture.recover()).rejects.toBeInstanceOf(Error);
 
         expect.soft(await fixture.snapshot()).toEqual(before);
         expectStoppedBeforePublication(fixture);
@@ -445,194 +492,26 @@ describe("embedded compaction recovery authority", () => {
     },
   );
 
-  it.each(["maintenance", "after-hook"] as const)(
-    "retains committed accounting but stops publication after an abort in %s",
-    async (phase) => {
-      await withRecoveryFixture({}, async (fixture) => {
-        const before = await fixture.snapshot();
-        let committed: Snapshot | undefined;
-        const abort = async () => {
-          if (phase === "maintenance") {
-            committed = await fixture.snapshot();
-          }
-          fixture.updates.mockClear();
-          fixture.stop();
-        };
-        if (phase === "maintenance") {
-          fixture.maintain.mockImplementationOnce(async () => {
-            await abort();
-            return unchangedMaintenance();
-          });
-        } else {
-          fixture.afterHook.mockImplementationOnce(abort);
-        }
-        await expect
-          .soft(
-            fixture.recover(
-              phase === "maintenance" ? "overflow" : "timeout",
-              phase === "maintenance",
-            ),
-          )
-          .rejects.toBe(fixture.callerError);
-        if (phase === "maintenance") {
-          expect(committed?.eventDigests).toHaveLength(before.eventDigests.length + 1);
-          expect(committed?.eventDigests.slice(0, before.eventDigests.length)).toEqual(
-            before.eventDigests,
-          );
-          expect(committed?.compactionIds).toHaveLength(1);
-          expect.soft(await fixture.snapshot()).toEqual(committed);
-        } else {
-          expect((await fixture.snapshot()).compactionIds).toHaveLength(1);
-          expect(fixture.afterHook).toHaveBeenCalledOnce();
-        }
-        expectCompactionAccounting(fixture);
-        expect(fixture.updates).not.toHaveBeenCalled();
-        fixture.expectNoContinuation();
-        if (phase === "maintenance") {
-          expect(fixture.afterHook).not.toHaveBeenCalled();
-        }
-      });
-    },
-  );
-
   recoveryTest(
-    "refuses a pending writer append when the safety deadline precedes persistence",
-    { oversized: false },
-    async (fixture) => {
-      const { SessionManager } = await import("../sessions/session-manager.js");
-      const before = await fixture.snapshot();
-      const opened = createDeferred();
-      const release = createDeferred();
-      const originalOpen = SessionManager.openAsync.bind(SessionManager);
-      const originalCompact = realCompactor(fixture);
-      let committed = false;
-      fixture.compact.mockImplementationOnce(async (params) => {
-        vi.spyOn(SessionManager, "openAsync").mockImplementationOnce(async (...args) => {
-          const manager = await originalOpen(...args);
-          opened.resolve();
-          await release.promise;
-          return manager;
-        });
-        const result = await originalCompact(params);
-        committed = true;
-        return result;
-      });
-      try {
-        await expect(recoverAtSafetyDeadline(fixture, "timeout", opened.promise)).resolves.toBe(
-          false,
-        );
-      } finally {
-        release.resolve();
-      }
-      await expect(fixture.compact.mock.results[0]?.value).rejects.toThrow("Compaction timed out");
-      expect(committed).toBe(false);
-      expect(await fixture.snapshot()).toEqual(before);
-      expect(fixture.recoveryState.autoCompactionCount).toBe(0);
-      fixture.assertActive();
-      expectStoppedBeforePublication(fixture);
-    },
-  );
-
-  recoveryTest(
-    "still truncates overflow after an independent safety timeout while the caller is active",
+    "retains committed accounting but stops publication after maintenance aborts",
     {},
     async (fixture) => {
       const before = await fixture.snapshot();
-      fixture.updates.mockClear();
-      const backendWaiting = createDeferred();
-      fixture.compact.mockImplementationOnce(async ({ abortSignal }) => {
-        return await waitForCompactionAbort(abortSignal, backendWaiting.resolve);
+      let committed: Snapshot | undefined;
+      fixture.maintain.mockImplementationOnce(async () => {
+        committed = await fixture.snapshot();
+        fixture.updates.mockClear();
+        fixture.stop();
+        return unchangedMaintenance();
       });
-
-      await expect(
-        recoverAtSafetyDeadline(fixture, "overflow", backendWaiting.promise),
-      ).resolves.toEqual({ action: "retry" });
-
-      fixture.assertActive();
-      expect(fixture.controller.signal.aborted).toBe(false);
-      const after = await fixture.snapshot();
+      await expect.soft(fixture.recover()).rejects.toBe(fixture.callerError);
+      const after = expectDefined(committed, "maintenance must observe the committed compaction");
+      expect(after.eventDigests).toHaveLength(before.eventDigests.length + 1);
       expectArchivedEvents(before, after);
-      expect(after.eventDigests.length).toBeGreaterThan(before.eventDigests.length);
-      expect(after.leafId).not.toBe(before.leafId);
-      expect(after.toolResultChars).toBeGreaterThan(0);
-      expect(after.toolResultChars).toBeLessThan(before.toolResultChars);
-      expect(fixture.updates).toHaveBeenCalled();
-      expect(fixture.recoveryState.autoCompactionCount).toBe(0);
-    },
-  );
-
-  it.each([
-    { kind: "overflow", failure: "throw" },
-    { kind: "timeout", failure: "safety timeout" },
-  ] as const)(
-    "retries $kind from committed context after an active backend $failure",
-    async ({ kind, failure }) => {
-      const { readCompactionAccountingRecorder } =
-        await import("./run/compaction-accounting-bridge.js");
-      const compactionHooks = await import("./compaction-hooks.js");
-      const postEffects = vi.spyOn(compactionHooks, "runPostCompactionSideEffects");
-      await withRecoveryFixture({ oversized: true }, async (fixture) => {
-        const before = await fixture.snapshot();
-        const entryBefore = fixture.loadEntry();
-        const targetBefore = fixture.getSessionTarget();
-        const sourceError = new Error("backend failed after committing compaction");
-        const originalCompact = realCompactor(fixture);
-        const committedAndWaiting = createDeferred();
-        let childSignal: AbortSignal | undefined;
-        fixture.compact.mockImplementationOnce(async (params) => {
-          const committed = await originalCompact(params);
-          const recorder = expectDefined(
-            readCompactionAccountingRecorder(params.runtimeContext),
-            "Recovery must attach its private accounting recorder",
-          );
-          const usage = expectDefined(committed.result, "Compaction must report committed usage");
-          recorder.recordCompaction?.({
-            tokensBefore: usage.tokensBefore,
-            tokensAfter: usage.tokensAfter,
-            compactionKind: "context-engine",
-          });
-          fixture.updates.mockClear();
-          childSignal = params.abortSignal;
-          if (failure === "throw") {
-            throw sourceError;
-          }
-          return await waitForCompactionAbort(childSignal, committedAndWaiting.resolve);
-        });
-
-        const outcome =
-          failure === "safety timeout"
-            ? await recoverAtSafetyDeadline(fixture, kind, committedAndWaiting.promise)
-            : await fixture.recover(kind);
-
-        fixture.assertActive();
-        expect(fixture.controller.signal.aborted).toBe(false);
-        expect(fixture.compact).toHaveBeenCalledOnce();
-        if (failure === "throw") {
-          await expect(fixture.compact.mock.results[0]?.value).rejects.toBe(sourceError);
-        } else {
-          expect(childSignal?.aborted).toBe(true);
-          await expect(fixture.compact.mock.results[0]?.value).rejects.toBe(childSignal?.reason);
-        }
-        expect.soft(outcome).toEqual(kind === "overflow" ? { action: "retry" } : true);
-        const after = await fixture.snapshot();
-        expect.soft(after.eventDigests).toHaveLength(before.eventDigests.length + 1);
-        expectArchivedEvents(before, after);
-        expect(after.compactionIds).toHaveLength(1);
-        expect.soft(after.leafId).toBe(after.compactionIds[0]);
-        expect.soft(after.toolResultChars).toBe(before.toolResultChars);
-        expect(fixture.loadEntry()).toEqual(entryBefore);
-        expect(fixture.getSessionTarget()).toEqual(targetBefore);
-        expect(fixture.recoveryState).toMatchObject({
-          autoCompactionCount: 1,
-          lastCompactionTokensAfter: 3_000,
-          currentContextSnapshot: { tokens: 3_000 },
-        });
-        expect.soft(fixture.recoveryState.toolResultTruncationAttempted).toBe(false);
-        expect(fixture.maintain).not.toHaveBeenCalled();
-        expect(fixture.afterHook).not.toHaveBeenCalled();
-        expect.soft(fixture.updates).not.toHaveBeenCalled();
-        expect(postEffects).not.toHaveBeenCalled();
-      });
+      expect(after.compactionIds).toHaveLength(1);
+      expect.soft(await fixture.snapshot()).toEqual(after);
+      expectCompactionAccounting(fixture);
+      expectStoppedBeforePublication(fixture);
     },
   );
 
@@ -645,7 +524,7 @@ describe("embedded compaction recovery authority", () => {
           retainedRewrite = runtimeContext?.rewriteTranscriptEntries;
           return unchangedMaintenance();
         });
-        await expect(fixture.recover("overflow")).resolves.toEqual({ action: "retry" });
+        await expect(fixture.recover()).resolves.toEqual({ action: "retry" });
         const rewriteTranscript = expectDefined(retainedRewrite, "Missing host rewrite capability");
         const before = await fixture.snapshot();
         fixture.updates.mockClear();
@@ -683,7 +562,7 @@ describe("embedded compaction recovery authority", () => {
         const before = await fixture.snapshot();
         expect(fixture.loadEntry()).toBeUndefined();
         if (owner === "active") {
-          await expect(fixture.recover("timeout")).resolves.toBe(true);
+          await expect(fixture.recover()).resolves.toEqual({ action: "retry" });
           expect((await fixture.snapshot()).compactionIds).toHaveLength(1);
           expect(fixture.recoveryState.autoCompactionCount).toBe(1);
         } else {
@@ -691,7 +570,7 @@ describe("embedded compaction recovery authority", () => {
             await fixture.invalidate("closed");
             throw new Error("engine failed after in-memory admission closed");
           });
-          await expect.soft(fixture.recover("timeout")).rejects.toBeInstanceOf(Error);
+          await expect.soft(fixture.recover()).rejects.toBeInstanceOf(Error);
           expect(await fixture.snapshot()).toEqual(before);
           expect(fixture.afterHook).not.toHaveBeenCalled();
           fixture.expectNoContinuation();

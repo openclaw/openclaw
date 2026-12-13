@@ -1,4 +1,6 @@
+import { channel } from "node:diagnostics_channel";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { DiagnosticsChannel } from "undici";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   closeHttpServer,
@@ -40,10 +42,6 @@ async function createFixture() {
     if (request.url === "/started") {
       state.started = true;
     } else if (request.url === "/v1/models" || request.url === "/healthy") {
-      state.probes.push(request.headers.authorization ?? "");
-      if (!state.current) {
-        state.revokedProbes += 1;
-      }
       if (state.started && state.revokeOn === "retry") {
         state.current = false;
       }
@@ -57,37 +55,60 @@ async function createFixture() {
     response.end("ok");
   });
   const origin = await listenLoopback(server);
-  const model = attachProviderAuthAuthority(
-    attachModelProviderLocalService(
-      makeProviderModelFixture({
-        id: "fixture-model",
-        provider: "local-auth-fixture",
-        api: "openai-completions",
-        baseUrl: `${origin}/v1`,
-      }),
-      {
-        command: process.execPath,
-        args: [
-          "-e",
-          `require("node:http").get(${JSON.stringify(`${origin}/started`)},r=>r.resume());setInterval(()=>{},1000);`,
-        ],
-        readyTimeoutMs: 5_000,
-      },
-    ),
-    () => {
-      if (!state.current) {
-        throw new Error(retired);
-      }
+  const requests = channel("undici:request:create");
+  const onRequest = (message: unknown) => {
+    const { request } = message as DiagnosticsChannel.RequestCreateMessage;
+    if (
+      String(request.origin) !== origin ||
+      (request.path !== "/v1/models" && request.path !== "/healthy")
+    ) {
+      return;
+    }
+    const rawHeaders: unknown = request.headers;
+    const requestHeaders: readonly unknown[] = Array.isArray(rawHeaders) ? rawHeaders : [];
+    const authIndex = requestHeaders.findIndex(
+      (name, index) =>
+        index % 2 === 0 && typeof name === "string" && name.toLowerCase() === "authorization",
+    );
+    const authorization = requestHeaders[authIndex + 1];
+    state.probes.push(authIndex >= 0 && typeof authorization === "string" ? authorization : "");
+    if (!state.current) {
+      state.revokedProbes += 1;
+    }
+  };
+  requests.subscribe(onRequest);
+  const serviceModel = attachModelProviderLocalService(
+    makeProviderModelFixture({
+      id: "fixture-model",
+      provider: "local-auth-fixture",
+      api: "openai-completions",
+      baseUrl: `${origin}/v1`,
+    }),
+    {
+      command: process.execPath,
+      args: [
+        "-e",
+        `require("node:http").get(${JSON.stringify(`${origin}/started`)},r=>r.resume());setInterval(()=>{},1000);`,
+      ],
+      readyTimeoutMs: 5_000,
     },
   );
+  const model = attachProviderAuthAuthority(serviceModel, () => {
+    if (!state.current) {
+      throw new Error(retired);
+    }
+  });
   return {
     state,
     model,
     acquire: (key?: string, target = model) =>
       ensureModelProviderLocalService(target, key ? headers(key) : undefined),
-    async close() {
-      await stopManagedProviderLocalServices();
-      await closeHttpServer(server);
+    close: async () => {
+      try {
+        await closeHttpServer(server);
+      } finally {
+        requests.unsubscribe(onRequest);
+      }
     },
   };
 }
@@ -99,6 +120,7 @@ describe("local service credential authority", () => {
   });
   afterEach(async () => {
     vi.restoreAllMocks();
+    await stopManagedProviderLocalServices();
     await fixture.close();
   });
 
@@ -128,8 +150,7 @@ describe("local service credential authority", () => {
         const track = localServiceProcess.trackLocalServiceProcess;
         vi.spyOn(localServiceProcess, "trackLocalServiceProcess").mockImplementation((child) => {
           const owned = track(child);
-          // Revoke after spawn, before readiness dispatch. A child HTTP notification
-          // can arrive after an already-authorized health request is in flight.
+          // Revoke synchronously before readiness dispatch, not in the child notification.
           state.current = false;
           return owned;
         });

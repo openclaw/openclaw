@@ -1,6 +1,6 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { consentAuthority, relayCaller } from "./caller.js";
+import { consentAuthority, relayCaller, relayPrincipalForDisplay } from "./caller.js";
 import { RelayError, safeError } from "./protocol.js";
 import type { RelayService } from "./service.js";
 
@@ -76,7 +76,12 @@ export function registerMcpRelayGatewayMethods(
               }
               result = await active.revoke(params.grantId, assertCurrent);
             } else if (operation === "pair") {
-              result = await active.pair(assertCurrent, consentAuthority(caller, params.ceiling));
+              const ingress = client?.internal?.remoteIngressPrincipal;
+              result = await active.pair(
+                assertCurrent,
+                consentAuthority(caller, params.ceiling),
+                ingress?.pluginId === "mcp-relay" ? ingress.audienceId : undefined,
+              );
             } else {
               if (
                 typeof params.requestId !== "string" ||
@@ -90,7 +95,7 @@ export function registerMcpRelayGatewayMethods(
               if (operation === "authorize.describe") {
                 result = {
                   ...(await active.describeConsent(params.requestId, assertCurrent)),
-                  caller,
+                  caller: { ...caller, principal: relayPrincipalForDisplay(caller.principal) },
                 };
               } else if (operation === "authorize.approve") {
                 result = await active.approveConsent(

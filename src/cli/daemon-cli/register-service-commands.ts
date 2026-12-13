@@ -82,7 +82,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .command("install")
     .description("Install and start the Gateway service (launchd/systemd/schtasks)")
     .option("--port <port>", "Gateway port")
-    .option("--runtime <runtime>", "Daemon runtime (node|bun). Default: node")
+    .option("--runtime <runtime>", "Daemon runtime (node|bun|standalone). Default: node")
     .option("--runtime-path <path>", "Pin an absolute Node/Bun executable path")
     .addOption(
       new Option("--expected-runtime-pin <json>", "Require the observed runtime intent").hideHelp(),
@@ -97,6 +97,9 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .option("--wrapper <path>", "Executable wrapper for generated service ProgramArguments")
     .option("--allow-unconfigured", "Allow the service to start without gateway.mode=local")
     .option("--force", "Reinstall if already installed (may restart a running Gateway)", false)
+    .addOption(
+      new Option("--stage-only", "Refresh installed service files without starting").hideHelp(),
+    )
     .option("--json", "Output JSON", false)
     .addOption(updateExecutorOption())
     .action(async (cmdOpts, command) => {

@@ -1,11 +1,14 @@
-import type { AgentMessage } from "../../packages/agent-core/src/types.js";
+import type { ChatSteerResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SessionPermissionMode } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
-import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
+import type {
+  AdmittedRunOperatorAuthority,
+  OperationalRunInstanceRef,
+} from "../agents/admitted-run-context.js";
+import type { ProgressPost } from "../agents/embedded-agent-helpers/messaging-dedupe.js";
 import type { MessagingToolSend } from "../agents/embedded-agent-messaging.types.js";
-import type { LlmBoundaryOptions } from "../agents/embedded-agent-runner/run/attempt-llm-boundary.types.js";
 import type { ReplyCompletion, ReplyExpectation } from "../agents/reply-completion.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
-import type { resolveAgentTurnExecutionStatus } from "../auto-reply/reply/agent-runner-execution-status.js";
+import type { ReplyMessageInjectionOutcome } from "../auto-reply/reply/message-injection-authority.js";
 import type { FollowupQueueDisposition } from "../auto-reply/reply/queue-policy.js";
 import type { FollowupRunPayload } from "../auto-reply/reply/queue/followup-run-payload.types.js";
 import type { QueueSettings } from "../auto-reply/reply/queue/queue-settings.types.js";
@@ -16,10 +19,8 @@ import type { SessionActor } from "../config/sessions/session-actor-contract.js"
 import type { SessionAdmissionDatabaseClaim } from "../config/sessions/session-admission-claim.types.js";
 import type { SessionAdmissionTransition } from "../config/sessions/session-admission-transition.types.js";
 import type { SessionEntryCohortReader } from "../config/sessions/session-entry-read-runtime.types.js";
-import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
 import type { DiagnosticEmbeddedRunOwner } from "../infra/diagnostic-model-request-provenance.js";
-import type { Context, Model } from "../llm/types.js";
 import type { Deferred, createDeferredCore } from "../shared/deferred.js";
 import type { OpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
@@ -32,7 +33,6 @@ import type { AgentWorkAdmissionIdentity } from "./session-agent-work-admission.
 import type {
   ReplyBackendQueueMessageOptions,
   ReplyMessageInjectionResolution,
-  ReplyMessageInjectionRejectionReason,
   ReplyToolAuthorityRoute,
   ReplyToolAuthorityOverlay,
   ReplyToolAuthorityRequester,
@@ -44,6 +44,7 @@ import type {
   ReplyBackendMessageInjectionV2,
   ReplyBackendHandle,
   ReplyTurnParticipantInput,
+  ReplySteerNowResult,
 } from "./session-controller.backend-contracts.js";
 import type { LifecycleDiagnosticOperation } from "./session-controller.lifecycle-diagnostics.js";
 import type { SessionTarget } from "./session-controller.target.js";
@@ -51,6 +52,9 @@ import type {
   SessionControllerWatchdogAttempt,
   SessionControllerWatchdog,
 } from "./session-controller.watchdog.js";
+import type { SessionForkContextSnapshot } from "./session-fork-context.types.js";
+
+export type { ReplyMessageInjectionOutcome } from "../auto-reply/reply/message-injection-authority.js";
 
 export type {
   ReplyBackendCancelReason,
@@ -105,6 +109,7 @@ type ReplyMessageInjectionOwner = {
     assertCurrent?: () => void;
   }): ReplyMessageInjectionResolution;
   recordAccepted(options?: { inboundAudio?: boolean }): void;
+  acceptUserReply(expectation: "required" | "result-required"): void;
   abort(): boolean;
 };
 
@@ -124,13 +129,6 @@ export const replyRunInterruptTargetOperation = Symbol.for(
 export type ReplyRunInterruptTarget = {
   readonly [replyRunInterruptTargetOperation]: ReplyOperation;
 };
-
-export type ReplyMessageInjectionOutcome =
-  | { status: "indeterminate"; errorMessage: string }
-  | { status: "accepted" }
-  /** Terminal authority failure; the separately recorded acceptance stays unchanged. */
-  | { status: "failed"; error: Error }
-  | { status: "rejected"; reason: ReplyMessageInjectionRejectionReason; errorMessage?: string };
 
 export type ReplyMessageInjectionAttempt = {
   /** Native run identity captured with the opaque execution owner. */
@@ -173,6 +171,7 @@ export type ReplyOperation = {
   /** Immutable tool authority accepted by the active backend for steered user turns. */
   readonly toolAuthorityFingerprint?: string;
   readonly requesterPrincipalKey?: string;
+  readonly questionAnswerPrincipalKey?: string | null;
   /** Initial selected model; a concrete attempt must not replace user intent. */
   readonly requestedToolAuthorityRoute?: ReplyToolAuthorityRoute;
   /** Current candidate proven automatic by the fallback owner; identity marks its attempt. */
@@ -197,6 +196,16 @@ export type ReplyOperation = {
   readonly terminalProducerBlocked: boolean;
   /** Set when a stale-watchdog expiry forced this operation's run_stalled result. */
   readonly staleExpiryReason?: ReplyOperationStaleReason;
+  /**
+   * Semantic cause a stuck-session recovery acted on when it aborted the embedded
+   * run (e.g. `blocked_tool_call`). Recorded by the controller's authoritative
+   * stall-stop path (expireOwner -> abortForStall) before the abort commits, so
+   * both the watchdog-timer-driven and diagnostics-triggered stops carry it into
+   * cron finalization; diagnostics supplies the precise cause when available, and
+   * the controller falls back to the watchdog decision reason otherwise. Absent
+   * when recovery did not abort the run or supplied no classification.
+   */
+  recoveryClassification?: string;
   readonly startedAtMs: number;
   readonly lastActivityAtMs: number;
   /** True when this operation has owned the supplied session ID. */
@@ -216,6 +225,11 @@ export type ReplyOperation = {
   /** A steered input joined this operation; any earlier source answer predates it. */
   markSteeredInputAccepted(params: { inboundAudio: boolean }): void;
   markSourceReplyDelivered(): void;
+  /**
+   * Observe the moment a final message-tool send answers this turn's source, while the
+   * run continues. Channel progress UI retires here instead of rendering below the answer.
+   */
+  onSourceReplyDelivered(listener: () => void): () => void;
   /** Freeze the complete caller policy before a concrete backend attempt attaches. */
   /** @deprecated Use bindToolAuthoritySnapshotAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   bindToolAuthoritySnapshot(snapshot: ReplyToolAuthoritySnapshot): void;
@@ -281,7 +295,8 @@ export type ReplyOperation = {
     code: Exclude<Extract<ReplyOperationResult, { kind: "failed" }>["code"], "aborted_by_user">,
     cause?: unknown,
   ): void;
-  abort(reason?: unknown): boolean;
+  /** The reason names its cause (`createAgentRunDirectAbortError` or a typed abort). */
+  abort(reason: unknown): boolean;
   abortByUser(): boolean;
   abortForRestart(): boolean;
   /** Watchdog-only terminal attribution; committed outcomes require cleanup, not Stop. */
@@ -291,10 +306,39 @@ export type ReplyOperation = {
 
 export const REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS = 15_000;
 
+export class AmbiguousSessionControllerError extends Error {
+  readonly #workSessionKeys: string[];
+
+  constructor(matches: readonly SessionControllerEntry[]) {
+    super(
+      "OpenClaw found conflicting session records and couldn’t tell which session to use. Try again in a moment.",
+    );
+    // An owner's original key can outlive its work. Capture the effects' own targets instead.
+    this.#workSessionKeys = matches.flatMap(({ lifecycle }) =>
+      Array.from(lifecycle?.effects ?? [], (effect) => effect.ref.target.sessionKey),
+    );
+  }
+
+  hasWorkFor(sessionKey: string): boolean {
+    return this.#workSessionKeys.includes(sessionKey);
+  }
+}
+
 export class ReplyRunAlreadyActiveError extends Error {
   constructor(sessionKey: string) {
     super(`Reply run already active for ${sessionKey}`);
     this.name = "ReplyRunAlreadyActiveError";
+  }
+}
+
+/** A mutation or finishing owner fences admission without owning an active run. */
+export class ReplyRunLifecycleAdmissionBlockedError extends Error {
+  constructor(
+    sessionKey: string,
+    readonly databaseIncarnation?: string,
+  ) {
+    super(`Session "${sessionKey}" changed during turn admission. Retry.`);
+    this.name = "ReplyRunLifecycleAdmissionBlockedError";
   }
 }
 
@@ -331,6 +375,14 @@ export type SessionControllerOperation = ReplyOperation & {
   };
 };
 
+export type LiveSessionControllerOperation = SessionControllerOperation & {
+  readonly [sessionControllerOperationState]: { readonly sourceReplyProgress: ProgressPost[] };
+};
+
+export function readSourceReplyProgress(operation?: Partial<LiveSessionControllerOperation>) {
+  return operation?.[sessionControllerOperationState]?.sourceReplyProgress;
+}
+
 export type ReplyRunWaiter = {
   finish: (ended: boolean) => void;
   timer?: NodeJS.Timeout;
@@ -364,11 +416,6 @@ export type ReplyOperationAdmission = {
   resolveSessionTarget?: () => SessionEntryTargetPatchScope | undefined;
   sessionActor?: SessionActor;
   acquireSessionActor?: () => Promise<SessionActor | undefined>;
-  /** Accepted input keeps its durable claim while capacity admission adopts the writer. */
-  adoptInput?: (writer?: {
-    runId: string;
-    assertCurrent?: () => void;
-  }) => Promise<InternalSessionEntry>;
   afterTransition?: (transition: SessionAdmissionTransition) => Promise<void>;
 };
 
@@ -428,6 +475,10 @@ export type SessionEffectRef = {
   run: <T>(run: () => Promise<T>) => Promise<T>;
 };
 export type Effect = {
+  admissionTransitions?: Map<
+    object,
+    (transition: SessionAdmissionTransition, isActive: SessionEffectRef["isActive"]) => void
+  >;
   diagnostic?: LifecycleDiagnosticOperation;
   sourceInput?: SessionControllerInput;
   agent?: AgentWorkAdmissionIdentity;
@@ -491,6 +542,7 @@ export type SessionControllerSourceCustody = {
   cancellationRetired?: boolean;
   stopHeartbeat?: () => void;
   releaseAuthority?: () => void;
+  releaseCallbacks?: () => void;
   failure?: unknown;
   disposeSource?: () => void;
   /** One in-process Gateway registration may adopt a pre-reserved source. */
@@ -506,6 +558,8 @@ export type SessionControllerInput = {
   sequence: number;
   readonly sourceTurnId?: string;
   protocolRunId?: string;
+  /** Producer records transcript custody after the input owner commits it. */
+  onTranscriptCommitted?: (runId: string) => void | Promise<void>;
   policy: Readonly<QueueSettings>;
   mailbox: SessionControllerMailbox;
   readonly custody: SessionControllerSourceCustody;
@@ -532,8 +586,27 @@ export type SessionControllerInput = {
     predecessor: Promise<boolean>;
     settled: Promise<boolean>;
     settle(accepted: boolean): void;
-    accepted?: boolean;
     admitted?: boolean;
+    accepted?: boolean;
+  };
+  steerOutcome?: Extract<ChatSteerResult, { status: "queued" }>;
+  steer?: {
+    retry: (
+      target: ReplyMessageInjectionTarget,
+      assertCurrent: () => void,
+    ) => Promise<
+      | ReplyMessageInjectionAttempt
+      | { status: "rejected"; reason: Extract<ChatSteerResult, { status: "queued" }>["reason"] }
+      | undefined
+    >;
+    result?: Promise<ChatSteerResult>;
+  };
+  /** The accepted steer's captured run survives withdrawal into followup custody. */
+  steerNow?: {
+    target: ReplyMessageInjectionTarget;
+    queueIdentity: string;
+    result?: ReplySteerNowResult | Promise<ReplySteerNowResult>;
+    retry?: (assertCurrent: () => void) => Promise<ReplyMessageInjectionAttempt | undefined>;
   };
   claim?: SessionControllerMailboxClaim;
   ready?: (claim: SessionControllerMailboxClaim) => void;
@@ -587,23 +660,24 @@ export type SessionControllerMailbox = {
   cap: number;
   dropPolicy: "old" | "new" | "summarize";
   droppedCount: number;
-  summaryLines: string[];
+  /** Overflowed sources that run together as one combined turn, each with its full text. */
   summarySources: FollowupRun[];
-  activeSummarySources: Set<FollowupRun>;
-  summaryElisions: Array<{
-    contextKey: string;
-    count: number;
-    sources: FollowupRun[];
-    summaryLines: string[];
-    sourceRefs: Map<FollowupRun, FollowupRun>;
-  }>;
   lastRun?: FollowupRun["run"];
-  recentSources: Map<string, { input: SessionControllerInput; expires: number }>;
+  // Redelivery records outlive runs; retain only the exact input identity.
+  recentSources: Map<
+    string,
+    { inputInstance: SessionControllerInput["instance"]; expires: number }
+  >;
 };
 
 export type SessionControllerSourceAdapter = {
+  /** Exact admitted input source before runtime tool participants are bound. */
+  admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
+  /** Original personal ingress, bound at admission; identity evidence, not an execution grant. */
+  initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
   readonly scope?: string;
-  readonly authority?: { assertCurrent(): void; signal?: AbortSignal };
+  /** Stop signal and the producer's own data fence; an operator authority carries only Stop. */
+  readonly authority?: { assertCurrent?(): void; signal?: AbortSignal };
   readonly signal?: AbortSignal;
   readonly requester?: Readonly<{ deviceId?: string; connectionId?: string; clientId?: string }>;
   /** Known routing identity before a physical target exists; never execution authority. */
@@ -622,7 +696,9 @@ export type SessionControllerSourceAdapter = {
 
 export type SessionControllerSourceInjection = {
   admit(): Promise<boolean>;
-  accepted(accepted: boolean): void;
+  /** Acceptance may record the steer's control, so its pending row can report the wait. */
+  accepted(accepted: boolean, steerNow?: SessionControllerInput["steerNow"]): void;
+  /** Authoritative final custody; only proven withdrawal can undo native acceptance. */
   finish(consumed: boolean): void;
 };
 
@@ -635,6 +711,8 @@ export type SessionControllerWithdrawalHold = (() => void) & {
 export const inputCancellation = Symbol.for("openclaw.sessionControllerInputCancellation");
 
 export type FollowupRun = FollowupRunPayload & {
+  /** @internal Host-only fallback eligibility; false preserves a caller without a profile grant. */
+  sessionPrincipalTurn?: boolean;
   run: FollowupRunPayload["run"] & {
     /** Observe admission without transferring the runner's settlement custody. */
     onOperationAdmitted?: (operation: ReplyOperation) => void;
@@ -652,7 +730,11 @@ type ReplyOperationAdmissionSnapshot =
   | {
       status: "accepted";
       mode: "steer" | "followup";
-      reason?: "requester-mismatch" | "steering-unavailable" | "explicit-followup";
+      reason?:
+        | "requester-mismatch"
+        | "steering-unavailable"
+        | "explicit-followup"
+        | "collaborative-steering-disabled";
     }
   | {
       status: "skipped";
@@ -687,7 +769,6 @@ export type ReplyOperationRunState = {
   /** The Gateway accepted this question answer or rejected its values before commitment. */
   questionInputHandled?: true;
   messageInjectionAborted?: true;
-  agentTurn?: ReturnType<typeof resolveAgentTurnExecutionStatus>;
   agentTurnOwner?: ReplyOperation;
   messagingToolSentTargets?: MessagingToolSend[];
   backgroundWorkStarted?: boolean;
@@ -732,18 +813,7 @@ export type EmbeddedAgentQueueHandle = {
   messageInjectionV2?: ReplyBackendMessageInjectionV2;
   isStreaming: () => boolean;
   /** Borrow current model context only while this attempt owns the session. */
-  readSessionForkContext?: () =>
-    | {
-        model: Model;
-        systemPrompt: string;
-        tools: Context["tools"];
-        messages: AgentMessage[];
-        projectMessages?: (messages: AgentMessage[]) => AgentMessage[];
-        sessionVersion?: number;
-        boundary?: LlmBoundaryOptions;
-        blockImages?: boolean;
-      }
-    | undefined;
+  readSessionForkContext?: () => SessionForkContextSnapshot | undefined;
   isStopped?: () => boolean;
   /** True after this handle has accepted an abort, even while cleanup retains it. */
   isAborted?: () => boolean;
@@ -799,6 +869,8 @@ export type EmbeddedRunToolAuthorityBinding = (registration: {
   assertRegistrationActive: () => void;
   assertActive: () => void;
   personalToolParticipants?: ReplyTurnParticipants;
+  /** Host-admitted execution ceiling, never reconstructed from an approval request. */
+  readonly operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
 export type EmbeddedRunRegistration = {
@@ -835,7 +907,12 @@ export type DetachedEmbeddedRunAttachment = EmbeddedRunRegistration & {
 export type ActiveEmbeddedRunAttachment = EmbeddedRunAttachment | DetachedEmbeddedRunAttachment;
 
 export const SESSION_CONTROLLER_DRAIN_TIMEOUT_MS = 15_000;
-export type SessionStopChildrenResult = Readonly<{ stopped: number; failed: number }>;
+/** `execAborted`: a stopped child's command was cancelled, even when no child run was live. */
+export type SessionStopChildrenResult = Readonly<{
+  stopped: number;
+  failed: number;
+  execAborted?: boolean;
+}>;
 
 export type CapturedSessionControllerEffect = Readonly<{
   effect: Effect;

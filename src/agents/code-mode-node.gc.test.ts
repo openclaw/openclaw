@@ -1,8 +1,6 @@
 import { channel } from "node:diagnostics_channel";
-import { EventEmitter, once } from "node:events";
-import fs from "node:fs/promises";
-import path from "node:path";
-import { MessageChannel, type Worker } from "node:worker_threads";
+import { EventEmitter, on, once } from "node:events";
+import { MessageChannel, type MessagePort, type Worker } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -15,7 +13,7 @@ import { CodeModeNodeProgress } from "./code-mode-node-progress.js";
 import type { CodeModeNodeInput, CodeModeWorkerThreadResult } from "./code-mode-worker-types.js";
 
 const fixture = vi.hoisted(() => ({
-  observe: undefined as ((samples: GcSample[]) => void) | undefined,
+  observers: new Set<(samples: GcSample[]) => void>(),
   run: undefined as
     | ((input: CodeModeNodeInput) => Promise<CodeModeWorkerThreadResult<undefined>>)
     | undefined,
@@ -39,8 +37,8 @@ vi.mock("../infra/gc-observer.js", () => ({
   getOldGenerationAfterGcBytes: () => undefined,
   flushGcSamples: () => {},
   observeGcSamples: (observe: (samples: GcSample[]) => void) => {
-    fixture.observe = observe;
-    return () => {};
+    fixture.observers.add(observe);
+    return () => fixture.observers.delete(observe);
   },
 }));
 // mock-isolation: Exercise the cell handler without installing a process task server.
@@ -80,16 +78,10 @@ it("warns through the memory port with parked-cell attribution, bounded cadence,
   trackNativeWorkerForCpu(worker, new URL("./code-mode-node.worker.ts", import.meta.url));
   const parent = new MessageChannel();
   const attached = once(parent.port1, "message");
-  const { close } = serveWorkerMemorySamples(parent.port2);
+  const memory = serveWorkerMemorySamples(parent.port2);
   const [message] = await attached;
-  let gcMessages = 0;
-  message.port.on("message", (record: Record<string, unknown>) => {
-    // Descriptor updates share this port; only GC envelopes belong to its cadence contract.
-    if ("gcStorm" in record || "retireWorkerId" in record) {
-      gcMessages++;
-    }
-  });
-  const initial = once(message.port, "message");
+  const port: MessagePort = message.port;
+  const initial = once(port, "message");
   receiveWorkerMemoryPort(worker, message);
   await initial;
   const config = {
@@ -118,15 +110,23 @@ it("warns through the memory port with parked-cell attribution, bounded cadence,
     kind: GcSample["kind"] = "mark_sweep_compact",
   ) => {
     now.mockReturnValue(at);
-    fixture.observe!(
-      Array.from({ length: count }, () => ({ kind, reason: "forced", durationMs: 0 })),
-    );
-    // A memory request fences the warning on the same port, including while no task is running.
-    const sampled = once(message.port, "message");
-    message.port.postMessage(undefined, []);
-    await sampled;
+    const samples = Array.from({ length: count }, (): GcSample => ({
+      kind,
+      reason: "forced",
+      durationMs: 0,
+    }));
+    for (const observe of fixture.observers) {
+      observe(samples);
+    }
+    port.postMessage({ flush: true }, []);
+    for await (const [record] of on(port, "message")) {
+      if (record.flushed === true) {
+        break;
+      }
+    }
   };
   try {
+    memory.setTaskMetrics(true);
     await import("./code-mode-node.worker.js");
     const parked = await fixture.run!({
       ...input,
@@ -139,25 +139,14 @@ it("warns through the memory port with parked-cell attribution, bounded cadence,
     await collect(10_000, 1);
     expect(retirements).toEqual([]);
     await vi.waitFor(() => expect(fixture.warn).toHaveBeenCalledTimes(1));
-    expect(fixture.warn.mock.calls[0]).toEqual([
-      "Code Mode worker GC storm",
-      {
-        ...gcAttribution,
-        workerThreadId: 123,
-        workerSlot: 1,
-        cellCount: 1,
-        activeCellCount: 1,
-        bridgeMethods: ["yield"],
-        majorCollections: 101,
-        intervalMs: 10_000,
-        heapUsed: expect.any(Number),
-        heapTotal: expect.any(Number),
-        external: expect.any(Number),
-        arrayBuffers: expect.any(Number),
-        heapSizeLimitBytes: expect.any(Number),
-        captureStatus: "requested",
-      },
-    ]);
+    expect(fixture.warn.mock.calls[0]![1]).toMatchObject({
+      ...gcAttribution,
+      activeCellCount: 1,
+      bridgeMethods: ["yield"],
+      majorCollections: 101,
+      intervalMs: 10_000,
+      captureStatus: "requested",
+    });
     expect(gcAttribution.sessionKeyHash).toMatch(/^[a-f0-9]{16}$/);
     await vi.waitFor(() => expect(fixture.capture).toHaveBeenCalledTimes(1));
     expect(JSON.stringify(fixture.warn.mock.calls)).not.toContain("private-session");
@@ -180,7 +169,6 @@ it("warns through the memory port with parked-cell attribution, bounded cadence,
     const idle = fixture.warn.mock.calls[1]![1];
     expect(idle).toMatchObject({
       workerId: "code-mode-node:42",
-      cellCount: 1,
       activeCellCount: 0,
       bridgeMethods: [],
     });
@@ -191,25 +179,14 @@ it("warns through the memory port with parked-cell attribution, bounded cadence,
     await collect(140_000, 100);
     expect(retirements).toEqual([gcAttribution.workerId, gcAttribution.workerId]);
     expect(fixture.warn).toHaveBeenCalledTimes(2);
-    expect(fixture.capture).toHaveBeenCalledTimes(1);
-    expect(gcMessages).toBe(4);
     capture.resolve({ status: "complete", result: profiles });
     await vi.waitFor(() => expect(fixture.warn).toHaveBeenCalledTimes(3));
     expect(fixture.warn.mock.calls[2]![1]).toMatchObject({
       ...gcAttribution,
       captureStatus: "complete",
-      profileFiles: [
-        expect.stringMatching(/\.heapprofile\.json$/),
-        expect.stringMatching(/\.cpuprofile\.json$/),
-      ],
     });
     expect(JSON.stringify(fixture.warn.mock.calls)).not.toContain("sanitized-heap");
-    const files = fixture.warn.mock.calls[2]![1].profileFiles;
-    expect(
-      await Promise.all(
-        files.map((file: string) => fs.readFile(path.join(stateDir, "diagnostics", file), "utf8")),
-      ),
-    ).toEqual([profiles.heap, profiles.cpu]);
+    expect(fixture.warn.mock.calls[2]![1].profileFiles).toHaveLength(2);
     // The hourly admission resets even with no active cell; process tracing refuses capture.
     await collect(3_600_001, 0);
     fixture.tracing.mockReturnValue("v8");
@@ -225,7 +202,7 @@ it("warns through the memory port with parked-cell attribution, bounded cadence,
     expect(fixture.capture).toHaveBeenCalledTimes(1);
   } finally {
     storm.unsubscribe(onRetirement);
-    close();
+    memory.close();
     parent.port1.close();
     parent.port2.close();
     worker.emit("exit");

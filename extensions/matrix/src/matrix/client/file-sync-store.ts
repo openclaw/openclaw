@@ -6,6 +6,7 @@ import {
   type IStoredClientOpts,
 } from "matrix-js-sdk/lib/matrix.js";
 import { createAsyncLock } from "openclaw/plugin-sdk/async-lock-runtime";
+import { materializeErrorStack } from "openclaw/plugin-sdk/error-runtime";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { getMatrixRuntime } from "../../runtime.js";
 import { LogService } from "../sdk/logger.js";
@@ -24,7 +25,7 @@ const PERSIST_DEBOUNCE_MS = 250;
 
 export type MatrixSyncIngressHandler = (
   sync: ISyncResponse,
-  context: { hasSavedSync: boolean },
+  context: { hasSavedSync: boolean; cached: boolean },
 ) => Promise<void>;
 
 function syncDataToSyncResponse(syncData: ISyncData): ISyncResponse {
@@ -62,6 +63,7 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
       );
       persisted = await readPersistedStoreFromStore({ storageRootDir, store });
     } catch (error) {
+      materializeErrorStack(error);
       unavailableError = error;
       LogService.warn("MatrixSyncCacheStore", "Failed to load Matrix sync cache:", error);
     }
@@ -115,7 +117,7 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
     try {
       if (this.savedSync) {
         const cachedSync = syncDataToSyncResponse(this.savedSync);
-        await this.runSyncIngress(() => handler(cachedSync, { hasSavedSync: true }));
+        await this.runSyncIngress(() => handler(cachedSync, { hasSavedSync: true, cached: true }));
       }
     } catch (error) {
       dispose();
@@ -147,7 +149,7 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
     const handler = this.syncIngressHandler;
     if (handler) {
       await this.runSyncIngress(async () => {
-        await handler(syncData, { hasSavedSync: this.hadSavedSyncOnLoad });
+        await handler(syncData, { hasSavedSync: this.hadSavedSyncOnLoad, cached: false });
         if (!this.frozen) {
           super.setSyncToken(syncData.next_batch);
           this.acceptSyncData(syncData);

@@ -45,7 +45,7 @@ export type ChromeMcpOperationOptions = {
 };
 
 export type ChromeMcpOpenOptions = ChromeMcpOperationOptions & {
-  cdpPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   cdpTimeouts?: CdpActionTimeouts;
 };
 
@@ -53,6 +53,8 @@ export type ChromeMcpTargetOperation = ChromeMcpOperationOptions & {
   profileName: string;
   profile?: ChromeMcpProfileOptions;
   targetId: string;
+  /** Current-document policy, applied while this operation owns the session permit. */
+  assertCurrentUrlAllowed?: (url: string, signal?: AbortSignal) => Promise<void>;
 };
 
 export class ChromeMcpDocumentUnavailableError extends Error {
@@ -76,11 +78,9 @@ export function rethrowChromeMcpDocumentError(error: unknown): never {
 
 export type ChromeMcpCallOptions = ChromeMcpOperationOptions & {
   ephemeral?: boolean;
-  pageProbe?: ChromeMcpPageProbe;
 };
 
 export type ChromeMcpPageProbe = {
-  timeoutMs?: () => number;
   onResult: (tabCount: number | null) => void;
 };
 

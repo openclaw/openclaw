@@ -2,9 +2,13 @@ import { spawnSync } from "node:child_process";
 import { constants, DatabaseSync, StatementSync } from "node:sqlite";
 import { sql, type ColumnType, type Kysely, type Compilable } from "kysely";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { captureThrown } from "../../test/helpers/capture-thrown.js";
 import { withTestTimeout } from "../../test/helpers/promise.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
-import { registerNodeSqliteKyselyQueryErrorHandler } from "./kysely-sync-cache-state.js";
+import {
+  registerNodeSqliteKyselyQueryErrorHandler,
+  sampleMainThreadSqliteCachedStatements,
+} from "./kysely-sync-cache-state.js";
 import {
   clearNodeSqliteKyselyCacheForDatabase,
   compileSqliteQueryBindings,
@@ -101,6 +105,19 @@ describe("kysely sync helpers", () => {
     vi.restoreAllMocks();
     clearNodeSqliteKyselyCacheForDatabase(database);
     database.close();
+  });
+
+  it("counts only retained SQLite statements and drops their charge on close", () => {
+    const baseline = sampleMainThreadSqliteCachedStatements()!;
+    using cached = new DatabaseSync(":memory:");
+    enableNodeSqliteKyselyStatementCache(cached);
+    const query = getNodeSqliteKysely(cached).selectNoFrom((eb) => eb.val(42).as("value"));
+    expect(executeSqliteQuerySync(cached, query).rows).toEqual([{ value: 42 }]);
+    expect(sampleMainThreadSqliteCachedStatements()).toBe(baseline);
+    expect(executeSqliteQuerySync(cached, query).rows).toEqual([{ value: 42 }]);
+    expect(sampleMainThreadSqliteCachedStatements()).toBe(baseline + 1);
+    cached.close();
+    expect(sampleMainThreadSqliteCachedStatements()).toBe(baseline);
   });
 
   it("stops first-row selects without evaluating later rows and releases the reader", () => {
@@ -674,12 +691,7 @@ function countPrepares(database: DatabaseSync): () => number {
 }
 
 function captureError(operation: () => void): unknown {
-  try {
-    operation();
-  } catch (error) {
-    return error;
-  }
-  throw new Error("expected operation to throw");
+  return captureThrown(operation, "expected operation to throw");
 }
 
 function runRetentionScenario(

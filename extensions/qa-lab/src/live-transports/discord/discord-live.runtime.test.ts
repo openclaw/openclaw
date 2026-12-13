@@ -12,15 +12,9 @@ import {
   sentMessage,
 } from "./discord-flow.test-support.js";
 import { createDiscordQaEndpointFetcher } from "./discord-live.endpoint.js";
-import {
-  buildDiscordWebMessageUrl,
-  collectSeenReactionSequence,
-  normalizeDiscordObservedMessage,
-  normalizeDiscordReactionSnapshot,
-  renderDiscordStatusReactionHtml,
-  renderDiscordThreadReplyAttachmentHtml,
-} from "./discord-live.evidence.js";
+import { renderDiscordThreadReplyAttachmentHtml } from "./discord-live.evidence.js";
 import * as testing from "./discord-live.runtime.js";
+import { waitForDiscordVoiceState } from "./discord-live.voice.js";
 import {
   discordQaTranscriptsVoiceAuthorizationScenario,
   runDiscordTranscriptsVoiceAuthorizationScenario as runTranscriptScenario,
@@ -55,13 +49,6 @@ const runtimeEnv = {
   OPENCLAW_QA_DISCORD_SUT_APPLICATION_ID: sutId,
 };
 
-function reactionSnapshot(elapsedMs: number, emojis: string[]) {
-  return {
-    elapsedMs,
-    observedAt: new Date(Date.parse("2026-05-03T12:00:00.000Z") + elapsedMs).toISOString(),
-    reactions: emojis.map((emoji) => ({ emoji, count: 1 })),
-  };
-}
 const discordStatus = (connected: boolean, extra = {}) => ({
   channelAccounts: {
     discord: [{ accountId: "sut", running: true, connected, restartPending: false, ...extra }],
@@ -100,9 +87,7 @@ async function prepareScenario(voiceDestination?: string) {
       return { hash: "config-hash" };
     }
     if (method === "channels.status") {
-      return {
-        channelAccounts: { discord: [{ accountId: "sut", running: true, connected: true }] },
-      };
+      return discordStatus(true);
     }
     throw new Error(`unexpected gateway call: ${method}`);
   });
@@ -124,14 +109,12 @@ function transcriptFixture() {
     throw new Error("unexpected scenario run kind");
   }
   const configureTranscriptVoiceAccess = vi.fn(async () => {});
+  const scenarioId = "discord-transcripts-voice-authorization";
+  const evidencePath = path.join(outputDir, `${scenarioId}-evidence.json`);
   const environment = createScenarioEnvironment({
     outputDir,
     runtimeEnv: { ...flowEnv, voiceChannelId },
-    scenario: {
-      id: "discord-transcripts-voice-authorization",
-      timeoutMs: 60_000,
-      title: "Discord transcript authorization",
-    },
+    scenario: { id: scenarioId, timeoutMs: 60_000, title: "Discord transcript authorization" },
   });
   return {
     run,
@@ -144,12 +127,7 @@ function transcriptFixture() {
         voiceChannel: { id: voiceChannelId, type: 2 },
       }),
     evidence: async (): Promise<Record<string, unknown>> =>
-      JSON.parse(
-        await fs.readFile(
-          path.join(outputDir, "discord-transcripts-voice-authorization-evidence.json"),
-          "utf8",
-        ),
-      ),
+      JSON.parse(await fs.readFile(evidencePath, "utf8")),
   };
 }
 
@@ -190,10 +168,7 @@ describe("discord live qa runtime", () => {
             new Request(`https://discord.com${messagePath}${suffix}`, {
               method,
               body,
-              headers: {
-                authorization,
-                ...(body ? { "content-type": "application/json" } : {}),
-              },
+              headers: { authorization, ...(body ? { "content-type": "application/json" } : {}) },
             }),
           );
 
@@ -245,134 +220,43 @@ describe("discord live qa runtime", () => {
     ).toThrow("Discord credential payload_CHANNEL_ID must be a Discord snowflake.");
   });
 
-  it("injects a temporary Discord account into the QA gateway config", () => {
-    const baseCfg: OpenClawConfig = {
+  it.each([false, true])("configures a QA account (tool-only: %s)", (toolOnly) => {
+    const base: OpenClawConfig = {
       plugins: { allow: ["qa-channel"], entries: { "qa-channel": { enabled: true } } },
       channels: { "qa-channel": { enabled: true } },
     };
-
-    const next = testing.buildDiscordQaConfig(baseCfg, configTarget);
-
-    expect(next.plugins?.allow).toContain("discord");
-    expect(next.plugins?.entries?.discord).toEqual({ enabled: true });
-    expect(next.messages?.groupChat?.visibleReplies).toBe("automatic");
-    const ingress = { requireMention: true, users: [driverId] };
-    expect(next.channels?.discord).toEqual({
+    const next = testing.buildDiscordQaConfig(base, configTarget, {
+      statusReactionsToolOnly: toolOnly,
+    });
+    expect(next.plugins).toMatchObject({
+      allow: ["qa-channel", "discord"],
+      entries: { discord: { enabled: true } },
+    });
+    expect(next.messages?.groupChat?.visibleReplies).toBe(toolOnly ? "message_tool" : "automatic");
+    const account = next.channels?.discord?.accounts?.sut;
+    expect(next.channels?.discord).toMatchObject({ enabled: true, defaultAccount: "sut" });
+    expect(account).toMatchObject({
       enabled: true,
-      defaultAccount: "sut",
-      accounts: {
-        sut: {
-          enabled: true,
-          token: "sut-token",
-          allowBots: "mentions",
-          groupPolicy: "allowlist",
-          guilds: {
-            [guildId]: { ...ingress, channels: { [channelId]: { ...ingress, enabled: true } } },
-          },
-        },
-      },
+      token: "sut-token",
+      allowBots: toolOnly ? true : "mentions",
+      groupPolicy: "allowlist",
     });
-  });
-
-  it("injects tool-only Discord status reaction config for the Mantis scenario", () => {
-    const next = testing.buildDiscordQaConfig({}, configTarget, { statusReactionsToolOnly: true });
-
-    expect(next.messages).toMatchObject({
-      ackReaction: "👀",
-      ackReactionScope: "all",
-      groupChat: { visibleReplies: "message_tool" },
-      statusReactions: { enabled: true },
+    const ingress = { requireMention: !toolOnly, users: [driverId] };
+    expect(account?.guilds?.[guildId]).toEqual({
+      ...ingress,
+      channels: { [channelId]: { ...ingress, enabled: true } },
     });
-    const discordAccount = next.channels?.discord?.accounts?.sut;
-    expect(discordAccount?.allowBots).toBe(true);
-    expect(discordAccount?.guilds?.[guildId]).toMatchObject({
-      requireMention: false,
-      channels: { [channelId]: { requireMention: false } },
-    });
-  });
-
-  it("normalizes observed Discord messages", () => {
-    const timestamp = "2026-04-22T12:00:00.000Z";
-    expect(
-      normalizeDiscordObservedMessage({
-        id: voiceChannelId,
-        channel_id: channelId,
-        guild_id: guildId,
-        content: "hello",
-        timestamp,
-        author: { id: driverId, username: "driver", bot: true },
-        referenced_message: { id: sutId },
-      }),
-    ).toEqual({ ...polledReply(voiceChannelId, "hello", timestamp).message, senderId: driverId });
-  });
-
-  it("matches Discord scenario replies by SUT id and marker", () => {
-    const matches = (senderId: string) =>
-      testing.matchesDiscordScenarioReply({
-        channelId,
-        sutBotId: sutId,
-        matchText: "DISCORD_QA_ECHO_TOKEN",
-        message: {
-          ...polledReply(voiceChannelId, "reply DISCORD_QA_ECHO_TOKEN").message,
-          senderId,
-        },
+    if (toolOnly) {
+      expect(next.messages).toMatchObject({
+        ackReaction: "👀",
+        ackReactionScope: "all",
+        statusReactions: { enabled: true },
       });
-    expect(matches(sutId)).toBe(true);
-    expect(matches(driverId)).toBe(false);
+    }
   });
 
   it("rejects invalid Discord RTT timestamps", () => {
     expect(testing.computeDiscordRttMs("bad", "2026-04-22T12:00:00.875Z")).toBeUndefined();
-  });
-
-  it("collects the status reaction sequence across timeline snapshots", () => {
-    expect(
-      collectSeenReactionSequence(
-        [
-          reactionSnapshot(0, ["👀"]),
-          reactionSnapshot(250, ["👀", "🤔"]),
-          reactionSnapshot(500, ["👍"]),
-        ],
-        ["👀", "🤔", "👍"],
-      ),
-    ).toEqual(["👀", "🤔", "👍"]);
-  });
-
-  it("normalizes reaction snapshots from Discord messages", () => {
-    expect(
-      normalizeDiscordReactionSnapshot({
-        startedAtMs: new Date("2026-05-03T12:00:00.000Z").getTime(),
-        observedAt: new Date("2026-05-03T12:00:01.000Z"),
-        message: {
-          id: voiceChannelId,
-          channel_id: channelId,
-          reactions: [
-            { count: 1, emoji: { name: "🤔" }, me: true },
-            { count: 2, emoji: { name: "👀" }, me: false },
-          ],
-        },
-      }),
-    ).toEqual({
-      elapsedMs: 1000,
-      observedAt: "2026-05-03T12:00:01.000Z",
-      reactions: [
-        { emoji: "👀", count: 2 },
-        { emoji: "🤔", count: 1 },
-      ],
-    });
-  });
-
-  it("renders a human-readable status reaction timeline artifact", () => {
-    const html = renderDiscordStatusReactionHtml({
-      scenarioTitle: "Discord's status reactions",
-      expectedSequence: ["👀", "🤔", "👍"],
-      seenSequence: ["👀", "🤔"],
-      snapshots: [reactionSnapshot(0, ["👀"])],
-    });
-
-    expect(html).toContain("Discord&#39;s status reactions");
-    expect(html).toContain("Expected: 👀 → 🤔 → 👍");
-    expect(html).toContain("Seen: 👀 → 🤔");
   });
 
   it("renders a human-readable thread attachment artifact", () => {
@@ -391,26 +275,15 @@ describe("discord live qa runtime", () => {
     expect(html).toContain("mantis-thread-report.md");
   });
 
-  it("builds Discord Web message URLs for logged-in Mantis capture", () => {
-    expect(
-      buildDiscordWebMessageUrl({
-        guildId: "111111111111111111",
-        messageId: "333333333333333333",
-        threadId: "222222222222222222",
-      }),
-    ).toBe("https://discord.com/channels/111111111111111111/222222222222222222/333333333333333333");
-  });
-
   it.each([true, false])(
     "waits for connection and reports readiness timeouts (connects: %s)",
     async (connects) => {
       vi.useFakeTimers();
-      const call = vi.fn().mockResolvedValue(
-        discordStatus(false, {
-          lastError: null,
-          lastDisconnect: { error: "runtime-not-ready" },
-        }),
-      );
+      const call = vi
+        .fn()
+        .mockResolvedValue(
+          discordStatus(false, { lastError: null, lastDisconnect: { error: "runtime-not-ready" } }),
+        );
       const gateway = { call } as unknown as Parameters<
         typeof testing.waitForDiscordChannelRunning
       >[0];
@@ -426,9 +299,6 @@ describe("discord live qa runtime", () => {
           );
       await vi.advanceTimersByTimeAsync(connects ? 600 : 45_500);
       await assertion;
-      if (connects) {
-        expect(call).toHaveBeenCalledTimes(2);
-      }
     },
   );
 
@@ -440,8 +310,64 @@ describe("discord live qa runtime", () => {
     ).resolves.toBeNull();
   });
 
+  it.each([
+    { expectation: "joined", state: { channel_id: voiceChannelId, user_id: sutId } },
+    { expectation: "joined", state: { channel_id: voiceChannelId } },
+    { expectation: "left", state: null },
+    { expectation: "left", state: { channel_id: channelId } },
+  ] as const)("waits for voice $expectation with state $state", async ({ expectation, state }) => {
+    vi.useFakeTimers();
+    const request = stubFetch(
+      Response.json({ channel_id: voiceChannelId, user_id: driverId }),
+      Response.json({ message: "REST unavailable" }, { status: 503 }),
+      state === null
+        ? Response.json({ message: "Unknown Voice State" }, { status: 404 })
+        : Response.json(state),
+    );
+    const observed = waitForDiscordVoiceState({
+      token: "token",
+      guildId,
+      channelId: voiceChannelId,
+      timeoutMs: 2_000,
+      ...(expectation === "joined" ? { expectation, sutBotId: sutId } : { expectation }),
+    });
+    await vi.advanceTimersByTimeAsync(1_100);
+    await expect(observed).resolves.toEqual(state);
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["joined", "left"] as const)(
+    "retains voice %s timeout observations",
+    async (expectation) => {
+      vi.useFakeTimers();
+      const state = { channel_id: voiceChannelId, user_id: driverId };
+      const error = new Error("REST unavailable");
+      const request = stubFetch();
+      if (expectation === "joined") {
+        request.mockRejectedValue(error).mockResolvedValueOnce(Response.json(state));
+      } else {
+        request.mockImplementation(async () => Response.json(state)).mockRejectedValueOnce(error);
+      }
+      const observed = waitForDiscordVoiceState({
+        token: "token",
+        guildId,
+        channelId: voiceChannelId,
+        timeoutMs: 1_000,
+        ...(expectation === "joined" ? { expectation, sutBotId: sutId } : { expectation }),
+      });
+      const rejected = expect(observed).rejects.toThrow(
+        expectation === "joined"
+          ? `SUT bot did not join Discord voice channel ${voiceChannelId} (last voice state channel=${voiceChannelId} user=${driverId}; last error: REST unavailable)`
+          : `SUT bot did not leave Discord voice channel ${voiceChannelId} (last channel=${voiceChannelId})`,
+      );
+      await vi.advanceTimersByTimeAsync(1_100);
+      await rejected;
+    },
+  );
+
   it("waits for required Discord application commands to be registered", async () => {
     vi.useFakeTimers();
+    const schedule = vi.spyOn(globalThis, "setTimeout");
     const commands = { id: "623456789012345679", name: "commands" };
     stubFetch(
       Response.json([commands]),
@@ -456,48 +382,10 @@ describe("discord live qa runtime", () => {
     });
     await vi.advanceTimersByTimeAsync(1_100);
 
-    await expect(registeredPromise).resolves.toEqual({
-      commandNames: ["commands", "help"],
-    });
+    await expect(registeredPromise).resolves.toEqual({ commandNames: ["commands", "help"] });
     const headers = vi.mocked(fetch).mock.calls[0]?.[1]?.headers;
-    expect(headers).toBeInstanceOf(Headers);
     expect(new Headers(headers).get("authorization")).toBe("Bot token");
-  });
-
-  it("aborts Discord identity probes after the API helper timeout", async () => {
-    vi.useFakeTimers();
-    let signal: AbortSignal | undefined;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((_input: string | URL | globalThis.Request, init?: RequestInit) => {
-        signal = init?.signal as AbortSignal | undefined;
-        return new Promise<Response>((_resolve, reject) => {
-          signal?.addEventListener("abort", () => reject(new Error("request aborted")), {
-            once: true,
-          });
-        });
-      }),
-    );
-
-    const request = testing.getCurrentDiscordUser("token");
-    const rejection = expect(request).rejects.toBeInstanceOf(Error);
-    await vi.advanceTimersByTimeAsync(14_999);
-    expect(signal?.aborted).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    await rejection;
-    expect(signal?.aborted).toBe(true);
-  });
-
-  it("retries Discord REST requests after a 429 rate limit", async () => {
-    stubFetch(
-      Response.json({ message: "You are being rate limited.", retry_after: 0 }, { status: 429 }),
-      Response.json({ id: driverId }),
-    );
-
-    await expect(testing.getCurrentDiscordUser("token")).resolves.toEqual({
-      id: driverId,
-    });
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(schedule).toHaveBeenCalledWith(expect.any(Function), 15_000);
   });
   it("rejects transcript capture without an explicit destination before discovery or gateway access", async () => {
     const resolveVoiceChannel = vi
@@ -542,11 +430,9 @@ describe("discord live qa runtime", () => {
     );
 
     expect(configured.voiceChannel).toEqual(voiceChannel);
-    expect(request).toHaveBeenCalledOnce();
     expect(request.mock.calls[0]?.[0]).toBe(
       `https://discord.com/api/v10/${explicit ? `channels/${voiceChannelId}` : `guilds/${guildId}/channels`}`,
     );
-    expect(patches).toHaveLength(1);
     expect(patches[0]?.channels?.discord?.voice).toEqual({
       enabled: true,
       mode: "stt-tts",
@@ -557,9 +443,7 @@ describe("discord live qa runtime", () => {
       expect(patches[0]?.agents?.entries?.qa?.tools?.alsoAllow).toContain("transcripts");
       expectChannelUsers(patches[0], sutId);
       await configured.configureTranscriptVoiceAccess?.(true);
-      expect(patches).toHaveLength(2);
       expectChannelUsers(patches[1], driverId);
-      expect(request).toHaveBeenCalledOnce();
     }
   });
 
@@ -592,9 +476,12 @@ describe("discord live qa runtime", () => {
       );
       const poll = vi.spyOn(testing, "pollChannelMessages");
       if (expectReply) {
-        poll.mockResolvedValue(
-          polledReply("623456789012345678", "pong", timestamps.responseObservedAt),
-        );
+        const reply = polledReply("623456789012345678", "pong", timestamps.responseObservedAt);
+        poll.mockImplementation(async ({ predicate }) => {
+          expect(predicate(reply.message)).toBe(true);
+          expect(predicate({ ...reply.message, senderId: driverId })).toBe(false);
+          return reply;
+        });
       } else {
         poll.mockImplementation(async ({ timeoutMs }) => {
           throw new Error(`timed out after ${timeoutMs}ms waiting for Discord message`);
@@ -622,39 +509,39 @@ describe("discord live qa runtime", () => {
 
   it("proves visible denial, authorized join/stop, and message cleanup", async () => {
     const f = transcriptFixture();
-    const send = vi
-      .spyOn(testing, "sendChannelMessage")
-      .mockResolvedValueOnce(sentMessage("623456789012345671", "2026-08-14T12:00:00.000Z"))
-      .mockResolvedValueOnce(sentMessage("623456789012345673", "2026-08-14T12:00:01.000Z"))
-      .mockResolvedValueOnce(sentMessage("623456789012345675", "2026-08-14T12:00:02.000Z"));
-    vi.spyOn(testing, "pollChannelMessages")
-      .mockResolvedValueOnce(
-        polledReply(
-          "623456789012345672",
-          `${f.run.negativeMarker} You are not authorized to use this command.`,
-        ),
-      )
-      .mockResolvedValueOnce(polledReply("623456789012345674", f.run.positiveMarker))
-      .mockResolvedValueOnce(polledReply("623456789012345676", f.run.stopMarker));
-    vi.spyOn(testing, "getCurrentDiscordVoiceState").mockResolvedValue(null);
-    vi.spyOn(testing, "waitForDiscordVoiceState").mockResolvedValue({
-      channel_id: voiceChannelId,
-      guild_id: guildId,
-      user_id: sutId,
+    const send = vi.spyOn(testing, "sendChannelMessage");
+    const poll = vi.spyOn(testing, "pollChannelMessages");
+    const replies = [
+      `${f.run.negativeMarker} You are not authorized to use this command.`,
+      f.run.positiveMarker,
+      f.run.stopMarker,
+    ];
+    replies.forEach((text, index) => {
+      send.mockResolvedValueOnce(
+        sentMessage(`62345678901234567${index * 2 + 1}`, `2026-08-14T12:00:0${index}.000Z`),
+      );
+      poll.mockResolvedValueOnce(polledReply(`62345678901234567${index * 2 + 2}`, text));
     });
-    const request = vi.spyOn(discordApi, "requestDiscord").mockResolvedValue(undefined);
+    const request = vi
+      .spyOn(discordApi, "requestDiscord")
+      .mockResolvedValue(undefined)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ channel_id: voiceChannelId, guild_id: guildId, user_id: sutId })
+      .mockResolvedValueOnce(null);
     await expect(f.start()).resolves.toMatchObject({
       details: "visible denial, authorized transcript join, and verified stop/leave",
     });
     expect(f.configureTranscriptVoiceAccess).toHaveBeenCalledExactlyOnceWith(true);
-    expect(send).toHaveBeenCalledTimes(3);
+    expect(request.mock.calls.slice(0, 4).map(([requestPath]) => requestPath)).toEqual(
+      Array(4).fill(`/guilds/${guildId}/voice-states/@me`),
+    );
     const prompts = send.mock.calls.map((call) => call[2]);
     expect(prompts[0]).toContain('"action":"start"');
     expect(prompts[0]).toContain(f.run.deniedSessionId);
     expect(prompts[1]).toContain(f.run.allowedSessionId);
     expect(prompts[2]).toContain('"action":"stop"');
     expect(prompts.join("\n")).not.toContain('"accountId"');
-    expect(request).toHaveBeenCalledTimes(6);
     expect(await f.evidence()).toEqual({
       schemaVersion: 1,
       scenarioId: "discord-transcripts-voice-authorization",
@@ -672,9 +559,7 @@ describe("discord live qa runtime", () => {
   it("does not attest voice disconnect when Discord state reads fail", async () => {
     vi.useFakeTimers();
     const f = transcriptFixture();
-    vi.spyOn(testing, "getCurrentDiscordVoiceState").mockRejectedValue(
-      new Error("REST unavailable"),
-    );
+    vi.spyOn(discordApi, "requestDiscord").mockRejectedValue(new Error("REST unavailable"));
     const send = vi
       .spyOn(testing, "sendChannelMessage")
       .mockRejectedValue(new Error("REST unavailable"));

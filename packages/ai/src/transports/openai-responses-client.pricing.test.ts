@@ -85,6 +85,29 @@ describe("managed Responses transport service-tier pricing", () => {
     sseState.requests.length = 0;
   });
 
+  it.each([
+    { route: "managed", id: "gpt-4.1", tier: "fast", expected: 16.1875 },
+    { route: "simple", id: "gpt-4.1-2025-04-14", tier: "priority", expected: 16.1875 },
+    { route: "proxy", id: "gpt-4.1", tier: "fast", expected: 18.5 },
+  ])("prices $id $tier on the $route route", async ({ route, id, tier, expected }) => {
+    sseState.outcomes.push(completedResponse(tier, 500_000));
+    const streamFn =
+      route === "simple" ? streamSimpleOpenAIResponses : createOpenAIResponsesTransportStreamFn();
+    const result = await (
+      await streamFn(
+        {
+          ...model,
+          id,
+          baseUrl: route === "proxy" ? "https://proxy.example/v1" : model.baseUrl,
+          cost: { input: 2, cacheRead: 0.5, output: 8, cacheWrite: 0 },
+        },
+        { messages: [] },
+        { apiKey: "test-key", transport: "sse" },
+      )
+    ).result();
+    expect(result.usage.cost.total).toBeCloseTo(expected, 10);
+  });
+
   it("applies the canonical 2.5x gpt-5.5 priority multiplier to usage cost", async () => {
     sseState.outcomes.push(completedResponse("priority"));
     const stream = await createOpenAIResponsesTransportStreamFn()(
@@ -96,6 +119,44 @@ describe("managed Responses transport service-tier pricing", () => {
     // Base cost 2 + 10 = 12; gpt-5.5 priority is 2.5x = 30 (flat 2x would be 24).
     expect(result.usage.cost.total).toBeCloseTo(30, 6);
   });
+
+  it.each([
+    { route: "managed", tier: "flex", expected: 6 },
+    { route: "simple", tier: "flex", expected: 6 },
+    { route: "managed", tier: undefined, expected: 12 },
+    { route: "simple", tier: undefined, expected: 12 },
+  ] as const)(
+    "prices $route from dispatched tier $tier when the response omits it",
+    async ({ route, tier, expected }) => {
+      sseState.outcomes.push(completedResponse(undefined));
+      const streamFn =
+        route === "managed"
+          ? createOpenAIResponsesTransportStreamFn()
+          : streamSimpleOpenAIResponses;
+      const stream = await streamFn(
+        model,
+        { messages: [], tools: [] },
+        {
+          apiKey: "test-key",
+          transport: "sse",
+          serviceTier: "priority",
+          onPayload: (payload: unknown) => {
+            const request = { ...(payload as Record<string, unknown>) };
+            if (tier === undefined) {
+              delete request.service_tier;
+            } else {
+              request.service_tier = tier;
+            }
+            return request;
+          },
+        },
+      );
+      const result = await stream.result();
+      expect(sseState.requests[0]?.service_tier).toBe(tier);
+      expect(result.stopReason).toBe("stop");
+      expect(result.usage.cost.total).toBeCloseTo(expected, 6);
+    },
+  );
 
   it.each([
     { route: "managed", ttl: "30m", expectedWrite: 2.5 },

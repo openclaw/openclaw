@@ -7,12 +7,12 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProgressCardStore } from "../../session-cards/progress-card-store.types.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withRestoredMocks } from "../../test-utils/vitest-spies.js";
 import { progressCardStore } from "../progress-card-store.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
+import { createPlacementTestHold } from "../server-worker-placement-hold.test-support.js";
 import { resolveSessionSharingTargetAsync } from "../session-sharing.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { createLazyCoreHandlers } from "./lazy-core-handlers.js";
@@ -90,21 +90,8 @@ function requester(
   };
 }
 
-function barrier() {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
-  return {
-    entered,
-    release,
-    wait: () => {
-      entered.resolve();
-      return release.promise;
-    },
-  };
-}
-
 function pausedHandlers(method: string) {
-  const gate = barrier();
+  const gate = createPlacementTestHold();
   return {
     ...gate,
     handlers: createLazyCoreHandlers({
@@ -118,7 +105,7 @@ function pausedHandlers(method: string) {
 }
 
 function pausedStore(beforeCommit = false, pauseWrites = false) {
-  const gate = barrier();
+  const gate = createPlacementTestHold();
   const read = progressCardStore.get.bind(progressCardStore);
   const write = progressCardStore.put.bind(progressCardStore);
   const store: ProgressCardStore = {
@@ -207,56 +194,49 @@ describe("progress card request authorization", () => {
       }),
   );
 
-  it.each(["visibility", "source"] as const)(
-    "does not publish a shared card after its %s changes during storage",
-    (change) =>
-      withState(async () => {
-        const cfg = rolePolicyConfig();
-        setRuntimeConfigSnapshot(cfg, cfg);
-        const client = roleClient("view", "delayed-card-viewer");
-        client.connect.scopes = ["operator.sessions.read"];
-        const owner = roleClient("view", "delayed-card-owner");
-        const target = { sessionKey: "agent:main:visible-card", agentId: "main" };
-        await upsertSessionEntryCore(target, {
-          ...entry(owner, "visible-generation"),
-          visibility: "shared",
-        });
-        await putCard(target, "shared card");
-        const { entered, release, store } = pausedStore();
-        await withPausedStore(store, async () => {
-          const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
-          const { respond, pending } = requester(client, context)("progressCard.get", target);
-          const settled = Promise.allSettled([pending]);
-          try {
-            await awaitEntered(entered.promise, pending);
-            expect(respond).not.toHaveBeenCalled();
-            if (change === "visibility") {
-              await upsertSessionEntryCore(target, { visibility: "draft" });
-            } else {
-              client.invalidated = true;
-            }
-            release.resolve();
-            const [result] = await settled;
-            if (change === "source") {
-              expect(result).toEqual({
-                status: "rejected",
-                reason: new Error("Gateway requester authority changed"),
-              });
-              expect(respond).not.toHaveBeenCalled();
-            } else {
-              expect(result).toEqual({ status: "fulfilled", value: undefined });
-              expect(respond).toHaveBeenCalledExactlyOnceWith(
-                false,
-                undefined,
-                expect.objectContaining({ code: "INVALID_REQUEST" }),
-              );
-            }
-          } finally {
-            release.resolve();
-            await settled;
-          }
-        });
-      }),
+  it.each([
+    {
+      name: "returns a shared card after its session is renamed during storage",
+      patch: { label: "Renamed session" },
+      expected: [true, { card: expect.objectContaining({ markdown: "shared card" }) }, undefined],
+    },
+    {
+      name: "does not publish a shared card after its visibility changes during storage",
+      patch: { visibility: "draft" },
+      expected: [false, undefined, expect.objectContaining({ code: "INVALID_REQUEST" })],
+    },
+  ] as const)("$name", ({ patch, expected }) =>
+    withState(async () => {
+      const cfg = rolePolicyConfig();
+      setRuntimeConfigSnapshot(cfg, cfg);
+      const client = roleClient("view", "delayed-card-viewer");
+      client.connect.scopes = ["operator.sessions.read"];
+      const owner = roleClient("view", "delayed-card-owner");
+      const target = { sessionKey: "agent:main:visible-card", agentId: "main" };
+      await upsertSessionEntryCore(target, {
+        ...entry(owner, "visible-generation"),
+        visibility: "shared",
+      });
+      await putCard(target, "shared card");
+      const { entered, release, store } = pausedStore();
+      await withPausedStore(store, async () => {
+        const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+        const { respond, pending } = requester(client, context)("progressCard.get", target);
+        const settled = Promise.allSettled([pending]);
+        try {
+          await awaitEntered(entered.promise, pending);
+          expect(respond).not.toHaveBeenCalled();
+          await upsertSessionEntryCore(target, patch);
+          release.resolve();
+          const [result] = await settled;
+          expect(result).toEqual({ status: "fulfilled", value: undefined });
+          expect(respond).toHaveBeenCalledExactlyOnceWith(...expected);
+        } finally {
+          release.resolve();
+          await settled;
+        }
+      });
+    }),
   );
 
   it.each([

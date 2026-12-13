@@ -10,7 +10,7 @@ import {
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { resolveOpenClawPackageRootSync } from "./openclaw-root.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "./runtime-process-url.js";
-import { resolveRuntimeArgs, resolveRuntimeWorkerArgv } from "./runtime-worker-url.js";
+import { resolveRuntimeArgs, runtimeNeedsTypeScriptLoader } from "./runtime-worker-url.js";
 import { tryProcessCwd } from "./safe-cwd.js";
 
 const requireFromHere = createRequire(import.meta.url);
@@ -22,13 +22,6 @@ const OPENCLAW_PACKAGE_ENTRY_PATHS = new Set([
   path.join("dist", "index.mjs"),
   path.join("src", "entry.ts"),
 ]);
-
-export type OpenClawCliInvocation = Readonly<{
-  command: string;
-  args: string[];
-  cwd: string;
-  env?: Record<string, string>;
-}>;
 
 /** Keep parent runtime flags, pin its known TSX preload, and leave debugger ownership behind. */
 export function filterOpenClawChildExecArgv(
@@ -62,10 +55,10 @@ function buildPackageRootCliArgs(packageRoot: string, execPath: string): string[
   const sourceEntry = fileURLToPath(sourceEntryUrl);
   if (fs.existsSync(sourceEntry)) {
     try {
-      return filterOpenClawChildExecArgv(
-        resolveRuntimeWorkerArgv(sourceEntryUrl, execPath),
-        packageRoot,
-      );
+      const runtimeArgs = runtimeNeedsTypeScriptLoader(sourceEntry, execPath)
+        ? ["--import", import.meta.resolve("tsx")]
+        : resolveRuntimeArgs(execPath);
+      return [...runtimeArgs, sourceEntry];
     } catch {
       // A checkout without TSX can still use its built package launcher.
     }
@@ -95,7 +88,12 @@ export function resolveCurrentOpenClawCliInvocation(
   options: {
     moduleUrl?: string;
   } = {},
-): OpenClawCliInvocation {
+): Readonly<{
+  command: string;
+  args: string[];
+  cwd: string;
+  env?: Record<string, string>;
+}> {
   const execPath = process.execPath;
   const embeddedRoot = getEmbeddedStandaloneRuntimeRoot();
   const manifest = embeddedRoot ? undefined : readStandaloneRuntimeManifest(execPath);

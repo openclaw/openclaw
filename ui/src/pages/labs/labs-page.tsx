@@ -10,7 +10,7 @@ import {
   Loading,
   onSettled,
 } from "solid-js";
-import { pathForPluginSettings } from "../../app-route-paths.ts";
+import { ErrorDetails } from "../../components/config-error.tsx";
 import {
   LearnMoreLink,
   SettingsPage,
@@ -21,23 +21,21 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerLabsEnglish } from "../../i18n/locales/en-labs.ts";
+import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import {
   currentConfigObject,
   resolveEditableSnapshotConfig,
 } from "../../lib/config/config-state-model.ts";
-import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../../lib/external-link.ts";
-import { formatUiError } from "../../lib/format-error.ts";
-import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { SettingsSelectRow } from "../config/settings-select-row.tsx";
-import { pluginDetailLocation } from "../plugins/detail-tabs.ts";
 import { resolveLabFeatureState, type LabFeature } from "./labs-feature-state.ts";
 import { labFeatureMergePatch, labFeatureResetPatch, LAB_FEATURES } from "./labs-registry.ts";
 
 registerEnglishCatalog(registerLabsEnglish);
+registerEnglishCatalog(registerRouteSubtitlesEnglish);
 
 export function LabsPage() {
   const context = useApplication();
@@ -93,7 +91,8 @@ export function LabsPage() {
     return (
       state.connected &&
       !state.configLoading &&
-      !state.lastError &&
+      // A validation refusal leaves the accepted preference unchanged.
+      (!state.lastError || state.configAutoSaveStatus === "rejected") &&
       state.configSnapshot?.valid !== false &&
       currentConfigObject(state) !== null &&
       editableConfig() !== null
@@ -175,39 +174,6 @@ export function LabsPage() {
       enabled === featureState.defaultEnabled ? labFeatureResetPatch(value, feature) : null;
     updateSetting(feature.id, enabled, resetPatch ?? labFeatureMergePatch(feature, enabled));
   }
-  function codeModeConfig(): unknown {
-    const tools = editableConfig()?.tools;
-    return isRecord(tools) ? tools.codeMode : undefined;
-  }
-  function setCodeModeExecutor(executor: string) {
-    if (executor !== "node" && executor !== "quickjs") {
-      return;
-    }
-    const value = codeModeConfig();
-    updateSetting("codeModeExecutor", executor, {
-      tools: {
-        codeMode: {
-          ...(value === undefined
-            ? { enabled: "auto" }
-            : typeof value === "boolean" || value === "auto"
-              ? { enabled: value }
-              : {}),
-          executor: executor === "node" ? null : executor,
-        },
-      },
-    });
-  }
-  function executorValue() {
-    const value = codeModeConfig();
-    const current = currentPending();
-    const executor =
-      current?.featureId === "codeModeExecutor"
-        ? current.value
-        : isRecord(value)
-          ? value.executor
-          : null;
-    return executor === "quickjs" ? "quickjs" : "node";
-  }
   function predictionModel() {
     const gateway = editableConfig()?.gateway;
     const controlUi = isRecord(gateway) ? gateway.controlUi : undefined;
@@ -230,25 +196,6 @@ export function LabsPage() {
       gateway: { controlUi: { experimental: { composerPredictions: { model } } } },
     });
   }
-  function PluginSettingsLink(props: { pluginId: string; featureTitle: string }) {
-    const location = () =>
-      pluginDetailLocation(
-        { pathname: pathForPluginSettings(props.pluginId, context.basePath), search: "" },
-        true,
-      );
-    return (
-      <a
-        class="btn btn--sm oc-action oc-action-ghost"
-        href={`${location().pathname}${location().search}`}
-        aria-label={t("labsPage.configureFeature", { name: props.featureTitle })}
-        onClick={(event: MouseEvent) =>
-          handleNavigationClick(event, () => context.navigate("plugin-settings", location()))
-        }
-      >
-        {t("labsPage.configure")}
-      </a>
-    );
-  }
   function FeatureRow(props: { feature: LabFeature }) {
     const featureState = () => resolveLabFeatureState(editableConfig(), props.feature);
     const checked = () => {
@@ -261,11 +208,11 @@ export function LabsPage() {
       <>
         {props.feature.id === "decisionAssistance" && !decisionPreferenceKnown() ? (
           <SettingsRow
+            info
             title={props.feature.title()}
             description={
               <>
-                {props.feature.description()}
-                <br />
+                {props.feature.description()}{" "}
                 <span role="status">
                   {t(
                     config.read().state.configLoading
@@ -273,18 +220,35 @@ export function LabsPage() {
                       : "labsPage.decisionAssistance.unavailable",
                   )}
                 </span>
-                <button
-                  class="btn btn--sm"
-                  disabled={!config.read().state.connected || config.read().state.configLoading}
-                  onClick={() => void context.runtimeConfig.refresh()}
-                >
-                  {t("labsPage.decisionAssistance.refresh")}
-                </button>
               </>
+            }
+            control={
+              <button
+                class="btn btn--sm"
+                disabled={!config.read().state.connected || config.read().state.configLoading}
+                onClick={() => void context.runtimeConfig.refresh()}
+              >
+                {t("labsPage.decisionAssistance.refresh")}
+              </button>
             }
           />
         ) : (
           <SettingsToggleRow
+            setting={
+              props.feature.id === "decisionAssistance"
+                ? "agents.defaults.experimental.decisionAssistance"
+                : props.feature.id === "usageRankedToolIndex"
+                  ? "agents.defaults.experimental.usageRankedToolIndex"
+                  : props.feature.id === "composerPredictions"
+                    ? "gateway.controlUi.experimental.composerPredictions.enabled"
+                    : props.feature.id === "chatBubbles"
+                      ? "gateway.controlUi.experimental.chatBubbles"
+                      : props.feature.id === "hostDesktop"
+                        ? "desktop.host.enabled"
+                        : props.feature.id === "openclawId"
+                          ? "gateway.openclawId.enabled"
+                          : "cloudWorkers.desktop"
+            }
             title={props.feature.title()}
             checked={checked()}
             disabled={
@@ -293,14 +257,6 @@ export function LabsPage() {
             }
             saving={savingFeatureId() === props.feature.id}
             onChange={(enabled) => setFeatureEnabled(props.feature, enabled)}
-            actions={
-              props.feature.settingsPluginId ? (
-                <PluginSettingsLink
-                  pluginId={props.feature.settingsPluginId}
-                  featureTitle={props.feature.title()}
-                />
-              ) : undefined
-            }
             description={
               <>
                 {props.feature.description()}
@@ -309,23 +265,6 @@ export function LabsPage() {
                     <br />
                     {t("labsPage.decisionAssistance.optedIn")}
                   </>
-                ) : null}{" "}
-                <a
-                  href={props.feature.docsUrl}
-                  target={EXTERNAL_LINK_TARGET}
-                  rel={buildExternalLinkRel()}
-                >
-                  {t("labsPage.documentation")}
-                </a>
-                {featureState().overridden ? (
-                  <>
-                    <br />
-                    {t("configForm.defaultValue", {
-                      value: featureState().defaultEnabled
-                        ? t("common.enabled")
-                        : t("common.disabled"),
-                    })}
-                  </>
                 ) : null}
               </>
             }
@@ -333,6 +272,7 @@ export function LabsPage() {
         )}
         {props.feature.id === "composerPredictions" ? (
           <SettingsSelectRow
+            setting="gateway.controlUi.experimental.composerPredictions.model"
             nested
             title={t("labsPage.composerPredictions.model")}
             description={t("labsPage.composerPredictions.modelDescription")}
@@ -343,20 +283,6 @@ export function LabsPage() {
               { value: "utility", label: t("labsPage.composerPredictions.utility") },
               { value: "conversation", label: t("labsPage.composerPredictions.conversation") },
               { value: "default", label: t("labsPage.composerPredictions.default") },
-            ]}
-          />
-        ) : null}
-        {props.feature.id === "codeMode" ? (
-          <SettingsSelectRow
-            nested
-            title={t("labsPage.codeMode.executor")}
-            description={t("labsPage.codeMode.executorDescription")}
-            value={executorValue()}
-            disabled={presentation().saving() || !canToggle()}
-            onChange={setCodeModeExecutor}
-            options={[
-              { value: "node", label: t("labsPage.codeMode.executorNode") },
-              { value: "quickjs", label: t("labsPage.codeMode.executorQuickjs") },
             ]}
           />
         ) : null}
@@ -373,24 +299,23 @@ export function LabsPage() {
         title={t("tabs.labs")}
         subtitle={
           <>
-            {t("labsPage.intro")}{" "}
+            {t("subtitles.labs")}{" "}
             <LearnMoreLink url="https://docs.openclaw.ai/concepts/experimental-features" />
           </>
         }
       />
       <SettingsWorkspace>
         <SettingsPage>
-          <SettingsSection
-            title={t("labsPage.sectionTitle")}
-            description={t("labsPage.sectionDescription")}
-          >
+          <SettingsSection description={t("labsPage.sectionDescription")}>
             <For each={LAB_FEATURES}>{(feature) => <FeatureRow feature={feature} />}</For>
             <Loading on={receipt()}>
               <Errored
                 fallback={(error) => (
                   <SettingsRow
+                    info
+                    role="alert"
                     title={t("labsPage.saveErrorTitle")}
-                    description={<span role="alert">{formatUiError(error())}</span>}
+                    description={<ErrorDetails error={error()} />}
                   />
                 )}
               >

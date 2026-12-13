@@ -4,7 +4,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
-import "../test-utils/prepare-compiled-subprocesses.js";
 import {
   createManagedHandoffTestBinding,
   assertManagedHandoffTestConsumer,
@@ -13,44 +12,49 @@ import {
   installPrivateUpdateHandoffStore,
   writePrivateUpdateHandoffChildGuard,
 } from "../../test/helpers/private-update-handoff-store.js";
-import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { updateExecutorNativeEntrypoints } from "../cli/update-cli/update-command-executor-native-runtime.test-support.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import {
+  createOpenClawTestState,
+  type OpenClawTestState,
+} from "../test-utils/openclaw-test-state.js";
+import { nativeBoundaryTestEntrypoints } from "./native-boundary-runtime.test-support.js";
+import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { activeManagedServiceUpdateHandoffs } from "./update-managed-service-handoff-current.js";
 import { prepareManagedHandoffLeaseDatabaseIdentity } from "./update-managed-service-handoff-database.js";
-import { createManagedHandoffLeaseStore } from "./update-managed-service-handoff-lease.js";
+import {
+  createManagedHandoffLeaseStore,
+  prepareManagedHandoffLeaseStore,
+} from "./update-managed-service-handoff-lease.js";
+import * as legacyHandoffStore from "./update-managed-service-handoff-legacy-store.js";
 import { startManagedServiceUpdateHandoff } from "./update-managed-service-handoff.js";
 
-const dirs = createTempDirTracker();
+const databaseUrl = resolveRuntimeWorkerUrl(nativeBoundaryTestEntrypoints.handoffDatabase);
+const leaseUrl = resolveRuntimeWorkerUrl(updateExecutorNativeEntrypoints.handoffLease);
+const runtimeRoot = fileURLToPath(new URL("../", leaseUrl));
+let state: OpenClawTestState | undefined;
 afterEach(async () => {
   for (const owner of activeManagedServiceUpdateHandoffs.values()) {
     await owner.closed;
   }
   activeManagedServiceUpdateHandoffs.clear();
   vi.restoreAllMocks();
+  await state?.cleanup();
+  state = undefined;
   vi.unstubAllEnvs();
-  dirs.cleanup();
 });
 
 it.each([false, true])(
   "reports the actual lease instead of claiming an update is running (cancelled=%s)",
   async (cancelled) => {
-    const root = fs.realpathSync(dirs.make("handoff-busy-"));
-    const install = path.join(root, "install");
-    const temporary = path.join(root, "tmp");
-    const state = path.join(root, "state");
-    for (const directory of [install, temporary, state]) {
-      fs.mkdirSync(directory, { mode: 0o700 });
-    }
-    for (const [key, value] of Object.entries({
-      OPENCLAW_PROFILE: "custody-fixture",
-      HOME: root,
-      USERPROFILE: root,
-      TMPDIR: temporary,
-      OPENCLAW_STATE_DIR: state,
-      OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json"),
-    })) {
-      vi.stubEnv(key, value);
-    }
+    state = await createOpenClawTestState({
+      label: "handoff-busy",
+      env: { OPENCLAW_PROFILE: "custody-fixture" },
+    });
+    const install = state.workspaceDir;
+    const temporary = state.path("tmp");
+    fs.mkdirSync(temporary, { mode: 0o700 });
+    vi.stubEnv("TMPDIR", temporary);
     const { databasePath } = installPrivateUpdateHandoffStore(temporary);
     const store = createManagedHandoffLeaseStore({
       databasePath,
@@ -63,8 +67,8 @@ it.each([false, true])(
       const binding = createManagedHandoffTestBinding(temporary);
       const childEnv = writePrivateUpdateHandoffChildGuard(databasePath, temporary)(process.env);
       const source = `
-        import { prepareManagedHandoffLeaseDatabaseIdentity } from ${JSON.stringify(new URL("./update-managed-service-handoff-database.ts", import.meta.url).href)};
-        import { createManagedHandoffLeaseStore, resolveManagedUpdateLeaseDatabasePath } from ${JSON.stringify(new URL("./update-managed-service-handoff-lease.ts", import.meta.url).href)};
+        import { prepareManagedHandoffLeaseDatabaseIdentity } from ${JSON.stringify(databaseUrl.href)};
+        import { createManagedHandoffLeaseStore, resolveManagedUpdateLeaseDatabasePath } from ${JSON.stringify(leaseUrl.href)};
         if (resolveManagedUpdateLeaseDatabasePath() !== ${JSON.stringify(databasePath)}) throw new Error("Private handoff binding changed");
         const store = createManagedHandoffLeaseStore({ databasePath: ${JSON.stringify(databasePath)}, existingIdentity: await prepareManagedHandoffLeaseDatabaseIdentity(${JSON.stringify(databasePath)}), serviceManagerEnv: process.env, originalUpdateKey: ${JSON.stringify(install)} });
         const held = store.acquire(${JSON.stringify(install)}, "previous-update-owner", { kind: "update" });
@@ -72,9 +76,8 @@ it.each([false, true])(
       `;
       const child = spawnSync(
         resolveTestNodeExecPath(),
-        ["--import", "tsx", binding.nodeOption, "--input-type=module", "--eval", source],
+        [binding.nodeOption, "--input-type=module", "--eval", source],
         {
-          cwd: fileURLToPath(new URL("../../", import.meta.url)),
           env: childEnv,
           encoding: "utf8",
           timeout: 10000,
@@ -82,7 +85,7 @@ it.each([false, true])(
       );
       expect([child.status, child.signal, child.error], child.stderr).toEqual([0, null, undefined]);
       holderPid = child.pid;
-      assertManagedHandoffTestConsumer(binding, child.pid, path.resolve("src"));
+      assertManagedHandoffTestConsumer(binding, child.pid, runtimeRoot);
     } else {
       assert(
         store.acquire(install, "previous-update-owner", { kind: "update" }).kind === "acquired",
@@ -119,3 +122,54 @@ it.each([false, true])(
     expect(store.read(install)).toEqual(before);
   },
 );
+
+it("refuses a Gateway update while an earlier Gateway's store still holds the installation", async () => {
+  state = await createOpenClawTestState({
+    label: "handoff-earlier-gateway",
+    env: { OPENCLAW_PROFILE: "custody-fixture" },
+  });
+  const install = state.workspaceDir;
+  const temporary = state.path("tmp");
+  fs.mkdirSync(temporary, { mode: 0o700 });
+  vi.stubEnv("TMPDIR", temporary);
+  const { databasePath } = installPrivateUpdateHandoffStore(temporary);
+  // The earlier Gateway kept its lease under its state's tmp, beside the shared store.
+  const earlier = state.path("gateway-tmp");
+  fs.mkdirSync(earlier, { mode: 0o700 });
+  const earlierDatabasePath = path.join(earlier, "managed-update-handoffs.sqlite");
+  vi.spyOn(
+    legacyHandoffStore,
+    "resolveLegacyGatewayManagedUpdateLeaseDatabasePath",
+  ).mockReturnValue(earlierDatabasePath);
+  const earlierStore = await prepareManagedHandoffLeaseStore({
+    databasePath: earlierDatabasePath,
+    serviceManagerEnv: process.env,
+  });
+  const held = earlierStore.acquire(install, "earlier-gateway-update", { kind: "update" });
+  assert(held.kind === "acquired");
+  const before = earlierStore.read(install);
+
+  await expect(
+    startManagedServiceUpdateHandoff({
+      root: install,
+      restartDrainTimeoutMs: 1000,
+      execPath: resolveTestNodeExecPath(),
+      argv1: path.join(install, "openclaw.mjs"),
+      env: process.env,
+      meta: {},
+    }),
+  ).rejects.toThrow(
+    `Another update executor owns this installation in an earlier Gateway's handoff store (${earlierDatabasePath})`,
+  );
+  expect(earlierStore.read(install)).toEqual(before);
+  const shared = createManagedHandoffLeaseStore({ databasePath, serviceManagerEnv: process.env });
+  expect(shared.read(install)).toMatchObject({ kind: "absent" });
+  expect(earlierStore.release(held.lease)).toBe(true);
+});
+
+vi.mock("./update-managed-service-handoff-worker.js", async (original) => ({
+  ...(await original<typeof import("./update-managed-service-handoff-worker.js")>()),
+  prepareManagedHandoffParentStore: (
+    await import("./update-managed-service-handoff-worker.test-support.js")
+  ).prepareManagedHandoffParentStoreForTest,
+}));

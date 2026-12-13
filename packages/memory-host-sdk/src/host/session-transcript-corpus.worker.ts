@@ -3,7 +3,7 @@ import { resolveSessionAgentId } from "../../../../src/agents/agent-scope.js";
 import { parseUsageCountedSessionIdFromFileName } from "../../../../src/config/sessions/artifacts.js";
 import { canonicalizeMainSessionAlias } from "../../../../src/config/sessions/main-session.js";
 import { listSessionEntriesReadOnly } from "../../../../src/config/sessions/session-accessor.sqlite-entry-list.read.js";
-import { readTranscriptStatsBatchReadOnlySync } from "../../../../src/config/sessions/session-accessor.sqlite-read.js";
+import { readTranscriptStatsBatchReadOnlySync } from "../../../../src/config/sessions/session-accessor.sqlite-transcript-stats-read.js";
 import type { CanonicalSessionReaderContinuation } from "../../../../src/config/sessions/session-canonical-key.js";
 import {
   listSessionTranscriptArchivesReadOnly,
@@ -191,6 +191,11 @@ function projectSessionTranscriptCorpusEntries(
     if (!sessionId) {
       continue;
     }
+    // Archives follow the last listed owner, including agents excluded from this inventory.
+    entryOwnersBySessionId.set(sessionId, ownerAgentId);
+    if (ownerAgentId !== normalizedAgentId) {
+      continue;
+    }
     const entry = toSqliteEntry(
       ownerAgentId,
       sessionId,
@@ -199,10 +204,7 @@ function projectSessionTranscriptCorpusEntries(
       "active-session",
       Number.isFinite(summary.entry.updatedAt) ? summary.entry.updatedAt : undefined,
     );
-    entryOwnersBySessionId.set(entry.sessionId, ownerAgentId);
-    if (ownerAgentId === normalizedAgentId) {
-      activeEntriesBySessionId.set(entry.sessionId, entry);
-    }
+    activeEntriesBySessionId.set(sessionId, entry);
   }
   const includeUnownedArtifacts = !isSharedFixedStore;
   const corpusEntries = [...activeEntriesBySessionId.values()];
@@ -271,6 +273,7 @@ function readCorpusSessionEntries(
 ): SessionEntrySummary[] {
   const input = {
     agentId: scope.normalizedAgentId,
+    clone: false,
     env: scope.env,
     hydrateSkillPromptRefs: false,
     projection: "list",

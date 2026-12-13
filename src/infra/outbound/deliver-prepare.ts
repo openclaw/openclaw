@@ -3,6 +3,7 @@ import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
+  stripImplicitReplyToId,
 } from "../../auto-reply/reply-payload.js";
 // Finalizes outbound modifying policy before durable queue custody is created.
 import type { ReplyPayload } from "../../auto-reply/types.js";
@@ -13,12 +14,12 @@ import { throwIfAborted } from "./abort.js";
 import { createChannelHandler } from "./deliver-channel.js";
 import type { DeliverOutboundPayloadsParams } from "./deliver-contracts.js";
 import { applyMessageSendingHook, applyReplyPayloadSendingHook } from "./deliver-hooks.js";
+import { stripInternalRuntimeScaffoldingFromPayload } from "./deliver-payload-normalize.js";
 import {
   buildPayloadSummary,
   normalizePayloadsForChannelDelivery,
   normalizeTransformedPayloadForDelivery,
   resolveChannelHandlerParams,
-  stripInternalRuntimeScaffoldingFromPayload,
 } from "./deliver-payload.js";
 import {
   createOutboundPayloadPlan,
@@ -141,9 +142,8 @@ export async function prepareStructuredOutboundPayloadBatch(
   structuredPlan: readonly OutboundPayloadPlan[] | undefined,
   options?: OutboundPayloadPreparationOptions,
 ): Promise<PreparedOutboundBatch> {
-  const handler = await createChannelHandler(
-    resolveChannelHandlerParams(params, normalizeOutboundReplyFacts(params), []),
-  );
+  const reply = normalizeOutboundReplyFacts(params);
+  const handler = await createChannelHandler(resolveChannelHandlerParams(params, reply, []));
   const createPlan = options?.admittedReasoning
     ? createOutboundPayloadPlanWithAdmittedReasoning
     : createOutboundPayloadPlan;
@@ -180,7 +180,7 @@ export async function prepareStructuredOutboundPayloadBatch(
   const hasMessageSendingHooks = hookRunner?.hasHooks("message_sending") ?? false;
   const hasModifyingHooks = hasReplyPayloadSendingHooks || hasMessageSendingHooks;
   const { resolveCurrentReplyTo } = createReplyToDeliveryPolicy(params);
-  const sessionKeyForHooks = params.mirror?.sessionKey ?? params.session?.key;
+  const sessionKeyForHooks = params.session?.key;
   const modifiers = [
     {
       changedKey: "replyHookChanged",
@@ -242,6 +242,11 @@ export async function prepareStructuredOutboundPayloadBatch(
       if (handler.extractMarkdownImages && result.changed) {
         postHookPayload = projectMarkdownImages(postHookPayload);
       }
+    }
+    // A payload-level ID is an explicit override on replay. Keep the matching automatic
+    // target in the batch reply so its mode still governs physical chunks.
+    if (reply && postHookPayload.replyToId === reply.replyToId) {
+      postHookPayload = stripImplicitReplyToId(postHookPayload);
     }
     // Adapter normalization may project visible text into transport fields. Re-run it
     // after policy so durable custody cannot retain a stale pre-rewrite projection.

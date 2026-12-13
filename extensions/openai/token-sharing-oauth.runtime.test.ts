@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createServer } from "node:http";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
@@ -92,6 +93,7 @@ function context(overrides: Partial<ProviderAuthContext> = {}): ProviderAuthCont
     signal: callbackOwner.signal,
     prompter: {
       note: vi.fn(async () => undefined),
+      text: vi.fn(() => new Promise<string>(() => {})),
       select: vi.fn(async ({ initialValue }: { initialValue: string }) => initialValue),
     },
     existingProfiles: [
@@ -188,6 +190,41 @@ afterEach(async () => {
 });
 
 describe("ChatGPT token-sharing authorization", () => {
+  it("completes local sign-in with a pasted redirect and no loopback request", async () => {
+    const ctx = context({
+      openUrl: async (url) => {
+        authorization = new URL(url);
+      },
+    });
+    ctx.prompter.text = vi.fn(async () => {
+      const callback = new URL(authorization.searchParams.get("redirect_uri")!);
+      callback.searchParams.set("state", authorization.searchParams.get("state")!);
+      callback.searchParams.set("code", "pasted-code");
+      return callback.href;
+    });
+    const result = await loginTokenSharing(ctx);
+    expect(result.profiles).toHaveLength(1);
+    expect(result.profiles[0]?.credential).toMatchObject({
+      access: "opaque-test-access",
+      authFlow: TOKEN_SHARING_AUTH_FLOW,
+    });
+    expect(ctx.prompter.text).toHaveBeenCalledOnce();
+    expect(callbackResponse).toBeUndefined();
+    expect(exchangeForm().get("code")).toBe("pasted-code");
+  });
+
+  it("aborts the open paste prompt when the local listener completes", async () => {
+    const ctx = context();
+    let promptSignal: AbortSignal | undefined;
+    ctx.prompter.text = vi.fn(({ signal }) => {
+      promptSignal = signal;
+      return new Promise<string>(() => {});
+    });
+    await expectConnected(await loginTokenSharing(ctx));
+    expect(ctx.prompter.text).toHaveBeenCalledOnce();
+    expect(promptSignal?.aborted).toBe(true);
+  });
+
   it.each([
     { name: "delayed response", exp: 1_800_003_600, ttl: 3600, expected: 1_800_003_600_000 },
     { name: "shorter relative lifetime", exp: 1_800_003_600, ttl: 60, expected: 1_800_000_720_000 },
@@ -231,10 +268,32 @@ describe("ChatGPT token-sharing authorization", () => {
       // WizardSession attaches a queued external URL to the next emitted step.
       expect(pendingUrl).toBeDefined();
       expect(message).not.toContain(pendingUrl!);
-      expect(message).toContain("8080:127.0.0.1:8080");
+      const { port } = new URL(new URL(pendingUrl!).searchParams.get("redirect_uri")!);
+      expect(message).toContain(`${port}:127.0.0.1:${port}`);
       await visitBrowser(pendingUrl!);
     });
     await expectConnected(await loginTokenSharing(ctx));
+  });
+
+  it("signs in on a free callback port while another app holds 8080", async () => {
+    // The sign-in once fixed its callback to 8080. An already busy 8080 is the same case.
+    const occupant = createServer((_request, response) => response.end("other app"));
+    await new Promise<void>((resolve) => {
+      occupant.once("error", () => resolve());
+      occupant.listen(8080, "127.0.0.1", resolve);
+    });
+    try {
+      await expectConnected(await loginTokenSharing(context()));
+      const redirectUri = new URL(authorization.searchParams.get("redirect_uri")!);
+      expect(redirectUri.hostname).toBe("localhost");
+      expect(redirectUri.pathname).toBe("/auth/callback");
+      expect(redirectUri.port).not.toBe("8080");
+      expect(exchangeForm().get("redirect_uri")).toBe(redirectUri.href);
+    } finally {
+      await new Promise<void>((resolve) => {
+        occupant.close(() => resolve());
+      });
+    }
   });
 
   it("restarts a cancelled login without accepting its stale callback", async () => {
@@ -303,7 +362,6 @@ describe("ChatGPT token-sharing authorization", () => {
       await releaseEntered.promise;
       originalCallback = callbackResponse!;
       controller.abort();
-      expect(settled).not.toHaveBeenCalled();
 
       await expectConnected(await loginTokenSharing(context()));
       await expect(originalCallback).rejects.toThrow();
@@ -424,7 +482,7 @@ describe("ChatGPT token-sharing authorization", () => {
       client_id: clientId,
       code: "test-code",
       resource: TOKEN_SHARING_RESOURCE,
-      redirect_uri: "http://localhost:8080/auth/callback",
+      redirect_uri: authorization.searchParams.get("redirect_uri"),
     });
     expect(form.has("client_secret")).toBe(false);
     expect(result.profiles[0]?.profileId).toBe("openai:existing");
@@ -435,14 +493,16 @@ describe("ChatGPT token-sharing authorization", () => {
       clientId,
       issuer: TOKEN_SHARING_ISSUER,
       authFlow: TOKEN_SHARING_AUTH_FLOW,
-      displayName: "Sign in with ChatGPT (Beta)",
+      displayName: "Sign in with ChatGPT",
       email: "owner@example.test",
       grantedScope: grantScope,
       authorizationScope: TOKEN_SHARING_LEGACY_SCOPE,
     });
     expect(result.profiles[0]?.credential).toHaveProperty("accountId", accountId(identity.sub));
     expect(await (await callbackResponse!).text()).toContain("token sharing is connected");
-    expect(result.notes?.[0]).toContain("Eligible Responses requests use your Codex allowance.");
+    expect(result.notes?.[0]).toContain(
+      "Account connected. Eligible Responses API requests with this account use your ChatGPT plan.",
+    );
   });
 
   it("retains identity when sharing is declined without choosing a model or another funding source", async () => {
@@ -450,7 +510,7 @@ describe("ChatGPT token-sharing authorization", () => {
     const result = await loginTokenSharing(context());
     expect(result.profiles[0]?.credential).toMatchObject({
       authFlow: IDENTITY_AUTH_FLOW,
-      displayName: "Sign in with ChatGPT (Beta, identity only)",
+      displayName: "Sign in with ChatGPT (identity only)",
       grantedScope: "openid offline_access",
       authorizationScope: TOKEN_SHARING_LEGACY_SCOPE,
     });

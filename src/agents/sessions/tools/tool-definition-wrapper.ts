@@ -1,7 +1,8 @@
 import type { TSchema } from "typebox";
+import { copyInternalToolExecutionPreparer } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { copyCodeModeControlToolIdentity } from "../../code-mode-control-tools.js";
 import type { AgentTool } from "../../runtime/index.js";
-import { copyInternalToolExecutionPreparer } from "../../runtime/internal-hooks.js";
+import { copyToolPolicyNames } from "../../tool-operation-identity.js";
 import { copyAgentToolReplaySafety } from "../../tool-replay-safety.js";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.js";
 
@@ -18,6 +19,8 @@ function toolDefinitionMetadata<TParams extends TSchema>(
     ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
     prepareArguments: tool.prepareArguments,
     executionMode: tool.executionMode,
+    interruptible: tool.interruptible,
+    repeatable: tool.repeatable,
     ...(tool.async === false ? { async: false as const } : {}),
   };
 }
@@ -35,6 +38,7 @@ export function wrapToolDefinition<
     execute: (toolCallId, params, signal, onUpdate) =>
       definition.execute(toolCallId, params, signal, onUpdate, ctxFactory?.() as ExtensionContext),
   };
+  copyToolPolicyNames(definition, tool);
   copyCodeModeControlToolIdentity(definition, tool);
   copyAgentToolReplaySafety(definition, tool);
   return copyInternalToolExecutionPreparer(definition, tool);
@@ -52,6 +56,7 @@ export function createToolDefinitionFromAgentTool(tool: AgentTool): ToolDefiniti
     execute: async (toolCallId, params, signal, onUpdate) =>
       tool.execute(toolCallId, params, signal, onUpdate),
   };
+  copyToolPolicyNames(tool, definition);
   copyCodeModeControlToolIdentity(tool, definition);
   copyAgentToolReplaySafety(tool, definition);
   return copyInternalToolExecutionPreparer(tool, definition);

@@ -1,106 +1,185 @@
-openclaw-systems-page {
+openclaw-systems-page,
+.systems-workspace,
+.systems-body,
+.systems-desktop {
   display: flex;
   flex: 1;
   min-width: 0;
   min-height: 0;
+}
+openclaw-systems-page {
   height: 100%;
 }
+/* Systems renders in the full-bleed chat content column and reads in the standard wide
+   page column (.settings-page--wide: 1120px, --space-4 inline padding), centred. The
+   device head, the health strip and the desktop card share its edges. */
 .systems-workspace {
-  display: flex;
+  --systems-inset: var(--space-4);
   flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
+  width: 100%;
+  max-width: 1120px;
+  margin-inline: auto;
   overflow: hidden;
-  background: var(--bg);
-}
-/* Systems renders in the full-bleed chat content column: supply the page top inset
-   other pages get from content padding, and inset the title to the toolbar heading.
-   The selector outranks the shared hub-header insets. */
-.systems-workspace > .content-header.hub-page-header.systems-page-header {
-  flex: 0 0 auto;
-  margin-top: var(--space-4);
-  padding-inline: 18px;
 }
 .systems-toolbar {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
-  padding: 12px 18px;
-  border-bottom: 1px solid var(--border);
+  padding: var(--space-4) var(--systems-inset) 14px;
   flex: 0 0 auto;
 }
 .systems-heading {
   flex: 1;
   min-width: 0;
 }
-.systems-heading h2 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
+.systems-heading > .page-title {
   overflow-wrap: anywhere;
-  color: var(--text-strong);
 }
-.systems-heading > span {
+.systems-heading__facts {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 4px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
+.systems-small-icon,
 .systems-icon-button {
   display: inline-grid;
   place-items: center;
+  flex: 0 0 auto;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+}
+.systems-icon-button {
   width: 32px;
   height: 32px;
   padding: 6px;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  flex: 0 0 auto;
 }
 .systems-icon-button:hover,
 .systems-icon-button[aria-pressed="true"] {
   color: var(--text-strong);
   background: var(--bg-hover);
 }
-.systems-icon-button:focus-visible,
-.systems-machine:focus-visible,
-.systems-text-button:focus-visible,
-.systems-backups__check:focus-visible {
+.systems-focus:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.systems-icon-button:disabled,
-.systems-backups__check:disabled {
+.systems-icon-button:disabled {
   opacity: 0.45;
 }
 .systems-icon-button svg {
   width: 17px;
   height: 17px;
 }
-.systems-metrics {
-  padding: 12px 18px 8px;
-  border-bottom: 1px solid var(--border);
+/* The health strip: one row of equal cards, then one caption line. Complete lists live
+   in Details; the strip never acquires a nested scrollbar. */
+.systems-overview {
   flex: 0 0 auto;
-  max-height: 50%;
-  overflow-y: auto;
+  padding: 0 var(--systems-inset) 14px;
+}
+/* Loading, a device without telemetry and a full reading keep one strip height. */
+.systems-overview__telemetry:not(.systems-overview__telemetry--collapsed) {
+  min-height: var(--strip-height, 130px);
+}
+/* With stats off only notices keep the overview, which must not stay behind as an
+   empty focus stop. */
+.systems-overview--compact {
+  min-height: 0;
+}
+.systems-overview--compact:not(:has(> .systems-callout)) {
+  display: none;
+}
+.systems-overview .systems-vitals {
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+}
+.systems-overview .systems-vitals > * {
+  min-width: 0;
+  min-height: 100px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: calc(12px * var(--openclaw-corner-radius-scale));
+  background: var(--bg-hover);
+}
+.systems-volume-summary,
+.systems-overview .systems-no-telemetry {
+  padding: 8px 10px;
+}
+.systems-volume-summary > span {
+  font-weight: 400;
+  line-height: 20px;
+  white-space: normal;
+  overflow: visible;
+}
+.systems-overview .systems-metrics-caption {
+  flex-wrap: nowrap;
+  align-items: center;
+  white-space: nowrap;
+  min-height: 24px;
+  font-size: 11px;
+}
+.systems-strip__toggle {
+  margin-inline-end: -4px;
+}
+.systems-strip__toggle svg,
+.systems-strip-line svg,
+.systems-filter svg,
+.systems-machine__desktop svg {
+  width: 14px;
+  height: 14px;
+}
+/* Collapsed, the strip is one quiet line of headline values that expands again. */
+.systems-strip-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px 6px 12px;
+  border: 0;
+  border-radius: var(--field-radius);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  color: var(--muted);
+  font-size: 12px;
+  text-align: left;
+
+  &:hover {
+    background: color-mix(in srgb, var(--text) 8%, transparent);
+  }
+
+  & strong {
+    color: var(--text-strong);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+}
+.systems-strip-line__values {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 2px 20px;
+  min-width: 0;
 }
 .systems-vitals {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
-}
-.systems-vitals--volumes {
-  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
 }
 .systems-vital {
   min-height: 106px;
 }
-.systems-vital .sparkline-tile__head {
+openclaw-sparkline.systems-vital .sparkline-tile__head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 3px 8px;
+}
+/* Match JetBrains Mono’s character advance while the metric caption uses a fallback. */
+.systems-vital .sparkline-tile__sub {
+  font-size-adjust: ch-width 0.6;
 }
 .systems-vital--memory {
   color: var(--info);
@@ -108,21 +187,17 @@ openclaw-systems-page {
 .systems-vital--disk {
   color: var(--accent);
 }
-.systems-vital--disk .sparkline-tile__label {
-  white-space: normal;
-  overflow-wrap: anywhere;
-  text-transform: none;
-  letter-spacing: normal;
-}
-.systems-metrics[data-stale="true"] .systems-vital {
-  color: var(--muted);
-}
-.systems-metrics[data-stale="true"] .sparkline-tile__dot--now {
-  animation: none;
-  box-shadow: none;
-}
-.systems-metrics[data-stale="true"] .sparkline-tile__value {
-  color: var(--muted);
+.systems-metrics[data-stale="true"] {
+  & .systems-vital,
+  & .sparkline-tile__value,
+  & .systems-strip-line strong {
+    color: var(--muted);
+  }
+
+  & .sparkline-tile__dot--now {
+    animation: none;
+    box-shadow: none;
+  }
 }
 .systems-metrics-caption {
   display: flex;
@@ -132,120 +207,51 @@ openclaw-systems-page {
   color: var(--muted);
   font-size: 10px;
 }
-.systems-sample-time {
-  margin-left: auto;
+@media not (max-width: 768px) {
+  .systems-overview .systems-sample-time {
+    margin-left: auto;
+  }
 }
 .systems-no-telemetry {
   margin: 0;
-  padding: 10px 18px;
   color: var(--muted);
   font-size: 11px;
-  border-bottom: 1px solid var(--border);
 }
-.systems-backups {
-  flex: 0 1 auto;
-  max-height: 36%;
-  overflow: auto;
-  padding: 12px 18px;
-  border-bottom: 1px solid var(--border);
-  font-size: 11px;
-  line-height: 1.5;
-}
-.systems-backups h2 {
-  margin: 0 0 8px;
-  color: var(--text-strong);
-  font-size: 13px;
-  font-weight: 600;
-}
-.systems-backups h3 {
-  margin: 12px 0 4px;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 500;
-}
-.systems-backups__targets,
-.systems-backups__locations {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-.systems-backups__targets {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
-  gap: 10px 24px;
-}
-.systems-backup,
-.systems-storage-location {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.systems-backup__heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-.systems-backup strong,
-.systems-storage-location strong {
+.systems-session-link__title {
   color: var(--text);
   font-weight: 500;
-}
-.systems-backup__state {
-  color: var(--ok);
-}
-.systems-backup[data-status="failed"] .systems-backup__state,
-.systems-backup__error {
-  color: var(--danger);
-}
-.systems-backup__error {
-  margin: 4px 0 0;
-}
-.systems-backup__meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 12px;
-  color: var(--muted);
-}
-.systems-backup__destination {
-  display: block;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-.systems-backups__hint {
-  color: var(--muted);
-  margin: 4px 0;
-}
-.systems-storage-location {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0 12px;
-  padding: 5px 0;
-}
-.systems-storage-location p {
-  grid-column: 1 / -1;
-}
-.systems-backups__check {
-  padding: 3px 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text);
-  font-size: 11px;
 }
 .systems-body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
+  gap: 12px;
+  padding: 0 var(--systems-inset) var(--systems-inset);
   position: relative;
 }
+/* The viewer is its own card at the composer's radius and takes the remaining height. */
+.systems-desktop,
+.systems-details {
+  border: 1px solid var(--border);
+  border-radius: var(--composer-radius);
+  background: var(--card);
+}
 .systems-desktop {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
   overflow: hidden;
+}
+/* A customizable select sizes to its selected option. Reserve the widest translated
+   choice without moving the other controls when the operator changes modes. */
+.systems-desktop .desktop-toolbar select.desktop-sizing {
+  display: inline-block;
+  width: max-content;
+  min-width: 88px;
+  max-width: 100%;
+  white-space: nowrap;
+}
+.systems-desktop .desktop-sizing::after {
+  display: block;
+  height: 0;
+  visibility: hidden;
+  content: attr(data-sizing-labels);
+  white-space: pre;
+  letter-spacing: normal;
 }
 .systems-state {
   display: flex;
@@ -258,28 +264,30 @@ openclaw-systems-page {
   text-align: center;
   color: var(--muted);
   overflow: auto;
+
+  & h2 {
+    font-size: 18px;
+    color: var(--text-strong);
+    font-weight: 550;
+    margin: 18px 0 10px;
+  }
+
+  & p {
+    font-size: 12px;
+    max-width: 430px;
+    line-height: 1.7;
+    margin: 0;
+  }
 }
 .systems-state__icon svg {
   width: 34px;
   height: 34px;
 }
-.systems-state h2 {
-  font-size: 18px;
-  color: var(--text-strong);
-  font-weight: 550;
-  margin: 18px 0 10px;
-}
-.systems-state p {
-  font-size: 12px;
-  max-width: 430px;
-  line-height: 1.7;
-  margin: 0;
-}
 .systems-text-button {
   background: transparent;
   border: 1px solid var(--border-strong);
   padding: 8px 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text);
   margin-top: 18px;
   font-size: 12px;
@@ -297,79 +305,71 @@ openclaw-systems-page {
 }
 .systems-callout button {
   margin-left: 10px;
-  color: var(--text);
-  background: transparent;
+  padding: 3px 8px;
   border: 1px solid var(--border-strong);
   border-radius: 4px;
-  padding: 3px 8px;
+  background: transparent;
+  color: var(--text);
 }
 .systems-callout p {
   margin: 5px 0;
 }
 .systems-details {
   flex: 0 0 260px;
-  width: 260px;
   padding: 16px;
-  background: var(--card);
-  border-left: 1px solid var(--border);
   overflow: auto;
-}
-.systems-details header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.systems-details h2 {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-strong);
-  margin: 0;
-}
-.systems-details h3 {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text);
-  margin: 22px 0 9px;
-}
-.systems-details dl {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 4px;
-  margin: 18px 0;
-  font-size: 11px;
-}
-.systems-details dt {
-  color: var(--muted);
-  margin-top: 9px;
-}
-.systems-details dd {
-  margin: 0;
-  color: var(--text);
-  overflow-wrap: anywhere;
-}
-.systems-details .systems-metrics {
-  padding: 0;
-  border: 0;
-  max-height: none;
-  overflow: visible;
-}
-.systems-details .systems-vitals {
-  grid-template-columns: minmax(0, 1fr);
-}
-.systems-details .systems-sample-time {
-  margin: 0;
-}
-.systems-details .systems-no-telemetry {
-  padding: 0;
-  border: 0;
-  line-height: 1.6;
-}
-.systems-details ul {
-  font-size: 10px;
-  padding-left: 15px;
-  overflow-wrap: anywhere;
-  color: var(--muted);
+
+  & header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  & h2 {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-strong);
+    margin: 0;
+  }
+
+  & h3 {
+    font-size: 11px;
+    font-weight: 600;
+    margin: 22px 0 9px;
+  }
+
+  & dl {
+    display: grid;
+    gap: 4px;
+    margin: 18px 0;
+    font-size: 11px;
+  }
+
+  & dt {
+    color: var(--muted);
+    margin-top: 9px;
+  }
+
+  & dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  & .systems-vitals {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  & .systems-no-telemetry {
+    line-height: 1.6;
+  }
+
+  & ul {
+    font-size: 10px;
+    padding-left: 15px;
+    overflow-wrap: anywhere;
+    color: var(--muted);
+  }
 }
 .systems-detail-hint {
   font-size: 10px;
@@ -395,30 +395,16 @@ openclaw-systems-page {
   flex-direction: column;
   gap: 4px;
   margin: 10px 0;
-  text-decoration: none;
   font-size: 10px;
   overflow-wrap: anywhere;
-}
-.systems-session-link__title {
-  color: var(--text);
-  font-weight: 500;
-}
-.systems-session-link span {
-  color: var(--muted);
 }
 .systems-session-link:hover .systems-session-link__title {
   color: var(--accent);
 }
-.systems-mobile-picker {
+/* Outranks the shared select's display so the picker stays phone-only. */
+.systems-workspace .systems-toolbar > select.systems-mobile-picker {
   display: none;
   min-width: 0;
-  max-width: 230px;
-  background: var(--bg-elevated);
-  color: var(--text);
-  border: 1px solid var(--border-strong);
-  border-radius: 5px;
-  padding: 6px;
-  font-size: 12px;
 }
 .systems-sidebar {
   padding: 6px 0 12px;
@@ -436,6 +422,7 @@ openclaw-systems-page {
   color: var(--muted);
 }
 
+.systems-filter > span,
 .systems-filter-menu {
   display: inline-flex;
   flex: 0 0 auto;
@@ -443,7 +430,6 @@ openclaw-systems-page {
 
 .systems-filter-menu .oc-menu {
   --oc-overlay-distance: 0px;
-
   width: min(220px, calc(100dvw - 16px));
 }
 
@@ -454,39 +440,26 @@ openclaw-systems-page {
 .systems-filter__sort > .oc-menu-item__label {
   display: flex;
 }
-.systems-filter > span {
-  display: inline-flex;
-  flex: 0 0 auto;
-}
-.systems-filter svg {
-  width: 14px;
-  height: 14px;
-}
 .systems-filter input {
   flex: 1 1 auto;
   min-width: 0;
   background: transparent;
   border: 0;
   padding: 4px 0;
-  font-size: calc(12px * var(--control-ui-text-scale, 1));
+  font-size: var(--control-ui-text-sm);
   color: var(--text);
   outline: none;
 }
 .systems-filter input::placeholder {
   color: var(--muted);
 }
-.systems-filter__refresh,
-.systems-filter__sort {
-  display: inline-grid;
-  place-items: center;
-  flex: 0 0 auto;
+.systems-small-icon {
   width: 24px;
   height: 24px;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--muted);
+}
+.systems-filter .systems-small-icon {
   transition:
     opacity var(--duration-fast) ease,
     color var(--duration-fast) ease;
@@ -495,12 +468,10 @@ openclaw-systems-page {
   opacity: 0;
 }
 .systems-filter:hover .systems-filter__refresh,
-.systems-filter:focus-within .systems-filter__refresh,
-.systems-filter__refresh:focus-visible {
+.systems-filter:focus-within .systems-filter__refresh {
   opacity: 1;
 }
-.systems-filter__refresh:hover,
-.systems-filter__sort:hover {
+.systems-small-icon:hover {
   color: var(--text);
   background: var(--bg-hover);
 }
@@ -508,8 +479,7 @@ openclaw-systems-page {
   opacity: 0;
   pointer-events: none;
 }
-.systems-filter__refresh:focus-visible,
-.systems-filter__sort:focus-visible {
+.systems-filter .systems-small-icon:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -522,82 +492,64 @@ openclaw-systems-page {
   margin: var(--sidebar-group-gap, 12px) 0 0;
 }
 .systems-group h3 {
-  display: flex;
-  align-items: center;
-  gap: var(--sidebar-row-gap, 8px);
   margin: 0 4px 2px var(--sidebar-inset, 8px);
-  font-size: calc(11px * var(--control-ui-text-scale, 1));
+  font-size: var(--control-ui-text-xs);
   font-weight: 500;
   color: var(--muted);
 }
-.systems-group h3 > span:first-child {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.systems-group__count {
-  font-size: calc(10px * var(--control-ui-text-scale, 1));
-  font-variant-numeric: tabular-nums;
-  opacity: 0.7;
-}
-/* Rows mirror .sidebar-recent-session: one line, name in --text, meta in --muted,
+/* Rows read as two lines: the name in --text, the device fact under it in --muted,
    selection as a text-tinted fill rather than an accent border. */
 .systems-machine {
-  --systems-row-bg: transparent;
-
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--sidebar-row-gap, 8px);
   width: 100%;
   min-width: 0;
   min-height: var(--sidebar-session-row-min-height, 30px);
-  padding: 4px 6px 4px var(--sidebar-inset, 8px);
+  padding: 6px 6px 6px var(--sidebar-inset, 8px);
   border: 0;
   border-radius: var(--radius-md);
-  background: var(--systems-row-bg);
+  background: transparent;
   text-align: left;
   color: var(--muted);
-  cursor: var(--cursor-action);
   transition:
     background var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
 .systems-machine:hover {
-  --systems-row-bg: color-mix(in srgb, var(--bg-hover) 78%, transparent);
-
+  background: color-mix(in srgb, var(--bg-hover) 78%, transparent);
   color: var(--text);
 }
 .systems-machine[aria-pressed="true"] {
-  --systems-row-bg: color-mix(in srgb, var(--text) 10%, transparent);
-
+  background: color-mix(in srgb, var(--text) 10%, transparent);
   color: var(--text-strong);
 }
 .systems-machine__dot {
   flex: 0 0 auto;
   width: 6px;
   height: 6px;
-  border-radius: var(--radius-full, 50%);
+  border-radius: var(--radius-full);
   background: var(--muted);
   opacity: 0.45;
 }
-.systems-machine[data-status="available"] .systems-machine__dot {
+.systems-machine > .systems-machine__dot {
+  margin-top: calc((var(--sidebar-title-line-height, 18px) - 6px) / 2);
+}
+[data-status="available"] > .systems-machine__dot {
   background: var(--ok);
   opacity: 1;
 }
-.systems-machine[data-status="starting"] .systems-machine__dot,
-.systems-machine[data-status="stopping"] .systems-machine__dot {
+[data-status="starting"] > .systems-machine__dot,
+[data-status="stopping"] > .systems-machine__dot {
   background: var(--warn);
   opacity: 1;
 }
-.systems-machine[data-status="error"] .systems-machine__dot {
+[data-status="error"] > .systems-machine__dot {
   background: var(--danger);
   opacity: 1;
 }
 .systems-machine__name {
   flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   line-height: var(--sidebar-title-line-height, 18px);
   font-size: calc(13px * var(--control-ui-text-scale, 1));
   font-weight: 500;
@@ -611,10 +563,12 @@ openclaw-systems-page {
   color: var(--muted);
 }
 .systems-machine__meta {
-  flex: 0 0 auto;
-  font-size: calc(11px * var(--control-ui-text-scale, 1));
+  line-height: 16px;
+  font-size: var(--control-ui-text-xs);
   color: var(--muted);
-  white-space: nowrap;
+}
+.systems-machine__meta:empty {
+  display: none;
 }
 .systems-machine[aria-pressed="true"] .systems-machine__meta {
   color: var(--text);
@@ -622,21 +576,18 @@ openclaw-systems-page {
 .systems-machine__desktop {
   display: inline-flex;
   flex: 0 0 auto;
+  margin-top: 2px;
   color: var(--muted);
-}
-.systems-machine__desktop svg {
-  width: 14px;
-  height: 14px;
 }
 .systems-sidebar__empty {
+  margin: 0;
   padding: 8px var(--sidebar-inset, 8px);
   color: var(--muted);
-  font-size: calc(12px * var(--control-ui-text-scale, 1));
+  font-size: var(--control-ui-text-sm);
   line-height: 1.6;
 }
 @media (max-width: 900px) {
   .systems-details {
-    width: 230px;
     flex-basis: 230px;
   }
 }
@@ -644,37 +595,42 @@ openclaw-systems-page {
   .systems-heading {
     display: none;
   }
-  .systems-mobile-picker {
-    display: block;
+  /* Level with the 32px icon buttons beside it, and drawn with the same border. */
+  .systems-workspace .systems-toolbar > select.systems-mobile-picker {
+    --settings-control-height: 32px;
+
+    display: -webkit-inline-box;
     flex: 1;
     max-width: none;
+    height: 32px;
+    min-height: 32px;
+    border-color: var(--border);
   }
-  .systems-workspace > .content-header.hub-page-header.systems-page-header {
-    padding-inline: 10px;
+  .systems-desktop .desktop-toolbar select.settings-select {
+    border-color: var(--border);
+  }
+  .systems-workspace {
+    --systems-inset: 10px;
   }
   .systems-toolbar {
-    padding: 10px;
+    align-items: center;
+    padding-block: 10px;
     gap: 7px;
   }
   .systems-details {
     position: absolute;
     inset: 0 0 0 auto;
+    border-radius: 0;
     z-index: 2;
     width: min(300px, 90%);
     box-shadow: var(--shadow-lg);
   }
-  .systems-metrics,
-  .systems-backups {
-    padding: 8px 10px;
-  }
-  .systems-sample-time {
-    margin-left: 0;
-  }
-}
-
-@media (max-width: 560px) {
-  .systems-vitals--volumes {
+  .systems-overview .systems-vitals {
+    grid-auto-flow: row;
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .systems-overview {
+    --strip-height: 240px;
   }
 }
 
@@ -692,7 +648,96 @@ openclaw-systems-page {
   }
 }
 @media (max-width: 640px) {
-  .systems-workspace > .content-header.hub-page-header.systems-page-header {
-    margin-top: 0;
+  /* Keep the persistent outlet at the chat inset; pad only this page's content. */
+  .systems-workspace {
+    --systems-inset: 0px;
+
+    padding: 8px 8px 16px;
   }
+
+  .systems-desktop {
+    /* The panel tint belongs to the viewer's stage; the bar sits on the page. */
+    .bp:not(:fullscreen) {
+      background: transparent;
+    }
+
+    /* Keep the label's leading edge and the 88px hit area. Only reserve the
+       compact chevron inset used by the device picker above. */
+    @media (forced-colors: none) {
+      .desktop-toolbar select.desktop-sizing {
+        padding-inline-end: 28px;
+      }
+    }
+
+    /* Wrapped rows start at one edge and Disconnect closes the bar on the right. */
+    .desktop-toolbar__spacer {
+      display: none;
+    }
+    .desktop-toolbar--connection > :last-child {
+      margin-inline-start: auto;
+    }
+    /* Without app launchers the spacer breaks view controls from window controls, and its
+       empty line takes two row gaps. Fullscreen's tooltip wrapper has no box of its own. */
+    .desktop-toolbar.desktop-toolbar--connection:not(:has(> .desktop-apps)) {
+      row-gap: 4px;
+
+      & > .desktop-toolbar__spacer {
+        display: block;
+        flex: 0 0 100%;
+        order: 1;
+      }
+
+      & > :nth-last-child(-n + 4),
+      & .desktop-fullscreen-button {
+        order: 2;
+      }
+    }
+  }
+
+  .systems-toolbar > .systems-mobile-picker {
+    padding-inline-end: 28px;
+    text-overflow: ellipsis;
+  }
+}
+
+/* Touch has no hover to reveal refresh; focus alone would hide it in the phone drawer. */
+@media (hover: none) {
+  .systems-filter__refresh {
+    opacity: 1;
+  }
+  .systems-filter__refresh:disabled {
+    opacity: 0.45;
+  }
+}
+
+.systems-volume-summary {
+  color: var(--muted);
+  font-size: 11px;
+
+  & ul {
+    padding: 0;
+    margin: 0;
+    list-style: none;
+  }
+
+  & li {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    height: 20px;
+    line-height: 20px;
+  }
+
+  & li > span:last-child {
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+  }
+}
+.systems-summary-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  line-height: 20px;
+  text-decoration: underline;
 }

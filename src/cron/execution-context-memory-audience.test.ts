@@ -1,10 +1,19 @@
 import { randomUUID } from "node:crypto";
-import { beforeEach, expect, it, vi } from "vitest";
-import type { MemoryAudience, MemoryProviderHandle } from "../plugins/memory-provider-types.js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { MemoryProviderHandle } from "../plugins/memory-provider-runtime-types.js";
+import type { MemoryAudience } from "../plugins/memory-provider-types.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
+import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { cronTestJob } from "./service.fixture-builders.test-support.js";
 import type { CronStoredJob } from "./types.js";
 
-// The fake session owner stands in for SQLite rows and generation leases on both
-// sides: cron admission's parent read and the memory resolver's lineage reads.
 // mock-isolation: the fake session owner replaces SQLite generation facts.
 vi.mock("../config/sessions/session-delivery-generation.js", async () => {
   const { fakeSessionGenerationModule } =
@@ -23,19 +32,6 @@ vi.mock("../config/sessions/session-entry-read-runtime.js", async (importOrigina
 });
 // mock-isolation: a native provider is loaded without activating a real plugin.
 vi.mock("../plugins/memory-state.js", () => ({ resolveLoadedMemoryProviderKind: () => "native" }));
-// The requester's profile access is the owner check this occurrence runs.
-const profiles = vi.hoisted(() => ({ revoked: new Set<string>() }));
-vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../state/user-profile-list.js")>()),
-  captureResidentUserProfileAccess: (profileId: string) => ({
-    assertCurrent: () => {
-      if (profiles.revoked.has(profileId)) {
-        throw new Error("profile revoked");
-      }
-    },
-  }),
-}));
-
 const { fakeSessionOwner } = await import("../plugins/memory-audience.test-support.js");
 const { bindMemoryProvider } = await import("../plugins/memory-provider-adapter.js");
 const { resolveEmbeddedAttemptMemoryAudience } =
@@ -47,29 +43,40 @@ const { prepareCronRunAdmission } = await import("./run-admission.js");
 const PARENT_KEY = "agent:main:dashboard:parent";
 const RUN_KEY = "agent:main:cron:job-1:run:s1";
 const STORE_PATH = "/tmp/openclaw-scheduled-memory/main.sqlite";
-const OWNER_PROFILE = "owner-profile";
+let OWNER_PROFILE: string;
+let releaseProfiles: (() => void) | undefined;
+const CFG: OpenClawConfig = {
+  gateway: {
+    roles: {
+      default: "member",
+      definitions: {
+        member: { agents: "*", sessions: { others: "view" }, scopes: ["operator.cron"] },
+        admin: { agents: "*", sessions: { others: "write" }, scopes: ["operator.admin"] },
+      },
+    },
+  },
+};
 const PARENT_SESSION = randomUUID();
 const RUN_SESSION = randomUUID();
 
-beforeEach(() => {
+beforeEach(async () => {
   fakeSessionOwner.reset();
-  profiles.revoked.clear();
+  clearRuntimeConfigSnapshot();
+  setRuntimeConfigSnapshot(CFG);
+  OWNER_PROFILE = ensureProfileForEmail("memory-requester@example.test").id;
+  setUserProfileRole(OWNER_PROFILE, "admin");
+  releaseProfiles = (await prepareUserProfileCatalog()).release;
+});
+afterEach(() => {
+  releaseProfiles?.();
+  releaseProfiles = undefined;
 });
 
 function storedJob(overrides: Partial<CronStoredJob> = {}): CronStoredJob {
   return {
-    id: "job-1",
+    ...cronTestJob({ id: "job-1", name: "Knowledge ingest", wakeMode: "now" }),
     agentId: "main",
-    name: "Knowledge ingest",
-    enabled: true,
-    createdAtMs: 0,
-    updatedAtMs: 0,
-    schedule: { kind: "every", everyMs: 60_000 },
-    sessionTarget: "isolated",
-    wakeMode: "now",
-    payload: { kind: "agentTurn", message: "ingest" },
     delivery: { mode: "none" },
-    state: {},
     owner: { agentId: "main", sessionKey: PARENT_KEY, accountId: "default" },
     sourceConversation: {
       sessionKey: PARENT_KEY,
@@ -78,7 +85,7 @@ function storedJob(overrides: Partial<CronStoredJob> = {}): CronStoredJob {
     },
     createdActor: { type: "human", source: "profile", id: OWNER_PROFILE },
     ...overrides,
-  } as CronStoredJob;
+  };
 }
 
 function provider(): MemoryProviderHandle & { health: ReturnType<typeof vi.fn> } {
@@ -99,46 +106,48 @@ function bindToRun(raw: MemoryProviderHandle, audience: MemoryAudience) {
   });
 }
 
-/**
- * Admits one occurrence of `job` as cron does, then resolves the run's memory
- * audience on the embedded and CLI runtimes from the same admitted run.
- */
-async function runOccurrence(job: CronStoredJob) {
+// Resolve both runtimes from the same admitted occurrence. Admission and the run each read
+// `config` when they start, as the Gateway reads its published config for each.
+async function runOccurrence(
+  job: CronStoredJob,
+  beforeRun?: () => void,
+  config: () => OpenClawConfig = () => CFG,
+) {
+  const identity = { agentId: "main", sessionKey: RUN_KEY };
   const runRow = { sessionId: RUN_SESSION, updatedAt: 1 };
   fakeSessionOwner.rows.set(RUN_KEY, runRow);
   const occurrence = await admitScheduledOccurrence({
-    cfg: {},
-    job,
+    cfg: config(),
     agentId: "main",
+    job,
     trigger: "cron",
   });
+  // Between admission and the run, as while a fired condition waits for a run slot.
+  beforeRun?.();
+  const owner = { cfg: config(), agentId: "main" };
   const admission = prepareCronRunAdmission({
-    cfg: {},
-    agentId: "main",
+    ...owner,
     runId: "run-1",
     sessionKey: RUN_KEY,
     jobId: job.id,
     deliveryAttemptFence: null,
-    scheduledExecution: occurrence.mint({
-      cfg: {},
-      agentId: "main",
+    scheduledExecution: await occurrence.mint({
+      ...owner,
       runId: "run-1",
       runSessionKey: RUN_KEY,
-      operatorAuthorityRestored: false,
     }),
   });
   const admitted = await admission.preparedRunAdmission.admit("embedded");
   const run = { config: {}, senderIsOwner: undefined, admittedRunContext: admitted };
   const embedded = await resolveEmbeddedAttemptMemoryAudience({
     run,
-    agentId: "main",
-    sessionKey: RUN_KEY,
+    ...identity,
     sessionId: runRow.sessionId,
     admission: { entry: runRow, storePath: STORE_PATH },
   });
   const cli = await resolveCliMcpMemoryAudience(
     { ...run, sessionId: runRow.sessionId, sessionEntry: runRow, storePath: STORE_PATH },
-    { agentId: "main", sessionKey: RUN_KEY },
+    identity,
   );
   return {
     audiences: [embedded.memoryAudience, cli.memoryAudience],
@@ -162,26 +171,37 @@ function setParent(chatType: "direct" | "group") {
   return parent;
 }
 
-it("gives both runtimes owner-private memory for an owner's direct-chat child and reaches the provider", async () => {
+it("gives a v2026.10.6 operator-linked trusted job owner-private memory", async () => {
+  // An operator's `cron.add --session-key` on v2026.10.6 stored a trusted policy and
+  // no requester; the job keeps operator authority (resolved decision 2, refined).
   setParent("direct");
-  const run = await runOccurrence(storedJob());
+  const run = await runOccurrence(
+    storedJob({
+      owner: undefined,
+      createdActor: undefined,
+      scheduledToolPolicy: { version: 1, mode: "trusted" },
+    }),
+  );
   expect(run.audiences).toEqual([
     { kind: "owner-private", agentId: "main" },
     { kind: "owner-private", agentId: "main" },
   ]);
-  const raw = provider();
-  await expect(bindToRun(raw, run.audiences[0]!).health()).resolves.toMatchObject({
-    status: "ready",
-  });
-  expect(raw.health).toHaveBeenCalledOnce();
   run.settle();
-  expect(fakeSessionOwner.activeLeases).toBe(0);
 });
 
-it("gives a non-owner requester only the conversation's memory", async () => {
+it("gives an agent-created job without a recorded requester only the conversation's memory", async () => {
   setParent("direct");
-  profiles.revoked.add(OWNER_PROFILE);
-  const run = await runOccurrence(storedJob());
+  const run = await runOccurrence(
+    storedJob({
+      createdActor: undefined,
+      scheduledToolPolicy: {
+        version: 1,
+        mode: "account",
+        ownerSessionKey: PARENT_KEY,
+        ownerAccountId: "default",
+      },
+    }),
+  );
   for (const audience of run.audiences) {
     expect(audience).toMatchObject({ kind: "conversation", sessionKey: PARENT_KEY });
   }
@@ -217,22 +237,164 @@ it("refuses provider I/O on both runtimes once the parent resets mid-run", async
 it("drops owner-private memory on the next run after the requester loses owner status", async () => {
   setParent("direct");
   const first = await runOccurrence(storedJob());
-  expect(first.audiences[0]).toEqual({ kind: "owner-private", agentId: "main" });
+  const raw = provider();
+  expect(first.audiences).toEqual([
+    { kind: "owner-private", agentId: "main" },
+    { kind: "owner-private", agentId: "main" },
+  ]);
+  await expect(bindToRun(raw, first.audiences[0]!).health()).resolves.toMatchObject({
+    status: "ready",
+  });
+  expect(raw.health).toHaveBeenCalledOnce();
   first.settle();
-  profiles.revoked.add(OWNER_PROFILE);
+  expect(fakeSessionOwner.activeLeases).toBe(0);
+  setUserProfileRole(OWNER_PROFILE, "member");
   const next = await runOccurrence(storedJob());
-  expect(next.audiences[0]).toMatchObject({ kind: "conversation", sessionKey: PARENT_KEY });
+  for (const audience of next.audiences) {
+    expect(audience).toMatchObject({ kind: "conversation", sessionKey: PARENT_KEY });
+  }
   next.settle();
 });
 
-it.each([
-  ["a job that stores only a parent session key", { sourceConversation: undefined }],
-  ["a job with no recorded requester", { createdActor: undefined }],
-])("keeps %s off the parent's private memory", async (_label, overrides) => {
+it("drops owner-private memory when the requester loses owner status while the run waits", async () => {
   setParent("direct");
-  const run = await runOccurrence(storedJob(overrides));
+  const run = await runOccurrence(storedJob(), () => setUserProfileRole(OWNER_PROFILE, "member"));
+  // Both the embedded and the CLI runtime resolve only the conversation's memory.
+  expect(run.audiences).toEqual([
+    expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
+    expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
+  ]);
+  run.settle();
+});
+
+it("drops owner-private memory when a published config removes the channel requester from the owners while the run waits", async () => {
+  setParent("direct");
+  const sender = "100000000000000001";
+  const owners = (owner: string) => ({ commands: { ownerAllowFrom: [`discord:${owner}`] } });
+  setRuntimeConfigSnapshot(owners(sender));
+  const run = await runOccurrence(
+    storedJob({
+      createdActor: undefined,
+      toolsAllowProvenance: {
+        version: 1,
+        source: "authenticated-requester",
+        channelRequester: {
+          version: 1,
+          channel: "discord",
+          accountId: "default",
+          senderId: sender,
+        },
+      },
+    }),
+    () => setRuntimeConfigSnapshot(owners("100000000000000002")),
+    () => getRuntimeConfigSnapshot() ?? {},
+  );
+  // Both the embedded and the CLI runtime resolve only the conversation's memory.
+  expect(run.audiences).toEqual([
+    expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
+    expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
+  ]);
+  run.settle();
+});
+
+it("keeps a bound job with no recorded requester off the parent's private memory", async () => {
+  setParent("direct");
+  const run = await runOccurrence(storedJob({ createdActor: undefined }));
   for (const audience of run.audiences) {
     expect(audience).not.toEqual({ kind: "owner-private", agentId: "main" });
   }
+  run.settle();
+});
+
+// Older jobs name their conversation only by key and record no requester.
+const keyOnly = (overrides: Partial<CronStoredJob> = {}) =>
+  storedJob({ sourceConversation: undefined, createdActor: undefined, ...overrides });
+
+it("gives a key-only job created in the owner's direct chat owner-private memory", async () => {
+  setParent("direct");
+  const run = await runOccurrence(keyOnly());
+  expect(run.audiences).toEqual([
+    { kind: "owner-private", agentId: "main" },
+    { kind: "owner-private", agentId: "main" },
+  ]);
+  run.settle();
+});
+
+it("gives a key-only job created in a group only that group's memory", async () => {
+  setParent("group");
+  const run = await runOccurrence(keyOnly());
+  for (const audience of run.audiences) {
+    expect(audience).toEqual(
+      expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
+    );
+  }
+  run.settle();
+});
+
+it("checks a key-only job's recorded requester before owner-private memory", async () => {
+  setParent("direct");
+  setUserProfileRole(OWNER_PROFILE, "member");
+  const run = await runOccurrence(
+    keyOnly({ createdActor: { type: "human", source: "profile", id: OWNER_PROFILE } }),
+  );
+  for (const audience of run.audiences) {
+    expect(audience).toEqual(
+      expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
+    );
+  }
+  run.settle();
+});
+
+it("runs a key-only job without memory when its conversation is gone", async () => {
+  const run = await runOccurrence(keyOnly());
+  expect(run.audiences).toEqual([undefined, undefined]);
+  run.settle();
+});
+
+// Jobs created before `owner` existed record their conversation only as top-level `sessionKey`.
+const legacyKey = (overrides: Partial<CronStoredJob> = {}) =>
+  storedJob({
+    owner: undefined,
+    sourceConversation: undefined,
+    createdActor: undefined,
+    sessionKey: PARENT_KEY,
+    sessionTarget: "isolated",
+    toolsAllowProvenance: {
+      version: 1,
+      source: "final-executable-surface",
+      callerOrigin: { kind: "unknown" },
+    },
+    ...overrides,
+  });
+
+it("gives a legacy session-key job created in the owner's direct chat owner-private memory", async () => {
+  setParent("direct");
+  const run = await runOccurrence(legacyKey());
+  expect(run.audiences).toEqual([
+    { kind: "owner-private", agentId: "main" },
+    { kind: "owner-private", agentId: "main" },
+  ]);
+  run.settle();
+});
+
+it("gives a legacy session-key job created in a group only that group's memory", async () => {
+  setParent("group");
+  const run = await runOccurrence(legacyKey());
+  for (const audience of run.audiences) {
+    expect(audience).toEqual(
+      expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
+    );
+  }
+  run.settle();
+});
+
+it.each<[string, Partial<CronStoredJob>]>([
+  ["has a trusted policy", { scheduledToolPolicy: { version: 1, mode: "trusted" } }],
+  ["runs in the main session", { sessionTarget: "main" }],
+  ["runs inside its session", { sessionTarget: `session:${PARENT_KEY}` }],
+])("keeps a legacy session-key job's memory unchanged when it %s", async (_label, overrides) => {
+  setParent("direct");
+  const run = await runOccurrence(legacyKey(overrides));
+  expect(run.audiences).toEqual([undefined, undefined]);
   run.settle();
 });

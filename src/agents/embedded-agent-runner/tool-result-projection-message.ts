@@ -25,22 +25,28 @@ function mergeProjectedToolResultMessage(
   const projectedText = projectedContent.flatMap((block) =>
     isRecord(block) && block.type === "text" && typeof block.text === "string" ? [block.text] : [],
   );
-  const currentText = getToolResultTextBlocks(message);
-  if (sourceHash && hashToolResultText(currentText) !== sourceHash) {
+  if (sourceHash && hashToolResultText(message) !== sourceHash) {
     return message;
   }
   if (cacheTtl) {
     return { ...message, content: projectedContent };
   }
-  if (currentText.length !== projectedText.length) {
+  const sourceTextCount = getToolResultTextBlocks(message).length;
+  if (
+    projectedText.length > sourceTextCount ||
+    (!sourceHash && projectedText.length !== sourceTextCount)
+  ) {
     return message;
   }
   let textIndex = 0;
-  const mergedContent = currentContent.map((block) => {
+  // Ordinary truncation can persist a shorter text prefix, ending in its
+  // notice. Canonical non-text blocks are never stored in the checkpoint.
+  const mergedContent = currentContent.flatMap((block) => {
     if (!isRecord(block) || block.type !== "text") {
-      return block;
+      return [block];
     }
-    return Object.assign({}, block, { text: projectedText[textIndex++] });
+    const text = projectedText[textIndex++];
+    return text === undefined ? [] : [Object.assign({}, block, { text })];
   });
   return { ...message, content: mergedContent };
 }

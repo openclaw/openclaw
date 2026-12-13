@@ -1,6 +1,7 @@
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { once } from "node:events";
 import { Agent, createServer, request, type IncomingHttpHeaders } from "node:http";
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   type ClientOptions,
   WebSocket,
@@ -8,10 +9,13 @@ import {
 } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
+import { withCacheRoute } from "./inference-cache-route.js";
 import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
+import { isTerminalResponse } from "./inference-dispatch.js";
 import { createCodexInferenceProxy, type CodexInferenceProxy } from "./inference-proxy.js";
 import { createCodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import { createCodexTestBindingStore } from "./session-binding.test-helpers.js";
+import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 const transport = vi.hoisted(() => {
   const wsAgents: unknown[] = [];
@@ -21,6 +25,7 @@ const transport = vi.hoisted(() => {
     resolve: vi.fn(),
     upstream: "",
     dials: [] as string[],
+    wsHeaders: [] as unknown[],
     wsAgents,
   };
 });
@@ -45,6 +50,7 @@ vi.mock("openclaw/plugin-sdk/websocket-runtime", async (original) => {
         if (value.startsWith("wss:")) {
           transport.dials.push(value);
           transport.wsAgents.push(options?.agent);
+          transport.wsHeaders.push(options?.headers);
           super(transport.upstream, options);
         } else {
           super(url, options);
@@ -64,6 +70,7 @@ beforeEach(() => {
     lookup: undefined,
   });
   transport.wsAgents.length = 0;
+  transport.wsHeaders.length = 0;
   transport.dials = [];
 });
 afterEach(async () => {
@@ -180,6 +187,79 @@ async function fixture(
   return { proxy, controller, registration, body };
 }
 
+const providerDnsCases = [
+  { address: "198.18.0.42", family: 4, allowed: true },
+  { address: "fc00::42", family: 6, allowed: true },
+  { address: "127.0.0.1", family: 4, allowed: false },
+  { address: "10.0.0.5", family: 4, allowed: false },
+  { address: "169.254.169.254", family: 4, allowed: false },
+  { address: "fd00:ec2::254", family: 6, allowed: false },
+] as const;
+
+it.each(providerDnsCases)(
+  "routes HTTP provider DNS $address with allowed=$allowed",
+  async ({ address, family, allowed }) => {
+    const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/ssrf-runtime")>(
+      "openclaw/plugin-sdk/ssrf-runtime",
+    );
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      await new Response(init?.body).arrayBuffer();
+      return new Response("synthetic provider response");
+    });
+    const lookupFn = async () => [{ address, family }];
+    transport.fetch.mockImplementation(
+      async (params: Parameters<typeof actual.fetchWithSsrFGuard>[0]) => {
+        const guarded = await actual.fetchWithSsrFGuard({
+          ...params,
+          lookupFn,
+          dispatcherPolicy: { mode: "direct" },
+          fetchImpl,
+        });
+        await expect(
+          actual.resolvePinnedHostnameWithPolicy("other.example.com", {
+            lookupFn,
+            policy: params.policy,
+          }),
+        ).rejects.toThrow("Blocked hostname (not in allowlist)");
+        return guarded;
+      },
+    );
+    const { proxy, body } = await fixture();
+    const result = await post(proxy.baseUrl + "/responses", body);
+    expect(result.status).toBe(allowed ? 200 : 502);
+    expect(await result.text()).toBe(
+      allowed
+        ? "synthetic provider response"
+        : "Codex parent-local inference transport failed; retry on a fresh connection.",
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  },
+);
+
+it("reports bounded stage and cause without exposing private upstream errors", async () => {
+  const debug = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => {});
+  try {
+    const { proxy, body } = await fixture();
+    transport.fetch.mockRejectedValue(
+      new Error(`Bearer synthetic-secret at ${proxy.baseUrl}`, { cause: { code: "ECONNRESET" } }),
+    );
+    const result = await post(proxy.baseUrl + "/responses", body);
+    expect(result.status).toBe(502);
+    expect(await result.text()).toBe(
+      "Codex parent-local inference transport failed; retry on a fresh connection.",
+    );
+    expect(debug).toHaveBeenCalledWith("codex inference HTTP relay failed", {
+      stage: "upstream",
+      reason: "ECONNRESET",
+      responseStarted: false,
+    });
+    expect(JSON.stringify(debug.mock.calls)).not.toContain("synthetic-secret");
+    expect(JSON.stringify(debug.mock.calls)).not.toContain(proxy.baseUrl);
+  } finally {
+    debug.mockRestore();
+  }
+});
+
 it.each(["HTTP", "WebSocket"] as const)(
   "admits a fresh %s assignment after its listener's startup binding lease closes",
   async (kind) => {
@@ -276,6 +356,129 @@ it.each(["HTTP", "WebSocket"] as const)(
   },
 );
 
+it("routes a thread URL's cache key per account from the startup prewarm handshake", async () => {
+  const final = '{"type":"response.completed","response":{"id":"synthetic"}}';
+  transport.fetch.mockImplementation(async () => ({
+    response: new Response(final),
+    release: async () => {},
+  }));
+  const forwarded = await upstreamFixture(final);
+  const proxy = await createCodexInferenceProxy({
+    upstream: new URL("https://chatgpt.com/backend-api/codex"),
+    preserveCodexBackendRoutes: true,
+    assertCurrent: () => {},
+  });
+  proxies.push(proxy);
+  const controller = new AbortController();
+  const cron = withCacheRoute(proxy.baseUrl, "openclaw-cron-job");
+  // Codex gates its ChatGPT backend features on this suffix; the cache route never displaces it.
+  expect(cron.endsWith("/backend-api/codex")).toBe(true);
+  const turn = async (threadId: string) => ({
+    model: "synthetic",
+    input: [],
+    client_metadata: {
+      "x-codex-turn-metadata": JSON.stringify({
+        thread_id: threadId,
+        request_kind: "turn",
+        [CODEX_INFERENCE_GENERATION_KEY]: (
+          await proxy.context.register({
+            threadId,
+            text: "",
+            signal: controller.signal,
+            assertCurrent: () => {},
+          })
+        ).generation,
+      }),
+    },
+  });
+  const nativeHeaders = (threadId: string, account: string) => ({
+    "session-id": threadId,
+    "thread-id": threadId,
+    ...(account ? { "chatgpt-account-id": account } : {}),
+  });
+  // Native startup prewarm dials before the run registers anything; its socket carries the turn.
+  const socket = new WebSocket(cron.replace("http:", "ws:") + "/responses", {
+    headers: nativeHeaders("cron-run-1", "account-a"),
+  });
+  cleanups.push(() => socket.terminate());
+  await once(socket, "open");
+  const first = (transport.wsHeaders[0] as Record<string, string>)["session-id"];
+  expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  expect(transport.dials[0]).toMatch(/^wss:\/\/chatgpt\.com\/backend-api\/codex\/responses$/);
+  const answered = once(socket, "message");
+  socket.send(JSON.stringify({ ...(await turn("cron-run-1")), type: "response.create" }));
+  expect(String((await answered)[0])).toBe(final);
+  expect([transport.dials.length, forwarded.length]).toEqual([1, 1]);
+
+  const routedHttp = async (baseUrl: string, threadId: string, account = "account-a") => {
+    const headers = { "content-type": "application/json", ...nativeHeaders(threadId, account) };
+    const result = await post(baseUrl + "/responses", await turn(threadId), headers);
+    expect(result.status).toBe(200);
+    return transport.fetch.mock.lastCall?.[0].init.headers["session-id"];
+  };
+  // The next run of the same job lands on the first run's cache route.
+  expect(await routedHttp(cron, "cron-run-2")).toBe(first);
+  // Another account, or another agent's key, never shares it; keyless and unscoped stay native.
+  expect(await routedHttp(cron, "cron-run-2", "account-b")).not.toBe(first);
+  const otherAgent = withCacheRoute(proxy.baseUrl, "openclaw-cron-job-agent-b");
+  expect(await routedHttp(otherAgent, "cron-run-3")).not.toBe(first);
+  expect(await routedHttp(proxy.baseUrl, "chat")).toBe("chat");
+  expect(await routedHttp(cron, "cron-run-2", "")).toBe("cron-run-2");
+  expect(transport.fetch.mock.lastCall?.[0].url).toMatch(
+    /^https:\/\/chatgpt\.com\/backend-api\/codex\/responses$/,
+  );
+  controller.abort();
+});
+
+it("keeps an upstream path that itself starts with a cache-shaped segment", async () => {
+  transport.fetch.mockImplementation(async () => ({
+    response: new Response("{}"),
+    release: async () => {},
+  }));
+  const own = `/c-${"0".repeat(32)}`;
+  const proxy = await createCodexInferenceProxy({
+    upstream: new URL(`https://api.openai.com${own}`),
+    assertCurrent: () => {},
+  });
+  proxies.push(proxy);
+  const controller = new AbortController();
+  const send = async (baseUrl: string, threadId: string) => {
+    const { generation } = await proxy.context.register({
+      threadId,
+      text: "",
+      signal: controller.signal,
+      assertCurrent: () => {},
+    });
+    const metadata = { thread_id: threadId, request_kind: "turn" };
+    const body = {
+      model: "synthetic",
+      input: [],
+      client_metadata: {
+        "x-codex-turn-metadata": JSON.stringify({
+          ...metadata,
+          [CODEX_INFERENCE_GENERATION_KEY]: generation,
+        }),
+      },
+    };
+    const headers = {
+      "content-type": "application/json",
+      "session-id": threadId,
+      "chatgpt-account-id": "account-a",
+    };
+    expect((await post(baseUrl + "/responses", body, headers)).status).toBe(200);
+    const sent = transport.fetch.mock.lastCall?.[0];
+    return [sent?.url, sent?.init.headers["session-id"]];
+  };
+  expect(await send(proxy.baseUrl, "plain")).toEqual([
+    `https://api.openai.com${own}/responses`,
+    "plain",
+  ]);
+  const [url, routed] = await send(withCacheRoute(proxy.baseUrl, "job"), "keyed");
+  expect(url).toBe(`https://api.openai.com${own}/responses`);
+  expect(routed).not.toBe("keyed");
+  controller.abort();
+});
+
 describe("private inference HTTP relay", () => {
   it("resolves host OAuth only for admitted Responses requests and refreshes once after 401", async () => {
     const resolve = vi.fn(async (forceRefresh: boolean) => ({
@@ -301,6 +504,12 @@ describe("private inference HTTP relay", () => {
     for (const path of ["/models", "/responses/compact", "/responses?other=1"]) {
       expect((await post(proxy.baseUrl + path, body)).status).toBe(502);
     }
+    const catalog = await fetch(
+      `${proxy.baseUrl}/models?client_version=${CODEX_APP_SERVER_VERSION}`,
+    );
+    expect(catalog.status).toBe(502);
+    await catalog.text();
+    expect(transport.fetch).not.toHaveBeenCalled();
     expect(resolve).not.toHaveBeenCalled();
     const result = await post(proxy.baseUrl + "/responses", body, {
       authorization: "Bearer local-placeholder",
@@ -411,6 +620,43 @@ describe("private inference HTTP relay", () => {
 });
 
 describe("private inference WebSocket relay", () => {
+  it("does not decode ordinary deltas while preserving terminal JSON semantics", () => {
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      for (const type of ["response.output_text.delta", "response.function_call_arguments.delta"]) {
+        const frame = Buffer.from(JSON.stringify({ type, delta: "synthetic 🦞" }));
+        const decode = vi.spyOn(frame, "toString");
+        expect(isTerminalResponse(frame)).toBe(false);
+        expect(decode).not.toHaveBeenCalled();
+      }
+      expect(parse).not.toHaveBeenCalled();
+      for (const [wire, terminal] of [
+        ['{"type":"response.completed","response":{"id":"synthetic"}}', true],
+        ['{"type":"response.failed"}', true],
+        ['{"type":"response.incomplete"}', true],
+        [
+          `{"metadata":"${"response.function_call_arguments.delta ".repeat(128)}","type":"response.incomplete"}`,
+          true,
+        ],
+        ['{"type":"response.completed"}', false],
+        ['{"type":"response.completed","response":{"id":1}}', false],
+        ['{"type":"response.failed"', false],
+        ['{"type":"response.failed","type":"response.output_text.delta"}', false],
+        ['{"nested":{"type":"response.failed"}}', false],
+        ['{"type":"delta","delta":"response.failed"}', false],
+        ['{"type":"response.completed.extra","response":{"id":"synthetic"}}', false],
+        ['{"type":"response.f"}', false],
+        ['{"type":"response.', false],
+        ['{"ty\\u0070e":"response.fa\\u0069led"}', true],
+        ['{"type":"response.completed","response":{"id":"\\u0061"}}', true],
+      ] as const) {
+        expect(isTerminalResponse(Buffer.from(wire)), wire).toBe(terminal);
+      }
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it("rejects WebSocket OAuth without resolving a bearer or dialing upstream", async () => {
     const resolve = vi.fn();
     const { proxy } = await fixture(true, undefined, { resolve });
@@ -421,28 +667,55 @@ describe("private inference WebSocket relay", () => {
     expect(transport.resolve).not.toHaveBeenCalled();
     expect(transport.dials).toEqual([]);
   });
-  it("rejects private destination DNS on a direct WebSocket route", async () => {
-    const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/ssrf-runtime")>(
-      "openclaw/plugin-sdk/ssrf-runtime",
-    );
-    transport.resolve.mockImplementation((hostname: string, options: { signal?: AbortSignal }) =>
-      actual.resolvePinnedHostnameWithPolicy(hostname, {
-        ...options,
-        lookupFn: async () => [{ address: "127.0.0.1", family: 4 }],
-      }),
-    );
-    const { proxy } = await fixture();
-    const socket = connect(proxy);
-    socket.on("error", () => {});
-    const { response, text } = await rejectedResponse(socket);
-    expect(response.statusCode).toBe(502);
-    expect(text).toBe(
-      "Codex parent-local inference transport failed; retry on a fresh connection.",
-    );
-    expect(transport.resolve).toHaveBeenCalledOnce();
-    expect(transport.proxyAgent).toHaveBeenCalledOnce();
-    expect(transport.dials).toEqual([]);
-  });
+  it.each(providerDnsCases)(
+    "routes direct WebSocket provider DNS $address with allowed=$allowed",
+    async ({ address, family, allowed }) => {
+      const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/ssrf-runtime")>(
+        "openclaw/plugin-sdk/ssrf-runtime",
+      );
+      const lookupFn = async () => [{ address, family }];
+      transport.resolve.mockImplementation(
+        async (
+          hostname: string,
+          options: Parameters<typeof actual.resolvePinnedHostnameWithPolicy>[1],
+        ) => {
+          const pinned = await actual.resolvePinnedHostnameWithPolicy(hostname, {
+            ...options,
+            lookupFn,
+          });
+          await expect(
+            actual.resolvePinnedHostnameWithPolicy("other.example.com", {
+              lookupFn,
+              policy: options?.policy,
+            }),
+          ).rejects.toThrow("Blocked hostname (not in allowlist)");
+          return pinned;
+        },
+      );
+      const final = '{"type":"response.completed","response":{"id":"synthetic-response"}}';
+      const received = allowed ? await upstreamFixture(final) : [];
+      const { proxy, body } = await fixture();
+      const socket = connect(proxy);
+      if (allowed) {
+        await once(socket, "open");
+        const response = once(socket, "message");
+        socket.send(JSON.stringify({ ...body, type: "response.create" }));
+        expect((await response)[0].toString()).toBe(final);
+        expect(received).toHaveLength(1);
+        expect(transport.dials).toEqual(["wss://api.openai.com/v1/responses"]);
+        return;
+      }
+      socket.on("error", () => {});
+      const { response, text } = await rejectedResponse(socket);
+      expect(response.statusCode).toBe(502);
+      expect(text).toBe(
+        "Codex parent-local inference transport failed; retry on a fresh connection.",
+      );
+      expect(transport.resolve).toHaveBeenCalledOnce();
+      expect(transport.proxyAgent).toHaveBeenCalledOnce();
+      expect(transport.dials).toEqual([]);
+    },
+  );
 
   it("rejects blocked hostnames before proxy or DNS work", async () => {
     const agent = proxyAgent();
@@ -508,8 +781,15 @@ describe("private inference WebSocket relay", () => {
           null,
           2,
         );
-        socket.send(wire);
-        expect((await response)[0].toString()).toBe(final);
+        const compose = vi.spyOn(AbortSignal, "any");
+        try {
+          socket.send(wire);
+          expect((await response)[0].toString()).toBe(final);
+          // Dispatch composes cancellation once; forwarding reuses the admitted signal.
+          expect(compose).toHaveBeenCalledTimes(1);
+        } finally {
+          compose.mockRestore();
+        }
       }
       const expected = {
         ...body,

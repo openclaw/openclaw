@@ -3,12 +3,16 @@ import { describe, expect, it } from "vitest";
 import { resolveOwnerPromptNumbers } from "../agents/owner-display.js";
 import { buildAgentSystemPrompt } from "../agents/system-prompt.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { decideTurnGrant } from "../gateway/operator-admission.js";
 import {
   isResetAuthorizedForContext,
   resolveCommandAuthorization as authorize,
 } from "./command-auth.js";
+import { bindCommandOwnerAuthority } from "./command-owner-authority.js";
+import { buildCommandContextForTest } from "./reply/commands-context.test-support.js";
 import type { MsgContext } from "./templating.js";
 import { installDiscordRegistryHooks } from "./test-helpers/command-auth-registry-fixture.js";
+import { nativeGroupContext } from "./test-helpers/command-context-fixtures.js";
 
 installDiscordRegistryHooks();
 
@@ -23,14 +27,11 @@ const sender = (id: string, extra: Partial<MsgContext> = {}): MsgContext => ({
   SenderId: id,
   ...extra,
 });
-const telegramGroup: MsgContext = {
-  Provider: "telegram",
-  Surface: "telegram",
-  ChatType: "group",
-  From: "telegram:group:-100123",
-  SenderId: "200482621",
-  CommandSource: "native",
-};
+const telegramGroup: MsgContext = nativeGroupContext(
+  "telegram",
+  "telegram:group:-100123",
+  "200482621",
+);
 const nonOwner = { senderIsOwner: false, isAuthorizedSender: true };
 
 describe("senderIsOwner only reflects explicit owner authorization", () => {
@@ -76,6 +77,24 @@ describe("senderIsOwner only reflects explicit owner authorization", () => {
       { senderIsOwner: false, isAuthorizedSender: false },
     ],
     ["owner match", discordConfig(["456"]), sender("456"), { senderIsOwner: true }],
+    [
+      "account-qualified owner match",
+      discordConfig(["account:discord:primary:456"]),
+      sender("456", { AccountId: "PRIMARY" }),
+      { senderIsOwner: true },
+    ],
+    [
+      "account-qualified owner excludes another account",
+      discordConfig(["account:discord:primary:456"]),
+      sender("456", { AccountId: "secondary" }),
+      { senderIsOwner: false },
+    ],
+    [
+      "global owner still spans accounts",
+      discordConfig(["discord:456"]),
+      sender("456", { AccountId: "secondary" }),
+      { senderIsOwner: true },
+    ],
     [
       "wildcard is not ownership",
       discordConfig(["*"]),
@@ -132,5 +151,70 @@ describe("senderIsOwner only reflects explicit owner authorization", () => {
     const revoked = resolve();
     expect(revoked.ownerList).toHaveLength(ownerIds.length - 1);
     expect(revoked).toMatchObject({ senderIsOwner: false, isAuthorizedSender: false });
+  });
+});
+
+// Same principal, same owner answer on every channel: admission's owner principal decides.
+describe("command owner comes from admission", () => {
+  const imessageOwner = "+15551234567";
+  const cfg: OpenClawConfig = {
+    commands: {
+      ownerAllowFrom: [
+        `imessage:${imessageOwner}`,
+        "discord:456",
+        "telegram:200482621",
+        "configured-owner",
+      ],
+    },
+  };
+  const imessage = (senderId: string): MsgContext => ({
+    Provider: "imessage",
+    Surface: "imessage",
+    From: `imessage:${senderId}`,
+    SenderId: senderId,
+    ChatType: "direct",
+  });
+  // Host ingress binds the owner it admitted for an asserted iMessage sender.
+  const admittedAtIngress = (ctx: MsgContext) => {
+    bindCommandOwnerAuthority(ctx, { isCurrent: () => true });
+    return ctx;
+  };
+
+  it.each<[string, MsgContext, boolean]>([
+    ["asserted owner", admittedAtIngress(imessage(imessageOwner)), true],
+    ["asserted owner, pre-turn (no ingress binding)", imessage(imessageOwner), true],
+    ["asserted non-owner", imessage("+19995550000"), false],
+    ["verified owner", sender("456"), true],
+    ["pre-turn native sender", { ...telegramGroup, ChatType: "direct" }, true],
+    [
+      "Control UI listed id without admin",
+      { Provider: "webchat", Surface: "webchat", SenderId: "configured-owner" },
+      true,
+    ],
+    [
+      "Control UI owner grant",
+      { Provider: "webchat", Surface: "webchat", TurnGrant: decideTurnGrant(["operator.admin"]) },
+      true,
+    ],
+  ])("%s", (_name, ctx, owner) => {
+    expect(authorize({ ctx, cfg, commandAuthorized: true })).toMatchObject({
+      senderIsOwner: owner,
+      isAuthorizedSender: owner,
+    });
+  });
+
+  it("/status from an asserted iMessage owner still says owner", () => {
+    const params = {
+      ctx: admittedAtIngress(imessage(imessageOwner)),
+      cfg,
+      isGroup: false,
+      triggerBodyNormalized: "/status",
+      commandAuthorized: true,
+    };
+    expect(buildCommandContextForTest(params)).toMatchObject({
+      senderId: imessageOwner,
+      senderIsOwner: true,
+      isAuthorizedSender: true,
+    });
   });
 });

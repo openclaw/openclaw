@@ -10,7 +10,12 @@ import {
   QA_AGENTIC_PARITY_SCENARIO_TITLES,
   QA_AGENTIC_PARITY_TOOL_BACKED_SCENARIO_TITLES,
 } from "./agentic-parity.js";
-import { pushQaReportListSection, type QaReportScenario } from "./report.js";
+import {
+  pushQaReportListSection,
+  readQaRestartCheckpoint,
+  type QaReportScenario,
+  type QaRestartTrace,
+} from "./report.js";
 import type { RuntimeId } from "./runtime-id.js";
 import type { RuntimeParityCacheDiagnostics } from "./runtime-parity-cache-diagnostics.js";
 import {
@@ -19,17 +24,17 @@ import {
   formatRuntimeWallClockMs,
   summarizeRuntimeParityTiming,
 } from "./runtime-parity-timing.js";
-import type {
-  RuntimeParityDrift,
-  RuntimeParityResult,
-  RuntimeParityUsagePolicy,
-} from "./runtime-parity.js";
 import {
   isRuntimeParityResultPass,
   normalizeRuntimePair,
   resolveRuntimeParityUsagePolicy,
   runtimeParityCellStatus,
 } from "./runtime-parity.js";
+import type {
+  RuntimeParityDrift,
+  RuntimeParityResult,
+  RuntimeParityUsagePolicy,
+} from "./runtime-parity.types.js";
 
 // Historical summaries may omit run provenance. Validate labels only when it is present.
 type QaParityRunBlock = {
@@ -71,6 +76,8 @@ type QaRuntimeParityScenarioReport = {
   codexTokens: number;
   openclawUsage: QaRuntimeParityCacheUsage | null;
   codexUsage: QaRuntimeParityCacheUsage | null;
+  openclawRestartTrace?: QaRestartTrace;
+  codexRestartTrace?: QaRestartTrace;
   openclawCacheDiagnostics?: RuntimeParityCacheDiagnostics;
   codexCacheDiagnostics?: RuntimeParityCacheDiagnostics;
   openclawToolCalls: number;
@@ -410,6 +417,23 @@ export function renderQaAgenticParityMarkdownReport(comparison: QaAgenticParityC
   return lines.join("\n");
 }
 
+function restartTrace(cell?: RuntimeParityResult["cells"]["codex"]): QaRestartTrace | undefined {
+  if (cell?.restartTrace) {
+    return cell.restartTrace;
+  }
+  // Earlier captures have the checkpoint observer and tool calls, but no Gateway boot witness.
+  const checkpoint = cell?.status === "fail" && readQaRestartCheckpoint(cell.details);
+  return checkpoint
+    ? {
+        checkpoint,
+        turn: cell.toolCalls.some((c) => c.tool === "qa_restart_wait")
+          ? "session-model-output"
+          : "unknown",
+        gatewayRestarts: null,
+      }
+    : undefined;
+}
+
 export function buildQaRuntimeParityReport(params: { summary: QaParitySuiteSummary }) {
   const runtimePair = normalizeRuntimePair(params.summary.run?.runtimePair);
   const providerMode = params.summary.run?.providerMode;
@@ -446,6 +470,8 @@ export function buildQaRuntimeParityReport(params: { summary: QaParitySuiteSumma
       driftDetails: parity ? parity.driftDetails : scenario.details,
       openclawStatus: openclawCell ? runtimeParityCellStatus(openclawCell) : "missing",
       codexStatus: codexCell ? runtimeParityCellStatus(codexCell) : "missing",
+      openclawRestartTrace: restartTrace(openclawCell),
+      codexRestartTrace: restartTrace(codexCell),
       openclawTokens: openclawCell ? openclawCell.usage.totalTokens : 0,
       codexTokens: codexCell ? codexCell.usage.totalTokens : 0,
       openclawUsage:

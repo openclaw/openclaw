@@ -1,13 +1,12 @@
 /**
  * Resolves MCP transport command, environment, and timeout configuration.
  */
-import { redactSensitiveUrl } from "@openclaw/net-policy/redact-sensitive-url";
 import {
   clampPositiveTimerTimeoutMs,
   resolvePositiveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { resolveConfiguredMcpTransport } from "../config/mcp-config-normalize.js";
 import { createDedupeCache } from "../infra/dedupe.js";
@@ -163,8 +162,8 @@ export function resolveMcpTransportConfig(
     return null;
   }
   const oauth = record?.oauth;
-  const clientCert = normalizeOptionalString(record?.clientCert);
-  const clientKey = normalizeOptionalString(record?.clientKey);
+  const clientCert = readNonBlankString(record?.clientCert);
+  const clientKey = readNonBlankString(record?.clientKey);
   return {
     kind: "http",
     transportType: launch.config.transportType,
@@ -175,7 +174,7 @@ export function resolveMcpTransportConfig(
     ...(typeof record?.sslVerify === "boolean" ? { sslVerify: record.sslVerify } : {}),
     ...(clientCert ? { clientCert } : {}),
     ...(clientKey ? { clientKey } : {}),
-    description: redactSensitiveUrl(launch.config.url),
+    description: new URL(launch.config.url).origin,
     ...common(),
   };
 }

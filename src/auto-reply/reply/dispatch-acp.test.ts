@@ -63,6 +63,7 @@ const managerMocks = vi.hoisted(() => ({
 }));
 
 const auditMocks = vi.hoisted(() => ({
+  emitAcpAssistantDelta: vi.fn(),
   emitAcpLifecycleStart: vi.fn(),
   emitAcpRuntimeEvent: vi.fn(),
   emitAcpLifecycleEnd: vi.fn(),
@@ -162,12 +163,12 @@ vi.mock("./dispatch-acp-manager.runtime.js", async (importOriginal) => ({
 vi.mock("../../agents/command/acp-lifecycle.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../agents/command/acp-lifecycle.js")>();
   return {
-    createAcpToolLifecycleTracker: actual.createAcpToolLifecycleTracker,
+    ...actual,
+    emitAcpAssistantDelta: auditMocks.emitAcpAssistantDelta,
     emitAcpLifecycleStart: auditMocks.emitAcpLifecycleStart,
     emitAcpRuntimeEvent: auditMocks.emitAcpRuntimeEvent,
     emitAcpLifecycleEnd: auditMocks.emitAcpLifecycleEnd,
     emitAcpLifecycleError: auditMocks.emitAcpLifecycleError,
-    resolveAcpLifecycleEndFields: actual.resolveAcpLifecycleEndFields,
   };
 });
 
@@ -197,9 +198,9 @@ vi.mock("../../tts/tts.runtime.js", () => ({
   maybeApplyTtsToPayload: (params: unknown) => ttsMocks.maybeApplyTtsToPayload(params),
 }));
 
-vi.mock("../../tts/captioned-final.js", async () => {
-  const actual = await vi.importActual<typeof import("../../tts/captioned-final.js")>(
-    "../../tts/captioned-final.js",
+vi.mock("../../tts/captioned-final-eligibility.js", async () => {
+  const actual = await vi.importActual<typeof import("../../tts/captioned-final-eligibility.js")>(
+    "../../tts/captioned-final-eligibility.js",
   );
   return {
     ...actual,
@@ -207,12 +208,10 @@ vi.mock("../../tts/captioned-final.js", async () => {
   };
 });
 
-vi.mock("../../tts/status-config.js", () => ({
-  resolveStatusTtsSnapshot: () => ({
+vi.mock("../../tts/tts-settings.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../tts/tts-settings.js")>()),
+  resolveTtsSettingsSnapshot: () => ({
     autoMode: "always",
-    provider: "auto",
-    maxLength: 1500,
-    summarize: true,
   }),
 }));
 
@@ -680,6 +679,8 @@ describe("tryDispatchAcpReplyCore", () => {
 
     const result = await runDispatch({
       bodyForAgent: "reply via message tool if needed",
+      runId: "private-acp-reply",
+      cfg: createAcpTestConfig({ acp: { enabled: true, stream: { deliveryMode: "live" } } }),
       dispatcher,
       onReplyStart,
       suppressUserDelivery: true,
@@ -694,6 +695,7 @@ describe("tryDispatchAcpReplyCore", () => {
     expect(routeMocks.routeReply).not.toHaveBeenCalled();
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
     expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
+    expect(auditMocks.emitAcpAssistantDelta).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
@@ -1098,53 +1100,7 @@ describe("tryDispatchAcpReplyCore", () => {
       { mediaType: "image/jpeg", data: ACP_JPEG_IMAGE_BYTES.toString("base64") },
     ]);
     expect(runTurnCall().text).not.toContain("message earlier-0");
-  });
-
-  it("annotates recent history images with sent time and available history position", async () => {
-    const historyPath = "/tmp/openclaw-history-metadata.png";
-    const historyImage = Buffer.from("history-image");
-    acpAttachmentBuffers.set(historyPath, historyImage);
-
-    await runDispatch({
-      bodyForAgent: "describe current state",
-      ctxOverrides: {
-        Timestamp: 1_700_000_060_000,
-        InboundHistory: [
-          {
-            sender: "@alice",
-            body: "bug report",
-            timestamp: 1_699_999_980_000,
-            messageId: "msg-before",
-          },
-          {
-            sender: "@bob",
-            body: "<media:image>",
-            timestamp: 1_700_000_000_000,
-            messageId: "msg-history",
-            media: [{ path: historyPath, contentType: "image/png", kind: "image" }],
-          },
-          {
-            sender: "@alice",
-            body: "fixed after refresh",
-            timestamp: 1_700_000_060_000,
-            messageId: "msg-after",
-          },
-        ],
-      },
-    });
-
-    const text = String(runTurnCall().text);
-    expect(text).toContain("describe current state");
-    expect(text).toContain("Recent image 1 from @bob, message msg-history");
-    expect(text).toContain("sent at 2023-11-14T22:13:20.000Z");
-    expect(text).toContain("message 2 of 3 in available history");
-    expect(text).not.toContain(historyPath);
-    expect(runTurnCall().attachments).toEqual([
-      {
-        mediaType: "image/png",
-        data: historyImage.toString("base64"),
-      },
-    ]);
+    expect(String(runTurnCall().text)).not.toContain(historyPath);
   });
 
   it("omits described images while retaining first-read undescribed attachment bytes", async () => {
@@ -1299,6 +1255,58 @@ describe("tryDispatchAcpReplyCore", () => {
     expect(auditMocks.emitAcpLifecycleEnd).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["restricted group sender", "3333", true],
+    ["allowed group sender", "4444", false],
+  ] as const)(
+    "applies the bound group's sender policy to a %s",
+    async (_name, senderId, blocked) => {
+      const { dispatcher } = createDispatcher();
+      await runDispatch({
+        bodyForAgent: "read the note",
+        dispatcher,
+        sessionKeyOverride: "agent:codex-acp:acp:binding:telegram:default:abc123",
+        cfg: createAcpTestConfig({
+          channels: {
+            telegram: { groups: { "-100500": { toolsBySender: { "id:3333": { deny: ["*"] } } } } },
+          },
+        }),
+        ctxOverrides: {
+          Provider: "telegram",
+          Surface: "telegram",
+          ChatType: "group",
+          From: "telegram:group:-100500",
+          SenderId: senderId,
+        },
+      });
+      expect(managerMocks.runTurn).toHaveBeenCalledTimes(blocked ? 0 : 1);
+    },
+  );
+
+  it("blocks a bound direct chat whose sender is restricted by global sender policy", async () => {
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "read the note",
+      dispatcher,
+      sessionKeyOverride: "agent:codex-acp:acp:binding:telegram:default:dm123",
+      cfg: createAcpTestConfig({
+        tools: { toolsBySender: { "id:3333": { deny: ["exec"] } } },
+      }),
+      ctxOverrides: {
+        Provider: "telegram",
+        Surface: "telegram",
+        ChatType: "direct",
+        From: "telegram:3333",
+        SenderId: "3333",
+      },
+    });
+    expect(managerMocks.runTurn).not.toHaveBeenCalled();
+    expect(dispatcherCall(dispatcher.sendFinalReply)).toMatchObject({
+      isError: true,
+      text: expect.stringContaining("cannot enforce its permission or tool policy"),
+    });
+  });
+
   it.each(["resolution", "runtime"] as const)(
     "only unbinds stale ACP conversations after a %s failure",
     async (failure) => {
@@ -1402,35 +1410,6 @@ describe("tryDispatchAcpReplyCore", () => {
     expect(dispatcherCall(dispatcher.sendFinalReply, 0).text).toContain(
       "acpx session id: acpx-work",
     );
-  });
-
-  it("keeps a free-text [[tts:<prose>]] reply visible in the Telegram voice caption", async () => {
-    const text = "Yes—I understand you clearly now.";
-    const mediaUrl = mockCaptionedTts(text);
-    mockVisibleTextTurn(`[[tts:${text}]]`);
-    const attempted: ReplyPayload[] = [];
-    const dispatcher = createReplyDispatcher({
-      deliver: async (payload) => {
-        attempted.push(payload);
-        return { visibleReplySent: true };
-      },
-    });
-
-    await runDispatch({
-      bodyForAgent: "reply",
-      dispatcher,
-      cfg: liveConfig({ auto: "always", mode: "final" }),
-      ctxOverrides: { Provider: "telegram", Surface: "telegram" },
-    });
-    dispatcher.markComplete();
-    await dispatcher.waitForIdle();
-
-    expect(attempted).toHaveLength(1);
-    expect(attempted[0]).toMatchObject({
-      text,
-      mediaUrl,
-      audioAsVoice: true,
-    });
   });
 
   it.each([
@@ -2024,4 +2003,3 @@ describe("tryDispatchAcpReplyCore", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

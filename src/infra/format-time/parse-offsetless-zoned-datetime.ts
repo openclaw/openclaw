@@ -10,15 +10,14 @@ const ZONED_PARSE_FORMATTER_CACHE_MAX = 64;
 // Locale and options are fixed for this cache; only the explicit zone varies.
 const zonedParseFormatters = new Map<string, Intl.DateTimeFormat>();
 
-type ZonedDateTimeParseResult =
-  | { ok: true; iso: string }
-  | { ok: false; reason: "invalid-timezone" | "invalid-datetime" };
-
 // Interpret local wall-clock ISO strings in an explicit IANA time zone.
 export function parseOffsetlessIsoDateTimeInTimeZone(
   raw: string,
   timeZone: string,
-): ZonedDateTimeParseResult {
+  fold: "earlier" | "reject" = "earlier",
+):
+  | { ok: true; iso: string }
+  | { ok: false; reason: "invalid-timezone" | "invalid-datetime" | "ambiguous-datetime" } {
   const naiveMs = isOffsetlessIsoDateTime(raw) ? parseIsoCalendarTimeMs(raw) : undefined;
   if (naiveMs === undefined) {
     return { ok: false, reason: "invalid-datetime" };
@@ -44,8 +43,7 @@ export function parseOffsetlessIsoDateTimeInTimeZone(
     zonedParseFormatters.set(timeZone, formatter);
   }
   try {
-    // Probe both sides of the local day so non-hour DST folds use their first
-    // real occurrence while nonexistent spring-forward times remain rejected.
+    // Probe both sides of the local day to find non-hour folds and reject skipped times.
     // At Date-range endpoints, one side of the probe window may be out of range.
     const matchingInstants = [-86_400_000, 0, 86_400_000]
       .map((shiftMs) => asDateTimestampMs(naiveMs + shiftMs))
@@ -56,6 +54,9 @@ export function parseOffsetlessIsoDateTimeInTimeZone(
           asDateTimestampMs(candidateMs) !== undefined &&
           getZonedWallTimeMs(candidateMs, formatter) === naiveMs,
       );
+    if (fold === "reject" && matchingInstants.some((ms) => ms !== matchingInstants[0])) {
+      return { ok: false, reason: "ambiguous-datetime" };
+    }
     return matchingInstants.length > 0
       ? { ok: true, iso: new Date(Math.min(...matchingInstants)).toISOString() }
       : { ok: false, reason: "invalid-datetime" };

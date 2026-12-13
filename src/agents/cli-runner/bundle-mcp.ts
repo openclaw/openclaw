@@ -55,6 +55,8 @@ type PreparedCliBundleMcpConfig = {
   mcpConfigHash?: string;
   mcpResumeHash?: string;
   env?: Record<string, string>;
+  /** Render a new live Claude process file from the already-resolved server configuration. */
+  renderRecoveryOverlay?: (token: string) => Promise<PreparedCliBundleMcpConfig>;
   prepareCaptureAttempt?: (
     captureKey: string,
     env: Record<string, string> | undefined,
@@ -141,11 +143,19 @@ function canonicalizeSystemAgentTurnStateForResume(
 function canonicalizeBundleMcpConfigForResume(config: BundleMcpConfig): BundleMcpConfig {
   // The OpenClaw loopback MCP port changes across runs. Replace it before
   // hashing so resume compatibility tracks config shape, not ephemeral ports.
+  // ToolSearch deferral only flips Claude's upfront-loading hint for the same
+  // tools, and the prompt hash carries discovery, so keep stored bindings' value.
   const canonical = mapMcpServers(config, (server, name) => {
     const canonicalServer = canonicalizeSystemAgentTurnStateForResume(server);
-    return name === "openclaw" && typeof canonicalServer.url === "string"
-      ? { ...canonicalServer, url: normalizeOpenClawLoopbackUrl(canonicalServer.url) }
-      : canonicalServer;
+    if (name !== "openclaw") {
+      return canonicalServer;
+    }
+    const { url, alwaysLoad } = canonicalServer;
+    return {
+      ...canonicalServer,
+      ...(typeof url === "string" ? { url: normalizeOpenClawLoopbackUrl(url) } : {}),
+      ...(alwaysLoad === undefined ? {} : { alwaysLoad: true }),
+    };
   });
   return {
     mcpServers: sortJsonValue(canonical.mcpServers) as BundleMcpConfig["mcpServers"],
@@ -274,32 +284,38 @@ async function prepareModeSpecificBundleMcpConfig(params: {
     };
   }
 
-  const runtimeConfig = resolveOpenClawMcpEnvTemplates(cliConfig, params.env) as BundleMcpConfig;
-  const claudeConfig = mapMcpServers(runtimeConfig, (server) => {
-    const { toolFilter: _toolFilter, ...nativeServer } = server;
-    return nativeServer;
-  });
-  const temporary = await writeTemporaryBundleMcpJson(
-    "openclaw-cli-mcp-",
-    claudeConfig,
-    "mcp.json",
-    false,
-  );
+  const render = async (launchEnv: typeof params.env): Promise<PreparedCliBundleMcpConfig> => {
+    const runtimeConfig = resolveOpenClawMcpEnvTemplates(cliConfig, launchEnv) as BundleMcpConfig;
+    const claudeConfig = mapMcpServers(runtimeConfig, (server) => {
+      const { toolFilter: _toolFilter, ...nativeServer } = server;
+      return nativeServer;
+    });
+    const temporary = await writeTemporaryBundleMcpJson(
+      "openclaw-cli-mcp-",
+      claudeConfig,
+      "mcp.json",
+      false,
+    );
+    return {
+      backend: injectBundleMcpBackendArgs(params.backend, (args) =>
+        injectClaudeMcpConfigArgs(args, temporary.filePath, mcpToolsDeny, params.webSearchEnabled),
+      ),
+      ...fingerprints,
+      env: launchEnv,
+      cleanup: temporary.cleanup,
+      prepareCaptureAttempt: async (captureKey, env) => {
+        await fs.writeFile(
+          temporary.filePath,
+          `${JSON.stringify(withOpenClawMcpCaptureHeader(claudeConfig, captureKey), null, 2)}\n`,
+          "utf-8",
+        );
+        return { env: { ...env, OPENCLAW_MCP_CLI_CAPTURE_KEY: captureKey } };
+      },
+    };
+  };
   return {
-    backend: injectBundleMcpBackendArgs(params.backend, (args) =>
-      injectClaudeMcpConfigArgs(args, temporary.filePath, mcpToolsDeny, params.webSearchEnabled),
-    ),
-    ...fingerprints,
-    env: params.env,
-    cleanup: temporary.cleanup,
-    prepareCaptureAttempt: async (captureKey, env) => {
-      await fs.writeFile(
-        temporary.filePath,
-        `${JSON.stringify(withOpenClawMcpCaptureHeader(claudeConfig, captureKey), null, 2)}\n`,
-        "utf-8",
-      );
-      return { env: { ...env, OPENCLAW_MCP_CLI_CAPTURE_KEY: captureKey } };
-    },
+    ...(await render(params.env)),
+    renderRecoveryOverlay: (token) => render({ ...params.env, OPENCLAW_MCP_TOKEN: token }),
   };
 }
 
@@ -346,6 +362,7 @@ export async function prepareCliBundleMcpConfig(params: {
   env?: Record<string, string>;
   warn?: (message: string) => void;
   nativeMcpPolicy?: {
+    storeAdmission?: object;
     sessionId: string;
     sessionKey?: string;
     capabilityProfile: ResolvedConversationCapabilityProfile;
@@ -433,7 +450,7 @@ export async function prepareCliBundleMcpConfig(params: {
     });
   const resolvedBearerConfig = await resolveBearerConfig(mergedConfig);
 
-  const preparedDataDirs = prepareOwnedBundleMcpDataDirs({
+  const preparedDataDirs = await prepareOwnedBundleMcpDataDirs({
     config: applyMcpServerOverrides(resolvedBearerConfig.config, params.toolOverrides?.mcpServers),
     prepareDataDirsByServer,
   });
@@ -457,6 +474,7 @@ export async function prepareCliBundleMcpConfig(params: {
       mcp: { ...params.config?.mcp, servers: nativePolicyConfig.mcpServers },
     };
     const acquisition = await acquireSessionMcpRuntime({
+      storeAdmission: params.nativeMcpPolicy.storeAdmission,
       sessionId: params.nativeMcpPolicy.sessionId,
       sessionKey: params.nativeMcpPolicy.sessionKey,
       agentId: params.nativeMcpPolicy.capabilityProfile.agentId,

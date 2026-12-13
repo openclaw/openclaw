@@ -48,11 +48,105 @@ function write(root: string, relative: string, contents: string, mode?: number) 
 }
 
 describe.skipIf(process.platform === "win32")("Crabbox dependency hydration", () => {
+  it.skipIf(process.platform !== "linux").each(["hydrate", "hydrate-github"] as const)(
+    "recovers a timed-out main fetch in %s",
+    (job) => {
+      const root = tempDirs.make("openclaw-hydrate-fetch-");
+      const server = path.join(root, "server");
+      const checkout = path.join(root, "checkout");
+      const bin = path.join(root, "bin");
+      const marker = path.join(root, "attempted");
+      execFileSync("git", ["init", "-q", "-b", "main", server]);
+      execFileSync("git", [
+        "-C",
+        server,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "seed",
+      ]);
+      const expected = execFileSync("git", ["-C", server, "rev-parse", "HEAD"], {
+        encoding: "utf8",
+      }).trim();
+      execFileSync("git", ["init", "-q", checkout]);
+      execFileSync("git", ["-C", checkout, "remote", "add", "origin", `file://${server}`]);
+      write(
+        root,
+        "upload-pack",
+        `#!/bin/sh
+if [ ! -e ${shellQuote(marker)} ] || [ "$FETCH_STALL" = always ]; then
+  touch ${shellQuote(marker)}
+  /bin/sleep 2
+fi
+exec git-upload-pack "$@"
+`,
+        0o755,
+      );
+      execFileSync("git", [
+        "-C",
+        checkout,
+        "config",
+        "remote.origin.uploadpack",
+        path.join(root, "upload-pack"),
+      ]);
+      const timeout = execFileSync("which", ["timeout"], { encoding: "utf8" }).trim();
+      write(
+        bin,
+        "timeout",
+        `#!/bin/sh
+shift 3
+exec ${shellQuote(timeout)} --signal=TERM --kill-after=1s 0.5s "$@"
+`,
+        0o755,
+      );
+      write(
+        bin,
+        "sleep",
+        `#!/bin/sh
+exit 0
+`,
+        0o755,
+      );
+      const script = workflow.jobs[job].steps.find((step) => step.name === "Fetch main ref")?.run;
+      expect(script).toBeTruthy();
+      for (const stall of ["once", "always"]) {
+        const result = spawnSync(
+          "bash",
+          ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script ?? ""],
+          {
+            cwd: checkout,
+            env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FETCH_STALL: stall },
+            encoding: "utf8",
+            timeout: 10_000,
+          },
+        );
+        expect(result.status, result.stderr).toBe(stall === "once" ? 0 : 124);
+        const ref = spawnSync("git", ["rev-parse", "--verify", "refs/remotes/origin/main"], {
+          cwd: checkout,
+          encoding: "utf8",
+        });
+        if (stall === "once") {
+          expect(ref.stdout.trim()).toBe(expected);
+          execFileSync("git", ["-C", checkout, "update-ref", "-d", "refs/remotes/origin/main"]);
+        } else {
+          expect(ref.status).not.toBe(0);
+        }
+      }
+    },
+  );
+
   it.skipIf(process.getuid?.() === 0).each([
-    ["hydrate", 0],
-    ["hydrate-github", 0],
-    ["hydrate", 1],
-  ] as const)("prepares %s UI E2E prerequisites (pnpm exit %s)", (job, pnpmExit) => {
+    ["hydrate", 0, 0],
+    ["hydrate-github", 0, 0],
+    ["hydrate-node", 0, 0],
+    ["hydrate", 1, 0],
+    ["hydrate", 0, 100],
+  ] as const)("prepares %s UI E2E (pnpm %s, APT %s)", (job, pnpmExit, aptExit) => {
     // Physical paths: the step walks `pwd -P`, and macOS temp roots sit behind /var symlinks.
     const root = realpathSync(tempDirs.make("openclaw-ui-e2e-hydrate-"));
     const lease = path.join(root, "lease");
@@ -76,6 +170,12 @@ describe.skipIf(process.platform === "win32")("Crabbox dependency hydration", ()
     );
     write(
       bin,
+      "sudo",
+      `#!/bin/sh\nprintf "sudo" >> "$CALLS"\nprintf " <%s>" "$@" >> "$CALLS"\nprintf "\\n" >> "$CALLS"\nexit ${aptExit}\n`,
+      0o755,
+    );
+    write(
+      bin,
       "pnpm",
       `#!/bin/sh\nprintf "pnpm" >> "$CALLS"\nprintf " <%s>" "$@" >> "$CALLS"\nprintf "\\n" >> "$CALLS"\nexit ${pnpmExit}\n`,
       0o755,
@@ -92,7 +192,7 @@ describe.skipIf(process.platform === "win32")("Crabbox dependency hydration", ()
       unowned = path.dirname(unowned);
     }
     const unownedMode = lstatSync(unowned).mode;
-    const prepare = workflow.jobs[job].steps.find(
+    const prepare = workflow.jobs[job === "hydrate-node" ? "hydrate" : job].steps.find(
       (step) => step.name === "Prepare Control UI E2E environment",
     );
     expect(prepare?.run).toBeDefined();
@@ -103,11 +203,12 @@ describe.skipIf(process.platform === "win32")("Crabbox dependency hydration", ()
         CALLS: calls,
         CHMOD_CALLS: chmodCalls,
         CI: "true",
+        CRABBOX_JOB: job,
         ROOT: root,
       },
       encoding: "utf8",
     });
-    expect(result.status, result.stderr).toBe(pnpmExit);
+    expect(result.status, result.stderr).toBe(aptExit || pnpmExit);
     for (const directory of [lease, workspace, artifacts]) {
       expect(lstatSync(directory).mode & 0o022, directory).toBe(0);
     }
@@ -115,9 +216,14 @@ describe.skipIf(process.platform === "win32")("Crabbox dependency hydration", ()
     expect(changedDirectories).not.toContain(unowned);
     expect(changedDirectories).not.toContain("/");
     expect(lstatSync(unowned).mode).toBe(unownedMode);
-    expect(readFileSync(calls, "utf8")).toBe(
-      "node <--import> <./scripts/tsx.mjs> <scripts/ensure-playwright-chromium.mts> <--require-playwright-chromium>\n" +
-        "pnpm <--dir> <ui> <exec> <playwright> <install> <--with-deps> <webkit>\n",
+    expect(existsSync(calls) ? readFileSync(calls, "utf8") : "").toBe(
+      job === "hydrate-node"
+        ? ""
+        : "sudo <apt-get> <update> <--allow-releaseinfo-change-label>\n" +
+            (aptExit === 0
+              ? "node <--import> <./scripts/tsx.mjs> <scripts/ensure-playwright-chromium.mts> <--require-playwright-chromium>\n" +
+                "pnpm <--dir> <ui> <exec> <playwright> <install> <--with-deps> <webkit>\n"
+              : ""),
     );
   });
 
@@ -163,18 +269,29 @@ describe.skipIf(process.platform === "win32")("Crabbox dependency hydration", ()
     },
   );
 
-  it.each(["true", "false", "invalid"])(
-    "preserves frozen policy through pnpm bootstrap and workspace config (%s)",
-    (frozen) => {
+  it.each([
+    ["true", true],
+    ["false", true],
+    ["invalid", true],
+    ["true", false],
+  ] as const)(
+    "preserves prepared pnpm and frozen policy (%s, prepared: %s)",
+    (frozen, prepared) => {
       const root = tempDirs.make("openclaw-frozen-bootstrap-");
       const bin = path.join(root, "bin");
+      const nodeBin = path.join(root, "node-bin");
       mkdirSync(bin);
-      symlinkSync(resolveTestNodeExecPath(), path.join(bin, "node"));
+      write(bin, "which", '#!/bin/sh\ncommand -v "$1"\n', 0o755);
+      mkdirSync(nodeBin);
+      symlinkSync(resolveTestNodeExecPath(), path.join(nodeBin, "node"));
+      if (prepared) {
+        write(nodeBin, "pnpm", "#!/bin/sh\nexit 77\n", 0o755);
+      }
       const lock = path.join(root, "pnpm-lock.yaml");
       const calls = path.join(root, "pnpm-calls");
       writeFileSync(lock, "original\n");
       write(
-        bin,
+        prepared ? bin : nodeBin,
         "pnpm",
         `#!/bin/bash
 printf '%s\\n' "$*" >> "$PNPM_CALLS"
@@ -190,18 +307,22 @@ fi
 `,
         0o755,
       );
-      const result = spawnSync("bash", [".github/actions/setup-node-env/install-dependencies.sh"], {
-        encoding: "utf8",
-        env: {
-          PATH: process.env.PATH,
-          NODE_BIN: bin,
-          FROZEN_LOCKFILE: frozen,
-          DEPENDENCY_CACHE: "false",
-          DEPENDENCY_CACHE_HIT: "false",
-          PNPM_CALLS: calls,
-          PNPM_LOCK: lock,
+      const result = spawnSync(
+        "/bin/bash",
+        [".github/actions/setup-node-env/install-dependencies.sh"],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: bin,
+            NODE_BIN: nodeBin,
+            FROZEN_LOCKFILE: frozen,
+            DEPENDENCY_CACHE: "false",
+            DEPENDENCY_CACHE_HIT: "false",
+            PNPM_CALLS: calls,
+            PNPM_LOCK: lock,
+          },
         },
-      });
+      );
       expect(result.status, result.stderr).toBe(frozen === "invalid" ? 2 : 0);
       expect(readFileSync(lock, "utf8")).toBe(frozen === "false" ? "rewritten\n" : "original\n");
       expect(existsSync(calls)).toBe(frozen !== "invalid");

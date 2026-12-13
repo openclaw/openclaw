@@ -4,6 +4,7 @@ import { createComponent, createSignal, getOwner } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { stubManualIntersectionObserver } from "./chat-media-observer.test-support.ts";
 import { AssistantAttachments, MessageAttachment } from "./chat-message-attachments-solid.tsx";
 import { managedSource, ticketResponse } from "./chat-message-media.test-helpers.ts";
 import {
@@ -23,34 +24,9 @@ const subscribers = new Set<() => void>();
 const views = new Set<ReturnType<typeof mountSolid>>();
 
 beforeEach(() => {
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      private readonly targets = new Set<Element>();
-      constructor(private readonly callback: IntersectionObserverCallback) {}
-      observe(element: Element) {
-        this.targets.add(element);
-        observations.push({
-          element,
-          show: () => {
-            if (!this.targets.has(element)) {
-              return;
-            }
-            this.callback(
-              [{ target: element, isIntersecting: true } as IntersectionObserverEntry],
-              this as unknown as IntersectionObserver,
-            );
-          },
-        });
-      }
-      unobserve(target: Element) {
-        this.targets.delete(target);
-      }
-      disconnect() {
-        this.targets.clear();
-      }
-    },
-  );
+  stubManualIntersectionObserver((element, notify) => {
+    observations.push({ element, show: () => notify(true) });
+  });
 });
 
 afterEach(() => {
@@ -214,11 +190,12 @@ describe("nonimage attachment source admission", () => {
     subscribers.add(sidebarUpdate);
     const runtime = { authToken: "current-sidebar-token" };
     expect(content.resolveSource?.(sidebarUpdate, runtime)).toEqual({ status: "pending" });
-    await settle();
-    expect(content.resolveSource?.(sidebarUpdate, runtime)).toMatchObject({
-      status: "ready",
-      src: expect.stringContaining("mediaTicket=current-authority"),
-    });
+    await waitForSolid(() =>
+      expect(content.resolveSource?.(sidebarUpdate, runtime)).toMatchObject({
+        status: "ready",
+        src: expect.stringContaining("mediaTicket=current-authority"),
+      }),
+    );
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("Authorization")).toBe(
       "Bearer current-sidebar-token",

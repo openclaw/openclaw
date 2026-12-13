@@ -89,7 +89,7 @@ const SETUP_ACTIONS = {
     "Verify SIP status, then rerun setup",
     "/usr/bin/csrutil status",
   ),
-  "configure-owner-handles": commandAction("Configure ownerHandles", "openclaw configure"),
+  "configure-allowed-callers": commandAction("Configure allowedCallers", "openclaw configure"),
   "restart-gateway": commandAction(
     "Stop the stale gateway process, then restart OpenClaw",
     "openclaw gateway restart",
@@ -100,7 +100,7 @@ const SETUP_ACTIONS = {
   },
   "restart-call-apps": {
     kind: "manual-test",
-    label: "Quit and reopen FaceTime and Phone, then let OpenClaw reinject the helper",
+    label: "Quit and reopen FaceTime, then let OpenClaw reinject the helper",
   },
   "install-driver": {
     kind: "gateway",
@@ -321,7 +321,7 @@ export async function runFaceTimeSetup(params: SetupParams): Promise<FaceTimeSet
     required: true,
     message: developerSecurityEnabled
       ? developerSecurity.message
-      : "Developer tools access is disabled; helper injection cannot attach to FaceTime or Phone",
+      : "Developer tools access is disabled; helper injection cannot attach to FaceTime",
     ...(!developerSecurityEnabled ? { actionId: "enable-developer-tools" } : {}),
   });
 
@@ -347,7 +347,7 @@ export async function runFaceTimeSetup(params: SetupParams): Promise<FaceTimeSet
     status: debuggingRestrictionsDisabled ? "ready" : "action-required",
     required: true,
     message: debuggingRestrictionsDisabled
-      ? "SIP permits debugger attachment to FaceTime and Phone; a connected helper must still be verified separately"
+      ? "SIP permits debugger attachment to FaceTime; a connected helper must still be verified separately"
       : debuggingRestrictionsEnabled
         ? "SIP debugging restrictions block LLDB helper injection into protected Apple apps"
         : "Could not verify SIP debugging restrictions; run csrutil status before changing protection settings",
@@ -355,15 +355,15 @@ export async function runFaceTimeSetup(params: SetupParams): Promise<FaceTimeSet
   });
 
   checks.push({
-    id: "owner-handles",
-    label: "Owner FaceTime handles",
-    status: params.config.ownerHandles.length > 0 ? "ready" : "action-required",
+    id: "allowed-callers",
+    label: "Allowed FaceTime callers",
+    status: params.config.allowedCallers.length > 0 ? "ready" : "action-required",
     required: true,
     message:
-      params.config.ownerHandles.length > 0
-        ? `${params.config.ownerHandles.length} owner handle${params.config.ownerHandles.length === 1 ? "" : "s"} configured`
-        : "Configure at least one owner email address or phone number",
-    ...(params.config.ownerHandles.length === 0 ? { actionId: "configure-owner-handles" } : {}),
+      params.config.allowedCallers.length > 0
+        ? `${params.config.allowedCallers.length} allowed caller${params.config.allowedCallers.length === 1 ? "" : "s"} configured`
+        : "Configure at least one allowed email address or phone number",
+    ...(params.config.allowedCallers.length === 0 ? { actionId: "configure-allowed-callers" } : {}),
   });
 
   checks.push({
@@ -410,7 +410,7 @@ export async function runFaceTimeSetup(params: SetupParams): Promise<FaceTimeSet
         id: `helper-${target.target.toLowerCase()}`,
         label: `${target.target} helper`,
         status,
-        required: target.target === "FaceTime" || target.target === "Phone",
+        required: true,
         message: target.connected
           ? "Authenticated helper connected"
           : target.stale

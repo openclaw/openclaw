@@ -48,6 +48,7 @@ import {
   expectCachePartitionByPluginSource,
   globalAfterEach0,
   globalAfterAll1,
+  writeFixtureJson,
 } from "./loader.test-harness.js";
 import {
   buildMemoryPromptSection,
@@ -193,18 +194,10 @@ describe("loadOpenClawPlugins", () => {
       );`,
     });
     for (const plugin of [first, second]) {
-      fs.writeFileSync(
-        path.join(plugin.dir, "openclaw.plugin.json"),
-        JSON.stringify(
-          {
-            id: plugin.id,
-            configSchema: { type: "object" },
-          },
-          null,
-          2,
-        ),
-        "utf-8",
-      );
+      writeFixtureJson(plugin.dir, "openclaw.plugin.json", {
+        id: plugin.id,
+        configSchema: { type: "object" },
+      });
     }
 
     clearInternalHooks();
@@ -241,7 +234,7 @@ describe("loadOpenClawPlugins", () => {
       "second-config=visible-to-second",
       "note=mutation-from-first",
     ]);
-    expect(event.context).toEqual({
+    expect(event.context).toStrictEqual({
       note: "mutation-from-first",
     });
 
@@ -270,9 +263,8 @@ describe("loadOpenClawPlugins", () => {
         label: "Failed Provider",
         auth: [],
       });
-      api.registerReload({
-        onConfigReload: async () => {},
-      });
+      api.registerReload({});
+      api.registerReload({ hotPrefixes: ["plugins.entries.failing-side-effects"] });
       api.registerNodeHostCommand({
         command: "failme",
         description: "failme",
@@ -1471,4 +1463,3 @@ describe("loadOpenClawPlugins", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

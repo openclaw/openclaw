@@ -1,53 +1,296 @@
-import { describe, expect, it, vi } from "vitest";
-import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
+import {
+  mixedAgentConnection,
+  useMixedAgentPair,
+} from "../infra/database-engine/mixed-agent.conformance.test-support.js";
+import * as hostMemory from "../infra/host-memory.js";
+import { githubPublicationReceipts } from "../state/github-publication-receipts.js";
+import { repositoryRow } from "../state/github-publication.worker.test-support.js";
+import {
+  openOpenClawStateDatabase,
+  runOpenClawStateWriteTransaction,
+} from "../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import * as publicationStore from "./github-publication-store-async.js";
 import {
   claimGitHubPublicationExecutionFixture,
   createGitHubPublicationExecutionStoreFixture,
+  insertRepositoryGitHubPublicationFixture,
+  readRepositoryGitHubPublicationFixture,
 } from "./github-publication-store.test-support.js";
 import {
   createTestGitHubPublicationRuntime,
+  githubPublicationTestMocks,
   installGitHubPublicationTestHarness,
   seedLocalPublication,
 } from "./github-publication.test-support.js";
 import { insertSharedWorktreeReceipt } from "./github-shared-publication.test-support.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 
-installGitHubPublicationTestHarness();
-
-function createRuntime() {
-  const runtime = createTestGitHubPublicationRuntime({
-    placements: createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() }),
+function createRecoveryRuntime(
+  warn = vi.fn(),
+  placements = withEngineStoreAdmission(() =>
+    createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() }),
+  ),
+) {
+  return createTestGitHubPublicationRuntime({
+    placements,
     loadSessionRuntime: async () => {
       throw new Error("transcript reporting unavailable");
     },
-    warn: vi.fn(),
+    warn,
   });
+}
+
+function createRuntime() {
+  const runtime = createRecoveryRuntime();
   const recovery = vi.spyOn(runtime.coordinator, "deferOrphanedRequestsAsync").mockResolvedValue();
   vi.spyOn(runtime.coordinator, "resumeSessionRequests").mockResolvedValue();
   const reports = vi.spyOn(runtime.coordinator, "listUnreportedResultsAsync").mockResolvedValue([]);
   return { runtime, recovery, reports };
 }
 
-describe("GitHub publication idle recovery", () => {
+function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
+  useMixedAgentPair(engine, engine);
+  installGitHubPublicationTestHarness();
+  beforeEach(() => {
+    vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("reads pending queues serially once during empty startup and still reads unreported results", async () => {
+    const placements = withEngineStoreAdmission(() =>
+      createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() }),
+    );
+    const pendingResults = vi.spyOn(placements, "listPendingWorkspaceResultsAsync");
+    const runtime = createRecoveryRuntime(vi.fn(), placements);
+    let activePendingReads = 0;
+    let maxPendingReads = 0;
+    const trackPendingRead = async <T>(read: () => Promise<T>) => {
+      maxPendingReads = Math.max(maxPendingReads, ++activePendingReads);
+      try {
+        return await read();
+      } finally {
+        activePendingReads--;
+      }
+    };
+    const listRepository = publicationStore.listRepositoryGitHubPublicationsAsync;
+    const listShared = publicationStore.listSharedGitHubPublicationsAsync;
+    const repositoryReads = vi
+      .spyOn(publicationStore, "listRepositoryGitHubPublicationsAsync")
+      .mockImplementation((input) =>
+        input?.pending ? trackPendingRead(() => listRepository(input)) : listRepository(input),
+      );
+    const sharedReads = vi
+      .spyOn(publicationStore, "listSharedGitHubPublicationsAsync")
+      .mockImplementation((input) =>
+        input?.pending ? trackPendingRead(() => listShared(input)) : listShared(input),
+      );
+    const defer = vi.spyOn(publicationStore, "deferGitHubPublicationRequestsAsync");
+    await runtime.reconcilePublications();
+    expect(maxPendingReads).toBe(1);
+    expect(defer).not.toHaveBeenCalled();
+    expect(pendingResults).not.toHaveBeenCalled();
+    expect(repositoryReads.mock.calls.map(([input]) => input)).toEqual([
+      { ownerProfileId: null, pending: true },
+      { pending: false, unreported: true },
+    ]);
+    expect(sharedReads.mock.calls.map(([input]) => input)).toEqual([
+      { pending: true },
+      { pending: false, unreported: true },
+    ]);
+  });
+
+  it.each(
+    (["repository", "shared"] as const).flatMap((kind) =>
+      (["load", "defer", "resume"] as const).flatMap((boundary) =>
+        (["insert", "unknown"] as const).map((change) => [kind, boundary, change] as const),
+      ),
+    ),
+  )("invalidates %s emptiness after %s receives %s", async (kind, boundary, change) => {
+    let notify: Parameters<typeof githubPublicationReceipts.subscribeFacts>[0] = () => {
+      throw new Error("runtime did not subscribe");
+    };
+    const subscribe = githubPublicationReceipts.subscribeFacts;
+    vi.spyOn(githubPublicationReceipts, "subscribeFacts").mockImplementation((listener) => {
+      notify = listener;
+      return subscribe(listener);
+    });
+    const runtime = createRecoveryRuntime();
+    let changed = false;
+    const invalidate = () => {
+      if (changed) {
+        return;
+      }
+      changed = true;
+      if (change === "insert") {
+        if (kind === "shared") {
+          withEngineStoreAdmission(() => insertSharedWorktreeReceipt("startup-insert"));
+        } else {
+          withEngineStoreAdmission(() =>
+            insertRepositoryGitHubPublicationFixture(repositoryRow("startup-insert"), () => {}),
+          );
+        }
+      } else {
+        notify(
+          {
+            kind: "unknown",
+            identity: captureOpenClawStateWorkerContext().admission.identity.key,
+          },
+          false,
+        );
+      }
+    };
+    const listRepository = publicationStore.listRepositoryGitHubPublicationsAsync;
+    const repositoryReads = vi
+      .spyOn(publicationStore, "listRepositoryGitHubPublicationsAsync")
+      .mockImplementation(async (input) => {
+        const rows = await listRepository(input);
+        if (kind === "repository" && boundary === "load") {
+          invalidate();
+        }
+        return rows;
+      });
+    const listShared = publicationStore.listSharedGitHubPublicationsAsync;
+    const sharedReads = vi
+      .spyOn(publicationStore, "listSharedGitHubPublicationsAsync")
+      .mockImplementation(async (input) => {
+        const rows = await listShared(input);
+        if (kind === "shared" && boundary === "load" && input?.pending && !input.claimNull) {
+          invalidate();
+        }
+        return rows;
+      });
+    const defer = runtime.coordinator.deferOrphanedRequestsAsync.bind(runtime.coordinator);
+    vi.spyOn(runtime.coordinator, "deferOrphanedRequestsAsync").mockImplementation(
+      async (...args) => {
+        await defer(...args);
+        if (boundary === "defer") {
+          invalidate();
+        }
+      },
+    );
+    const resume = runtime.coordinator.resumeSessionRequests.bind(runtime.coordinator);
+    vi.spyOn(runtime.coordinator, "resumeSessionRequests").mockImplementation(async (...args) => {
+      if (boundary === "resume") {
+        await Promise.resolve();
+        invalidate();
+      }
+      return resume(...args);
+    });
+
+    await runtime.reconcilePublications();
+    expect(changed).toBe(true);
+    if (kind === "repository") {
+      expect(repositoryReads).toHaveBeenCalledTimes(boundary === "load" ? 4 : 3);
+    } else {
+      expect(sharedReads.mock.calls.map(([input]) => input)).toEqual([
+        { pending: true },
+        { claimNull: true, pending: true },
+        { pending: false, unreported: true },
+      ]);
+    }
+    if (change === "insert") {
+      if (kind === "repository") {
+        // The real recovery path retires the receipt whose synthetic workspace no longer exists.
+        expect(
+          withEngineStoreAdmission(() => readRepositoryGitHubPublicationFixture("startup-insert"))
+            ?.status,
+        ).toBe("failed");
+      } else {
+        // The sweep that observed the insert also publishes it.
+        expect(await runtime.coordinator.readAsync("startup-insert")).toMatchObject({
+          status: "published",
+        });
+      }
+    } else {
+      const reads = kind === "shared" ? sharedReads : repositoryReads;
+      const previousReads = reads.mock.calls.length;
+      await runtime.reconcilePublications();
+      const pending =
+        kind === "shared" ? { pending: true } : { ownerProfileId: null, pending: true };
+      expect(reads.mock.calls.slice(previousReads).map(([input]) => input)).toEqual(
+        boundary === "load" ? [pending] : [pending, { pending: false, unreported: true }],
+      );
+    }
+  });
+
+  it("defers publication scans under memory pressure and resumes pending work", async () => {
+    const requestId = "memory-pressure-publication";
+    withEngineStoreAdmission(() =>
+      insertRepositoryGitHubPublicationFixture(repositoryRow(requestId), () => {}),
+    );
+    const runtime = createRecoveryRuntime();
+    await runtime.ready;
+    const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(true);
+    const shared = vi.spyOn(publicationStore, "listSharedGitHubPublicationsAsync");
+    const repository = vi.spyOn(publicationStore, "listRepositoryGitHubPublicationsAsync");
+    const transport = githubPublicationTestMocks().runCommand;
+    const readStatus = () =>
+      withEngineStoreAdmission(() => readRepositoryGitHubPublicationFixture(requestId))?.status;
+    transport.mockClear();
+
+    await runtime.reconcilePublications();
+    await runtime.reconcilePublications();
+    expect(shared).not.toHaveBeenCalled();
+    expect(repository).not.toHaveBeenCalled();
+    expect(transport).not.toHaveBeenCalled();
+    expect(readStatus()).toBe("requested");
+
+    lowMemory.mockReturnValue(false);
+    await runtime.reconcilePublications();
+    expect(repository).toHaveBeenCalledTimes(4);
+    // The normal recovery path settles the receipt whose synthetic workspace is absent.
+    expect(readStatus()).toBe("failed");
+  });
+
+  it.each(["stop", "failure"] as const)(
+    "does not carry an empty fact past an invocation ending in %s",
+    async (ending) => {
+      const runtime = createRecoveryRuntime();
+      const reads = vi.spyOn(publicationStore, "listRepositoryGitHubPublicationsAsync");
+      let stopped = false;
+      const defer = runtime.coordinator.deferOrphanedRequestsAsync.bind(runtime.coordinator);
+      vi.spyOn(runtime.coordinator, "deferOrphanedRequestsAsync").mockImplementationOnce(
+        async (...args) => {
+          await defer(...args);
+          if (ending === "failure") {
+            throw new Error("synthetic recovery failure");
+          }
+          stopped = true;
+        },
+      );
+      await runtime.reconcilePublications(() => stopped);
+      const previousReads = reads.mock.calls.length;
+      await runtime.reconcilePublications();
+      expect(reads).toHaveBeenCalledTimes(previousReads + 3);
+    },
+  );
+
   it("sleeps after an empty scan and follows committed inserts through reporting", async () => {
     const { runtime, recovery } = createRuntime();
     await runtime.reconcilePublications();
     await runtime.reconcilePublications();
     expect(recovery).toHaveBeenCalledTimes(1);
 
-    insertSharedWorktreeReceipt("idle-recovery-request");
+    withEngineStoreAdmission(() => insertSharedWorktreeReceipt("idle-recovery-request"));
     await runtime.reconcilePublications();
     await runtime.reconcilePublications();
     expect(recovery).toHaveBeenCalledTimes(3);
 
-    const claimed = claimGitHubPublicationExecutionFixture("idle-recovery-request", "instance");
-    createGitHubPublicationExecutionStoreFixture("instance").complete(claimed, {
-      requestId: claimed.request_id,
-      status: "failed",
-      code: "unavailable",
-      message: "Publication unavailable",
-      nextAction: "Retry publication",
-    });
+    const claimed = withEngineStoreAdmission(() =>
+      claimGitHubPublicationExecutionFixture("idle-recovery-request", "instance"),
+    );
+    withEngineStoreAdmission(() =>
+      createGitHubPublicationExecutionStoreFixture("instance").complete(claimed, {
+        requestId: claimed.request_id,
+        status: "failed",
+        code: "unavailable",
+        message: "Publication unavailable",
+        nextAction: "Retry publication",
+      }),
+    );
     // Unreported terminal outcomes still need recovery even after execution ends.
     await runtime.reconcilePublications();
     await runtime.reconcilePublications();
@@ -60,10 +303,14 @@ describe("GitHub publication idle recovery", () => {
   });
 
   it("loads pending requests from before the runtime subscribed", async () => {
-    seedLocalPublication(openOpenClawStateDatabase(), {
-      requestId: "pending-before-runtime",
-      status: "requested",
-    });
+    withEngineStoreAdmission(() =>
+      runOpenClawStateWriteTransaction((database) =>
+        seedLocalPublication(database, {
+          requestId: "pending-before-runtime",
+          status: "requested",
+        }),
+      ),
+    );
     const { runtime, recovery } = createRuntime();
     await runtime.reconcilePublications();
     await runtime.reconcilePublications();
@@ -91,4 +338,11 @@ describe("GitHub publication idle recovery", () => {
     await runtime.reconcilePublications();
     expect(recovery).toHaveBeenCalledTimes(2);
   });
-});
+}
+
+for (const engine of ["sqlite", "postgres"] as const) {
+  describe.skipIf(engine === "postgres" && !mixedAgentConnection)(
+    `${engine} GitHub publication idle recovery`,
+    () => installPublicationRecoveryTests(engine),
+  );
+}

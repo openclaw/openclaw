@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   loadSessionEntry,
@@ -13,6 +12,7 @@ import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { gatewayRequest } from "../request-frame.test-support.js";
 import { handleGatewayRequest } from "../server-methods.js";
+import { createSessionGoalFixture } from "../session-goal.test-support.js";
 import * as sessionAuthorization from "../session-sharing-authorization-async.js";
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
 import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
@@ -39,8 +39,15 @@ function expectGoal(respond: ReturnType<typeof vi.fn>, goal: Partial<SessionGoal
   );
 }
 
+function expectUnchanged(respond: ReturnType<typeof vi.fn>, error: Record<string, unknown>) {
+  expectFailure(respond, error);
+  expect(readGoal()).toEqual(initialGoal());
+  expect(resumeChat).not.toHaveBeenCalled();
+}
+
 const resumeChat = vi.hoisted(() => vi.fn());
-vi.mock("./chat-send-handler.js", () => ({ handleSessionGoalResumeChat: resumeChat }));
+// mock-isolation: Resume cases observe the continuation request without starting a model turn.
+vi.mock("./chat-send-handler.js", () => ({ handleSessionGoalContinuationChat: resumeChat }));
 
 const sessionKey = "agent:main:goal-controls";
 const sessionId = "goal-controls-session";
@@ -58,17 +65,8 @@ function readGoal() {
   return loadSessionEntry(scope)?.goal;
 }
 
-const initialGoal = (): SessionGoal => ({
-  schemaVersion: 1,
-  id: "original-goal",
-  objective: "Finish the release checklist",
-  status: "paused",
-  createdAt: 1,
-  updatedAt: 1,
-  tokenStart: 0,
-  tokensUsed: 0,
-  continuationTurns: 0,
-});
+const initialGoal = (): SessionGoal =>
+  createSessionGoalFixture("original-goal", "Finish the release checklist", { status: "paused" });
 
 async function seedSession(patch: Partial<SessionEntry> = {}) {
   await upsertSessionEntryCore(scope, {
@@ -110,12 +108,14 @@ async function invoke(
     client?: GatewayClient;
     commitGuard?: () => void;
     direct?: boolean;
+    dedupe?: Map<string, unknown>;
     sessionMutationAuthorization?: GatewayRequestHandlerOptions["sessionMutationAuthorization"];
   } = {},
 ) {
   const respond = vi.fn();
   const context = {
     getRuntimeConfig: () => cfg,
+    dedupe: options.dedupe ?? new Map(),
     getSessionEventSubscriberConnIds: () => new Set<string>(),
     broadcastToConnIds: vi.fn(),
     logGateway: { warn: vi.fn() },
@@ -169,9 +169,7 @@ it.each([
     if (succeeds) {
       expectGoal(respond, { status: "complete" });
     } else {
-      expectFailure(respond, { code: "INVALID_REQUEST" });
-      expect(readGoal()).toEqual(initialGoal());
-      expect(resumeChat).not.toHaveBeenCalled();
+      expectUnchanged(respond, { code: "INVALID_REQUEST" });
     }
     expect(resolved).toHaveBeenCalledOnce();
     expect(release).toHaveBeenCalledOnce();
@@ -205,42 +203,27 @@ it("leaves borrowed authorization with its dispatch owner", () =>
     assertNoRetainedSessionSharingReads();
   }, false));
 
-it("edits literal objectives in the writer without chat rows and rejects a changed retry", () =>
+it("edits literal objectives in the writer without chat rows and repeats a retry by state", () =>
   withGoalState(async () => {
     await seedSession();
     const objective = "clear the backlog\n/goal pause is part of the objective";
     const request = operation("edit", { objective });
-    const commitGuard = vi.fn();
-    const sql = observeHostDataSql();
-    {
-      using _ = { [Symbol.dispose]: sql.restore };
-      const first = await invoke(request, { commitGuard });
-      expectGoal(
-        first,
-        { objective, status: "paused" },
-        {
-          operationId: request.operationId,
-          status: "updated",
-        },
-      );
-      const replay = await invoke(request, { commitGuard });
-      expectSuccess(replay, { ...first.mock.calls[0]?.[1], replayed: true });
-      const conflict = await invoke(
-        { ...request, objective: "different objective" },
-        { commitGuard },
-      );
-      expectFailure(conflict, {
-        details: { code: "GOAL_OPERATION_REJECTED", reason: "operation-conflict" },
-      });
-      expect(commitGuard).toHaveBeenCalled();
-      expect(sql.queries.filter((query) => /\bsession_goal_operations\b/i.test(query))).toEqual([]);
-    }
+    const first = await invoke(request);
+    expectGoal(
+      first,
+      { objective, status: "paused" },
+      {
+        operationId: request.operationId,
+        status: "updated",
+      },
+    );
+    expectSuccess(await invoke(request), first.mock.calls[0]?.[1]);
     expect(readGoal()?.objective).toBe(objective);
     expect(await loadTranscriptEvents({ ...scope, sessionId })).toEqual([]);
     expect(resumeChat).not.toHaveBeenCalled();
   }));
 
-it("replays a clear without deleting a replacement Goal", () =>
+it("rejects a retried clear without deleting a replacement Goal", () =>
   withGoalState(async () => {
     await seedSession();
     const request = operation("clear");
@@ -249,7 +232,9 @@ it("replays a clear without deleting a replacement Goal", () =>
     expect(readGoal()).toBeUndefined();
     await seedSession({ goal: { ...initialGoal(), id: "replacement-goal" } });
     const replay = await invoke(request, { method: "sessions.goal.clear" });
-    expectSuccess(replay, { ...first.mock.calls[0]?.[1], replayed: true });
+    expectFailure(replay, {
+      details: { code: "GOAL_OPERATION_REJECTED", reason: "goal-rebound" },
+    });
     expect(readGoal()?.id).toBe("replacement-goal");
   }));
 
@@ -276,10 +261,8 @@ it.each(["sessions.goal.update", "sessions.goal.clear"] as const)(
           },
         ],
       ] as const) {
-        expectFailure(await invoke(request, { method, client: requestClient }), error);
+        expectUnchanged(await invoke(request, { method, client: requestClient }), error);
       }
-      expect(readGoal()).toEqual(initialGoal());
-      expect(resumeChat).not.toHaveBeenCalled();
     }),
 );
 
@@ -290,10 +273,7 @@ it.each([
 ])("rejects stale $name without changing state", ({ patch }) =>
   withGoalState(async () => {
     await seedSession();
-    const result = await invoke(operation("pause", patch));
-    expectFailure(result, { code: "INVALID_REQUEST" });
-    expect(readGoal()).toEqual(initialGoal());
-    expect(resumeChat).not.toHaveBeenCalled();
+    expectUnchanged(await invoke(operation("pause", patch)), { code: "INVALID_REQUEST" });
   }),
 );
 
@@ -312,8 +292,7 @@ it("rejects a revoked caller without persisting a Goal change or receipt", () =>
         }
       },
     });
-    expectFailure(result, { message: "caller closed" });
-    expect(readGoal()).toEqual(initialGoal());
+    expectUnchanged(result, { message: "caller closed" });
     const retry = await invoke(request);
     expectGoal(retry, { status: "complete" });
   }));
@@ -326,22 +305,50 @@ it("rejects a plugin caller that does not own the session", () =>
       internal: { pluginRuntimeOwnerId: "other-plugin" },
     };
     const result = await invoke(operation("complete"), { client: pluginClient });
-    expectFailure(result, {
+    expectUnchanged(result, {
       code: "INVALID_REQUEST",
       message: expect.stringContaining("did not create it"),
     });
-    expect(readGoal()).toEqual(initialGoal());
   }));
 
-it("does not activate a Goal before continuation admission succeeds", () =>
+it.each([
+  { case: "busy", reason: "goal-session-busy", ok: true },
+  { case: "refused", reason: "other", ok: false },
+])("keeps a resumed Goal active when its continuation is $case", ({ reason, ok }) =>
   withGoalState(async () => {
     await seedSession();
     resumeChat.mockImplementation(async (options: GatewayRequestHandlerOptions) => {
-      options.respond(false, undefined, { code: "UNAVAILABLE", message: "session busy" });
+      options.respond(false, undefined, {
+        code: "UNAVAILABLE",
+        message: "session busy",
+        details: { reason },
+      });
     });
     const result = await invoke(operation("resume"));
-    expectFailure(result, { message: "session busy" });
+    expect(result.mock.calls[0]?.slice(0, 3)).toEqual(
+      ok
+        ? [true, expect.objectContaining({ status: "updated" }), undefined]
+        : [false, undefined, expect.objectContaining({ message: "session busy" })],
+    );
+    expect(result.mock.calls[0]?.[1] ?? {}).not.toHaveProperty("runId");
     expect(resumeChat).toHaveBeenCalledOnce();
-    expect(readGoal()).toEqual(initialGoal());
+    expect(readGoal()?.status).toBe("active");
     expect(await loadTranscriptEvents({ ...scope, sessionId })).toEqual([]);
+  }),
+);
+
+it("replays a resumed Goal's run without reopening the Goal it completed", () =>
+  withGoalState(async () => {
+    await seedSession({ goal: { ...initialGoal(), status: "complete", completedAt: 5 } });
+    resumeChat.mockImplementation(async (options: GatewayRequestHandlerOptions) => {
+      options.respond(true, { runId: "goal-operation", status: "ok" }, undefined);
+    });
+    const dedupe = new Map([["chat:goal-operation", { ts: 1, ok: true, payload: {} }]]);
+    const result = await invoke(operation("resume"), { dedupe });
+    expect(result.mock.calls[0]?.slice(0, 3)).toEqual([
+      true,
+      expect.objectContaining({ status: "started", runId: "goal-operation" }),
+      undefined,
+    ]);
+    expect(readGoal()?.status).toBe("complete");
   }));

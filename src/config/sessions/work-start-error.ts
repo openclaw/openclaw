@@ -1,7 +1,6 @@
 /** Stable code that survives channel and framework error wrappers. */
 export const SESSION_WORK_START_INVALIDATED_ERROR_CODE = "SESSION_WORK_START_INVALIDATED";
-const SESSION_WORK_START_CHANGED_ERROR_CODE = "SESSION_WORK_START_CHANGED";
-export const SESSION_RESTART_RECOVERY_TOMBSTONE_ERROR_CODE = "SESSION_RESTART_RECOVERY_TOMBSTONE";
+export const SESSION_WORK_START_CHANGED_ERROR_CODE = "SESSION_WORK_START_CHANGED";
 
 export class SessionWorkStartInvalidatedError extends Error {
   readonly code = SESSION_WORK_START_INVALIDATED_ERROR_CODE;
@@ -13,6 +12,12 @@ export class SessionWorkStartChangedError extends Error {
   readonly code = SESSION_WORK_START_CHANGED_ERROR_CODE;
 
   override name = "SessionWorkStartChangedError";
+}
+
+export class SessionReplayAdmissionConflictError extends SessionWorkStartChangedError {
+  constructor() {
+    super("Persisted user turn changed before replay admission. Retry the turn.");
+  }
 }
 
 export function createSessionWorkStartChangedError(
@@ -35,10 +40,4 @@ export function isSessionWorkStartInvalidatedError(
       (error.code === SESSION_WORK_START_INVALIDATED_ERROR_CODE ||
         error.code === SESSION_WORK_START_CHANGED_ERROR_CODE))
   );
-}
-
-export class SessionRestartRecoveryTombstoneError extends Error {
-  readonly code = SESSION_RESTART_RECOVERY_TOMBSTONE_ERROR_CODE;
-
-  override name = "SessionRestartRecoveryTombstoneError";
 }

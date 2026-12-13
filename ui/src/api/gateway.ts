@@ -4,15 +4,10 @@ import {
   GatewayProtocolClient,
   GatewayProtocolRequestError,
   isGatewayProtocolResponseError,
-  type GatewayConnectAuthSelection,
   type GatewayProtocolRequestOptions,
-  type GatewayProtocolRequestTiming,
   type EventFrame,
-  type HelloOk,
-  selectGatewayConnectAuth,
   shouldRetryGatewayWithDeviceToken,
   resolveGatewayStartupRetryAfterMs,
-  resolveSafeTimeoutDelayMs,
   readPairingConnectErrorDetails,
 } from "@openclaw/gateway-client/browser";
 import type {
@@ -20,17 +15,14 @@ import type {
   ScopeUpgradeBinding,
 } from "@openclaw/gateway-client/scope-upgrade";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { sleepWithAbort } from "@openclaw/retry";
-import { roleScopesAllow } from "../../../src/shared/operator-scope-compat.js";
-import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth.ts";
+import { CONTROL_UI_OPERATOR_SCOPES } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import { reportBrowserAccessDenied } from "../app/browser-http.ts";
+import { trackForegroundActivity } from "../app/foreground-activity.ts";
+import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth-contract.ts";
 import { isRemoteControlUiIngress } from "../app/remote-ingress.ts";
-import { formatUiError } from "../lib/format-error.ts";
-import {
-  clearDeviceAuthToken,
-  loadDeviceAuthToken,
-  storeDeviceAuthToken,
-} from "../lib/nodes/index.ts";
-import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-key.ts";
+import { formatConnectionErrorSummary } from "../lib/connection-error.ts";
+import { clearDeviceAuthToken, storeDeviceAuthToken } from "../lib/nodes/index.ts";
+import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import { generateUUID } from "../lib/uuid.ts";
 import { createBrowserGatewaySocket, probeGatewayReachability } from "./gateway-browser-socket.ts";
 import { GatewayChatEvents } from "./gateway-chat-events.ts";
@@ -41,72 +33,60 @@ import {
   resolveBrowserGatewayClose,
   resolveGatewayErrorDetailCode,
   toGatewayErrorInfo,
-  type GatewayBrowserCloseInfo,
 } from "./gateway-connect-errors.ts";
 import {
   buildBrowserGatewayConnectPlan,
   deriveLegacyV4RecoveryScope,
+  selectBrowserGatewayConnectAuth,
   CONTROL_UI_OPERATOR_ROLE,
-  CONTROL_UI_OPERATOR_SCOPES,
   type ConnectPlan,
-  type GatewayBrowserConnectOptions,
+  type GatewayBrowserClientOptions,
+  type GatewayEventListener,
+  type GatewayHelloOk,
 } from "./gateway-connect-plan.ts";
 import { resolveMaxInboundSilenceMs } from "./gateway-heartbeat-policy.ts";
+import { requestTalkCatalog } from "./gateway-talk-catalog.ts";
 export type { EventFrame as GatewayEventFrame } from "@openclaw/gateway-client/browser";
-export { GatewayPayloadLimitError } from "./gateway-browser-socket.ts";
-
-export { GatewayRequestError, resolveGatewayErrorDetailCode, CONTROL_UI_OPERATOR_ROLE };
-
-export type GatewayControlUiPluginTab = NonNullable<HelloOk["controlUiTabs"]>[number];
-export type GatewayControlUiPluginWidgetKind = NonNullable<HelloOk["controlUiWidgetKinds"]>[number];
-export type GatewayHelloOk = Omit<HelloOk, "server" | "features" | "snapshot" | "policy"> & {
-  server?: Partial<HelloOk["server"]>;
-  features?: Partial<HelloOk["features"]>;
-  snapshot?: Partial<HelloOk["snapshot"]>;
-  policy?: Partial<HelloOk["policy"]>;
-};
-
-export type GatewayBrowserClientOptions = GatewayBrowserConnectOptions & {
-  /** Local identity admitted by boot-record; never sent to the server. */
-  offlineRecoveryScope?: string;
-  onHello?: (hello: GatewayHelloOk) => void;
-  onEvent?: (evt: EventFrame) => void;
-  onClose?: (info: GatewayBrowserCloseInfo) => void;
-  onConnecting?: () => void;
-  onReconnectScheduled?: (delayMs: number) => void;
-  onGap?: (info: { expected: number; received: number }) => void;
-  onRequestTiming?: (timing: GatewayProtocolRequestTiming) => void;
-  onRecoveryScopeChange?: () => void;
-};
-
-export type GatewayEventListener = (evt: EventFrame) => void;
+export { GatewayRequestError, resolveGatewayErrorDetailCode };
+export type {
+  GatewayBrowserClientOptions,
+  GatewayControlUiPluginTab,
+  GatewayControlUiPluginWidgetKind,
+  GatewayEventListener,
+  GatewayHelloOk,
+} from "./gateway-connect-plan.ts";
 
 // 4008 = application-defined code (browser rejects 1008 "Policy Violation")
 const CONNECT_FAILED_CLOSE_CODE = 4008;
 const STARTUP_RETRY_CLOSE_CODE = 4013;
 const BROWSER_WEBSOCKET_CLOSE_CODE = 1006;
-const INBOUND_SILENCE_CHECK_INTERVAL_MS = 5_000;
+const INBOUND_SILENCE_CHECK_INTERVAL_MS = 1_000;
 // Unanswered sends need a quicker liveness check even after their requests time out.
-const UNANSWERED_REQUEST_SILENCE_MS = 15_000;
+const UNANSWERED_REQUEST_SILENCE_MS = 5_000;
 const INBOUND_SILENCE_PROBE_TIMEOUT_MS = 10_000;
+const STALE_OPENING_MS = 8_000;
+
+type SilenceProbe = {
+  confirmAtMs: number;
+  deadlineMs: number;
+  confirmationSent: boolean;
+  abort: AbortController;
+};
 
 export class GatewayBrowserClient {
   private readonly client: GatewayProtocolClient<ConnectPlan>;
+  private pendingOwner: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   private connectDispatch = Promise.withResolvers<boolean>();
   private readonly initialConnectDispatch = this.connectDispatch.promise.then(() => undefined);
   private readonly chatEvents = new GatewayChatEvents((reason) => this.forceReconnect(reason));
-  private maxPayloadBytes: number | undefined;
   private scopeUpgradeRuntime: Promise<GatewayScopeUpgrade> | null = null;
   private connectionHello: GatewayHelloOk | null = null;
   private lastInboundActivityAtMs: number | null = null;
-  private firstUnansweredRequestAtMs: number | null = null;
+  private unconfirmedSend: { id: string; sinceMs: number } | null = null;
+  private lastProbeRoundTripMs = 0;
   private maxInboundSilenceMs: number | null = null;
   private inboundSilenceTimer: ReturnType<typeof setInterval> | null = null;
-  private inboundSilenceProbe: {
-    activityAtMs: number;
-    deadlineMs: number;
-    abort: AbortController;
-  } | null = null;
+  private inboundSilenceProbe: SilenceProbe | null = null;
   private pendingDeviceTokenRetry = false;
   private deviceTokenRetryBudgetUsed = false;
   private readonly remoteIngress = isRemoteControlUiIngress();
@@ -119,6 +99,8 @@ export class GatewayBrowserClient {
   private pendingPairing: { requestId: string; deviceId: string } | null = null;
   private pairingFailure: GatewayRequestError | null = null;
   private catalogRetryAbort = new AbortController();
+  private openingStartedAtMs = 0;
+  private startupRetryPending = false;
 
   constructor(private opts: GatewayBrowserClientOptions) {
     if (this.remoteIngress) {
@@ -134,6 +116,8 @@ export class GatewayBrowserClient {
     }
     this.client = new GatewayProtocolClient<ConnectPlan>({
       createSocket: (handlers) => {
+        this.openingStartedAtMs = Date.now();
+        this.startupRetryPending = false;
         this.opts.onConnecting?.();
         this.catalogRetryAbort.abort();
         this.catalogRetryAbort = new AbortController();
@@ -143,8 +127,7 @@ export class GatewayBrowserClient {
         this.reachabilityProbe?.abort();
         this.reachabilityProbe = null;
         this.chatEvents.clear();
-        this.maxPayloadBytes = undefined;
-        return createBrowserGatewaySocket(this.opts.url, handlers, () => this.maxPayloadBytes);
+        return createBrowserGatewaySocket(this.opts.url, handlers);
       },
       createRequestId: generateUUID,
       createRequestError: (error) =>
@@ -155,8 +138,8 @@ export class GatewayBrowserClient {
           retryable: error.retryable,
           retryAfterMs: error.retryAfterMs,
         }),
-      buildConnectPlan: ({ nonce, challengeTs, generation, serverCapabilities }) =>
-        this.buildConnectPlan(nonce, challengeTs, generation, serverCapabilities),
+      buildConnectPlan: ({ nonce, challengeTs, generation, serverCapabilities, assertCurrent }) =>
+        this.buildConnectPlan(nonce, challengeTs, generation, serverCapabilities, assertCurrent),
       buildConnectParams: (plan) => plan.params,
       onConnectPlanError: (error) => {
         if (this.opts.nativeConnectAuth) {
@@ -165,8 +148,12 @@ export class GatewayBrowserClient {
               ? error
               : new GatewayRequestError({
                   code: "UNAVAILABLE",
-                  message: formatUiError(error),
+                  message: formatConnectionErrorSummary(error),
                   retryable: error instanceof NativeGatewayAuthUnavailableError,
+                  retryAfterMs:
+                    error instanceof NativeGatewayAuthUnavailableError
+                      ? error.retryAfterMs
+                      : undefined,
                 });
           return {
             closeCode: CONNECT_FAILED_CLOSE_CODE,
@@ -195,7 +182,7 @@ export class GatewayBrowserClient {
         this.recovery = { ...this.recovery, generation: context.generation + 1, resolved: false };
         this.clearInboundActivity();
         this.scopeUpgradeBinding = null;
-        const error = this.pairingFailure ?? context.connectFailure?.error ?? this.nativeAuthError;
+        const error = decision.pendingError;
         this.pendingPairing = null;
         if (decision.notify) {
           const info = {
@@ -216,15 +203,16 @@ export class GatewayBrowserClient {
             this.reachabilityProbe = probe;
             const timeout = setTimeout(() => probe.abort(), 1_000);
             void probeGatewayReachability(this.opts.url, probe.signal)
-              .then((reachable) => {
+              .then((reachability) => {
                 clearTimeout(timeout);
                 // A new socket or explicit stop retires this failed upgrade's evidence.
                 if (this.reachabilityProbe === probe) {
                   this.reachabilityProbe = null;
-                  this.opts.onClose?.({
-                    ...info,
-                    ...(reachable && !probe.signal.aborted ? { busy: true } : {}),
-                  });
+                  const result = probe.signal.aborted ? "unavailable" : reachability;
+                  if (result === "access-denied") {
+                    reportBrowserAccessDenied();
+                  }
+                  this.opts.onClose?.({ ...info, ...(result === "live" ? { busy: true } : {}) });
                 }
               })
               .catch((callbackError: unknown) =>
@@ -237,11 +225,15 @@ export class GatewayBrowserClient {
       },
       onReconnectScheduled: (delayMs) => this.opts.onReconnectScheduled?.(delayMs),
       onSocketFactoryError: (error) => {
+        this.retirePendingOwner();
         this.retireConnectDispatch();
         this.pendingDeviceTokenRetry = false;
         notifyBrowserWebSocketError(error, this.opts);
       },
       onEvent: (event) => {
+        if (this.pendingOwner) {
+          return;
+        }
         if (this.pendingPairing) {
           this.handlePairingResolution(event);
           return;
@@ -249,11 +241,19 @@ export class GatewayBrowserClient {
         this.chatEvents.dispatch(event, this.opts.onEvent);
       },
       onGap: (info) => this.opts.onGap?.(info),
-      onActivity: () => {
-        this.lastInboundActivityAtMs = Date.now();
-        this.firstUnansweredRequestAtMs = null;
+      onActivity: (responseId) => {
+        const now = Date.now();
+        this.lastInboundActivityAtMs = now;
+        if (responseId !== undefined && responseId === this.unconfirmedSend?.id) {
+          this.unconfirmedSend = null;
+        }
       },
-      onRequestTiming: (timing) => this.opts.onRequestTiming?.(timing),
+      onRequestTiming: (timing) => {
+        if (timing.ok && this.unconfirmedSend) {
+          this.unconfirmedSend.sinceMs = Date.now();
+        }
+        this.opts.onRequestTiming?.(timing);
+      },
       onTiming: ({ phase }) => {
         if (phase === "request-sent") {
           this.connectDispatch.resolve(true);
@@ -262,11 +262,32 @@ export class GatewayBrowserClient {
       onCallbackError: (label, error) => console.error(`[gateway] ${label} handler error:`, error),
       handshake: { mode: "require-challenge", timeoutMs: DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS },
       reconnect: { initialMs: 800, multiplier: 1.7, maxMs: 15_000 },
-      nowMs: () =>
-        typeof performance !== "undefined" && typeof performance.now === "function"
-          ? performance.now()
-          : Date.now(),
+      nowMs: () => performance.now(),
     });
+  }
+
+  /** Warm the transport without authenticating before the application owns it. */
+  static preconnect(url: string) {
+    const client = new GatewayBrowserClient({ url });
+    if (client.remoteIngress) {
+      return undefined;
+    }
+    const pending = Promise.withResolvers<void>();
+    client.pendingOwner = pending;
+    client.start();
+    return {
+      client,
+      adopt(options: GatewayBrowserClientOptions): GatewayBrowserClient | null {
+        if (client.pendingOwner !== pending || options.url !== url) {
+          client.stop();
+          return null;
+        }
+        client.opts = options;
+        client.pendingOwner = undefined;
+        pending.resolve();
+        return client;
+      },
+    };
   }
 
   get instanceId(): string | undefined {
@@ -282,6 +303,7 @@ export class GatewayBrowserClient {
   }
 
   stop() {
+    this.retirePendingOwner();
     this.retireConnectDispatch();
     this.catalogRetryAbort.abort();
     this.connectionHello = null;
@@ -296,6 +318,12 @@ export class GatewayBrowserClient {
     this.scopeUpgradeBinding = null;
     this.pendingDeviceTokenRetry = false;
     this.deviceTokenRetryBudgetUsed = false;
+  }
+
+  private retirePendingOwner() {
+    const pending = this.pendingOwner;
+    this.pendingOwner = undefined;
+    pending?.resolve();
   }
 
   get connected() {
@@ -327,7 +355,12 @@ export class GatewayBrowserClient {
 
   get needsWakeReconnect() {
     // Replacing an in-flight upgrade drops it before a busy Gateway can answer.
-    if (this.pendingPairing || this.pairingFailure || this.client.opening) {
+    if (
+      this.pendingPairing ||
+      this.pairingFailure ||
+      this.startupRetryPending ||
+      this.client.opening
+    ) {
       return false;
     }
     return (
@@ -336,6 +369,16 @@ export class GatewayBrowserClient {
         this.maxInboundSilenceMs !== null &&
         Date.now() - this.lastInboundActivityAtMs >= this.maxInboundSilenceMs)
     );
+  }
+
+  /** Fresh HTTP evidence may retire a lost upgrade, never an opened or admitted socket. */
+  get needsReachabilityReconnect(): boolean {
+    if (this.pendingPairing || this.pairingFailure || this.startupRetryPending) {
+      return false;
+    }
+    return this.client.opening
+      ? Date.now() - this.openingStartedAtMs >= STALE_OPENING_MS
+      : !this.client.connected;
   }
 
   /** Changes before a stopped or replaced connection can deliver stale auth work. */
@@ -375,7 +418,14 @@ export class GatewayBrowserClient {
     connectChallengeTs: number | null | undefined,
     generation: number,
     serverCapabilities: readonly string[],
+    assertCurrent: () => void,
   ): Promise<ConnectPlan> {
+    const pending = this.pendingOwner;
+    if (pending) {
+      await pending.promise;
+      // A timeout may have replaced this socket while its owner was loading.
+      assertCurrent();
+    }
     this.nativeAuthError = null;
     this.recovery = { ...this.recovery, generation, resolved: false };
     this.nativeAuthAbort?.abort();
@@ -387,7 +437,13 @@ export class GatewayBrowserClient {
       generation,
       serverCapabilities,
       nativeSignal: this.nativeAuthAbort.signal,
-      selectAuth: (input) => this.selectConnectAuth(input),
+      selectAuth: (input) =>
+        selectBrowserGatewayConnectAuth(
+          this.opts,
+          input,
+          this.remoteIngress,
+          this.pendingDeviceTokenRetry,
+        ),
     });
     if (this.pendingDeviceTokenRetry && plan.selectedAuth.authDeviceToken) {
       this.pendingDeviceTokenRetry = false;
@@ -403,8 +459,7 @@ export class GatewayBrowserClient {
     // Replace retained identity before consumers can act on a different account.
     this.opts.offlineRecoveryScope = hello.auth?.recoveryScope;
     this.offlineStorageRetired = false;
-    this.maxPayloadBytes = hello.policy?.maxPayload;
-    this.initializeInboundActivity(hello);
+    this.initializeInboundActivity(hello.policy?.tickIntervalMs);
     this.pendingDeviceTokenRetry = false;
     this.deviceTokenRetryBudgetUsed = false;
     this.opts.bootstrapToken = undefined;
@@ -430,6 +485,14 @@ export class GatewayBrowserClient {
         token: hello.auth.deviceToken,
         scopes,
       });
+      if (hello.auth.method === "bootstrap-token") {
+        // The handoff pairs the device; publish readiness only on its durable connection.
+        this.opts.token = undefined;
+        this.opts.password = undefined;
+        this.stop();
+        this.start();
+        return;
+      }
     }
     void this.resolveRecoveryScope(hello, plan);
   }
@@ -461,17 +524,17 @@ export class GatewayBrowserClient {
     this.opts.onRecoveryScopeChange?.();
   }
 
-  private initializeInboundActivity(hello: GatewayHelloOk): void {
-    this.maxInboundSilenceMs = resolveMaxInboundSilenceMs(hello.policy?.tickIntervalMs);
+  private initializeInboundActivity(tickIntervalMs: number | undefined): void {
+    this.maxInboundSilenceMs = resolveMaxInboundSilenceMs(tickIntervalMs);
     this.lastInboundActivityAtMs = Date.now();
-    this.firstUnansweredRequestAtMs = null;
+    this.unconfirmedSend = null;
     this.inboundSilenceTimer = setInterval(
       () => this.checkInboundSilence(),
       INBOUND_SILENCE_CHECK_INTERVAL_MS,
     );
   }
 
-  private checkInboundSilence(): void {
+  checkInboundSilence(wake?: boolean): void {
     const lastActivityAtMs = this.lastInboundActivityAtMs;
     if (!this.connected || lastActivityAtMs === null || this.maxInboundSilenceMs === null) {
       return;
@@ -482,37 +545,81 @@ export class GatewayBrowserClient {
       return;
     }
     const now = Date.now();
-    const probe = this.inboundSilenceProbe;
-    if (probe && lastActivityAtMs === probe.activityAtMs) {
-      if (now >= probe.deadlineMs) {
+    if (this.pendingPairing) {
+      // Only a Gateway advertising ticks can distinguish waiting from a lost socket.
+      if (now - lastActivityAtMs >= this.maxInboundSilenceMs) {
         this.clearInboundActivity();
-        this.forceReconnect("inbound silence probe timeout");
+        this.forceReconnect("pairing heartbeat timeout");
       }
       return;
     }
-    this.clearInboundSilenceProbe();
-    if (
-      now - lastActivityAtMs < this.maxInboundSilenceMs &&
-      (this.firstUnansweredRequestAtMs === null ||
-        now - this.firstUnansweredRequestAtMs < UNANSWERED_REQUEST_SILENCE_MS)
-    ) {
-      return;
+    let probe = this.inboundSilenceProbe;
+    if (probe && now >= probe.deadlineMs) {
+      if (!wake) {
+        this.clearInboundActivity();
+        this.forceReconnect("inbound silence probe timeout");
+        return;
+      }
+      this.clearInboundSilenceProbe();
+      probe = null;
     }
-    const abort = new AbortController();
-    this.inboundSilenceProbe = {
-      activityAtMs: lastActivityAtMs,
-      deadlineMs: now + INBOUND_SILENCE_PROBE_TIMEOUT_MS,
-      abort,
+    if (probe) {
+      if (probe.confirmationSent || now < probe.confirmAtMs) {
+        return;
+      }
+      probe.confirmationSent = true;
+    } else {
+      if (
+        !wake &&
+        now - lastActivityAtMs < this.maxInboundSilenceMs &&
+        (!this.unconfirmedSend ||
+          now - this.unconfirmedSend.sinceMs < UNANSWERED_REQUEST_SILENCE_MS)
+      ) {
+        return;
+      }
+      const timeoutMs = Math.max(
+        INBOUND_SILENCE_PROBE_TIMEOUT_MS,
+        Math.min(this.maxInboundSilenceMs, 3 * this.lastProbeRoundTripMs),
+      );
+      const confirmAtMs = now + Math.ceil(timeoutMs / 2);
+      probe = {
+        confirmAtMs,
+        deadlineMs: confirmAtMs + timeoutMs,
+        confirmationSent: false,
+        abort: new AbortController(),
+      };
+      this.inboundSilenceProbe = probe;
+    }
+    const coveredSend = this.unconfirmedSend;
+    const answered = () => {
+      if (this.inboundSilenceProbe !== probe) {
+        return;
+      }
+      const receivedAtMs = Date.now();
+      if (receivedAtMs <= probe.deadlineMs) {
+        this.lastProbeRoundTripMs = Math.max(0, receivedAtMs - now);
+      }
+      if (coveredSend === this.unconfirmedSend) {
+        this.unconfirmedSend = null;
+      }
+      this.clearInboundSilenceProbe();
     };
-    // Health is scope-independent; avoid active integration probes. Any inbound
-    // frame, including an error response, proves liveness at the next check.
     void this.client
       .request(
         "health",
         { probe: false },
-        { timeoutMs: INBOUND_SILENCE_PROBE_TIMEOUT_MS, signal: abort.signal },
+        {
+          timeoutMs: probe.deadlineMs - now,
+          signal: probe.abort.signal,
+        },
       )
-      .catch(() => undefined);
+      .then(answered, (error: unknown) => {
+        if (isGatewayProtocolResponseError(error)) {
+          answered();
+        } else if (this.inboundSilenceProbe === probe) {
+          this.checkInboundSilence();
+        }
+      });
   }
 
   private clearInboundSilenceProbe(): void {
@@ -528,7 +635,8 @@ export class GatewayBrowserClient {
     }
     this.clearInboundSilenceProbe();
     this.lastInboundActivityAtMs = null;
-    this.firstUnansweredRequestAtMs = null;
+    this.unconfirmedSend = null;
+    this.lastProbeRoundTripMs = 0;
     this.maxInboundSilenceMs = null;
   }
 
@@ -542,6 +650,9 @@ export class GatewayBrowserClient {
       pairing.deviceId === plan.deviceIdentity?.deviceId
     ) {
       this.pendingPairing = { requestId: pairing.requestId, deviceId: pairing.deviceId };
+      if (pairing.tickIntervalMs !== undefined) {
+        this.initializeInboundActivity(pairing.tickIntervalMs);
+      }
       this.opts.onClose?.({
         code: CONNECT_FAILED_CLOSE_CODE,
         reason: "pairing approval pending",
@@ -576,7 +687,9 @@ export class GatewayBrowserClient {
     if (
       usedStoredDeviceToken &&
       plan.deviceIdentity &&
-      connectErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH
+      (connectErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH ||
+        connectErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE ||
+        connectErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_LEGACY)
     ) {
       clearDeviceAuthToken({
         deviceId: plan.deviceIdentity.deviceId,
@@ -586,6 +699,7 @@ export class GatewayBrowserClient {
     }
     const startupRetryAfterMs = resolveGatewayStartupRetryAfterMs(err);
     if (startupRetryAfterMs !== null) {
+      this.startupRetryPending = true;
       return {
         closeCode: STARTUP_RETRY_CLOSE_CODE,
         closeReason: "gateway starting",
@@ -617,8 +731,8 @@ export class GatewayBrowserClient {
         code: "NOT_PAIRED",
         message:
           decision === "rejected"
-            ? "This browser's access request was declined."
-            : "This browser's access request expired.",
+            ? "This browser’s access request was declined."
+            : "This browser’s access request expired.",
         details: {
           code:
             decision === "rejected"
@@ -632,38 +746,6 @@ export class GatewayBrowserClient {
     this.client.closeSocket(CONNECT_FAILED_CLOSE_CODE, `pairing ${decision}`);
   }
 
-  private selectConnectAuth(params: {
-    role: string;
-    deviceId: string;
-  }): GatewayConnectAuthSelection {
-    if (this.remoteIngress) {
-      return {};
-    }
-    const storedEntry = loadDeviceAuthToken({
-      deviceId: params.deviceId,
-      gatewayUrl: this.opts.url,
-      role: params.role,
-    });
-    const storedScopes = storedEntry?.scopes ?? [];
-    const storedTokenCanRead =
-      params.role !== CONTROL_UI_OPERATOR_ROLE ||
-      roleScopesAllow({
-        role: params.role,
-        requestedScopes: ["operator.sessions.read"],
-        allowedScopes: storedScopes,
-      });
-    return selectGatewayConnectAuth({
-      token: this.opts.token,
-      bootstrapToken: this.opts.bootstrapToken,
-      password: this.opts.password,
-      storedToken: storedTokenCanRead ? storedEntry?.token : undefined,
-      storedScopes: storedEntry?.scopes,
-      pendingDeviceTokenRetry: this.pendingDeviceTokenRetry,
-      trustedDeviceTokenRetry: isTrustedRetryEndpoint(this.opts.url),
-      preferBootstrapToken: true,
-    });
-  }
-
   request<T = unknown>(
     method: string,
     params?: unknown,
@@ -672,53 +754,22 @@ export class GatewayBrowserClient {
     const requestOptions: GatewayProtocolRequestOptions = {
       ...options,
       onSent: (requestId) => {
-        this.firstUnansweredRequestAtMs ??= Date.now();
+        this.unconfirmedSend = {
+          id: requestId,
+          sinceMs: this.unconfirmedSend?.sinceMs ?? Date.now(),
+        };
         options?.onSent?.(requestId);
       },
     };
-    return method === "talk.catalog"
-      ? this.requestTalkCatalog<T>(params, requestOptions)
-      : this.chatEvents.request<T>(this.client, method, params, requestOptions);
-  }
-
-  private async requestTalkCatalog<T>(
-    params: unknown,
-    options?: GatewayProtocolRequestOptions,
-  ): Promise<T> {
-    const timeoutMs = Math.min(
-      resolveSafeTimeoutDelayMs(options?.timeoutMs ?? 10_000, { minMs: 0 }),
-      10_000,
-    );
-    const deadline = Date.now() + timeoutMs;
-    const signal = options?.signal
-      ? AbortSignal.any([options.signal, this.catalogRetryAbort.signal])
-      : this.catalogRetryAbort.signal;
-    let requestOpts = { ...options, signal, timeoutMs };
-    for (;;) {
-      try {
-        return await this.chatEvents.request<T>(this.client, "talk.catalog", params, requestOpts);
-      } catch (error) {
-        if (
-          !isGatewayProtocolResponseError(error) ||
-          error.gatewayCode !== "UNAVAILABLE" ||
-          !error.retryable ||
-          !isRecord(error.details) ||
-          error.details.reason !== "talk-catalog-warming"
-        ) {
-          throw error;
-        }
-        const delay = resolveSafeTimeoutDelayMs(error.retryAfterMs ?? 250, { minMs: 250 });
-        if (Date.now() + delay >= deadline) {
-          throw error;
-        }
-        await sleepWithAbort(delay, signal);
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) {
-          throw error;
-        }
-        requestOpts = { ...options, signal, timeoutMs: remaining };
-      }
-    }
+    const request =
+      method === "talk.catalog"
+        ? requestTalkCatalog<T>(
+            (retryOptions) => this.chatEvents.request<T>(this.client, method, params, retryOptions),
+            this.catalogRetryAbort.signal,
+            requestOptions,
+          )
+        : this.chatEvents.request<T>(this.client, method, params, requestOptions);
+    return trackForegroundActivity(request);
   }
 
   async requestScopeUpgrade(options: { onPending?: (requestId: string) => void } = {}) {

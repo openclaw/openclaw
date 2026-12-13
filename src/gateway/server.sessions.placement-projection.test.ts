@@ -83,6 +83,8 @@ function placementContext(
               providerId: "machine0",
               profileId: "team",
               leaseId: null,
+              resourceReceipt: null,
+              retention: null,
               sharedHost: null,
               createdAtMs: 100,
               idleSinceAtMs: null,
@@ -95,6 +97,7 @@ function placementContext(
             }
           : undefined,
       readMachineShape: () => undefined,
+      readStartStatus: () => undefined,
       machineShapeVersion: () => 0,
       inventoryVersion: () => 0,
     },
@@ -160,12 +163,6 @@ test.each([
         sessionIds.includes(placement.sessionId) ? [[placement.sessionId, placement]] : [],
       );
     });
-    const diskSpace = {
-      status: "warning" as const,
-      availableBytes: 400,
-      totalBytes: 1_000,
-      observedAtMs: 350,
-    };
     const identity = {
       providerId: "machine0",
       profileId: "team",
@@ -181,13 +178,9 @@ test.each([
       workerEnvironmentService: {
         get: getEnvironment,
         readMachineShape: () => identity.machine,
+        readStartStatus: () => undefined,
         machineShapeVersion: () => 0,
         inventoryVersion: () => 0,
-      },
-      workerPlacementDiskSpaceReader: { read: () => diskSpace, version: () => 1 },
-      workerPlacementRunnerAvailabilityReader: {
-        read: () => ({ kind: "device", status: "offline" }),
-        version: () => 1,
       },
     };
     const result = await directSessionReq<{ sessions: GatewaySessionRow[] }>(
@@ -205,8 +198,6 @@ test.each([
       activeOwnerEpoch: 12,
       lastTranscriptAckCursor: 23,
       lastLiveEventAckCursor: 9,
-      diskSpace,
-      runner: { kind: "device", status: "offline" },
     });
     if (expectedIdentity) {
       expect(main?.placement).toMatchObject(identity);
@@ -216,9 +207,6 @@ test.each([
       expect(main?.placement).not.toHaveProperty("machine");
     }
     expect(other?.placement).toBeUndefined();
-    getMany.mockClear();
-    expect((await directSessionReq("sessions.list", {}, { context })).ok).toBe(true);
-    expect(getMany).not.toHaveBeenCalled();
   },
 );
 
@@ -387,6 +375,7 @@ test.each([
       workerEnvironmentService: {
         get: () => undefined,
         readMachineShape: () => undefined,
+        readStartStatus: () => undefined,
       },
     };
     const projection = await createSessionRowProjection({

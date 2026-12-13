@@ -1,5 +1,5 @@
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
-import { normalizeControlUiBasePath } from "./grammar.js";
+import { normalizeControlUiBasePath, trimTrailingChar } from "./grammar.js";
 
 const FOCUS_SEGMENT = "/focus";
 
@@ -7,13 +7,6 @@ type ControlUiFocusDashboardTarget = {
   kind: "dashboard";
   /** Existing canonical dashboard route, including any search or hash suffix. */
   path: string;
-};
-
-type ControlUiFocusDesktopBuildTarget = {
-  kind: "desktop";
-  control?: boolean;
-  source?: string | null;
-  session?: string | null;
 };
 
 type ControlUiFocusBrowserTarget = {
@@ -29,7 +22,12 @@ export type ControlUiFocusBuildTarget =
   | ControlUiFocusDashboardTarget
   | ControlUiFocusBrowserTarget
   | { kind: "terminal" }
-  | ControlUiFocusDesktopBuildTarget;
+  | {
+      kind: "desktop";
+      control?: boolean;
+      source?: string | null;
+      session?: string | null;
+    };
 
 export type ControlUiFocusTarget =
   | ControlUiFocusBrowserTarget
@@ -48,12 +46,10 @@ export type ControlUiFocusLocation =
   | { status: "valid"; basePath: string; target: ControlUiFocusTarget }
   | { status: "unsupported"; basePath: string };
 
-type ControlUiFocusLocationInput = string | { pathname: string; search?: string; hash?: string };
-
 function normalizePathname(pathname: string): string {
   const trimmed = pathname.trim();
   const withSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-  return withSlash.length > 1 ? withSlash.replace(/\/+$/u, "") : withSlash;
+  return withSlash.length > 1 ? trimTrailingChar(withSlash, "/") : withSlash;
 }
 
 function parseBrowserFocus(search: string): ControlUiFocusBrowserTarget | null {
@@ -172,7 +168,7 @@ export function buildControlUiFocusPath(
 }
 
 export function parseControlUiFocusLocation(
-  input: ControlUiFocusLocationInput,
+  input: string | { pathname: string; search?: string; hash?: string },
   basePath?: string,
 ): ControlUiFocusLocation | null {
   const pathname = typeof input === "string" ? input : input.pathname;

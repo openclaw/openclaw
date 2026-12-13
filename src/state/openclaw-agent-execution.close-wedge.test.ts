@@ -4,6 +4,7 @@ import path from "node:path";
 import type { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
+import { withWorkerPreload } from "../../test/helpers/runtime-preload.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createSessionActorFactory } from "../config/sessions/session-actor-durable.js";
 import * as backoff from "../infra/backoff.js";
@@ -39,7 +40,7 @@ import {
 } from "./openclaw-state-worker-store.js";
 
 // Kill the real worker mid-operation, then refuse its lease release. Recovery must
-// retain cleanup custody without permanently refusing later requests (#159438).
+// retain cleanup custody without permanently refusing later requests.
 const fault = vi.hoisted(() => ({
   marker: "close-wedge-kill-marker",
   enabled: new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT),
@@ -52,7 +53,25 @@ vi.mock("../infra/worker-cpu.js", async (importOriginal) => {
     import { DatabaseSync } from "node:sqlite";
     import { MessagePort, workerData } from "node:worker_threads";
     // Fault 2: transient lease insertion/cleanup failures.
-    const prepare = DatabaseSync.prototype.prepare;
+    const originalPrepare = DatabaseSync.prototype.prepare;
+    function prepare(sql) {
+      const statement = originalPrepare.call(this, sql);
+      if (/delete from "?agent_database_leases"?/i.test(sql)) {
+        // DELETE RETURNING uses iterate() on Bun and all() on current Node.
+        for (const method of ["all", "iterate"]) {
+          const execute = statement[method].bind(statement);
+          statement[method] = (...args) => {
+            const fault = new Int32Array(workerData.closeWedgeEnabled);
+            Atomics.add(fault, 1, 1);
+            if (Atomics.load(fault, 0) === 1) {
+              throw Object.assign(new Error("disk I/O error"), { code: "ERR_SQLITE_ERROR", errcode: 10, errstr: "disk I/O error" });
+            }
+            return execute(...args);
+          };
+        }
+      }
+      return statement;
+    }
     DatabaseSync.prototype.prepare = function (sql) {
       if ([5, 6].includes(Atomics.load(new Int32Array(workerData.closeWedgeEnabled), 0)) &&
           (Atomics.load(new Int32Array(workerData.closeWedgeEnabled), 0) === 6 ||
@@ -62,31 +81,35 @@ vi.mock("../infra/worker-cpu.js", async (importOriginal) => {
       }
       const statement = prepare.call(this, sql);
       if (/insert into|delete from "?agent_database_leases"?/i.test(sql)) {
-        const run = statement.run.bind(statement);
-        statement.run = (...args) => {
-          const fault = new Int32Array(workerData.closeWedgeEnabled);
-          if (/insert into "?agent_database_leases"?/i.test(sql) &&
-              (Atomics.compareExchange(fault, 0, 3, 0) === 3 || Atomics.load(fault, 0) === 4)) {
-            Atomics.add(fault, 2, 1);
-            throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
-          }
-          if (/delete from "?agent_database_leases"?/i.test(sql)) {
-            Atomics.add(fault, 1, 1);
-            if (Atomics.load(fault, 0) === 1) {
-              throw Object.assign(new Error("disk I/O error"), { code: "ERR_SQLITE_ERROR", errcode: 10, errstr: "disk I/O error" });
+        // DELETE RETURNING uses all() on Node or iterate() on Bun; exit-time
+        // close must hit the same fault as reclamation through run().
+        for (const method of ["run", "all", "iterate"]) {
+          const execute = statement[method].bind(statement);
+          statement[method] = (...args) => {
+            const fault = new Int32Array(workerData.closeWedgeEnabled);
+            if (/insert into "?agent_database_leases"?/i.test(sql) &&
+                (Atomics.compareExchange(fault, 0, 3, 0) === 3 || Atomics.load(fault, 0) === 4)) {
+              Atomics.add(fault, 2, 1);
+              throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
             }
-          }
-          try {
-            return run(...args);
-          } catch (error) {
-            if (/insert into/i.test(sql) && [5, 6].includes(Atomics.load(fault, 0)) && error.errcode === 13) {
-              // Lose the reply after a real SQLITE_FULL, leaving its outcome unknown to the host.
-              Atomics.add(fault, 3, 1);
-              process.exit(3);
+            if (/delete from "?agent_database_leases"?/i.test(sql)) {
+              Atomics.add(fault, 1, 1);
+              if (Atomics.load(fault, 0) === 1) {
+                throw Object.assign(new Error("disk I/O error"), { code: "ERR_SQLITE_ERROR", errcode: 10, errstr: "disk I/O error" });
+              }
             }
-            throw error;
-          }
-        };
+            try {
+              return execute(...args);
+            } catch (error) {
+              if (/insert into/i.test(sql) && [5, 6].includes(Atomics.load(fault, 0)) && error.errcode === 13) {
+                // Lose the reply after a real SQLITE_FULL, leaving its outcome unknown to the host.
+                Atomics.add(fault, 3, 1);
+                process.exit(3);
+              }
+              throw error;
+            }
+          };
+        }
       }
       return statement;
     };
@@ -116,19 +139,13 @@ vi.mock("../infra/worker-cpu.js", async (importOriginal) => {
       filename: string | URL,
       options: ConstructorParameters<typeof Worker>[1],
     ) {
-      const worker = actual.createCpuTrackedWorker(filename, {
-        ...options,
-        execArgv: [
-          ...(options?.execArgv ?? []),
-          "--import",
-          `data:text/javascript,${encodeURIComponent(preload)}`,
-        ],
-        workerData: {
-          ...options?.workerData,
+      const worker = actual.createCpuTrackedWorker(
+        filename,
+        withWorkerPreload(options, preload, {
           closeWedgeMarker: fault.marker,
           closeWedgeEnabled: fault.enabled,
-        },
-      });
+        }),
+      );
       fault.workers.add(worker);
       worker.once("exit", () => fault.workers.delete(worker));
       return worker;

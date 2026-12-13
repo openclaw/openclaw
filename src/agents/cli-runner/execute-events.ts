@@ -1,3 +1,5 @@
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { ObservedToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { stripMixedSilentReplyTokens } from "../../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import { projectAgentToolActivity } from "../../infra/agent-activity-events.js";
@@ -8,8 +10,15 @@ import { projectProgressCardChannelUpdate } from "../../session-cards/progress-c
 import { isAgentPlanProgressToolName } from "../../session-cards/progress-card-input.js";
 import { projectAgentActivityItem } from "../agent-activity-presentation.js";
 import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
+import {
+  findSkillUsageMatch,
+  recordSkillUsed,
+  resolvedSkillUsageMatch,
+} from "../agent-tools.before-tool-call.diagnostics.js";
+import { peekAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.js";
 import type {
   CliCompactionDelta,
+  CliOutput,
   CliStreamingDelta,
   CliThinkingDelta,
   CliThinkingProgress,
@@ -23,13 +32,27 @@ import { extractToolErrorMessage, prepareToolResult } from "../embedded-agent-to
 import { runAgentHarnessAfterToolCallHook } from "../harness/hook-helpers.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { resolveCliToolTerminalReason } from "../run-termination.js";
+import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
+import { isToolResultError } from "../tool-result-error.js";
 import { cliAssistantItemId } from "./assistant-identity.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
-import { normalizeCliToolName, stripOpenClawMcpToolPrefix } from "./tool-policy.js";
+import { normalizeCliToolName } from "./tool-policy.js";
+import { recordCliTrajectoryEvent } from "./trajectory.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 function resolveCliToolSource(name: string, kind?: CliToolUseStartDelta["kind"]): "core" | "mcp" {
   return kind === "mcp_tool_use" || name.startsWith("mcp__") ? "mcp" : "core";
+}
+
+// Live tool output text is read only from content block arrays; other shapes stay untouched.
+function withPresentationDetails(result: unknown, presentation: Record<string, unknown>): unknown {
+  if (isRecord(result) && Array.isArray(result.content)) {
+    return { ...result, details: { ...asOptionalRecord(result.details), ...presentation } };
+  }
+  if (typeof result === "string" || typeof result === "number" || typeof result === "boolean") {
+    return { content: [{ type: "text", text: String(result) }], details: presentation };
+  }
+  return result;
 }
 
 export function createCliEventHandlers(params: {
@@ -47,6 +70,8 @@ export function createCliEventHandlers(params: {
   };
   let observedCliActivity = false;
   let compactionActive = false;
+  // One owner for native compaction facts: the published end event, the run's count, and its sizes.
+  let nativeCompaction: NonNullable<CliOutput["nativeCompaction"]> | undefined;
   let onCompactionActiveChange: (() => void) | undefined;
   const signaledPhases = new Set<"tool_execution_started" | "assistant_output_started">();
   const signalExecutionPhase = (phase: "tool_execution_started" | "assistant_output_started") => {
@@ -78,7 +103,8 @@ export function createCliEventHandlers(params: {
   const emitToolEvent = (
     data: Parameters<typeof projectAgentToolActivity>[0] & {
       result?: unknown;
-      resultContentSource?: "network";
+      resultContentSource?: ObservedToolResultContentSource;
+      followsAssistantText?: true;
     },
     execution?: { args: unknown; requestedArgs?: unknown },
   ) => {
@@ -95,7 +121,11 @@ export function createCliEventHandlers(params: {
     if (data.phase === "start") {
       emitAgentEvent(activity);
     }
-    emitAgentEvent({ runId: runParams.runId, stream: "tool", data });
+    emitAgentEvent({
+      runId: runParams.runId,
+      stream: "tool",
+      data: { ...data, name: stripOpenClawMcpToolPrefix(data.name) },
+    });
     if (data.phase !== "start") {
       emitAgentEvent(activity);
     }
@@ -123,7 +153,17 @@ export function createCliEventHandlers(params: {
     tools: [...toolSummaryNames],
     failures: Array.from(toolSummaryById.values()).filter((entry) => entry.failed).length,
   });
-  const emitToolUseStart = (event: CliToolUseStartDelta, tracked: boolean) => {
+  const emitToolUseStart = (
+    event: CliToolUseStartDelta,
+    tracked: boolean,
+    deadlineAtMs?: number,
+  ) => {
+    runParams.diagnosticOwner?.watchdogAttempt?.toolEvent({
+      phase: "start",
+      toolName: event.name,
+      toolCallId: event.toolCallId,
+      deadlineAtMs,
+    });
     observedCliActivity = true;
     // Empty arguments are meaningful: progress-card calls use {} to clear the card.
     toolArgsByCallId.set(event.toolCallId, {
@@ -133,6 +173,11 @@ export function createCliEventHandlers(params: {
       startedAt: Date.now(),
     });
     recordToolSummary(event, false);
+    recordCliTrajectoryEvent(context.trajectoryRecorder, "tool.call", {
+      toolCallId: event.toolCallId,
+      name: normalizeCliToolName(stripOpenClawMcpToolPrefix(event.name)),
+      args: event.args,
+    });
     signalExecutionPhase("tool_execution_started");
     if (tracked) {
       params.toolTracking.handleCliToolUseStart(event);
@@ -143,21 +188,119 @@ export function createCliEventHandlers(params: {
         name: event.name,
         toolCallId: event.toolCallId,
         args: event.args,
+        ...(event.followsAssistantText ? { followsAssistantText: true } : {}),
       });
     }
   };
+  const readNativeSkillCommand = (args: Record<string, unknown> | undefined) =>
+    typeof args?.skill === "string"
+      ? context.claudeSkillsPlugin.skillCommands?.get(args.skill.trim())
+      : undefined;
+  // Native reads bypass the OpenClaw read wrapper, so its skill matcher never runs for
+  // them; resolve the same match here from the terminal result of the CLI's own Read tool.
+  const readNativeSkillUsage = (args: Record<string, unknown> | undefined) => {
+    if (typeof args?.file_path !== "string") {
+      return undefined;
+    }
+    return findSkillUsageMatch({
+      toolName: "read",
+      toolParams: { path: args.file_path },
+      ctx: {
+        ...(context.cwd ? { cwd: context.cwd } : {}),
+        workspaceDir: context.workspaceDir,
+        ...(runParams.skillsSnapshot ? { skillsSnapshot: runParams.skillsSnapshot } : {}),
+      },
+    });
+  };
   const emitToolResult = (event: CliToolResultDelta, tracked: boolean) => {
+    runParams.diagnosticOwner?.watchdogAttempt?.toolEvent({
+      phase: "end",
+      toolName: event.name,
+      toolCallId: event.toolCallId,
+    });
     observedCliActivity = true;
-    const readResult = prepareToolResult(event.result);
+    // Claude reports content blocks bare; OpenClaw tool results carry them as `content`.
+    const readResult = prepareToolResult(
+      Array.isArray(event.result) ? { content: event.result } : event.result,
+    );
     const summary = recordToolSummary(event, event.isError);
     const firstTerminal = !summary.terminalObserved;
     summary.terminalObserved = true;
     const loopbackOutcome = tracked
       ? params.toolTracking.resolveCliLoopbackTerminalOutcome(event.toolCallId)
       : undefined;
+    if (context.trajectoryRecorder && firstTerminal) {
+      recordCliTrajectoryEvent(context.trajectoryRecorder, "tool.result", {
+        toolCallId: event.toolCallId,
+        name: normalizeCliToolName(stripOpenClawMcpToolPrefix(event.name)),
+        // The host's outcome survives CLI replies that cannot disambiguate parallel calls.
+        ...(loopbackOutcome
+          ? {
+              status: loopbackOutcome.outcome,
+              ...(loopbackOutcome.outcome === "unknown"
+                ? {}
+                : { success: loopbackOutcome.outcome === "completed" }),
+            }
+          : { success: !(event.isError || isToolResultError(event.result)) }),
+        result: readResult(),
+      });
+    }
+    // Resolve presentation metadata before the result retires loopback correlation. Claude
+    // relays only content, so the browser tab and the sign-in action come from the capture.
+    const loopbackCall = tracked
+      ? params.toolTracking.resolveCliLoopbackCall(event.toolCallId)
+      : undefined;
+    const browserTab =
+      !event.isError && stripOpenClawMcpToolPrefix(event.name) === "browser"
+        ? loopbackCall?.browserTab
+        : undefined;
+    const presentation = {
+      ...(browserTab === undefined ? {} : { browserTab }),
+      ...(loopbackCall?.mcpConnect ? { mcpConnect: loopbackCall.mcpConnect } : {}),
+    };
     const executedArgs = tracked ? params.toolTracking.handleCliToolResult(event) : undefined;
     const startedCall = toolArgsByCallId.get(event.toolCallId);
     toolArgsByCallId.delete(event.toolCallId);
+    // Claude loads plugin skills through its own Skill tool, which never passes the
+    // OpenClaw tool wrapper; map the materialized command back to its canonical SKILL.md.
+    const nativeSkill =
+      event.name === "Skill" && firstTerminal && !event.isError
+        ? readNativeSkillCommand(startedCall?.args)
+        : undefined;
+    if (nativeSkill) {
+      recordSkillUsed({
+        ctx: runParams,
+        match: resolvedSkillUsageMatch({ activation: "read", skill: nativeSkill }),
+        toolName: event.name,
+        toolCallId: event.toolCallId,
+      });
+    }
+    // Native file reads also skip the OpenClaw read wrapper; successful reads of a known
+    // skill's SKILL.md still owe a usage receipt. Bridged loopback tools keep their mcp__
+    // name and are already recorded by the gateway wrapper, so only native names count.
+    if (
+      normalizeCliToolName(event.name) === "read" &&
+      event.name === stripOpenClawMcpToolPrefix(event.name) &&
+      firstTerminal &&
+      !event.isError
+    ) {
+      // A before_tool_call hook may rewrite the request before execution; the approved
+      // arguments name the file that was actually read, so prefer them over the streamed
+      // start arguments and fall back when no approved snapshot exists. The non-consuming
+      // peek preserves the later after-tool bookkeeping that owns the retained snapshot.
+      const nativeReadSkill = readNativeSkillUsage(
+        asOptionalRecord(peekAdjustedParamsForToolCall(event.toolCallId, runParams.runId)) ??
+          startedCall?.args,
+      );
+      if (nativeReadSkill) {
+        recordSkillUsed({
+          ctx: runParams,
+          match: nativeReadSkill,
+          toolName: event.name,
+          toolCallId: event.toolCallId,
+        });
+      }
+    }
     // Gateway owns loopback completion even when CLI correlation is absent or ambiguous.
     if (
       event.name.trim() &&
@@ -186,7 +329,8 @@ export function createCliEventHandlers(params: {
     if (emitLiveEvents) {
       const strippedName = stripOpenClawMcpToolPrefix(event.name);
       const resultContentSource = tracked
-        ? context.resultContentSourceByToolName?.get(strippedName)
+        ? (context.resultContentSourceByToolName?.get(strippedName) ??
+          loopbackOutcome?.resultContentSource)
         : undefined;
       const startedArgs = startedCall?.args;
       const planUpdate =
@@ -215,7 +359,10 @@ export function createCliEventHandlers(params: {
           name: event.name,
           toolCallId: event.toolCallId,
           isError: event.isError,
-          result: readResult(),
+          result:
+            Object.keys(presentation).length === 0
+              ? readResult()
+              : withPresentationDetails(readResult(), presentation),
           ...(tracked && startedArgs ? { args: startedArgs } : {}),
           ...(resultContentSource ? { resultContentSource } : {}),
         },
@@ -256,18 +403,12 @@ export function createCliEventHandlers(params: {
       timeoutMs !== undefined && event.name.startsWith("mcp__openclaw__")
         ? startedAt + timeoutMs
         : undefined;
-    runParams.diagnosticOwner?.watchdogAttempt?.toolEvent({
-      phase: "start",
-      toolName: event.name,
-      toolCallId: event.toolCallId,
-      deadlineAtMs,
-    });
     emitTrustedDiagnosticEvent(
       deadlineAtMs === undefined
         ? diagnosticEvent
         : markToolExecutionLivenessDiagnosticEvent(diagnosticEvent, { deadlineAtMs }),
     );
-    emitToolUseStart(event, true);
+    emitToolUseStart(event, true, deadlineAtMs);
   };
   const emitParsedToolTerminal = (event: {
     toolCallId: string;
@@ -279,13 +420,6 @@ export function createCliEventHandlers(params: {
     activeParsedTools.delete(event.toolCallId);
     const trustedOutcome = params.toolTracking.resolveCliLoopbackTerminalOutcome(event.toolCallId);
     const toolName = activeTool?.toolName ?? event.name;
-    if (!event.incomplete) {
-      runParams.diagnosticOwner?.watchdogAttempt?.toolEvent({
-        phase: "end",
-        toolName,
-        toolCallId: event.toolCallId,
-      });
-    }
     const now = Date.now();
     const trustedTerminalReason =
       trustedOutcome &&
@@ -361,6 +495,18 @@ export function createCliEventHandlers(params: {
   };
   const emitCliCompaction = (event: CliCompactionDelta) => {
     observedCliActivity = true;
+    // Claude Code resends its `compacting` status every 30 s while one compaction
+    // runs. The activity above feeds the watchdog; publish only the first start.
+    if (event.phase === "start" && compactionActive) {
+      return;
+    }
+    if (event.phase === "end" && event.completed) {
+      nativeCompaction = {
+        compactionCount: (nativeCompaction?.compactionCount ?? 0) + 1,
+        ...(event.tokensBefore !== undefined ? { compactionTokensBefore: event.tokensBefore } : {}),
+        ...(event.tokensAfter !== undefined ? { compactionTokensAfter: event.tokensAfter } : {}),
+      };
+    }
     // Native compaction is silent but busy: the no-output watchdog reads this
     // between phase boundaries, so an end event must always clear the flag,
     // even for a failed compaction (`completed: false`).
@@ -405,24 +551,27 @@ export function createCliEventHandlers(params: {
       progressText: visibleText,
     }));
   };
-  const emitCliAssistantDelta = ({ text, delta }: CliStreamingDelta) => {
+  const emitCliAssistantDelta = ({ text, delta, replace }: CliStreamingDelta) => {
     if (params.toolTracking.shouldSuppressAssistantOutput()) {
       return;
     }
-    if (text || delta) {
+    if (!replace && (text || delta)) {
       runParams.diagnosticOwner?.watchdogAttempt?.progress("semantic", "cli:assistant");
       observedCliActivity = true;
       signalExecutionPhase("assistant_output_started");
     }
     const candidate = text.trimStart().toUpperCase();
     const stripped = stripMixedSilentReplyTokens(text);
-    if (
+    const hidden =
       stripped === null &&
-      (SILENT_REPLY_TOKEN.startsWith(candidate) || isSilentReplyText(candidate))
-    ) {
+      (SILENT_REPLY_TOKEN.startsWith(candidate) || isSilentReplyText(candidate));
+    if (hidden && !replace) {
       return;
     }
-    const sourceText = stripped ?? text;
+    const sourceText = hidden ? "" : (stripped ?? text);
+    if (replace && sourceText === assistantVisibleText) {
+      return;
+    }
     const sourceDelta = sourceText.startsWith(assistantVisibleText)
       ? sourceText.slice(assistantVisibleText.length)
       : sourceText;
@@ -434,10 +583,10 @@ export function createCliEventHandlers(params: {
     emitLiveEvent("assistant", () => ({
       itemId: cliAssistantItemId(runParams.runId),
       text: preparedText,
-      delta: applyPluginTextReplacements(
-        sourceDelta,
-        context.backendResolved.textTransforms?.output,
-      ),
+      delta: replace
+        ? ""
+        : applyPluginTextReplacements(sourceDelta, context.backendResolved.textTransforms?.output),
+      ...(replace ? { replace } : {}),
     }));
   };
   const emitCliCompletedReply = (text: string, assistantMessageIndex: number) => {
@@ -465,9 +614,17 @@ export function createCliEventHandlers(params: {
 
   // Emit-always: thinking reaches the event bus and session archive like the
   // embedded reasoning stream; /reasoning and /verbose gate presentation only.
-  const emitCliThinkingDelta = ({ text, delta, isReasoningSnapshot }: CliThinkingDelta) => {
+  const emitCliThinkingDelta = ({
+    text,
+    delta,
+    isReasoningSnapshot,
+    modelProgress,
+  }: CliThinkingDelta) => {
     if (params.toolTracking.shouldSuppressAssistantOutput()) {
       return;
+    }
+    if (modelProgress) {
+      runParams.diagnosticOwner?.watchdogAttempt?.progressModel("cli:thinking");
     }
     if (text || delta) {
       observedCliActivity = true;
@@ -479,7 +636,10 @@ export function createCliEventHandlers(params: {
     }));
   };
 
-  const emitCliThinkingProgress = ({ progressTokens }: CliThinkingProgress) => {
+  const emitCliThinkingProgress = ({ progressTokens, modelProgress }: CliThinkingProgress) => {
+    if (!params.toolTracking.shouldSuppressAssistantOutput() && modelProgress) {
+      runParams.diagnosticOwner?.watchdogAttempt?.progressModel("cli:thinking_tokens");
+    }
     observedCliActivity = true;
     emitLiveEvent("thinking", () => ({ progressTokens }));
   };
@@ -515,6 +675,7 @@ export function createCliEventHandlers(params: {
       return tool !== undefined && isClaudeForegroundAgentToolName(tool.toolName);
     },
     getToolSummary,
+    getNativeCompaction: () => nativeCompaction,
   };
 }
 

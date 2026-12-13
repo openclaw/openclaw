@@ -1,4 +1,4 @@
-export type WorkspaceManifestProgramProcess = {
+type WorkspaceManifestProgramProcess = {
   argv: string[];
   env: { HOME: string };
   pid: number;
@@ -14,4 +14,5 @@ export type WorkspaceManifestProgram = (
   assertManifestCurrent: () => void,
   readManifestGit: (root: string, args: string[], maxOutputBytes: number) => Promise<Buffer>,
   maxHashMemoBytes: number,
+  manifestFilesystem?: typeof import("node:fs"),
 ) => Promise<void>;

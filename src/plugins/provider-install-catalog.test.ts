@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createIndexFixture } from "./test-helpers/installed-plugin-index-fixture.js";
 
 type LoadPluginRegistrySnapshot = typeof import("./plugin-registry.js").loadPluginRegistrySnapshot;
 type ResolveManifestProviderAuthChoices =
@@ -18,7 +19,10 @@ const resolveManifestProviderAuthChoices = vi.hoisted(() =>
   vi.fn<ResolveManifestProviderAuthChoices>(() => []),
 );
 // mock-isolation: Supply manifest auth choices without loading provider artifacts.
-vi.mock("./provider-auth-choices.js", () => ({ resolveManifestProviderAuthChoices }));
+vi.mock("./provider-auth-choices.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./provider-auth-choices.js")>()),
+  resolveManifestProviderAuthChoices,
+}));
 
 const listOfficialExternalProviderCatalogEntries = vi.hoisted(() =>
   vi.fn<ListOfficialExternalProviderCatalogEntries>(() => []),
@@ -40,17 +44,9 @@ function mockInstalled(
   plugins: InstalledPluginIndexRecord[] = [],
   installRecords: Record<string, InstalledPluginInstallRecordInfo> = {},
 ) {
-  loadPluginRegistrySnapshot.mockReturnValue({
-    version: 1 as const,
-    hostContractVersion: "test",
-    compatRegistryVersion: "test",
-    migrationVersion: 1 as const,
-    policyHash: "test",
-    generatedAtMs: 0,
-    installRecords,
-    plugins,
-    diagnostics: [],
-  });
+  loadPluginRegistrySnapshot.mockReturnValue(
+    createIndexFixture({ generatedAtMs: 0, installRecords, plugins }),
+  );
 }
 
 function installedPlugin(

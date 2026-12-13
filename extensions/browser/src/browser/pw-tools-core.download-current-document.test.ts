@@ -40,6 +40,7 @@ afterEach(async () => {
 function start(options: DownloadOptions = {}) {
   return downloadCurrentDocumentViaPlaywright({
     cdpUrl: "http://127.0.0.1:9222",
+    cdpPolicy: {},
     targetId: "test-page",
     expectedUrl,
     rootDir,

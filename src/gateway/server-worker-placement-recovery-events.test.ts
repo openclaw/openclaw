@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
+import { nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -31,6 +33,7 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
 vi.mock("./worker-environments/placement-dispatch.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("./worker-environments/placement-dispatch.js")>();
+  runtimeMocks.createDispatch.mockImplementation(actual.createWorkerPlacementDispatchService);
   return { ...actual, createWorkerPlacementDispatchService: runtimeMocks.createDispatch };
 });
 
@@ -56,7 +59,12 @@ import {
   startRuntime,
 } from "./server-worker-placement.test-support.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./worker-environments/device-provider-identity.js";
+import { transport } from "./worker-environments/node-worker-tunnel.test-support.js";
+import { createHarness } from "./worker-environments/placement-dispatch-test-harness.js";
+import { makeClaimInput } from "./worker-environments/placement-lifecycle.test-support.js";
 import type { WorkerEnvironmentPlacementFacts } from "./worker-environments/placement-read-projection.types.js";
+import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
+import { gitInit } from "./worker-environments/workspace-recovery.test-support.js";
 
 const createRuntime = createRuntimeFactory(createGatewayWorkerPlacementRuntime, getRuntimeConfig);
 type RecoveryPlacement = ReturnType<typeof recoveryPlacement>;
@@ -122,7 +130,7 @@ function createRecoveryRuntime(options: {
   runtimeMocks.createSessionEvidenceResolver.mockResolvedValue(
     async () => options.evidence ?? "current",
   );
-  runtimeMocks.createDispatch.mockImplementation(() => ({
+  runtimeMocks.createDispatch.mockImplementationOnce(() => ({
     dispatch: vi.fn(),
     forceDestroyEnvironment: runtimeMocks.destroyEnvironment,
     getEnvironmentAttachedSessionIds: () => [],
@@ -285,6 +293,101 @@ describe("worker placement recovery session events", () => {
       },
     );
   });
+
+  it.for(["before reconnect", "after reconnect"] as const)(
+    "admits the next turn when the interrupted result is retained %s",
+    async (handoff, { signal }) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async ({ workspaceDir }) => {
+        await gitInit(workspaceDir);
+        const database = openOpenClawStateDatabase();
+        const placements = createWorkerSessionPlacementStore({ database });
+        const harness = await createHarness(database, placements, { workspacePath: workspaceDir });
+        const active = await harness.placements.seedActive(harness.attached.ownerEpoch);
+        assert(active.state === "active");
+        harness.markEnvironmentNodeDeviceId("node-1");
+        const node = {
+          ...harness.environments.get(active.environmentId)!,
+          bootstrapReceipt: {
+            ...harness.attached.bootstrapReceipt,
+            installKind: "bundle" as const,
+          },
+        };
+        vi.mocked(harness.environments.get).mockReturnValue(node);
+        const interrupted = await placements.claimTurn(makeClaimInput(active, "interrupted"));
+        const retain = () => placements.retainInterruptedTurnWorkspace(interrupted, () => {});
+        if (handoff === "before reconnect") {
+          await retain();
+        }
+        const startupEntered = createDeferredCore();
+        const startup = createDeferredCore();
+        vi.mocked(harness.environments.reconcileEnvironment).mockImplementationOnce(async () => {
+          startupEntered.resolve();
+          await startup.promise;
+          if (handoff === "after reconnect") {
+            await retain();
+            throw new Error("unrelated startup recovery failed");
+          }
+        });
+        runtimeMocks.createDispatch.mockReturnValueOnce(harness.service);
+        runtimeMocks.createDiskSpace.mockReturnValueOnce(createIdleDiskSpace());
+        const runtime = createRuntime({
+          placements,
+          environments: {
+            ...createEnvironments(),
+            ...harness.environments,
+            list: () => [node],
+          } as never,
+        });
+        runtime.bindNodeWorkerSupervisorTransport(transport());
+        if (handoff === "before reconnect") {
+          const pending = vi.spyOn(placements, "listPendingWorkspaceResultsAsync");
+          const journals = placements.listWorkspaceReconciliationOwners.bind(placements);
+          vi.spyOn(placements, "listWorkspaceReconciliationOwners").mockImplementationOnce(
+            async () => {
+              runtime.runnerAvailability.markChanged("node-1");
+              await nextEventLoopTurn();
+              expect(pending).not.toHaveBeenCalled();
+              return journals();
+            },
+          );
+          vi.spyOn(placements, "completeWorkspaceResultAndReleaseTurn").mockRejectedValueOnce(
+            new Error("Session writer changed after workspace acceptance"),
+          );
+        }
+        const sidecar = await startRuntime(runtime);
+        try {
+          await withinTest(startupEntered.promise, signal);
+          if (handoff === "after reconnect") {
+            vi.mocked(harness.environments.startTunnel).mockRejectedValueOnce(
+              new Error("Session writer changed before workspace acceptance"),
+            );
+            // Only this ordering releases startup: its handoff follows the edge's empty snapshot.
+            const list = placements.listPendingWorkspaceResultsAsync.bind(placements);
+            vi.spyOn(placements, "listPendingWorkspaceResultsAsync").mockImplementationOnce(
+              async (...args) => {
+                const results = await list(...args);
+                startup.resolve();
+                return results;
+              },
+            );
+            runtime.runnerAvailability.markChanged("node-1");
+          }
+          await placements.waitForTurnClaimRelease(active.sessionId, { signal });
+          expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+          const next = await placements.claimTurn(makeClaimInput(active, "next-turn"));
+          expect(await placements.getAsync(active.sessionId)).toMatchObject({
+            state: "active",
+            workspaceBaseManifestRef: harness.reconciledManifestRef,
+            turnClaim: { claimId: "next-turn" },
+          });
+          await placements.releaseTurn(next);
+        } finally {
+          startup.resolve();
+          await sidecar?.stop();
+        }
+      });
+    },
+  );
 
   it("joins pending machine metadata reporting on stop without publishing a late reply", async () => {
     const placement = recoveryPlacement();
@@ -486,7 +589,7 @@ describe("worker placement recovery session events", () => {
     );
   });
 
-  it("publishes startup reconciliation before the runtime becomes ready", async () => {
+  it("publishes startup reconciliation after admitting the runtime", async () => {
     const recovered = recoveryPlacement();
     await withRecoveryRuntime(
       {
@@ -497,12 +600,12 @@ describe("worker placement recovery session events", () => {
       },
       async ({ context, environments, start, expectBroadcast }) => {
         context.broadcastToConnIds.mockImplementation(() => {
-          expect(environments.start).not.toHaveBeenCalled();
+          expect(environments.start).toHaveBeenCalledOnce();
         });
 
         await start();
 
-        expectBroadcast({ sessionKey: recovered.sessionKey }, {});
+        await vi.waitFor(() => expectBroadcast({ sessionKey: recovered.sessionKey }, {}));
         expect(environments.start).toHaveBeenCalledOnce();
       },
     );

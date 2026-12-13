@@ -295,6 +295,7 @@ describe("createGatewayRequestContext", () => {
         throw new Error("unused");
       }),
       list: vi.fn(() => []),
+      listClosedPermanent: vi.fn(() => []),
       listWorkerPortals: vi.fn(() => []),
       close: vi.fn(async () => {}),
       closeWorkerPortals: vi.fn(async () => {}),
@@ -349,7 +350,7 @@ describe("createGatewayRequestContext", () => {
 
   it("publishes worker services through the kernel bridge", () => {
     const workerPlacementDiskSpaceReader = { read: vi.fn(), version: vi.fn(() => 1) };
-    const repositoryWorkspaceMutationService = { mutate: vi.fn() };
+    const repositoryWorkspaceMutationService = { mutate: vi.fn(), fork: vi.fn() };
     const context = createGatewayRequestContext(
       makeContextParams({
         workerPlacementRuntime: {

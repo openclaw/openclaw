@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { NodeWorkerSupervisorTransport } from "../gateway/node-registry-private.js";
@@ -220,6 +221,19 @@ describe("node worker supervisor", () => {
     expect(await f.receipt(waiting.launchId)).toBeUndefined();
   });
 
+  it("launches a downloaded worker through the standalone executable's generic runtime", async () => {
+    await using f = fixture();
+    vi.stubGlobal("__openclawStandaloneRootUrl", pathToFileURL(f.workspaceDir).href);
+    try {
+      const input = launchInput(f.workspaceDir, "generic-worker-env", "env");
+      await f.launch(input);
+      expect((await f.terminal(input.launchId)).state).toBe("completed");
+      expect(f.json(`${input.launchId}.env.json`)).toMatchObject({ BUN_BE_BUN: "1" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("spawns workers with only supplied runtime essentials", async () => {
     const root = tempDirs.make("node-worker-env-");
     const { bundleRoot, env, workspaceDir } = writeNodeWorkerFixture(root);
@@ -236,7 +250,9 @@ describe("node worker supervisor", () => {
       NODE_USE_SYSTEM_CA: "1",
       OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: "1",
     };
+    const nodeExecution = { toolData: { catalog: "node-selected" } };
     const suppliedEnv: NodeJS.ProcessEnv = {
+      OPENCLAW_NODE_WORKER_EXECUTION: JSON.stringify({ toolData: { catalog: "ambient" } }),
       ...env,
       ...allowedEnv,
       NODE_COMPILE_CACHE: path.join(root, "host-compile-cache"),
@@ -261,10 +277,15 @@ describe("node worker supervisor", () => {
       async () => {
         const expectedWorkerEnv: NodeJS.ProcessEnv = {
           ...allowedEnv,
+          OPENCLAW_NODE_WORKER_EXECUTION: JSON.stringify(nodeExecution),
           NODE_COMPILE_CACHE: expect.stringContaining("node-worker-compile-cache"),
           OPENCLAW_NO_RESPAWN: "1",
         };
-        const supervisor = createNodeWorkerSupervisor({ bundleRoot, env: suppliedEnv });
+        const supervisor = createNodeWorkerSupervisor({
+          bundleRoot,
+          env: suppliedEnv,
+          executionContext: nodeExecution,
+        });
         suppliedEnv.HOME = path.join(root, "mutated-home");
         suppliedEnv.LANG = "mutated-locale";
         const input = launchInput(workspaceDir, "env-launch", "env");

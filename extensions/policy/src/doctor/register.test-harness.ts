@@ -55,6 +55,10 @@ export function cfgWithPolicyOverrides(
   return { ...cfgWithPolicy(), ...overrides };
 }
 
+export function cfgWithWorkspaceRepairs(overrides: Partial<RawLegacyDoctorConfig>) {
+  return { ...cfgWithPolicy({ workspaceRepairs: true }), ...overrides };
+}
+
 export function cfgWithPolicySandbox(
   sandbox: NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>["sandbox"],
 ) {
@@ -192,8 +196,8 @@ export function createDocsMcpPolicyConfig() {
     mcp: {
       servers: {
         DocsServer: {
-          command: "npx",
-          args: ["-y", "@modelcontextprotocol/server-fetch"],
+          command: "uvx",
+          args: ["mcp-server-fetch"],
         },
       },
     },

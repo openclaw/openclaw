@@ -5,7 +5,7 @@ import { getAiTransportHost, type AssistantMessage, type Model } from "@openclaw
 import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { withTestTimeout } from "../../../test/helpers/promise.js";
+import { withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { validateConfigObjectRaw } from "../../config/validation-core.js";
@@ -32,6 +32,7 @@ import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { readGlobalSingleton } from "../../shared/global-singleton.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import {
   createOpenClawTestState,
@@ -39,6 +40,7 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { drainSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import type { createBundleLspToolRuntime } from "../agent-bundle-lsp-runtime.js";
+import { getPreparedModelRuntimePolicyConfigReader } from "../prepared-model-runtime-auth.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   refreshPreparedModelRuntimeSnapshots,
@@ -46,13 +48,14 @@ import {
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../prepared-model-runtime.test-support.js";
 import type { StreamFn } from "../runtime/index.js";
 import type { AgentSession } from "../sessions/agent-session.js";
+import { checkpointText } from "../sessions/compaction/checkpoint.test-support.js";
 import { createEventBus } from "../sessions/event-bus.js";
 import { loadExtensionFromFactory } from "../sessions/extensions/loader.js";
 import type { ExtensionContext } from "../sessions/extensions/types.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { recordSessionModelUsage } from "../sessions/session-model-usage.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
-import { compactEmbeddedAgentSession } from "./compact.queued.js";
+import { compactQueuedEmbeddedAgentSession as compactEmbeddedAgentSession } from "./compact.queued.js";
 import { createCompactionResourceProvider } from "./compact.resources.test-support.js";
 import { attachCompactionAccountingRecorder } from "./run/compaction-accounting-bridge.js";
 
@@ -95,7 +98,7 @@ function createFixture(mode: Mode, root: string) {
 }
 const active = vi.hoisted(() => ({ fixture: undefined as Fixture | undefined }));
 const providerId = "delegate-resource-provider";
-const summary = "The deployment checklist was reviewed. Compare the remaining rollout options.";
+const summary = "Review the deployment checklist and compare the remaining rollout options.";
 
 function fixture(): Fixture {
   return expectDefined(active.fixture, "active delegate fixture");
@@ -159,7 +162,8 @@ vi.mock("../prepared-model-runtime.js", async (importOriginal) => {
       try {
         expect(current.registrations.length).toBe(1);
         if (current.mode === "raw") {
-          expect(lease.snapshot === standalone).toBe(true);
+          expect(lease.snapshot.catalogOwner).toBe(expectDefined(standalone, "raw").catalogOwner);
+          expect(getPreparedModelRuntimePolicyConfigReader(lease.snapshot)?.()).toBe(input.config);
         }
         if (current.mode === "before_compaction" || current.mode === "after_compaction") {
           expect(
@@ -290,7 +294,11 @@ vi.mock("./stream-resolution.js", async (importOriginal) => {
           )(pending);
         }
         const result = createAssistantMessageEventStream();
-        result.push({ type: "done", reason: "stop", message: assistant(model, summary) });
+        result.push({
+          type: "done",
+          reason: "stop",
+          message: assistant(model, checkpointText({ Goal: summary })),
+        });
         result.end();
         return result;
       };
@@ -440,10 +448,17 @@ describe("delegate compaction resource retirement", () => {
     await state.cleanup();
   });
 
-  it.for(modes)(
-    "keeps actual work owned through %s",
+  it.for(modes.map((mode) => ({ mode })))(
+    "keeps actual work owned through $mode",
     { timeout: 30_000 },
-    async (mode, { signal }) => {
+    async ({ mode }, { signal }) => {
+      const listeners = readGlobalSingleton(
+        Symbol.for("openclaw.internalSessionTranscriptListeners"),
+      );
+      if (!(listeners instanceof Set)) {
+        throw new Error("Transcript listener registry is unavailable");
+      }
+      const listenersBefore = listeners.size;
       const lspCancelled = mode === "lsp-parent-abort";
       const mcpCancelled = mode === "mcp-caller-abort";
       const pendingPreparation = lspCancelled || mcpCancelled;
@@ -470,7 +485,6 @@ describe("delegate compaction resource retirement", () => {
           contextWindow: 128_000,
           modelEndpoint: true,
           compaction: {
-            mode: "default",
             keepRecentTokens: 1,
             postIndexSync: "off",
             timeoutSeconds: 180,
@@ -511,7 +525,9 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
     connection.disposals++;
     database.close();
   } });
-  api.registerProvider({ id: ${JSON.stringify(providerId)}, label: "Fixture provider", auth: [] });
+  api.registerProvider({
+    id: ${JSON.stringify(providerId)}, label: "Fixture provider", auth: [],
+  });
   ${
     mode === "before_compaction" || mode === "after_compaction"
       ? `api.on(${JSON.stringify(mode)}, async () => {
@@ -697,7 +713,7 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
                 }
               }
               const result = pendingPreparation
-                ? await withTestTimeout(operation, 5_000, "Tool preparation did not settle")
+                ? await withinTest(operation, signal)
                 : await operation;
               const cancelled =
                 mode === "reload-abort-before-commit" || mode === "abort-after-commit";
@@ -713,6 +729,7 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
               }
               expect(current.envRestored).toBe(true);
               expect(current.disposals).toBe(preparationFailed ? 0 : 1);
+              expect(listeners.size).toBe(listenersBefore);
               if (lspCancelled || mcpCancelled) {
                 expect(current.session).toBeUndefined();
                 expect(current.tools).toHaveLength(1);
@@ -742,7 +759,7 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
                 if (mode !== "cleanup-tail") {
                   expect(current.tools.every((tool) => tool.database.isOpen)).toBe(true);
                 }
-                const owner = captured?.work ?? parent;
+                const owner = captured?.active.work ?? parent;
                 expect(owner.hasPendingWork).toBe(true);
                 let finished = false;
                 drained = owner.drain().then(() => {
@@ -772,6 +789,11 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
               expect(recordCompaction.mock.calls.length).toBe(
                 committed && mode !== "reload-queued" ? 1 : 0,
               );
+              expect(
+                SessionManager.open(target, state.workspaceDir)
+                  .getBranch()
+                  .filter((entry) => entry.type === "compaction"),
+              ).toHaveLength(committed ? 1 : 0);
               if (mode !== "raw") {
                 const reopened = new DatabaseSync(source.file);
                 try {
@@ -784,7 +806,7 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
               current.finish.resolve();
               await Promise.allSettled([operation, ...current.pending]);
               await (drained ?? parent.drain());
-              await captured?.work.drain();
+              await captured?.active.work.drain();
               await captured?.release();
               await previousLease?.[Symbol.asyncDispose]();
               await resetPreparedModelRuntimeSnapshotsForTest();

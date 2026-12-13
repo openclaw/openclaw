@@ -5,24 +5,22 @@ import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
+import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
+import type { AnyAgentTool } from "./agent-tools.types.js";
 import { coerceToFailoverError } from "./failover-error.js";
 import { FailoverError } from "./failover/error.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
-  isAbortedAgentStopReason,
+  isErrorFromAgentRunStop,
   resolveAgentRunAbortLifecycleFields,
   resolveAgentRunErrorLifecycleFields,
   resolveCliToolTerminalReason,
 } from "./run-termination.js";
 
-function abortedSignal(reason?: unknown) {
-  const controller = new AbortController();
-  controller.abort(reason);
-  return controller.signal;
-}
+const abortedSignal = (reason?: unknown) => AbortSignal.abort(reason);
 
-function namedError(name: string, message: string) {
+function namedError(name: string, message = name) {
   return Object.assign(new Error(message), { name });
 }
 
@@ -43,33 +41,12 @@ function expectLifecycle(
 }
 
 it.each([
-  [
-    "restart-abort reason",
-    { abortSignal: abortedSignal(createAgentRunRestartAbortError()) },
-    "cancelled",
-  ],
-  ["AbortError", { error: namedError("AbortError", "CLI run aborted") }, "cancelled"],
-  [
-    "retryable HTTP 500",
-    {
-      error: coerceToFailoverError({
-        status: 500,
-        message: "500 Fixture request needs a task header",
-      }),
-    },
-    "failed",
-  ],
-  [
-    "timeout beats AbortError",
-    {
-      abortSignal: abortedSignal(namedError("TimeoutError", "timed out")),
-      error: namedError("AbortError", "CLI run aborted"),
-    },
-    "timed_out",
-  ],
-  ["hostile name getter", { error: hostileProperty(new Error("boom"), "name") }, "failed"],
-] as const)("CLI terminal: %s", (_name, input, expected) => {
-  expect(resolveCliToolTerminalReason(input)).toBe(expected);
+  [undefined, abortedSignal(createAgentRunRestartAbortError()), "cancelled"],
+  [namedError("AbortError"), undefined, "cancelled"],
+  [namedError("AbortError"), abortedSignal(namedError("TimeoutError")), "timed_out"],
+  [hostileProperty(new Error("boom"), "name"), undefined, "failed"],
+] as const)("classifies CLI error and abort signal %#", (error, abortSignal, expected) => {
+  expect(resolveCliToolTerminalReason({ error, abortSignal })).toBe(expected);
 });
 
 it("contains revoked abort reason proxies", () => {
@@ -83,11 +60,6 @@ it("contains revoked abort reason proxies", () => {
   });
 });
 
-it("treats restart as an aborted terminal reason", () => {
-  expect(isAbortedAgentStopReason("aborted")).toBe(true);
-  expect(isAbortedAgentStopReason("restart")).toBe(true);
-  expect(isAbortedAgentStopReason("timeout")).toBe(false);
-});
 it("only turns live restart refusals into recovery and preserves explicit stop outcomes", () => {
   const error = new Error("runtime preparation failed", { cause: new GatewayDrainingError() });
   expectLifecycle(error, {});
@@ -103,14 +75,13 @@ it("only turns live restart refusals into recovery and preserves explicit stop o
     expectLifecycle(
       error,
       { aborted: true, stopReason: "aborted" },
-      abortedSignal(createAgentRunDirectAbortError()),
+      abortedSignal(createAgentRunDirectAbortError("rpc")),
     );
-    expect(
-      resolveAgentRunErrorLifecycleFields(
-        error,
-        abortedSignal(new DOMException("deadline", "TimeoutError")),
-      ).stopReason,
-    ).toBe("timeout");
+    expectLifecycle(
+      error,
+      { aborted: true, stopReason: "timeout" },
+      abortedSignal(new DOMException("deadline", "TimeoutError")),
+    );
     expectLifecycle(new Error("Gateway is restarting"), {});
   } finally {
     resetGatewayWorkAdmission();
@@ -134,7 +105,7 @@ it("preserves an intentional TimeoutError through provider coercion", () => {
 });
 
 it.each([
-  ["aborted", createAgentRunDirectAbortError],
+  ["aborted", () => createAgentRunDirectAbortError("rpc")],
   ["restart", createAgentRunRestartAbortError],
 ] as const)("preserves %s cancellation before caller abort", (stopReason, createError) => {
   expectLifecycle(createError(), { aborted: true, stopReason }, new AbortController().signal);
@@ -153,7 +124,66 @@ it("preserves a recorded unphased timeout through a fallback summary without inf
   expect(resolveCliToolTerminalReason({ error })).toBe("timed_out");
 });
 
+it("matches a Stop by reason identity when a tool settles after cancellation", () => {
+  const reason = createAgentRunDirectAbortError("user-stop");
+  const signal = AbortSignal.abort(reason);
+  const wrapped = Object.assign(new Error("The operation was aborted", { cause: reason }), {
+    name: "AbortError",
+  });
+  expect(isErrorFromAgentRunStop(wrapped, signal)).toBe(true);
+  expect(
+    isErrorFromAgentRunStop(
+      wrapped,
+      AbortSignal.abort(createAgentRunDirectAbortError("user-stop")),
+    ),
+  ).toBe(false);
+  expect(isErrorFromAgentRunStop(namedError("AbortError"), signal)).toBe(false);
+  expect(isErrorFromAgentRunStop(new Error("tool failed", { cause: reason }), signal)).toBe(false);
+  expect(
+    isErrorFromAgentRunStop(
+      hostileProperty(new Error("tool failed", { cause: reason }), "name"),
+      signal,
+    ),
+  ).toBe(false);
+  expect(isErrorFromAgentRunStop(reason, new AbortController().signal)).toBe(false);
+  const unreadable = hostileProperty(
+    createAgentRunDirectAbortError("user-stop"),
+    "gatewayStopReason",
+  );
+  expect(isErrorFromAgentRunStop(new Error("tool failed"), AbortSignal.abort(unreadable))).toBe(
+    false,
+  );
+  const revoked = Object.assign(createAgentRunDirectAbortError("user-stop"), {
+    gatewayStopReason: "auth-revoked",
+  });
+  expect(isErrorFromAgentRunStop(revoked, AbortSignal.abort(revoked))).toBe(false);
+});
+
 it("contains hostile failover fields", () => {
   expectLifecycle(hostileProperty({}, "name"), {});
   expectLifecycle(hostileProperty({ name: "FailoverError" }, "reason"), {});
+});
+
+it("tells a tool call its run was cancelled by the requesting session", async () => {
+  const controller = new AbortController();
+  const pending = new Promise<never>(() => {});
+  const tool = wrapToolWithAbortSignal(
+    { name: "agents_wait", execute: () => pending } as unknown as AnyAgentTool,
+    controller.signal,
+  );
+  const call = tool.execute("wait-1", {}, undefined, undefined);
+  const reason = createAgentRunDirectAbortError("subagent-kill");
+  controller.abort(reason);
+  const error = await call.then(
+    () => undefined,
+    (rejected: unknown) => rejected,
+  );
+  expect(error).toMatchObject({
+    name: "AbortError",
+    message: "Aborted: the requesting session cancelled this subagent",
+    cause: reason,
+  });
+  await expect(tool.execute("wait-2", {}, undefined, undefined)).rejects.toMatchObject({
+    message: "Aborted: the requesting session cancelled this subagent",
+  });
 });

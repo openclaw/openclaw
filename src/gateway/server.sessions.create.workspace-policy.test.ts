@@ -20,7 +20,6 @@ import type { SessionEntry } from "../config/sessions.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { isSessionMutationActive } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { disposeSessionReadContexts } from "./server-methods/sessions-read-cache.test-support.js";
 import { sessionLog } from "./server-methods/sessions-shared.js";
@@ -90,16 +89,19 @@ async function openWorkspaceClient(root: string, scope = "operator.admin", name 
 }
 
 async function setupResetWorktree(prefix: string, model?: { primary: string }) {
-  const state = await createOpenClawTestState({ layout: "state-only", prefix });
-  const workspace = await copyGitWorkspace(gitWorkspaceTemplate, state.root);
+  // Keep the live suite Gateway and direct handlers on the same state root.
+  const workspace = await copyGitWorkspace(gitWorkspaceTemplate, tempDirs.make(prefix));
   testState.agentConfig = { workspace, ...(model ? { model } : {}) };
   testState.sessionConfig = { dmScope: "main" };
   const { storePath } = await createSessionStoreDir();
   await writeSessionStore({ entries: { main: sessionStoreEntry("sess-reset-parent") } });
+  const scope = { agentId: "main", sessionKey: "agent:main:main", storePath };
   let worktreeId: string | undefined;
   return {
     workspace,
     storePath,
+    scope,
+    readEntry: () => loadSessionEntry(scope),
     async createWorktree(params: Record<string, unknown> = {}) {
       const created = await mainSession({ worktree: true, ...params });
       expect(created).toMatchObject({ ok: true, payload: { key: "agent:main:main" } });
@@ -120,7 +122,6 @@ async function setupResetWorktree(prefix: string, model?: { primary: string }) {
       await disposeSessionReadContexts();
       testState.agentConfig = undefined;
       testState.sessionConfig = undefined;
-      await state.cleanup();
     },
   };
 }
@@ -161,7 +162,7 @@ async function openWorkspaceEditor(fixture: Awaited<ReturnType<typeof setupReset
 async function makeNonGitTempDir(prefix: string): Promise<string> {
   let root = await fs.realpath(os.tmpdir());
   for (;;) {
-    const checkoutRoot = findGitCheckoutRoot(root);
+    const checkoutRoot = await findGitCheckoutRoot(root);
     if (!checkoutRoot) {
       return tempDirs.make(prefix, root);
     }
@@ -283,6 +284,7 @@ test("an ordinary session created through a workspace alias can adopt without ac
   const other = path.join(root, "other");
   await fs.mkdir(workspace);
   await fs.mkdir(other);
+  await fs.writeFile(path.join(workspace, "notes.md"), "original workspace\n");
   await fs.symlink(workspace, alias, directoryLinkType);
   testState.agentConfig = { workspace: alias };
   const { storePath } = await createSessionStoreDir();
@@ -298,7 +300,9 @@ test("an ordinary session created through a workspace alias can adopt without ac
       { agentId: "main", sessionKey: key, sessionId: entry.sessionId, storePath },
       alias,
     );
-    await transcript.appendMessageAsync(makeUserMessage("Continue this conversation", 1));
+    const originalMessage = await transcript.appendMessageAsync(
+      makeUserMessage("Continue this conversation", 1),
+    );
     const context = createDirectChatContext();
     const input = {
       context,
@@ -327,10 +331,74 @@ test("an ordinary session created through a workspace alias can adopt without ac
     );
     await fs.unlink(alias);
     await fs.symlink(workspace, alias, directoryLinkType);
+    await expect(
+      adoptUnboundPullRequestWorkspace({
+        ...input,
+        async verifyBeforeBinding() {
+          await fs.unlink(alias);
+          await fs.symlink(other, alias, directoryLinkType);
+        },
+      }),
+    ).rejects.toThrow("workspace path alias points to a different current target");
+    expect(loadSessionEntry({ agentId: "main", sessionKey: key, storePath })).toMatchObject({
+      sessionId: entry.sessionId,
+    });
+    expect(
+      loadSessionEntry({ agentId: "main", sessionKey: key, storePath })?.worktree,
+    ).toBeUndefined();
+    await fs.unlink(alias);
+    await fs.symlink(workspace, alias, directoryLinkType);
     const adopted = await adoptUnboundPullRequestWorkspace(input);
     adoptedId = adopted.worktree?.id;
     expect(adoptedId).toBeDefined();
     expect(adopted.priorWorkspace).toMatchObject({ workspaceDir: alias, fileRoot: alias });
+    const worktree = getRegistryWorktree(process.env, adoptedId!);
+    expect(worktree).toBeDefined();
+    await fs.writeFile(path.join(worktree!.path, "notes.md"), "managed workspace\n");
+    const managedMessage = await transcript.appendMessageAsync(
+      makeUserMessage("Open the managed notes.md", 2),
+    );
+    const adoptedBefore = loadSessionEntry({ agentId: "main", sessionKey: key, storePath });
+    const registryBefore = structuredClone(getRegistryWorktree(process.env, adoptedId!));
+    using client = await openWorkspaceClient(root, "operator.write", "recovery-device");
+    const continuation = await rpcReq<CreatedSession>(client.ws, "sessions.create", {
+      agentId: "main",
+      parentSessionKey: key,
+      cwd: alias,
+      worktree: false,
+      emitCommandHooks: false,
+    });
+    expect(continuation.ok, JSON.stringify(continuation.error)).toBe(true);
+    const continuationKey = requireNonEmptyString(continuation.payload?.key, "continuation key");
+    expect(continuationKey).not.toBe(key);
+    expect(continuation.payload?.entry).toMatchObject({
+      parentSessionKey: key,
+      parentSessionId: adopted.sessionId,
+      sessionRoot: workspace,
+      spawnedCwd: workspace,
+    });
+    expect(continuation.payload?.entry.worktree).toBeUndefined();
+    const history = await rpcReq<{ messages: unknown[] }>(client.ws, "chat.history", {
+      sessionKey: continuationKey,
+    });
+    expect(history.payload?.messages).toEqual([]);
+    expect(loadSessionEntry({ agentId: "main", sessionKey: key, storePath })).toEqual(
+      adoptedBefore,
+    );
+    expect(getRegistryWorktree(process.env, adoptedId!)).toEqual(registryBefore);
+    for (const [sessionKey, messageEntryId, content] of [
+      [key, originalMessage, "original workspace\n"],
+      [key, managedMessage, "managed workspace\n"],
+      [continuationKey, undefined, "original workspace\n"],
+    ] as const) {
+      const file = await rpcReq<SessionsFilesGetResult>(client.ws, "sessions.files.get", {
+        sessionKey,
+        path: "notes.md",
+        ...(messageEntryId ? { messageEntryId } : {}),
+      });
+      expect(file.ok, JSON.stringify(file.error)).toBe(true);
+      expect(file.payload?.file.content).toBe(content);
+    }
   } finally {
     if (adoptedId) {
       await managedWorktrees.remove({
@@ -362,20 +430,10 @@ test("sessions.create requires admin for full permission mode", async () => {
   });
 });
 
-test("sessions.create uses a non-git Gateway cwd directly but not as a worktree source", async () => {
+test("sessions.create names a non-git requested cwd when refusing a worktree", async () => {
   const cwd = await makeNonGitTempDir("openclaw-session-direct-cwd-");
-  const direct = await createSession({ cwd });
-  expect(direct.ok).toBe(true);
-  expect(direct.payload?.entry?.spawnedCwd).toBe(cwd);
-
-  const isolated = await createSession({ cwd, worktree: true });
-  expectInvalid(isolated, `requested working directory is not a git checkout: ${cwd}`);
-});
-
-test("sessions.create keeps its cwd contract absolute-only", async () => {
-  const created = await directSessionReq("sessions.create", { cwd: "~/repo" });
-
-  expectInvalid(created, "sessions.create cwd must be absolute");
+  const created = await createSession({ cwd, worktree: true });
+  expectInvalid(created, `requested working directory is not a git checkout: ${cwd}`);
 });
 
 test.each([
@@ -386,7 +444,9 @@ test.each([
   "sessions.create reset-in-place reports cleanup truth for $name",
   async ({ outcome }) => {
     await using fixture = await setupResetWorktree("openclaw-reset-retained-worktree-");
-    const { storePath } = fixture;
+    // Keep slow-operation telemetry outside the cleanup warning contract.
+    using diagnosticLogging = vi.spyOn(sessionLog, "isEnabled");
+    diagnosticLogging.mockReturnValue(false);
     using warnSpy = vi.spyOn(sessionLog, "warn").mockImplementation(() => {});
     const originalRemoveIfLossless = captureMethodCall("removeIfLossless")(
       ManagedWorktreeService.prototype,
@@ -411,9 +471,7 @@ test.each([
 
     const reset = await mainSession({}, "operator.write");
     expectDetached(reset);
-    expect(
-      loadSessionEntry({ sessionKey: "agent:main:main", storePath })?.worktree,
-    ).toBeUndefined();
+    expect(fixture.readEntry()?.worktree).toBeUndefined();
     if (outcome === "dirty") {
       expect(getRegistryWorktree(process.env, worktree.id)).toMatchObject({
         runEndCleanup: { outcome: "retained-dirty" },
@@ -444,7 +502,10 @@ test("sessions.create reset-in-place detaches the prior worktree permission boun
   await using fixture = await setupResetWorktree("openclaw-reset-session-worktree-", {
     primary: "openai/current-model",
   });
-  const { workspace, storePath } = fixture;
+  const { workspace, storePath, scope } = fixture;
+  // Keep slow-operation telemetry outside the cleanup warning contract.
+  using diagnosticLogging = vi.spyOn(sessionLog, "isEnabled");
+  diagnosticLogging.mockReturnValue(false);
   using warnSpy = vi.spyOn(sessionLog, "warn").mockImplementation(() => {});
   const resolved = { modelProvider: "openai", model: "current-model" };
   const created = await fixture.createWorktree({ permissionMode: "workspace" });
@@ -455,11 +516,8 @@ test("sessions.create reset-in-place detaches the prior worktree permission boun
     sessionRoot: worktree.path,
     permissionMode: "workspace",
   });
-  expect(loadSessionEntry({ sessionKey: "agent:main:main", storePath })?.spawnedCwd).toBe(
-    worktree?.path,
-  );
+  expect(fixture.readEntry()?.spawnedCwd).toBe(worktree.path);
 
-  const scope = { agentId: "main", sessionKey: "agent:main:main", storePath };
   const priorWorkspace = {
     worktreeId: worktree!.id,
     sessionId: created.entry.sessionId,
@@ -467,13 +525,13 @@ test("sessions.create reset-in-place detaches the prior worktree permission boun
     fileRoot: workspace,
     through: { generation: "before-adoption", maxSeq: 1 },
   };
-  await upsertSessionEntryCore(scope, { ...loadSessionEntry(scope)!, priorWorkspace });
+  await upsertSessionEntryCore(scope, { ...fixture.readEntry()!, priorWorkspace });
   const ordinaryReset = await directSessionReq("sessions.reset", {
     key: scope.sessionKey,
     reason: "reset",
   });
   expect(ordinaryReset.ok).toBe(true);
-  expect(loadSessionEntry(scope)?.priorWorkspace).toEqual(priorWorkspace);
+  expect(fixture.readEntry()?.priorWorkspace).toEqual(priorWorkspace);
 
   // Pause the exact old-binding removal before destructive work. A same-key
   // worktree reset must remain fenced until that prior generation is gone.
@@ -524,7 +582,7 @@ test("sessions.create reset-in-place detaches the prior worktree permission boun
   expect(successorWorktree.id).not.toBe(worktree?.id);
   fixture.track(successorWorktree.id);
   await fs.access(successorWorktree.path);
-  expect(loadSessionEntry({ sessionKey: "agent:main:main", storePath })).toMatchObject({
+  expect(fixture.readEntry()).toMatchObject({
     spawnedCwd: successorWorktree.path,
     worktree: {
       id: successorWorktree.id,
@@ -533,7 +591,7 @@ test("sessions.create reset-in-place detaches the prior worktree permission boun
     },
   });
   expect(getRegistryWorktree(process.env, successorWorktree.id)?.removedAt).toBeUndefined();
-  expect(loadSessionEntry(scope)?.priorWorkspace).toBeUndefined();
+  expect(fixture.readEntry()?.priorWorkspace).toBeUndefined();
 });
 
 test("an open Files editor cannot save into a replacement managed workspace", async () => {

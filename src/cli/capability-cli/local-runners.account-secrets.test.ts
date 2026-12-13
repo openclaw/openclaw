@@ -1,143 +1,397 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { Command } from "commander";
-import { expect, it, vi } from "vitest";
-import { updateAuthProfileStoreWithLock } from "../../agents/auth-profiles/store-runtime.js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resolveRemoteEmbeddingBearerClient } from "../../../packages/memory-host-sdk/src/host/embeddings-remote-client.js";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
+import { resolveAgentDir } from "../../agents/agent-scope-config.js";
 import { resolveApiKeyForProviderCore } from "../../agents/model-auth.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { SecretInput } from "../../config/types.secrets.js";
+import * as image from "../../image-generation/runtime.js";
+import * as imageRuntime from "../../media-understanding/image-runtime.js";
+import * as mediaRegistry from "../../media-understanding/provider-registry.js";
+import * as media from "../../media-understanding/runtime.js";
+import * as memory from "../../plugin-sdk/memory-core-bundled-runtime.js";
+import { defaultRuntime } from "../../runtime.js";
 import { clearSecretsRuntimeSnapshotState } from "../../secrets/runtime-state.js";
 import { setupSecretsRuntimeSnapshotTestHooks } from "../../secrets/runtime.test-support.ts";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import * as video from "../../video-generation/runtime.js";
+import { registerCapabilityCli } from "../capability-cli.js";
+import * as commandSecretRequest from "../command-secret-gateway-request.js";
+import { runWithLocalStateOwner } from "../local-state-owner.js";
+import { listUnderstandingProviders } from "./media-providers.js";
 
 setupSecretsRuntimeSnapshotTestHooks();
 
 type ProviderEgressParams = { cfg?: OpenClawConfig; config?: OpenClawConfig; agentDir?: string };
 
-const mocks = vi.hoisted<{
-  rawCfg: OpenClawConfig;
-  auth: Array<{ source?: string; apiKey?: string }>;
-}>(() => ({ rawCfg: {}, auth: [] }));
+const auth: Array<{ source?: string; apiKey?: string }> = [];
+const provider = "customacct";
 
 // Resolve real saved-account auth at each mocked provider's egress boundary.
 function withEgressAuth<T>(result: T) {
   return vi.fn(async (params: ProviderEgressParams) => {
     const { source, apiKey } = await resolveApiKeyForProviderCore({
-      provider: "customacct",
+      provider,
       cfg: params.cfg ?? params.config,
       agentDir: params.agentDir,
     });
-    mocks.auth.push({ source, apiKey });
+    auth.push({ source, apiKey });
     return result;
   });
 }
 
-function mediaMock<T>(output: T) {
-  return withEgressAuth({ provider: "customacct", model: "test-model", ...output });
-}
-
-vi.mock("../../image-generation/runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../image-generation/runtime.js")>()),
-  generateImage: mediaMock({ attempts: [], images: [] }),
-}));
-
-vi.mock("../../video-generation/runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../video-generation/runtime.js")>()),
-  generateVideo: mediaMock({ attempts: [], videos: [] }),
-}));
-
-vi.mock("../../media-understanding/runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../media-understanding/runtime.js")>()),
-  describeImageFile: mediaMock({ text: "synthetic-ok" }),
-  describeVideoFile: mediaMock({ text: "synthetic-ok" }),
-  transcribeAudioFile: mediaMock({ text: "synthetic-ok" }),
-}));
-
-vi.mock("../../plugin-sdk/memory-core-bundled-runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../plugin-sdk/memory-core-bundled-runtime.js")>()),
-  createEmbeddingProvider: withEgressAuth({
-    provider: {
-      id: "customacct",
-      model: "test-model",
-      embedBatch: async (texts: string[]) => texts.map(() => [0.5]),
-    },
-  }),
-}));
-
-vi.mock("../../config/config.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../config/config.js")>()),
-  getRuntimeConfig: () => mocks.rawCfg,
-  loadConfig: () => mocks.rawCfg,
-  captureRuntimeConfigAsyncReader: () => async () => mocks.rawCfg,
-}));
+beforeEach(() => {
+  vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+  const generated = { provider, model: "test-model", attempts: [], ignoredOverrides: [] };
+  vi.spyOn(image, "generateImage").mockImplementation(withEgressAuth({ ...generated, images: [] }));
+  vi.spyOn(video, "generateVideo").mockImplementation(withEgressAuth({ ...generated, videos: [] }));
+  for (const method of ["describeImageFile", "describeVideoFile", "transcribeAudioFile"] as const) {
+    vi.spyOn(media, method).mockImplementation(withEgressAuth({ text: "synthetic-ok" }));
+  }
+  vi.spyOn(memory, "createEmbeddingProvider").mockImplementation(
+    withEgressAuth<Awaited<ReturnType<typeof memory.createEmbeddingProvider>>>({
+      requestedProvider: "customacct",
+      provider: {
+        id: "customacct",
+        model: "test-model",
+        embed: async () => [0.5],
+        embedBatch: async (inputs) => inputs.map(() => [0.5]),
+      },
+    }),
+  );
+});
+afterEach(() => vi.restoreAllMocks());
 
 vi.mock("../cli-utils.js", () => ({
   runCommandWithRuntime: vi.fn(async (_runtime: unknown, run: () => Promise<void>) => await run()),
 }));
 
-vi.mock("./output.js", () => ({
-  emitJsonOrText: vi.fn(),
-  formatEnvelopeForText: vi.fn(),
-  providerSummaryText: vi.fn(),
-}));
-
-import { registerAudioCapabilityCommands as registerAudio } from "./audio.js";
-import { registerEmbeddingCapabilityCommands as registerEmbedding } from "./embedding.js";
-import { registerImageCapabilityCommands as registerImage } from "./image.js";
-import { registerVideoCapabilityCommands as registerVideo } from "./video.js";
-
 const envKey = "OPENCLAW_TEST_CAPABILITY_ACCOUNT_KEY";
 const apiKey = "synthetic-capability-account-key"; // pragma: allowlist secret
 
+it("offline memory embeddings use the saved reference, not the ambient provider key", async () =>
+  withOpenClawTestState(
+    { env: { [envKey]: apiKey, OPENAI_API_KEY: "other-fixture-key" } },
+    async (state) => {
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          "openai:saved": {
+            type: "api_key",
+            provider: "openai",
+            keyRef: { source: "env", provider: "default", id: envKey },
+          },
+        },
+      });
+      await runWithLocalStateOwner({
+        method: "memory.cli",
+        params: {},
+        target: "memory stores",
+        runLocal: async () => {
+          const options = {
+            config: {},
+            agentDir: resolveAgentDir({}, "main"),
+            model: "text-embedding-3-small",
+          };
+          const client = () =>
+            resolveRemoteEmbeddingBearerClient({
+              provider: "openai",
+              capability: "embedding",
+              defaultBaseUrl: "https://api.openai.com/v1",
+              options,
+            });
+          expect((await client()).headers.Authorization).toBe(`Bearer ${apiKey}`);
+          delete process.env[envKey];
+          await expect(client()).rejects.toMatchObject({ code: "SECRET_SURFACE_UNAVAILABLE" });
+        },
+      });
+    },
+  ));
+
 async function runLocalCapability(argv: string[], agent = "ops"): Promise<void> {
   const capability = new Command();
-  for (const register of [registerImage, registerEmbedding, registerAudio, registerVideo]) {
-    register(capability);
-  }
-  await capability.parseAsync([...argv, "--agent", agent, "--json"], { from: "user" });
+  const args = ["infer", ...argv, "--agent", agent, "--json"];
+  await registerCapabilityCli(capability, ["node", "openclaw", ...args]);
+  await capability.parseAsync(args, { from: "user" });
 }
 
-it.each([
-  ["image generate", ["image", "generate", "--prompt", "a red square"]],
-  ["image describe", ["image", "describe", "--file", "input.png"]],
-  ["embedding create", ["embedding", "create", "--text", "hello", "--provider", "customacct"]],
-  ["audio transcribe", ["audio", "transcribe", "--file", "input.wav"]],
-  ["video generate", ["video", "generate", "--prompt", "a red square"]],
-  ["video describe", ["video", "describe", "--file", "input.mp4"]],
-])("infer %s uses only the durable owner’s saved credential", async (_name, argv) =>
-  withOpenClawTestState({ env: { [envKey]: apiKey } }, async (state) => {
-    const agentDir = state.agentDir("ops");
-    mocks.rawCfg = {
-      agents: { defaults: { workspace: state.workspaceDir }, entries: { ops: { agentDir } } },
-      models: {
-        providers: {
-          customacct: { api: "openai-completions", baseUrl: "http://127.0.0.1:1/v1", models: [] },
+it.each(["model", "image", "header", "separate"])("uses %s credentials", async (scope) =>
+  withOpenClawTestState({ env: { [envKey]: apiKey, UNSET_VISION: undefined } }, async (state) => {
+    vi.mocked(media.describeImageFile).mockRestore();
+    const describe = vi
+      .spyOn(imageRuntime, "describeImageWithModel")
+      .mockResolvedValue({ text: "image received", model: "vision" });
+    const model = (id: string, secretId: string) => ({
+      provider: "ollama",
+      model: id,
+      capabilities: ["image" as const],
+      baseUrl: "http://127.0.0.1:11434",
+      request: {
+        headers: { "X-Vision": { source: "env" as const, provider: "default", id: secretId } },
+        auth: {
+          mode: "authorization-bearer" as const,
+          token: { source: "env" as const, provider: "default", id: secretId },
+        },
+      },
+    });
+    const vision = model("vision", envKey);
+    const { baseUrl, request, ...entry } = vision;
+    const selected =
+      scope === "image"
+        ? entry
+        : scope === "header"
+          ? {
+              ...vision,
+              request: { headers: { ...request.headers, Authorization: `Bearer ${apiKey}` } },
+            }
+          : vision;
+    const cfg: OpenClawConfig = {
+      agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
+      tools: {
+        media: {
+          models: [selected, model("unused", "UNSET_IMAGE_TEST_HEADER")],
+          image: {
+            baseUrl: scope === "separate" ? "http://127.0.0.1:11435" : baseUrl,
+            request:
+              scope === "image"
+                ? request
+                : {
+                    auth: {
+                      mode: "authorization-bearer",
+                      token: {
+                        source: "env",
+                        provider: "default",
+                        id: "UNSET_VISION",
+                      },
+                    },
+                  },
+          },
         },
       },
     };
-    setRuntimeConfigSnapshot(structuredClone(mocks.rawCfg), structuredClone(mocks.rawCfg));
-    mocks.auth.length = 0;
-    const seeded = await updateAuthProfileStoreWithLock({
-      agentDir,
-      updater: (store) => {
-        store.profiles["customacct:saved"] = {
-          type: "api_key",
-          provider: "customacct",
-          keyRef: { source: "env", provider: "default", id: envKey },
-        };
-        return true;
+    setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
+    const file = path.join(state.workspaceDir, "input.png");
+    await writeFile(file, createSolidPngBuffer(2, 2, { r: 10, g: 20, b: 30 }));
+    await runLocalCapability(["image", "describe", "--file", file]);
+    expect(describe).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: "vision",
+        requestEndpoint: {
+          baseUrl: "http://127.0.0.1:11434",
+          headers: { Authorization: `Bearer ${apiKey}`, "X-Vision": apiKey },
+        },
+      }),
+    );
+  }),
+);
+
+it("lists and transcribes with the Deepgram model's local bearer SecretRef without a native key", async () =>
+  withOpenClawTestState(
+    { env: { [envKey]: apiKey, DEEPGRAM_API_KEY: undefined, UNSET_AUDIO_TEST_TOKEN: undefined } },
+    async (state) => {
+      const localRef = { source: "env" as const, provider: "default", id: envKey };
+      const audioModel = (name: string, token: SecretInput) => ({
+        provider: "deepgram",
+        baseUrl: "https://proxy.example/v1",
+        model: name,
+        capabilities: ["audio" as const],
+        request: {
+          auth: {
+            mode: "authorization-bearer" as const,
+            token,
+          },
+        },
+      });
+      const cfg: OpenClawConfig = {
+        agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
+        tools: {
+          media: {
+            models: [
+              audioModel("unused", { ...localRef, id: "UNSET_AUDIO_TEST_TOKEN" }),
+              audioModel("nova-3", localRef),
+            ],
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
+      const gateway = vi
+        .spyOn(commandSecretRequest, "callGatewaySecretsResolve")
+        .mockRejectedValue(new Error("Offline fixture"));
+      vi.spyOn(mediaRegistry, "buildMediaUnderstandingRegistry").mockReturnValue(
+        new Map([
+          [
+            "deepgram",
+            {
+              id: "deepgram",
+              capabilities: ["audio"],
+              transcribeAudio: async ({ model, request }) => {
+                expect(model).toBe("nova-3");
+                expect(request?.auth).toEqual({ mode: "authorization-bearer", token: apiKey });
+                return { text: "fixture transcript", model };
+              },
+            },
+          ],
+        ]),
+      );
+      expect(await listUnderstandingProviders("audio", cfg, "ops")).toMatchObject([
+        { id: "deepgram", available: true, selected: true },
+      ]);
+      const file = path.join(state.workspaceDir, "input.wav");
+      await writeFile(file, Buffer.alloc(4096));
+      const transcribe = () =>
+        runLocalCapability(["audio", "transcribe", "--file", file, "--model", "deepgram/nova-3"]);
+      await transcribe();
+      expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toEqual(
+        expect.objectContaining({
+          ok: true,
+          outputs: [{ path: file, text: "fixture transcript", kind: "audio.transcription" }],
+        }),
+      );
+
+      gateway.mockResolvedValue({
+        assignments: [
+          {
+            pathSegments: ["tools", "media", "models", "1", "request", "auth", "token"],
+            value: apiKey,
+          },
+        ],
+      });
+      await transcribe();
+      expect(await listUnderstandingProviders("audio", cfg, "ops")).toMatchObject([
+        { id: "deepgram", available: true, selected: true },
+      ]);
+
+      delete process.env[envKey];
+      await expect(transcribe()).rejects.toThrow(/No API key found for provider "deepgram"/);
+
+      const disabled = {
+        tools: { media: { audio: { enabled: false }, models: [audioModel("nova-3", apiKey)] } },
+      };
+      expect(await listUnderstandingProviders("audio", disabled, "ops")).toMatchObject([
+        { id: "deepgram", available: false, selected: false },
+      ]);
+    },
+  ));
+
+it("resolves only the selected audio model's request secrets", async () =>
+  withOpenClawTestState(
+    { env: { [envKey]: apiKey, UNSET_MEDIA_TEST_TOKEN: undefined } },
+    async (state) => {
+      vi.mocked(media.transcribeAudioFile).mockRestore();
+      const model = (name: string, id: string) => ({
+        provider: "openai",
+        model: name,
+        capabilities: ["audio" as const],
+        request: {
+          headers: { "X-Proxy-Key": { source: "env" as const, provider: "default", id } },
+          auth: {
+            mode: "authorization-bearer" as const,
+            token: { source: "env" as const, provider: "default", id },
+          },
+        },
+      });
+      const cfg: OpenClawConfig = {
+        agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
+        models: {
+          providers: {
+            openai: {
+              baseUrl: "https://proxy.example",
+              apiKey: "fixture-provider-key",
+              models: [],
+            },
+          },
+        },
+        tools: {
+          media: {
+            models: [model("selected", envKey), model("unused", "UNSET_MEDIA_TEST_TOKEN")],
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
+      vi.spyOn(commandSecretRequest, "callGatewaySecretsResolve").mockRejectedValue(
+        new Error("Offline fixture"),
+      );
+      vi.spyOn(mediaRegistry, "buildMediaUnderstandingRegistry").mockReturnValue(
+        new Map([
+          [
+            "openai",
+            {
+              id: "openai",
+              capabilities: ["audio"],
+              transcribeAudio: async ({ request }) => {
+                expect(request?.headers).toEqual({ "X-Proxy-Key": apiKey });
+                expect(request?.auth).toEqual({ mode: "authorization-bearer", token: apiKey });
+                return { text: "fixture transcript" };
+              },
+            },
+          ],
+        ]),
+      );
+      const file = path.join(state.workspaceDir, "input.wav");
+      await writeFile(file, Buffer.alloc(4096));
+      for (const override of [[], ["--model", "openai/selected"]]) {
+        await runLocalCapability(["audio", "transcribe", "--file", file, ...override]);
+        expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toEqual(
+          expect.objectContaining({
+            ok: true,
+            model: "selected",
+            outputs: [
+              {
+                path: file,
+                text: "fixture transcript",
+                kind: "audio.transcription",
+              },
+            ],
+          }),
+        );
+      }
+    },
+  ));
+
+it.each([
+  ["image", "generate", "--prompt", "a red square"],
+  ["image", "describe", "--file", "input.png"],
+  ["embedding", "create", "--text", "hello", "--provider", "customacct"],
+  ["audio", "transcribe", "--file", "input.wav"],
+  ["video", "generate", "--prompt", "a red square"],
+  ["video", "describe", "--file", "input.mp4"],
+])("infer %s %s uses only the durable owner’s saved credential", async (...argv) =>
+  withOpenClawTestState({ env: { [envKey]: apiKey } }, async (state) => {
+    const agentDir = state.agentDir("ops");
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { workspace: state.workspaceDir }, entries: { ops: { agentDir } } },
+    };
+    setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
+    auth.length = 0;
+    await state.writeAuthProfiles(
+      {
+        version: 1,
+        profiles: {
+          "customacct:saved": {
+            type: "api_key",
+            provider: "customacct",
+            keyRef: { source: "env", provider: "default", id: envKey },
+          },
+        },
       },
-    });
-    expect(seeded).not.toBeNull();
+      "ops",
+    );
     await runLocalCapability(argv);
-    expect(mocks.auth).toEqual([{ source: "profile:customacct:saved", apiKey }]);
-    mocks.rawCfg.agents = { ...mocks.rawCfg.agents, entries: { restored: { agentDir } } };
+    expect(auth).toEqual([{ source: "profile:customacct:saved", apiKey }]);
+    cfg.agents = { ...cfg.agents, entries: { restored: { agentDir } } };
     for (const activeSnapshot of [true, false]) {
       if (!activeSnapshot) {
         clearSecretsRuntimeSnapshotState();
       }
+      setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
       await expect(runLocalCapability(argv, "restored")).rejects.toThrow(
         "belongs to agent ops; requested agent restored",
       );
-      expect(mocks.auth).toHaveLength(1);
+      expect(auth).toHaveLength(1);
     }
   }),
 );

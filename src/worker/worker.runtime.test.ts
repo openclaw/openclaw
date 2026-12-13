@@ -4,7 +4,6 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { PassThrough } from "node:stream";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
@@ -60,25 +59,19 @@ import { listRunningSessions, waitForExecScope } from "../agents/bash-process-re
 import { runExecProcess } from "../agents/bash-tools.exec-runtime.js";
 import { hasModelFallbackStop } from "../agents/failover-error.js";
 import { prepareCoreToolPolicy } from "../agents/prepared-tool-surface.js";
-import * as agentSessionSdk from "../agents/sessions/sdk.js";
+import { AgentSession } from "../agents/sessions/agent-session.js";
 import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
 import { createToolSurfacePresentationForTest } from "../agents/tool-surface-plan.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { runExec } from "../process/exec.js";
-import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import * as workerTranscriptRuntime from "./embedded-agent-transcript.runtime.js";
 import { parseWorkerLaunchDescriptor, type WorkerLaunchDescriptor } from "./launch-descriptor.js";
-import { runWorkerCommand } from "./worker-command.runtime.js";
 import { WorkerAdmissionDeadlineExceededError } from "./worker-connection-contract.js";
 import type { createWorkerConnection } from "./worker-connection.js";
-import {
-  buildWorkerProcessTurn,
-  parseWorkerProcessMessage,
-  type WorkerProcessResult,
-} from "./worker-process-protocol.js";
+import { createManagedWorkerCommandForTest } from "./worker-managed-command.test-support.js";
 import { createWorkerLaunchDescriptorForTest } from "./worker-process.test-support.js";
 import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 import { WorkerLiveEventClient } from "./worker-rpc-live-event-client.js";
@@ -86,6 +79,7 @@ import { WorkerTranscriptCommitClient } from "./worker-rpc-transcript-client.js"
 import {
   registerWorkerBackgroundExecLifecycleTests,
   registerWorkerExecEnvironmentFinalizationTests,
+  registerWorkerManagedExecLifecycleTests,
 } from "./worker-runtime-background-exec.suite.js";
 import { registerWorkerGitHubFailureTests } from "./worker-runtime-github-failures.suite.js";
 import { registerWorkerNativeInferenceTests } from "./worker-runtime-native-inference.suite.js";
@@ -204,6 +198,8 @@ type InferenceOutput = {
 const USAGE = createUsageFixture(2, 3, 5);
 
 type FakeGatewayOptions = WorkerExecFixtureOptions & {
+  onFirstTranscript?: (accept: () => void, reject: () => void) => void;
+  onTurnAdmission?: (reply: (outcome: "allow" | "block") => void) => void;
   admissionFailure?: "gateway-unavailable" | "invalid-credential" | "owner-epoch-mismatch";
   execApprovals?: Parameters<typeof saveExecApprovals>[0];
   inferencePlans?: InferencePlan[];
@@ -350,10 +346,22 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
         this.applicationOrder.push("admission");
         const lastTranscript = this.acceptedTranscriptRequests.at(-1);
         // This fixture starts with admitted input; only worker output advances its leaf.
-        this.reply(socket, parsed.id, {
-          outcome: "allow",
-          baseLeafId: lastTranscript ? `leaf-${lastTranscript.seq}` : "leaf-base",
-        });
+        const reply = (outcome: "allow" | "block") =>
+          this.reply(
+            socket,
+            parsed.id,
+            outcome === "block"
+              ? { outcome }
+              : {
+                  outcome,
+                  baseLeafId: lastTranscript ? `leaf-${lastTranscript.seq}` : "leaf-base",
+                },
+          );
+        if (this.options.onTurnAdmission) {
+          this.options.onTurnAdmission(reply);
+        } else {
+          reply("allow");
+        }
         return;
       }
       if (this.handleExecApproval(parsed, (id, payload) => this.reply(socket, id, payload))) {
@@ -507,14 +515,42 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
       this.droppedTranscript = true;
       return;
     }
-    this.acceptedTranscriptRequests.push(structuredClone(frame.params));
-    this.applicationOrder.push(`transcript:${frame.params.seq}`);
-    this.reply(socket, frame.id, {
-      entryIds: frame.params.messages.map(
-        (_message, index) => `entry-${frame.params.seq}-${index}`,
-      ),
-      newLeafId: `leaf-${frame.params.seq}`,
-    });
+    let settled = false;
+    const accept = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      this.acceptedTranscriptRequests.push(structuredClone(frame.params));
+      this.applicationOrder.push(`transcript:${frame.params.seq}`);
+      this.reply(socket, frame.id, {
+        entryIds: frame.params.messages.map(
+          (_message, index) => `entry-${frame.params.seq}-${index}`,
+        ),
+        newLeafId: `leaf-${frame.params.seq}`,
+      });
+    };
+    if (this.transcriptRequests.length === 1 && this.options.onFirstTranscript) {
+      this.options.onFirstTranscript(accept, () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        this.send(socket, {
+          type: "res",
+          id: frame.id,
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            retryable: false,
+            message: "Worker transcript commit failed; check Gateway logs.",
+            details: { reason: "gateway-unavailable" },
+          },
+        });
+      });
+    } else {
+      accept();
+    }
   }
 
   private handleLiveEvent(socket: WebSocket, frame: WorkerLiveEventRequestFrame): void {
@@ -632,12 +668,13 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
     chunkCount = 1_100,
     terminal: "done" | "error" = "done",
   ): void {
-    const chunk = "x".repeat(40);
+    // Keep each chunk 40 bytes without triggering repetitive-output protection.
+    const chunks = Array.from({ length: chunkCount }, (_, i) => sha256(String(i)).slice(0, 40));
     this.sendTurn(
       output,
       [
         { type: "text_start", contentIndex: 0 },
-        ...Array.from({ length: chunkCount }, () => ({
+        ...chunks.map((chunk) => ({
           type: "text_delta" as const,
           contentIndex: 0,
           delta: chunk,
@@ -652,7 +689,7 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
             }
           : {
               type: "done",
-              message: assistantMessage([{ type: "text", text: chunk.repeat(chunkCount) }], "stop"),
+              message: assistantMessage([{ type: "text", text: chunks.join("") }], "stop"),
             },
     );
   }
@@ -849,51 +886,15 @@ function nextTurn(launch: WorkerLaunchDescriptor, gateway: FakeWorkerGateway, in
   return next;
 }
 
-function managedCommand() {
-  const input = new PassThrough();
-  const output = new PassThrough();
-  const results: WorkerProcessResult[] = [];
-  const idleReady = createDeferred<string>();
-  output.on("data", (chunk: Buffer) => {
-    const message = parseWorkerProcessMessage(JSON.parse(chunk.toString("utf8")));
-    if (message?.type === "result") {
-      results.push(message);
-    } else if (message?.type === "idle-ready") {
-      idleReady.resolve(message.turnId);
-    }
-  });
-  const command = runWorkerCommand({ managed: true, input, output });
-  const settled = vi.fn();
-  void command.then(settled, settled);
-  const scopeKey = `worker:${SESSION_ID}`;
-  const supervisor = getProcessSupervisor();
-  return {
-    results,
-    idleReady,
-    command,
-    settled,
-    scopeKey,
-    send(this: void, launch: WorkerLaunchDescriptor, idleRetention = false) {
-      input.write(`${JSON.stringify(buildWorkerProcessTurn(launch, idleRetention))}\n`);
-      return launch.assignment.turnId;
-    },
-    cancel(this: void, turnId: string) {
-      input.write(`${JSON.stringify({ type: "cancel", turnId })}\n`);
-    },
-    waitResults(this: void, count: number) {
-      return waitForFast(() => expect(results).toHaveLength(count), { timeout: 30_000 });
-    },
-    async close(this: void) {
-      input.end();
-      try {
-        await command;
-      } finally {
-        supervisor.cancelScope(scopeKey, "manual-cancel");
-        await waitForExecScope(scopeKey);
-      }
-    },
-  };
-}
+const managedCommand = () => createManagedWorkerCommandForTest(SESSION_ID);
+
+registerWorkerBackgroundExecLifecycleTests({
+  setup,
+  waitForFast,
+  bundleHash: BUNDLE_HASH,
+  sessionId: SESSION_ID,
+  inferenceStartTimeoutMs: WORKER_INFERENCE_START_TIMEOUT_MS,
+});
 
 afterEach(async () => {
   browserRuntimeMocks.createWorkerBrowserToolRuntime.mockClear();
@@ -904,14 +905,6 @@ afterEach(async () => {
   for (const tempDir of tempDirs.splice(0)) {
     await rm(tempDir, { recursive: true, force: true });
   }
-});
-
-registerWorkerBackgroundExecLifecycleTests({
-  setup,
-  waitForFast,
-  bundleHash: BUNDLE_HASH,
-  sessionId: SESSION_ID,
-  inferenceStartTimeoutMs: WORKER_INFERENCE_START_TIMEOUT_MS,
 });
 
 it("settles a real image above 64 KiB through input and a tool result", async () => {
@@ -948,6 +941,121 @@ it("settles a real image above 64 KiB through input and a tool result", async ()
 });
 
 registerWorkerPromptTests({ setup, modelRef: MODEL_REF });
+
+it.for(["allow", "block"] as const)(
+  "overlaps tool preparation with admission but waits for %s before inference",
+  async (outcome, context) => {
+    const admission = createDeferred<(outcome: "allow" | "block") => void>();
+    const browserStarted = createDeferred();
+    const browserReady = createDeferred();
+    const { gateway, launch } = await setup({ onTurnAdmission: admission.resolve });
+    launch.assignment.browser = {
+      cdpUrl: "http://127.0.0.1:9222",
+      launcherPath: "/synthetic/browser",
+    };
+    launch.assignment.toolAuthority.allowedToolNames.push("browser");
+    const dispose = vi.fn(async () => {});
+    const controller = new AbortController();
+    browserRuntimeMocks.createWorkerBrowserToolRuntime.mockImplementationOnce(async () => {
+      browserStarted.resolve();
+      await browserReady.promise;
+      return {
+        tool: {
+          name: "browser",
+          label: "Browser",
+          description: "Fixture browser",
+          parameters: Type.Object({}),
+          execute: async () => ({ content: [] }),
+        },
+        dispose,
+      };
+    });
+    const running = runWorkerDescriptor(launch, { signal: controller.signal });
+    let reply: ((outcome: "allow" | "block") => void) | undefined;
+    try {
+      await withinTest(browserStarted.promise, context.signal);
+      reply = await withinTest(admission.promise, context.signal);
+      expect(gateway.inferenceRequests).toEqual([]);
+      expect(gateway.transcriptRequests).toEqual([]);
+      expect(gateway.liveEventRequests).toEqual([]);
+      browserReady.resolve();
+      reply(outcome);
+      expect(await running).toMatchObject({ status: "completed" });
+      expect(gateway.inferenceRequests).toHaveLength(outcome === "allow" ? 1 : 0);
+      expect(dispose).toHaveBeenCalledOnce();
+      if (outcome === "allow") {
+        expect(
+          gateway.inferenceRequests[0]?.context.tools?.some((tool) => tool.name === "browser"),
+        ).toBe(true);
+      } else {
+        expect(gateway.transcriptRequests).toEqual([]);
+      }
+    } finally {
+      browserReady.resolve();
+      reply?.(outcome);
+      controller.abort();
+      await running.catch(() => {});
+    }
+  },
+);
+
+it.for(["accepted", "failed"] as const)(
+  "pipelines initial input before its ACK (%s commit)",
+  async (outcome, context) => {
+    const firstCommit = createDeferred<{ accept: () => void; reject: () => void }>();
+    const { gateway, launch } = await setup({
+      inferencePlans: [outcome === "failed" ? "hold" : "text"],
+      onFirstTranscript: (accept, reject) => firstCommit.resolve({ accept, reject }),
+    });
+    // Exercise both initial messages: they must share a commit before inference.
+    launch.assignment.runtimeContext = [{ kind: "conversation-data", text: "fixture context" }];
+    let completed = false;
+    const running = runWorkerDescriptor(launch).then(
+      (value) => {
+        completed = true;
+        return { kind: "completed", value };
+      },
+      (error: unknown) => {
+        completed = true;
+        return { kind: "failed", error };
+      },
+    );
+    const commit = await withinTest(firstCommit.promise, context.signal);
+    try {
+      await withinTest(gateway.waitForInferenceStart(), context.signal);
+      expect(completed).toBe(false);
+      expect(gateway.transcriptRequests).toHaveLength(1);
+      expect(gateway.transcriptRequests[0]?.messages.map((message) => message.role)).toEqual([
+        "user",
+        "custom",
+      ]);
+      commit[outcome === "accepted" ? "accept" : "reject"]();
+      const result = await running;
+      expect(gateway.inferenceRequests).toHaveLength(1);
+      if (outcome === "failed") {
+        expect(result).toMatchObject({
+          kind: "failed",
+          error: { message: "Worker transcript commit failed; check Gateway logs." },
+        });
+        expect(
+          gateway.methods.filter((method) => method === "worker.inference.cancel"),
+        ).toHaveLength(1);
+        expect(gateway.acceptedTranscriptRequests).toEqual([]);
+        expect(gateway.transcriptRequests).toHaveLength(1);
+      } else {
+        expect(result).toMatchObject({ kind: "completed", value: { status: "completed" } });
+        expect(gateway.messages.filter((message) => message.role === "assistant")).toHaveLength(1);
+        expect(gateway.liveEventRequests.at(-1)?.event).toMatchObject({
+          kind: "lifecycle",
+          payload: { phase: "finishing" },
+        });
+      }
+    } finally {
+      commit[outcome === "accepted" ? "accept" : "reject"]();
+      await running;
+    }
+  },
+);
 
 registerWorkerGatewayToolAvailabilityTests({ setup });
 
@@ -1024,11 +1132,11 @@ it.each(["error", "setup"] as const)(
     });
     launch.assignment.toolAuthority.allowedToolNames = ["browser"];
     launch.assignment.browser = { ...BROWSER };
-    const createSession =
+    const setupFailure =
       outcome === "setup"
-        ? vi
-            .spyOn(agentSessionSdk, "createAgentSession")
-            .mockRejectedValueOnce(new Error("fixture setup failed"))
+        ? vi.spyOn(AgentSession.prototype, "replaceCustomTools").mockImplementationOnce(() => {
+            throw new Error("fixture setup failed");
+          })
         : undefined;
     browserRuntimeMocks.dispose.mockRejectedValueOnce(new Error("fixture browser cleanup failed"));
     try {
@@ -1052,7 +1160,7 @@ it.each(["error", "setup"] as const)(
       }
       expect(browserRuntimeMocks.dispose).toHaveBeenCalledOnce();
     } finally {
-      createSession?.mockRestore();
+      setupFailure?.mockRestore();
     }
   },
 );
@@ -1328,13 +1436,13 @@ it("fails closed when a heartbeat is rejected without fencing", async () => {
 });
 
 it.each(["oversized-text", "oversized-error"] as const)(
-  "turns %s output into a persistable failed turn",
+  "preserves %s output above the control-frame budget",
   async (plan) => {
     const { gateway, launch } = await setup({ inferencePlans: [plan] });
 
     await expect(runWorkerDescriptor(launch)).resolves.toMatchObject({
-      status: "failed",
-      reason: "turn-failed",
+      status: plan === "oversized-text" ? "completed" : "failed",
+      ...(plan === "oversized-error" ? { reason: "turn-failed" } : {}),
       transcriptLeafId: expect.any(String),
       transcriptNextSeq: expect.any(Number),
     });
@@ -1342,136 +1450,30 @@ it.each(["oversized-text", "oversized-error"] as const)(
       .flatMap((request) => request.messages)
       .toReversed()
       .find((message) => message.role === "assistant");
-    expect(assistant).toMatchObject({ role: "assistant", stopReason: "error", content: [] });
+    const text = Array.from({ length: 1_700 }, (_, i) => sha256(String(i)).slice(0, 40)).join("");
+    expect(assistant).toMatchObject({
+      role: "assistant",
+      stopReason: plan === "oversized-text" ? "stop" : "error",
+      content: [{ type: "text", text }],
+    });
     if (plan === "oversized-text") {
       expect(assistant).toMatchObject({
-        errorMessage: "Worker inference result exceeds the transcript message limit.",
         usage: USAGE,
       });
     }
     for (const request of gateway.transcriptRequests) {
-      expect(Buffer.byteLength(JSON.stringify(request), "utf8")).toBeLessThan(64 * 1024);
+      expect(Buffer.byteLength(JSON.stringify(request), "utf8")).toBeLessThan(25 * 1024 * 1024);
     }
   },
 );
 
-it.each(["running", "completed", "cancelled", "ordinary-yield"] as const)(
-  "keeps completed-turn commands controllable in the managed environment (%s)",
-  async (scenario) => {
-    const processState = scenario === "ordinary-yield" ? "running" : scenario;
-    const { gateway, launch, workspaceDir } = await setup({
-      inferencePlans: [
-        "background-tool",
-        "text",
-        ...(processState === "cancelled" ? ["hold" as const] : []),
-        "process-poll",
-        ...(processState === "completed" ? [] : ["process-kill" as const]),
-        "text",
-      ],
-      ...(processState === "completed"
-        ? { backgroundCommand: `${JSON.stringify(process.execPath)} finish-on-release.cjs` }
-        : {}),
-      ...(scenario === "ordinary-yield" ? { backgroundYieldMs: 10 } : {}),
-    });
-    const releaseBackground = createDeferred();
-    let completionServer: Server | undefined;
-    if (processState === "completed") {
-      completionServer = createServer((_request, response) => {
-        void releaseBackground.promise.then(() => response.end("background-finished"));
-      });
-      const listening = once(completionServer, "listening");
-      completionServer.listen(0, "127.0.0.1");
-      await listening;
-      const address = completionServer.address();
-      if (!address || typeof address === "string") {
-        throw new Error("background completion server did not allocate a TCP port");
-      }
-      // An explicit response also releases a child that starts after the turn finishes.
-      // Filesystem watch notifications can be lost while this shared machine is busy.
-      await writeFile(
-        path.join(workspaceDir, "finish-on-release.cjs"),
-        `require('node:http').get('http://127.0.0.1:${address.port}', response => response.pipe(process.stdout));`,
-      );
-    }
-    const { send, cancel, waitResults, results, settled, scopeKey, close } = managedCommand();
-
-    try {
-      send(launch);
-      await waitResults(1);
-      expect(results[0]).toMatchObject({
-        turnId: launch.assignment.turnId,
-        result: { status: "completed" },
-        retainWorker: true,
-      });
-      const running = workerSessions();
-      expect(running).toHaveLength(1);
-      const sessionId = running[0]!.id;
-      const messages = gateway.messages;
-      expect(messages.at(-1)).toMatchObject({
-        role: "assistant",
-        content: [{ type: "text", text: expect.stringContaining("still running") }],
-      });
-      expect(JSON.stringify(messages.at(-1))).toContain(sessionId);
-      expect(gateway.inferenceRequests).toHaveLength(2);
-      expect(
-        gateway.liveEventRequests.findLast(({ event }) => event.kind === "assistant"),
-      ).toMatchObject({ event: { payload: { text: expect.stringContaining("still running") } } });
-      expect(settled).not.toHaveBeenCalled();
-      if (processState === "completed") {
-        releaseBackground.resolve();
-        await waitForExecScope(scopeKey);
-        await waitForFast(() => expect(workerSessions()).toHaveLength(0));
-        expect(settled).not.toHaveBeenCalled();
-      }
-
-      const nextTurnId = send(nextTurn(launch, gateway, 2));
-      if (processState === "cancelled") {
-        await waitForFast(() => expect(gateway.inferenceRequests).toHaveLength(3), {
-          timeout: 30_000,
-        });
-        cancel(nextTurnId);
-        await waitResults(2);
-        expect(results[1]).toMatchObject({
-          result: { status: "failed", reason: "turn-failed" },
-          retainWorker: true,
-        });
-        send(nextTurn(launch, gateway, 3));
-      }
-      const turnCount = processState === "cancelled" ? 3 : 2;
-      await waitResults(turnCount);
-      expect(gateway.connectionCount).toBe(turnCount);
-      const processResults = gateway.messages.filter(
-        (message) => message.role === "toolResult" && message.toolName === "process",
-      );
-      if (processState !== "completed") {
-        expect(processResults).toMatchObject([
-          { details: { status: "running", sessionId } },
-          { details: { status: "completed" } },
-        ]);
-      } else {
-        expect(processResults).toMatchObject([
-          {
-            content: [{ type: "text", text: expect.stringContaining("background-finished") }],
-            details: { status: "completed", exitCode: 0 },
-          },
-        ]);
-        expect(results[1]?.retainWorker).toBe(false);
-      }
-    } finally {
-      releaseBackground.resolve();
-      try {
-        await close();
-      } finally {
-        if (completionServer) {
-          await new Promise<void>((resolve, reject) => {
-            completionServer.close((error) => (error ? reject(error) : resolve()));
-          });
-        }
-      }
-    }
-    expect(workerSessions()).toHaveLength(0);
-  },
-);
+registerWorkerManagedExecLifecycleTests({
+  setup,
+  managedCommand,
+  nextTurn,
+  workerSessions,
+  waitForFast,
+});
 
 registerWorkerExecEnvironmentFinalizationTests({
   runExecProcess,
@@ -1549,9 +1551,9 @@ it.skipIf(process.platform === "win32")(
         'printf "%s" "$GH_TOKEN" | if command -v shasum >/dev/null; then shasum -a 256; else sha256sum; fi | cut -d " " -f1',
         'printf "github-token=%s\\n" "$GITHUB_TOKEN"',
         'printf "helpers-start\\n"',
-        "git config --get-all credential.helper",
+        "git config --get-all credential.https://github.com.helper",
         'printf "helpers-end\\n"',
-        "git config --show-scope --get-all credential.helper",
+        "git config --show-scope --get-all credential.https://github.com.helper",
         "git symbolic-ref HEAD",
         "git remote get-url origin",
         'printf "profile=%s\\n" "$GH_CONFIG_DIR"',
@@ -1839,4 +1841,3 @@ describe("worker reconnect clients", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

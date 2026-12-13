@@ -7,12 +7,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/config.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../../../config/sessions/session-actor-memory-owner.js";
-import type { SessionEntry } from "../../../config/sessions/types.js";
+import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../../../test-utils/session-state-cleanup.js";
+import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { buildSubagentListForTests as buildSubagentList } from "./subagent-list.test-support.js";
 import {
@@ -332,7 +333,7 @@ describe("buildSubagentList", () => {
             outputTokens: 1000,
             totalTokens: 197000,
             totalTokensFresh: true,
-            totalTokensVersion: 1,
+            totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
             model: "demo/runtime-model",
           },
         );
@@ -364,7 +365,7 @@ describe("buildSubagentList", () => {
             status: "queued",
             totalTokens: 197000,
           });
-          expect(list.active[0]?.line).toContain("prompt/cache 197k");
+          expect(list.active[0]?.line).toContain("context 197k");
           expect(list.active[0]?.line).toMatch(/tokens 1(\.0)?k \(in 12 \/ out 1(\.0)?k\)/);
           expect(list.active[0]?.line).not.toContain("1k io");
           const unrelatedParses = parse.mock.calls.filter(
@@ -407,7 +408,38 @@ describe("buildSubagentList", () => {
     expect(list.active[0]?.line).toContain("review_subagents: Review worker");
   });
 
-  it("shows finished ancestors as done while suspended child results remain available", async () => {
+  it.each(["running", "awaiting delivery", "settled"] as const)(
+    "does not list a self-parented plugin run as its own child: %s",
+    async (state) => {
+      const sessionKey = "agent:main:main";
+      const now = Date.now();
+      const running = state === "running";
+      const run = createSubagentRunRecord({
+        runId: "self-parented",
+        childSessionKey: sessionKey,
+        requesterSessionKey: sessionKey,
+        expectsCompletionMessage: state === "awaiting delivery",
+        execution: {
+          status: running ? "running" : "terminal",
+          startedByPluginId: "fixture",
+          startedAt: now - 1000,
+          endedAt: running ? undefined : now,
+        },
+      });
+      const list = await buildSubagentList({
+        cfg: {},
+        runs: [run],
+        recentMinutes: 30,
+        readSnapshot: new Map([[run.runId, run]]),
+      });
+      expect(running ? list.recent : list.active).toEqual([]);
+      const rows = running ? list.active : list.recent;
+      expect(rows).toMatchObject([{ status: running ? "running" : "done", pendingDescendants: 0 }]);
+      expect(rows[0]?.childSessions).toBeUndefined();
+    },
+  );
+
+  it("shows finished ancestors as done once child delivery is settled", async () => {
     const now = Date.now();
     const parent = {
       runId: "finished-parent",
@@ -421,10 +453,10 @@ describe("buildSubagentList", () => {
     } satisfies SubagentRunRecord;
     const child = {
       ...parent,
-      runId: "suspended-child",
-      childSessionKey: "agent:main:subagent:suspended-child",
+      runId: "delivered-child",
+      childSessionKey: "agent:main:subagent:delivered-child",
       requesterSessionKey: parent.childSessionKey,
-      delivery: { status: "suspended", suspendedAt: now, suspendedReason: "expiry" },
+      delivery: { status: "delivered" },
     } satisfies SubagentRunRecord;
     await addSubagentRunForTests(parent);
     await addSubagentRunForTests(child);
@@ -434,7 +466,7 @@ describe("buildSubagentList", () => {
     expect(finished.active).toEqual([]);
     expect(finished.recent).toMatchObject([
       { runId: parent.runId, status: "done", pendingDescendants: 0 },
-      { runId: child.runId, status: "done", deliveryStatus: "suspended" },
+      { runId: child.runId, status: "done", deliveryStatus: "delivered" },
     ]);
     expect(finished.text).not.toContain("waiting on");
 

@@ -1,13 +1,15 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { JSDOM } from "jsdom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { openUrlPrivately } from "./browser-handoff.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
+import * as tmpRoot from "./tmp-openclaw-dir.js";
+import * as windowsPrivate from "./windows-private-directory.js";
 
-const { openLocalFileMock, privateDirectory, privateFile } = vi.hoisted(() => ({
-  openLocalFileMock: vi.fn<(filePath: string) => Promise<boolean>>(),
-  privateDirectory: vi.fn<(directoryPath: string) => void>(),
-  privateFile: vi.fn(),
+const { openLocalFileMock } = vi.hoisted(() => ({
+  openLocalFileMock: vi.fn<typeof import("./browser-open.js").openLocalFile>(),
 }));
 
 vi.mock("./browser-open.js", async (importOriginal) => ({
@@ -15,24 +17,10 @@ vi.mock("./browser-open.js", async (importOriginal) => ({
   openLocalFile: openLocalFileMock,
 }));
 
-vi.mock("./windows-private-directory.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./windows-private-directory.js")>();
-  privateDirectory.mockImplementation(actual.createPrivateWindowsDirectory);
-  privateFile.mockImplementation(actual.createPrivateWindowsFile);
-  return {
-    ...actual,
-    createPrivateWindowsDirectory: privateDirectory,
-    createPrivateWindowsFile: privateFile,
-  };
-});
-
-let openUrlPrivately: typeof import("./browser-handoff.js").openUrlPrivately;
 const targetUrl = 'http://127.0.0.1:18789/#bootstrapToken=secret-handoff-token&a"b<c>&x';
 const openedPath = () => openLocalFileMock.mock.calls[0]![0];
 
-beforeEach(async () => {
-  vi.resetModules();
-  ({ openUrlPrivately } = await import("./browser-handoff.js"));
+beforeEach(() => {
   openLocalFileMock.mockReset().mockResolvedValue(true);
 });
 
@@ -44,50 +32,63 @@ afterEach(async () => {
   );
 });
 
-it("hands the browser a private file path instead of the credential URL", async () => {
-  await expect(openUrlPrivately(targetUrl)).resolves.toBe(true);
+it.each([undefined, { browserCommand: ["fixture-browser"] }])(
+  "hands the selected or default browser a private file path instead of the credential URL (%j)",
+  async (options) => {
+    await expect(openUrlPrivately(targetUrl, options)).resolves.toBe(true);
 
-  expect(openLocalFileMock).toHaveBeenCalledTimes(1);
-  const file = openedPath();
-  expect(file).not.toContain("secret-handoff-token");
-  expect(path.isAbsolute(file)).toBe(true);
+    expect(openLocalFileMock).toHaveBeenCalledTimes(1);
+    const file = openedPath();
+    expect(file).not.toContain("secret-handoff-token");
+    expect(openLocalFileMock.mock.calls[0]).toEqual(options ? [file, options] : [file]);
 
-  const dir = path.dirname(file);
-  const dirStat = await fs.stat(dir);
-  expect(dirStat.isDirectory()).toBe(true);
-  expect(path.dirname(dir)).toBe(path.resolve(resolvePreferredOpenClawTmpDir()));
-  expect(path.basename(dir)).toMatch(/^openclaw-browser-handoff-/);
-  if (process.platform !== "win32") {
-    expect((dirStat.mode & 0o777).toString(8)).toBe("700");
-    const fileStat = await fs.stat(file);
-    expect((fileStat.mode & 0o777).toString(8)).toBe("600");
-  }
-  const content = await fs.readFile(file, "utf8");
-  const normalized = new URL(targetUrl).toString();
-  expect(content).toContain("a%22b%3Cc%3E");
-  expect(content).toContain(`url=${normalized.replaceAll("&", "&amp;")}`);
-  expect(content).toContain(`location.replace(${JSON.stringify(normalized)})`);
-  expect(content).not.toContain('a"b<c>');
-});
+    const dir = path.dirname(file);
+    const dirStat = await fs.stat(dir);
+    expect(path.dirname(dir)).toBe(path.resolve(resolvePreferredOpenClawTmpDir()));
+    expect(path.basename(dir)).toMatch(/^openclaw-browser-handoff-/);
+    if (process.platform !== "win32") {
+      expect((dirStat.mode & 0o777).toString(8)).toBe("700");
+      const fileStat = await fs.stat(file);
+      expect((fileStat.mode & 0o777).toString(8)).toBe("600");
+    }
+    const content = await fs.readFile(file, "utf8");
+    const normalized = new URL(targetUrl).toString();
+    expect(content).toContain(`url=${normalized.replaceAll("&", "&amp;")}`);
+    expect(content).toContain(`location.replace(${JSON.stringify(normalized)})`);
+    expect(content).not.toContain('a"b<c>');
+    const document = JSDOM.fragment(content);
+    expect(document.querySelector("h1")?.textContent).toBe("Opening OpenClaw");
+    expect(document.querySelector('header [role="img"]')?.getAttribute("aria-label")).toBe(
+      "OpenClaw",
+    );
+    expect(document.querySelector('h1 [aria-hidden="true"] svg')).not.toBeNull();
+    expect(document.querySelector("main a")?.getAttribute("href")).toBe(normalized);
+    expect(document.querySelector("main a")?.textContent).toBe("continue to OpenClaw");
+    expect(document.querySelectorAll("[src], link")).toHaveLength(0);
+  },
+);
 
 it.runIf(process.platform !== "win32")(
   "creates Windows handoffs with owner-only ACL helpers",
   async () => {
-    privateDirectory.mockImplementation((dir) => {
-      fsSync.mkdirSync(dir, { mode: 0o700 });
-    });
-    privateFile.mockImplementation((filePath: string) => {
-      const fd = fsSync.openSync(filePath, "wx", 0o600);
-      const close = () => fsSync.closeSync(fd);
-      return { fd, close, [Symbol.dispose]: close };
-    });
-    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    try {
-      await expect(openUrlPrivately(targetUrl)).resolves.toBe(true);
-    } finally {
-      platform.mockRestore();
-    }
-
+    using privateDirectory = vi
+      .spyOn(windowsPrivate, "createPrivateWindowsDirectory")
+      .mockImplementation((dir) => {
+        fsSync.mkdirSync(dir, { mode: 0o700 });
+      });
+    using privateFile = vi
+      .spyOn(windowsPrivate, "createPrivateWindowsFile")
+      .mockImplementation((filePath) => {
+        const fd = fsSync.openSync(filePath, "wx", 0o600);
+        const close = () => fsSync.closeSync(fd);
+        return { fd, close, [Symbol.dispose]: close };
+      });
+    // Keep the simulated Windows ACL case on the native host’s actual temp root.
+    const root = resolvePreferredOpenClawTmpDir();
+    using tmp = vi.spyOn(tmpRoot, "resolvePreferredOpenClawTmpDir");
+    tmp.mockReturnValue(root);
+    using _ = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    await expect(openUrlPrivately(targetUrl)).resolves.toBe(true);
     const file = openedPath();
     expect(privateDirectory).toHaveBeenCalledWith(path.dirname(file));
     expect(privateFile).toHaveBeenCalledWith(file);

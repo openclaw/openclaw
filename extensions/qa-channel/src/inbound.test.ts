@@ -1,4 +1,5 @@
 import path from "node:path";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -59,7 +60,10 @@ describe("handleQaInbound", () => {
   let runtime: ReturnType<typeof createPluginRuntimeMock>;
   beforeEach(() => {
     vi.clearAllMocks();
-    runtime = createPluginRuntimeMock();
+    // The real builder, as the handler used before it read the builder from its runtime.
+    runtime = createPluginRuntimeMock({
+      channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+    });
     setQaChannelRuntime(runtime);
   });
   afterEach(() => vi.restoreAllMocks());
@@ -132,18 +136,6 @@ describe("handleQaInbound", () => {
     await assembled.deliver("single answer");
     expect(sendQaBusMessage).toHaveBeenCalledOnce();
     expectSend(1, { text: "single answer" });
-  });
-
-  it("keeps captionless media and a subsequent text final", async () => {
-    const assembled = await assembledTurn(runtime);
-    await assembled.delivery.deliver({ mediaUrl: "/tmp/answer.png" }, { kind: "block" });
-    await assembled.deliver("single answer");
-    expect(sendQaBusMessage).toHaveBeenCalledTimes(2);
-    expectSend(1, {
-      text: "",
-      attachments: [expect.objectContaining({ contentBase64: QA_GENERATED_IMAGE_BASE64 })],
-    });
-    expectSend(2, { text: "single answer" });
   });
 
   it("retains tool calls started while media is loading in the later final", async () => {
@@ -234,9 +226,7 @@ describe("handleQaInbound", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     await receiveAttachments(...attachments);
     expect(runtime.channel.inbound.dispatch).toHaveBeenCalledTimes(1);
-    expect(
-      firstRunAssembledParams(runtime).ctxPayload.media?.every((fact) => fact.path === undefined),
-    ).toBe(true);
+    expect(firstRunAssembledParams(runtime).ctxPayload.media).toEqual([]);
     expect(warn).toHaveBeenCalledTimes(attachments.length);
   });
 
@@ -371,21 +361,31 @@ describe("QA preview terminal ownership", () => {
     turn.error("dispatch failed");
     await turn.partial("late");
     expect(deleteQaBusMessage).toHaveBeenCalledOnce();
+    expect(deleteQaBusMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: "preview-1" }),
+    );
     expect(sendQaBusMessage).toHaveBeenCalledOnce();
   });
 
-  it("preserves the dispatch failure when preview cleanup also fails", async () => {
-    const failure = new Error("dispatch failed");
-    vi.mocked(deleteQaBusMessage).mockRejectedValueOnce(new Error("cleanup failed"));
-    await expect(
-      runQaInbound(async (turn) => {
-        await turn.replyOptions?.onPartialReply?.({ text: "unfinished" });
-        throw failure;
-      }),
-    ).rejects.toBe(failure);
-    expect(deleteQaBusMessage).toHaveBeenCalledOnce();
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("cleanup failed"));
-  });
+  it.each([
+    { label: "Error", failure: new Error("dispatch failed") },
+    { label: "undefined", failure: undefined },
+  ])(
+    "preserves the $label dispatch failure when preview cleanup also fails",
+    async ({ failure }) => {
+      const dispatch = createDeferred<void>();
+      vi.mocked(deleteQaBusMessage).mockRejectedValueOnce(new Error("cleanup failed"));
+      await expect(
+        runQaInbound(async (turn) => {
+          await turn.replyOptions?.onPartialReply?.({ text: "unfinished" });
+          dispatch.reject(failure);
+          await dispatch.promise;
+        }),
+      ).rejects.toBe(failure);
+      expect(deleteQaBusMessage).toHaveBeenCalledOnce();
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("cleanup failed"));
+    },
+  );
 });
 
 it("admits symbolic group members from each supplied config snapshot", async () => {

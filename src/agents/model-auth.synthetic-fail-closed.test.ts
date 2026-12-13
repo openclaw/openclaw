@@ -11,6 +11,7 @@ import {
   createAuthProfileStoreFixture,
 } from "./auth-profiles/credential-fixtures.test-support.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./auth-profiles/path-resolve.native.js";
+import { authProfileRuntimeMode } from "./auth-profiles/runtime-scope.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
   setRuntimeAuthProfileStoreSnapshot,
@@ -63,10 +64,7 @@ it("does not restore synthetic auth when the preferred credential owner is unava
       provider,
       profileId,
       agentDir,
-      cfg: {
-        plugins: { enabled: false },
-        auth: { order: { [provider]: [coldProfileId] } },
-      },
+      cfg: { plugins: { enabled: false }, auth: { order: { [provider]: [coldProfileId] } } },
       store,
     }),
   ).rejects.toMatchObject({
@@ -78,13 +76,12 @@ it("does not restore synthetic auth when the preferred credential owner is unava
 
 it("rejects prepared native login as an HTTP credential while preserving availability", async () => {
   const provider = "fixture-native";
-  const nativeAuth = {
+  vi.spyOn(providerRuntime, "prepareProviderSyntheticAuthWithPlugin").mockResolvedValue({
     apiKey: "synthetic-native-presence",
     source: "Fixture native login",
     mode: "oauth" as const,
     nativeAuth: { runtime: provider, mode: "oauth" as const },
-  };
-  vi.spyOn(providerRuntime, "prepareProviderSyntheticAuthWithPlugin").mockResolvedValue(nativeAuth);
+  });
   const params = {
     provider,
     cfg: { plugins: { enabled: false } },
@@ -98,4 +95,34 @@ it("rejects prepared native login as an HTTP credential while preserving availab
     provider,
     message: expect.stringContaining(`Select that runtime or configure an API key`),
   });
+});
+
+it("resolves explicit provider credentials without copying the scoped environment", async () => {
+  const provider = "fixture-auth";
+  const agentDir = await tempDirs.make("openclaw-auth-env-capture-");
+  let unrelatedReads = 0;
+  const env = {
+    OPENCLAW_STATE_DIR: agentDir,
+    get OPENCLAW_TEST_UNRELATED() {
+      unrelatedReads++;
+      return "padding";
+    },
+  };
+  const result = await authProfileRuntimeMode.run({ kind: "agent-dir", agentDir, env }, () =>
+    resolveApiKeyForProviderCore({
+      provider,
+      agentDir,
+      cfg: {
+        plugins: { enabled: false },
+        models: {
+          providers: {
+            [provider]: { baseUrl: "https://example.invalid", apiKey: "fixture-key", models: [] },
+          },
+        },
+      },
+      store: createAuthProfileStoreFixture({}),
+    }),
+  );
+  expect(result.apiKey).toBe("fixture-key");
+  expect(unrelatedReads).toBe(0);
 });

@@ -109,7 +109,6 @@ it.each([
       discardStarted.resolve();
       await discardUpload(...args);
     });
-    let publicationActive = false;
     let failPublication = !cleanupFailure;
     let blocked = false;
     let cleanupRoot: string | undefined;
@@ -128,10 +127,10 @@ it.each([
     vi.spyOn(fs, "realpath").mockImplementation(async (...args) => {
       if (
         receivingUpload &&
-        publicationActive &&
         !blocked &&
         typeof args[0] === "string" &&
-        path.basename(args[0]).startsWith("upload-")
+        path.basename(args[0]).startsWith("upload-") &&
+        (await fs.readdir(args[0])).includes("snapshot.json")
       ) {
         blocked = true;
         receiving.resolve();
@@ -162,7 +161,7 @@ it.each([
         const publication =
           command.transfer.direction === "upload" &&
           Boolean(command.transfer.publicationBaseCommit);
-        publicationActive = publication && failPublication;
+        const publicationActive = publication && failPublication;
         const upload = runNodeWorkerWorkspaceTransfer({
           gatewayUrl: server.gatewayUrl,
           environmentId: "environment",
@@ -196,9 +195,13 @@ it.each([
       if (!failPublication) {
         expect(payload.publicationStagingRoot).toBeDefined();
       }
-      expect(await fs.readFile(path.join(payload.stagingRoot, "result.txt"), "utf8")).toBe(
-        "checkpoint edit\n",
-      );
+      if (payload.baseManifestRef === base.manifestRef) {
+        expect(await fs.readFile(path.join(payload.stagingRoot, "result.txt"), "utf8")).toBe(
+          "checkpoint edit\n",
+        );
+      } else {
+        expect(await fs.readdir(payload.stagingRoot)).toEqual([]);
+      }
       const prepared = await stageSessionRepositoryCheckpoint({
         ...payload,
         store,
@@ -215,21 +218,23 @@ it.each([
       }
       return prepared;
     };
-    const reconcile = () =>
+    const reconcile = async () =>
       actions.reconcileWorkspace({
         remoteWorkspaceDir: workspaceDir,
         baseManifestRef: base.manifestRef,
         source: {
           kind: "repository",
           referenceManifestRef: base.manifestRef,
+          acceptedManifestRef: (await store.get(repository.workspaceId))?.manifestHash ?? undefined,
           prepareCheckpoint: checkpoint,
         },
       });
     let first: ReturnType<typeof reconcile> | undefined;
     const accept = async (pending: ReturnType<typeof reconcile>) => {
+      const before = await store.get(repository.workspaceId);
       const result = await pending;
       try {
-        expect(result.changed).toBe(true);
+        expect(result.changed).toBe(before?.manifestHash !== result.manifestRef);
         await result.verifyLocalStable();
         await result.publishStagedResult?.();
         expect((await store.get(repository.workspaceId))?.manifestHash).toBe(result.manifestRef);

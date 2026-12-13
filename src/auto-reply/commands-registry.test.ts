@@ -203,6 +203,37 @@ describe("commands registry", () => {
     },
   );
 
+  it.each(["native", "text"] as const)(
+    "lets only ACP cancel and read-only ACP actions run beside an active run (%s)",
+    (source) => {
+      setActivePluginRegistry(createNativeCommandsRegistry("discord"));
+      for (const [body, expected] of [
+        ["/acp cancel", true],
+        ["/acp CANCEL agent:main:acp:other", true],
+        ["/acp sessions", true],
+        ["/acp", true],
+        ["/acp help", true],
+        ["/acp steer go on", false],
+        ["/acp close", false],
+        ["/acp spawn codex", false],
+        ["/acp status", false],
+        ["/acp doctor", false],
+        ["/acp set-mode plan", false],
+      ] as const) {
+        for (const authorized of [true, false]) {
+          const commandTurn = createCommandTurnContext(source, {
+            authorized,
+            commandName: "acp",
+            body,
+          });
+          expect(isActiveRunSafeCommandTurn({ commandTurn, cfg: {}, provider: "discord" })).toBe(
+            authorized && expected,
+          );
+        }
+      }
+    },
+  );
+
   it("filters commands based on config flags", () => {
     const disabled = listChatCommandsForConfig(restrictedConfig(false));
     expectSetMembers(commandKeySet(disabled), ["config", "plugins", "debug"], false);
@@ -386,6 +417,21 @@ describe("commands registry", () => {
 });
 
 describe("commands registry args", () => {
+  it("leaves bare ACP to its help handler instead of offering incomplete actions", () => {
+    const command = chatCommand("acp");
+    expect(resolveCommandArgMenu({ command, cfg: {} })).toBeNull();
+    expect(buildCommandTextFromArgs(command, parseCommandArgs(command, "spawn claude"))).toBe(
+      "/acp spawn claude",
+    );
+    const action = expectDefined(
+      command.args?.find((arg) => arg.name === "action"),
+      "ACP action",
+    );
+    expect(resolveCommandArgChoices({ command, arg: action })).toContainEqual({
+      value: "spawn",
+      label: "spawn",
+    });
+  });
   it("parses positional args and captureRemaining", () => {
     const command = commandFixture("debug", [
       commandArg("action"),
@@ -424,6 +470,7 @@ describe("commands registry args", () => {
     });
     const menu = argMenu({
       command,
+      cfg: { agents: { defaults: { model: { primary: "openai/gpt-6-astra" } } } },
       agentRuntime: "codex",
     });
     expect(menu.arg.name).toBe("level");
@@ -439,8 +486,11 @@ describe("commands registry args", () => {
       command: { key: "think" },
       arg: { name: "level" },
       agentRuntime: "codex",
-      catalog: [],
     });
+    // The default model's bundled row supplies its thinking facts.
+    expect(seenChoice.catalog).toEqual([
+      expect.objectContaining({ provider: seenChoice.provider, id: seenChoice.model }),
+    ]);
     expect(typeof seenChoice.provider).toBe("string");
     expect(seenChoice.provider?.trim().length).toBeGreaterThan(0);
     expect(typeof seenChoice.model).toBe("string");
@@ -460,6 +510,15 @@ describe("commands registry args", () => {
       agentRuntime,
     });
     expect(menu.choices.some((choice) => choice.value === "ultra")).toBe(true);
+  });
+  it("builds the /think menu for the configured default model's bundled row", () => {
+    const command = nativeCommand("think");
+    const menu = argMenu({
+      command,
+      cfg: { agents: { defaults: { model: { primary: "moonshot/kimi-k3" } } } },
+    });
+    expect(menuValues(menu)).toContain("max");
+    expect(menuValues(menu)).not.toContain("low");
   });
   it.each<[unknown, CommandArgChoiceContext["catalog"]]>([
     [modelConfig("ollama", ollamaModel), undefined],

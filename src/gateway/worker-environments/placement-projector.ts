@@ -18,6 +18,7 @@ export type WorkerSessionPlacementReader = Pick<WorkerSessionPlacementStore, "ge
   Partial<
     Pick<
       WorkerSessionPlacementStore,
+      | "listAsync"
       | "getManyAsync"
       | "prepareSessionPlacement"
       | "prepareRuntimeRefresh"

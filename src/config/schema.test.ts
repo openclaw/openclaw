@@ -1,6 +1,8 @@
 // Covers canonical config schema defaults, validation, and sensitive redaction.
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, describe, expect, it } from "vitest";
+import { forceFullGc } from "../test-utils/retention.js";
 import { buildConfigSchemaCore, lookupConfigSchema, type PluginUiMetadata } from "./schema.js";
 import { asSchemaObject } from "./schema.shared.js";
 import { validateConfigObjectRaw } from "./validation.js";
@@ -258,7 +260,6 @@ describe("config schema", () => {
 
   it("omits later plugin schemas after the aggregate extension schema budget is exhausted", () => {
     const res = buildConfigSchemaCore({
-      cache: false,
       plugins: Array.from({ length: 40 }, (_, index) => ({
         id: `plugin-${index}`,
         configSchema: objectSchema({
@@ -277,22 +278,6 @@ describe("config schema", () => {
     expect(last?.schema?.description).toContain("omitted");
   });
 
-  it("caches merged schemas for identical plugin/channel metadata", () => {
-    const plugin = {
-      id: "voice-call",
-      name: "Voice Call",
-      configSchema: objectSchema({ provider: { type: "string" } }),
-    };
-    const channel = {
-      id: "matrix",
-      label: "Matrix",
-      configSchema: objectSchema({ accessToken: { type: "string" } }),
-    };
-    const first = buildConfigSchemaCore({ plugins: [plugin], channels: [channel] });
-    const second = buildConfigSchemaCore({ plugins: [{ ...plugin }], channels: [{ ...channel }] });
-    expect(second).toBe(first);
-  });
-
   it("keeps merged plugin schema fragments independent of manifest metadata", () => {
     const value = { type: "string" };
     const result = pluginSchema({
@@ -303,6 +288,28 @@ describe("config schema", () => {
     expect(
       lookupConfigSchema(result, "plugins.entries.independent-schema.config.value")?.schema.type,
     ).toBe("string");
+  });
+
+  it("releases merged schemas when their callers no longer retain them", async () => {
+    const retired = new WeakRef(
+      pluginSchema({
+        id: "retired-schema-generation",
+        configSchema: objectSchema({ previous: { type: "string" } }),
+      }),
+    );
+    const current = pluginSchema({
+      id: "retired-schema-generation",
+      configSchema: objectSchema({ current: { type: "number" } }),
+    });
+    const control = new WeakRef({});
+    await nextTurn();
+    forceFullGc();
+    expect(control.deref()).toBeUndefined();
+    expect(retired.deref() === undefined).toBe(true);
+    expect(
+      lookupConfigSchema(current, "plugins.entries.retired-schema-generation.config.current")
+        ?.schema.type,
+    ).toBe("number");
   });
 
   it("refreshes sensitive hints when only a plugin's SecretInput paths change", () => {
@@ -351,36 +358,38 @@ describe("config schema", () => {
   });
 
   it.each([
-    { policy: { security: "full", ask: "off" }, hint: 'Replace security/ask with mode="full"' },
-    { policy: { security: "full", ask: "on-miss" }, hint: "no exact mode equivalent" },
-    { policy: { ask: "off" }, hint: "legacy policy is incomplete" },
-  ])("rejects mixed exec policy with accurate repair guidance: $policy", ({ policy, hint }) => {
-    for (const scope of ["root", "agent"]) {
-      const exec = { mode: "auto", ...policy };
-      const result = OpenClawSchema.safeParse(
-        scope === "root"
-          ? { tools: { exec } }
-          : { agents: { entries: { worker: { tools: { exec } } } } },
-      );
-      expect(result.success).toBe(false);
-      expect(result.error?.issues).toEqual([
-        expect.objectContaining({
-          path:
-            scope === "root"
-              ? ["tools", "exec", "mode"]
-              : ["agents", "entries", "worker", "tools", "exec", "mode"],
-          message: expect.stringContaining(hint),
-        }),
-      ]);
-      const message = result.error?.issues[0]?.message;
-      expect(message).toContain("same exec object");
-      expect(message).toContain("deploy script, template, or patch at this scope");
-      expect(message).toContain('run "openclaw doctor --fix"');
-      if (!hint.startsWith("Replace")) {
-        expect(message).not.toContain("the equivalent of");
+    { policy: { security: "full", ask: "off" }, mode: "ask" },
+    { policy: { security: "full", ask: "on-miss" }, mode: "allowlist" },
+    { policy: { ask: "off" }, mode: "auto" },
+    { policy: { security: "full" }, mode: "deny" },
+  ])(
+    "rejects mixed exec policy while preserving requested mode=$mode: $policy",
+    ({ policy, mode }) => {
+      for (const scope of ["root", "agent"]) {
+        const exec = { mode, ...policy };
+        const result = OpenClawSchema.safeParse(
+          scope === "root"
+            ? { tools: { exec } }
+            : { agents: { entries: { worker: { tools: { exec } } } } },
+        );
+        expect(result.success).toBe(false);
+        expect(result.error?.issues).toEqual([
+          expect.objectContaining({
+            path:
+              scope === "root"
+                ? ["tools", "exec", "mode"]
+                : ["agents", "entries", "worker", "tools", "exec", "mode"],
+            message: expect.stringContaining(`Remove security/ask and keep mode="${mode}"`),
+          }),
+        ]);
+        const message = result.error?.issues[0]?.message;
+        expect(message).toContain("same exec object");
+        expect(message).toContain("deploy script, template, or patch at this scope");
+        expect(message).toContain('run "openclaw doctor --fix"');
+        expect(message).not.toContain('mode="full"');
       }
-    }
-  });
+    },
+  );
 
   it("validates Tool Search selector fields and requires a nonempty selector", () => {
     for (const key of ["include", "exclude"]) {

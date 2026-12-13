@@ -24,7 +24,7 @@ private final class HealthGatewayFixture {
     let isReachable = LockIsolated(true)
     let gateway: GatewayConnection
     let control: ControlChannel
-    private let previousAccent = AppStateStore.shared.profileAccentHex
+    private let previousAccent = AppStateStore.shared.profileAccent
     private let previousMainKey = WorkActivityStore.shared.mainSessionKey
     private let previousMode = AppStateStore.shared.connectionMode
 
@@ -99,7 +99,7 @@ private final class HealthGatewayFixture {
         AppStateStore.shared.connectionMode = self.previousMode
         WorkActivityStore.shared.reset()
         WorkActivityStore.shared.setMainSessionKey(self.previousMainKey)
-        AppStateStore.shared.profileAccentHex = self.previousAccent
+        AppStateStore.shared.profileAccent = self.previousAccent
     }
 
     func waitForHeld(
@@ -114,7 +114,7 @@ private final class HealthGatewayFixture {
         return request
     }
 
-    nonisolated static func respond(_ request: Request, failure: Bool = false) {
+    nonisolated static func respond(_ request: Request, failure: Bool = false, coreReady: Bool = true) {
         let json: String
         if failure {
             json = #"""
@@ -123,7 +123,7 @@ private final class HealthGatewayFixture {
             """#
         } else {
             let payload = #"""
-            {"ok":true,"ts":1800000000000,"durationMs":1,
+            {"ok":true,"coreReady":\#(coreReady),"ts":1800000000000,"durationMs":1,
              "channels":{"fixture":{"linked":true}},"channelOrder":["fixture"],
              "channelLabels":{"fixture":"Gateway \#(request.owner)"},
              "sessions":{"path":"/synthetic","count":0,"recent":[]}}
@@ -148,11 +148,12 @@ struct GatewayHealthOwnershipTests {
             let store = HealthStore(control: fixture.control)
             fixture.onHeldRequest.setValue { [revision = fixture.revision] request in
                 if replaceGateway { revision.setValue(2) }
-                HealthGatewayFixture.respond(request, failure: failHealth)
+                HealthGatewayFixture.respond(request, failure: failHealth, coreReady: false)
             }
             await store.refresh(onDemand: true)
             let result = (
                 snapshot: store.snapshot, lastError: store.lastError,
+                indicator: store.debugGatewayIndicator(mode: .local, startup: .running(details: nil)).label,
                 isRefreshing: store.isRefreshing, lastPingMs: fixture.control.lastPingMs)
             let requests = fixture.requests.value
             await fixture.stop()
@@ -166,6 +167,7 @@ struct GatewayHealthOwnershipTests {
                 #expect(result.lastError != nil)
                 #expect(result.snapshot == nil)
             } else {
+                #expect(result.indicator == String(localized: "Unavailable"))
                 #expect(result.snapshot?.channelLabels?["fixture"] == "Gateway A")
                 #expect(result.lastError == nil)
                 #expect(result.lastPingMs != nil)
@@ -214,6 +216,7 @@ struct GatewayHealthOwnershipTests {
         try await TestIsolation.withIsolatedState {
             let fixture = HealthGatewayFixture()
             let store = HealthStore(control: fixture.control)
+            let timeout = GatewayProcessManager.Status.failed("Gateway did not start in time")
             var refresh: Task<Void, Never>?
             do {
                 await store.refresh()
@@ -236,10 +239,15 @@ struct GatewayHealthOwnershipTests {
                 } else {
                     read = first
                 }
+                #expect(store.debugGatewayIndicator(mode: .local, startup: timeout).label == timeout.label)
                 HealthGatewayFixture.respond(read, failure: true)
                 await pendingRefresh.value
                 #expect(store.snapshot?.channelLabels?["fixture"] == "Gateway A")
                 #expect(store.lastError != nil)
+                fixture.holdHealth.setValue(false)
+                await store.refresh()
+                #expect(store.debugGatewayIndicator(mode: .local, startup: timeout).label == String(localized: "Ready"))
+                #expect(store.debugGatewayIndicator(mode: .remote, startup: timeout).label == timeout.label)
                 fixture.revision.setValue(2)
                 #expect(store.snapshot == nil)
                 #expect(store.lastError == nil)

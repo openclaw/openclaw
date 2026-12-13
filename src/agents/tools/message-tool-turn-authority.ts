@@ -10,6 +10,7 @@ import {
   resolveMessageActionTurnCapability,
 } from "../../gateway/message-action-turn-capability.js";
 import { createAbortError } from "../../infra/abort-signal.js";
+import { readSourceReplyProgress } from "../../sessions/session-controller.contracts.js";
 import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
@@ -61,6 +62,7 @@ export function createMessageToolTurnAuthority(params: {
       const authorization = resolve();
       const isRead = isFencedProviderReadAction(action);
       const dashboardRead = authorization?.assertDashboardReadCurrent;
+      const readOnly = dashboardRead || authorization?.channelReadSource;
       const currentPromptReaction = lookup && resolveCurrentPromptReaction(lookup);
       const admitScheduled = authorization?.scheduled && params.admitScheduledInvocation;
       if (authorization?.scheduled && !admitScheduled) {
@@ -70,15 +72,16 @@ export function createMessageToolTurnAuthority(params: {
         authorization,
         currentPromptReaction,
         sourceReplyOperation,
+        sourceReplyProgress: readSourceReplyProgress(sourceReplyOperation),
         config: admitScheduled ? admitScheduled() : params.getConfig(),
         hasChannelTurnContext: Boolean(
           authorization &&
           !authorization.scheduled &&
           !authorization.deliveryAttempt &&
-          !dashboardRead &&
+          !readOnly &&
           !currentPromptReaction,
         ),
-        gatewayTurnCapability: dashboardRead && !isRead ? undefined : token,
+        gatewayTurnCapability: readOnly && !isRead ? undefined : token,
         scheduledRead: isRead ? authorization?.scheduled : undefined,
         assertDashboardReadCurrent: isRead ? dashboardRead : undefined,
       };

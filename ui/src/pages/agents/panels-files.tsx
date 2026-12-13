@@ -16,11 +16,17 @@ import type { AgentFileEntry } from "../../api/types.ts";
 import type { OpenClawModalDialog } from "../../components/modal-dialog.tsx";
 import { HubTabs } from "../../components/solid/hub-tabs.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { MarkdownHtml } from "../../components/solid/markdown-html.tsx";
-import { SettingsEmpty, SettingsSection } from "../../components/solid/settings-ui.tsx";
+import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import "../../components/modal-dialog.tsx";
-import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
+import {
+  SettingsEmpty,
+  SettingsLoadingSkeleton,
+  SettingsSection,
+} from "../../components/solid/settings-ui.tsx";
 import "../../components/tooltip.ts";
+import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatBytes } from "../../lib/agents/display.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
@@ -30,7 +36,7 @@ import { AgentFilePreview } from "./agent-file-preview.tsx";
 import type { AgentsPageView } from "./agents-page-state.ts";
 import { hasAgentFileContent, isAgentFileDirty, type AgentFileOutcome } from "./files.ts";
 import { AgentPanelAction } from "./panel-ui.tsx";
-import { AgentReadNotice, createAgentReadPending } from "./read-status.tsx";
+import { AgentReadNotice } from "./read-status.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -68,16 +74,6 @@ function AgentFileCompletion(props: { request: Promise<AgentFileOutcome>; childr
   );
 }
 
-function getExtensionLabel(fileName: string) {
-  const ext = fileName.split(".").pop()?.trim().toLowerCase();
-  if (ext === "md" || ext === "markdown") {
-    return t("agents.files.markdownPreview");
-  }
-  return ext
-    ? t("agents.files.extensionPreview", { ext: ext.toUpperCase() })
-    : t("agents.files.preview");
-}
-
 function formatWorkspaceRelativePath(filePath: string, workspace: string | null | undefined) {
   const normalizedPath = filePath.trim();
   const normalizedWorkspace = workspace?.trim();
@@ -98,12 +94,11 @@ function toDomId(value: string) {
   return normalized.replace(/^-+|-+$/g, "") || "preview";
 }
 
-function renderPreviewFact(value: string | number, label: string, secondary = false) {
+function renderPreviewFact(text: string, secondary = false) {
   return (
-    <div class="md-preview-dialog__chip" data-priority={secondary ? "secondary" : "essential"}>
-      <strong>{value}</strong>
-      <span>{label}</span>
-    </div>
+    <span class="md-preview-dialog__chip" data-priority={secondary ? "secondary" : "essential"}>
+      {text}
+    </span>
   );
 }
 
@@ -114,7 +109,6 @@ export function AgentFiles(
       canWrite: boolean;
     },
 ) {
-  const inventoryPending = createAgentReadPending(() => params.listRead);
   const contentRequest = createMemo(() => ({ request: params.readData().agentFileRead }), {
     equals: (previous, next) => previous.request === next.request,
   });
@@ -123,7 +117,7 @@ export function AgentFiles(
   });
   const loading = () =>
     params.readData().agentFilesLoading ||
-    inventoryPending() ||
+    params.listLoading ||
     (params.readData().agentFileRead !== null &&
       (isPending(contentRead) || latest(contentRead) === undefined));
   // The owner admits writes synchronously, including overwrite's preceding hash read.
@@ -133,9 +127,25 @@ export function AgentFiles(
     setSaving(true);
     yield Promise.race([completion, retired]);
   });
-  const save = (name: string, overwrite = false) => {
+  let saveButton: HTMLButtonElement | undefined;
+  let editorElement: HTMLTextAreaElement | undefined;
+  const recoveryBusy = () => loading() || saving();
+  const focusOnResolution = (source: HTMLButtonElement, target: HTMLElement | undefined) => {
+    const presentation = params.presentationRetired();
+    return () => {
+      if (
+        presentation === params.presentationRetired() &&
+        source.ownerDocument.activeElement === source
+      ) {
+        target?.focus();
+      }
+    };
+  };
+  const save = (name: string, onOverwrite?: () => void) => {
     const retired = params.presentationRetired();
-    const completion = overwrite ? params.onFileOverwrite(name) : params.onFileSave(name);
+    const completion = onOverwrite
+      ? params.onFileOverwrite(name, onOverwrite)
+      : params.onFileSave(name);
     if (completion) {
       // Publish the admitted owner state before opening the optimistic transaction.
       onSettled(() => {
@@ -187,9 +197,9 @@ export function AgentFiles(
           <AgentFileStatus
             request={params.readData().agentFileOutcome}
             fallback={(message) => (
-              <div class="callout danger" role="alert">
+              <InlineAlert tone="danger" role="alert">
                 {message}
-              </div>
+              </InlineAlert>
             )}
           >
             <AgentReadNotice request={params.listRead} />
@@ -197,7 +207,7 @@ export function AgentFiles(
         }
       >
         {(name) => (
-          <div class="callout danger" role="alert">
+          <InlineAlert tone="danger" role="alert">
             <AgentFileStatus
               request={params.readData().agentFileOutcome}
               fallback={(message) => <span>{message}</span>}
@@ -208,21 +218,35 @@ export function AgentFiles(
               <button
                 class="btn btn--sm"
                 type="button"
-                disabled={loading() || saving()}
-                onClick={() => void params.onFileReload(name())}
+                aria-disabled={recoveryBusy() ? "true" : undefined}
+                tabindex={recoveryBusy() ? -1 : undefined}
+                onClick={(event) => {
+                  if (!recoveryBusy()) {
+                    void params.onFileReload(
+                      name(),
+                      focusOnResolution(event.currentTarget, editorElement),
+                    );
+                  }
+                }}
               >
                 {t("common.reload")}
               </button>
               <button
                 class="btn btn--sm"
                 type="button"
-                disabled={loading() || saving() || !params.canWrite}
-                onClick={() => save(name(), true)}
+                disabled={!params.canWrite}
+                aria-disabled={recoveryBusy() ? "true" : undefined}
+                tabindex={recoveryBusy() ? -1 : undefined}
+                onClick={(event) => {
+                  if (!recoveryBusy()) {
+                    save(name(), focusOnResolution(event.currentTarget, saveButton));
+                  }
+                }}
               >
                 {t("agents.files.overwrite")}
               </button>
             </div>
-          </div>
+          </InlineAlert>
         )}
       </Show>
       <SettingsSection
@@ -231,22 +255,27 @@ export function AgentFiles(
           list() ? (
             <>
               {t("agents.files.coreFilesSubtitle")} {t("agents.files.workspace")}:
-              <code>{list()?.workspace}</code>
+              <code class="agent-files-workspace">{list()?.workspace}</code>
             </>
           ) : (
             t("agents.files.coreFilesSubtitle")
           )
         }
         actions={
-          <AgentPanelAction
-            label={loading() ? t("common.loading") : t("common.refresh")}
-            disabled={loading()}
+          <RefreshButton
+            label={t("common.refresh")}
+            busy={loading()}
             onClick={() => params.onLoadFiles(params.agentId)}
           />
         }
       >
         {!list() ? (
-          <SettingsEmpty message={t("agents.files.loadHint")} />
+          <Show
+            when={params.listLoading}
+            fallback={<SettingsEmpty message={t("agents.files.loadHint")} />}
+          >
+            <SettingsLoadingSkeleton rows={1} />
+          </Show>
         ) : files().length === 0 ? (
           <SettingsEmpty message={t("agents.files.empty")} />
         ) : (
@@ -304,11 +333,10 @@ export function AgentFiles(
             >
               <Show
                 when={activeEntry()}
-                fallback={<div class="muted">{t("agents.files.selectFile")}</div>}
+                fallback={<SettingsEmpty message={t("agents.files.selectFile")} />}
               >
                 {(entry) => {
                   let previewModal: OpenClawModalDialog | undefined;
-                  let editorElement: HTMLTextAreaElement | undefined;
                   const [fullscreen, setFullscreen] = createSignal(false);
                   const fullscreenLabel = () =>
                     t(fullscreen() ? "agents.files.collapsePreview" : "agents.files.expandPreview");
@@ -336,24 +364,35 @@ export function AgentFiles(
                           </button>
                           <AgentPanelAction
                             label={t("common.reset")}
-                            disabled={!params.canWrite || !hasBase() || !isDirty()}
+                            disabled={!params.canWrite || loading() || !hasBase() || !isDirty()}
                             onClick={() => params.onFileReset(entry().name)}
                           />
                           <button
                             class="btn btn--sm primary"
-                            disabled={!params.canWrite || !hasContent() || saving() || !isDirty()}
-                            onClick={() => save(entry().name)}
+                            ref={(element) => (saveButton = element)}
+                            disabled={
+                              !params.canWrite ||
+                              !hasContent() ||
+                              (!saving() && (loading() || !isDirty()))
+                            }
+                            aria-disabled={saving() ? "true" : undefined}
+                            tabindex={saving() ? -1 : undefined}
+                            onClick={() => {
+                              if (!saving()) {
+                                save(entry().name);
+                              }
+                            }}
                           >
                             {saving() ? t("common.saving") : t("common.save")}
                           </button>
                         </div>
                       </div>
                       {showMissing() ? (
-                        <div class="callout info">
+                        <InlineAlert tone="info">
                           {entry().expectedAbsent === true
                             ? t("agents.files.createHint")
                             : t("agents.files.missingHint")}
-                        </div>
+                        </InlineAlert>
                       ) : undefined}
                       <label class="field agent-file-field">
                         <span>{t("agents.files.content")}</span>
@@ -406,11 +445,11 @@ export function AgentFiles(
                               list()?.workspace,
                             );
                             const previewTitleId = `agent-file-preview-title-${toDomId(entry().name)}`;
-                            const [previewStatusLabel, previewStatusClass] = showMissing()
-                              ? [t("agents.files.willCreateOnSave"), "is-missing"]
+                            const previewStatusLabel = showMissing()
+                              ? t("agents.files.willCreateOnSave")
                               : isDirty() || conflictName()
-                                ? [t("agents.files.liveDraftPreview"), "is-dirty"]
-                                : [t("agents.files.savedPreview"), "is-synced"];
+                                ? t("agents.files.liveDraftPreview")
+                                : t("agents.files.savedPreview");
                             const previewUpdatedLabel = entry()?.updatedAtMs
                               ? t("agents.files.updated", {
                                   time: formatRelativeTimestamp(entry().updatedAtMs),
@@ -427,39 +466,32 @@ export function AgentFiles(
                               activePathLabel,
                               previewTitleId,
                               previewStatusLabel,
-                              previewStatusClass,
                               previewUpdatedLabel,
                               activeName: entry().name,
                             };
                           }}
                         >
                           {(preview) => (
-                            <div class={["md-preview-dialog__panel", { fullscreen: fullscreen() }]}>
-                              <div class="md-preview-dialog__header">
-                                <div class="md-preview-dialog__header-main">
-                                  <div class="md-preview-dialog__eyebrow">
-                                    <Icon name="scrollText" />
-                                    <span>{getExtensionLabel(preview().activeName)}</span>
-                                  </div>
-                                  <div class="md-preview-dialog__title-wrap">
-                                    <div
-                                      id={preview().previewTitleId}
-                                      class="md-preview-dialog__title"
-                                      translate="no"
-                                    >
-                                      {preview().activeName}
-                                    </div>
-                                    <div class="md-preview-dialog__path mono" translate="no">
-                                      {preview().activePathLabel}
-                                    </div>
-                                  </div>
-                                </div>
+                            <div
+                              class={[
+                                "oc-dialog md-preview-dialog__panel",
+                                { fullscreen: fullscreen() },
+                              ]}
+                            >
+                              <div class="oc-dialog__header md-preview-dialog__header">
+                                <h2
+                                  id={preview().previewTitleId}
+                                  class="oc-dialog__title md-preview-dialog__title"
+                                  translate="no"
+                                >
+                                  {preview().activeName}
+                                </h2>
                                 <div class="md-preview-dialog__actions">
                                   <openclaw-tooltip prop:content={fullscreenLabel()}>
                                     <button
                                       type="button"
                                       class={[
-                                        "btn btn--sm md-preview-icon-btn md-preview-expand-btn",
+                                        "oc-icon-button oc-icon-button--28 oc-dialog__close md-preview-expand-btn",
                                         { "is-fullscreen": fullscreen() },
                                       ]}
                                       aria-label={fullscreenLabel()}
@@ -474,42 +506,41 @@ export function AgentFiles(
                                       </span>
                                     </button>
                                   </openclaw-tooltip>
-                                  <openclaw-tooltip prop:content={t("agents.files.closePreview")}>
-                                    <button
-                                      type="button"
-                                      class="btn btn--sm md-preview-icon-btn"
-                                      aria-label={t("agents.files.closePreview")}
-                                      onClick={() => closePreview()}
-                                    >
-                                      <span aria-hidden="true">
-                                        <Icon name="x" />
-                                      </span>
-                                    </button>
-                                  </openclaw-tooltip>
+                                  <button
+                                    type="button"
+                                    class="oc-icon-button oc-icon-button--28 oc-dialog__close"
+                                    aria-label={t("agents.files.closePreview")}
+                                    onClick={() => closePreview()}
+                                  >
+                                    <span aria-hidden="true">
+                                      <Icon name="x" />
+                                    </span>
+                                  </button>
                                 </div>
-                              </div>
-                              <div class="md-preview-dialog__meta">
-                                <div
-                                  class={["md-preview-dialog__chip", preview().previewStatusClass]}
-                                  data-priority="essential"
-                                >
-                                  <strong>{preview().previewStatusLabel}</strong>
+                                {preview().activePathLabel !== preview().activeName ? (
+                                  <div
+                                    class="oc-dialog__description md-preview-dialog__path mono"
+                                    translate="no"
+                                  >
+                                    {preview().activePathLabel}
+                                  </div>
+                                ) : null}
+                                <div class="md-preview-dialog__meta">
+                                  {renderPreviewFact(preview().previewStatusLabel)}
+                                  {renderPreviewFact(preview().readingTimeLabel)}
+                                  {renderPreviewFact(
+                                    t("agents.files.words", {
+                                      count: String(preview().draftWordCount),
+                                    }),
+                                    true,
+                                  )}
+                                  {renderPreviewFact(
+                                    `${preview().draftLineCount} ${t("agents.files.lines")}`,
+                                    true,
+                                  )}
+                                  {renderPreviewFact(preview().draftByteSize)}
+                                  {renderPreviewFact(preview().previewUpdatedLabel, true)}
                                 </div>
-                                {renderPreviewFact(
-                                  preview().readingTimeLabel,
-                                  t("agents.files.words", {
-                                    count: String(preview().draftWordCount),
-                                  }),
-                                )}
-                                {renderPreviewFact(
-                                  preview().draftLineCount,
-                                  t("agents.files.lines"),
-                                  true,
-                                )}
-                                {renderPreviewFact(
-                                  preview().draftByteSize,
-                                  preview().previewUpdatedLabel,
-                                )}
                               </div>
                               <div class="md-preview-dialog__body">
                                 <MarkdownHtml
@@ -519,7 +550,7 @@ export function AgentFiles(
                                   options={{ codeBlockChrome: "none", mode: "document" }}
                                 />
                               </div>
-                              <openclaw-modal-actions class="md-preview-dialog__footer">
+                              <openclaw-modal-actions class="oc-dialog__footer md-preview-dialog__footer">
                                 <button
                                   type="button"
                                   class="btn btn--sm"

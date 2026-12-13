@@ -5,6 +5,7 @@ import type {
   CronServiceRunOptions,
   CronServiceRunResult,
 } from "./service-contract.js";
+import { acceptsCronScriptPayload } from "./service/jobs.js";
 import type { CronListPageOptions } from "./service/list-page-types.js";
 import * as eventOps from "./service/ops-event.js";
 import * as lifecycleOps from "./service/ops-lifecycle.js";
@@ -21,6 +22,7 @@ import {
   type CronUpdatePrecondition,
   type CronUpdateOptions,
   createCronServiceState,
+  prepareCronServiceStore,
 } from "./service/state.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "./types.js";
 import type { DeferredHookWake } from "./wake-contract.js";
@@ -88,6 +90,11 @@ export class CronService implements CronServiceContract {
 
   stop() {
     lifecycleOps.stop(this.state);
+  }
+
+  /** A reload handover stops scheduling; runs already executing finish and publish their results. */
+  handOver() {
+    lifecycleOps.handOver(this.state);
   }
 
   /** Joins stopped timer generations from outside their callbacks. */
@@ -198,6 +205,26 @@ export class CronService implements CronServiceContract {
 
   getJob(id: string): CronStoredJob | undefined {
     return this.state.store?.jobs.find((job) => job.id === id);
+  }
+
+  /** Whether this Gateway would save and run `script` as the job's payload. */
+  acceptsScriptPayload(job: CronStoredJob, script: string): boolean {
+    return acceptsCronScriptPayload(job, script, {
+      cronConfig: this.state.deps.cronConfig,
+      defaultAgentId: this.getDefaultAgentId(),
+      hostExecutionDisabled: this.state.deps.hostExecutionDisabled,
+    });
+  }
+
+  /** Prepare the selected partition without loading jobs for diagnostics. */
+  async prepareStoreKey() {
+    await prepareCronServiceStore(this.state);
+    return this.getStoreKey();
+  }
+
+  /** Selected opaque partition after a service read prepares the store. */
+  getStoreKey() {
+    return this.state.deps.storeKey;
   }
 
   /** In-memory job snapshot; undefined until the store is loaded. */

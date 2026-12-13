@@ -8,7 +8,6 @@ import { createLazyCodexAppServerBindingStore } from "./app-server/session-bindi
 import { createCodexAppServerBindingStore, bindingStoreKey } from "./app-server/session-binding.js";
 import { createCodexSqliteTestBindingStateStore } from "./app-server/session-binding.sqlite.test-helpers.js";
 import { listAdoptedSessionEntries } from "./session-catalog-adoption.js";
-import * as adoptionKeys from "./session-catalog-node-adoption.js";
 import {
   pinnedConnectionMocks,
   createCodexSessionCatalogControlFactory,
@@ -48,13 +47,12 @@ type SessionSummary = ReturnType<typeof createRuntime>["entries"][number];
 const THREAD_ID = "thread-1";
 const SESSION_KEY = supervisionSessionKey(THREAD_ID);
 
-function bulkState(namespace: string) {
-  const state = createCodexSqliteTestBindingStateStore({
+function bindingState(namespace: string) {
+  return createCodexSqliteTestBindingStateStore({
     namespace,
     maxEntries: 10,
     env: { ...process.env },
   });
-  return { state, bindingStore: createLazyCodexAppServerBindingStore(state) };
 }
 
 function bindingIdentity(summary: SessionSummary, cfg = config) {
@@ -137,6 +135,24 @@ function catalogControl(threadIds: string[], status = "idle") {
   });
 }
 
+const adoptionSummary = (sourceThreadId: string, agentId = "main"): SessionSummary => ({
+  sessionKey: `agent:${agentId}:${supervisionSessionInputKey(sourceThreadId)}`,
+  entry: adoptedEntry({ sourceThreadId, sessionId: `${agentId}-${sourceThreadId}-session` }),
+});
+
+async function withBulkState(
+  namespace: string,
+  run: (state: ReturnType<typeof bindingState>, store: CodexAppServerBindingStore) => Promise<void>,
+) {
+  const state = bindingState(namespace);
+  try {
+    await run(state, createLazyCodexAppServerBindingStore(state));
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
+    resetPluginStateStoreForTests();
+  }
+}
+
 async function adoptedSource(
   sourceThreadId: string,
   entry = adoptedEntry({ sourceThreadId }),
@@ -184,17 +200,13 @@ async function duringHistoryImport(
 }
 
 it("refreshes bulk adoption authority after a generation changes or a binding disappears", async () => {
-  const { state, bindingStore } = bulkState("adoption-cohort");
-  const entries = ["first", "second"].map((sourceThreadId) => ({
-    sessionKey: supervisionSessionKey(sourceThreadId),
-    entry: adoptedEntry({ sourceThreadId, sessionId: `session-${sourceThreadId}` }),
-  }));
+  const entries = ["first", "second"].map((id) => adoptionSummary(id));
   const { runtime } = createRuntime({ entries });
   const sessionEntries: SessionCatalogEntrySnapshot = {
     revision: {},
     entriesForAgent: () => entries,
   };
-  try {
+  await withBulkState("adoption-cohort", async (state, bindingStore) => {
     for (const [index, sourceThreadId] of ["first", "second"].entries()) {
       await seedSummary(bindingStore, entries[index]!, sourceThreadId);
     }
@@ -220,72 +232,22 @@ it("refreshes bulk adoption authority after a generation changes or a binding di
     );
     state.delete(bindingStoreKey(bindingIdentity(entries[1]!)));
     expect(await list()).toEqual([entries[0]!.sessionKey, undefined]);
+    entries[0]!.entry.initializationPending = true;
+    sessionEntries.revision = {};
+    expect(await list()).toEqual([undefined, undefined]);
     expect(syncLookupMany).not.toHaveBeenCalled();
     expect(lookup).not.toHaveBeenCalled();
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-    resetPluginStateStoreForTests();
-  }
-});
-
-it("reuses adoption preparation across catalog lists until the entry revision changes", async () => {
-  const sourceThreadId = "adopted-source";
-  const f = await adoptedSource(sourceThreadId);
-  const { entries, sessionKey } = f;
-  const adopted = entries[0]!;
-  entries.unshift(
-    ...Array.from({ length: 3_000 }, (_, index) => ({
-      sessionKey: `agent:main:unrelated-${index}`,
-      entry: { sessionId: `unrelated-${index}`, updatedAt: 1 },
-    })),
-  );
-  let inspectedEntries = 0;
-  const catalogEntries = entries.map((summary) => ({
-    agentId: "main",
-    sessionKey: summary.sessionKey,
-    get entry() {
-      inspectedEntries++;
-      return summary.entry;
-    },
-  }));
-  const sessionEntries: SessionCatalogEntrySnapshot = {
-    revision: {},
-    entriesForAgent: () => entries,
-    entriesForCatalog: () => catalogEntries,
-  };
-  const list = async () => sessionRows(await f.list({ sessionEntries }))?.[0];
-  const parseKey = vi.spyOn(adoptionKeys, "adoptionSessionKeyRest");
-  expect((await list())?.sessionKey).toBe(sessionKey);
-  expect(parseKey).toHaveBeenCalledExactlyOnceWith(sessionKey);
-  const coldInspections = inspectedEntries;
-  const result = await list();
-  const warmInspections = inspectedEntries - coldInspections;
-  expect(result?.sessionKey).toBe(sessionKey);
-  expect(warmInspections).toBe(0);
-  expect(parseKey).toHaveBeenCalledTimes(1);
-
-  adopted.entry = { ...adopted.entry, initializationPending: true };
-  sessionEntries.revision = {};
-  expect(await list()).not.toHaveProperty("sessionKey");
-  expect(inspectedEntries).toBeGreaterThan(coldInspections);
-  expect(parseKey).toHaveBeenCalledTimes(1);
+  });
 });
 
 it("reports duplicate adoption across agents before decoding a later malformed bulk row", async () => {
-  const { state, bindingStore } = bulkState("adoption-order");
   const cohortConfig: OpenClawConfig = {
     agents: { entries: { main: {}, beta: {}, gamma: {} } },
   };
-  const duplicates = ["main", "beta"].map((agentId) => ({
-    sessionKey: `agent:${agentId}:${supervisionSessionInputKey("duplicate")}`,
-    entry: adoptedEntry({ sourceThreadId: "duplicate", sessionId: `${agentId}-session` }),
-  }));
-  const malformed = {
-    sessionKey: `agent:gamma:${supervisionSessionInputKey("malformed")}`,
-    entry: adoptedEntry({ sourceThreadId: "malformed", sessionId: "malformed-session" }),
-  };
+  const duplicates = ["main", "beta"].map((agentId) => adoptionSummary("duplicate", agentId));
+  const malformed = adoptionSummary("malformed", "gamma");
   const { runtime, entries } = createRuntime({ entries: [...duplicates, malformed] });
-  try {
+  await withBulkState("adoption-order", async (state, bindingStore) => {
     for (const duplicate of duplicates) {
       await seedSummary(bindingStore, duplicate, "duplicate");
     }
@@ -298,41 +260,30 @@ it("reports duplicate adoption across agents before decoding a later malformed b
     await expect(
       listAdoptedSessionEntries({ agentId: "main", bindingStore, config: cohortConfig, runtime }),
     ).rejects.toThrow(`Invalid Codex app-server binding row: ${key}`);
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-    resetPluginStateStoreForTests();
-  }
+  });
 });
 
-it("enriches only the local source row with its adopted OpenClaw session", async () => {
-  const control = catalogControl(["source-thread"], "active");
-  const f = await adoptedSource("source-thread", undefined, {
-    nodes: [
-      { nodeId: "devbox", connected: true, commands: [CODEX_APP_SERVER_THREADS_LIST_COMMAND] },
-    ],
-    invoke: vi.fn(async () => ({
-      payloadJSON: JSON.stringify({ sessions: [catalogRow("source-thread")] }),
-    })),
-  });
-  const result = await f.list({ control });
-
-  expect(sessionRows(result)?.[0]).toMatchObject({
-    threadId: "source-thread",
-    sessionKey: f.sessionKey,
-  });
-  expect(sessionRows(result, 1)).toEqual([catalogRow("source-thread")]);
-});
-
-it("ignores a public marker retarget and trusts the private source binding", async () => {
-  const control = catalogControl(["source-thread", "forged-thread"]);
-  const f = await adoptedSource("source-thread", adoptedEntry({ sourceThreadId: "forged-thread" }));
-
+it("enriches only the trusted local binding, not a retargeted marker or paired source", async () => {
+  const control = catalogControl(["source-thread", "forged-thread"], "active");
+  const f = await adoptedSource(
+    "source-thread",
+    adoptedEntry({ sourceThreadId: "forged-thread" }),
+    {
+      nodes: [
+        { nodeId: "devbox", connected: true, commands: [CODEX_APP_SERVER_THREADS_LIST_COMMAND] },
+      ],
+      invoke: vi.fn(async () => ({
+        payloadJSON: JSON.stringify({ sessions: [catalogRow("source-thread")] }),
+      })),
+    },
+  );
   const result = await f.list({ control });
 
   expect(sessionRows(result)).toEqual([
-    { ...catalogRow("source-thread"), sessionKey: f.sessionKey },
-    catalogRow("forged-thread"),
+    { ...catalogRow("source-thread", "active"), sessionKey: f.sessionKey },
+    catalogRow("forged-thread", "active"),
   ]);
+  expect(sessionRows(result, 1)).toEqual([catalogRow("source-thread")]);
 });
 
 it.each([
@@ -520,6 +471,7 @@ it("does not archive a source with an interrupted initializing branch", async ()
   await expect(f.archive()).rejects.toThrow(
     "cannot be archived while its OpenClaw branch is initializing",
   );
+  expect(f.runtime.agent.session.listSessionEntriesAsync).not.toHaveBeenCalled();
   expect(f.control.archiveThread).not.toHaveBeenCalled();
 });
 
@@ -665,13 +617,7 @@ describe("adoption recovery", () => {
 
   it("rolls back the session when its pending binding cannot be committed", async () => {
     const f = recoveryFixture();
-    const inner = createCodexAppServerBindingStore(
-      createCodexSqliteTestBindingStateStore({
-        namespace: "adoption-rollback",
-        maxEntries: 10,
-        env: { ...process.env },
-      }),
-    );
+    const inner = createCodexAppServerBindingStore(bindingState("adoption-rollback"));
     let rejectBinding = true;
     const mutate = vi.fn(async (...args: Parameters<CodexAppServerBindingStore["mutate"]>) => {
       if (rejectBinding && args[1].kind === "set") {

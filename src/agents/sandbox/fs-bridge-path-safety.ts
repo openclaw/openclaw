@@ -2,14 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import type { PathAliasPolicy } from "@openclaw/fs-safe/advanced";
 import { openRootFile, type RootFileOpenResult } from "../../infra/boundary-file-read.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 import { FsSafeError } from "../../infra/fs-safe.js";
+import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
-import {
-  resolveSandboxFsMount,
-  type SandboxResolvedFsPath,
-  type SandboxFsMount,
-} from "./fs-paths.js";
+import type { SandboxFsMount } from "./fs-bridge.types.js";
+import { resolveSandboxFsMount, type SandboxResolvedFsPath } from "./fs-paths.js";
 import {
   getSandboxHostPathPolicyKey,
   normalizeSandboxHostPath,
@@ -23,6 +20,12 @@ import {
 
 type BoundaryAllowedType = "file" | "directory" | "file-or-directory";
 
+export function closeSandboxFileDescriptor(fd: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    fs.close(fd, (error) => (error ? reject(error) : resolve()));
+  });
+}
+
 function sandboxBoundaryError(action: string, containerPath: string, error: unknown): Error {
   if (error instanceof Error && !(error instanceof FsSafeError && error.code === "not-file")) {
     return error;
@@ -34,6 +37,7 @@ function sandboxBoundaryError(action: string, containerPath: string, error: unkn
 
 type PathSafetyOptions = {
   action: string;
+  signal?: AbortSignal;
   aliasPolicy?: PathAliasPolicy;
   requireWritable?: boolean | "subtree";
   allowedType?: BoundaryAllowedType;
@@ -86,15 +90,16 @@ export class SandboxFsPathGuard {
       containerRoot: mount.containerRoot,
       writable: mount.writable,
       source: mount.source,
-      canonicalHostRoot: resolveSandboxHostPathViaExistingAncestor(mount.hostRoot),
+      canonicalHostRoot:
+        mount.canonicalHostRoot ?? resolveSandboxHostPathViaExistingAncestor(mount.hostRoot),
     }));
     this.runCommand = params.runCommand;
     this.containerOnlyMounts = params.containerOnlyMounts ?? [];
   }
 
-  async assertPathChecks(checks: PathSafetyCheck[]): Promise<void> {
+  async assertPathChecks(checks: PathSafetyCheck[], signal?: AbortSignal): Promise<void> {
     for (const check of checks) {
-      await this.assertPathSafety(check.target, check.options);
+      await this.assertPathSafety(check.target, { ...check.options, signal });
     }
   }
 
@@ -103,13 +108,14 @@ export class SandboxFsPathGuard {
     // its descriptor/type checks still reject swaps after this observation.
     const allowedType =
       options.allowedType === "file-or-directory"
-        ? this.pathIsExistingDirectory(target.hostPath)
+        ? (await this.pathIsExistingDirectory(target.hostPath))
           ? "directory"
           : "file"
         : options.allowedType;
     const guarded = await this.openBoundaryWithinRequiredMount(target, options.action, {
       aliasPolicy: options.aliasPolicy,
       allowedType,
+      signal: options.signal,
     });
     await this.assertGuardedPathSafety(target, { ...options, allowedType }, guarded);
   }
@@ -122,9 +128,10 @@ export class SandboxFsPathGuard {
   ): Promise<RootFileOpenResult & { ok: true; containerPath: string }> {
     const resolved = await this.resolveCanonicalReadTarget(target, "read files", signal);
     const opened = await this.openBoundaryWithinRequiredMount(resolved.target, "read files", {
+      signal,
       allowedType:
         allowedType === "file-or-directory"
-          ? this.pathIsExistingDirectory(resolved.target.hostPath)
+          ? (await this.pathIsExistingDirectory(resolved.target.hostPath))
             ? "directory"
             : "file"
           : allowedType,
@@ -146,7 +153,7 @@ export class SandboxFsPathGuard {
         );
       }
     } catch (error) {
-      fs.closeSync(opened.fd);
+      await closeSandboxFileDescriptor(opened.fd);
       throw error;
     }
     return { ...opened, containerPath: resolved.target.containerPath };
@@ -199,7 +206,7 @@ export class SandboxFsPathGuard {
     const resolved = await this.resolveCanonicalReadTarget(target, "authorize file reads", signal);
     return this.policyPathForCanonicalHostIdentity(
       resolved.target,
-      resolveIdentityPathViaExistingAncestorSync(resolved.canonicalHostPath),
+      await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath),
     );
   }
 
@@ -266,18 +273,19 @@ export class SandboxFsPathGuard {
         const canFallbackToDirectoryStat =
           guarded.reason === "io" &&
           options.allowedType === "directory" &&
-          this.pathIsExistingDirectory(target.hostPath);
+          (await this.pathIsExistingDirectory(target.hostPath));
         if (!canFallbackToDirectoryStat) {
           throw sandboxBoundaryError(options.action, target.containerPath, guarded.error);
         }
       }
     } else {
-      fs.closeSync(guarded.fd);
+      await closeSandboxFileDescriptor(guarded.fd);
     }
 
     const canonicalContainerPath = await this.resolveCanonicalContainerPath({
       containerPath: target.containerPath,
       allowFinalSymlinkForUnlink: options.aliasPolicy?.allowFinalSymlinkForUnlink === true,
+      signal: options.signal,
     });
     // Re-check the canonical path against mounts so symlinks cannot escape the sandbox root.
     const canonicalMount = this.resolveRequiredMount(canonicalContainerPath, options.action);
@@ -314,10 +322,12 @@ export class SandboxFsPathGuard {
     options?: {
       aliasPolicy?: PathAliasPolicy;
       allowedType?: "file" | "directory";
+      signal?: AbortSignal;
     },
   ): Promise<RootFileOpenResult> {
     const lexicalMount = this.resolveRequiredMount(target.containerPath, action);
-    return openRootFile({
+    options?.signal?.throwIfAborted();
+    const opened = await openRootFile({
       absolutePath: target.hostPath,
       rootPath: lexicalMount.hostRoot,
       boundaryLabel: "sandbox mount root",
@@ -328,6 +338,13 @@ export class SandboxFsPathGuard {
       aliasPolicy: options?.aliasPolicy,
       allowedType: options?.allowedType,
     });
+    if (options?.signal?.aborted) {
+      if (opened.ok) {
+        await closeSandboxFileDescriptor(opened.fd);
+      }
+      options.signal.throwIfAborted();
+    }
+    return opened;
   }
 
   resolvePinnedEntry(target: SandboxResolvedFsPath, action: string): PinnedSandboxEntry {
@@ -347,6 +364,7 @@ export class SandboxFsPathGuard {
   async resolveAnchoredSandboxEntry(
     target: SandboxResolvedFsPath,
     action: string,
+    signal?: AbortSignal,
   ): Promise<AnchoredSandboxEntry> {
     const basename = path.posix.basename(target.containerPath);
     if (!basename || basename === "." || basename === "/") {
@@ -356,6 +374,7 @@ export class SandboxFsPathGuard {
     const canonicalParentPath = await this.resolveCanonicalContainerPath({
       containerPath: parentPath,
       allowFinalSymlinkForUnlink: false,
+      signal,
     });
     // Anchor mutations to the canonical parent; the basename is applied after boundary checks.
     this.resolveRequiredMount(canonicalParentPath, action);
@@ -368,8 +387,9 @@ export class SandboxFsPathGuard {
   async resolveAnchoredPinnedEntry(
     target: SandboxResolvedFsPath,
     action: string,
+    signal?: AbortSignal,
   ): Promise<PinnedSandboxEntry> {
-    const anchoredTarget = await this.resolveAnchoredSandboxEntry(target, action);
+    const anchoredTarget = await this.resolveAnchoredSandboxEntry(target, action, signal);
     const { mountRootPath, relativePath } = this.resolvePinnedDirectory(
       anchoredTarget.canonicalParentPath,
       action,
@@ -388,17 +408,18 @@ export class SandboxFsPathGuard {
   async resolveCanonicalMutationTarget(
     target: SandboxResolvedFsPath,
     action: string,
-    options?: { directory?: boolean },
+    options?: { directory?: boolean; signal?: AbortSignal },
   ): Promise<string> {
     if (options?.directory) {
       const canonicalPath = await this.resolveCanonicalContainerPath({
         containerPath: target.containerPath,
         allowFinalSymlinkForUnlink: false,
+        signal: options?.signal,
       });
       this.resolveRequiredMount(canonicalPath, action);
       return canonicalPath;
     }
-    const anchoredTarget = await this.resolveAnchoredSandboxEntry(target, action);
+    const anchoredTarget = await this.resolveAnchoredSandboxEntry(target, action, options?.signal);
     this.resolveRequiredMount(anchoredTarget.canonicalParentPath, action);
     return anchoredTarget.canonicalParentPath === "/"
       ? `/${anchoredTarget.basename}`
@@ -408,11 +429,13 @@ export class SandboxFsPathGuard {
   async resolveAnchoredPinnedDirectoryEntry(
     target: SandboxResolvedFsPath,
     action: string,
+    signal?: AbortSignal,
   ): Promise<PinnedSandboxDirectoryEntry> {
     // Resolve allowed aliases before no-follow descriptor traversal pins the directory.
     const containerPath = await this.resolveCanonicalContainerPath({
       containerPath: target.containerPath,
       allowFinalSymlinkForUnlink: false,
+      signal,
     });
     return this.resolvePinnedDirectoryEntry({ ...target, containerPath }, action);
   }
@@ -440,9 +463,9 @@ export class SandboxFsPathGuard {
     };
   }
 
-  private pathIsExistingDirectory(hostPath: string): boolean {
+  private async pathIsExistingDirectory(hostPath: string): Promise<boolean> {
     try {
-      return fs.statSync(hostPath).isDirectory();
+      return (await fs.promises.stat(hostPath)).isDirectory();
     } catch {
       return false;
     }

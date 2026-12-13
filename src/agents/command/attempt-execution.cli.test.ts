@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
@@ -26,10 +25,7 @@ import { clearSessionStoreCacheForTest } from "../../config/sessions/store-write
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  McpLoopbackToolCache,
-  resolveMcpLoopbackScopedTools,
-} from "../../gateway/mcp-http.runtime.js";
+import { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -47,7 +43,6 @@ import {
   createOAuthRefreshCredential,
 } from "../auth-profiles/credential-fixtures.test-support.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "../auth-profiles/runtime-snapshots.js";
-import { closeAuthProfileReadPool } from "../auth-profiles/sqlite.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { buildCliRunResult } from "../cli-runner/cli-run-settlement.js";
@@ -62,8 +57,10 @@ import { FailoverError } from "../failover-error.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
 import { LiveSessionModelSwitchError } from "../live-model-switch-error.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../media-generation-activity.test-support.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { buildConfiguredModelCatalog } from "../model-selection-shared.js";
 import { installSessionPlacementAdmissionProvider } from "../session-placement-admission.js";
+import { resolveEffectiveAgentRuntime } from "../thinking-runtime.js";
 import {
   createSubagentAnnounceConfig,
   createCompletionHandoff,
@@ -135,25 +132,11 @@ vi.mock("../model-runtime-aliases.js", async () => {
   const actual = await vi.importActual<typeof import("../model-runtime-aliases.js")>(
     "../model-runtime-aliases.js",
   );
+  const { createCliRuntimeExecutionProviderMock } =
+    await import("./attempt-execution.model-runtime.test-support.js");
   return {
     ...actual,
-    resolveCliRuntimeExecutionProvider: ({
-      provider,
-      cfg,
-      modelId,
-    }: {
-      provider?: string;
-      cfg?: OpenClawConfig;
-      modelId?: string;
-    }) => {
-      const key = provider && modelId ? `${provider}/${modelId}` : undefined;
-      // Runtime alias tests only need the model-level runtime override path;
-      // keeping the mock narrow avoids loading provider catalogs here.
-      const runtime = key
-        ? cfg?.agents?.defaults?.models?.[key]?.agentRuntime?.id?.trim()
-        : undefined;
-      return runtime || provider;
-    },
+    resolveCliRuntimeExecutionProvider: createCliRuntimeExecutionProviderMock(),
   };
 });
 
@@ -602,16 +585,15 @@ describe("CLI attempt execution", () => {
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
     const manifestMetadataSnapshot = params.configuredSelection?.metadataSnapshot;
     const modelManifestContext = { manifestPlugins: manifestMetadataSnapshot ?? [] };
-    const configuredThinkingCatalog = params.configuredSelection
-      ? buildConfiguredModelCatalog({ cfg, ...modelManifestContext })
-      : [];
     const prepared: Parameters<typeof runEmbeddedAgentAttempt>[0]["prepared"] = {
       ...params,
       opts,
       cfg,
       body: opts.message,
       transcriptBody: opts.message,
-      configuredThinkingCatalog,
+      configuredThinkingCatalog: params.configuredSelection
+        ? buildConfiguredModelCatalog({ cfg, ...modelManifestContext })
+        : [],
       normalizedSpawned: {},
       agentCfg: undefined,
       thinkOverride: undefined,
@@ -637,6 +619,7 @@ describe("CLI attempt execution", () => {
       acpManager: getAcpSessionManager(),
       acpResolution: null,
       runLease: undefined,
+      releaseParticipation: undefined,
     };
     const modelSelection: Parameters<typeof runEmbeddedAgentAttempt>[0]["modelSelection"] =
       params.configuredSelection
@@ -666,6 +649,18 @@ describe("CLI attempt execution", () => {
             thinkingCatalog: [],
             immutableThinkLevel: "off",
             effectiveTurnThinkLevel: "off",
+            preparedModelProfile: prepareCandidateModelProfile({
+              provider: "claude-cli",
+              modelId: "sonnet",
+              runtime: resolveEffectiveAgentRuntime({
+                cfg,
+                provider: "claude-cli",
+                modelId: "sonnet",
+                agentId: prepared.sessionAgentId,
+                sessionKey: params.sessionKey,
+                sessionEntry: params.sessionEntry,
+              }),
+            }),
             sessionFile: path.join(tmpDir, "session.jsonl"),
           };
     const selectedPrepared = {
@@ -1236,7 +1231,7 @@ describe("CLI attempt execution", () => {
     },
   );
 
-  it("preserves a restored fork marker before a successor after catalog cancellation", async () => {
+  it("preserves the pending fork before a successor after catalog cancellation", async () => {
     const sessionKey = "agent:main:direct:cli-fork-before-successor-failure";
     const cliSessionId = "recovery-source-session";
     const { sessionStore, runCli } = await createBoundSession(sessionKey, cliSessionId, {
@@ -1253,10 +1248,9 @@ describe("CLI attempt execution", () => {
     const controller = new AbortController();
     runCliAgentMock.mockImplementationOnce(async (runArgs: RunCliAgentParams) => {
       expect(await expectDefined(runArgs.claimCliSessionFork, "fork claim")()).toBe(true);
-      expect(claudeBinding(readSessionStore()[sessionKey])?.forkNextResume).toBeUndefined();
+      expect(claudeBinding(readSessionStore()[sessionKey])?.forkNextResume).toBe(true);
       controller.abort(recoveryError);
       expect(runArgs.abortSignal?.aborted).toBe(true);
-      await runArgs.restoreCliSessionFork?.();
       throw recoveryError;
     });
 
@@ -1845,7 +1839,7 @@ describe("CLI attempt execution", () => {
         : testCase.requireExplicitMessageTarget,
       toolsAllow: testCase.expectedToolsAllow,
       disableTools: testCase.expectedDisableTools,
-      terminalReplyExpectation: "required",
+      terminalReplyExpectation: "optional",
       ...(!cli
         ? {
             disableMessageTool: testCase.disableMessageTool || undefined,
@@ -1904,6 +1898,35 @@ describe("CLI attempt execution", () => {
         modelId: "claude-opus-4-7",
       });
       expect(grantContext.delegationCapability).toBe(expected);
+    },
+  );
+
+  it.each(["embedded", "cli"] as const)(
+    "keeps the producing turn policy key on %s continuations into main",
+    async (backend) => {
+      const sessionKey = "agent:main:main";
+      const runtimePolicySessionKey = "agent:main:telegram:default:direct:2222";
+      for (const sourceTool of ["sessions_send", "subagent_announce"]) {
+        const opts = {
+          message: "continue",
+          runtimePolicySessionKey,
+          inputProvenance: { kind: "inter_session" as const, sourceTool },
+        };
+        if (backend === "embedded") {
+          const run = await runOpenClawEmbeddedAttemptForTest({ sessionKey, opts });
+          expect(run.sessionKey).toBe(sessionKey);
+          expect(run.sandboxSessionKey).toBe(runtimePolicySessionKey);
+        } else {
+          const { runCli } = await createCliSession(sessionKey);
+          runCliAgentMock.mockResolvedValueOnce(makeCliResult("continued"));
+          await runCli({ opts });
+          expectMockArgFields(
+            runCliAgentMock,
+            { sessionKey, runtimePolicySessionKey },
+            runCliAgentMock.mock.calls.length - 1,
+          );
+        }
+      }
     },
   );
 
@@ -2092,7 +2115,7 @@ describe("CLI attempt execution", () => {
     });
 
     expect(embeddedArg.suppressLiveStreamOutput).toBe(false);
-    expect(embeddedArg.terminalReplyExpectation).toBe("result-required");
+    expect(embeddedArg.terminalReplyExpectation).toBe("optional");
     expect(embeddedArg.cronCreatorAuthorityCapability).toBe(capability);
     const callback = embeddedArg.onExecutionStarted;
     if (typeof callback !== "function") {
@@ -2217,7 +2240,7 @@ describe("CLI attempt execution", () => {
     },
   );
 
-  it.each(["direct", "cached", "awaiting cache"])(
+  it.each(["direct", "awaiting"])(
     "preserves inherited denies and rechecks lineage for a %s lookup",
     async (mode) => {
       const { context, childSessionKey, childEntry } = await runTrustedClaudeCompletionForTest({
@@ -2228,19 +2251,15 @@ describe("CLI attempt execution", () => {
         runEmbeddedAgentMock,
       });
       const cfg = { session: { store: storePath } };
-      const cache = new McpLoopbackToolCache();
-      const resolve = () =>
-        mode === "direct"
-          ? resolveMcpLoopbackScopedTools({ cfg, context })
-          : cache.resolve({ cfg, context, grantToken: "completion-grant" });
+      const resolve = () => resolveMcpLoopbackScopedTools({ cfg, context });
       const first = await resolve();
       expect(first.tools.map((tool) => tool.name)).toEqual(["read"]);
       const replacement = {
         ...childEntry,
         spawnedBy: "agent:main:direct:another-requester",
       };
-      // The awaiting lookup must observe revocation after yielding, even on a cache hit.
-      const pending = mode === "awaiting cache" ? resolve() : undefined;
+      // The awaiting lookup must observe revocation after yielding.
+      const pending = mode === "awaiting" ? resolve() : undefined;
       if (pending) {
         replaceSessionEntrySync({ sessionKey: childSessionKey, storePath }, replacement);
       } else {
@@ -2253,140 +2272,3 @@ describe("CLI attempt execution", () => {
     },
   );
 });
-
-describe("embedded attempt harness pinning", () => {
-  let tmpDir: string;
-
-  beforeEach(async () => {
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-embedded-attempt-"));
-    runCliAgentMock.mockReset();
-    runEmbeddedAgentMock
-      .mockReset()
-      .mockResolvedValueOnce({ meta: { durationMs: 1 } } satisfies EmbeddedAgentRunResult);
-  });
-
-  afterEach(async () => {
-    closeAuthProfileReadPool({ kind: "root", rootPath: tmpDir });
-    await cleanupSessionStateForTest({ stateDir: tmpDir });
-    await fs.rm(tmpDir, { recursive: true, force: true });
-    clearRuntimeConfigSnapshot();
-  });
-
-  function runHarnessAttempt(
-    overrides: Omit<RunAgentAttemptOverrides, "agentDir" | "sessionKey" | "workspaceDir">,
-  ) {
-    return runAgentAttempt({
-      sessionKey: "agent:main:main",
-      workspaceDir: tmpDir,
-      agentDir: tmpDir,
-      sessionHasHistory: true,
-      ...overrides,
-    });
-  }
-
-  it("keeps a catalog-adopted Codex harness pinned for direct command attempts", async () => {
-    const sessionEntry = makeSessionEntry("mixed-provider-session", {
-      agentHarnessId: "codex",
-      modelSelectionLocked: true,
-      pluginExtensions: {
-        codex: {
-          supervision: {
-            sourceThreadId: "019f-codex-thread",
-            modelLocked: true,
-          },
-        },
-      },
-    });
-    await runHarnessAttempt({
-      providerOverride: "anthropic",
-      modelOverride: "claude-opus-4-7",
-      cfg: cliRuntimeConfig("anthropic/claude-opus-4-7", "claude-cli"),
-      sessionEntry,
-      agentHarnessRuntimeOverride: "codex",
-      body: "switch to minimax",
-      opts: { toolsAllow: ["read", "web_search"], codeModeOverride: false },
-      runId: "run-mixed-provider-auto-runtime",
-    });
-
-    expect(runCliAgentMock).not.toHaveBeenCalled();
-    expectMockArgFields(runEmbeddedAgentMock, {
-      provider: "anthropic",
-      model: "claude-opus-4-7",
-      agentHarnessId: "codex",
-      agentHarnessRuntimeOverride: "codex",
-      modelSelectionLocked: true,
-      toolsAllow: ["read", "web_search"],
-      codeModeOverride: false,
-    });
-  });
-
-  it("auto-forwards OpenAI Codex auth profiles to default Codex harness runs", async () => {
-    const { clearAgentHarnesses, registerAgentHarness } = await import("../harness/registry.js");
-    const sessionEntry = makeSessionEntry("codex-auth-session");
-    saveTestAuthProfiles(tmpDir, {
-      "openai:work": createOAuthRefreshCredential(),
-    });
-    clearAgentHarnesses();
-    registerAgentHarness({
-      id: "codex",
-      label: "Codex",
-      supports: () => ({ supported: true, priority: 100 }),
-      runAttempt: vi.fn(),
-    });
-
-    try {
-      await runHarnessAttempt({
-        sessionEntry,
-        runId: "run-codex-auto-auth-profile",
-      });
-    } finally {
-      clearAgentHarnesses();
-    }
-
-    expectMockArgFields(runEmbeddedAgentMock, {
-      agentHarnessId: undefined,
-      authProfileId: "openai:work",
-      authProfileIdSource: "auto",
-    });
-  });
-
-  it("honors a runtime request without promoting observations to a pin (owner model-owner)", async () => {
-    const sessionEntry = makeSessionEntry("explicit-openclaw-session", {
-      agentRuntimeOverride: "openclaw",
-      agentHarnessId: "codex",
-      modelSelectionLocked: true,
-      pluginOwnerId: "model-owner",
-    });
-    const modelThinkingCapability = {
-      provider: "openai",
-      modelId: "gpt-5.6-sol",
-      agentRuntime: "openclaw",
-      route: {
-        api: "openai-responses",
-        baseUrl: "https://api.openai.com/v1",
-      },
-      compat: {
-        thinkingFormat: "openai",
-        supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
-      },
-    } as const;
-    await runHarnessAttempt({
-      modelOverride: "gpt-5.6-sol",
-      modelThinkingCapability,
-      sessionEntry,
-      agentHarnessRuntimeOverride: "openclaw",
-      resolvedThinkLevel: "max",
-      runId: "run-explicit-openclaw-runtime",
-    });
-
-    expectMockArgFields(runEmbeddedAgentMock, {
-      provider: "openai",
-      model: "gpt-5.6-sol",
-      modelThinkingCapability,
-      agentHarnessId: undefined,
-      agentHarnessRuntimeOverride: "openclaw",
-      thinkLevel: "max",
-    });
-  });
-});
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

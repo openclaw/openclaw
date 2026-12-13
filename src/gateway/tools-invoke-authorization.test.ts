@@ -1,16 +1,31 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../agents/agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
+import { resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import { callGatewayTool } from "../agents/tools/gateway.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
-import { addSessionMember, removeSessionMember } from "../config/sessions/session-sharing-store.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
+import { linkOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import type * as GatewayCall from "./call.js";
+import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "./methods/core-method-policy.js";
+import {
+  setOpenClawIdMemberAccountLookup,
+  setOpenClawIdTunnelPrincipalLookup,
+} from "./openclaw-id/tunnel-principal.js";
 import {
   createDispatchTestHarness,
   createOperatorWsClient,
@@ -43,15 +58,20 @@ const runtime = vi.hoisted(() => {
       })),
     ),
     execute,
+    callGateway: vi.fn(async () => ({ ok: true })),
   };
 });
 
 vi.mock("../config/config.js", () => ({ getRuntimeConfig: () => runtime.cfg }));
 vi.mock("../config/io.js", () => ({ getRuntimeConfig: () => runtime.cfg }));
+// mock-isolation: Observe transport fallbacks without opening a Gateway connection.
+vi.mock("./call.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof GatewayCall>()),
+  callGateway: runtime.callGateway,
+}));
 vi.mock("./auth.js", () => ({ authorizeHttpGatewayConnect: runtime.authorize }));
 // mock-isolation: Keep execution inert while exercising HTTP and WebSocket authorization.
 vi.mock("../agents/openclaw-tools.js", () => ({ createOpenClawToolsAsync: runtime.createTools }));
-vi.mock("../agents/agent-tools.js", () => ({ resolveToolLoopDetectionConfig: () => ({}) }));
 vi.mock("../agents/agent-tools.before-tool-call.js", () => ({
   runBeforeToolCallHook: runtime.beforeHook,
 }));
@@ -80,6 +100,100 @@ const postToolsInvoke = async (body: Record<string, unknown>, scopes = "operator
     body: JSON.stringify(body),
   });
 
+it.each(["list", "get", "runs"])(
+  "keeps the host-system %s read lifecycle through tools.invoke and blocks management",
+  async (action) => {
+    await withToolsInvokeTestState({ label: "scoped-system-tool" }, async () => {
+      runtime.cfg.gateway = { tools: { allow: ["automations"] } };
+      const source: AnyAgentTool = {
+        name: "automations",
+        label: "Automations",
+        description: "Read and manage automations",
+        parameters: Type.Object({ action: Type.String() }),
+        execute: vi.fn(async () => ({
+          content: [{ type: "text" as const, text: "scoped read" }],
+          details: {},
+        })),
+      };
+      const { tools } = resolveTurnToolSurface({
+        turnTools: [source],
+        ownerOnlyDenied: new Set([source.name]),
+        hostSystemTurn: true,
+      });
+      runtime.createTools.mockResolvedValueOnce(tools).mockResolvedValueOnce(tools);
+      const call = (requestedAction: string) =>
+        invokeGatewayTool({
+          cfg: runtime.cfg,
+          input: { name: source.name, args: { action: requestedAction } },
+          senderIsOwner: true,
+          toolCallIdPrefix: "rpc",
+        });
+
+      expect(await call(action)).toMatchObject({
+        ok: true,
+        status: 200,
+        result: { content: [{ type: "text", text: "scoped read" }] },
+      });
+      expect(runtime.beforeHook).toHaveBeenCalledOnce();
+      expect(await call("add")).toMatchObject({
+        ok: false,
+        status: 403,
+        error: { type: "tool_call_blocked" },
+      });
+      expect(runtime.beforeHook).toHaveBeenCalledTimes(2);
+      expect(source.execute).toHaveBeenCalledOnce();
+    });
+  },
+);
+
+it.each(["HTTP", "WebSocket"] as const)(
+  "reports a gated tool as blocked before hooks over %s",
+  async (transport) => {
+    await withToolsInvokeTestState({ label: "turn-refused-tool" }, async () => {
+      const source: AnyAgentTool = {
+        name: "session_status",
+        label: "Session status",
+        description: "Read session status",
+        parameters: Type.Object({}),
+        execute: vi.fn(async () => ({
+          content: [{ type: "text" as const, text: "executed" }],
+          details: {},
+        })),
+      };
+      const refusal = "This tool is unavailable for this turn.";
+      const tool = markAgentToolExecutionUnavailable(
+        copyAgentToolMetadata(source, gateAgentToolExecution(source, refusal)),
+      );
+      runtime.createTools.mockResolvedValueOnce([tool]);
+      const input = { name: tool.name };
+      if (transport === "HTTP") {
+        const response = await postToolsInvoke(input);
+        expect(response.status).toBe(403);
+        expect(await response.json()).toMatchObject({
+          ok: false,
+          error: { type: "tool_call_blocked", message: refusal },
+        });
+      } else {
+        const { dispatcher, awaitResponseFrame } = createDispatchTestHarness({
+          buildRequestContext: () => ({ getRuntimeConfig: () => runtime.cfg }),
+        });
+        await dispatcher.dispatch(
+          { type: "req", id: "turn-refused-tool", method: "tools.invoke", params: input },
+          createOperatorWsClient({ scopes: ["operator.write"] }),
+        );
+        const response = await awaitResponseFrame("turn-refused-tool");
+        expect(response).toMatchObject({
+          ok: true,
+          payload: { ok: false, error: { code: "forbidden", message: refusal } },
+        });
+        expect(response).not.toHaveProperty("payload.requiresApproval");
+      }
+      expect(runtime.beforeHook).not.toHaveBeenCalled();
+      expect(source.execute).not.toHaveBeenCalled();
+    });
+  },
+);
+
 it("refuses tool execution when its memory session closes during the before-tool hook", async () => {
   await withToolsInvokeTestState({ label: "memory-tool-closure" }, async () => {
     const sessionKey = "agent:main:dashboard:incognito-tool-closure";
@@ -102,6 +216,60 @@ it("refuses tool execution when its memory session closes during the before-tool
   });
 });
 
+describe("WebSocket tools.invoke waits for Gateway startup", () => {
+  // Plugins register before_tool_call policies during startup; a tool must not run before then.
+  it.each([
+    { caller: "operator socket", admittedRun: false },
+    { caller: "tool inside an admitted run", admittedRun: true },
+  ])("WebSocket startup refusal for $caller", async ({ admittedRun }) => {
+    await withToolsInvokeTestState({ label: "startup-tool-ws" }, async () => {
+      const { dispatcher, awaitResponseFrame } = createDispatchTestHarness({
+        buildRequestContext: () => ({
+          getRuntimeConfig: () => runtime.cfg,
+          unavailableGatewayMethods: new Set(STARTUP_UNAVAILABLE_GATEWAY_METHODS),
+        }),
+      });
+      const dispatch = () =>
+        dispatcher.dispatch(
+          {
+            type: "req",
+            id: "startup-tool",
+            method: "tools.invoke",
+            params: { name: "session_status" },
+          },
+          createOperatorWsClient({ scopes: ["operator.write"] }),
+        );
+      await (admittedRun
+        ? withGatewayToolCallerIdentity(
+            {
+              agentId: "main",
+              sessionKey: "agent:main:main",
+              operationalRunInstance: { instanceId: "startup-run-instance", runId: "startup-run" },
+            },
+            dispatch,
+          )
+        : dispatch());
+      const response = await awaitResponseFrame("startup-tool");
+      if (admittedRun) {
+        // Work admitted before startup finished keeps using its tools.
+        expect(response).toMatchObject({ ok: true, payload: { ok: true } });
+        expect(runtime.execute).toHaveBeenCalledOnce();
+      } else {
+        expect(response).toMatchObject({
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message: "tools.invoke unavailable during gateway startup",
+            retryable: true,
+          },
+        });
+        expect(runtime.beforeHook).not.toHaveBeenCalled();
+        expect(runtime.execute).not.toHaveBeenCalled();
+      }
+    });
+  });
+});
+
 describe.each(["HTTP", "WebSocket"] as const)(
   "standalone role authorization over %s",
   (transport) => {
@@ -113,7 +281,6 @@ describe.each(["HTTP", "WebSocket"] as const)(
       incognito?: boolean;
       admin?: boolean;
       system?: boolean;
-      revokeMember?: boolean;
       expectedError?: string;
     };
     const sandboxCase = (sessionKey?: string, options: RoleCase = {}): RoleCase => ({
@@ -128,7 +295,7 @@ describe.each(["HTTP", "WebSocket"] as const)(
     const cases: Record<string, RoleCase> = {
       "denies out-of-role session creation": {
         sessionKey: "agent:blocked:missing",
-        expectedError: 'cannot create sessions for agent "blocked"',
+        expectedError: 'did not start a session with agent "blocked"',
       },
       "plugin provenance": missingSandbox("agent:main:missing", "plugin_doctor"),
       "main-alias provenance": missingSandbox("main"),
@@ -141,12 +308,6 @@ describe.each(["HTTP", "WebSocket"] as const)(
       },
       "memory-session admin": { ...memoryCase, admin: true },
       "sessionless system call": sandboxCase("agent:blocked:missing", { system: true }),
-      "denies membership revoked during the hook": {
-        sessionKey: "agent:main:member-session",
-        stored: true,
-        revokeMember: true,
-        expectedError: "session is read-only",
-      },
     };
 
     it.each(Object.entries(cases))("%s", async (_label, testCase) => {
@@ -182,24 +343,15 @@ describe.each(["HTTP", "WebSocket"] as const)(
         }
         if (testCase.stored) {
           const sessionKey = expectDefined(testCase.sessionKey, "stored fixture session key");
-          const id = testCase.revokeMember ? "another-creator" : profile.id;
           const entry: InternalSessionEntry = {
             sessionId: "standalone-guest-session",
             updatedAt: 1,
-            visibility: testCase.revokeMember ? "read-only" : "shared",
-            createdActor: { type: "human", source: "profile", id },
+            visibility: "shared",
+            createdActor: { type: "human", source: "profile", id: profile.id },
             sandbox: "required",
             ...(testCase.incognito ? { incognito: true } : {}),
           };
           await upsertSessionEntryCore({ agentId: "main", sessionKey }, entry);
-          if (testCase.revokeMember) {
-            const scope = { agentId: "main", sessionKey };
-            await addSessionMember(scope, { identityId: profile.id, addedBy: "another-creator" });
-            runtime.beforeHook.mockImplementationOnce(async ({ params }) => {
-              await removeSessionMember(scope, profile.id);
-              return { blocked: false, params };
-            });
-          }
         }
         const input = {
           name: testCase.toolName ?? "session_status",
@@ -256,12 +408,9 @@ describe.each(["HTTP", "WebSocket"] as const)(
             expect(response).toMatchObject({ ok: true, payload: expectedOutcome });
           }
         }
-        const deniedBeforeHook = Boolean(testCase.expectedError && !testCase.revokeMember);
+        const deniedBeforeHook = Boolean(testCase.expectedError);
         expect(runtime.beforeHook).toHaveBeenCalledTimes(deniedBeforeHook ? 0 : 1);
         expect(runtime.execute).toHaveBeenCalledTimes(testCase.expectedError ? 0 : 1);
-        if (deniedBeforeHook) {
-          expect(runtime.createTools).not.toHaveBeenCalled();
-        }
         if (!testCase.expectedError && transport === "WebSocket") {
           expect(runtime.beforeHook).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -333,3 +482,114 @@ it.each([false, true])(
     });
   },
 );
+
+it.each([false, true])(
+  "refuses sandbox-required profile standalone tools without a default role (stored=%s)",
+  async (stored) => {
+    await withToolsInvokeTestState(
+      { label: "member-standalone-sandbox", prepareProfileCatalog: true },
+      async () => {
+        const profile = ensureProfileForEmail("member-admin-sandbox@example.test");
+        setUserProfileRole(profile.id, "isolated");
+        const principal = {
+          kind: "member" as const,
+          peerKey: "iroh:required-admin",
+          accountId: "required-admin",
+          role: "display-only",
+        };
+        linkOpenClawIdUserProfile(
+          { profileId: profile.id, accountId: principal.accountId, email: null },
+          {},
+        );
+        setOpenClawIdMemberAccountLookup((accountId) => accountId === principal.accountId);
+        runtime.cfg = {
+          gateway: {
+            openclawId: { enabled: true },
+            roles: {
+              definitions: {
+                isolated: {
+                  sessions: { others: "view" },
+                  agents: "*",
+                  scopes: ["operator.admin"],
+                  sandbox: "required",
+                },
+              },
+            },
+          },
+        };
+        setRuntimeConfigSnapshot(runtime.cfg);
+        setOpenClawIdTunnelPrincipalLookup(() => principal);
+        try {
+          const sessionKey = "agent:main:host-tool-target";
+          if (stored) {
+            await upsertSessionEntryCore(
+              { agentId: "main", sessionKey },
+              { sessionId: "host-target", updatedAt: 1 },
+            );
+          }
+          const result = await invokeGatewayTool({
+            cfg: runtime.cfg,
+            input: { name: "session_status", sessionKey },
+            openclawIdPrincipal: principal,
+            operatorRoleActor: { kind: "operator", profileId: profile.id },
+            operatorScopes: ["operator.admin"],
+            senderIsOwner: true,
+            toolCallIdPrefix: "http",
+          });
+          expect(result).toMatchObject({ ok: false, status: 403 });
+          expect(JSON.stringify(result)).toContain("requires a sandboxed session");
+          expect(runtime.execute).not.toHaveBeenCalled();
+        } finally {
+          setOpenClawIdTunnelPrincipalLookup(undefined);
+          setOpenClawIdMemberAccountLookup(undefined);
+        }
+      },
+    );
+  },
+);
+
+it.each([
+  { scopes: ["operator.write"], refused: true },
+  { scopes: ["operator.admin"], refused: false },
+])("limits a tool's own Gateway calls to the caller's $scopes", async ({ scopes, refused }) => {
+  await withToolsInvokeTestState({ label: "standalone-tool-gateway-request" }, async () => {
+    const relay = vi.fn<(outcome: string) => void>();
+    runtime.createTools.mockResolvedValueOnce([
+      {
+        name: "session_status",
+        parameters: { type: "object", properties: {} },
+        // The browser tool's node relay names the scope it needs; only its caller can hold it.
+        execute: async () => {
+          await callGatewayTool(
+            "node.invoke",
+            {},
+            { nodeId: "workstation", command: "browser.proxy", idempotencyKey: "relay" },
+            { scopes: ["operator.admin"] },
+          ).then(
+            () => relay("relayed"),
+            (error: unknown) => relay(String(error)),
+          );
+          return { ok: true };
+        },
+      },
+    ]);
+    const { dispatcher, awaitResponseFrame } = createDispatchTestHarness({
+      buildRequestContext: () => ({
+        getRuntimeConfig: () => runtime.cfg,
+        trackExecution: (run: () => unknown) => run(),
+      }),
+    });
+    await dispatcher.dispatch(
+      { type: "req", id: "tool-relay", method: "tools.invoke", params: { name: "session_status" } },
+      createOperatorWsClient({ scopes }),
+    );
+    expect(await awaitResponseFrame("tool-relay")).toMatchObject({ ok: true });
+    // An admitted relay fails later, at this fixture's empty node registry.
+    expect(relay).toHaveBeenCalledExactlyOnceWith(
+      refused
+        ? expect.stringContaining("missing scope: operator.admin")
+        : expect.not.stringContaining("missing scope"),
+    );
+    expect(runtime.callGateway).not.toHaveBeenCalled();
+  });
+});

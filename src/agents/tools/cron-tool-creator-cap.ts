@@ -3,8 +3,10 @@ import {
   cronUpdateNeedsCurrentJobForStreamAuthority,
   cronUpdateRequiresStreamExecAuthority,
 } from "../../cron/stream-exec-authority.js";
+import { resolveCronToolDefaults } from "../../cron/tool-defaults.js";
 import { isRecord } from "../../utils.js";
 import { readCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
+import { toolPolicyNames } from "../tool-operation-identity.js";
 import { createToolPolicyMatcher } from "../tool-policy-match.js";
 import {
   buildPluginToolGroups,
@@ -88,7 +90,7 @@ export function assertInheritedCronToolCaptureReady(
 export function replaceWithEffectiveCronCreatorToolAllowlist<T extends { name: string }>(
   target: CronCreatorToolAllowlistEntry[],
   tools: readonly T[],
-  toolMeta?: (tool: T) => { pluginId?: string } | undefined,
+  toolMeta?: (tool: T) => { pluginId?: string; ownerUnverified?: boolean } | undefined,
   options: CronCreatorCapCaptureOptions = {},
 ): void {
   target.length = 0;
@@ -98,38 +100,41 @@ export function replaceWithEffectiveCronCreatorToolAllowlist<T extends { name: s
   const captured = new Map<string, NormalizedCronCreatorTool>();
   for (const tool of tools) {
     const projection = readCronScheduledToolProjection(tool);
-    const name = normalizeToolPolicyName(projection ? projection.targetTool : tool.name);
-    if (!name) {
-      continue;
-    }
-    const aliasName = projection ? normalizeToolPolicyName(tool.name) : undefined;
-    const existing = captured.get(name);
-    if (existing !== undefined) {
-      // Merge duplicate grants of one canonical tool: alias names stay matchable,
-      // and the restrict-only target survives only when every grantor pins it.
-      if (aliasName && !existing.aliasName) {
-        existing.aliasName = aliasName;
+    for (const policyName of projection ? [projection.targetTool] : toolPolicyNames(tool)) {
+      const name = normalizeToolPolicyName(policyName);
+      if (!name) {
+        continue;
       }
-      if (existing.execTarget && !projection?.execTarget) {
-        delete existing.execTarget;
-      } else if (
-        existing.execTarget?.ask === "always" &&
-        projection?.execTarget?.ask !== "always"
-      ) {
-        delete existing.execTarget.ask;
+      const aliasName = projection ? normalizeToolPolicyName(tool.name) : undefined;
+      const existing = captured.get(name);
+      if (existing !== undefined) {
+        // Merge duplicate grants of one canonical tool: alias names stay matchable,
+        // and the restrict-only target survives only when every grantor pins it.
+        if (aliasName && !existing.aliasName) {
+          existing.aliasName = aliasName;
+        }
+        if (existing.execTarget && !projection?.execTarget) {
+          delete existing.execTarget;
+        } else if (
+          existing.execTarget?.ask === "always" &&
+          projection?.execTarget?.ask !== "always"
+        ) {
+          delete existing.execTarget.ask;
+        }
+        continue;
       }
-      continue;
+      const meta = toolMeta?.(tool);
+      const pluginId =
+        typeof meta?.pluginId === "string" ? normalizeToolPolicyName(meta.pluginId) : undefined;
+      captured.set(name, {
+        name,
+        ...(pluginId ? { pluginId } : {}),
+        ...(meta?.ownerUnverified ? { ownerUnverified: true } : {}),
+        ...(aliasName && aliasName !== name ? { aliasName } : {}),
+        ...(name === "exec" ? { execOrigin: "openclaw" as const } : {}),
+        ...(projection?.execTarget ? { execTarget: { ...projection.execTarget } } : {}),
+      });
     }
-    const meta = toolMeta?.(tool);
-    const pluginId =
-      typeof meta?.pluginId === "string" ? normalizeToolPolicyName(meta.pluginId) : undefined;
-    captured.set(name, {
-      name,
-      ...(pluginId ? { pluginId } : {}),
-      ...(aliasName && aliasName !== name ? { aliasName } : {}),
-      ...(name === "exec" ? { execOrigin: "openclaw" as const } : {}),
-      ...(projection?.execTarget ? { execTarget: { ...projection.execTarget } } : {}),
-    });
   }
   // Native harness tools do not have OpenClaw tool objects, so their trusted
   // runtime owner contributes canonical capability names at this same final seam.
@@ -159,7 +164,7 @@ export function captureFinalEffectiveCronCreatorToolAllowlist<T extends { name: 
   target: CronCreatorToolAllowlistEntry[],
   captureRef: CronToolsAllowCaptureRef,
   tools: readonly T[],
-  toolMeta?: (tool: T) => { pluginId?: string } | undefined,
+  toolMeta?: (tool: T) => { pluginId?: string; ownerUnverified?: boolean } | undefined,
   options: CronCreatorCapCaptureOptions = {},
 ): void {
   replaceWithEffectiveCronCreatorToolAllowlist(target, tools, toolMeta, options);
@@ -194,6 +199,7 @@ function normalizeCronCreatorToolsAllow(
     normalized.push({
       name,
       ...(pluginId ? { pluginId } : {}),
+      ...(tool.ownerUnverified ? { ownerUnverified: true } : {}),
       ...(aliasName && aliasName !== name ? { aliasName } : {}),
       ...(execOrigin ? { execOrigin } : {}),
       ...(execTarget ? { execTarget } : {}),
@@ -279,6 +285,26 @@ function explicitFiniteToolsNeedResolution(
   ).some((name) => !creatorNames.has(name));
 }
 
+/** Resolve the requested selection before deciding which creator authority is needed. */
+export function applyCronToolDefaults(
+  value: unknown,
+  defaultTools: readonly string[] | undefined,
+  mode: unknown,
+): void {
+  if (mode !== undefined && mode !== "exact") {
+    throw new Error('toolsAllowMode must be "exact" or omitted');
+  }
+  const payload = isRecord(value) && isRecord(value.payload) ? value.payload : undefined;
+  const toolsAllow = payload?.toolsAllow;
+  if (
+    payload &&
+    Array.isArray(toolsAllow) &&
+    toolsAllow.every((entry) => typeof entry === "string")
+  ) {
+    payload.toolsAllow = resolveCronToolDefaults({ toolsAllow, defaultTools, mode });
+  }
+}
+
 /** Whether an add needs the creator's complete authority rather than an explicit empty cap. */
 export function cronCreateRequiresCreatorAuthority(
   value: unknown,
@@ -348,7 +374,10 @@ function capCronJobToolsAllow(params: {
   }
   const pluginGroups = buildPluginToolGroups({
     tools: creatorToolsAllow,
-    toolMeta: (tool) => (tool.pluginId ? { pluginId: tool.pluginId } : undefined),
+    toolMeta: (tool) =>
+      tool.pluginId
+        ? { pluginId: tool.pluginId, ownerUnverified: tool.ownerUnverified }
+        : undefined,
   });
   const selected = new Set(
     requestedToolsAllow.flatMap((entry) => {

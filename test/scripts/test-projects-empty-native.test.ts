@@ -103,6 +103,7 @@ it.for([
     // Copy the real configs so their repoRoot is isolated; link their unchanged
     // setup, runner and source dependencies from the source checkout.
     fs.mkdirSync(at("test/scripts"), { recursive: true });
+    fs.symlinkSync(path.join(repoRoot, "test/helpers"), at("test/helpers"), "junction");
     for (const name of ["vitest", "tsconfig"]) {
       fs.cpSync(path.join(repoRoot, "test", name), at(`test/${name}`), {
         recursive: true,
@@ -111,9 +112,11 @@ it.for([
     for (const name of ["scripts", "src", "packages", "ui", "node_modules"]) {
       fs.symlinkSync(path.join(repoRoot, name), at(name), "junction");
     }
-    for (const name of ["package.json", "tsconfig.json"]) {
+    for (const name of ["package.json", "tsconfig.json", ".oxfmtrc.jsonc", "pnpm-lock.yaml"]) {
       fs.copyFileSync(path.join(repoRoot, name), at(name));
     }
+    const validatorStamps = ".artifacts/protocol-validators";
+    fs.cpSync(path.join(repoRoot, validatorStamps), at(validatorStamps), { recursive: true });
     for (const entry of fs.readdirSync(path.join(repoRoot, "test"), { withFileTypes: true })) {
       if (entry.isFile() && !entry.name.endsWith(".test.ts")) {
         fs.symlinkSync(path.join(repoRoot, "test", entry.name), at(`test/${entry.name}`), "file");

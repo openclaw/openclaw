@@ -1,7 +1,7 @@
 import path from "node:path";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { resolveStateDir } from "../config/paths.js";
-import { withSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
+import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
 import type { SessionExactEntriesWorkerResult } from "../config/sessions/session-entry-read.types.js";
 import { captureSessionStoreReadCandidate } from "../config/sessions/session-store-read-candidates.js";
 import { prepareSessionStoreTargetInventory } from "../config/sessions/session-store-target-inventory.js";
@@ -29,17 +29,24 @@ export async function withManagedImageSessionRead<T>(
 ): Promise<T | null> {
   const { cfg, sessionKey, agentId, stateDir } = params;
   params.assertCurrent();
-  const incognitoScope = {
-    agentId,
-    sessionKey: normalizeSessionKeyPreservingOpaquePeerIds(sessionKey),
-    storePath: cfg.session?.store,
-    env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+  // Store discovery also expands home-relative paths and observes external supervision.
+  const env = {
+    OPENCLAW_STATE_DIR: stateDir,
+    OPENCLAW_PROFILE: process.env.OPENCLAW_PROFILE,
+    OPENCLAW_HOME: process.env.OPENCLAW_HOME,
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+    PREFIX: process.env.PREFIX,
+    ANDROID_DATA: process.env.ANDROID_DATA,
+    OPENCLAW_SUPERVISOR_MODE: process.env.OPENCLAW_SUPERVISOR_MODE,
   };
-  if (isIncognitoSessionKey(incognitoScope.sessionKey)) {
+  const normalizedKey = normalizeSessionKeyPreservingOpaquePeerIds(sessionKey);
+  if (isIncognitoSessionKey(normalizedKey)) {
+    const scope = { agentId, sessionKey: normalizedKey, storePath: cfg.session?.store, env };
     const assertCurrent = params.assertCurrent;
     return (
       (await withSessionActorStorage(
-        incognitoScope,
+        scope,
         {
           lifetime: { assertCurrent, assertReadable: assertCurrent },
           authority: { assertCurrent, authorize: assertCurrent },
@@ -51,7 +58,7 @@ export async function withManagedImageSessionRead<T>(
           }
           return consume(
             {
-              ...incognitoScope,
+              ...scope,
               storePath: binding.path,
               sessionEntry: entry,
               sessionId: entry.sessionId,
@@ -62,7 +69,7 @@ export async function withManagedImageSessionRead<T>(
                 current?.sessionId !== entry.sessionId ||
                 current?.lifecycleRevision !== entry.lifecycleRevision
               ) {
-                throw new Error("Managed media session authority changed");
+                throw new Error("Managed media session changed. Retry the request.");
               }
             },
           );
@@ -70,10 +77,7 @@ export async function withManagedImageSessionRead<T>(
       )) ?? null
     );
   }
-  const { candidates, ...prepared } = prepareSessionStoreTargetInventory(cfg, [agentId], {
-    ...process.env,
-    OPENCLAW_STATE_DIR: stateDir,
-  });
+  const { candidates, ...prepared } = prepareSessionStoreTargetInventory(cfg, [agentId], env);
   const inventoryRead = prepareSessionStoreTargetInventoryRead({ ...prepared, candidates });
   const assertSelectionCurrent = () => {
     params.assertCurrent();

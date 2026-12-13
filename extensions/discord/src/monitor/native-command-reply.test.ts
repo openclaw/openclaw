@@ -7,6 +7,7 @@ import {
 } from "discord-api-types/v10";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { discordComponentRegistryState } from "../components-registry-state.js";
 import { resolveDiscordComponentEntryWithPersistence } from "../components-registry.js";
@@ -17,6 +18,7 @@ import { createDiscordLoopbackRest } from "../send.test-harness.js";
 import {
   deliverDiscordInteractionReply,
   hasRenderableReplyPayload,
+  resolveDiscordInteractionReplyOptions,
   settleDiscordInteractionWithoutVisibleReply,
 } from "./native-command-reply.js";
 
@@ -28,6 +30,7 @@ vi.mock("openclaw/plugin-sdk/web-media", async (importOriginal) => ({
 
 function createInteraction() {
   return {
+    rawData: {},
     reply: vi.fn<(payload: MessagePayload) => Promise<unknown>>().mockResolvedValue({ ok: true }),
     followUp: vi
       .fn<(payload: MessagePayload) => Promise<unknown>>()
@@ -80,6 +83,36 @@ beforeEach(() => {
 afterEach(() => clearDiscordComponentEntriesForTest());
 
 it.each([
+  ["length", 2500, 2000],
+  ["newline", 2500, 2000],
+  ["length", 1800, 1800],
+] as const)(
+  "sends Discord command replies in %s mode with a configured limit of %i",
+  async (chunkMode, textChunkLimit, expectedLimit) => {
+    const interaction = createInteraction();
+    const text = `${"a".repeat(2100)}!`;
+    const discordConfig = { textChunkLimit, streaming: { chunkMode } };
+    const options = resolveDiscordInteractionReplyOptions({
+      cfg: { channels: { discord: discordConfig } },
+      discordConfig,
+      accountId: "default",
+    });
+
+    await deliverDiscordInteractionReply({
+      ...options,
+      interaction: interaction as never,
+      payload: { text },
+    });
+
+    const chunks = interaction.followUp.mock.calls.map(([payload]) =>
+      typeof payload === "string" ? payload : payload.content,
+    );
+    expect(chunks.map((chunk) => chunk?.length)).toEqual([expectedLimit, 2101 - expectedLimit]);
+    expect(chunks.join("")).toBe(text);
+  },
+);
+
+it.each([
   [false, false],
   [true, false],
   [false, true],
@@ -127,7 +160,7 @@ it.each([
         (part): part is APIButtonComponentWithCustomId =>
           part.type === ComponentType.Button && "custom_id" in part,
       );
-    expect(buttons.map((button) => button.label)).toEqual(["All models", "Keep restrictions"]);
+    expect(buttons.map((button) => button.label)).toEqual(choices.map(([label]) => label));
     const ids = buttons.map((button) => {
       const parsed = parseDiscordComponentCustomId(button.custom_id);
       assert(parsed);
@@ -149,16 +182,13 @@ it.each([
     const entries = await Promise.all(
       ids.map((id) => resolveDiscordComponentEntryWithPersistence({ id, consume: false })),
     );
-    expect(entries.map((entry) => [entry?.label, entry?.callbackData])).toEqual([
-      ["All models", "/login choice token 0"],
-      ["Keep restrictions", "/login choice token 1"],
-    ]);
+    expect(entries.map((entry) => [entry?.label, entry?.callbackData])).toEqual(choices);
     for (const entry of entries) {
       expect(entry).toMatchObject({
         ...componentRoute,
         callbackDataKind: "command",
+        messageId: hasMessageId ? "native-message" : undefined,
       });
-      expect(entry?.messageId).toBe(hasMessageId ? "native-message" : undefined);
     }
   },
 );
@@ -206,10 +236,11 @@ it.each([false, true])(
   },
 );
 
-it("preserves native attachments and embeds with shared presentation", async () => {
+it("preserves native attachments and embeds, keeping text when one attachment fails", async () => {
   const interaction = createInteraction();
   const onDelivered = vi.fn(async () => {});
   const embeds = [{ title: "Status" }];
+  loadWebMediaMock.mockRejectedValueOnce(new MediaFetchError("http_error", "HTTP 404"));
   loadWebMediaMock.mockResolvedValue({
     buffer: Buffer.from("image"),
     fileName: "status.png",
@@ -222,20 +253,21 @@ it("preserves native attachments and embeds with shared presentation", async () 
       text: "x".repeat(2_100),
       presentationTextMode: "fallback",
       presentation: presentation([["Continue", "/status"]], "Status details"),
-      mediaUrls: ["file:///tmp/status.png"],
+      mediaUrls: ["https://example.com/files/missing.png", "file:///tmp/status.png"],
       channelData: { discord: { embeds } },
     },
     onDelivered,
   });
 
+  const receipt = `${"x".repeat(100)}\n⚠️ missing.png: Delivery failed. Try sending this file again.`;
   expect(interaction.followUp).toHaveBeenNthCalledWith(1, {
     content: "x".repeat(2_000),
     embeds,
     files: [{ name: "status.png", data: Buffer.from("image"), contentType: "image/png" }],
   });
-  expect(interaction.followUp).toHaveBeenNthCalledWith(2, { content: "x".repeat(100) });
+  expect(interaction.followUp).toHaveBeenNthCalledWith(2, { content: receipt });
   expect(onDelivered).toHaveBeenCalledExactlyOnceWith(
-    ["x".repeat(2_000), "Status", "x".repeat(100)].join("\n"),
+    ["x".repeat(2_000), "Status", receipt].join("\n"),
   );
 });
 
@@ -279,6 +311,7 @@ it("sends singular WebP media after blank plural URLs across a real multipart re
     kind: "image",
   });
   const interaction = {
+    rawData: {},
     reply: vi.fn(),
     followUp: vi.fn(async (data: unknown) =>
       loopback.rest.post("/webhooks/123/token", { body: data }),
@@ -291,16 +324,13 @@ it("sends singular WebP media after blank plural URLs across a real multipart re
 
     await deliver({ interaction: interaction as never, payload });
 
-    expect(loadWebMediaMock).toHaveBeenCalledWith("file:///tmp/sticker.webp", {
-      localRoots: undefined,
-    });
+    expect(loadWebMediaMock.mock.calls).toEqual([["file:///tmp/sticker.webp", expect.anything()]]);
     const upload = loopback.requests.find((request) => request.method === "POST");
     expect(upload).toMatchObject({
       path: expect.stringContaining("/webhooks/123/token"),
       contentType: expect.stringMatching(/^multipart\/form-data; boundary=/),
     });
-    expect(upload?.body).toContain('name="files[0]"; filename="sticker.webp"');
-    expect(upload?.body).toContain("Content-Type: image/webp");
+    expect(upload?.body).toContain('filename="sticker.webp"\r\nContent-Type: image/webp');
   } finally {
     await loopback.close();
   }

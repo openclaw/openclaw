@@ -20,10 +20,12 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 type WorkflowStep = {
   id?: string;
   name?: string;
-  with?: { name?: string; script?: string };
+  env?: Record<string, string>;
+  uses?: string;
+  with?: { name?: string; script?: string; "artifact-ids"?: string };
 };
 
-type WorkflowJob = { name?: string; steps?: WorkflowStep[] };
+type WorkflowJob = { needs?: string[]; outputs?: Record<string, string>; steps?: WorkflowStep[] };
 type Workflow = { jobs?: Record<string, WorkflowJob> };
 const workflow = parse(readFileSync(WORKFLOW_PATH, "utf8")) as Workflow;
 
@@ -84,89 +86,128 @@ it("reports the zero-findings policy in the summary", () => {
 });
 
 const steps = (job: string) => workflow.jobs?.[job]?.steps ?? [];
-const artifactNames = (job: string) =>
-  steps(job).flatMap(({ with: args }) =>
-    args?.name?.startsWith("shared-periphery-") ? [args.name] : [],
-  );
-it("downloads each consumer report from its selected producer attempt", () => {
-  const consumerNames = artifactNames("intersect").filter((name) =>
-    name.includes("producers.outputs."),
-  );
-  const producerNames = ["scan-ios", "macos-index"]
-    .flatMap(artifactNames)
-    .map((name) =>
-      name.replace(
-        "${{ github.run_attempt }}",
-        `\${{ steps.producers.outputs.${name.split("-")[2]}-attempt }}`,
-      ),
-    );
-  expect(producerNames).toHaveLength(2);
-  expect(consumerNames.toSorted()).toEqual(producerNames.toSorted());
-});
 const script = steps("intersect").find((step) => step.id === "producers")?.with?.script;
 if (!script) {
   throw new Error("missing producer resolution");
 }
-const parameters = ["github", "context", "core"];
-const execute = compileFunction(`return (async () => {\n${script}\n})();`, parameters);
-const jobMetadata = { run_id: 123, head_sha: "current-head", status: "completed" };
-const producer = (name: string, run_attempt = 2) => ({ ...jobMetadata, name, run_attempt });
-const producers = () => [
-  producer(workflow.jobs!["scan-ios"]!.name!, 1),
-  producer(workflow.jobs!["macos-index"]!.name!),
-];
-const resolve = async (jobs = producers(), head = "current-head") => {
-  const outputs = new Map<string, string>();
-  const listJobsForWorkflowRun = () => {};
-  const repo = { owner: "openclaw", repo: "openclaw" };
+const execute = compileFunction(`return (async () => {\n${script}\n})();`, [
+  "github",
+  "context",
+  "core",
+  "process",
+]);
+const producerOutputs = {
+  IOS_ARTIFACT_ID: "11",
+  IOS_ATTEMPT: "1",
+  MACOS_ARTIFACT_ID: "22",
+  MACOS_ATTEMPT: "2",
+};
+const artifact = (platform: string, id: number, attempt: number) => ({
+  id,
+  name: `shared-periphery-${platform}-123-${attempt}`,
+  expired: false,
+  workflow_run: { id: 123, head_sha: "current-head" },
+});
+const reports = [artifact("ios", 11, 1), artifact("macos", 22, 2)];
+async function resolve(env = producerOutputs, artifacts = reports, head = "current-head") {
   const actions = {
-    listJobsForWorkflowRun,
-    getWorkflowRun: async (params: unknown) => {
-      expect(params).toMatchObject({ run_id: 123 });
-      return { data: { head_sha: head } };
-    },
+    getWorkflowRun: async () => ({ data: { head_sha: head } }),
+    listWorkflowRunArtifacts: () => {},
+    listJobsForWorkflowRun: () => {},
   };
+  const outputs: Record<string, string> = {};
   await execute(
     {
       rest: { actions },
-      paginate: async (request: unknown, params: unknown) => {
-        expect(request).toBe(listJobsForWorkflowRun);
-        expect(params).toMatchObject({ run_id: 123, filter: "all", per_page: 100 });
-        return jobs;
+      paginate: async (route: unknown, params: unknown) => {
+        // The upload receipts are available even if the jobs listing has no producer rows.
+        if (route === actions.listJobsForWorkflowRun) {
+          return [];
+        }
+        expect(route).toBe(actions.listWorkflowRunArtifacts);
+        expect(params).toMatchObject({ run_id: 123, per_page: 100 });
+        return artifacts;
       },
     },
-    { repo, runId: 123, sha: "current-head", payload: {} },
-    { setOutput: (key: string, value: string) => outputs.set(key, value) },
+    {
+      repo: { owner: "openclaw", repo: "openclaw" },
+      runId: 123,
+      runAttempt: 2,
+      sha: "current-head",
+      payload: {},
+    },
+    {
+      setOutput: (key: string, value: string) => {
+        outputs[key] = value;
+      },
+    },
+    { env },
   );
-  return Object.fromEntries(outputs);
-};
+  return outputs;
+}
 
-it.each(["", "scan / "])(
-  "retains actual producer attempts on an intersection-only rerun (%s)",
-  async (prefix) => {
-    await expect(
-      resolve(producers().map((job) => Object.assign({}, job, { name: prefix + job.name }))),
-    ).resolves.toEqual({ "ios-attempt": "1", "macos-attempt": "2" });
-  },
-);
+it("passes the shared upload outputs from each direct dependency to the ID-only download", () => {
+  const intersect = workflow.jobs!.intersect!;
+  const verify = steps("intersect").find((step) => step.id === "producers")!;
+  for (const platform of ["ios", "macos"]) {
+    const job = `${platform}-index`;
+    expect(intersect.needs).toContain(job);
+    expect(workflow.jobs![job]!.outputs).toMatchObject({
+      "shared-artifact-id": "${{ steps.shared-upload.outputs.artifact-id }}",
+      "shared-attempt": "${{ github.run_attempt }}",
+    });
+    expect(steps(job).find((step) => step.id === "shared-upload")?.with?.name).toBe(
+      `shared-periphery-${platform}-\${{ github.run_id }}-\${{ github.run_attempt }}`,
+    );
+    expect(verify.env).toMatchObject({
+      [`${platform.toUpperCase()}_ARTIFACT_ID`]: `\${{ needs.${job}.outputs.shared-artifact-id }}`,
+      [`${platform.toUpperCase()}_ATTEMPT`]: `\${{ needs.${job}.outputs.shared-attempt }}`,
+    });
+    const download = steps("intersect").find(
+      (step) => step.name === `Download ${platform === "ios" ? "iOS" : "macOS"} consumer report`,
+    )!;
+    expect(download.with?.["artifact-ids"]).toBe(
+      `\${{ steps.producers.outputs.${platform}-artifact-id }}`,
+    );
+    expect(download.with).not.toHaveProperty("name");
+  }
+});
 
-it("selects a rerun producer even when its new artifact may be absent", async () => {
-  const jobs = producers();
-  jobs.push({ ...jobs[1]!, run_attempt: 3 });
-  await expect(resolve(jobs)).resolves.toMatchObject({ "macos-attempt": "3" });
+it("downloads each producer's actual upload, including one retained across a partial rerun", async () => {
+  await expect(resolve()).resolves.toEqual({ "ios-artifact-id": "11", "macos-artifact-id": "22" });
 });
 
 it.each([
-  ["missing", () => producers().slice(0, 1)],
-  ["ambiguous", () => [...producers(), producer(`scan / ${producers()[1]!.name}`)]],
-  ["wrong run", () => producers().map((job) => Object.assign({}, job, { run_id: 999 }))],
-  ["wrong head", () => producers().map((job) => Object.assign({}, job, { head_sha: "old-head" }))],
-  ["incomplete", () => producers().map((job) => Object.assign({}, job, { status: "queued" }))],
-  ["invalid attempt", () => producers().map((job) => Object.assign({}, job, { run_attempt: 0 }))],
-] as const)("fails closed for %s producer metadata", async (_label, jobs) => {
-  await expect(resolve(jobs())).rejects.toThrow("Periphery producer");
+  ["missing upload", { IOS_ARTIFACT_ID: "", IOS_ATTEMPT: "2" }],
+  ["another platform's upload", { IOS_ARTIFACT_ID: "22" }],
+  ["another execution's upload", { IOS_ATTEMPT: "2" }],
+  ["future attempt", { IOS_ATTEMPT: "3", IOS_ARTIFACT_ID: "33" }],
+] as const)("rejects %s without falling back to an old report", async (_label, outputs) => {
+  await expect(
+    resolve({ ...producerOutputs, ...outputs }, [...reports, artifact("ios", 33, 3)]),
+  ).rejects.toThrow("artifact");
 });
 
-it("rejects a run for another head before selecting reports", async () => {
-  await expect(resolve(producers(), "old-head")).rejects.toThrow("producer head");
+it.each([
+  ["duplicate name", () => [...reports, artifact("ios", 44, 1)]],
+  ["duplicate ID", () => [...reports, artifact("ios", 11, 2)]],
+  [
+    "wrong run",
+    () => reports.map((item) => ({ ...item, workflow_run: { ...item.workflow_run, id: 999 } })),
+  ],
+  [
+    "wrong head",
+    () =>
+      reports.map((item) => ({
+        ...item,
+        workflow_run: { ...item.workflow_run, head_sha: "old-head" },
+      })),
+  ],
+  ["expired", () => reports.map((item) => ({ ...item, expired: true }))],
+] as const)("rejects %s artifact identity", async (_label, artifacts) => {
+  await expect(resolve(producerOutputs, artifacts())).rejects.toThrow("artifact");
+});
+
+it("rejects another run head before selecting reports", async () => {
+  await expect(resolve(producerOutputs, reports, "old-head")).rejects.toThrow("producer head");
 });

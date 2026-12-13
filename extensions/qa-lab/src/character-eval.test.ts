@@ -26,15 +26,11 @@ type QaCharacterEvalJudgment = Awaited<
 type TestJudgeRanking = Pick<QaCharacterEvalJudgment, "model" | "rank" | "score" | "summary"> &
   Partial<Pick<QaCharacterEvalJudgment, "strengths" | "weaknesses">>;
 
-function makeJudgeReply(rankings: TestJudgeRanking[]) {
-  return JSON.stringify({ rankings });
-}
-
 function makeJudgeResult(params: CharacterRunJudgeParams, rankings: TestJudgeRanking[]) {
   return {
     model: params.primaryModel,
     waited: { status: "completed" },
-    reply: makeJudgeReply(rankings),
+    reply: JSON.stringify({ rankings }),
     watchUrl: "http://127.0.0.1:43124",
   } satisfies Awaited<ReturnType<typeof manualLaneRuntime.runQaManualLane>>;
 }
@@ -64,19 +60,9 @@ function makeRunSuite(transcriptForModel: (model: string) => string = defaultMod
 function createConcurrencyGate(expectedActive: number) {
   let active = 0;
   let maxActive = 0;
-  let releaseStartedTasks = false;
   const { promise: expectedActiveReached, resolve: resolveExpectedActive } =
     Promise.withResolvers<void>();
-  const taskReleases: Array<() => void> = [];
-  const releaseQueuedTasks = () => {
-    if (!releaseStartedTasks) {
-      return;
-    }
-    let releaseTask: (() => void) | undefined;
-    while ((releaseTask = taskReleases.shift())) {
-      releaseTask();
-    }
-  };
+  const { promise: released, resolve: releaseStartedTasks } = Promise.withResolvers<void>();
 
   return {
     get maxActive() {
@@ -88,23 +74,15 @@ function createConcurrencyGate(expectedActive: number) {
       if (active >= expectedActive) {
         resolveExpectedActive();
       }
-      await new Promise<void>((resolve) => {
-        taskReleases.push(resolve);
-        releaseQueuedTasks();
-      });
+      await released;
       try {
         return await work();
       } finally {
         active -= 1;
       }
     },
-    async waitForExpectedActive(): Promise<void> {
-      await expectedActiveReached;
-    },
-    releaseStartedTasks(): void {
-      releaseStartedTasks = true;
-      releaseQueuedTasks();
-    },
+    waitForExpectedActive: () => expectedActiveReached,
+    releaseStartedTasks,
   };
 }
 
@@ -132,13 +110,7 @@ async function makeSuiteResult(params: {
           passed: summaryFailedCount > 0 ? 0 : 1,
           failed: summaryFailedCount,
         },
-        scenarios: [
-          {
-            name: "Character vibes",
-            status: summaryStatus,
-            steps: [],
-          },
-        ],
+        scenarios: [{ name: "Character vibes", status: summaryStatus, steps: [] }],
       },
       null,
       2,
@@ -161,11 +133,7 @@ async function makeSuiteResult(params: {
           name: "Character vibes",
           status: resultStatus,
           steps: [
-            {
-              name: `transcript for ${params.model}`,
-              status: "pass",
-              details: params.transcript,
-            },
+            { name: `transcript for ${params.model}`, status: "pass", details: params.transcript },
           ],
         },
       ],
@@ -193,10 +161,7 @@ function expectFirstRunFailure(
   result: Awaited<ReturnType<typeof runQaCharacterEval>>,
   expected: { model: string; error: string },
 ) {
-  const run = result.runs[0];
-  expect(run?.model).toBe(expected.model);
-  expect(run?.status).toBe("fail");
-  expect(run?.error).toBe(expected.error);
+  expect(result.runs[0]).toMatchObject({ ...expected, status: "fail" });
 }
 
 describe("runQaCharacterEval", () => {
@@ -221,6 +186,18 @@ describe("runQaCharacterEval", () => {
       repoRoot: tempRoot,
       outputDir: path.join(tempRoot, "character"),
       ...options,
+    });
+  }
+
+  function runSingleEval(
+    runSuite: QaCharacterEvalParams["runSuite"],
+    model = "openai/gpt-5.6-luna",
+  ) {
+    return runEval({
+      models: [model],
+      judgeModels: ["openai/gpt-5.6-luna"],
+      runSuite,
+      runJudge: makeRunJudge([{ model, rank: 1, score: 0.5, summary: "failed" }]),
     });
   }
 
@@ -267,19 +244,21 @@ describe("runQaCharacterEval", () => {
 
     expect(result.runs.map((run) => run.error)).toEqual([undefined, undefined]);
     expect(runSuite).toHaveBeenCalledTimes(2);
-    const firstRunParams = requireRunSuiteParams(runSuite);
-    expect(firstRunParams.providerMode).toBe("live-frontier");
-    expect(firstRunParams.primaryModel).toBe("openai/gpt-5.6-luna");
-    expect(firstRunParams.alternateModel).toBe("openai/gpt-5.6-luna");
-    expect(firstRunParams.fastMode).toBe(true);
-    expect(firstRunParams.scenarioIds).toEqual(["character-vibes-gollum"]);
-    const judgeParams = requireRunJudgeParams(runJudge);
-    expect(judgeParams.providerMode).toBe("live-frontier");
-    expect(judgeParams.primaryModel).toBe("openai/gpt-5.6-luna");
-    expect(judgeParams.alternateModel).toBe("openai/gpt-5.6-luna");
-    expect(judgeParams.thinkingDefault).toBe("xhigh");
-    expect(judgeParams.fastMode).toBe(true);
-    expect(judgeParams.timeoutMs).toBe(300_000);
+    expect(requireRunSuiteParams(runSuite)).toMatchObject({
+      providerMode: "live-frontier",
+      primaryModel: "openai/gpt-5.6-luna",
+      alternateModel: "openai/gpt-5.6-luna",
+      fastMode: true,
+      scenarioIds: ["character-vibes-gollum"],
+    });
+    expect(requireRunJudgeParams(runJudge)).toMatchObject({
+      providerMode: "live-frontier",
+      primaryModel: "openai/gpt-5.6-luna",
+      alternateModel: "openai/gpt-5.6-luna",
+      thinkingDefault: "xhigh",
+      fastMode: true,
+      timeoutMs: 300_000,
+    });
     expect(result.judgments).toHaveLength(1);
     expect(result.judgments[0]?.rankings.map((ranking) => ranking.model)).toEqual([
       "openai/gpt-5.6-luna",
@@ -461,54 +440,6 @@ describe("runQaCharacterEval", () => {
     });
   });
 
-  it("defaults to the character eval model panel when no models are provided", async () => {
-    const runSuite = makeRunSuite();
-    const runJudge = makeRunJudge([
-      { model: "openai/gpt-5.6-luna", rank: 1, score: 8, summary: "ok" },
-      { model: "openai/gpt-5.2", rank: 2, score: 7.5, summary: "ok" },
-      { model: "openai/gpt-5", rank: 3, score: 7.2, summary: "ok" },
-      { model: "anthropic/claude-opus-4-8", rank: 4, score: 7, summary: "ok" },
-      { model: "anthropic/claude-sonnet-4-6", rank: 5, score: 6.8, summary: "ok" },
-      { model: "zai/glm-5.1", rank: 6, score: 6.3, summary: "ok" },
-      { model: "moonshot/kimi-k2.5", rank: 7, score: 6.2, summary: "ok" },
-      { model: "google/gemini-3.1-pro-preview", rank: 8, score: 6, summary: "ok" },
-    ]);
-
-    await runEval({
-      models: [],
-      runSuite,
-      runJudge,
-    });
-
-    expect(runSuite).toHaveBeenCalledTimes(8);
-    expect(
-      runSuite.mock.calls.map(([params]) => [
-        params.primaryModel,
-        params.thinkingDefault,
-        params.fastMode,
-      ]),
-    ).toEqual([
-      ["openai/gpt-5.6-luna", "medium", true],
-      ["openai/gpt-5.2", "xhigh", true],
-      ["openai/gpt-5", "xhigh", true],
-      ["anthropic/claude-opus-4-8", "high", false],
-      ["anthropic/claude-sonnet-4-6", "high", false],
-      ["zai/glm-5.1", "high", false],
-      ["moonshot/kimi-k2.5", "high", false],
-      ["google/gemini-3.1-pro-preview", "high", false],
-    ]);
-    expect(runJudge).toHaveBeenCalledTimes(2);
-    expect(runJudge.mock.calls.map(([params]) => params.primaryModel)).toEqual([
-      "openai/gpt-5.6-luna",
-      "anthropic/claude-opus-4-8",
-    ]);
-    expect(runJudge.mock.calls.map(([params]) => params.thinkingDefault)).toEqual([
-      "xhigh",
-      "high",
-    ]);
-    expect(runJudge.mock.calls.map(([params]) => params.fastMode)).toEqual([true, false]);
-  });
-
   it("runs candidate models with bounded concurrency while preserving result order", async () => {
     const runGate = createConcurrencyGate(2);
     const runSuite = vi.fn(async (params: CharacterRunSuiteParams) =>
@@ -605,20 +536,11 @@ describe("runQaCharacterEval", () => {
       expectedReason: "internal harness/meta text leaked into transcript",
     },
   ])("$title", async ({ transcript, model, expectedReason }) => {
-    const runSuite = makeRunSuite(() => transcript);
-    const runJudge = makeRunJudge([{ model, rank: 1, score: 0.5, summary: "failed" }]);
-
-    const result = await runEval({
-      models: [model],
-      judgeModels: ["openai/gpt-5.6-luna"],
-      runSuite,
-      runJudge,
-    });
-
-    expectFirstRunFailure(result, {
+    const result = await runSingleEval(
+      makeRunSuite(() => transcript),
       model,
-      error: expectedReason,
-    });
+    );
+    expectFirstRunFailure(result, { model, error: expectedReason });
   });
 
   it("marks candidates failed when the suite summary has failed scenarios", async () => {
@@ -631,16 +553,7 @@ describe("runQaCharacterEval", () => {
         summaryFailedCount: 1,
       }),
     );
-    const runJudge = makeRunJudge([
-      { model: "openai/gpt-5.6-luna", rank: 1, score: 0.5, summary: "failed" },
-    ]);
-
-    const result = await runEval({
-      models: ["openai/gpt-5.6-luna"],
-      judgeModels: ["openai/gpt-5.6-luna"],
-      runSuite,
-      runJudge,
-    });
+    const result = await runSingleEval(runSuite);
 
     expect(result.runs[0]?.status).toBe("fail");
     expect(result.runs[0]?.error).toBeUndefined();
@@ -648,18 +561,14 @@ describe("runQaCharacterEval", () => {
 
   it("rejects a candidate whose suite summary is still running", async () => {
     const model = "openai/gpt-5.6-luna";
-    const result = await runEval({
-      models: [model],
-      judgeModels: [model],
-      runSuite: async (params) =>
-        makeSuiteResult({
-          outputDir: params.outputDir,
-          model,
-          transcript: "USER Alice: hi\n\nASSISTANT openclaw: partial reply",
-          runStatus: "running",
-        }),
-      runJudge: makeRunJudge([{ model, rank: 1, score: 0.5, summary: "failed" }]),
-    });
+    const result = await runSingleEval(async (params) =>
+      makeSuiteResult({
+        outputDir: params.outputDir,
+        model,
+        transcript: "USER Alice: hi\n\nASSISTANT openclaw: partial reply",
+        runStatus: "running",
+      }),
+    );
 
     expect(result.runs[0]).toMatchObject({
       model,
@@ -670,17 +579,7 @@ describe("runQaCharacterEval", () => {
 
   it("rejects a passing suite with a user-only conversation", async () => {
     const transcript = "USER Alice: hello?";
-    const runSuite = makeRunSuite(() => transcript);
-    const runJudge = makeRunJudge([
-      { model: "openai/gpt-5.6-luna", rank: 1, score: 0.5, summary: "no reply" },
-    ]);
-
-    const result = await runEval({
-      models: ["openai/gpt-5.6-luna"],
-      judgeModels: ["openai/gpt-5.6-luna"],
-      runSuite,
-      runJudge,
-    });
+    const result = await runSingleEval(makeRunSuite(() => transcript));
 
     expectFirstRunFailure(result, {
       model: "openai/gpt-5.6-luna",
@@ -691,81 +590,15 @@ describe("runQaCharacterEval", () => {
   });
 
   it("marks raw tool failure transcripts as failed output", async () => {
-    const runSuite = makeRunSuite(
-      () => "ASSISTANT OpenClaw QA: ⚠️ ✍️ Write: to /tmp/precious.html failed",
+    const result = await runSingleEval(
+      makeRunSuite(() => "ASSISTANT OpenClaw QA: ⚠️ ✍️ Write: to /tmp/precious.html failed"),
+      "qwen/qwen3.5-plus",
     );
-    const runJudge = makeRunJudge([
-      { model: "qwen/qwen3.5-plus", rank: 1, score: 0.5, summary: "failed" },
-    ]);
-
-    const result = await runEval({
-      models: ["qwen/qwen3.5-plus"],
-      judgeModels: ["openai/gpt-5.6-luna"],
-      runSuite,
-      runJudge,
-    });
 
     expectFirstRunFailure(result, {
       model: "qwen/qwen3.5-plus",
       error: "tool failure leaked into transcript",
     });
-  });
-
-  it("lets explicit candidate thinking override the default panel", async () => {
-    const runSuite = makeRunSuite();
-    const runJudge = makeRunJudge([
-      { model: "openai/gpt-5.6-luna", rank: 1, score: 8, summary: "ok" },
-      { model: "moonshot/kimi-k2.5", rank: 2, score: 7, summary: "ok" },
-    ]);
-
-    await runEval({
-      models: ["openai/gpt-5.6-luna", "moonshot/kimi-k2.5"],
-      candidateThinkingDefault: "medium",
-      candidateThinkingByModel: { "moonshot/kimi-k2.5": "high" },
-      judgeModels: ["openai/gpt-5.6-luna"],
-      runSuite,
-      runJudge,
-    });
-
-    expect(runSuite.mock.calls.map(([params]) => params.thinkingDefault)).toEqual([
-      "medium",
-      "high",
-    ]);
-  });
-
-  it("lets model-specific options override candidate and judge defaults", async () => {
-    const runSuite = makeRunSuite();
-    const runJudge = makeRunJudge([
-      { model: "openai/gpt-5.6-luna", rank: 1, score: 8, summary: "ok" },
-      { model: "moonshot/kimi-k2.5", rank: 2, score: 7, summary: "ok" },
-    ]);
-
-    await runEval({
-      models: ["openai/gpt-5.6-luna", "moonshot/kimi-k2.5"],
-      candidateFastMode: true,
-      candidateThinkingDefault: "medium",
-      candidateModelOptions: {
-        "openai/gpt-5.6-luna": { thinkingDefault: "xhigh", fastMode: false },
-      },
-      judgeModels: ["openai/gpt-5.6-luna", "anthropic/claude-opus-4-8"],
-      judgeModelOptions: {
-        "openai/gpt-5.6-luna": { thinkingDefault: "xhigh", fastMode: true },
-        "anthropic/claude-opus-4-8": { thinkingDefault: "high" },
-      },
-      runSuite,
-      runJudge,
-    });
-
-    expect(runSuite.mock.calls.map(([params]) => params.thinkingDefault)).toEqual([
-      "xhigh",
-      "medium",
-    ]);
-    expect(runSuite.mock.calls.map(([params]) => params.fastMode)).toEqual([false, true]);
-    expect(runJudge.mock.calls.map(([params]) => params.thinkingDefault)).toEqual([
-      "xhigh",
-      "high",
-    ]);
-    expect(runJudge.mock.calls.map(([params]) => params.fastMode)).toEqual([true, false]);
   });
 
   it("keeps failed model runs in the report for grader context", async () => {

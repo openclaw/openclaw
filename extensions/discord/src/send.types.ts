@@ -7,6 +7,7 @@ import type { RequestClient } from "./internal/rest.js";
 
 export class DiscordSendError extends Error {
   status?: number;
+  discordCode?: number;
 
   constructor(message: string, opts?: Partial<DiscordSendError>) {
     super(message);
@@ -51,7 +52,13 @@ export type DiscordReactOpts = {
   rest?: RequestClient;
   verbose?: boolean;
   retry?: RetryConfig;
+  /** Client/account lifetime; aborting it also stops an issued request's transport. */
   signal?: AbortSignal;
+  /**
+   * Originating invocation cancellation. Drops queued REST work that was never
+   * issued and stops retry waits; already-dispatched requests settle normally.
+   */
+  callerSignal?: AbortSignal;
   timeoutMs?: number;
 };
 
@@ -185,6 +192,8 @@ export type DiscordChannelEdit = {
   locked?: boolean;
   autoArchiveDuration?: number;
   availableTags?: DiscordForumTag[];
+  /** Tag IDs to apply to a forum/media thread (Discord `applied_tags`). */
+  appliedTags?: string[];
 };
 
 export type DiscordChannelMove = {

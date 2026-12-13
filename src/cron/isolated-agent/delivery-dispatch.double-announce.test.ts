@@ -1,14 +1,15 @@
 import path from "node:path";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
-import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { hasDescendantRunAwaitingSettleFromRuns } from "../../agents/subagents/registry/subagent-registry-queries.js";
 import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import type * as SessionAccessor from "../../config/sessions/session-accessor.js";
 import type * as SessionEntryReadRuntime from "../../config/sessions/session-entry-read-runtime.js";
 import * as deliveryQueueSqlite from "../../infra/delivery-queue-sqlite.js";
-import type * as OutboundSession from "../../infra/outbound/outbound-session.js";
+import type { InternalDeliverOutboundPayloadsParams } from "../../infra/outbound/deliver-contracts.js";
 import { summarizeOutboundPayloadForTransport } from "../../infra/outbound/payloads.js";
+import { receiptFenceForTest } from "../store/run-receipt-store.test-support.js";
 
 const directCronCompletionRetention = {
   idPrefix: "cron-direct-delivery:v1:",
@@ -22,7 +23,6 @@ const {
   hasUnsettledCronDescendantsMock,
   listDescendantRunsForRequesterMock,
   deliverOutboundPayloadsMock,
-  bindOutboundSessionEntryMock,
   loadCronSessionEntryLatestMock,
   loadSessionEntryReadOnlyMock,
   readSessionEntryInWorkerMock,
@@ -40,7 +40,6 @@ const {
   hasUnsettledCronDescendantsMock: vi.fn().mockResolvedValue(false),
   listDescendantRunsForRequesterMock: vi.fn().mockResolvedValue([]),
   deliverOutboundPayloadsMock: vi.fn().mockResolvedValue([{ ok: true }]),
-  bindOutboundSessionEntryMock: vi.fn().mockResolvedValue({}),
   loadCronSessionEntryLatestMock: vi.fn(),
   loadSessionEntryReadOnlyMock: vi.fn(),
   readSessionEntryInWorkerMock: vi.fn<typeof SessionEntryReadRuntime.readSessionEntryInWorker>(),
@@ -71,16 +70,6 @@ vi.mock("../../infra/outbound/deliver.js", () => ({
 
 vi.mock("../../infra/outbound/identity.js", () => ({
   resolveAgentOutboundIdentity: vi.fn().mockReturnValue({}),
-}));
-
-vi.mock("../../infra/outbound/session-context.js", () => ({
-  buildOutboundSessionContext: vi.fn().mockReturnValue({}),
-}));
-
-// mock-isolation: Keep real route resolution while pinning destination persistence.
-vi.mock("../../infra/outbound/outbound-session.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof OutboundSession>()),
-  bindOutboundSessionEntry: bindOutboundSessionEntryMock,
 }));
 
 vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => ({
@@ -152,7 +141,6 @@ import { appendAssistantMessageToSessionTranscript } from "../../config/sessions
 import { callGateway } from "../../gateway/call.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import { deliverOutboundPayloads } from "../../infra/outbound/deliver.js";
-import { bindOutboundSessionEntry } from "../../infra/outbound/outbound-session.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
@@ -182,6 +170,21 @@ const descendants = vi.mocked(hasUnsettledCronDescendants);
 const childResult = vi.mocked(waitForDescendantSubagentResult);
 const childSummary = vi.mocked(waitForDescendantSubagentSummary);
 const childFallback = vi.mocked(readDescendantSubagentFallbackReply);
+
+function withRunReceipt(params: DispatchCronDeliveryParams): DispatchCronDeliveryParams {
+  params.job.state ??= {};
+  params.deliveryAttemptFence = receiptFenceForTest({
+    receiptId: "test-cron-run-receipt",
+    storeKey: "test-cron-store",
+    jobId: params.job.id,
+    agentId: params.agentId,
+    startedAtMs: params.runStartedAt,
+    configRevision: "test-revision",
+    ownerPid: process.pid,
+    ownerStartTime: null,
+  });
+  return params;
+}
 
 function outboundDeliveryCall(callIndex = 0) {
   const call = send.mock.calls[callIndex];
@@ -252,12 +255,18 @@ function expectSessionDeleted() {
 describe("dispatchCronDelivery", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    deliverOutboundPayloadsMock.mockReset().mockImplementation(async (delivery) => {
-      for (const payload of delivery.payloads) {
-        delivery.onDeliveredPayload?.(summarizeOutboundPayloadForTransport(payload));
-      }
-      return [{ channel: "telegram", messageId: "delivered-report" }];
-    });
+    deliverOutboundPayloadsMock
+      .mockReset()
+      .mockImplementation(async (delivery: InternalDeliverOutboundPayloadsParams) => {
+        const results = delivery.payloads.map((payload, index) => {
+          delivery.onDeliveredPayload?.(summarizeOutboundPayloadForTransport(payload));
+          const result = { channel: delivery.channel, messageId: `delivered-report-${index}` };
+          delivery.onPayloadDeliveryOutcome?.({ index, status: "sent", results: [result] });
+          return result;
+        });
+        delivery.onDeliveryBatch?.(true);
+        return results;
+      });
     vi.spyOn(deliveryQueueSqlite, "inspectDeliveryQueueReceipt").mockResolvedValue({
       status: undefined,
       pendingEntry: null,
@@ -267,7 +276,6 @@ describe("dispatchCronDelivery", () => {
     childSummary.mockResolvedValue(undefined);
     childResult.mockImplementation(realFollowup.waitForDescendantSubagentResult);
     vi.mocked(retireSessionMcpRuntime).mockResolvedValue(true);
-    bindOutboundSessionEntryMock.mockResolvedValue({});
     readSessionEntryInWorkerMock.mockResolvedValue({
       sessionId: "destination-session-id",
       lifecycleRevision: "destination-lifecycle-revision",
@@ -309,6 +317,7 @@ describe("dispatchCronDelivery", () => {
     deliverOutboundPayloads,
     appendAssistantMessageToSessionTranscript,
     expectDeliveryCall,
+    outboundSend: send,
   });
 
   it("suppresses incomplete descendant output while settlement is queued", async () => {
@@ -379,7 +388,7 @@ describe("dispatchCronDelivery", () => {
       if (bestEffort) {
         send.mockRejectedValueOnce(new Error("send rejected"));
       } else {
-        send.mockImplementationOnce(async (delivery) => {
+        send.mockImplementationOnce(async (delivery: InternalDeliverOutboundPayloadsParams) => {
           delivery.onPayloadDeliveryOutcome?.({
             index: 0,
             status: "suppressed",
@@ -401,35 +410,6 @@ describe("dispatchCronDelivery", () => {
     },
   );
 
-  const report = "Report ready";
-  type Payloads = DispatchCronDeliveryParams["deliveryPayloads"];
-  it.each<[string, Payloads, string, Payloads]>([
-    ["textless", [{ text: "   " }, {}], report, [{ text: report }]],
-    [
-      "metadata-only",
-      [{ text: "   ", channelData: buttons }],
-      report,
-      [
-        { text: report },
-        {
-          text: "   ",
-          fallbackText: { text: report, replacesPayloadIndex: 0 },
-          channelData: buttons,
-        },
-      ],
-    ],
-    [
-      "literal metadata text",
-      [{ text: SILENT_REPLY_TOKEN, channelData: buttons }],
-      SILENT_REPLY_TOKEN,
-      [{ text: SILENT_REPLY_TOKEN, channelData: buttons }],
-    ],
-  ])("normalizes %s direct payloads", async (_name, input, summary, output) => {
-    expectDelivered(await dispatchCronDelivery(structuredParams(input, summary)));
-    expect(deliverOutboundPayloads).toHaveBeenCalledTimes(1);
-    expectDeliveryCall(0, { payloads: output });
-  });
-
   it.each([true, false])(
     "preserves the completed parent synthesis over settled children with bestEffort=%s",
     async (deliveryBestEffort) => {
@@ -442,7 +422,7 @@ describe("dispatchCronDelivery", () => {
       expectDelivered(state);
       expect(state).toMatchObject({ summary: text, outputText: text, synthesizedText: text });
       expect(deliverOutboundPayloads).toHaveBeenCalledTimes(1);
-      expectDeliveryCall(0, { payloads: [{ text }] });
+      expectDeliveryCall(0, { payloads: [{ text: `[Test Job]\n${text}` }] });
     },
   );
 
@@ -460,7 +440,7 @@ describe("dispatchCronDelivery", () => {
       expect(waitForDescendantSubagentSummary).toHaveBeenCalledTimes(bestEffort ? 0 : 1);
       expect(state.deliveryAttempted).toBe(true);
       expect(state.delivered).toBe(true);
-      expectDeliveryCall(0, { payloads: [{ text }] });
+      expectDeliveryCall(0, { payloads: [{ text: `[Test Job]\n${text}` }] });
     },
   );
 
@@ -474,7 +454,7 @@ describe("dispatchCronDelivery", () => {
     const state = await dispatchCronDelivery(emptyParams(true));
 
     expect(deliverOutboundPayloads).toHaveBeenCalledTimes(1);
-    expectDeliveryCall(0, { payloads: [{ text: reply }] });
+    expectDeliveryCall(0, { payloads: [{ text: `[Test Job]\n${reply}` }] });
     expect(state).toMatchObject({ delivered: true, summary: reply, outputText: reply });
     expect(state.disposition).toBeUndefined();
   });
@@ -508,7 +488,7 @@ describe("dispatchCronDelivery", () => {
         channel: "telegram",
         to: "123456",
         ...(threadId === undefined ? {} : { threadId }),
-        payloads: [{ text: childReply }],
+        payloads: [{ text: `[Test Job]\n${childReply}` }],
       });
       expect(state).toMatchObject({ delivered: true, deliveryAttempted: true });
       expect(state).toMatchObject({ summary: childReply, outputText: childReply });
@@ -754,11 +734,13 @@ describe("dispatchCronDelivery", () => {
     });
     expectDelivered(state);
     expectDeliveryCall(0, {
-      payloads: [{ text: "Run-scoped child result, everything finished successfully." }],
+      payloads: [
+        { text: "[Test Job]\nRun-scoped child result, everything finished successfully." },
+      ],
     });
   });
 
-  it("applies TTS to the notification before committing confirmed destination output", async () => {
+  it("applies TTS before sending the notification", async () => {
     const speech = {
       text: "",
       spokenText: "Briefing",
@@ -766,23 +748,22 @@ describe("dispatchCronDelivery", () => {
       mediaUrl: "file:///tmp/voice.mp3",
       mediaUrls: ["file:///tmp/chart.png", "file:///tmp/narration.ogg"],
     };
-    send.mockImplementationOnce(async (delivery) => {
+    send.mockImplementationOnce(async (delivery: InternalDeliverOutboundPayloadsParams) => {
       delivery.onDeliveredPayload?.({
         text: "",
         hookContent: "Briefing",
         audioAsVoice: true,
         mediaUrls: [...speech.mediaUrls, speech.mediaUrl],
       });
-      return [{ channel: "telegram", messageId: "spoken-report" }];
+      const results = [{ channel: "telegram", messageId: "spoken-report" }];
+      const outcome = { index: 0, status: "sent" as const, results };
+      delivery.onPayloadDeliveryOutcome?.(outcome);
+      delivery.onDeliveryBatch?.(true);
+      return results;
     });
     maybeApplyTtsToPayloadMock.mockResolvedValue(speech);
     const params = makeBaseParams({ synthesizedText: "[[tts]] Briefing", runStartedAt: 1_000 });
     params.cfgWithAgentDefaults = { tts: { auto: "tagged", provider: "microsoft" } };
-    params.sourceSessionKey = "agent:main:dashboard:source";
-    params.sourceSessionGeneration = {
-      sessionId: "source-session",
-      lifecycleRevision: "source-revision",
-    };
     const state = await dispatchCronDelivery(params);
     expectDelivered(state);
     expect(maybeApplyTtsToPayloadMock).toHaveBeenCalledExactlyOnceWith(
@@ -794,18 +775,7 @@ describe("dispatchCronDelivery", () => {
       }),
     );
     expectDeliveryCall(0, { payloads: [speech] });
-    expect(commitBackgroundResultToSessionMock).toHaveBeenCalledOnce();
-    const sendCallOrder = send.mock.invocationCallOrder[0];
-    assert(sendCallOrder !== undefined);
-    expect(commitBackgroundResultToSessionMock.mock.invocationCallOrder[0]).toBeGreaterThan(
-      sendCallOrder,
-    );
-    expect(commitBackgroundResultToSessionMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionKey: "agent:main:telegram:direct:123456",
-        text: "Briefing\nchart.png",
-      }),
-    );
+    expect(commitBackgroundResultToSessionMock).not.toHaveBeenCalled();
     expect(appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
   });
 
@@ -823,9 +793,32 @@ describe("dispatchCronDelivery", () => {
     expectDelivered(state);
     expect(deliverOutboundPayloads).toHaveBeenCalledTimes(1);
     expectDeliveryCall(0, {
-      payloads: [{ mediaUrl: "https://example.com/image.png", text: "All done\n\nNO_REPLY" }],
+      payloads: [
+        { mediaUrl: "https://example.com/image.png", text: "[Test Job]\nAll done\n\nNO_REPLY" },
+      ],
     });
     expect(enqueueSystemEvent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["08:00", true],
+    ["12:00", false],
+  ] as const)("measures one-shot lateness after quiet hours at %s", async (time, delivered) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(`2026-03-18T${time}:00Z`));
+    const params = makeBaseParams({ synthesizedText: "Morning reminder." });
+    params.job.schedule = { kind: "at", at: "2026-03-18T02:00:00Z" };
+    params.job.state = { nextRunAtMs: Date.parse(params.job.schedule.at) };
+    params.job.activeHours = { start: "08:00", end: "22:00", timezone: "user" };
+    params.cfgWithAgentDefaults.agents = { defaults: { userTimezone: "UTC" } };
+    const state = await dispatchCronDelivery(params);
+    expect(state.delivered).toBe(delivered);
+    if (delivered) {
+      expectDeliveryCall(0, { payloads: [{ text: "[Test Job]\nMorning reminder." }] });
+    } else {
+      expect(deliverOutboundPayloads).not.toHaveBeenCalled();
+      expect(state.deliveryError).toContain("skipping stale delivery");
+    }
   });
 
   it("suppresses a late cron start without deleting its session", async () => {
@@ -991,6 +984,9 @@ describe("dispatchCronDelivery", () => {
   it.each(["live", "stale"] as const)(
     "settles a competing cron delivery whose pending owner is %s",
     async (owner) => {
+      const params = withRunReceipt(
+        makeBaseParams({ synthesizedText: "Cross-process cron update." }),
+      );
       send.mockRejectedValueOnce(new Error("Stable delivery intent is already queued"));
       const status = vi
         .mocked(deliveryQueueSqlite.inspectDeliveryQueueReceipt)
@@ -1006,11 +1002,13 @@ describe("dispatchCronDelivery", () => {
           },
         });
       if (owner === "live") {
-        status.mockResolvedValueOnce({ status: "completed", pendingEntry: null });
+        status.mockResolvedValueOnce({
+          status: "completed",
+          pendingEntry: null,
+          cronRunReceipt: params.deliveryAttemptFence?.standingGrantAuthority?.handle,
+        });
       }
-      const state = await dispatchCronDelivery(
-        makeBaseParams({ synthesizedText: "Cross-process cron update." }),
-      );
+      const state = await dispatchCronDelivery(params);
       expect(state.delivered).toBe(owner !== "stale");
       expect(state.deliveryAttempted).toBe(true);
       expect(deliverOutboundPayloads).toHaveBeenCalledOnce();
@@ -1052,9 +1050,6 @@ describe("dispatchCronDelivery", () => {
   );
 
   it("keeps regenerated signed media URLs on the same durable cron intent", async () => {
-    vi.mocked(deliveryQueueSqlite.inspectDeliveryQueueReceipt)
-      .mockResolvedValueOnce({ status: undefined, pendingEntry: null })
-      .mockResolvedValueOnce({ status: "completed", pendingEntry: null });
     const params = structuredParams(
       [
         {
@@ -1065,6 +1060,14 @@ describe("dispatchCronDelivery", () => {
       "Signed media report.",
     );
     params.runStartedAt = 1_000;
+    withRunReceipt(params);
+    vi.mocked(deliveryQueueSqlite.inspectDeliveryQueueReceipt)
+      .mockResolvedValueOnce({ status: undefined, pendingEntry: null })
+      .mockResolvedValueOnce({
+        status: "completed",
+        pendingEntry: null,
+        cronRunReceipt: params.deliveryAttemptFence?.standingGrantAuthority?.handle,
+      });
     expect((await dispatchCronDelivery(params)).delivered).toBe(true);
     params.deliveryPayloads = [
       { text: "Signed media report.", mediaUrl: "https://example.com/report.png?signature=second" },
@@ -1190,7 +1193,7 @@ describe("dispatchCronDelivery", () => {
         expect(commitBackgroundResultToSessionMock).toHaveBeenCalledWith(
           expect.objectContaining({
             sessionKey: dashboardSessionKey,
-            text: "scheduled dashboard report",
+            text: "[Test Job]\nscheduled dashboard report",
           }),
         );
       }
@@ -1199,7 +1202,7 @@ describe("dispatchCronDelivery", () => {
   );
 
   it.each([false, true])(
-    "commits the finalized current-target media projection with descendant=%s",
+    "hands the finalized current-target media projection to outbound with descendant=%s",
     async (descendant) => {
       const params = makeBaseParams({
         sessionTarget: "current",
@@ -1218,20 +1221,12 @@ describe("dispatchCronDelivery", () => {
       }
       const state = await dispatchCronDelivery(params);
       expect(state).toMatchObject({ delivered: true, deliveryAttempted: true });
-      if (descendant) {
-        expect(commitBackgroundResultToSessionMock.mock.calls.at(-1)?.[0]).toMatchObject({
-          text: expect.stringContaining("Final descendant reply"),
-        });
-      } else {
-        expect(commitBackgroundResultToSessionMock).toHaveBeenCalledWith(
-          expect.objectContaining({ text: "report.png" }),
-        );
-        expect(deliverOutboundPayloads).toHaveBeenCalledTimes(1);
-      }
+      expect(commitBackgroundResultToSessionMock).not.toHaveBeenCalled();
+      expect(deliverOutboundPayloads).toHaveBeenCalledTimes(1);
       expectDeliveryCall(0, {
         payloads: descendant
           ? [
-              { text: "Example report", mediaUrl: "/tmp/allowed-media/report.png" },
+              { text: "[Test Job]\nExample report", mediaUrl: "/tmp/allowed-media/report.png" },
               { text: "Final descendant reply" },
             ]
           : [{ mediaUrl: "https://example.com/report.png?token=redacted" }],
@@ -1267,13 +1262,7 @@ describe("dispatchCronDelivery", () => {
       const state = await dispatchCronDelivery(params);
       expectDelivered(state);
       expect(deliverOutboundPayloads).not.toHaveBeenCalled();
-      expect(commitBackgroundResultToSessionMock).toHaveBeenCalledOnce();
-      expect(commitBackgroundResultToSessionMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          sessionKey: "agent:main:telegram:direct:123456",
-          text: "message-tool completion",
-        }),
-      );
+      expect(commitBackgroundResultToSessionMock).not.toHaveBeenCalled();
       expect(enqueueSystemEvent).not.toHaveBeenCalled();
     },
   );
@@ -1332,7 +1321,6 @@ describe("dispatchCronDelivery", () => {
     let harness: typeof import("./run.test-harness.js");
     let runCronIsolatedAgentTurn: typeof import("./run.js").runCronIsolatedAgentTurn;
     let realDeliver: typeof import("../../infra/outbound/deliver.js").deliverOutboundPayloadsInternal;
-    let realBindOutboundSessionEntry: typeof bindOutboundSessionEntry;
     let realLoadSessionEntryReadOnly: typeof SessionAccessor.loadSessionEntryReadOnly;
     let realReadSessionEntryInWorker: typeof SessionEntryReadRuntime.readSessionEntryInWorker;
 
@@ -1348,11 +1336,6 @@ describe("dispatchCronDelivery", () => {
           "../../infra/outbound/deliver.js",
         )
       ).deliverOutboundPayloadsInternal;
-      realBindOutboundSessionEntry = (
-        await vi.importActual<{ bindOutboundSessionEntry: typeof bindOutboundSessionEntry }>(
-          "../../infra/outbound/outbound-session.js",
-        )
-      ).bindOutboundSessionEntry;
       realLoadSessionEntryReadOnly = (
         await vi.importActual<typeof SessionAccessor>("../../config/sessions/session-accessor.js")
       ).loadSessionEntryReadOnly;
@@ -1370,7 +1353,6 @@ describe("dispatchCronDelivery", () => {
       harness.dispatchCronDeliveryMock.mockImplementation(dispatchCronDelivery);
       harness.resolveCronDeliveryPlanMock.mockImplementation(resolveCronDeliveryPlan);
       harness.resolveDeliveryTargetMock.mockImplementation(resolveDeliveryTarget);
-      bindOutboundSessionEntryMock.mockImplementation(realBindOutboundSessionEntry);
       loadSessionEntryReadOnlyMock.mockImplementation(realLoadSessionEntryReadOnly);
       readSessionEntryInWorkerMock.mockImplementation(realReadSessionEntryInWorker);
       send.mockImplementation(realDeliver);
@@ -1489,4 +1471,3 @@ describe("dispatchCronDelivery", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -7,13 +7,12 @@ import {
   materializeConfiguredProviderModelRows,
   mergeNormalizedProviderModel,
 } from "../config/model-provider-rows.js";
+import { projectOmlxModelDefaults } from "../config/omlx-model-defaults.js";
 import type { ModelProviderConfig as ProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeModelCostForCatalog } from "./model-cost-normalization.js";
-import {
-  createConfiguredProviderCatalogModelIdNormalizer,
-  type ModelManifestNormalizationContext,
-} from "./model-ref-shared.js";
+import type { ModelManifestNormalizationContext } from "./model-ref-shared.js";
+import { createConfiguredProviderCatalogModelIdNormalizer } from "./model-selection-normalize.js";
 
 type ModelsConfig = NonNullable<OpenClawConfig["models"]>;
 type ProviderModelConfig = NonNullable<
@@ -94,11 +93,14 @@ function normalizeProviderModelMap(
 /** Resolves authored aliases once, before discovery consumes configured model membership. */
 export function materializeConfiguredProviderCatalogModels(
   providers: ModelsConfig["providers"],
-  options: ModelManifestNormalizationContext = {},
+  options: ModelManifestNormalizationContext & { useListing?: boolean } = {},
 ): ModelsConfig["providers"] {
   const normalizeModelId = createConfiguredProviderCatalogModelIdNormalizer(options);
   return normalizeProviderModelMap(providers, (providerKey, provider) =>
-    materializeConfiguredProviderModelRows(provider, (id) => normalizeModelId(providerKey, id)),
+    materializeConfiguredProviderModelRows(
+      projectOmlxModelDefaults(providerKey, provider, options.useListing === true),
+      (id) => normalizeModelId(providerKey, id),
+    ),
   );
 }
 

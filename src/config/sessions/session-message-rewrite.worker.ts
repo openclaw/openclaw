@@ -26,9 +26,10 @@ import {
 import {
   findTranscriptEventInDatabase,
   readTranscriptIdentityByEventId,
-  readTranscriptEventRows,
+  extendSqliteTranscriptDigest,
+  isSqliteTranscriptDigestUnchanged,
   readTranscriptSnapshot,
-  type SqliteTranscriptSnapshotRow,
+  type SqliteTranscriptSnapshotDigest,
   type SqliteTranscriptSnapshotState,
 } from "./session-accessor.sqlite-read.js";
 import {
@@ -66,10 +67,8 @@ import {
   readSessionActorRewriteFacts,
   type SessionActorRewriteFacts,
 } from "./session-actor-transcript-publication.worker.js";
-import {
-  assertSessionTranscriptHot,
-  readSessionColdTranscript,
-} from "./session-cold-storage-state.js";
+import { readSessionColdMetadataInDatabase } from "./session-cold-storage-inventory.js";
+import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import {
   bindSessionWorkerBackend,
   transferSessionEntryWorkerCandidate,
@@ -84,6 +83,8 @@ import type { SessionPendingInputAuthorityFacts } from "./session-pending-input-
 import { readSessionPendingInputAuthorityFacts } from "./session-pending-input-authority.kernel.js";
 import type { SessionSourcePredicate } from "./session-source-authority.js";
 import { readSessionSourceValidation } from "./session-source-predicate.worker.js";
+import type { SessionStoreReadCustody } from "./session-store-read-candidates.js";
+import type { SessionColdMetadataWorkerResult } from "./session-transcript-inventory.types.js";
 import type {
   SessionMessageRewriteSelection,
   SessionMessageRewriteSnapshot,
@@ -98,8 +99,8 @@ import { transcriptEventJsonSql } from "./transcript-payload.js";
 
 export type SessionMessageRewriteOperations = {
   "session.transcript.lock.cold": {
-    input: { scope: ResolvedTranscriptScope };
-    output: { archive: ReturnType<typeof readSessionColdTranscript> };
+    input: { scope: ResolvedTranscriptScope; readCustody?: readonly SessionStoreReadCustody[] };
+    output: SessionColdMetadataWorkerResult;
   };
   "session.transcript.lock.read": {
     input: { scope: ResolvedTranscriptScope };
@@ -160,7 +161,11 @@ export function bindSqliteWorkerBackend(
     (context, database) => (command) => {
       switch (command.type) {
         case "session.transcript.lock.cold":
-          return { archive: readSessionColdTranscript(database.db, command.input.scope.sessionId) };
+          return readSessionColdMetadataInDatabase(
+            database,
+            command.input.scope.sessionId,
+            command.input.readCustody,
+          );
         case "session.transcript.lock.read":
           return readTranscriptSnapshot(database, command.input.scope.sessionId);
         case "session.transcript.lock.prepare":
@@ -303,15 +308,13 @@ function commitLockedTranscript(
           projectionNeedsReconcile = true;
         },
       };
+      const snapshotDigest = input.snapshot?.kind === "current" ? input.snapshot.digest : undefined;
       const snapshotCurrent =
-        input.snapshot?.kind === "current" &&
-        isDeepStrictEqual(
-          input.snapshot.rows,
-          readTranscriptEventRows(database, input.scope.sessionId),
-        );
+        snapshotDigest !== undefined &&
+        isSqliteTranscriptDigestUnchanged(database, input.scope.sessionId, snapshotDigest);
       let result: TranscriptMessageAppendResult<unknown> | undefined;
       let messageSeq: number | undefined;
-      let replacementRows: SqliteTranscriptSnapshotRow[] | undefined;
+      let replacementDigest: SqliteTranscriptSnapshotDigest | undefined;
       if (input.kind === "message") {
         const preparation = input.preparation;
         const preparedMessage =
@@ -367,11 +370,12 @@ function commitLockedTranscript(
         if (input.snapshot && !snapshotCurrent) {
           throw new SqliteTranscriptMutationConflictError(input.scope.sessionId);
         }
-        replacementRows = [];
-        replaceSqliteTranscriptEventsInTransaction(database, input.scope, input.events, {
-          ...projection,
-          writtenRows: replacementRows,
-        });
+        replacementDigest = replaceSqliteTranscriptEventsInTransaction(
+          database,
+          input.scope,
+          input.events,
+          { ...projection, captureSnapshotDigest: true },
+        );
       }
       assertLockedTranscriptWriteAllowed(database, input.scope, input.fence);
       const candidate: LockedTranscriptCommitted = {
@@ -388,12 +392,17 @@ function commitLockedTranscript(
             )
           : undefined,
         projectionNeedsReconcile,
-        snapshot:
-          input.snapshot || input.kind === "replace"
-            ? input.kind === "replace" || snapshotCurrent
+        snapshot: replacementDigest
+          ? { kind: "current", digest: replacementDigest }
+          : input.snapshot
+            ? snapshotCurrent
               ? {
                   kind: "current",
-                  rows: replacementRows ?? readTranscriptEventRows(database, input.scope.sessionId),
+                  digest: extendSqliteTranscriptDigest(
+                    database,
+                    input.scope.sessionId,
+                    snapshotDigest,
+                  ),
                 }
               : { kind: "stale" }
             : undefined,
@@ -497,7 +506,9 @@ export function applySessionTranscriptCorrection(
     }
     return { ...row, seq: identity.seq };
   });
-  const generation = rewriteSqliteTranscriptEventRowsInTransaction(database, input.scope, rows);
+  const generation = rewriteSqliteTranscriptEventRowsInTransaction(database, input.scope, rows, {
+    previousGeneration: current.generation,
+  });
   assertLockedTranscriptWriteAllowed(database, input.scope, input.fence);
   candidate.generation = generation ?? current.generation;
   return candidate;
@@ -521,7 +532,7 @@ function assertMessageRewriteAllowed(
   input: SessionMessageRewriteSelection,
   database: OpenClawAgentDatabase,
   facts: SessionActorRewriteFacts | undefined,
-): void {
+): string | undefined {
   const { scope, target, expectedEntry } = input;
   if (!facts) {
     assertSessionTranscriptHot(database.db, scope.sessionId);
@@ -555,7 +566,9 @@ function assertMessageRewriteAllowed(
     ) {
       throw new SessionTranscriptWriterClaimReboundError();
     }
+    return active?.generation;
   }
+  return facts?.generation;
 }
 
 function prepareMessageRewrite(
@@ -643,7 +656,7 @@ export function applySessionMessageRewrite<T>(
         input.scope,
         input.target.kind === "anchor" ? input.target.anchor.entryId : undefined,
       );
-      assertMessageRewriteAllowed(input, database, facts);
+      const checkedGeneration = assertMessageRewriteAllowed(input, database, facts);
       const current = "expected" in input ? input.expected : prepareMessageRewrite(input, database);
       if (!current) {
         return publish(database, { kind: "session-message-rewrite", result: null }, null);
@@ -666,7 +679,11 @@ export function applySessionMessageRewrite<T>(
                 seq: current.seq,
               },
             ],
-            { projectionCurrent: facts !== undefined, touchMutation: options.touchMutation },
+            {
+              projectionCurrent: facts !== undefined,
+              touchMutation: options.touchMutation,
+              previousGeneration: checkedGeneration,
+            },
           );
         } catch (error) {
           if (error instanceof SqliteTranscriptMutationConflictError) {
@@ -675,9 +692,8 @@ export function applySessionMessageRewrite<T>(
           throw error;
         }
       }
-      generation ??= facts
-        ? facts.generation
-        : readTranscriptGenerationInTransaction(database, input.scope.sessionId);
+      generation ??=
+        checkedGeneration ?? readTranscriptGenerationInTransaction(database, input.scope.sessionId);
       const candidate: SessionMessageRewriteCommitted = {
         kind: "session-message-rewrite",
         result:

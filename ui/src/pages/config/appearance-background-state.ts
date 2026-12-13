@@ -10,6 +10,7 @@ import {
 import type { UsersBackgroundResult } from "../../../../packages/gateway-protocol/src/schema/users-background.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import {
   adoptCommittedBackgroundPreference,
   resolveServerUiPrefWriteStatus,
@@ -124,8 +125,11 @@ export function createAppearanceBackground(
   } | null = null;
   let metadataRevision = 0;
   let mutationScope: (BackgroundScope & { retire: () => void }) | null = null;
-  let mutation: { kind: "uploading" | "removing"; completion: Promise<string | null> } | null =
-    null;
+  let mutation: {
+    kind: "uploading" | "removing";
+    completion: Promise<string | null>;
+    presentation: AbortController;
+  } | null = null;
   let imagePreview: {
     identity: string;
     controller: AbortController;
@@ -133,7 +137,10 @@ export function createAppearanceBackground(
   } | null = null;
   function captureScope(): BackgroundScope | null {
     const snapshot = application.gateway.snapshot;
-    return snapshot.phase === "connected" && snapshot.client && snapshot.selfUser?.id
+    return snapshot.phase === "connected" &&
+      snapshot.client &&
+      snapshot.selfUser?.id &&
+      hasOperatorReadAccess(snapshot.hello?.auth ?? null)
       ? { client: snapshot.client, profileId: snapshot.selfUser.id }
       : null;
   }
@@ -249,10 +256,15 @@ export function createAppearanceBackground(
     thumbnailRead = undefined;
   }
 
+  function dismissMutation() {
+    mutation?.presentation.abort();
+    mutation = null;
+  }
+
   function retireMutation() {
     mutationScope?.retire();
     mutationScope = null;
-    mutation = null;
+    dismissMutation();
     dismissReadStatus();
     publish();
     setMessage(null);
@@ -317,7 +329,10 @@ export function createAppearanceBackground(
       const width = canvas.clientWidth;
       const height = canvas.clientHeight;
       host().style.setProperty("--settings-background-preview-top", `${bounds.top}px`);
-      host().style.setProperty("--settings-background-preview-left", `${bounds.left}px`);
+      host().style.setProperty(
+        "--settings-background-preview-left",
+        `${bounds.left + canvas.clientLeft}px`,
+      );
       host().style.setProperty("--settings-background-preview-width", `${width}px`);
       host().style.setProperty("--settings-background-preview-height", `${height}px`);
       // Docks and responsive chrome can change the canvas without window resize.
@@ -402,7 +417,7 @@ export function createAppearanceBackground(
     }
     dismissReadStatus();
     patchSettings({ background: { ...readPreference(), ...patch } });
-    mutation = null;
+    dismissMutation();
     setMessage(null);
   }
 
@@ -431,7 +446,7 @@ export function createAppearanceBackground(
     if (!scope || !canUpload() || busy() || readWriteStatus().status !== "saved") {
       return undefined;
     }
-    mutation = null;
+    dismissMutation();
     if (
       file &&
       (!file.size ||
@@ -451,11 +466,15 @@ export function createAppearanceBackground(
     mutationScope = admitted;
     setMessage(null);
     const completion = Promise.race([completeMutation(admitted, file), retired]);
-    mutation = { kind: file ? "uploading" : "removing", completion };
-    // The renderer observes the same rejection through its native error boundary.
+    mutation = {
+      kind: file ? "uploading" : "removing",
+      completion,
+      presentation: new AbortController(),
+    };
+    // The view observes this receipt after admission and may retire before it does.
     void completion.catch(() => undefined);
     publish();
-    return completion;
+    return mutation;
   }
 
   async function completeMutation(scope: NonNullable<typeof mutationScope>, file?: File) {
@@ -504,11 +523,8 @@ export function createAppearanceBackground(
       });
       metadata = { ...scope, revision: metadataRevision, snapshot: result };
       application.theme.refresh();
-      return t(
-        file
-          ? "configView.appearance.background.saved"
-          : "configView.appearance.background.removed",
-      );
+      // The selected image is already visible; no duplicate success notice.
+      return null;
     } catch (error) {
       if (isCurrent()) {
         throw error;
@@ -542,7 +558,7 @@ export function createAppearanceBackground(
       hasImage: Boolean(readSnapshot()?.asset),
       mutation,
       uploadAllowed: canUpload() && writeStatus.status === "saved",
-      scopeHint: !scope
+      scopeHint: !application.gateway.snapshot.selfUser?.id
         ? t("configView.appearance.background.browserOnly")
         : !canUpload()
           ? t("configView.appearance.background.readOnly")

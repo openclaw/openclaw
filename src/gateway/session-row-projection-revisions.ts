@@ -1,4 +1,4 @@
-import { isDeepStrictEqual } from "node:util";
+import { sessionSharingEntriesEqual } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import { recordSessionRowSelectionReset } from "../infra/gateway-work-metrics.js";
 import { isIncognitoSessionKey, normalizeAgentId } from "../routing/session-key.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
@@ -12,17 +12,28 @@ import {
   type Row,
   type SelectionChange,
 } from "./session-row-projection-record.js";
+import {
+  resolveSessionChildController,
+  sessionEntryChildOwnersChanged,
+} from "./session-utils-core.js";
 
 type FactsChange = { kind: "reset" } | { kind: "row"; key: string };
+
+function sessionAccessChanged(before: Row["entry"], after: Row["entry"]): boolean {
+  return before !== after && !sessionSharingEntriesEqual(before, after, "session-access");
+}
 
 /** Sharing fences every publication; selection holds only unchanged metadata. */
 export function createSessionRowProjectionRevisions(
   rows: ReadonlyMap<string, Row>,
   byKey: ReadonlyMap<string, ReadonlySet<string>>,
+  readSubagentRuns: Parameters<typeof sessionEntryChildOwnersChanged>[4],
 ) {
   let sharing: object | undefined;
+  let disclosure: object | undefined;
   let selection: object | undefined;
   let taskPublication: object | undefined;
+  let changeScope: string | undefined;
   const selectionListeners = new Set<(change: SelectionChange) => void>();
   const factsListeners = new Set<(change: FactsChange) => void>();
   const publishFacts = (row?: Pick<Row, "key">) => {
@@ -37,12 +48,21 @@ export function createSessionRowProjectionRevisions(
       selection = undefined;
     }
   };
-  const publishSelection = (row?: Row, removed = false) => {
+  // Recall re-authorizes against membership, visibility and selection facts only. Transcript
+  // previews, model facts and other row publications never change who may read a session, so
+  // they must not reset the revision that recall compares; every caller that does change one of
+  // those inputs calls this explicitly.
+  const invalidateDisclosure = () => {
+    disclosure = undefined;
+  };
+  const publishSelection = (row?: Row, removed = false, factsChanged = true) => {
     if (!row || removed) {
       taskPublication = undefined;
     }
     if (!row) {
       invalidate(true);
+      // A wholesale selection reset drops every authorization input recall compares against.
+      invalidateDisclosure();
       recordSessionRowSelectionReset();
     }
     const change: SelectionChange = row
@@ -51,7 +71,10 @@ export function createSessionRowProjectionRevisions(
           id: identity(row),
           key: row.key,
           agentId: row.agentId,
+          storePath: row.storeTarget.storePath,
           row: removed ? undefined : selectionRow(row),
+          factsChanged,
+          ...(changeScope === undefined ? {} : { scope: changeScope }),
         }
       : { kind: "reset" };
     // Failed derived updates retire orders without interrupting accepted row maintenance.
@@ -60,6 +83,15 @@ export function createSessionRowProjectionRevisions(
     );
   };
   return {
+    withChangeScope<T>(scope: string | undefined, publish: () => T): T {
+      const previous = changeScope;
+      changeScope = scope;
+      try {
+        return publish();
+      } finally {
+        changeScope = previous;
+      }
+    },
     onSelectionChange(this: void, listener: (change: SelectionChange) => void) {
       selectionListeners.add(listener);
     },
@@ -86,6 +118,20 @@ export function createSessionRowProjectionRevisions(
           publishFacts();
         }
         return;
+      }
+      if (change.scope === "runtime") {
+        // Retained runs can keep the same parents after the executor or reservation is gone.
+        // Reconcile only this key, including cold rows, before notifying facts listeners.
+        for (const id of byKey.get(`key:${change.sessionKey}`) ?? []) {
+          const row = rows.get(id);
+          if (row?.entry) {
+            const controller = resolveSessionChildController(row.key, row.entry);
+            if (row.disclosureControllerKey !== controller) {
+              row.disclosureControllerKey = controller;
+              invalidateDisclosure();
+            }
+          }
+        }
       }
       publishFacts({ key: change.sessionKey });
       // Runtime owners can select other logical keys through the same backing session ID.
@@ -119,6 +165,8 @@ export function createSessionRowProjectionRevisions(
       factsListeners.clear();
     },
     sharing: () => (sharing ??= {}),
+    disclosure: () => (disclosure ??= {}),
+    invalidateDisclosure,
     selection: () => (selection ??= {}),
     taskPublication: () => (taskPublication ??= {}),
     invalidate,
@@ -128,10 +176,9 @@ export function createSessionRowProjectionRevisions(
         Pick<Row, "materializedSequence" | "profileRevision" | "subagentRevision">,
     ) {
       const boardChanged = row.hasBoard !== prepared.hasBoard;
-      const sharingChanged = row.membership !== prepared.membership;
       const changed =
         boardChanged ||
-        sharingChanged ||
+        row.membership !== prepared.membership ||
         row.materialized !== prepared.materialized ||
         row.facts !== prepared.facts ||
         row.fallbackModel !== prepared.fallbackModel;
@@ -139,8 +186,9 @@ export function createSessionRowProjectionRevisions(
       if (!changed) {
         return;
       }
-      if (boardChanged || sharingChanged) {
-        invalidate(boardChanged);
+      if (boardChanged) {
+        invalidate(true);
+        invalidateDisclosure();
       }
       publishFacts(row);
       if (boardChanged && !isIncognitoSessionKey(row.key)) {
@@ -148,14 +196,18 @@ export function createSessionRowProjectionRevisions(
       }
     },
     replace(previous: Row | undefined, row: Row) {
-      if (
+      const entryRetired =
         !previous ||
-        !row.sharingEntry ||
         previous.generation !== row.generation ||
         previous.entry?.sessionId !== row.entry?.sessionId ||
         previous.entry?.lifecycleRevision !== row.entry?.lifecycleRevision ||
-        !isDeepStrictEqual(previous.parents, row.parents)
-      ) {
+        previous.parents !== row.parents;
+      // The controller may already be live when the entry arrives. Display-only copies keep
+      // that baseline so the first keyed publication can report its loss.
+      row.disclosureControllerKey = entryRetired
+        ? row.entry && resolveSessionChildController(row.key, row.entry)
+        : previous.disclosureControllerKey;
+      if (entryRetired || !row.sharingEntry) {
         taskPublication = undefined;
       }
       const changed =
@@ -163,10 +215,36 @@ export function createSessionRowProjectionRevisions(
         previous.generation !== row.generation ||
         previous.hasBoard !== row.hasBoard ||
         previous.entry !== row.entry;
-      invalidate(changed);
+      const factsChanged =
+        changed &&
+        (!previous ||
+          selectionRow(previous)?.selectionFactsRevision !==
+            selectionRow(row)?.selectionFactsRevision);
+      invalidate(factsChanged);
+      // Deferred archives publish committed access before selection acquires it. Compare both
+      // transitions, but only once when the selected entries are the committed entries.
+      // chatType belongs to the actual entries, not the compact sharing facts.
+      const now = Date.now();
+      const entryAudienceChanged = (before: Row["entry"], after: Row["entry"]) =>
+        before !== after &&
+        (!before ||
+          !after ||
+          before.chatType !== after.chatType ||
+          sessionEntryChildOwnersChanged(row.key, before, after, now, readSubagentRuns));
+      if (
+        entryRetired ||
+        entryAudienceChanged(previous.entry, row.entry) ||
+        ((previous.storedEntry !== previous.entry || row.storedEntry !== row.entry) &&
+          entryAudienceChanged(previous.storedEntry, row.storedEntry)) ||
+        sessionAccessChanged(previous.sharingEntry, row.sharingEntry) ||
+        ((previous.entry !== previous.sharingEntry || row.entry !== row.sharingEntry) &&
+          sessionAccessChanged(previous.entry, row.entry))
+      ) {
+        invalidateDisclosure();
+      }
       publishFacts(row);
       if (changed) {
-        publishSelection(row);
+        publishSelection(row, false, factsChanged);
       }
     },
   };

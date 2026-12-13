@@ -18,6 +18,7 @@ import {
   createPluginStateKeyedStore,
   resetPluginStateStoreForTests,
 } from "../plugin-state/plugin-state-store.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -138,32 +139,41 @@ vi.mock("../infra/json-files.js", async () => {
 });
 
 vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>();
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
   const { definePluginDoctorMigrationFromPlans } = await vi.importActual<
     typeof import("../plugin-sdk/runtime-doctor-migrations.js")
   >("../plugin-sdk/runtime-doctor-migrations.js");
   return {
     ...actual,
     collectRelevantDoctorPluginIds: vi.fn(() => []),
-    listPluginDoctorSessionStoreAgentIds: vi.fn(() => []),
-    resolveLivePluginDoctorStateMigrationInventory: vi.fn(() => ({
-      knownPluginIds: mockedLegacyMigrationDetectors.entries.map(({ pluginId }) => pluginId),
-      sessionStoreOwnerPluginIds: [],
-      descriptors: mockedLegacyMigrationDetectors.entries.map(({ pluginId }) => ({
-        pluginId,
-        id: `${pluginId}-legacy-channel-state`,
-      })),
-      unresolvedPluginIds: [],
-    })),
-    listPluginDoctorStateMigrationEntries: vi.fn(() =>
-      mockedLegacyMigrationDetectors.entries.map(({ pluginId, detector }) => ({
-        pluginId,
-        migration: definePluginDoctorMigrationFromPlans({
-          id: `${pluginId}-legacy-channel-state`,
-          label: `${pluginId} legacy channel state`,
-          resolvePlans: detector as never,
-        }),
-      })),
+    readPluginDoctorContracts: vi.fn(
+      async (params: Parameters<typeof actual.readPluginDoctorContracts>[0]) => {
+        if (params.surface === "resolveSessionStoreAgentIds") {
+          return [];
+        }
+        if (params.surface === "inventory") {
+          return {
+            knownPluginIds: mockedLegacyMigrationDetectors.entries.map(({ pluginId }) => pluginId),
+            sessionStoreOwnerPluginIds: [],
+            descriptors: mockedLegacyMigrationDetectors.entries.map(({ pluginId }) => ({
+              pluginId,
+              id: `${pluginId}-legacy-channel-state`,
+            })),
+            unresolvedPluginIds: [],
+          };
+        }
+        if (params.surface === "stateMigrations") {
+          return mockedLegacyMigrationDetectors.entries.map(({ pluginId, detector }) => ({
+            pluginId,
+            migration: definePluginDoctorMigrationFromPlans({
+              id: `${pluginId}-legacy-channel-state`,
+              label: `${pluginId} legacy channel state`,
+              resolvePlans: detector as never,
+            }),
+          }));
+        }
+        return actual.readPluginDoctorContracts(params);
+      },
     ),
   };
 });

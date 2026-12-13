@@ -1,11 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import {
+  resolveRuntimeProcessEntrypointUrl,
+  useAutoCleanupTempDirTracker,
+} from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { resolveAcpxPluginConfig, resolveAcpxPluginRoot } from "./config.js";
 
-const TSX_IMPORT = import.meta.resolve("tsx");
 const runtimeArgs = process.versions.bun ? ["--no-install"] : [];
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const workspaceDir = path.resolve("/tmp/openclaw-acpx");
@@ -52,6 +54,31 @@ it.each([
   expect(() => resolve(config)).toThrow(error);
 });
 
+it("passes agent process env lists through and leaves them unset by default", () => {
+  const resolved = resolve();
+  expect(resolved.agentProcessEnvAllow).toBeUndefined();
+  expect(resolved.agentProcessEnvBlock).toBeUndefined();
+  expect(
+    resolve({ agentProcessEnvAllow: [], agentProcessEnvBlock: ["OPENCLAW_GATEWAY_TOKEN"] }),
+  ).toMatchObject({
+    agentProcessEnvAllow: [],
+    agentProcessEnvBlock: ["OPENCLAW_GATEWAY_TOKEN"],
+  });
+});
+
+it.each([
+  ["agentProcessEnvBlock", "OPENCLAW_GATEWAY_TOKEN"],
+  ["agentProcessEnvBlock", [""]],
+  ["agentProcessEnvBlock", ["NAME=value"]],
+  ["agentProcessEnvAllow", [" PATH"]],
+  ["agentProcessEnvAllow", ["NUL\u0000NAME"]],
+  ["agentProcessEnvAllow", [42]],
+] as const)("rejects invalid %s %j", (key, value) => {
+  expect(() => resolve({ [key]: value })).toThrow(
+    `${key} must be an array of environment variable names`,
+  );
+});
+
 it("injects the built-in plugin-tools MCP server only when explicitly enabled", () => {
   const distEntry = path.resolve("dist/mcp/plugin-tools-serve.js");
   expect(resolve({ pluginToolsMcpBridge: true }).mcpServers["openclaw-plugin-tools"]).toEqual({
@@ -60,7 +87,9 @@ it("injects the built-in plugin-tools MCP server only when explicitly enabled", 
       ? [...runtimeArgs, distEntry]
       : [
           ...runtimeArgs,
-          ...(process.versions.bun ? [] : ["--import", TSX_IMPORT]),
+          ...(process.versions.bun
+            ? []
+            : ["--import", resolveRuntimeProcessEntrypointUrl("workerThreadLoader").href]),
           path.resolve("src/mcp/plugin-tools-serve.ts"),
         ],
   });

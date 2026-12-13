@@ -1,9 +1,4 @@
-import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import {
-  captureRuntimeConfigAsyncReader,
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { publishSessionTranscriptUpdateByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
@@ -11,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryEmbeddingOperationError } from "./manager-embedding-errors.js";
 import {
   SessionStartupCatchupHarness,
-  startupHarnessDatabases,
+  cleanupSessionStartupCatchupFixtures,
 } from "./manager-sync-ops.startup-catchup.test-support.js";
 
 const { activity } = await vi.hoisted(() => import("./agent-activity.test-support.js"));
@@ -26,24 +21,14 @@ describe("session index scheduling", () => {
       layout: "state-only",
     });
     await captureRuntimeConfigAsyncReader()();
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     harness = await SessionStartupCatchupHarness.create([]);
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     harness.startTranscriptListener();
   });
 
   afterEach(async () => {
     harness.stopTranscriptListener();
-    vi.clearAllTimers();
-    vi.useRealTimers();
-    for (const database of startupHarnessDatabases) {
-      await database.closeShadow();
-    }
-    startupHarnessDatabases.clear();
-    await testState.restoreEnv();
-    clearRuntimeConfigSnapshot();
-    clearConfigCache();
-    resetPluginStateStoreForTests();
-    await testState.cleanup();
+    await cleanupSessionStartupCatchupFixtures(testState);
   });
 
   async function append(sessionId: string) {
@@ -58,8 +43,11 @@ describe("session index scheduling", () => {
   }
 
   async function advanceSessionTime(ms: number): Promise<void> {
-    await vi.advanceTimersByTimeAsync(ms);
-    await harness.waitForSessionSync();
+    const deadline = performance.now() + ms;
+    do {
+      await vi.advanceTimersByTimeAsync(Math.min(30_000, deadline - performance.now()));
+      await harness.waitForSessionSync();
+    } while (performance.now() < deadline);
   }
   const delta = (...sessions: Array<Awaited<ReturnType<typeof append>> | undefined>) => ({
     reason: "session-delta",
@@ -67,51 +55,44 @@ describe("session index scheduling", () => {
     archiveFiles: [],
   });
 
-  it("waits for a fresh quiet period and includes every pending session in one pass", async () => {
-    const first = await append("first");
-    await vi.advanceTimersByTimeAsync(20_000);
-    const second = await append("second");
-    await append("first");
-    await vi.advanceTimersByTimeAsync(29_999);
-    expect(harness.syncCalls).toEqual([]);
+  it.each([1, 14])(
+    "coalesces %i activity intervals within quiet and maximum deadlines",
+    async (updates) => {
+      const first = await append("first");
+      let second = first;
+      for (let update = 0; update < updates; update++) {
+        await vi.advanceTimersByTimeAsync(20_000);
+        second = await append("second");
+        await append("first");
+      }
+      vi.setSystemTime(Date.now() + (updates === 14 ? 120_000 : 0));
+      await append("first");
+      await vi.advanceTimersByTimeAsync(updates === 14 ? 19_999 : 29_999);
+      expect(harness.syncCalls).toEqual([]);
+      await advanceSessionTime(1);
+      const firstPass = updates === 14 ? { reason: "reconcile" } : delta(first, second);
+      expect(harness.syncCalls).toEqual([firstPass]);
+      await advanceSessionTime(300_000);
+      expect(harness.syncCalls).toEqual([firstPass, { reason: "reconcile" }]);
+    },
+  );
 
-    await advanceSessionTime(1);
-    expect(harness.syncCalls).toEqual([delta(first, second)]);
-    await vi.advanceTimersByTimeAsync(300_000);
-    expect(harness.syncCalls).toHaveLength(1);
-  });
-
-  it("bounds continuous transcript deferral at five minutes", async () => {
-    const target = await append("continuous");
-    for (let elapsed = 0; elapsed < 280_000; elapsed += 20_000) {
-      await vi.advanceTimersByTimeAsync(20_000);
-      await append("continuous");
-    }
-    await vi.advanceTimersByTimeAsync(19_999);
-    expect(harness.syncCalls).toEqual([]);
-
-    await advanceSessionTime(1);
-    expect(harness.syncCalls).toEqual([delta(target)]);
-  });
-
-  it("starts overdue work as soon as a long running turn settles", async () => {
+  it("starts recovery before a long running turn settles", async () => {
     activity.listener?.(true);
-    const target = await append("busy");
-    await vi.advanceTimersByTimeAsync(360_000);
-    expect(harness.syncCalls).toEqual([]);
+    await append("busy");
+    await advanceSessionTime(360_000);
+    expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
 
     activity.listener?.(false);
     await advanceSessionTime(1);
-    expect(harness.syncCalls).toEqual([delta(target)]);
+    expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
   });
 
-  it("caps deferral across back-to-back turns and only starts in an idle gap", async () => {
-    const target = { agentId: "main", sessionId: "busy", sessionKey: "agent:main:chat:busy" };
+  it("keeps the recovery deadline across back-to-back turns", async () => {
     for (let turn = 0; turn < 15; turn++) {
       activity.listener?.(true);
       await append("busy");
-      await vi.advanceTimersByTimeAsync(20_000);
-      expect(harness.syncCalls).toEqual([]);
+      await advanceSessionTime(20_000);
       activity.listener?.(false);
       await vi.advanceTimersByTimeAsync(1);
       if (turn < 14) {
@@ -119,7 +100,7 @@ describe("session index scheduling", () => {
       }
     }
     await harness.waitForSessionSync();
-    expect(harness.syncCalls).toEqual([delta(target)]);
+    expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
   });
 
   it("keeps pending work when a new turn starts during the quiet period", async () => {
@@ -157,8 +138,12 @@ describe("session index scheduling", () => {
 
     await advanceSessionTime(1);
     expect(harness.syncCalls).toEqual([delta(first, second), delta(first, second, third)]);
-    await vi.advanceTimersByTimeAsync(300_000);
-    expect(harness.syncCalls).toHaveLength(2);
+    await advanceSessionTime(300_000);
+    expect(harness.syncCalls).toEqual([
+      delta(first, second),
+      delta(first, second, third),
+      { reason: "reconcile" },
+    ]);
     sync.mockRestore();
   });
 
@@ -202,8 +187,6 @@ describe("session index scheduling", () => {
     await advanceSessionTime(1);
     expect(index).toHaveBeenCalledTimes(2);
     expect(harness.syncCalls).toHaveLength(4);
-    await advanceSessionTime(3_600_000);
-    expect(index).toHaveBeenCalledTimes(2);
   });
 
   it("backs off handled fallback failures, yields to turns, and stops retrying until new activity", async () => {
@@ -266,8 +249,6 @@ describe("session index scheduling", () => {
     await advanceSessionTime(59_998);
     expect(index).toHaveBeenCalledTimes(4);
     await advanceSessionTime(2);
-    expect(index).toHaveBeenCalledTimes(5);
-    await advanceSessionTime(3_600_000);
     expect(index).toHaveBeenCalledTimes(5);
   });
 });

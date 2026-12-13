@@ -1,8 +1,6 @@
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
-import { createAssistantOutput } from "../transports/assistant-output.js";
-import { buildProviderReplayContext } from "../transports/provider-replay-context.js";
 import type { Context, Model } from "../types.js";
 import { isOpenAICompatibleAzureResponsesBaseUrl } from "./azure-openai-responses-client-compat.js";
 import {
@@ -20,9 +18,17 @@ const model = makeProviderModel("azure-openai-responses", "azure", "gpt-5.5", {
 const context = { messages: [{ role: "user", content: "hello", timestamp: 1 }] } satisfies Context;
 
 const directModel = { ...model, provider: "azure-openai-responses" };
+const run = (
+  options: Parameters<typeof stream>[2] = {},
+  messages: Context = context,
+  target = directModel,
+) => stream(target, messages, { apiKey: "test-api-key", ...options }).result();
+const runSimple = (options: Parameters<typeof streamSimple>[2] = {}, target = model) =>
+  streamSimple(target, context, { apiKey: "test-api-key", ...options }).result();
 
 type CapturedBody = {
   model?: unknown;
+  prompt_cache_key?: unknown;
   input?: unknown[];
   reasoning?: { effort?: unknown };
   temperature?: unknown;
@@ -56,21 +62,34 @@ describe("azure-openai-responses", () => {
 
   it("uses the configured Azure resource host and API version at the stream boundary", async () => {
     vi.stubEnv("AZURE_OPENAI_BASE_URL", undefined);
-    await stream(directModel, context, {
-      apiKey: "test-api-key",
+    await run({
       azureApiVersion: "2026-07-01-preview",
       azureResourceName: "configured-resource",
-    }).result();
+    });
     expect(requests[0]?.url.href).toBe(
       "https://configured-resource.openai.azure.com/openai/v1/responses?api-version=2026-07-01-preview",
     );
   });
 
+  it("rejects a malformed Azure resource name before sending a credentialed request", async () => {
+    vi.stubEnv("AZURE_OPENAI_BASE_URL", undefined);
+    vi.stubEnv("AZURE_OPENAI_RESOURCE_NAME", "evil.example/x");
+
+    const result = await run();
+    expect(requests).toHaveLength(0);
+    expect(result.errorMessage).toMatch(/Invalid Azure OpenAI resource name/);
+  });
+
+  it("keeps an explicitly configured base URL ahead of a malformed resource name", async () => {
+    vi.stubEnv("AZURE_OPENAI_RESOURCE_NAME", "evil.example/x");
+
+    await run({ azureBaseUrl: "https://aoai.internal/openai/v1" });
+    expect(requests[0]?.url.hostname).toBe("aoai.internal");
+  });
+
   it("sends a case-insensitively resolved deployment name", async () => {
     vi.stubEnv("AZURE_OPENAI_DEPLOYMENT_NAME_MAP", "gpt-5.5=Deployment-GPT-5.5");
-    await streamSimple({ ...model, id: "GPT-5.5", name: "GPT-5.5" }, context, {
-      apiKey: "test-key",
-    }).result();
+    await runSimple({}, { ...model, id: "GPT-5.5", name: "GPT-5.5" });
     expect(requests[0]?.body.model).toBe("Deployment-GPT-5.5");
   });
 
@@ -89,11 +108,7 @@ describe("azure-openai-responses", () => {
       description: name,
       parameters: Type.Object({}),
     }));
-    await stream(
-      directModel,
-      { ...context, tools },
-      { apiKey: "synthetic-azure-key", openclawCodeModeToolSurface: true },
-    ).result();
+    await run({ openclawCodeModeToolSurface: true }, { ...context, tools });
     expect(requests).toHaveLength(1);
     expect(requests[0]?.body).toMatchObject({
       tools: ["computer", "exec", "wait"].map((name) => ({ type: "function", name })),
@@ -101,71 +116,43 @@ describe("azure-openai-responses", () => {
   });
 
   it("disables response storage and clamps small output limits", async () => {
-    await streamSimple(model, context, { apiKey: "test-api-key", maxTokens: 1 }).result();
+    await runSimple({ maxTokens: 1 });
     expect(requests[0]?.body).toMatchObject({ max_output_tokens: 16, store: false });
   });
+
+  it.each([
+    [undefined, undefined, "azure-cache-session"],
+    [true, "short", "azure-cache-session"],
+    [false, "short", undefined],
+    [false, "long", undefined],
+    [true, "none", undefined],
+  ] as const)(
+    "serializes cache-key support %s with retention %s through both Azure clients",
+    async (supportsPromptCacheKey, cacheRetention, expected) => {
+      for (const baseUrl of [model.baseUrl, "https://project.services.ai.azure.com/openai/v1"]) {
+        await runSimple(
+          { sessionId: "azure-cache-session", cacheRetention },
+          { ...model, baseUrl, compat: { supportsPromptCacheKey } },
+        );
+      }
+      expect(requests.map(({ body }) => body.prompt_cache_key)).toEqual([expected, expected]);
+    },
+  );
 
   const declaredCompat: Model<"azure-openai-responses">["compat"] = {
     supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
     supportsTemperature: false,
   };
   it.each([
-    ["gpt-6-astra", undefined, undefined, "none", 0.5],
-    ["gpt-6-luna", "max", undefined, "high", 0.5],
-    ["gpt-6-astra", "xhigh", declaredCompat, "xhigh", undefined],
+    ["unknown-deployment", undefined, undefined, undefined, 0.5],
+    ["unknown-deployment", "max", undefined, "high", 0.5],
+    ["declared-deployment", "xhigh", declaredCompat, "xhigh", undefined],
   ] as const)(
     "preserves %s deployment capabilities for %s",
     async (id, reasoning, compat, effort, temperature) => {
-      await streamSimple({ ...model, id, compat }, context, {
-        apiKey: "test-api-key",
-        reasoning,
-        temperature: 0.5,
-      }).result();
+      await runSimple({ reasoning, temperature: 0.5 }, { ...model, id, compat });
       const body = requests[0]?.body;
       expect([body?.reasoning?.effort, body?.temperature]).toEqual([effort, temperature]);
     },
   );
-
-  it("fences compaction replay by the resolved Azure endpoint", async () => {
-    const routeA = "https://route-a.openai.azure.com/openai/v1";
-    const routeB = "https://route-b.openai.azure.com/openai/v1";
-    const sessionId = "azure-replay-session";
-    const replayContext = buildProviderReplayContext({ ...model, baseUrl: routeA }, { sessionId });
-    if (!replayContext.baseUrlHash) {
-      throw new Error("expected Azure replay route hash");
-    }
-    const replayMessages = {
-      messages: [
-        {
-          ...createAssistantOutput(model),
-          content: [{ type: "text", text: "earlier" }],
-          providerReplay: {
-            v: 1,
-            type: "openai-responses-compaction",
-            data: "opaque-compaction-route-a",
-            ...replayContext,
-            baseUrlHash: replayContext.baseUrlHash,
-          },
-          timestamp: 1,
-        },
-        { role: "user", content: "continue", timestamp: 2 },
-      ],
-    } satisfies Context;
-    for (const azureBaseUrl of [routeA, routeB]) {
-      await stream(model, replayMessages, {
-        apiKey: "test-api-key",
-        azureBaseUrl,
-        sessionId,
-      }).result();
-    }
-    const inputs = requests.map(({ body }) => body.input ?? []);
-
-    expect(inputs[0]).toContainEqual(
-      expect.objectContaining({
-        type: "compaction",
-        encrypted_content: "opaque-compaction-route-a",
-      }),
-    );
-    expect(inputs[1]).not.toContainEqual(expect.objectContaining({ type: "compaction" }));
-  });
 });

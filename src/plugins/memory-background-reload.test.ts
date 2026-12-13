@@ -2,6 +2,7 @@ import "../test-utils/prepare-compiled-subprocesses.js";
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
@@ -89,10 +90,16 @@ const { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } = loadNativeHost(
 type RegistryHost = ReturnType<typeof createPluginRegistry>;
 type SyncReason = "watch" | "session-delta" | "session-startup-catchup";
 type MemorySearchSettings = NonNullable<NonNullable<OpenClawConfig["memory"]>["search"]>;
+type MemoryManagerInternals = RegisteredMemorySearchManager & {
+  syncBackground(params: MemorySyncParams): Promise<void>;
+  listSessionCorpusEntries(): Promise<unknown[]>;
+  awaitManagerIdle(): Promise<void>;
+  runSessionStartupCatchup(): Promise<string[]>;
+};
 
 function memoryConfig(
   workspace: string,
-  search: MemorySearchSettings,
+  search: MemorySearchSettings = { sources: ["memory"], rememberAcrossConversations: false },
   agentId = "main",
 ): OpenClawConfig {
   return {
@@ -123,7 +130,7 @@ async function openManager(
   assert(opened.manager, opened.error ?? "Expected memory manager");
   const manager = opened.manager;
   const raw = getPluginOriginalValue(manager, memory.instance) ?? manager;
-  return { manager, raw, prototype: Object.getPrototypeOf(raw) as RegisteredMemorySearchManager };
+  return { manager, raw, prototype: Object.getPrototypeOf(raw) as MemoryManagerInternals };
 }
 
 function registryHost() {
@@ -156,19 +163,16 @@ function loadMemory(host: RegistryHost, config: OpenClawConfig) {
 // Watch notifications, startup catch-up and session deltas enter Memory Core's
 // background sync owner, not the public sync() used by search and CLI.
 function observeBackgroundSync(
-  prototype: RegisteredMemorySearchManager,
+  prototype: MemoryManagerInternals,
   onSync: (
     manager: RegisteredMemorySearchManager,
     params: MemorySyncParams,
     work: Promise<void>,
   ) => void,
 ) {
-  const owner = prototype as RegisteredMemorySearchManager & {
-    syncBackground(params: MemorySyncParams): Promise<void>;
-  };
   // oxlint-disable-next-line typescript/unbound-method -- The spy forwards the manager receiver with call().
-  const syncBackground = owner.syncBackground;
-  return vi.spyOn(owner, "syncBackground").mockImplementation(function (
+  const syncBackground = prototype.syncBackground;
+  return vi.spyOn(prototype, "syncBackground").mockImplementation(function (
     this: RegisteredMemorySearchManager,
     params,
   ) {
@@ -226,10 +230,7 @@ it("retires live watchers and starts successor indexing without a search or turn
   signal,
 }) => {
   const state = await createOpenClawTestState({ label: "memory-watcher-retirement" });
-  const config = memoryConfig(state.workspaceDir, {
-    sources: ["memory"],
-    rememberAcrossConversations: false,
-  });
+  const config = memoryConfig(state.workspaceDir);
   const { subscriptions, release, nextSubscription } = registerMemoryWorkspaceWatch(
     state.workspaceDir,
   );
@@ -263,13 +264,12 @@ it("retires live watchers and starts successor indexing without a search or turn
     );
     assert(registration, "Memory Core must start its index through the Gateway service lifecycle");
     const service = registration.service;
-    assert(service.apiVersion !== 2);
+    assert(service.apiVersion !== 2 && service.apiVersion !== 3);
     const context = { config, stateDir: state.stateDir, logger };
     const successorWatching = nextSubscription();
     await service.start(context);
     await withinTest(successorWatching, signal);
-    expect(subscriptions).toHaveLength(2);
-    expect(subscriptions[1]!.signal.aborted).toBe(false);
+    expect(subscriptions.map((entry) => entry.signal.aborted)).toEqual([true, false]);
     await writeMemory(
       state.workspaceDir,
       "memory/after-reload.md",
@@ -303,10 +303,7 @@ it("restarts memory watchers after reload waits for active indexing past its sto
   signal,
 }) => {
   const state = await createOpenClawTestState({ label: "memory-indexing-reload-timeout" });
-  const config = memoryConfig(state.workspaceDir, {
-    sources: ["memory"],
-    rememberAcrossConversations: false,
-  });
+  const config = memoryConfig(state.workspaceDir);
   const entered = createDeferredCore();
   const releaseIndexing = createDeferredCore();
   let holdIndexing = false;
@@ -344,15 +341,12 @@ it("restarts memory watchers after reload waits for active indexing past its sto
     const reloading = services.reload(config, new Set([index.id]));
     await vi.advanceTimersByTimeAsync(PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS);
     await reloading;
-    expect(watch.subscriptions).toHaveLength(1);
-    expect(watch.subscriptions[0]!.signal.aborted).toBe(false);
+    expect(watch.subscriptions.map((entry) => entry.signal.aborted)).toEqual([false]);
     vi.useRealTimers();
     holdIndexing = false;
     releaseIndexing.resolve();
     await withinTest(replacementWatching, signal);
-    expect(watch.subscriptions).toHaveLength(2);
-    expect(watch.subscriptions[0]!.signal.aborted).toBe(true);
-    expect(watch.subscriptions[1]!.signal.aborted).toBe(false);
+    expect(watch.subscriptions.map((entry) => entry.signal.aborted)).toEqual([true, false]);
   } finally {
     holdIndexing = false;
     releaseIndexing.resolve();
@@ -372,10 +366,7 @@ it("retires Memory Core while session startup discovery is in flight", async ({ 
   try {
     // A transient manager exposes the shared prototype without scheduling startup work.
     const probe = await openManager(memory, config, "main", "cli");
-    const discovery = probe.prototype as RegisteredMemorySearchManager & {
-      listSessionCorpusEntries(): Promise<unknown[]>;
-      awaitManagerIdle(): Promise<void>;
-    };
+    const discovery = probe.prototype;
     await probe.manager.close?.();
     const listed = createDeferredCore();
     const closing = createDeferredCore();
@@ -509,14 +500,9 @@ it.for([false, true])(
         }
       });
       const startupCompletions = new WeakMap<object, Promise<string[]>>();
-      const startupOwner = prototype as RegisteredMemorySearchManager & {
-        runSessionStartupCatchup(): Promise<string[]>;
-      };
       // oxlint-disable-next-line typescript/unbound-method -- The observer forwards the actual manager receiver with call().
-      const startup = startupOwner.runSessionStartupCatchup;
-      vi.spyOn(startupOwner, "runSessionStartupCatchup").mockImplementation(function (
-        this: object,
-      ) {
+      const startup = prototype.runSessionStartupCatchup;
+      vi.spyOn(prototype, "runSessionStartupCatchup").mockImplementation(function (this: object) {
         const work = startup.call(this);
         startupCompletions.set(this, work);
         return work;
@@ -637,3 +623,125 @@ it.for([false, true])(
     }
   },
 );
+
+it("cancels held detached maintenance embeddings during strict memory-core replacement", async ({
+  signal,
+}) => {
+  const state = await createOpenClawTestState({
+    label: "memory-detached-maintenance-strict-reload",
+  });
+  let holdRequests = false;
+  const heldReqStarted = createDeferredCore();
+  const heldResClosed = createDeferredCore();
+  let heldResponse: http.ServerResponse | undefined;
+  let heldResAborted = false;
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as {
+        input?: string | string[];
+      };
+      const inputs = Array.isArray(parsed.input) ? parsed.input : [parsed.input ?? ""];
+      if (holdRequests) {
+        heldResponse = res;
+        res.on("close", () => {
+          if (!res.writableEnded) {
+            heldResAborted = true;
+            heldResClosed.resolve();
+          }
+        });
+        heldReqStarted.resolve();
+        return;
+      }
+      const data = inputs.map((_, index) => ({
+        object: "embedding",
+        index,
+        embedding: [0.6, 0.8, 0, 0],
+      }));
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ object: "list", data, model: "bge-small-local" }));
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  assert(address && typeof address !== "string", "Expected loopback embedding server port");
+  const config = memoryConfig(state.workspaceDir, {
+    provider: "openai",
+    model: "bge-small-local",
+    remote: { baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: "local-test-key" },
+    sources: ["memory"],
+    rememberAcrossConversations: false,
+    store: { vector: { enabled: false } },
+  });
+  publishConfig(config);
+  const host = registryHost();
+  const memory = loadMemory(host, config);
+  const index = host.registry.services.find(({ id }) => id === "memory-core-index");
+  assert(index);
+  host.registry.services = [index];
+  let services: PluginServicesHandle | undefined;
+  let maintenance: Promise<void> | undefined;
+  try {
+    await writeMemory(state.workspaceDir, "MEMORY.md", "# Memory\nInitial baseline fact.\n");
+    services = await startPluginServices({ registry: host.registry, config });
+    const { manager, raw } = await openManager(memory, config);
+    await manager.sync?.({ reason: "initial", force: true });
+
+    await writeMemory(
+      state.workspaceDir,
+      "memory/detached-maintenance.md",
+      "# Maintenance\nUpdated note triggering detached automatic maintenance.\n",
+    );
+    const internals = raw as unknown as {
+      dirty: boolean;
+      syncPublishedIndexInBackground(params: { reason: string }): Promise<void>;
+    };
+    internals.dirty = true;
+    holdRequests = true;
+    const rawMaintenance = internals.syncPublishedIndexInBackground({ reason: "reconcile" });
+    const maintenanceOutcome = rawMaintenance.then(
+      () => ({ status: "fulfilled" as const }),
+      (reason: unknown) => ({ status: "rejected" as const, reason }),
+    );
+    maintenance = rawMaintenance;
+    await withinTest(heldReqStarted.promise, signal);
+
+    // Verify the held HTTP response/socket is still open before strict reload begins.
+    expect(heldResAborted).toBe(false);
+    expect(heldResponse?.writableEnded).toBe(false);
+    expect(heldResponse?.destroyed).toBe(false);
+
+    const stopStart = Date.now();
+    await services.reload(config, new Set([index.id]));
+    const stopElapsedMs = Date.now() - stopStart;
+
+    await withinTest(heldResClosed.promise, signal);
+    expect(heldResAborted).toBe(true);
+    expect(stopElapsedMs).toBeLessThan(PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS);
+    expect((await maintenanceOutcome).status).toBe("rejected");
+    expect(internals.dirty).toBe(true);
+
+    // Successor manager indexes the pending file cleanly once the embedder responds again.
+    holdRequests = false;
+    const successor = await openManager(memory, config);
+    await successor.manager.sync?.({ reason: "successor-verify", force: true });
+    const hits = await successor.manager.search("detached automatic maintenance", {
+      maxResults: 5,
+      minScore: 0,
+    });
+    expect(hits.some((entry) => entry.path === "memory/detached-maintenance.md")).toBe(true);
+  } finally {
+    holdRequests = false;
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+    await maintenance?.catch(() => undefined);
+    await services?.stop();
+    await memory.instance.dispose();
+    await cleanupState(state);
+  }
+});

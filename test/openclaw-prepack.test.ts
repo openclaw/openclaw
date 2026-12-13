@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { afterEach, expect, it } from "vitest";
 import { pnpmLockfileDocuments } from "../scripts/lib/pnpm-lockfile-documents.mjs";
 import { restorePrepackArtifacts } from "../scripts/openclaw-postpack.mjs";
@@ -361,7 +361,7 @@ it("rejects the plain source pack that pnpm rewrites without bundling @openclaw/
   const filename = Array.isArray(packResult) ? packResult[0]?.filename : packResult.filename;
   expect(filename).toBeTruthy();
   const tarballPath = path.resolve(packDir, path.basename(filename ?? ""));
-  tar.x({ cwd: extractDir, file: tarballPath, sync: true });
+  tar.extractSync({ cwd: extractDir, file: tarballPath });
 
   const packedPackageJson = JSON.parse(read(extractDir, "package/package.json")) as {
     bundleDependencies?: string[];

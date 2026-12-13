@@ -55,7 +55,7 @@ export type ResponsesMessageSnapshotCollapse = { kind: "extend"; text: string } 
 // Some openai-responses providers re-emit the assistant message as cumulative
 // snapshot items — each a strict prefix-superset of the previous one — instead
 // of one final message item. A same-phase strict extension replaces the prior
-// text block, or the visible reply repeats once per snapshot (#91959).
+// text block, or the visible reply repeats once per snapshot.
 // Extension-only on purpose: equal or shrinking adjacent items stay distinct
 // (the Responses protocol allows multiple message items per response), so a
 // false positive can only merge rendering — it can never lose text.

@@ -6,6 +6,14 @@ import { POSIX_SHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
 import { detectRespawnSupervisor } from "../infra/supervisor-markers.js";
 import { parseTcpPort } from "../infra/tcp-port.js";
 import { isSecretEgressProxyEnv } from "../secrets/egress-proxy/environment.js";
+import {
+  auditGatewayNodeVersionChange,
+  GATEWAY_NODE_PREFIX_SKEW,
+  GATEWAY_NODE_VERSION_INSPECT_FAILED,
+  GATEWAY_NODE_VERSION_MISSING,
+} from "./node-version-prefix.js";
+import { resolveTaskName } from "./schtasks-layout.js";
+import { probeScheduledTaskExists } from "./schtasks-state-probe.js";
 import { auditLaunchdDefinition } from "./service-audit-launchd.js";
 import { auditGatewayInstallPreservation } from "./service-audit-preservation.js";
 import { auditGatewayRuntime, SERVICE_RUNTIME_AUDIT_CODES } from "./service-audit-runtime.js";
@@ -18,6 +26,7 @@ import type {
   ServiceDefinitionDrift,
 } from "./service-audit-types.js";
 import { getMinimalServicePathPartsFromEnv, SERVICE_PROXY_ENV_KEYS } from "./service-env.js";
+import { resolveServiceEntrypoint } from "./service-layout.js";
 import {
   collectInlineManagedServiceEnvKeys,
   collectInlineServiceEnvKeys,
@@ -50,6 +59,9 @@ export const SERVICE_AUDIT_CODES = {
   ...SYSTEMD_SERVICE_AUDIT_CODES,
   gatewayCommandMissing: "gateway-command-missing",
   gatewayEntrypointMismatch: "gateway-entrypoint-mismatch",
+  gatewayNodePrefixSkew: GATEWAY_NODE_PREFIX_SKEW,
+  gatewayNodeVersionMissing: GATEWAY_NODE_VERSION_MISSING,
+  gatewayNodeVersionInspectFailed: GATEWAY_NODE_VERSION_INSPECT_FAILED,
   gatewayPathMissing: "gateway-path-missing",
   gatewayPathMissingDirs: "gateway-path-missing-dirs",
   gatewayPathNonMinimal: "gateway-path-nonminimal",
@@ -397,6 +409,7 @@ export function checkManagedServiceEnvDrift(params: {
 export async function auditGatewayServiceConfig(params: {
   env: Record<string, string | undefined>;
   command: GatewayServiceCommand;
+  windowsTaskAutoStartSuspended?: boolean;
   expectedCommand?: GatewayServiceExpectedCommand;
   platform?: NodeJS.Platform;
   expectedGatewayToken?: string;
@@ -474,6 +487,15 @@ export async function auditGatewayServiceConfig(params: {
     platform,
     params.timeoutMs,
   );
+  if (params.command) {
+    const nodeVersionChange = await auditGatewayNodeVersionChange({
+      nodePath: params.command.programArguments[0],
+      entrypointPath: resolveServiceEntrypoint(params.command),
+    });
+    if (nodeVersionChange) {
+      issues.push(nodeVersionChange);
+    }
+  }
 
   if (platform === "linux") {
     definitionDriftError = await auditSystemdUnit(
@@ -495,12 +517,18 @@ export async function auditGatewayServiceConfig(params: {
         params.timeoutMs,
         Boolean(params.expectedCommand),
       );
-    } else if (platform === "win32" && params.command) {
+    } else if (
+      platform === "win32" &&
+      params.command &&
+      probeScheduledTaskExists(resolveTaskName(params.env), params.timeoutMs) !== false
+    ) {
       await auditScheduledTaskDefinition(
         params.env,
         definitionDrift,
         params.timeoutMs,
         params.expectedCommand,
+        undefined,
+        params.windowsTaskAutoStartSuspended,
       );
     }
   } catch {

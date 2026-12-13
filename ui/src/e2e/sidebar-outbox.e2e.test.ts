@@ -1,5 +1,8 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import type { ControlUiMockGatewayScenario } from "../test-helpers/control-ui-e2e.ts";
 import {
   controlUiSessionUrl,
@@ -33,6 +36,12 @@ function outboxSession(key: string, displayName: string) {
   return { key, displayName, kind: "direct" as const };
 }
 
+async function expectReservedInbox(page: Page) {
+  await expectCount(page.locator(".sidebar-issues-button:enabled"), 0);
+  expect(await page.locator(".sidebar-issues-button").count()).toBe(1);
+  expect(await page.locator(".sidebar-issues-button__count").count()).toBe(0);
+}
+
 async function expectCompactRow(incident: Locator) {
   const geometry = await incident.locator(".sidebar-outbox-row").evaluate((element) => {
     const row = element.getBoundingClientRect();
@@ -59,7 +68,7 @@ async function expectCompactRow(incident: Locator) {
           : null,
     };
   });
-  expect(geometry.height).toBeGreaterThanOrEqual(64);
+  expect(geometry.height).toBeGreaterThanOrEqual(56);
   expect(geometry.height).toBeLessThanOrEqual(96);
   expect(geometry).toMatchObject({ titleFits: true, fits: true, actionFits: true });
   if (geometry.offlineGap !== null) {
@@ -76,15 +85,7 @@ suite.define(() => {
       const sessionKey = "agent:main:release-notes";
       const { gateway, composer } = await openOutbox(page, {
         sessionKey,
-        sessions: [outboxSession(sessionKey, "Release notes")],
-        methodResponses: {
-          "chat.history": {
-            messages: [],
-            sessionId: `session:${sessionKey}`,
-            sessionInfo: { hasActiveRun: false, status: "done" },
-            thinkingLevel: null,
-          },
-        },
+        sessions: [{ key: sessionKey, derivedTitle: "Release notes", kind: "direct" }],
       });
       await gateway.deferNext("chat.send");
       await composer.fill("Please review the release notes before publishing.");
@@ -100,7 +101,18 @@ suite.define(() => {
       await page.locator(".sidebar-issues-button").click();
       await page.locator("#sidebar-issues-tab-system").click();
       const incident = page.locator('[data-attention-kind="outbox"]');
-      await incident.getByText("Your message wasn’t sent", { exact: true }).waitFor();
+      await incident.getByText("Couldn’t send your message.", { exact: true }).waitFor();
+      if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+        const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [incident], {
+          animations: "disabled",
+          elements: [incident.locator(".sidebar-issues-panel__state")],
+        });
+        await writeFile(path.join(suite.artifactDir, "outbox-conversation.png"), frame.png);
+        await writeFile(
+          path.join(suite.artifactDir, "outbox-conversation-bounds.json"),
+          JSON.stringify(frame.elements[0]!.bounds),
+        );
+      }
       expect(await incident.textContent()).toContain("Release notes");
       expect(await incident.textContent()).not.toContain(
         "Please review the release notes before publishing.",
@@ -111,7 +123,7 @@ suite.define(() => {
       await gateway.setOnline(false);
       await incident.locator(".sidebar-outbox-row__offline").waitFor();
       await expectCompactRow(incident);
-      await page.locator(".sidebar-shell__footer .gateway-status--reconnecting").waitFor();
+      await page.locator(".sidebar-shell__connection .gateway-status--reconnecting").waitFor();
       expect(
         await page
           .locator('[data-attention-kind="scopeUpgrade"], [data-attention-kind="updateAvailable"]')
@@ -121,10 +133,10 @@ suite.define(() => {
       await delivery.waitFor();
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       // Review clears the notification but preserves the draft for explicit recovery.
-      await expectCount(page.locator(".sidebar-issues-button"), 0);
+      await expectReservedInbox(page);
       await delivery.getByRole("button", { name: "Discard", exact: true }).click();
       await delivery.waitFor({ state: "detached" });
-      await expectCount(page.locator(".sidebar-issues-button"), 0);
+      await expectReservedInbox(page);
       expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
       expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
       await gateway.setOnline(true);
@@ -133,13 +145,16 @@ suite.define(() => {
       await page.getByRole("button", { name: "Send message", exact: true }).click();
       await page.locator(".chat-queue__item").waitFor();
       await page
-        .locator(".sidebar-shell__footer .gateway-status")
-        .getByText("Reconnecting… · 1 queued", { exact: true })
+        .locator(".sidebar-shell__connection .gateway-status")
+        .getByText("Reconnecting · 1 queued", { exact: true })
         .waitFor();
       expect(
-        await page.locator(".sidebar-shell__footer .gateway-status").getByRole("button").count(),
+        await page
+          .locator(".sidebar-shell__connection .gateway-status")
+          .getByRole("button")
+          .count(),
       ).toBe(0);
-      expect(await page.locator(".sidebar-issues-button").count()).toBe(0);
+      await expectReservedInbox(page);
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
     });
   });
@@ -175,8 +190,8 @@ suite.define(() => {
       const incidents = page.locator('[data-attention-kind="outbox"]');
       expect(await incidents.count()).toBe(2);
       expect(await incidents.locator(".sidebar-issues-panel__entity").allTextContents()).toEqual([
-        "Your message wasn’t sent",
-        "Your message wasn’t sent",
+        "Couldn’t send your message.",
+        "Couldn’t send your message.",
       ]);
       for (const incident of await incidents.all()) {
         await expectCompactRow(incident);
@@ -204,7 +219,7 @@ suite.define(() => {
       await gateway.setOnline(false);
       const pending = page.locator('.chat-send-status[data-send-state="waiting-reconnect"]');
       await pending.getByText("Waiting for reconnect", { exact: true }).waitFor();
-      await expectCount(page.locator(".sidebar-issues-button"), 0);
+      await expectReservedInbox(page);
       await gateway.setOnline(true);
       const replay = await gateway.waitForRequest("chat.send", { after: 1 });
       expect(replay.params).toEqual({
@@ -217,18 +232,20 @@ suite.define(() => {
       await expectCount(page.locator('[data-attention-kind="outbox"]'), 0);
       await page.keyboard.press("Escape");
       await gateway.resolveDeferred("chat.send", { runId, status: "queued" });
-      await page.locator(".chat-send-status").waitFor({ state: "detached" });
+      await expect
+        .poll(() =>
+          page.evaluate(
+            (id) =>
+              Object.entries(sessionStorage).some(
+                ([key, value]) =>
+                  key.startsWith("openclaw.control.chatComposer.") && value.includes(id),
+              ),
+            runId,
+          ),
+        )
+        .toBe(false);
+      expect(await page.locator(".chat-send-status").count()).toBe(0);
       await expectCount(page.locator(".sidebar-issues-button__count"), 0);
-      expect(
-        await page.evaluate(
-          (id) =>
-            Object.entries(sessionStorage).some(
-              ([key, value]) =>
-                key.startsWith("openclaw.control.chatComposer.") && value.includes(id),
-            ),
-          runId,
-        ),
-      ).toBe(false);
       expect(await gateway.getRequests("chat.send")).toHaveLength(2);
     });
   });

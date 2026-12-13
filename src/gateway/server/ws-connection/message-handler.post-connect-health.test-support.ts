@@ -1,14 +1,12 @@
+import { EventEmitter } from "node:events";
 import type { IncomingMessage } from "node:http";
 import { afterEach, beforeEach, expect, onTestFinished, vi, type Mock } from "vitest";
 import type { WebSocket } from "ws";
 import { PROTOCOL_VERSION } from "../../../../packages/gateway-protocol/src/version.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { prepareSystemAgentRunAdmission } from "../../../agents/admitted-run-context.js";
-import {
-  onInternalDiagnosticEvent,
-  type DiagnosticEventPayload,
-} from "../../../infra/diagnostic-events.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { isBrowserOperatorUiClient, isWebchatClient } from "../../../utils/message-channel.js";
 import { mintAgentRuntimeIdentityToken } from "../../agent-runtime-identity-token.js";
 import type { AuthRateLimiter } from "../../auth-rate-limit.js";
 import type { ResolvedGatewayAuth } from "../../auth.js";
@@ -45,19 +43,6 @@ export const BACKEND_CONNECT_PARAMS = {
   role: "operator",
   caps: [],
 } as const satisfies Record<string, unknown>;
-
-export function captureSecurityEvents(): {
-  events: Extract<DiagnosticEventPayload, { type: "security.event" }>[];
-  stop: () => void;
-} {
-  const events: Extract<DiagnosticEventPayload, { type: "security.event" }>[] = [];
-  const stop = onInternalDiagnosticEvent((event, metadata) => {
-    if (metadata.trusted && event.type === "security.event") {
-      events.push(event);
-    }
-  });
-  return { events, stop };
-}
 
 export function createCloseMock() {
   return vi.fn<CloseGatewayConnection>();
@@ -114,12 +99,22 @@ export function connectTrustedProxyUser(
       },
     },
   }));
+  const client = {
+    id: "openclaw-control-ui",
+    version: "dev",
+    platform: "test",
+    mode: "ui",
+    ...clientOverrides,
+  };
   const harness = attachGatewayHarness({
     connId,
     handoffAuthenticatedReceive,
     connectNonce: `nonce-${connId}`,
     requestHost: "gateway.example.com:18789",
-    requestOrigin: "http://127.0.0.1:19001",
+    requestOrigin:
+      isBrowserOperatorUiClient(client) || isWebchatClient(client)
+        ? "http://127.0.0.1:19001"
+        : undefined,
     remoteAddr: "10.0.0.1",
     resolvedAuth: {
       mode: "trusted-proxy",
@@ -144,13 +139,7 @@ export function connectTrustedProxyUser(
   harness.sendConnect(`connect-${connId}`, {
     minProtocol: PROTOCOL_VERSION,
     maxProtocol: PROTOCOL_VERSION,
-    client: {
-      id: "openclaw-control-ui",
-      version: "dev",
-      platform: "test",
-      mode: "ui",
-      ...clientOverrides,
-    },
+    client,
     role: "operator",
     scopes,
     caps: [],
@@ -336,6 +325,9 @@ export function attachGatewayHarness(options: {
     closed = true;
     attachment.closed(code, reason);
     close(code, reason);
+    if (!options.socket) {
+      socket.emit("close", code ?? 1000, Buffer.from(reason ?? ""));
+    }
   };
   harnessCleanups.push(async () => {
     closeSocket();
@@ -355,7 +347,7 @@ export function attachGatewayHarness(options: {
   let onMessage: ((data: Buffer) => void) | undefined;
   const socket =
     options.socket ??
-    ({
+    (Object.assign(new EventEmitter(), {
       readyState: 1,
       _receiver: { _maxPayload: MAX_PREAUTH_PAYLOAD_BYTES, _allowSynchronousEvents: false },
       send: socketSend,
@@ -363,9 +355,9 @@ export function attachGatewayHarness(options: {
         if (event === "message") {
           onMessage = handler;
         }
-        return socket;
+        return EventEmitter.prototype.on.call(socket, event, handler);
       }),
-    } as unknown as WebSocket);
+    }) as unknown as WebSocket);
   const send = vi.fn((frame: unknown) => {
     frames.push(frame);
     return { kind: "sent" } as const;

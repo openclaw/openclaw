@@ -1,24 +1,40 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { SessionTranscriptReadScope } from "../../gateway/session-transcript-readers.js";
 import {
   resolveSessionTitleSource,
   SESSION_TITLE_SOURCE_MAX_CHARS,
 } from "../../sessions/session-title-source.js";
-import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
 import type { SkillCommandSpec } from "../../skills/types.js";
 
 export type ConversationLabelRefinementState = {
   sessionId: string;
+  lifecycleRevision?: string;
   generatedName: string;
+  generatedNameRevision: number;
   remainingMessages: number;
+  seenMessageIds?: string[];
+  /** Bounded, approved task excerpts retained only until the refinement attempt. */
+  approvedTasks?: string[];
 };
+
+export function resolveConversationLabelTaskSource(
+  message: string,
+  skillCommands: SkillCommandSpec[],
+): string | null {
+  const trimmed = message.trim();
+  if (/^\/[^\s/]+\/\S*/u.test(trimmed)) {
+    return truncateUtf16Safe(trimmed, SESSION_TITLE_SOURCE_MAX_CHARS);
+  }
+  return resolveSessionTitleSource(message, skillCommands);
+}
 
 /** Transport owners persist this result before inference, including a failed attempt. */
 export function advanceConversationLabelRefinement(params: {
   state: ConversationLabelRefinementState | undefined;
   sessionId: string;
+  lifecycleRevision?: string;
   currentName: string | undefined;
+  currentNameRevision: number;
+  messageId?: string;
   userMessage: string;
   skillCommands: SkillCommandSpec[];
 }): ConversationLabelRefinementState | undefined {
@@ -26,38 +42,36 @@ export function advanceConversationLabelRefinement(params: {
   if (
     !state ||
     state.sessionId !== params.sessionId ||
+    state.lifecycleRevision !== params.lifecycleRevision ||
     state.generatedName !== params.currentName ||
+    state.generatedNameRevision !== params.currentNameRevision ||
     state.remainingMessages <= 0 ||
-    !resolveSessionTitleSource(params.userMessage, params.skillCommands)
+    (params.messageId !== undefined && state.seenMessageIds?.includes(params.messageId)) ||
+    !resolveConversationLabelTaskSource(params.userMessage, params.skillCommands)
   ) {
     return undefined;
   }
-  return { ...state, remainingMessages: state.remainingMessages - 1 };
+  const source = resolveConversationLabelTaskSource(params.userMessage, params.skillCommands)!;
+  const remainingMessages = state.remainingMessages - 1;
+  return {
+    ...state,
+    remainingMessages,
+    approvedTasks:
+      remainingMessages > 0
+        ? [...(state.approvedTasks ?? []), truncateUtf16Safe(source, 150)].slice(-5)
+        : [],
+    ...(params.messageId
+      ? { seenMessageIds: [...(state.seenMessageIds ?? []), params.messageId].slice(-8) }
+      : {}),
+  };
 }
 
-export async function readConversationLabelRefinementSource(
-  scope: SessionTranscriptReadScope,
+export function buildConversationLabelRefinementSource(
+  state: ConversationLabelRefinementState,
   currentMessage: string,
-  skillCommands: SkillCommandSpec[],
-): Promise<string> {
-  const { readSessionTranscriptBoundedMessageTailPageAsync } =
-    await import("../../gateway/session-transcript-readers.js");
-  const page = await readSessionTranscriptBoundedMessageTailPageAsync(scope, {
-    maxMessages: 40,
-    maxBytes: 32_000,
-    offset: 0,
-  });
-  const messages = page.events.flatMap(({ event }) => {
-    const message = asOptionalRecord(asOptionalRecord(event)?.message);
-    const text = message?.role === "user" ? extractFirstTextBlock(message) : undefined;
-    if (!text) {
-      return [];
-    }
-    const source = resolveSessionTitleSource(text, skillCommands);
-    return source ? [source] : [];
-  });
+): string {
   return truncateUtf16Safe(
-    ["Latest task:", currentMessage, "Recent context:", ...messages.slice(-6)].join("\n"),
+    [...(state.approvedTasks ?? []), truncateUtf16Safe(currentMessage, 150)].join("\n"),
     SESSION_TITLE_SOURCE_MAX_CHARS,
   );
 }

@@ -1,4 +1,5 @@
 import { createRuntimeConfigReader, selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
+import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
 import type { ExecApprovalsFile } from "../infra/exec-approvals-core.js";
 import { prepareExecApprovalsCurrentRead } from "../infra/exec-approvals-store.js";
 import { loadExecApprovals } from "../infra/exec-approvals.js";
@@ -8,12 +9,45 @@ import type { ResolvedConversationCapabilityProfile } from "./conversation-capab
 import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
 import { prepareExecDefaults } from "./exec-defaults.js";
 import { isGatewayToolAllowedWithoutAction } from "./gateway-tool-policy.js";
+import { resolveModelExecCeilings } from "./lazy-exec-tool.js";
 import {
   resolveSandboxRuntimeStatus,
   withSandboxRuntimeStatusInWorker,
 } from "./sandbox/runtime-status.js";
-import type { projectEffectiveExecPolicy } from "./session-permission-exec-mode.js";
+import { projectEffectiveExecPolicy } from "./session-permission-exec-mode.js";
 import type { PreparedToolConstruction } from "./tool-construction-preparation.js";
+
+/** Final exec policy for one tool assembly; the turn model's `byProvider` ceiling binds last. */
+export function projectAgentToolsExecPolicy(params: {
+  options?: InternalCodingToolsOptions;
+  execConfig: Parameters<typeof projectEffectiveExecPolicy>[0]["base"];
+  agentId?: string;
+  model: { provider?: string; id?: string };
+}) {
+  const { options } = params;
+  const policy = projectEffectiveExecPolicy({
+    base: params.execConfig,
+    overrides: options?.exec,
+    permissionPolicy: options?.sessionPermissionPolicy,
+    participationCeiling: options?.pluginExecutionAuthority?.participationCeiling,
+    scheduledExecTarget: options?.scheduledToolPolicy?.execTarget,
+    modelExecCeilings: resolveModelExecCeilings({
+      cfg: options?.config,
+      agentId: params.agentId,
+      modelProvider: params.model.provider,
+      modelId: params.model.id,
+    }),
+  });
+  const sessionFullAccessConsent =
+    policy.security === "full" &&
+    policy.ask === "off" &&
+    resolveSessionFullAccessConsent({
+      sessionId: options?.sessionId,
+      permissionMode: options?.sessionPermissionPolicy?.mode,
+      fullAccessConsentSessionId: options?.sessionPermissionPolicy?.fullAccessConsentSessionId,
+    }) !== undefined;
+  return { ...policy, sessionFullAccessConsent };
+}
 
 type BrowserLoopbackParams = {
   options?: InternalCodingToolsOptions;

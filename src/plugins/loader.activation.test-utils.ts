@@ -3,7 +3,6 @@ import path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { getContextEngineRegistration } from "../context-engine/registry.js";
 import { withEnv } from "../test-utils/env.js";
-import { getCompactionProvider } from "./compaction-provider.js";
 // Imported by loader.test.ts to keep its mocked suite in one Vitest module graph.
 import { refreshPersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import { channelFixtureSource } from "./loader-fixture-builders.test-support.js";
@@ -255,29 +254,6 @@ describe("loadOpenClawPlugins", () => {
     ).toBe(fs.realpathSync(plugin.file));
   });
 
-  it("loads plugins when source and root differ only by realpath alias", () => {
-    useNoBundledPlugins();
-    const plugin = writePlugin({
-      id: "alias-safe",
-      filename: "alias-safe.cjs",
-      body: `module.exports = { id: "alias-safe", register() {} };`,
-    });
-    const realRoot = fs.realpathSync(plugin.dir);
-    if (realRoot === plugin.dir) {
-      return;
-    }
-
-    const registry = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: {
-        allow: ["alias-safe"],
-      },
-    });
-
-    const loaded = registry.plugins.find((entry) => entry.id === "alias-safe");
-    expect(loaded?.status).toBe("loaded");
-  });
-
   it("denylist disables plugins even if allowed", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
@@ -508,6 +484,29 @@ describe("loadOpenClawPlugins", () => {
     ]);
   });
 
+  it("keeps security audit collectors in validate-mode metadata snapshots", () => {
+    useNoBundledPlugins();
+    const plugin = writePlugin({
+      id: "audit-collector",
+      filename: "audit-collector.cjs",
+      body: `module.exports = {
+        id: "audit-collector",
+        securityAuditCollectors: [async () => []],
+        register() {},
+      };`,
+    });
+
+    const registry = loadRegistryFromSinglePlugin({
+      plugin,
+      pluginConfig: { allow: ["audit-collector"] },
+      options: { activate: false, mode: "validate" },
+    });
+
+    expect(registry.securityAuditCollectors.map((entry) => entry.pluginId)).toStrictEqual([
+      "audit-collector",
+    ]);
+  });
+
   it("handles single-plugin channel, context engine, and cli validation", () => {
     useNoBundledPlugins();
     const scenarios = [
@@ -581,21 +580,6 @@ describe("loadOpenClawPlugins", () => {
             pluginId: "context-engine-core-collision",
             message: "context engine id reserved by core: legacy",
           });
-        },
-      },
-      {
-        label: "rejects malformed compaction provider registration",
-        pluginId: "compaction-provider-malformed",
-        body: `module.exports = { id: "compaction-provider-malformed", register(api) {
-    api.registerCompactionProvider({ id: "broken-compaction", label: "Broken" });
-  } };`,
-        assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
-          expectRegistryErrorDiagnostic({
-            registry,
-            pluginId: "compaction-provider-malformed",
-            message: 'compaction provider "broken-compaction" registration missing summarize',
-          });
-          expect(getCompactionProvider("broken-compaction")).toBeUndefined();
         },
       },
       {
@@ -1078,33 +1062,17 @@ describe("loadOpenClawPlugins", () => {
     const pluginDir = makePluginLoaderTempDir();
     const fullMarker = path.join(pluginDir, "full-loaded.txt");
 
-    fs.writeFileSync(
-      path.join(pluginDir, "package.json"),
-      JSON.stringify(
-        {
-          name: "@openclaw/nested-default-channel",
-          openclaw: {
-            extensions: ["./index.cjs"],
-          },
-        },
-        null,
-        2,
-      ),
-      "utf-8",
-    );
-    fs.writeFileSync(
-      path.join(pluginDir, "openclaw.plugin.json"),
-      JSON.stringify(
-        {
-          id: "nested-default-channel",
-          configSchema: EMPTY_PLUGIN_SCHEMA,
-          channels: ["nested-default-channel"],
-        },
-        null,
-        2,
-      ),
-      "utf-8",
-    );
+    writeFixtureJson(pluginDir, "package.json", {
+      name: "@openclaw/nested-default-channel",
+      openclaw: {
+        extensions: ["./index.cjs"],
+      },
+    });
+    writeFixtureJson(pluginDir, "openclaw.plugin.json", {
+      id: "nested-default-channel",
+      configSchema: EMPTY_PLUGIN_SCHEMA,
+      channels: ["nested-default-channel"],
+    });
     fs.writeFileSync(
       path.join(pluginDir, "index.cjs"),
       `module.exports = {
@@ -1334,7 +1302,6 @@ ${channelPluginSource({
     const marker = path.join(makePluginLoaderTempDir(), "untrusted-load-path-channel-imported.txt");
     const plugin = writePlugin({
       id: "untrusted-load-path-channel",
-      filename: "untrusted-load-path-channel.cjs",
       body: `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded", "utf-8");
 ${channelPluginSource({
   pluginId: "untrusted-load-path-channel",
@@ -1373,7 +1340,6 @@ ${channelPluginSource({
     );
     const plugin = writePlugin({
       id: "denylisted-load-path-channel",
-      filename: "denylisted-load-path-channel.cjs",
       body: `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded", "utf-8");
 ${channelPluginSource({
   pluginId: "denylisted-load-path-channel",
@@ -1456,4 +1422,3 @@ ${channelPluginSource({
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

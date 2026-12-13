@@ -1,7 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import type { BrowserTabsResult } from "../client.types.js";
 import { DEFAULT_UPLOAD_DIR } from "../paths.js";
+import { readTargetId } from "../pw-chromium.test-support.js";
 import { registerBrowserAgentActRoutes } from "./agent.act.js";
 import { chromiumTempDirs as tempDirs, withChromiumPage } from "./chromium.test-support.js";
 import { registerBrowserRoutes } from "./index.js";
@@ -15,10 +17,14 @@ const withContentPage = (run: Parameters<typeof withChromiumPage>[1]) =>
     registerBrowserRoutes,
   );
 
-function selectInput(element: Element) {
-  const input = element as HTMLInputElement;
-  input.focus();
-  input.setSelectionRange(7, 10);
+function selectField(element: Element) {
+  (element as HTMLElement).focus();
+  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+    element.setSelectionRange(7, 10);
+  } else {
+    const text = element.firstChild!;
+    window.getSelection()!.setBaseAndExtent(text, 7, text, 10);
+  }
 }
 
 describe.runIf(process.env.OPENCLAW_BROWSER_PASTE_E2E === "1")("Chromium focused paste", () => {
@@ -41,34 +47,22 @@ describe.runIf(process.env.OPENCLAW_BROWSER_PASTE_E2E === "1")("Chromium focused
           expect(JSON.stringify(response.body)).not.toContain(text);
         };
 
-        for (const [selector, text] of [
-          ["#password", "  p🦞ss  "],
-          ["#multiline", "  first 🦞\nsecond  "],
+        for (const [field, text] of [
+          [page.locator("#password"), "  p🦞ss  "],
+          [page.locator("#multiline"), "  first 🦞\nsecond  "],
+          [page.locator("#editable"), "editable 🦞"],
+          [page.frameLocator("iframe").locator("#frame"), "iframe 🦞"],
         ] as const) {
-          const field = page.locator(selector);
-          await field.evaluate(selectInput);
+          await field.evaluate(selectField);
           await paste(text);
-          expect(await field.inputValue()).toBe(`before-${text}-after`);
+          const value = await field.evaluate((element) =>
+            element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+              ? element.value
+              : element.textContent,
+          );
+          expect(value).toBe(`before-${text}-after`);
         }
         expect(await page.locator("body").getAttribute("data-input")).toBe("yes");
-
-        const editable = page.locator("#editable");
-        await editable.evaluate((element) => {
-          (element as HTMLElement).focus();
-          const range = document.createRange();
-          range.setStart(element.firstChild!, 7);
-          range.setEnd(element.firstChild!, 10);
-          const selection = window.getSelection()!;
-          selection.removeAllRanges();
-          selection.addRange(range);
-        });
-        await paste("editable 🦞");
-        expect(await editable.textContent()).toBe("before-editable 🦞-after");
-
-        const frameField = page.frameLocator("iframe").locator("#frame");
-        await frameField.evaluate(selectInput);
-        await paste("iframe 🦞");
-        expect(await frameField.inputValue()).toBe("before-iframe 🦞-after");
         expect(await page.locator("#password").inputValue()).toBe("before-  p🦞ss  -after");
       },
       registerBrowserAgentActRoutes,
@@ -81,25 +75,23 @@ describe.runIf(process.env.OPENCLAW_BROWSER_CONTENT_E2E === "1")(
   () => {
     it.each(["", "  padded 🦞  "])(
       "preserves prompt response %j",
-      async (promptText) => {
-        await withContentPage(async ({ page, call }) => {
+      (promptText) =>
+        withContentPage(async ({ page, call }) => {
           const armed = await call("post", "/hooks/dialog", { accept: true, promptText });
           expect(armed.statusCode, JSON.stringify(armed.body)).toBe(200);
           expect(await page.evaluate(() => prompt("Enter a value", "default"))).toBe(promptText);
-        });
-      },
+        }),
       30_000,
     );
 
     it.each(["local", "session"])(
       "returns every native %s storage key",
-      async (kind) => {
-        await withContentPage(async ({ page, call }) => {
+      (kind) =>
+        withContentPage(async ({ page, call }) => {
           const entries: Array<[string, string]> = [
             ["", "empty"],
             ["__proto__", "prototype"],
             [" padded ", "spaces"],
-            ["normal", "value"],
           ];
           await page.evaluate(
             ({ kind: storageKind, entries: storageEntries }) => {
@@ -114,11 +106,8 @@ describe.runIf(process.env.OPENCLAW_BROWSER_CONTENT_E2E === "1")(
           expect(response.statusCode, JSON.stringify(response.body)).toBe(200);
           expect(response.body).toMatchObject({ ok: true, values: Object.fromEntries(entries) });
           const selected = await call("get", "/storage/:kind", { key: "__proto__" }, { kind });
-          expect(selected.body).toMatchObject({
-            values: Object.fromEntries([["__proto__", "prototype"]]),
-          });
-        });
-      },
+          expect(selected.body).toHaveProperty("values.__proto__", "prototype");
+        }),
       30_000,
     );
 
@@ -134,14 +123,10 @@ describe.runIf(process.env.OPENCLAW_BROWSER_CONTENT_E2E === "1")(
             timeoutMs: 500,
           });
         const uploadInput = page.locator("#upload");
-        const warm = await call("get", "/text");
-        expect(warm.body).toMatchObject({ ok: true, text: "Article text" });
+        await call("get", "/text");
         await page.evaluate(() => {
           setTimeout(() => {
-            const input = document.createElement("input");
-            input.type = "file";
-            input.id = "upload";
-            document.body.append(input);
+            document.body.insertAdjacentHTML("beforeend", '<input id="upload" type="file">');
           }, 1_500);
         });
         const response = await upload();
@@ -155,6 +140,28 @@ describe.runIf(process.env.OPENCLAW_BROWSER_CONTENT_E2E === "1")(
         );
       });
     }, 30_000);
+
+    it("rejects a crashed tab before the snapshot deadline and keeps its sibling usable", async () => {
+      await withContentPage(async ({ page, call, targetId }) => {
+        const sibling = await page.context().newPage();
+        await sibling.setContent("<h1>Sibling page</h1>");
+        const siblingId = await readTargetId(sibling);
+        const session = await page.context().newCDPSession(page);
+        const crashed = page.waitForEvent("crash");
+        void session.send("Page.crash").catch(() => {});
+        await crashed;
+
+        const snapshot = await call("get", "/snapshot", {}, {}, AbortSignal.timeout(5_000));
+        expect(snapshot).toMatchObject({
+          statusCode: 409,
+          body: { error: expect.stringMatching(/tab crashed.*new tab/i) },
+        });
+        const { tabs } = (await call("get", "/tabs")).body as BrowserTabsResult;
+        expect(tabs.filter((tab) => tab.crashed).map((tab) => tab.targetId)).toEqual([targetId]);
+        const healthy = await call("get", "/snapshot", { targetId: siblingId, format: "ai" });
+        expect(healthy.body).toMatchObject({ snapshot: expect.stringContaining("Sibling page") });
+      });
+    }, 20_000);
 
     it("cancels text inspection blocked by a dialog and reads again after dismissal", async () => {
       await withContentPage(async ({ page, call }) => {

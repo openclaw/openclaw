@@ -11,7 +11,6 @@ import type { TelegramBotFixtureMocks } from "./bot-module-mocks.test-support.js
 import { createTestDraftStream } from "./draft-stream.test-helpers.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import { clearTelegramRuntimeForTest as clearTelegramRuntime } from "./runtime.test-support.js";
-import { resolveTelegramDirectTopicNameCacheScope } from "./topic-name-cache.js";
 
 export type DispatchReplyWithBufferedBlockDispatcherArgs = Parameters<
   TelegramBotFixtureMocks["dispatchReplyWithBufferedBlockDispatcher"]
@@ -277,7 +276,8 @@ vi.mock("./bot/delivery.replies.js", () => ({
   deliverStructuredReplies: deliverRepliesHoisted,
 }));
 
-vi.mock("./send.js", async () => ({
+vi.mock("./send.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./send.js")>()),
   buildInlineKeyboard: (await import("./inline-keyboard.js")).buildInlineKeyboard,
   editMessageReplyMarkupTelegram: editMessageReplyMarkupTelegramHoisted,
   editMessageTelegram: editMessageTelegramHoisted,
@@ -287,7 +287,6 @@ vi.mock("./send.js", async () => ({
 vi.mock("openclaw/plugin-sdk/reply-dispatch-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/reply-dispatch-runtime")>()),
   generateConversationLabel: generateTopicLabelHoisted,
-  readConversationLabelRefinementSource: vi.fn(async (_scope, message: string) => message),
   resolveChunkMode: resolveChunkModeHoisted,
 }));
 
@@ -311,7 +310,7 @@ vi.mock("./sticker-cache.js", () => ({
   describeStickerImage: describeStickerImageHoisted,
 }));
 
-export let dispatchTelegramMessage: typeof import("./bot-message-dispatch.js").dispatchTelegramMessage;
+let dispatchTelegramMessage: typeof import("./bot-message-dispatch.js").dispatchTelegramMessage;
 
 function unexpectedInboundContextCall(): never {
   throw new Error("Dispatch fixtures do not construct inbound message context");
@@ -383,11 +382,6 @@ vi.mock("openclaw/plugin-sdk/models-provider-runtime", async (importOriginal) =>
 
 vi.mock("openclaw/plugin-sdk/skill-commands-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/skill-commands-runtime")>()),
-  prepareSkillCommandsForWorkspace: vi.fn(async (params: { skillFilter?: string[] }) =>
-    params.skillFilter && !params.skillFilter.includes("review")
-      ? []
-      : [{ name: "review", skillName: "review", description: "Review a task" }],
-  ),
   prepareSkillCommandsForAgents: (
     ...args: Parameters<TelegramBotFixtureMocks["prepareSkillCommandsForAgents"]>
   ) => telegramDepsForTest.prepareSkillCommandsForAgents(...args),
@@ -594,10 +588,6 @@ export function expectDeliveredReply(index: number, expected: Record<string, unk
 
 export function createContext(overrides?: Partial<TelegramMessageContext>): TelegramMessageContext {
   const base = {
-    topicNameCacheScope: resolveTelegramDirectTopicNameCacheScope(
-      testState.path("sessions.json"),
-      "default",
-    ),
     ctxPayload: { SessionKey: "agent:default:telegram:direct:123" },
     primaryCtx: { message: { chat: { id: 123, type: "private" } } },
     msg: {
@@ -701,10 +691,7 @@ export async function dispatchWithContext(params: {
   replyToMode?: Parameters<typeof dispatchTelegramMessage>[0]["replyToMode"];
   retryDispatchErrors?: boolean;
   suppressFailureFallback?: boolean;
-  textLimit?: number;
   turnAdoptionLifecycle?: Parameters<typeof dispatchTelegramMessage>[0]["turnAdoptionLifecycle"];
-  runtime?: Parameters<typeof dispatchTelegramMessage>[0]["runtime"];
-  opts?: Parameters<typeof dispatchTelegramMessage>[0]["opts"];
 }) {
   const bot = params.bot ?? createBot();
   telegramDepsForTest = params.moduleMocks ?? defaultTelegramModuleMocks;
@@ -712,12 +699,12 @@ export async function dispatchWithContext(params: {
     context: params.context,
     bot,
     cfg: params.cfg ?? {},
-    runtime: params.runtime ?? createRuntime(),
+    runtime: createRuntime(),
     replyToMode: params.replyToMode ?? "first",
     streamMode: params.streamMode ?? "partial",
-    textLimit: params.textLimit ?? 4096,
+    textLimit: 4096,
     telegramCfg: params.telegramCfg ?? {},
-    opts: params.opts ?? { token: "token" },
+    opts: { token: "token" },
     retryDispatchErrors: params.retryDispatchErrors,
     suppressFailureFallback: params.suppressFailureFallback,
     turnAdoptionLifecycle: params.turnAdoptionLifecycle,
@@ -745,5 +732,3 @@ export function describeTelegramDispatch(name: string, registerTests: () => void
     registerTests();
   });
 }
-
-export type { TelegramBotFixtureMocks };

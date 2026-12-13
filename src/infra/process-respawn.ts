@@ -11,8 +11,7 @@ import {
   readWindowsTaskSupervisorRestartExitCode,
 } from "../daemon/windows-task-supervisor-contract.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
-import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
-import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import {
   probeChildRuntimeExecutable,
   registerChildRuntimeRecovery,
@@ -21,10 +20,22 @@ import { isContainerEnvironment } from "./container-environment.js";
 import { isTruthyEnvValue } from "./env.js";
 import { formatErrorMessage } from "./errors.js";
 import { readGatewayLastShutdownAsync } from "./gateway-boot-lifecycle.js";
+import {
+  registerGatewayNativeWorkerRecovery,
+  reportGatewayRuntimeRecoveryOnly,
+  type GatewayNativeWorkerRecoveryRequest,
+  type GatewayRuntimeRecoveryResult,
+} from "./gateway-native-worker-recovery.js";
+import { resolveStateOwnerIdentity } from "./gateway-state-owner-directory.js";
+import { assertPersistedStateDatabaseAccessAllowed } from "./gateway-state-owner-record.js";
+import {
+  EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
+  isGatewayExternallySupervised,
+} from "./gateway-supervision.js";
 import { rewritePnpmVersionedOpenClawEntryPath } from "./openclaw-root.js";
 import type { GatewayRestartIntent } from "./restart-lifecycle.types.js";
 import { requestGatewayRestartWithSignalAdmission, triggerOpenClawRestart } from "./restart.js";
-import { detectGatewayRespawnSupervisor } from "./supervisor-markers.js";
+import { detectGatewayRespawnSupervisor, type RespawnSupervisor } from "./supervisor-markers.js";
 
 type GatewayRespawnResult = {
   mode: "supervised" | "disabled" | "failed";
@@ -35,21 +46,38 @@ type GatewayRespawnResult = {
 
 type GatewayUpdateRespawnResult =
   | { mode: "spawned"; pid?: number; child: ChildProcess }
+  | (GatewayRespawnResult & { mode: "supervised" })
   | { mode: "disabled" | "failed"; detail?: string };
 type GatewayRespawnOptions = {
   env?: NodeJS.ProcessEnv;
   decision?: GatewayRestartDecision;
 };
 
+function assertGatewayRespawnOutsideMaintenance(env: NodeJS.ProcessEnv): void {
+  const databasePath = resolveOpenClawStateSqlitePath(env);
+  // Reuse Doctor's live state ownership rather than a second maintenance marker.
+  // Even same-process maintenance cannot lend custody to a replacement Gateway.
+  assertPersistedStateDatabaseAccessAllowed({
+    databasePath,
+    ownerPath: resolveStateOwnerIdentity(databasePath).ownerPath,
+    assertMaintenance: () => {
+      throw new Error("Gateway respawn is blocked while offline maintenance owns the state.");
+    },
+  });
+}
+
 export type GatewayRestartDecision =
   | { mode: "disabled"; reason: "no-respawn" }
   | { mode: "disabled"; reason: "unmanaged"; detail: string }
   | {
       mode: "supervised";
-      supervisor: NonNullable<ReturnType<typeof detectGatewayRespawnSupervisor>>;
+      supervisor: RespawnSupervisor | "external" | "launcher";
     };
 
 export function resolveGatewayRestartDecision(): GatewayRestartDecision {
+  if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
+    return { mode: "supervised", supervisor: "launcher" };
+  }
   if (isTruthyEnvValue(process.env.OPENCLAW_NO_RESPAWN)) {
     return { mode: "disabled", reason: "no-respawn" };
   }
@@ -66,44 +94,27 @@ export function resolveGatewayRestartDecision(): GatewayRestartDecision {
   return { mode: "disabled", reason: "unmanaged", detail };
 }
 
+export function resolveGatewayUpdateRefusal(): { reason: string; message: string } | undefined {
+  if (isGatewayExternallySupervised()) {
+    return {
+      reason: EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
+      message:
+        "Use the external supervisor's update workflow to stop, update, and restart the Gateway.",
+    };
+  }
+  const decision = resolveGatewayRestartDecision();
+  if (decision.mode === "disabled" && decision.reason === "no-respawn") {
+    return {
+      reason: "restart-unavailable",
+      message:
+        "This Gateway cannot restart because OPENCLAW_NO_RESPAWN is enabled. Stop the Gateway, run openclaw update, then start it again. To allow updates from the Gateway, relaunch it without OPENCLAW_NO_RESPAWN.",
+    };
+  }
+  return undefined;
+}
+
 const CHILD_RUNTIME_RESTART_REASON = "gateway.runtime-unavailable";
 const NATIVE_WORKER_RESTART_REASON = "gateway.native-worker-unsettled";
-
-type GatewayRuntimeRecoveryResult = {
-  status: "restart-requested" | "report-only";
-  reason: string;
-};
-type NativeWorkerRecoveryRequest = { isCurrent: () => boolean };
-const nativeWorkerRecovery = resolveGlobalSingleton(
-  Symbol.for("openclaw.gatewayNativeWorkerRecovery"),
-  (): {
-    request?: (params: NativeWorkerRecoveryRequest) => Promise<GatewayRuntimeRecoveryResult>;
-  } => ({}),
-);
-const reportRecoveryOnly = (reason: string): GatewayRuntimeRecoveryResult => ({
-  status: "report-only",
-  reason: `Automatic runtime recovery is report-only: ${reason}`,
-});
-
-/** Worker owners retain native custody; only the registered process owner may restart. */
-export function requestGatewayNativeWorkerRecovery(
-  params: NativeWorkerRecoveryRequest,
-): Promise<GatewayRuntimeRecoveryResult> {
-  const request = nativeWorkerRecovery.request;
-  if (!request) {
-    return Promise.resolve(reportRecoveryOnly("no Gateway process lifecycle owns recovery."));
-  }
-  // Native retirement can outlive the request's cancelled work scope.
-  return runInDetachedAsyncContext(() =>
-    Promise.resolve()
-      .then(() => request(params))
-      .catch(() =>
-        reportRecoveryOnly(
-          "service or restart preparation failed. Inspect the native worker and restart through the service owner.",
-        ),
-      ),
-  );
-}
 
 /** Bind automatic recovery to the existing process lifecycle, never a worker pool. */
 export function registerGatewayRuntimeRecovery(params: {
@@ -141,20 +152,22 @@ export function registerGatewayRuntimeRecovery(params: {
       decision.mode !== "supervised" ||
       decision.supervisor === "external"
     ) {
-      return reportRecoveryOnly("no verified native service restart target.");
+      return reportGatewayRuntimeRecoveryOnly("no verified native service restart target.");
     }
     if (!serviceCapabilityReady) {
-      return reportRecoveryOnly("native systemd inspection was unavailable at Gateway startup.");
+      return reportGatewayRuntimeRecoveryOnly(
+        "native systemd inspection was unavailable at Gateway startup.",
+      );
     }
     const prior = await history;
     if ("error" in prior) {
-      return reportRecoveryOnly("restart history could not be read.");
+      return reportGatewayRuntimeRecoveryOnly("restart history could not be read.");
     }
     if (
       prior.shutdown?.reason?.includes(reason) &&
       Date.now() - prior.shutdown.completedAtMs < 5 * 60_000
     ) {
-      return reportRecoveryOnly(
+      return reportGatewayRuntimeRecoveryOnly(
         "a runtime recovery restart happened within the last five minutes.",
       );
     }
@@ -180,27 +193,27 @@ export function registerGatewayRuntimeRecovery(params: {
     }
     const executable = service.command?.programArguments[0];
     if (!service.running || !executable || !isNodeRuntime(executable)) {
-      return reportRecoveryOnly("the service has no verified Node command.");
+      return reportGatewayRuntimeRecoveryOnly("the service has no verified Node command.");
     }
-    const probe = probeChildRuntimeExecutable(executable, {
+    const probe = await probeChildRuntimeExecutable(executable, {
       env: service.env,
       cwd: service.command?.workingDirectory,
     });
     if (probe.error || probe.status !== 0 || !/^v\d+\.\d+\.\d+\s*$/.test(probe.stdout)) {
-      return reportRecoveryOnly(
+      return reportGatewayRuntimeRecoveryOnly(
         "the service Node cannot start. Repair the service runtime, then restart the Gateway.",
       );
     }
     // Do not wait for new admission after another lifecycle request has closed it.
     if (!active || !params.isCurrent()) {
-      return reportRecoveryOnly("the Gateway lifecycle is already stopping.");
+      return reportGatewayRuntimeRecoveryOnly("the Gateway lifecycle is already stopping.");
     }
     return runWithGatewayIndependentRootWorkAdmission(async () => {
       if (!active || !params.isCurrent()) {
-        return reportRecoveryOnly("the Gateway lifecycle is already stopping.");
+        return reportGatewayRuntimeRecoveryOnly("the Gateway lifecycle is already stopping.");
       }
       if (!isCurrent()) {
-        return reportRecoveryOnly("the native worker has already settled.");
+        return reportGatewayRuntimeRecoveryOnly("the native worker has already settled.");
       }
       const result = intent
         ? requestGatewayRestartWithSignalAdmission(reason, intent)
@@ -212,7 +225,7 @@ export function registerGatewayRuntimeRecovery(params: {
               ? "Service Node verified; requested a bounded fresh-process restart for the unsettled native worker."
               : "Service Node verified; requested a graceful fresh-process restart for the unavailable child runtime.",
           }
-        : reportRecoveryOnly(`restart request ${result.status}.`);
+        : reportGatewayRuntimeRecoveryOnly(`restart request ${result.status}.`);
     }, reason);
   };
   const releaseChildRecovery = registerChildRuntimeRecovery(() =>
@@ -221,7 +234,7 @@ export function registerGatewayRuntimeRecovery(params: {
   let pending: Promise<GatewayRuntimeRecoveryResult> | undefined;
   let requested: GatewayRuntimeRecoveryResult | undefined;
   const unsettledWorkers = new Set<() => boolean>();
-  const request = (worker: NativeWorkerRecoveryRequest) => {
+  const request = (worker: GatewayNativeWorkerRecoveryRequest) => {
     if (requested) {
       return Promise.resolve(requested);
     }
@@ -243,13 +256,11 @@ export function registerGatewayRuntimeRecovery(params: {
       });
     return pending;
   };
-  nativeWorkerRecovery.request = request;
+  const releaseNativeWorkerRecovery = registerGatewayNativeWorkerRecovery(request);
   return () => {
     active = false;
     releaseChildRecovery();
-    if (nativeWorkerRecovery.request === request) {
-      nativeWorkerRecovery.request = undefined;
-    }
+    releaseNativeWorkerRecovery();
   };
 }
 
@@ -269,7 +280,15 @@ export function restartGatewayProcessWithFreshPid(
       ? { mode: "disabled" }
       : { mode: "disabled", detail: decision.detail };
   }
+  try {
+    assertGatewayRespawnOutsideMaintenance({ ...process.env, ...opts.env });
+  } catch (error) {
+    return { mode: "failed", detail: formatErrorMessage(error) };
+  }
   const { supervisor } = decision;
+  if (supervisor === "launcher") {
+    return { mode: "supervised", exitCode: 0 };
+  }
   if (supervisor === "launchd") {
     const handoff = scheduleDetachedLaunchdRestartHandoff({
       mode: "start-after-exit",
@@ -319,13 +338,19 @@ export function respawnGatewayProcessForUpdate(
     return { mode: "disabled", detail: "OPENCLAW_NO_RESPAWN" };
   }
   try {
+    const env = opts.env ? { ...process.env, ...opts.env } : process.env;
     const [entryArg, ...entryArgs] = process.argv.slice(1);
     const invocation = resolveOpenClawCliInvocation({
       entryPath: entryArg ? rewritePnpmVersionedOpenClawEntryPath(entryArg) : undefined,
       args: entryArgs,
     });
+    assertGatewayRespawnOutsideMaintenance(env);
+    // A launcher child has no service marker; its launcher starts the successor after this exit.
+    if (decision.mode === "supervised" && decision.supervisor === "launcher") {
+      return { mode: "supervised", exitCode: 0 };
+    }
     const child = spawn(invocation.command, invocation.args, {
-      env: opts.env ? { ...process.env, ...opts.env } : process.env,
+      env,
       detached: true,
       stdio: "inherit",
     });

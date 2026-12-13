@@ -51,6 +51,7 @@ export const databaseEngineAdapters: {
           store.storeId,
           {
             reuse: store.reusePostgresConnection,
+            readOnly: store.input.readOnly,
             lockTimeoutMs: POSTGRES_LOCK_TIMEOUT_MS,
             statementTimeoutMs: POSTGRES_STATEMENT_TIMEOUT_MS,
           },
@@ -79,9 +80,20 @@ export const databaseEngineAdapters: {
           throw new Error("Store has no PostgreSQL schema");
         }
         db.exec(postgresSchemaSql(store.schema, store.namespace!));
-        db.prepare(
-          "INSERT INTO openclaw_schema_meta (store, version, store_id) VALUES (?, ?, ?)",
-        ).run(store.schema.id, store.schema.version, store.storeId!);
+        const minReader = Math.min(
+          store.schema.version,
+          store.schema.minReader ?? store.schema.version,
+        );
+        if (minReader < store.schema.version) {
+          db.exec("ALTER TABLE openclaw_schema_meta ADD COLUMN IF NOT EXISTS min_reader BIGINT");
+          db.prepare(
+            "INSERT INTO openclaw_schema_meta (store, version, store_id, min_reader) VALUES (?, ?, ?, ?)",
+          ).run(store.schema.id, store.schema.version, store.storeId!, minReader);
+        } else {
+          db.prepare(
+            "INSERT INTO openclaw_schema_meta (store, version, store_id) VALUES (?, ?, ?)",
+          ).run(store.schema.id, store.schema.version, store.storeId!);
+        }
       },
       migrate: (store, from, db) => {
         if (from > store.schema.version) {
@@ -108,8 +120,10 @@ export const databaseEngineAdapters: {
               version: version - 1,
               postgres: migration.fromSchema.postgres,
               postgresFragments: migration.fromSchema.postgresFragments,
+              postgresWithoutOptionalColumn: migration.fromSchema.postgresWithoutOptionalColumn,
               postgresVectorDecoderVersion: migration.fromSchema.postgresVectorDecoderVersion,
               postgresVectorSearchVersion: migration.fromSchema.postgresVectorSearchVersion,
+              postgresTextSearchVersion: migration.fromSchema.postgresTextSearchVersion,
             },
             snapshot,
           );
@@ -126,19 +140,44 @@ export const databaseEngineAdapters: {
               }
             }
           }
-          store.beforeMigrate?.(db, version - 1);
-          db.exec(migration.sql);
-          db.prepare("UPDATE openclaw_schema_meta SET version = ? WHERE store = ?").run(
-            version,
-            store.schema.id,
+          store.beforeMigrate?.(
+            db,
+            version - 1,
+            new Set(
+              snapshot.catalog.filter((fact) => fact.kind === "table").map((fact) => fact.table),
+            ),
           );
+          db.exec(migration.sql);
+          // A step never lowers the floor the store already records.
+          const minReader = Math.min(
+            version,
+            Math.max(
+              snapshot.metadata.min_reader ?? snapshot.metadata.version,
+              migration.minReader ?? version,
+            ),
+          );
+          if (minReader < version) {
+            db.exec("ALTER TABLE openclaw_schema_meta ADD COLUMN IF NOT EXISTS min_reader BIGINT");
+          }
+          if (minReader < version || snapshot.metadata.min_reader !== undefined) {
+            db.prepare(
+              "UPDATE openclaw_schema_meta SET version = ?, min_reader = ? WHERE store = ?",
+            ).run(version, minReader < version ? minReader : null, store.schema.id);
+          } else {
+            db.prepare("UPDATE openclaw_schema_meta SET version = ? WHERE store = ?").run(
+              version,
+              store.schema.id,
+            );
+          }
           verifyAndRecordPostgresSchema(db, store.namespace!, {
             ...schema,
             version,
             postgres: migration.schema.postgres,
             postgresFragments: migration.schema.postgresFragments,
+            postgresWithoutOptionalColumn: migration.schema.postgresWithoutOptionalColumn,
             postgresVectorDecoderVersion: migration.schema.postgresVectorDecoderVersion,
             postgresVectorSearchVersion: migration.schema.postgresVectorSearchVersion,
+            postgresTextSearchVersion: migration.schema.postgresTextSearchVersion,
           });
         }
       },

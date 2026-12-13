@@ -6,7 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { resolveAuthStorePathForDisplay } from "../../agents/auth-profiles/paths.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import { prepareModelCatalogAuthLabels } from "../../agents/model-catalog-auth-labels.js";
-import type { ModelCatalogEntry } from "../../agents/model-catalog.js";
+import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { preparePublishedModelRuntimeChoice } from "../../agents/model-runtime-choice.js";
 import { bindPreparedModelRuntimeAuth } from "../../agents/prepared-model-runtime-auth.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
@@ -137,6 +137,7 @@ import {
   useSessionStoreTempDirs,
 } from "../../test-utils/session-state-cleanup.js";
 import type { ElevatedLevel } from "../thinking.js";
+import { registerModelRuntimeDirectiveTests } from "./directive-handling.model-runtime.test-support.js";
 import { registerModelStatusDirectiveTests } from "./directive-handling.model-status.test-support.js";
 import { createModelSelectionStateFixture } from "./model-selection.test-support.js";
 
@@ -435,6 +436,7 @@ function createDirectiveHandlingParams(
     sessionEntry,
     sessionStore: { [sessionKey]: sessionEntry },
     sessionKey,
+    runtimePolicySessionKey: sessionKey,
     elevatedEnabled: true,
     elevatedAllowed: true,
     defaultProvider: "anthropic",
@@ -589,7 +591,7 @@ describe("/model chat UX", () => {
               sessionEntry,
               sessionKey,
               storePath,
-              ctx: { RuntimePolicySessionKey: "agent:main:telegram:default:direct:fixture-user" },
+              runtimePolicySessionKey: "agent:main:telegram:default:direct:fixture-user",
             }),
           );
           expect(reply?.text).toContain("Current: anthropic/claude-opus-4-6");
@@ -823,6 +825,13 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
     );
   }
 
+  registerModelRuntimeDirectiveTests({
+    createSessionEntry,
+    runHandleCommand,
+    refreshQueuedFollowupSession: queueMocks.refreshQueuedFollowupSession,
+    persistStickyModelSelection: stickyModelMock.persistBestEffort,
+  });
+
   it("preserves a compatible auth profile for a mixed model directive", async () => {
     const sessionEntry = createSessionEntry({
       providerOverride: "openai",
@@ -845,36 +854,6 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
     expect(sessionEntry.authProfileOverride).toBe("team:prod");
     expect(sessionEntry.authProfileOverrideSource).toBe("user");
     expect(sessionEntry.authProfileOverrideCompactionCount).toBe(2);
-  });
-
-  it("preserves an explicit runtime pin when a model switch omits --runtime", async () => {
-    const sessionEntry = createSessionEntry({
-      agentRuntimeOverride: "codex",
-      nativeRuntimeConsent: "codex",
-    });
-    await runHandleCommand("/model openai/gpt-4o", { sessionEntry });
-
-    expect(sessionEntry.agentRuntimeOverride).toBe("codex");
-    expect(sessionEntry.nativeRuntimeConsent).toBe("codex");
-  });
-
-  it("rejects model and runtime changes for model-locked sessions", async () => {
-    const sessionEntry = createSessionEntry({
-      providerOverride: "anthropic",
-      modelOverride: "claude-opus-4-6",
-      agentHarnessId: "codex",
-      agentRuntimeOverride: "codex",
-      modelSelectionLocked: true,
-    });
-    const initialSessionEntry = { ...sessionEntry };
-
-    const result = await runHandleCommand("/model openai/gpt-4o --runtime openclaw", {
-      sessionEntry,
-    });
-
-    expect(result?.text).toBe(MODEL_SELECTION_LOCKED_MESSAGE);
-    expect(result?.isError).toBe(true);
-    expect(sessionEntry).toEqual(initialSessionEntry);
   });
 
   it("rechecks a newly persisted model lock before committing directive changes", async () => {
@@ -1150,33 +1129,6 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
     }
   });
 
-  it("queues system events for elevated and reasoning mode directives", async () => {
-    const sessionEntry = createSessionEntry();
-
-    await runHandleCommand("/elevated on", {
-      elevatedAllowed: true,
-      elevatedEnabled: true,
-      sessionEntry,
-    });
-
-    expect(enqueueSystemEvent).toHaveBeenCalledWith(
-      "Elevated ASK - exec runs on host; approvals may still apply.",
-      {
-        sessionKey,
-        contextKey: "mode:elevated",
-      },
-    );
-
-    vi.mocked(enqueueSystemEvent).mockClear();
-
-    await runHandleCommand("/reasoning stream", { sessionEntry });
-
-    expect(enqueueSystemEvent).toHaveBeenCalledWith("Reasoning STREAM - emit live <think>.", {
-      sessionKey,
-      contextKey: "mode:reasoning",
-    });
-  });
-
   it.each([
     {
       command: EXEC_DEFAULTS_DIRECTIVE,
@@ -1295,4 +1247,3 @@ describe("canonical session directive persistence policy", () => {
     expect(sessionEntry.verboseLevel).toBeUndefined();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

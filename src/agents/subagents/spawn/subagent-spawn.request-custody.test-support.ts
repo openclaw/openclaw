@@ -15,6 +15,7 @@ import {
   type RequestCustodySpawnCaseOptions,
 } from "./subagent-spawn.production-boundary.test-support.js";
 import {
+  parentRequestIdentity,
   createCustodyStop,
   registerCompletedRequestCustodySpawnCases,
   retainOriginalRequest,
@@ -42,12 +43,7 @@ export function registerRequestCustodySpawnCases(options: RequestCustodySpawnCas
       await collectFailure(failures, async () => {
         const invoke = await withExecRequestTurn(
           {
-            identity: {
-              runId: parentRunId,
-              sessionKey: parentSessionKey,
-              sessionId: "parent-session",
-              agentId: "main",
-            },
+            identity: parentRequestIdentity(parentRunId, parentSessionKey),
             owners,
           },
           async () =>
@@ -81,7 +77,17 @@ export function registerRequestCustodySpawnCases(options: RequestCustodySpawnCas
         expect(subagentRuns.get(childRunId)?.execution.status).toBe("queued");
         expect(owners.every((owner) => !owner.signal.aborted)).toBe(true);
         const stopped = requireLastRespondCall(await stop("request-owner"));
-        expect(stopped.slice(0, 2)).toEqual([true, { ok: true, aborted: true, runIds: [] }]);
+        // The original request's run ended; Stop cancels its retained commands and the child.
+        // It names the runs whose turns used that request: the original, and for a session
+        // Stop also the parent turn that spawned the child under it.
+        expect(stopped.slice(0, 2)).toEqual([
+          true,
+          {
+            ok: true,
+            aborted: true,
+            runIds: mode === "exact" ? [original.runId] : [original.runId, parentRunId],
+          },
+        ]);
         expect(subagentRuns.get(childRunId)).toMatchObject({
           requesterTurnRunId: parentRunId,
           execution: { status: "terminal" },

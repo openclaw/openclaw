@@ -53,7 +53,8 @@ type ApplyDirectiveResult =
       kind: "continue";
       directives: InlineDirectives;
       provider: string;
-      model: string;
+      /** Undefined when nothing configured or selected a model; only inference needs one. */
+      model: string | undefined;
       contextTokens: number;
       contextTokenProjection?: ModelContextTokenProjection;
       directiveAck?: ReplyPayload;
@@ -73,6 +74,7 @@ export async function applyInlineDirectiveOverrides(params: {
   sessionEntry: SessionEntry;
   sessionStore: Record<string, SessionEntry>;
   sessionKey: string;
+  runtimePolicySessionKey: string;
   storePath?: string;
   sessionScope: SessionScope | undefined;
   isGroup: boolean;
@@ -83,10 +85,11 @@ export async function applyInlineDirectiveOverrides(params: {
   elevatedAllowed: boolean;
   elevatedFailures: Array<{ gate: string; key: string }>;
   defaultProvider: string;
-  defaultModel: string;
+  defaultModel: string | undefined;
   aliasIndex: HandleDirectiveOnlyParams["aliasIndex"];
   provider: string;
-  model: string;
+  /** Undefined when nothing configured or selected a model. */
+  model: string | undefined;
   modelState: Awaited<ReturnType<typeof createModelSelectionState>>;
   initialModelLabel: string;
   formatModelSwitchEvent: (label: string, alias?: string) => string;
@@ -97,7 +100,6 @@ export async function applyInlineDirectiveOverrides(params: {
   effectiveModelDirective?: string;
   typing: TypingController;
 }): Promise<ApplyDirectiveResult> {
-  const directiveParams = { ...params };
   const {
     ctx,
     cfg,
@@ -296,7 +298,7 @@ export async function applyInlineDirectiveOverrides(params: {
     const reply = await (
       await directiveImplLoader.load()
     ).handleDirectiveOnly({
-      ...directiveParams,
+      ...params,
       directives,
       modelPolicy: modelState.modelPolicy,
       operatorAuthority: modelState.operatorAuthority,
@@ -421,7 +423,7 @@ export async function applyInlineDirectiveOverrides(params: {
       const { buildStatusReply } = await commandsStatusLoader.load();
       const targetSessionEntry = sessionStore[sessionKey] ?? sessionEntry;
       statusReply = await buildStatusReply({
-        ...directiveParams,
+        ...params,
         sessionEntry: targetSessionEntry,
         parentSessionKey: targetSessionEntry?.parentSessionKey ?? ctx.ParentSessionKey,
         provider,
@@ -429,6 +431,8 @@ export async function applyInlineDirectiveOverrides(params: {
         contextTokens,
         thinkingCatalog,
         resolvedThinkLevel: resolvedDefaultThinkLevel,
+        thinkingExplicit:
+          directives.thinkLevel !== undefined || targetSessionEntry?.thinkingLevel !== undefined,
         resolvedVerboseLevel: currentVerboseLevel ?? "off",
         resolvedReasoningLevel: currentReasoningLevel ?? "off",
         resolveDefaultThinkingLevel: async () => resolvedDefaultThinkLevel,
@@ -459,9 +463,11 @@ export async function applyInlineDirectiveOverrides(params: {
     selectionCatalog = persistenceState.outcome.modelCatalog ?? selectionCatalog;
   }
 
-  const selectedCatalogEntry = selectionCatalog.find(
-    (entry) => modelKey(entry.provider, entry.id) === modelKey(provider, model),
-  );
+  const selectedCatalogEntry = model
+    ? selectionCatalog.find(
+        (entry) => modelKey(entry.provider, entry.id) === modelKey(provider, model),
+      )
+    : undefined;
   contextTokenProjection = resolveModelContextTokenProjection({
     cfg,
     allowAsyncLoad: false,

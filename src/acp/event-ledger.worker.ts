@@ -1,4 +1,5 @@
 import { engineUnboundedRowLimit } from "../infra/database-engine/row-limit.js";
+import { engineGreatest } from "../infra/database-engine/scalar.js";
 import {
   createSqliteQueryCache,
   executeSqliteQuerySync,
@@ -22,6 +23,7 @@ import type {
   AcpReplayAppendInput,
   AcpReplayStartInput,
   AcpReplayReadInput,
+  AcpReplayWorkerOperations,
 } from "./event-ledger.worker-contract.js";
 
 const MAX_SESSIONS = 200;
@@ -229,22 +231,14 @@ function createSqliteLedgerQueries(db: EngineConnection) {
         query
           .updateTable("acp_replay_sessions")
           .set((eb) => ({
-            estimated_bytes: eb
-              .case()
-              .when(
+            estimated_bytes: engineGreatest(db, [
+              eb.val(0),
+              eb(
                 "estimated_bytes",
-                "<",
+                "-",
                 parameter((params) => params.freed),
-              )
-              .then(0)
-              .else(
-                eb(
-                  "estimated_bytes",
-                  "-",
-                  parameter((params) => params.freed),
-                ),
-              )
-              .end(),
+              ),
+            ]),
             complete: 0,
           }))
           .where(
@@ -547,4 +541,26 @@ export const acpReplayOperations = {
       { operationLabel: "acp.replay.incomplete" },
     ),
   "acpReplay.read": (input: AcpReplayReadInput, { open }) => readSqliteReplay(open().db, input),
+  "acpReplay.binding": (
+    lookup: AcpReplayWorkerOperations["acpReplay.binding"]["input"],
+    { open },
+  ) => {
+    const db = open().db;
+    const query = getNodeSqliteKysely<AcpLedgerDatabase>(db)
+      .selectFrom("acp_replay_sessions")
+      .select(["session_id as sessionId", "session_key as sessionKey"]);
+    // Prefer an exact ACP ID. Shared keys keep the complete ledger preference and tie-break order.
+    const selected =
+      "sessionId" in lookup
+        ? query.where("session_id", "=", lookup.sessionId)
+        : query
+            .where((eb) =>
+              eb.or([eb("session_id", "=", lookup.handle), eb("session_key", "=", lookup.handle)]),
+            )
+            .orderBy((eb) => eb("session_id", "=", lookup.handle), "desc")
+            .orderBy("complete", "desc")
+            .orderBy("updated_at", "desc")
+            .orderBy("session_id", "asc");
+    return executeSqliteQuerySync(db, selected.limit(1)).rows[0];
+  },
 } satisfies WorkerOperationHandlers<WorkerWriteOperationContext>;

@@ -3,6 +3,9 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { buffer } from "node:stream/consumers";
+import { gunzipSync, zstdDecompressSync } from "node:zlib";
+import * as tar from "tar/raw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   closeHttpServer,
@@ -18,21 +21,19 @@ import {
   createArtifactTransferHttpCallback,
   handleArtifactTransferHttpRequest,
 } from "./artifact-transfer-http.js";
+import type { ArtifactTransferCapability } from "./artifact-transfer-service.js";
 import { createWorkerBootstrapArtifactTransferService } from "./worker-bootstrap-artifact-transfer-service.js";
 
 let root: string;
 let origin: string;
 let server: http.Server;
 let authorized: boolean;
-let now: number;
 let service: ReturnType<typeof createWorkerBootstrapArtifactTransferService>;
 let rateLimiter: AuthRateLimiter | undefined;
 
 beforeEach(async () => {
   root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-bootstrap-wire-"));
   authorized = true;
-  now = 1_000;
-  vi.spyOn(Date, "now").mockImplementation(() => now);
   service = createWorkerBootstrapArtifactTransferService();
   const callback = createArtifactTransferHttpCallback(service);
   server = http.createServer((req, res) => {
@@ -64,7 +65,7 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
-async function prepare(contents: string | Buffer = "source-runtime", owner?: AbortController) {
+async function prepare(contents: string | Buffer = "source-runtime") {
   const artifact = {
     tarballPath: path.join(root, "runtime.tgz"),
     tarballSha256: createHash("sha256").update(contents).digest("hex"),
@@ -73,24 +74,12 @@ async function prepare(contents: string | Buffer = "source-runtime", owner?: Abo
   await fs.writeFile(artifact.tarballPath, contents);
   const receipt = service.prepare({
     artifact,
-    signal: owner?.signal,
     isAuthorized: () => authorized,
   });
   return {
     artifact,
     url: `${origin}/__openclaw__/worker-bootstrap/artifacts/${artifact.tarballSha256}`,
     headers: { authorization: `Bearer ${receipt.token}` },
-    close: {
-      owner: () => {
-        authorized = false;
-      },
-      expiry: () => {
-        now = receipt.expiresAtMs;
-      },
-      revoke: () => service.revoke(receipt.token),
-      shutdown: () => service.closeAll(),
-      signal: () => owner?.abort(),
-    },
   };
 }
 
@@ -123,16 +112,114 @@ it("delivers an artifact only on its digest route with a header bearer", async (
   expect((await fetch(`${origin}/__openclaw__/worker-bootstrap-other`)).status).toBe(418);
 });
 
-it.each(["owner", "expiry", "signal", "shutdown"] as const)(
-  "rejects retained bearers after %s closure",
-  async (closure) => {
-    const owner = new AbortController();
-    const { url, headers, close } = await prepare("source-runtime", owner);
-    close[closure]();
-    await expectNotFound(await fetch(url, { headers }));
-    authorized = true;
-    now = 1_000;
-    expect((await fetch(url, { headers })).status).toBe(404);
+it.each(["gzip", "zstd"])(
+  "serves a pinned inventory and resumable %s file archive under the same grant",
+  async (compression) => {
+    const pack = new tar.Pack({ gzip: true, noMtime: true, portable: true });
+    const archive = buffer(pack);
+    pack.add(
+      new tar.WriteEntry(
+        { path: "package/retained.txt", size: 8, mode: 0o644, type: "File" },
+        Buffer.from("retained"),
+      ),
+    );
+    pack.add(
+      new tar.WriteEntry(
+        { path: "package/changed.txt", size: 7, mode: 0o644, type: "File" },
+        Buffer.from("changed"),
+      ),
+    );
+    pack.end();
+    const { url, headers } = await prepare(await archive);
+    const progress = vi.fn<NonNullable<ArtifactTransferCapability["onProgress"]>>();
+    const authorize = service.authorize.bind(service);
+    vi.spyOn(service, "authorize").mockImplementation((request) => {
+      const grant = authorize(request);
+      if (grant) {
+        grant.capability.onProgress = progress;
+      }
+      return grant;
+    });
+    const finish = service.finish.bind(service);
+    const receive = async (init: RequestInit) => {
+      const settled = Promise.withResolvers<void>();
+      vi.spyOn(service, "finish").mockImplementationOnce((authorization) => {
+        finish(authorization);
+        settled.resolve();
+      });
+      const response = await fetch(url, init);
+      const body = Buffer.from(await response.arrayBuffer());
+      await settled.promise;
+      return { response, body };
+    };
+    const manifestHeaders = { ...headers, "x-openclaw-artifact": "manifest" };
+    expect((await fetch(url, { headers: { "x-openclaw-artifact": "manifest" } })).status).toBe(404);
+    const { response, body: manifestBody } = await receive({ headers: manifestHeaders });
+    expect(progress).toHaveBeenLastCalledWith(manifestBody.length, {
+      representation: "manifest",
+      totalBytes: manifestBody.length,
+    });
+    expect(response.headers.get("x-openclaw-content-sha256")).toBe(
+      createHash("sha256").update(manifestBody).digest("hex"),
+    );
+    expect(JSON.parse(gunzipSync(manifestBody).toString("utf8"))).toEqual([
+      {
+        path: "package/retained.txt",
+        size: 8,
+        mode: process.platform === "win32" ? 0o700 : 0o644,
+        sha256: createHash("sha256").update("retained").digest("hex"),
+      },
+      {
+        path: "package/changed.txt",
+        size: 7,
+        mode: process.platform === "win32" ? 0o700 : 0o644,
+        sha256: createHash("sha256").update("changed").digest("hex"),
+      },
+    ]);
+    const request = {
+      method: "POST",
+      headers: {
+        ...headers,
+        "x-openclaw-artifact": "files",
+        "x-openclaw-artifact-compression": compression,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(Buffer.from([2]).toString("base64")),
+    };
+    const { response: selected, body: selectedBody } = await receive(request);
+    expect(progress).toHaveBeenLastCalledWith(selectedBody.length, {
+      representation: "files",
+      totalBytes: selectedBody.length,
+    });
+    expect(selected.status).toBe(200);
+    if (compression === "zstd") {
+      expect(zstdDecompressSync(selectedBody).subarray(0, 19).toString()).toBe(
+        "package/changed.txt",
+      );
+    }
+    const entries: Array<{ path: string; data: string }> = [];
+    await tar.list({
+      input: selectedBody,
+      async onEntry(entry) {
+        entries.push({ path: entry.path, data: (await buffer(entry.body)).toString("utf8") });
+      },
+    });
+    expect(entries).toEqual([{ path: "package/changed.txt", data: "changed" }]);
+    const { response: resumed, body: resumedBody } = await receive({
+      ...request,
+      headers: { ...request.headers, range: "bytes=7-" },
+    });
+    expect(resumed.status).toBe(206);
+    expect(resumed.headers.get("content-range")).toBe(
+      `bytes 7-${selectedBody.length - 1}/${selectedBody.length}`,
+    );
+    expect(resumedBody).toEqual(selectedBody.subarray(7));
+    expect(progress).toHaveBeenLastCalledWith(selectedBody.length, {
+      representation: "files",
+      totalBytes: selectedBody.length,
+    });
+    authorized = false;
+    await expectNotFound(await fetch(url, request));
   },
 );
 
@@ -174,19 +261,6 @@ it.each(["missing", "symlink", "size"] as const)(
       }
     }
     await expectNotFound(await fetch(url, { headers }));
-  },
-);
-
-it.each(["owner", "expiry", "signal", "revoke", "shutdown"] as const)(
-  "terminates an active stream on %s and disallows a concurrent download",
-  async (closure) => {
-    const owner = new AbortController();
-    const { close, url, headers } = await prepare(Buffer.alloc(8 * 1024 * 1024), owner);
-    const response = await fetch(url, { headers });
-    expect(response.status).toBe(200);
-    expect((await fetch(url, { headers })).status).toBe(503);
-    close[closure]();
-    await expect(response.arrayBuffer()).rejects.toThrow();
   },
 );
 

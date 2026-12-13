@@ -1,7 +1,6 @@
-import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 /** Captured mailbox batch cleanup and summary bookkeeping. */
+import type { ChatAbortDiagnosticReason } from "../agents/run-termination.js";
 import type { FollowupRun } from "../auto-reply/reply/queue/types.js";
-import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { defaultRuntime } from "../runtime.js";
 import { isCurrentSessionControllerTurnInput } from "./session-controller.context.js";
 import type {
@@ -10,50 +9,25 @@ import type {
 } from "./session-controller.contracts.js";
 import {
   abortSessionControllerInput,
-  completeSessionControllerSourceLifecycle,
+  markSessionControllerInputRetiring,
   retireSessionControllerInput,
 } from "./session-controller.mailbox-source.js";
-import { runWithSessionControllerCleanup } from "./session-controller.owner-context.js";
-import { sessionControllers } from "./session-controller.state.js";
-
-let followedRestartDrainSignal: AbortSignal | undefined;
 
 /** Snapshots aggregate summary sources shared by selection and captured cleanup. */
 export function captureSessionControllerMailboxSummarySources(
   mailbox: SessionControllerMailbox,
 ): FollowupRun[] {
-  return [...mailbox.summaryElisions.flatMap((part) => part.sources), ...mailbox.summarySources];
+  return [...mailbox.summarySources];
 }
 
 /** Removes only authorized captured sources; reentrant successors keep their summaries. */
-function detachSummarySources(
-  mailbox: SessionControllerMailbox,
+export function detachSessionControllerSummarySources(
+  mailbox: Pick<SessionControllerMailbox, "summarySources" | "droppedCount">,
   selectedSource: (source: FollowupRun) => boolean,
 ): number {
-  let removed = 0;
-  for (let index = mailbox.summarySources.length - 1; index >= 0; index--) {
-    if (selectedSource(mailbox.summarySources[index]!)) {
-      mailbox.summarySources.splice(index, 1);
-      mailbox.summaryLines.splice(index, 1);
-      removed++;
-    }
-  }
-  for (const entry of mailbox.summaryElisions) {
-    for (let index = entry.sources.length - 1; index >= 0; index--) {
-      if (selectedSource(entry.sources[index]!)) {
-        entry.sources.splice(index, 1);
-        entry.summaryLines.splice(index, 1);
-        removed++;
-      }
-    }
-    for (const [original, compact] of entry.sourceRefs) {
-      if (selectedSource(compact)) {
-        entry.sourceRefs.delete(original);
-      }
-    }
-    entry.count = entry.sources.length;
-  }
-  mailbox.summaryElisions = mailbox.summaryElisions.filter((entry) => entry.count > 0);
+  const kept = mailbox.summarySources.filter((source) => !selectedSource(source));
+  const removed = mailbox.summarySources.length - kept.length;
+  mailbox.summarySources = kept;
   mailbox.droppedCount = Math.max(0, mailbox.droppedCount - removed);
   return removed;
 }
@@ -65,10 +39,11 @@ function detachSummarySources(
 export function clearSessionControllerMailbox(
   mailbox: SessionControllerMailbox,
   settleSource: (source: FollowupRun) => void,
+  cause: ChatAbortDiagnosticReason,
   capturedInputs?: readonly SessionControllerInput[],
   assertCurrent: () => void = () => {},
-  reason: unknown = new Error("Session mailbox cleared"),
 ): number {
+  const reason = Object.assign(new Error("Session mailbox cleared"), { abortCause: cause });
   const inputs = capturedInputs
     ? capturedInputs.filter(
         (input) =>
@@ -125,19 +100,23 @@ export function clearSessionControllerMailbox(
     for (const input of inputs) {
       assertCurrent();
       // Detach only this authorized input. A callback can revoke the rest of the capture.
-      removedSummaries += detachSummarySources(
+      removedSummaries += detachSessionControllerSummarySources(
         mailbox,
         (source) => source.controllerInput === input,
       );
       for (const [key, record] of mailbox.recentSources) {
-        if (record.input === input && !input.custody.adopted && input.phase !== "consumed") {
+        if (
+          record.inputInstance === input.instance &&
+          !input.custody.adopted &&
+          input.phase !== "consumed"
+        ) {
           mailbox.recentSources.delete(key);
         }
       }
       if (mailbox.priority === input) {
         mailbox.priority = undefined;
       }
-      input.retirementRequested = true;
+      markSessionControllerInputRetiring(input);
       try {
         if (!input.withdrawalHolds) {
           abortSessionControllerInput(input, reason, assertCurrent);
@@ -158,7 +137,10 @@ export function clearSessionControllerMailbox(
         continue;
       }
       assertCurrent();
-      removedSummaries += detachSummarySources(mailbox, (candidate) => candidate === source);
+      removedSummaries += detachSessionControllerSummarySources(
+        mailbox,
+        (candidate) => candidate === source,
+      );
       settle(source, capturedInput);
     }
     if (nextAbort && mailbox.abortController === nextAbort) {
@@ -188,49 +170,4 @@ export function clearSessionControllerMailbox(
     mailbox.wake();
   }
   return cleared;
-}
-
-/** Waiting inputs retire on restart; active producers remain with the shutdown drain owner. */
-export function bindSessionControllerMailboxRestartDrain(): void {
-  const signal = getGatewayRestartDrainSignal();
-  if (followedRestartDrainSignal === signal) {
-    return;
-  }
-  followedRestartDrainSignal = signal;
-  signal.addEventListener(
-    "abort",
-    () => {
-      // Capture owners before cleanup can mutate the registry or publish a successor.
-      const mailboxes = [...sessionControllers.values()].flatMap((owner) =>
-        owner.mailbox ? [owner.mailbox] : [],
-      );
-      // Restart may originate inside a turn; selection must not depend on its context.
-      runWithSessionControllerCleanup(() => {
-        for (const mailbox of mailboxes) {
-          const waiting = mailbox.entries.filter(
-            (input) => (!input.claim || input.claim.released) && input.phase !== "injecting",
-          );
-          clearSessionControllerMailbox(
-            mailbox,
-            completeRestartClearedSource,
-            waiting,
-            undefined,
-            createAgentRunRestartAbortError(),
-          );
-        }
-      });
-    },
-    { once: true },
-  );
-}
-
-// Use the existing source custody without submitting missing followup work.
-function completeRestartClearedSource(source: FollowupRun): void {
-  const input = source.controllerInput;
-  if (input) {
-    completeSessionControllerSourceLifecycle(
-      source,
-      source.controllerClaim?.custody ?? input.custody,
-    );
-  }
 }

@@ -44,8 +44,10 @@ function frames(f: Pick<Fixture, "socket">) {
   return f.socket.send.mock.calls.map(([data]) => JSON.parse(data.toString()));
 }
 function lastSnapshot(f: Fixture) {
-  return frames(f).findLast((frame) => frame.event === "controlUi.sessionPullRequests.changed")
-    ?.payload.sessions[sessionKey];
+  return frames(f).findLast(
+    (frame) =>
+      frame.event === "controlUi.sessionPullRequests.changed" && frame.payload.sessions[sessionKey],
+  )?.payload.sessions[sessionKey];
 }
 
 async function identifyOwner(f: Fixture) {
@@ -320,6 +322,9 @@ it("admits only the prepared own binding and clears withdrawn private/profile ac
     expect(lastSnapshot(f)?.pullRequests).toMatchObject([
       { number: 7, state: "closed", branch: "original" },
     ]);
+    await f.subscriptions.pollNow();
+    // Retire the owned watcher before measuring the denied foreign subscription alone.
+    await f.subscribe([]);
     await f.subscriptions.pollNow();
     // Own-PR authorization is refreshed by the bounded load, never watcher rechecks.
     const reads = io.command.mock.calls.length;

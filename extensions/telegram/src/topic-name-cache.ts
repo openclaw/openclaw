@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
+import { normalizeAccountId } from "openclaw/plugin-sdk/account-core";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import type { ConversationLabelRefinementState } from "openclaw/plugin-sdk/reply-dispatch-runtime";
+import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
+import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import { getTelegramRuntime } from "./runtime.js";
 
 const TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES = 2_048;
@@ -11,11 +16,13 @@ const DEFAULT_TOPIC_NAME_CACHE_SCOPE = "default";
 
 type TopicEntry = {
   name: string;
+  isNameImplicit?: boolean;
+  nameRevision?: number;
+  refinement?: ConversationLabelRefinementState;
   creatorUserId?: number;
   iconColor?: number;
   iconCustomEmojiId?: string;
   closed?: boolean;
-  refinement?: ConversationLabelRefinementState;
   updatedAt: number;
 };
 
@@ -38,6 +45,20 @@ function cacheKey(chatId: number | string, threadId: number | string): string {
 
 export function resolveTelegramDirectTopicNameCacheScope(scope: string, accountId: string): string {
   return scope + "\u0000telegram-account:" + accountId;
+}
+
+export function resolveTelegramTopicNameCacheScope(params: {
+  cfg: OpenClawConfig;
+  accountId?: string | null;
+  direct: boolean;
+}): string {
+  const accountId = normalizeAccountId(
+    params.accountId ?? resolveDefaultTelegramAccountId(params.cfg),
+  );
+  const scope = resolveStorePath(params.cfg.session?.store, {
+    agentId: resolveTelegramAccountOwnerAgentId({ cfg: params.cfg, accountId }),
+  });
+  return params.direct ? resolveTelegramDirectTopicNameCacheScope(scope, accountId) : scope;
 }
 
 function resolveTopicNameCacheNamespace(scope: string): string {
@@ -138,18 +159,24 @@ export async function updateTopicName(
   const iconCustomEmojiId = patch.iconCustomEmojiId ?? existing?.iconCustomEmojiId;
   const closed = patch.closed ?? existing?.closed;
   const creatorUserId = patch.creatorUserId ?? existing?.creatorUserId;
+  const refinement =
+    patch.refinement ?? (patch.name !== undefined ? undefined : existing?.refinement);
+  const isNameImplicit =
+    patch.name !== undefined
+      ? patch.isNameImplicit
+      : (patch.isNameImplicit ?? existing?.isNameImplicit);
+  const nameRevision =
+    patch.name !== undefined ? (existing?.nameRevision ?? 0) + 1 : existing?.nameRevision;
   const merged: TopicEntry = {
     name: patch.name ?? existing?.name ?? "",
     updatedAt: nextUpdatedAt(scope),
+    ...(nameRevision !== undefined ? { nameRevision } : {}),
+    ...(refinement !== undefined ? { refinement } : {}),
+    ...(isNameImplicit ? { isNameImplicit } : {}),
     ...(iconColor !== undefined ? { iconColor } : {}),
     ...(iconCustomEmojiId !== undefined ? { iconCustomEmojiId } : {}),
     ...(closed !== undefined ? { closed } : {}),
     ...(creatorUserId !== undefined ? { creatorUserId } : {}),
-    ...(patch.refinement
-      ? { refinement: patch.refinement }
-      : existing?.refinement && (!patch.name || patch.name === existing.name)
-        ? { refinement: existing.refinement }
-        : {}),
   };
   if (!merged.name) {
     return;
@@ -162,14 +189,30 @@ export async function updateTopicName(
   }
 }
 
-export async function getTopicLabelRefinement(
+export async function getTopicLabelMetadata(
   chatId: number | string,
   threadId: number | string,
-  scope: string,
-): Promise<ConversationLabelRefinementState | undefined> {
+  scope?: string,
+): Promise<
+  | {
+      name: string;
+      nameRevision: number;
+      isNameImplicit?: boolean;
+      refinement?: ConversationLabelRefinementState;
+    }
+  | undefined
+> {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
-  return state.store.get(cacheKey(chatId, threadId))?.refinement;
+  const entry = state.store.get(cacheKey(chatId, threadId));
+  return entry
+    ? {
+        name: entry.name,
+        nameRevision: entry.nameRevision ?? 0,
+        isNameImplicit: entry.isNameImplicit,
+        ...(entry.refinement ? { refinement: entry.refinement } : {}),
+      }
+    : undefined;
 }
 
 export async function getTopicName(
@@ -191,7 +234,10 @@ export async function getTopicName(
 export async function recordTopicCreation(
   chatId: number | string,
   threadId: number | string,
-  creation: Pick<TopicEntry, "name" | "creatorUserId" | "iconColor" | "iconCustomEmojiId">,
+  creation: Pick<
+    TopicEntry,
+    "name" | "isNameImplicit" | "creatorUserId" | "iconColor" | "iconCustomEmojiId"
+  >,
   scope?: string,
 ): Promise<void> {
   const state = getTopicStoreState(scope);

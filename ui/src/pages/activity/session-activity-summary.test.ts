@@ -39,7 +39,9 @@ describe("Activity recap feedback", () => {
       retry,
     );
     flush();
-    expect(recap().querySelector(".skeleton")).not.toBeNull();
+    expect(recap().querySelector('.activity-feed__note [role="status"]')?.textContent).toBe(
+      "Updating recap…",
+    );
 
     const current = {
       ...session({ state: "stale", text: "Current recap", canEnsure: true }),
@@ -47,7 +49,7 @@ describe("Activity recap feedback", () => {
     };
     update(current);
     flush();
-    expect(recap().querySelector(".skeleton")).toBeNull();
+    expect(recap().querySelector('[role="status"]')).toBeNull();
     expect(recap().querySelector("p")?.textContent).toBe("Current recap");
     expect(recap().getAttribute("aria-busy")).toBe("false");
     recap().querySelector<HTMLButtonElement>("button")?.click();
@@ -67,7 +69,7 @@ describe("Activity recap feedback", () => {
       flush();
       const container = recap();
       expect(container.textContent).toContain("Fixed the search. Tests passed.");
-      expect(container.textContent).toContain("Couldn’t refresh recap");
+      expect(container.textContent).toContain("Couldn’t refresh the recap. Try again.");
       expect(container.textContent).not.toContain("Recap unavailable");
       const button = container.querySelector<HTMLButtonElement>(
         ".activity-feed__note .activity-feed__note-action",
@@ -89,12 +91,13 @@ describe("Activity recap feedback", () => {
     flush();
     const container = recap();
     expect(container.getAttribute("aria-busy")).toBe(String(busy));
-    expect(Boolean(container.querySelector(".skeleton"))).toBe(busy && !text);
-    expect(container.querySelector(".activity-feed__note")?.textContent ?? "").not.toContain(
-      "Updating recap",
+    expect(container.querySelector('.activity-feed__note [role="status"]')?.textContent).toBe(
+      busy && !text ? "Updating recap…" : undefined,
     );
     if (text) {
-      expect(container.querySelector("p")?.textContent).toBe(text);
+      const prose = container.querySelector("p");
+      expect(prose?.textContent).toBe(text);
+      expect(prose?.classList.contains("text-shimmer")).toBe(busy);
     }
     if (busy) {
       expect(container.querySelector('[role="status"]')?.textContent).toContain("Updating recap");

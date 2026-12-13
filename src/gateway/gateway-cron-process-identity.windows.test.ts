@@ -18,6 +18,8 @@ it.skipIf(process.platform !== "win32")(
     let jobId: string | undefined;
     let client: Awaited<ReturnType<typeof connectGatewayClient>> | undefined;
     const finished = createDeferred<Record<string, unknown>>();
+    const earlyFinishes = new Map<string, Record<string, unknown>>();
+    const agentId = "main";
     return runQaGatewayTestFixture(
       context,
       async ({ signal, verifyCleanup }) => {
@@ -25,6 +27,7 @@ it.skipIf(process.platform !== "win32")(
           name: `windows-cron-process-identity-${process.pid}`,
           signal,
           verifyCleanup,
+          config: { agents: { entries: { [agentId]: {} } } },
           env: {
             OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
             OPENCLAW_SKIP_CRON: undefined,
@@ -44,10 +47,14 @@ it.skipIf(process.platform !== "win32")(
             if (
               event.event === "cron" &&
               isRecord(event.payload) &&
-              event.payload.jobId === jobId &&
+              typeof event.payload.jobId === "string" &&
               event.payload.action === "finished"
             ) {
-              finished.resolve(event.payload);
+              if (event.payload.jobId === jobId) {
+                finished.resolve(event.payload);
+              } else if (!jobId) {
+                earlyFinishes.set(event.payload.jobId, event.payload);
+              }
             }
           },
         });
@@ -56,9 +63,10 @@ it.skipIf(process.platform !== "win32")(
           "cron.add",
           {
             name: "Windows process identity proof",
+            agentId,
             enabled: true,
             deleteAfterRun: false,
-            schedule: { kind: "at", at: new Date(Date.now() + 2_000).toISOString() },
+            schedule: { kind: "at", at: new Date().toISOString() },
             sessionTarget: "main",
             wakeMode: "next-heartbeat",
             // Exercise receipt ownership without waiting for a session to adopt a reminder.
@@ -70,23 +78,21 @@ it.skipIf(process.platform !== "win32")(
         signal.throwIfAborted();
 
         // History is recorded before receipt finalization; the finished event follows its commit.
-        const terminal = await withinTest(finished.promise, signal);
+        const terminal = earlyFinishes.get(jobId) ?? (await withinTest(finished.promise, signal));
 
         signal.throwIfAborted();
-        const receipt = (() => {
-          using database = new DatabaseSync(
-            path.join(instance.stateDir, "state", "openclaw.sqlite"),
-            { readOnly: true },
-          );
-          return database
-            .prepare(
-              `SELECT status, owner_pid AS ownerPid, owner_start_time AS ownerStartTime,
+        using database = new DatabaseSync(
+          path.join(instance.stateDir, "state", "openclaw.sqlite"),
+          { readOnly: true },
+        );
+        const receipt = database
+          .prepare(
+            `SELECT status, owner_pid AS ownerPid, owner_start_time AS ownerStartTime,
                     finished_at_ms AS finishedAtMs
                FROM cron_run_receipts WHERE job_id = ?
                ORDER BY started_at_ms DESC LIMIT 1`,
-            )
-            .get(job.id);
-        })();
+          )
+          .get(job.id);
 
         expect(terminal).toMatchObject({ status: "ok", completionStatus: "succeeded" });
         expect(receipt).toMatchObject({

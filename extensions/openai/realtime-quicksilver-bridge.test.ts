@@ -5,6 +5,7 @@ import {
   transcript as transcriptEvent,
   turn,
 } from "./realtime-quicksilver-events.test-support.js";
+import { OPENAI_QUICKSILVER_PROGRESS_INSTRUCTIONS } from "./realtime-quicksilver-instructions.js";
 
 const { captureWsEventAsyncMock } = vi.hoisted(() => ({
   captureWsEventAsyncMock: vi.fn().mockResolvedValue(undefined),
@@ -143,7 +144,7 @@ it("connects directly to /v1/live and completes the Frameless Bidi handshake", a
   expect(sentEvents(harness.socket)[0]).toEqual({
     type: "session.update",
     session: {
-      instructions: "Use delegation for real work.",
+      instructions: `Use delegation for real work.\n\n${OPENAI_QUICKSILVER_PROGRESS_INSTRUCTIONS}`,
       audio: { output: { voice: "marin" } },
       delegation: { type: "client" },
     },

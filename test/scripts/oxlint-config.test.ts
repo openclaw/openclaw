@@ -2,11 +2,8 @@ import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import JSON5 from "json5";
-import type { OxlintConfig } from "oxlint";
 import { describe, expect, it } from "vitest";
 import { resolveRepoToolBinPath } from "../../scripts/lib/local-check-runtime.mts";
-import { createChangedOxlintEnv } from "../../scripts/lib/oxlint-changed-scope.mts";
 import { copyOxlintConfigFixture, createScriptTestHarness } from "./test-helpers.js";
 
 const { createTempDir } = createScriptTestHarness();
@@ -29,21 +26,14 @@ function linkDependencies(root: string) {
   fs.symlinkSync(path.resolve("node_modules"), path.join(root, "node_modules"), "junction");
 }
 
-function git(root: string, args: string[]) {
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
-  expect(result.status, result.stdout + result.stderr).toBe(0);
-  return result.stdout.trim();
-}
-
-function makeFixture(name: string, config?: unknown, copyConfig = !config) {
+function makeFixture(name: string, config?: unknown) {
   const root = fs.realpathSync(createTempDir(`openclaw-oxlint-${name}-`));
   const write = (file: string, content: string) => writeFixture(root, file, content);
   const copy = (file: string) => write(file, fs.readFileSync(file, "utf8"));
   const json = (file: string, value: unknown) => write(file, JSON.stringify(value));
-  if (copyConfig) {
+  if (!config) {
     copyOxlintConfigFixture(root);
-  }
-  if (config) {
+  } else {
     fs.mkdirSync(path.join(root, ".git"));
     json(".oxlintrc.json", config);
   }
@@ -130,18 +120,6 @@ function writeSourceProjectFixture(root: string) {
   }
 }
 
-type OxlintTsconfig = {
-  compilerOptions?: {
-    allowJs?: boolean;
-  };
-  include?: string[];
-  exclude?: string[];
-};
-
-function readJson(filePath: string): unknown {
-  return JSON5.parse(fs.readFileSync(filePath, "utf8"));
-}
-
 function writeSessionCompatibilityFixture(root: string) {
   // Keep the real augmentation but avoid importing the whole session graph.
   const compatibility = "src/config/sessions/session-entry.test-compat.d.ts";
@@ -195,6 +173,11 @@ describe("oxlint config", () => {
         ["eslint(no-var)"],
         typescriptExtensions,
       ),
+      ...["src/long.ts", "src/long.test.ts"].map((file) => ({
+        file,
+        source: `export const values = [\n${"  0,\n".repeat(1100)}];\n`,
+        rules: [],
+      })),
       ...variants("evaluation", evaluation, ["eslint(no-eval)", "eslint(no-eval)"]),
       ...variants(
         "unused",
@@ -446,109 +429,55 @@ describe("oxlint config", () => {
     checked(typecheck, 0);
   });
 
-  it("has a discoverable scripts tsconfig for type-aware linting", () => {
-    const tsconfig = readJson("scripts/tsconfig.json") as OxlintTsconfig;
-
-    expect(tsconfig).toMatchObject({
-      compilerOptions: { allowJs: true },
-      include: expect.arrayContaining(["**/*.ts", "**/*.mts"]),
+  it("preserves scoped advisory limits, correctness diagnostics, and static evidence", () => {
+    const { root, write } = makeFixture("ci-limits", {
+      categories: { correctness: "off" },
+      env: { browser: true },
+      globals: { configuredGlobal: "readonly" },
+      rules: { "no-undef": "error", "no-var": "error" },
+      ignorePatterns: ["src/ignored.ts"],
+      overrides: [
+        { files: ["src/**/*.ts"], rules: { "max-statements": ["error", 1] } },
+        { files: ["src/disabled.ts"], rules: { "max-statements": "off" } },
+      ],
     });
-    expect(tsconfig.exclude ?? []).not.toContain("**/*.ts");
-    expect(tsconfig.exclude ?? []).not.toContain("**/*.mts");
-  });
-
-  it("keeps native cap scopes and correctness while warning on untouched local line debt", () => {
-    const config = readJson(".oxlintrc.json") as OxlintConfig;
-    const { root, write, json } = makeFixture(
-      "ci-limits",
-      {
-        ...config,
-        env: { browser: true },
-        globals: { configuredGlobal: "readonly" },
-        rules: { ...config.rules, "no-undef": "error" },
-        ignorePatterns: [...(config.ignorePatterns ?? []), "src/ignored-by-config.ts"],
-        overrides: [
-          ...(config.overrides ?? []),
-          {
-            files: ["src/disabled/**"],
-            rules: { "max-lines": "off" },
-          },
-        ],
-      },
-      true,
-    );
     linkDependencies(root);
-    const sources = {
-      "src/oversized.ts": 702,
-      "src/within-cap.test.ts": 902,
-      "extensions/copilot/src/event-bridge.ts": 902,
-      "src/generated/ignored.ts": 1402,
-      "src/ignored-by-config.ts": 1402,
-      "src/disabled/ignored.ts": 1402,
-    };
-    for (const [file, lines] of Object.entries(sources)) {
-      write(file, `export const values = [\n${"  0,\n".repeat(lines - 2)}];\n`);
+    const files = ["src/limited.ts", "src/disabled.ts", "src/ignored.ts", "other.ts"];
+    for (const file of files) {
+      write(file, "export function f() { window.console.log(configuredGlobal); return 1; }\n");
     }
     write("src/correctness.ts", "export var legacy = 1;\n");
-    write("src/globals.js", "window.console.log(configuredGlobal);\n");
-    const ownConfig = readJson(path.join(root, ".oxlintrc.json")) as OxlintConfig;
-    json("base.json", {});
-    type Scenario = [
-      severity: "error" | "warning",
-      github?: boolean,
-      correctness?: boolean,
-      evidence?: boolean,
-      changedPaths?: string[],
-      inherited?: boolean,
-    ];
-    const scenarios: Scenario[] = [
-      ["error"],
-      ["warning", true],
-      ["warning", true, true],
-      ["warning", true, true, true],
-      ["error", false, false, true, ["src/globals.js"], true],
-      ...[false, true].flatMap((evidence) =>
-        [false, true].map((correctness): Scenario => [
-          "warning",
-          false,
-          correctness,
-          evidence,
-          ["src/globals.js"],
-        ]),
-      ),
-      ...[
-        [],
-        ["src/oversized.ts"],
-        [".oxlintrc.json"],
-        ["src/.oxlintrc.json"],
-        ["package.json"],
-        ["pnpm-lock.yaml"],
-        ["pnpm-workspace.yaml"],
-        ["patches/oxlint.patch"],
-        ["scripts/run-oxlint.mts"],
-      ].map((changedPaths): Scenario => ["error", false, false, false, changedPaths]),
-    ];
-    for (const [index, scenario] of scenarios.entries()) {
-      const [severity, github, correctness, evidence, changedPaths, inherited] = scenario;
-      json(".oxlintrc.json", inherited ? { ...ownConfig, extends: ["./base.json"] } : ownConfig);
-      const summary = path.join(root, `summary-${index}.md`);
-      const result = runFocused(
-        root,
-        [...Object.keys(sources), "src/globals.js", ...(correctness ? ["src/correctness.ts"] : [])],
-        {
-          CI: "true",
-          GITHUB_ACTIONS: github ? "true" : "false",
-          GITHUB_STEP_SUMMARY: summary,
-          OPENCLAW_OXLINT_CHANGED_PATHS: changedPaths && JSON.stringify(changedPaths),
-          OPENCLAW_CI_STATIC_EVIDENCE: evidence ? "1" : "0",
-          OPENCLAW_CI_STATIC_EVIDENCE_ID: "limits:0",
-        },
-      );
-      const expectedStatus = severity === "warning" && !correctness ? 0 : 1;
-      const marker = "\n[ci-static:oxlint:leaf] ";
-      const [output, receipt] = checked(result, expectedStatus).split(marker);
+    for (const { github, correctness, evidence } of [
+      { github: false, correctness: false, evidence: true },
+      { github: true, correctness: false, evidence: false },
+      { github: true, correctness: false, evidence: true },
+      { github: true, correctness: true, evidence: true },
+    ]) {
+      const expectedStatus = !github || correctness ? 1 : 0;
+      const summary = path.join(root, "summary.md");
+      const result = runFocused(root, [...files, ...(correctness ? ["src/correctness.ts"] : [])], {
+        CI: "true",
+        GITHUB_ACTIONS: github ? "true" : "false",
+        GITHUB_STEP_SUMMARY: summary,
+        OPENCLAW_CI_STATIC_EVIDENCE: evidence ? "1" : "0",
+        OPENCLAW_CI_STATIC_EVIDENCE_ID: "limits:0",
+      });
+      const [output, receipt] = checked(result, expectedStatus).split("\n[ci-static:oxlint:leaf] ");
       assert.ok(output !== undefined, "Missing lint diagnostic output");
       const report = parseReport(output);
+      expect(report.diagnostics).toHaveLength(correctness ? 2 : 1);
+      expect(byFile(report, "src/limited.ts")).toMatchObject([
+        { code: "eslint(max-statements)", severity: github ? "warning" : "error" },
+      ]);
+      if (correctness) {
+        expect(byFile(report, "src/correctness.ts")).toMatchObject([
+          { code: "eslint(no-var)", severity: "error" },
+        ]);
+      }
+      if (github) {
+        expect(result.stderr).toContain("::warning file=src/limited.ts,");
+        expect(fs.readFileSync(summary, "utf8")).toContain("Oxlint eslint(max-statements)");
+      }
       if (evidence) {
         assert.ok(receipt !== undefined, "Missing lint evidence receipt");
         expect(JSON.parse(receipt)).toMatchObject({
@@ -559,170 +488,10 @@ describe("oxlint config", () => {
           stdout: output,
           stderr: "",
         });
-        expect(fs.readdirSync(root).filter((file) => file.startsWith(".oxlint-limits-"))).toEqual(
-          [],
-        );
       } else {
         expect(receipt).toBeUndefined();
       }
-      expect(report.diagnostics).toHaveLength(correctness ? 2 : 1);
-      expect(
-        report.diagnostics.find((diagnostic) => diagnostic.code === "eslint(max-lines)"),
-      ).toMatchObject({
-        severity,
-        help: "Maximum allowed is 700.",
-      });
-      if (github) {
-        expect(result.stderr).toContain("::warning file=src/oversized.ts,");
-        expect(fs.readFileSync(summary, "utf8")).toContain("Maximum allowed is 700.");
-      }
-      if (correctness) {
-        expect(
-          report.diagnostics.find((diagnostic) => diagnostic.code === "eslint(no-var)")?.severity,
-        ).toBe("error");
-      }
     }
-  });
-
-  it("matches changed paths literally and keeps inherited config limits strict", () => {
-    const config = { categories: { correctness: "off" }, rules: { "max-lines": ["error", 2] } };
-    const { root, write, json } = makeFixture("changed-paths", config);
-    linkDependencies(root);
-    const sources = [
-      "!root.ts",
-      "src/!root.ts",
-      "src/special[ab]{x,y}!file.ts",
-      "src/specialax!file.ts",
-      "src/wild-star.ts",
-      "src/wild-question.ts",
-    ];
-    for (const file of sources) {
-      write(file, "export const values = [\n  0,\n  1,\n];\n");
-    }
-    const changedPaths = [
-      "!root.ts",
-      "src/special[ab]{x,y}!file.ts",
-      "src/wild*.ts",
-      "src/wild-questio?.ts",
-    ];
-    for (const inherited of [false, true]) {
-      if (inherited) {
-        json("base.json", config);
-        json(".oxlintrc.json", { extends: ["./base.json"] });
-      }
-      const result = runFocused(root, sources, {
-        GITHUB_ACTIONS: "false",
-        OPENCLAW_OXLINT_CHANGED_PATHS: JSON.stringify(changedPaths),
-      });
-      const report = parseReport(checked(result, 1));
-      expect(report.diagnostics).toHaveLength(sources.length);
-      for (const file of sources) {
-        expect(byFile(report, file)[0], file).toMatchObject({
-          code: "eslint(max-lines)",
-          severity: inherited || changedPaths.includes(file) ? "error" : "warning",
-        });
-      }
-    }
-  });
-
-  it("keeps untouched limits advisory for release-version-only manifest changes", () => {
-    const config = { categories: { correctness: "off" }, rules: { "max-lines": ["error", 2] } };
-    const { root, write, json } = makeFixture("release-version-scope", config);
-    linkDependencies(root);
-    write("src/changed.ts", "export const changed = [\n  0,\n  1,\n];\n");
-    write("src/untouched.ts", "export const untouched = [\n  0,\n  1,\n];\n");
-    json("package.json", { name: "fixture", version: "2026.10.10-beta.3" });
-    git(root, ["init", "--quiet"]);
-    git(root, ["add", "."]);
-    git(root, [
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.com",
-      "commit",
-      "--quiet",
-      "-m",
-      "base",
-    ]);
-    const base = git(root, ["rev-parse", "HEAD"]);
-    json("package.json", { name: "fixture", version: "2026.10.10-beta.4" });
-
-    const result = runFocused(root, ["src/changed.ts", "src/untouched.ts"], {
-      GITHUB_ACTIONS: "false",
-      OPENCLAW_OXLINT_CHANGED_PATHS: JSON.stringify(["package.json", "src/changed.ts"]),
-      OPENCLAW_OXLINT_CHANGED_BASE: base,
-    });
-    const report = parseReport(checked(result, 1));
-    expect(byFile(report, "src/changed.ts")[0]?.severity).toBe("error");
-    expect(byFile(report, "src/untouched.ts")[0]?.severity).toBe("warning");
-  });
-
-  it("trusts changed lint policy files only when they match authoritative main", () => {
-    const config = { categories: { correctness: "off" }, rules: { "max-lines": ["error", 2] } };
-    const { root, write, json } = makeFixture("trusted-release-policy", config);
-    linkDependencies(root);
-    write("src/changed.ts", "export const changed = [\n  0,\n  1,\n];\n");
-    write("src/untouched.ts", "export const untouched = [\n  0,\n  1,\n];\n");
-    write("scripts/lib/oxlint-changed-scope.mts", 'export const policy = "base";\n');
-    json("package.json", { name: "fixture", version: "2026.10.10-beta.3" });
-    git(root, ["init", "--quiet"]);
-    git(root, ["add", "."]);
-    git(root, [
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.com",
-      "commit",
-      "--quiet",
-      "-m",
-      "base",
-    ]);
-    const base = git(root, ["rev-parse", "HEAD"]);
-    write("scripts/lib/oxlint-changed-scope.mts", 'export const policy = "trusted";\n');
-    git(root, ["add", "scripts/lib/oxlint-changed-scope.mts"]);
-    git(root, [
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.com",
-      "commit",
-      "--quiet",
-      "-m",
-      "trusted policy",
-    ]);
-    const trustedPolicyRef = git(root, ["rev-parse", "HEAD"]);
-    json("package.json", { name: "fixture", version: "2026.10.10-beta.4" });
-
-    const changedPaths = ["package.json", "scripts/lib/oxlint-changed-scope.mts", "src/changed.ts"];
-    const trustedEnv = createChangedOxlintEnv(
-      changedPaths,
-      {
-        CHECKOUT_BASE_SHA: base,
-        GITHUB_ACTIONS: "false",
-        OPENCLAW_OXLINT_TRUSTED_POLICY_REF: trustedPolicyRef,
-      },
-      { cwd: root },
-    );
-    expect(trustedEnv.OPENCLAW_OXLINT_CHANGED_BASE).toBe(base);
-    expect(trustedEnv.OPENCLAW_OXLINT_CHANGED_PATHS).toBe(JSON.stringify(changedPaths));
-    const trusted = runFocused(root, ["src/changed.ts", "src/untouched.ts"], {
-      GITHUB_ACTIONS: "false",
-      ...trustedEnv,
-    });
-    const trustedReport = parseReport(checked(trusted, 1));
-    expect(byFile(trustedReport, "src/changed.ts")[0]?.severity).toBe("error");
-    expect(byFile(trustedReport, "src/untouched.ts")[0]?.severity).toBe("warning");
-
-    write("scripts/lib/oxlint-changed-scope.mts", 'export const policy = "untrusted";\n');
-    const untrusted = runFocused(root, ["src/changed.ts", "src/untouched.ts"], {
-      GITHUB_ACTIONS: "false",
-      OPENCLAW_OXLINT_CHANGED_PATHS: JSON.stringify(changedPaths),
-      OPENCLAW_OXLINT_CHANGED_BASE: base,
-      OPENCLAW_OXLINT_TRUSTED_POLICY_REF: trustedPolicyRef,
-    });
-    const untrustedReport = parseReport(checked(untrusted, 1));
-    expect(byFile(untrustedReport, "src/changed.ts")[0]?.severity).toBe("error");
-    expect(byFile(untrustedReport, "src/untouched.ts")[0]?.severity).toBe("error");
   });
 
   it("preserves native config validation locally and in Actions", () => {
@@ -733,24 +502,19 @@ describe("oxlint config", () => {
       ...["not-a-severity", 3, null].map((severity) =>
         JSON.stringify({
           categories: { correctness: "off" },
-          rules: { "max-lines": [severity, { max: 1 }] },
+          rules: { "max-statements": [severity, 1] },
         }),
       ),
-      '{categories: {correctness: "off"}, rules: {"max-lines": ["error", {max: 1}]}}',
+      '{categories: {correctness: "off"}, rules: {"max-statements": ["error", 1]}}',
     ];
     for (const config of invalidConfigs) {
       write(".oxlintrc.json", config);
-      for (const { github, changedPaths } of [
-        { github: false, changedPaths: undefined },
-        { github: true, changedPaths: undefined },
-        { github: false, changedPaths: ["src/changed.ts"] },
-      ]) {
+      for (const github of [false, true]) {
         const result = runTool(root, [oxlintRunner, "--openclaw-focused-config", "fixture.ts"], {
           env: {
             ...process.env,
             CI: github ? "true" : "false",
             GITHUB_ACTIONS: github ? "true" : "false",
-            OPENCLAW_OXLINT_CHANGED_PATHS: changedPaths && JSON.stringify(changedPaths),
             OPENCLAW_CI_STATIC_EVIDENCE: "1",
             OPENCLAW_CI_STATIC_EVIDENCE_ID: "invalid:0",
           },

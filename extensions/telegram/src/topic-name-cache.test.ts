@@ -8,6 +8,7 @@ import {
 } from "./runtime.test-support.js";
 import {
   getTopicCreatorUserId,
+  getTopicLabelMetadata,
   getTopicName,
   resolveTelegramDirectTopicNameCacheScope,
   updateTopicName,
@@ -31,6 +32,41 @@ describe("topic-name-cache", () => {
     clearTelegramRuntimeForTest();
     resetPluginStateStoreForTests();
     await state.cleanup();
+  });
+
+  it("keeps implicit-name provenance until a name edit, including an identical one", async () => {
+    await updateTopicName(123, 42, { name: "New Chat", isNameImplicit: true });
+    expect(await getTopicLabelMetadata(123, 42)).toMatchObject({
+      name: "New Chat",
+      nameRevision: 1,
+      isNameImplicit: true,
+    });
+    await updateTopicName(123, 42, { closed: true });
+    expect(await getTopicLabelMetadata(123, 42)).toMatchObject({
+      nameRevision: 1,
+      isNameImplicit: true,
+    });
+    await updateTopicName(123, 42, { name: "New Chat" });
+    expect(await getTopicLabelMetadata(123, 42)).toEqual({
+      name: "New Chat",
+      nameRevision: 2,
+      isNameImplicit: undefined,
+    });
+  });
+
+  it("drops approved excerpts when an observed manual name replaces the generated name", async () => {
+    await updateTopicName(123, 42, {
+      name: "Generated",
+      refinement: {
+        sessionId: "s1",
+        generatedName: "Generated",
+        generatedNameRevision: 1,
+        remainingMessages: 5,
+        approvedTasks: ["Approved task"],
+      },
+    });
+    await updateTopicName(123, 42, { name: "Generated" });
+    expect((await getTopicLabelMetadata(123, 42))?.refinement).toBeUndefined();
   });
 
   it("preserves a renamed topic through status-only events without inventing unnamed topics", async () => {

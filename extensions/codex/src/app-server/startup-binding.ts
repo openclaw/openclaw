@@ -1,10 +1,11 @@
-import type { Dirent } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
   embeddedAgentLog,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import {
   isPathStrictlyInside,
   readFileWindowFully,
@@ -14,6 +15,7 @@ import { floorPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { resolveCodexAppServerHomeDir } from "./auth-bridge.js";
 import { resolveProjectionPromptBudgetTokens } from "./context-engine-projection.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
+import { canResumeCodexRollout } from "./rollout-file-version.js";
 import {
   assertCodexBindingMayBeReplaced,
   type CodexBindingAuthority,
@@ -27,39 +29,11 @@ import {
 const CODEX_APP_SERVER_NATIVE_THREAD_FALLBACK_MAX_TOKENS = 300_000;
 const CODEX_APP_SERVER_NATIVE_THREAD_DEFAULT_RESERVE_TOKENS = 20_000;
 const CODEX_APP_SERVER_ROLLOUT_TAIL_READ_BYTES = 64 * 1024;
-const CODEX_APP_SERVER_BYTE_UNITS: Record<string, number> = {
-  b: 1,
-  k: 1024,
-  m: 1024 ** 2,
-  g: 1024 ** 3,
-  t: 1024 ** 4,
-};
+const MAX_CACHED_ROLLOUT_TOKEN_SNAPSHOTS = 256;
 type CodexAppServerRolloutFile = {
   path: string;
-  bytes: number;
   handle?: Awaited<ReturnType<typeof fs.open>>;
 };
-
-function parseCodexAppServerByteLimit(value: unknown): number | undefined {
-  if (typeof value !== "string") {
-    return floorPositiveFiniteNumber(value);
-  }
-  const match = value.trim().match(/^(\d+(?:\.\d+)?)\s*([a-z]+)?$/i);
-  if (!match) {
-    return undefined;
-  }
-  const amount = Number(match[1]);
-  if (!Number.isFinite(amount) || amount <= 0) {
-    return undefined;
-  }
-  const unit = (match[2] ?? "b").toLowerCase();
-  const unitPrefix = /^[kmgt](?:i?b)?$/.test(unit) ? unit.charAt(0) : unit;
-  const multiplier = CODEX_APP_SERVER_BYTE_UNITS[unitPrefix];
-  if (multiplier === undefined) {
-    return undefined;
-  }
-  return Math.max(1, Math.round(amount * multiplier));
-}
 
 async function listCodexAppServerRolloutFilesForThread(
   agentDir: string,
@@ -98,7 +72,7 @@ async function listCodexAppServerRolloutFilesForThread(
         symlinks: "reject",
       });
       const opened = await safeRoot.open(path.relative(rolloutRoot, rolloutPath));
-      return [{ path: opened.realPath, bytes: opened.stat.size, handle: opened.handle }];
+      return [{ path: opened.realPath, handle: opened.handle }];
     } catch {
       // Older Codex servers and moved rollouts still need root-scoped discovery.
     }
@@ -126,11 +100,7 @@ async function listCodexAppServerRolloutFilesForThread(
         if (!entry.isFile() || !entry.name.endsWith(".jsonl") || !entry.name.includes(threadId)) {
           continue;
         }
-        try {
-          files.push({ path: file, bytes: (await fs.stat(file)).size });
-        } catch {
-          // Ignore rollout files that disappeared while the guard was scanning.
-        }
+        files.push({ path: file });
       }
     }
   }
@@ -144,6 +114,11 @@ type CodexAppServerRolloutTokenSnapshot = {
   windowSupersededByNewerTurn?: boolean;
 };
 
+const rolloutTokenSnapshots = new Map<
+  string,
+  { stat: Stats; snapshot: CodexAppServerRolloutTokenSnapshot | undefined }
+>();
+
 async function readCodexAppServerRolloutTokenSnapshot(
   file: string,
   openedHandle?: Awaited<ReturnType<typeof fs.open>>,
@@ -156,10 +131,22 @@ async function readCodexAppServerRolloutTokenSnapshot(
   }
   let snapshot: CodexAppServerRolloutTokenSnapshot | undefined;
   try {
-    let position = (await handle.stat()).size;
+    const stat = await handle.stat();
+    let previous = rolloutTokenSnapshots.get(file);
+    if (previous && !canResumeCodexRollout(previous.stat, stat)) {
+      rolloutTokenSnapshots.delete(file);
+      previous = undefined;
+    }
+    const start = previous?.stat.size ?? 0;
+    if (start === stat.size) {
+      return previous?.snapshot;
+    }
+    let position = stat.size;
+    let terminated = false;
     const partialLineFragments: Buffer[] = [];
-    const applySnapshotLine = (line: string): boolean => {
-      const lineSnapshot = readCodexAppServerRolloutTokenSnapshotLine(line);
+    const applySnapshot = (
+      lineSnapshot: CodexAppServerRolloutTokenSnapshot | undefined,
+    ): boolean => {
       if (lineSnapshot === undefined) {
         return false;
       }
@@ -175,13 +162,16 @@ async function readCodexAppServerRolloutTokenSnapshot(
 
     // Codex appends token snapshots to its rollout. Walk backward so a growing
     // thread does not reparse its entire conversation before every new turn.
-    while (position > 0) {
-      const bytesToRead = Math.min(position, CODEX_APP_SERVER_ROLLOUT_TAIL_READ_BYTES);
+    readTail: while (position > start) {
+      const bytesToRead = Math.min(position - start, CODEX_APP_SERVER_ROLLOUT_TAIL_READ_BYTES);
       const nextPosition = position - bytesToRead;
       const chunk = Buffer.allocUnsafe(bytesToRead);
       const bytesRead = await readFileWindowFully(handle, chunk, nextPosition);
       if (bytesRead < bytesToRead) {
         return snapshot;
+      }
+      if (position === stat.size) {
+        terminated = chunk[bytesRead - 1] === 0x0a;
       }
       let lineEnd = bytesRead;
       // Negative Buffer offsets wrap from the end, so stop when byte zero is consumed.
@@ -193,11 +183,11 @@ async function readCodexAppServerRolloutTokenSnapshot(
         const lineFragment = chunk.subarray(index + 1, lineEnd);
         const line =
           partialLineFragments.length === 0
-            ? lineFragment.toString("utf8")
-            : Buffer.concat([lineFragment, ...partialLineFragments.toReversed()]).toString("utf8");
+            ? lineFragment
+            : Buffer.concat([lineFragment, ...partialLineFragments.toReversed()]);
         partialLineFragments.length = 0;
-        if (applySnapshotLine(line)) {
-          return snapshot;
+        if (applySnapshot(readCodexAppServerRolloutTokenSnapshotLine(line))) {
+          break readTail;
         }
         lineEnd = index;
       }
@@ -207,7 +197,18 @@ async function readCodexAppServerRolloutTokenSnapshot(
       position = nextPosition;
     }
     if (partialLineFragments.length > 0) {
-      applySnapshotLine(Buffer.concat(partialLineFragments.toReversed()).toString("utf8"));
+      applySnapshot(
+        readCodexAppServerRolloutTokenSnapshotLine(
+          Buffer.concat(partialLineFragments.toReversed()),
+        ),
+      );
+    }
+    applySnapshot(previous?.snapshot);
+    // Preserve reads of a valid unterminated line, but revisit it on the next append.
+    if (terminated && rolloutTokenSnapshots.get(file) === previous) {
+      rolloutTokenSnapshots.delete(file);
+      rolloutTokenSnapshots.set(file, { stat, snapshot });
+      pruneMapToMaxSize(rolloutTokenSnapshots, MAX_CACHED_ROLLOUT_TOKEN_SNAPSHOTS);
     }
   } finally {
     await handle.close();
@@ -216,13 +217,21 @@ async function readCodexAppServerRolloutTokenSnapshot(
 }
 
 function readCodexAppServerRolloutTokenSnapshotLine(
-  line: string,
+  line: Buffer,
 ): CodexAppServerRolloutTokenSnapshot | undefined {
-  if (!line.trim()) {
+  // Escaping any tag character uses U+005F or a lowercase ASCII letter. A
+  // control escape (such as U+001B in command output) alone cannot hide a tag.
+  if (
+    !line.includes('"token_count"') &&
+    !line.includes('"turn_context"') &&
+    !line.includes("\\u005") &&
+    !line.includes("\\u006") &&
+    !line.includes("\\u007")
+  ) {
     return undefined;
   }
   try {
-    const parsed = JSON.parse(line) as JsonValue;
+    const parsed = JSON.parse(line.toString("utf8")) as JsonValue;
     if (isJsonObject(parsed) && parsed.type === "turn_context") {
       return { windowSupersededByNewerTurn: true };
     }
@@ -316,36 +325,8 @@ export async function rotateOversizedCodexAppServerStartupBinding(params: {
     params.codexHome,
     binding.rolloutPath,
   );
-  const compaction = params.config?.agents?.defaults?.compaction;
-  const maxBytes = parseCodexAppServerByteLimit(compaction?.maxActiveTranscriptBytes);
-  const shouldDeferByteGuard =
-    maxBytes !== undefined &&
-    params.contextEngineActive === true &&
-    binding.contextEngine?.projection?.mode === "thread_bootstrap";
-  if (!shouldDeferByteGuard && maxBytes !== undefined) {
-    const oversizedFiles = rolloutFiles.filter((file) => file.bytes >= maxBytes);
-    if (oversizedFiles.length > 0) {
-      await Promise.all(
-        rolloutFiles.map(async (file) => {
-          await file.handle?.close();
-        }),
-      );
-      assertCodexBindingMayBeReplaced(
-        binding,
-        "rotating an oversized native transcript",
-        params.expectedSessionRuntimeOwnership,
-      );
-      embeddedAgentLog.warn(
-        "codex app-server native transcript exceeded active byte limit; starting a fresh thread",
-        {
-          threadId: binding.threadId,
-          maxBytes,
-          files: oversizedFiles.map((file) => ({ path: file.path, bytes: file.bytes })),
-        },
-      );
-      return await clearBinding();
-    }
-  }
+  // Saved rollouts include history that Codex has already compacted. Their disk size
+  // is not active context pressure; maxActiveTranscriptBytes bounds fresh-thread seeds.
   const nativeTokenSnapshots = await Promise.all(
     rolloutFiles.map(async (file) =>
       readCodexAppServerRolloutTokenSnapshot(file.path, file.handle),

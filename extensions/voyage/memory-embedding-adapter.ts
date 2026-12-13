@@ -1,5 +1,5 @@
+import { voyageEmbeddingRequestFields } from "openclaw/plugin-sdk/embedding-native-runtime";
 import {
-  isMissingEmbeddingApiKeyError,
   mapBatchEmbeddingsByIndex,
   sanitizeEmbeddingCacheHeaders,
 } from "openclaw/plugin-sdk/embedding-provider-adapter";
@@ -26,8 +26,6 @@ export const voyageMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
   transport: "remote",
   authProviderId: "voyage",
   autoSelectPriority: 40,
-  allowExplicitWhenConfiguredAuto: true,
-  shouldContinueAutoSelection: isMissingEmbeddingApiKeyError,
   create: async (options) => {
     const preparedOptions: MemoryEmbeddingProviderCreateOptions = {
       ...options,
@@ -49,7 +47,7 @@ export const voyageMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
       id: "voyage",
       client,
       errorPrefix: "voyage embeddings failed",
-      buildRequestFields: (kind) => ({ input_type: kind }),
+      buildRequestFields: (kind) => voyageEmbeddingRequestFields(kind),
     });
     provider.maxInputTokens = VOYAGE_MAX_INPUT_TOKENS[client.model];
     return {

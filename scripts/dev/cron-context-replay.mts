@@ -24,7 +24,7 @@ import {
 import {
   assembleScheduledAdmissionFacts,
   parentRowFactsFromEntry,
-  scheduledParentLinkOf,
+  scheduledParentOf,
 } from "../../src/cron/execution-context-admission.js";
 import {
   compareScheduledDecisions,
@@ -42,6 +42,7 @@ import {
 import { resolveCronSessionTargetSessionKey } from "../../src/cron/session-target.js";
 import { resolveCronRunToolsAllow } from "../../src/cron/tools-allow.js";
 import type { CronStoredJob } from "../../src/cron/types.js";
+import { isNamedOperatorRoleEnforcementEnabled } from "../../src/gateway/operator-role-enforcement.js";
 import { decodeGatewayOperatorRecoverySource } from "../../src/gateway/operator-run-recovery-source.codec.js";
 
 type Args = { stateDir: string; configPath?: string; json: boolean; emitFixtures?: string };
@@ -123,33 +124,75 @@ function anonymizeOperatorSource(
     return { source: { version: 1 }, executionRevision: "execution-1" } as never;
   }
   const { snapshot } = source;
+  const principal = snapshot.openclawIdPrincipal;
+  const fixtureBase = {
+    profileId: "profile-1",
+    // The builder reads the device kind and member role; identities are replaced.
+    ...(principal
+      ? {
+          openclawIdPrincipal: {
+            ...(principal.kind === "member"
+              ? { kind: principal.kind, accountId: "account-1", role: principal.role }
+              : { kind: principal.kind }),
+            peerKey: `iroh:${"00".repeat(32)}`,
+            authority: {
+              clawId: "claw-1",
+              rootPub: "root-1",
+              listedSeq: 1,
+              ...(principal.authority.ownerDevice ? { ownerDevice: "owner-device-1" } : {}),
+            },
+          },
+        }
+      : {}),
+    scopes: [...snapshot.scopes],
+    assignedRole: snapshot.assignedRole === null ? null : "role",
+    githubLogin: null,
+    grant: null,
+    aliasBindingIds: [],
+  };
+  const fixtureSnapshot =
+    snapshot.sourceIngress === "principal"
+      ? {
+          ...fixtureBase,
+          sourceIngress: "principal" as const,
+          ingress: {
+            pluginId: "plugin-1",
+            audienceId: "audience-1",
+            recoveryId: "issuance-1",
+          },
+          controlUiAdmin: false as const,
+          localOperator: false as const,
+        }
+      : {
+          ...fixtureBase,
+          authPolicy: {
+            generation: "" as const,
+            grantGeneration: "generation",
+            role: "operator" as const,
+            authMethod: snapshot.authPolicy.authMethod,
+          },
+          controlUiAdmin: snapshot.controlUiAdmin,
+          localOperator: snapshot.localOperator,
+          sourceIngress: snapshot.sourceIngress,
+        };
+  const shared = {
+    version: 1 as const,
+    agentId: source.agentId === agentId ? "main" : "other",
+    sourceRunId: "source-run",
+    snapshot: fixtureSnapshot,
+  };
   return {
     executionRevision: "execution-1",
-    source: {
-      version: 1,
-      agentId: source.agentId === agentId ? "main" : "other",
-      sessionKey: key(source.sessionKey),
-      sessionId: "parent-session",
-      ...(source.lifecycleRevision ? { lifecycleRevision: "rev-1" } : {}),
-      sourceRunId: "source-run",
-      snapshot: {
-        profileId: "profile-1",
-        scopes: [...snapshot.scopes],
-        assignedRole: snapshot.assignedRole === null ? null : "role",
-        githubLogin: null,
-        grant: null,
-        aliasBindingIds: [],
-        authPolicy: {
-          generation: "",
-          grantGeneration: "generation",
-          role: "operator",
-          authMethod: snapshot.authPolicy.authMethod,
-        },
-        controlUiAdmin: snapshot.controlUiAdmin,
-        localOperator: snapshot.localOperator,
-        sourceIngress: snapshot.sourceIngress,
-      },
-    },
+    // A device-bound source has no parent conversation to relate.
+    source:
+      source.kind === "gateway"
+        ? { ...shared, kind: "gateway" }
+        : {
+            ...shared,
+            sessionKey: key(source.sessionKey),
+            sessionId: "parent-session",
+            ...(source.lifecycleRevision ? { lifecycleRevision: "rev-1" } : {}),
+          },
   };
 }
 
@@ -165,7 +208,10 @@ export function anonymizeParentRow(
   if (!row || row.missing) {
     return row;
   }
-  const link = scheduledParentLinkOf(job);
+  const source = job.operatorSource
+    ? decodeGatewayOperatorRecoverySource(job.operatorSource.source)
+    : undefined;
+  const link = source && source.kind !== "gateway" ? source : job.sourceConversation;
   const worktreePath = "/work/parent/worktree";
   return {
     sessionId: row.sessionId === link?.sessionId ? "parent-session" : "replaced-session",
@@ -325,15 +371,6 @@ export function anonymize(job: CronStoredJob, agentId: string, index: number): C
           },
         }
       : {}),
-    ...(job.inferenceBinding
-      ? {
-          inferenceBinding: {
-            ...job.inferenceBinding,
-            profileId: "provider:profile",
-            authorizationId: "authorization",
-          },
-        }
-      : {}),
   } as CronStoredJob;
 }
 
@@ -395,13 +432,13 @@ async function main() {
         continue;
       }
       const runSessionKey = runSessionKeyFor(job, agentId);
-      const parentKey = scheduledParentLinkOf(job)?.sessionKey;
+      const parent = scheduledParentOf(job, agentId);
       let parentRow;
-      if (parentKey) {
+      if (parent) {
         const node = agentDbs
-          .get(agentId)
+          .get(parent.agentId)
           ?.prepare("select entry_json, archived_at from session_nodes where session_key = ?")
-          .get(parentKey) as { entry_json: string; archived_at: number | null } | undefined;
+          .get(parent.sessionKey) as { entry_json: string; archived_at: number | null } | undefined;
         const entry = node
           ? {
               ...JSON.parse(node.entry_json),
@@ -422,7 +459,8 @@ async function main() {
           owner =
             profiles.has(requester.profileId) &&
             !profiles.get(requester.profileId) &&
-            (!cfg.gateway?.roles || requester.profileId === GATEWAY_OWNER_PROFILE_ID);
+            (!isNamedOperatorRoleEnforcementEnabled(cfg) ||
+              requester.profileId === GATEWAY_OWNER_PROFILE_ID);
           ownerCheck = "checked";
         } else if (requester.kind === "unknown") {
           owner = false;

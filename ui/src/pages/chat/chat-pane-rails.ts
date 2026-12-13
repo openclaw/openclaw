@@ -3,8 +3,10 @@ import { loadSettings } from "../../app/settings.ts";
 import { canonicalUiSessionKeyForPersistence } from "../../lib/sessions/session-key.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
+import type { ChatProps } from "./chat-view.tsx";
+import type { WorkspaceFileSearchTarget } from "./components/chat-message-media-actions.ts";
 import { clearSessionWorkspacePreviews } from "./components/chat-session-workspace-state.ts";
-import { createSessionWorkspaceProps } from "./components/chat-session-workspace.ts";
+import { prepareSessionWorkspace } from "./components/chat-session-workspace.ts";
 import {
   closeSlot,
   isSidebarSlotVisible,
@@ -36,6 +38,25 @@ export function openPreferredSidebarPanel(
         next,
         override ?? selectedChatSessionRow(state)?.boardPresentation ?? "split",
       );
+}
+
+export function filesJump(
+  chat: ChatProps,
+  mobile: { close: () => void } | null | undefined,
+  visible: boolean,
+  open: (slot: "conversation") => void,
+) {
+  const access = chat.replyMessageAccess;
+  return access
+    ? (id: string) => {
+        if (mobile) {
+          mobile.close();
+        } else if (!visible) {
+          open("conversation");
+        }
+        access.open(id);
+      }
+    : undefined;
 }
 
 export function releaseAttachmentWorkspaceOwner(state: ChatPageHost, slot: SidebarSlotId): void {
@@ -79,21 +100,27 @@ export function createChatPaneRails(params: {
   };
   const togglePanelSlot = (slot: SidebarSlotId) =>
     isPanelVisible(slot) ? closePanelSlot(slot) : openPanelSlot(slot);
+  const sessionWorkspace = prepareSessionWorkspace(state, {
+    draftScope: params.presentationId,
+    presentation: params.presentation,
+    openIntent: "navigate",
+    draftContext: {
+      sessionTitle: params.sessionTitle,
+      paneLabel: params.paneLabel,
+    },
+    expanded: isPanelVisible("workspace"),
+    presented: params.presented,
+  });
   return {
     closePanelSlot,
     openPanelSlot,
+    onFindWorkspaceFile: (target: WorkspaceFileSearchTarget) => {
+      if (sessionWorkspace.onFindWorkspaceFile(target)) {
+        openPanelSlot("workspace");
+      }
+    },
     sessionWorkspace: {
-      ...createSessionWorkspaceProps(state, {
-        draftScope: params.presentationId,
-        presentation: params.presentation,
-        openIntent: "navigate",
-        draftContext: {
-          sessionTitle: params.sessionTitle,
-          paneLabel: params.paneLabel,
-        },
-        expanded: isPanelVisible("workspace"),
-        presented: params.presented,
-      }),
+      ...sessionWorkspace,
       collapsed: !isPanelVisible("workspace"),
       onToggleCollapsed: () => togglePanelSlot("workspace"),
       onToggleTerminal: state.terminalAvailable ? () => togglePanelSlot("terminal") : undefined,

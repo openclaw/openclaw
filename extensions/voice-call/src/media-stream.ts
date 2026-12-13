@@ -194,7 +194,12 @@ export class MediaStreamHandler {
       return;
     }
 
+    let connectedLogged = false;
     ws.on("message", (data: RawData) => {
+      // close() starts a handshake; ws can still deliver frames until the peer responds.
+      if (ws.readyState !== WebSocket.OPEN) {
+        return;
+      }
       try {
         const message = parseTwilioMediaMessage(data);
         if (!message) {
@@ -203,7 +208,10 @@ export class MediaStreamHandler {
 
         switch (message.event) {
           case "connected":
-            console.log("[MediaStream] Twilio connected");
+            if (!connectedLogged) {
+              connectedLogged = true;
+              console.log("[MediaStream] Twilio connected");
+            }
             break;
 
           case "start":
@@ -253,6 +261,9 @@ export class MediaStreamHandler {
         }
       } catch (error) {
         console.error("[MediaStream] Error processing message:", error);
+        if (!session) {
+          ws.close(1008, "Invalid message");
+        }
       }
     });
 
@@ -478,9 +489,7 @@ export class MediaStreamHandler {
         `[MediaStream] Closing pre-start idle connection after ${this.preStartTimeoutMs}ms (${ip})`,
       );
       ws.close(1008, "Start timeout");
-    }, this.preStartTimeoutMs);
-
-    timeout.unref?.();
+    }, this.preStartTimeoutMs).unref();
     this.pendingConnections.set(ws, { ip, timeout });
     this.pendingByIp.set(ip, pendingForIp + 1);
     return true;
@@ -594,8 +603,7 @@ export class MediaStreamHandler {
           pending();
         },
         Math.max(1, audioDurationMs + PLAYBACK_MARK_TIMEOUT_GRACE_MS),
-      );
-      timeout.unref?.();
+      ).unref();
       const onAbort = () => {
         const reason =
           signal.reason instanceof Error

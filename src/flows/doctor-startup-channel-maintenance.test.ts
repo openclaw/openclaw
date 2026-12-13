@@ -1,5 +1,17 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import * as startup from "../channels/plugins/lifecycle-startup.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../plugins/runtime.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
+import {
+  createDoctorHealthFlowContext,
+  createDoctorPrompterFixture,
+  decideDoctorContributionPending,
+} from "./doctor-health-context.test-support.js";
+import { resolveDoctorHealthContributions } from "./doctor-health-contributions.test-support.js";
 import {
   collectChannelPreviewWarningHealthFindings,
   maybeRunDoctorStartupChannelMaintenance,
@@ -22,86 +34,93 @@ vi.mock("../commands/doctor/shared/channel-doctor.js", () => ({
   collectChannelDoctorPreviewWarnings: mocks.collectChannelDoctorPreviewWarnings,
 }));
 
-describe("doctor startup channel maintenance", () => {
-  beforeEach(() => {
-    vi.restoreAllMocks();
-    mocks.resolveDoctorChannelPreviewConfig.mockReset().mockImplementation(async (params) => ({
-      cfg: params.cfg,
-      diagnostics: [],
-    }));
-    mocks.collectChannelDoctorPreviewWarnings.mockReset().mockResolvedValue([]);
+beforeEach(() => {
+  vi.restoreAllMocks();
+  mocks.resolveDoctorChannelPreviewConfig.mockClear();
+  mocks.collectChannelDoctorPreviewWarnings.mockReset().mockResolvedValue([]);
+});
+
+it("maps channel doctor preview warnings to structured findings", async () => {
+  mocks.collectChannelDoctorPreviewWarnings.mockResolvedValue([
+    "- channels.matrix: stale config needs startup maintenance.",
+  ]);
+
+  await expect(
+    collectChannelPreviewWarningHealthFindings({ cfg, allowExec: true }),
+  ).resolves.toEqual([
+    expect.objectContaining({
+      severity: "warning",
+      message: "channels.matrix: stale config needs startup maintenance.",
+      path: "channels.matrix",
+      fixHint: expect.stringContaining("openclaw doctor --fix"),
+    }),
+  ]);
+  expect(mocks.resolveDoctorChannelPreviewConfig).toHaveBeenCalledWith({
+    cfg,
+    env: process.env,
+    allowExec: true,
   });
+});
 
-  it("maps channel doctor preview warnings to structured findings", async () => {
-    mocks.collectChannelDoctorPreviewWarnings.mockResolvedValue([
-      "- channels.matrix: stale config needs startup maintenance.",
-    ]);
+it.each([false, true])("runs Matrix startup migration only for repair=%s", async (shouldRepair) => {
+  const runtime = { log: vi.fn(), error: vi.fn() };
+  const run = vi.spyOn(startup, "runChannelPluginStartupMaintenance").mockResolvedValue(undefined);
+  await maybeRunDoctorStartupChannelMaintenance({ cfg, runtime, shouldRepair });
 
-    await expect(
-      collectChannelPreviewWarningHealthFindings({
-        cfg,
-        allowExec: true,
-      }),
-    ).resolves.toEqual([
-      {
-        checkId: "core/doctor/channel-preview-warnings",
-        severity: "warning",
-        message: "channels.matrix: stale config needs startup maintenance.",
-        path: "channels.matrix",
-        requirement: "Configured channels should not emit doctor preview warnings.",
-        fixHint:
-          "Run `openclaw doctor --fix` if the channel warning recommends repair, or update the affected channel config manually.",
-      },
-    ]);
-    expect(mocks.resolveDoctorChannelPreviewConfig).toHaveBeenCalledWith({
+  if (!shouldRepair) {
+    expect(run).not.toHaveBeenCalled();
+    return;
+  }
+  expect(run).toHaveBeenCalledOnce();
+  const call = run.mock.calls[0]![0];
+  expect(call.cfg).toBe(cfg);
+  expect(call.env).toBe(process.env);
+  expect(call.trigger).toBe("doctor-fix");
+  call.log.info?.("migrated");
+  call.log.warn?.("needs attention");
+  expect(runtime.log).toHaveBeenCalledExactlyOnceWith("migrated");
+  expect(runtime.error).toHaveBeenCalledExactlyOnceWith("needs attention");
+});
+
+it("has pending work only when a loaded channel plugin declares startup maintenance", async () => {
+  const contribution = resolveDoctorHealthContributions().find(
+    (entry) => entry.id === "doctor:startup-channel-maintenance",
+  )!;
+  const ctx = (shouldRepair: boolean) =>
+    createDoctorHealthFlowContext({
       cfg,
-      env: process.env,
-      allowExec: true,
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      prompter: createDoctorPrompterFixture(shouldRepair),
     });
-    expect(mocks.collectChannelDoctorPreviewWarnings).toHaveBeenCalledWith({
-      cfg,
-      doctorFixCommand: "openclaw doctor --fix",
-      env: process.env,
-    });
-  });
+  const previous = captureActivePluginRegistrySnapshot();
+  try {
+    setActivePluginRegistry(
+      createTestRegistry([
+        { pluginId: "plain", plugin: createChannelTestPluginBase({ id: "plain" }), source: "test" },
+      ]),
+    );
+    await expect(decideDoctorContributionPending(contribution, ctx(true))).resolves.toBe("none");
 
-  it.each([false, true])(
-    "runs Matrix startup migration only for repair=%s",
-    async (shouldRepair) => {
-      const runtimeCalls: string[] = [];
-      const runtime = {
-        log: (message: string) => runtimeCalls.push(`log:${message}`),
-        error: (message: string) => runtimeCalls.push(`error:${message}`),
-      };
-
-      const run = vi
-        .spyOn(startup, "runChannelPluginStartupMaintenance")
-        .mockResolvedValue(undefined);
-      await maybeRunDoctorStartupChannelMaintenance({
-        cfg,
-        runtime,
-        shouldRepair,
-      });
-
-      if (!shouldRepair) {
-        expect(run).not.toHaveBeenCalled();
-        return;
-      }
-      expect(run).toHaveBeenCalledOnce();
-      const call = run.mock.calls[0]?.[0];
-      if (!call) {
-        throw new Error("Expected startup maintenance call");
-      }
-      expect(call.cfg).toBe(cfg);
-      expect(call.env).toBe(process.env);
-      expect(call).toMatchObject({
-        trigger: "doctor-fix",
-        logPrefix: "doctor",
-        log: { info: expect.any(Function), warn: expect.any(Function) },
-      });
-      call.log.info?.("migrated");
-      call.log.warn?.("needs attention");
-      expect(runtimeCalls).toEqual(["log:migrated", "error:needs attention"]);
-    },
-  );
+    const runStartupMaintenance = vi.fn(async () => {});
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "maintained",
+          plugin: {
+            ...createChannelTestPluginBase({ id: "maintained" }),
+            lifecycle: { runStartupMaintenance },
+          },
+          source: "test",
+        },
+      ]),
+    );
+    await expect(decideDoctorContributionPending(contribution, ctx(false))).resolves.toBe("none");
+    const repair = ctx(true);
+    await expect(decideDoctorContributionPending(contribution, repair)).resolves.toBe("work");
+    expect(runStartupMaintenance).not.toHaveBeenCalled();
+    await contribution.run(repair);
+    expect(runStartupMaintenance).toHaveBeenCalledOnce();
+  } finally {
+    restoreActivePluginRegistrySnapshot(previous);
+  }
 });

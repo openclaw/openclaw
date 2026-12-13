@@ -118,7 +118,7 @@ function shouldSniffDocumentCharset(contentType: string | null): boolean {
   );
 }
 
-function sniffCharset(contentType: string | null, bytes: Uint8Array): string | undefined {
+export function sniffCharset(contentType: string | null, bytes: Uint8Array): string | undefined {
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
     return "utf-8";
   }
@@ -143,9 +143,13 @@ function sniffCharset(contentType: string | null, bytes: Uint8Array): string | u
 }
 
 function sniffDocumentCharset(bytes: Uint8Array): string | undefined {
-  const head = latin1Decoder.decode(
-    bytes.subarray(0, Math.min(bytes.byteLength, RESPONSE_CHARSET_SCAN_BYTES)),
-  );
+  // Commented-out metadata must not override declarations in the live document.
+  // An unfinished comment consumes the rest of the bounded scan as well.
+  const head = latin1Decoder
+    .decode(bytes.subarray(0, Math.min(bytes.byteLength, RESPONSE_CHARSET_SCAN_BYTES)))
+    .replace(/<!--[\s\S]*?(?:--!?>|$)|<[A-Za-z!?/](?:"[^"]*"|'[^']*'|[^'">])*>/g, (tag) =>
+      tag.startsWith("<!--") ? " " : tag,
+    );
   const xmlEncoding = /<\?xml\s+[^>]*\bencoding\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(head);
   if (xmlEncoding) {
     return normalizeCharset(xmlEncoding[1] ?? xmlEncoding[2]);
@@ -167,7 +171,7 @@ function sniffDocumentCharset(bytes: Uint8Array): string | undefined {
   return undefined;
 }
 
-function decodeResponseBytes(res: Response, bytes: Uint8Array, truncated = false): string {
+export function decodeResponseBytes(res: Response, bytes: Uint8Array, truncated = false): string {
   const charset = sniffCharset(res.headers.get("content-type"), bytes);
   try {
     return decodeTextPrefix(bytes, { encoding: charset ?? "utf-8", truncated });
@@ -176,10 +180,10 @@ function decodeResponseBytes(res: Response, bytes: Uint8Array, truncated = false
   }
 }
 
-export async function readResponseText(
+export async function readResponseBytes(
   res: Response,
   options?: { maxBytes?: number },
-): Promise<ReadResponseTextResult> {
+): Promise<{ bytes: Uint8Array; truncated: boolean; bytesRead: number }> {
   const maxBytesRaw = asPositiveFiniteNumber(options?.maxBytes);
   const maxBytes = maxBytesRaw === undefined ? undefined : Math.floor(maxBytesRaw);
 
@@ -223,17 +227,25 @@ export async function readResponseText(
       parts.length === 1 && parts[0]?.byteLength === bytesRead
         ? parts[0]
         : Buffer.concat(parts, bytesRead);
-    return { text: decodeResponseBytes(res, bytes, truncated), truncated, bytesRead };
+    return { bytes, truncated, bytesRead };
   }
 
   if (maxBytes) {
-    return { text: "", truncated: false, bytesRead: 0 };
+    return { bytes: new Uint8Array(), truncated: false, bytesRead: 0 };
   }
 
   const bytes = new Uint8Array(await res.arrayBuffer());
   return {
-    text: decodeResponseBytes(res, bytes),
+    bytes,
     truncated: false,
     bytesRead: bytes.byteLength,
   };
+}
+
+export async function readResponseText(
+  res: Response,
+  options?: { maxBytes?: number },
+): Promise<ReadResponseTextResult> {
+  const { bytes, truncated, bytesRead } = await readResponseBytes(res, options);
+  return { text: decodeResponseBytes(res, bytes, truncated), truncated, bytesRead };
 }

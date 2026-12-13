@@ -29,6 +29,28 @@ describe("realtime Talk conversation", () => {
       isStreaming: false,
     });
   });
+  it("keeps each caption at the history position where it started", () => {
+    update("user", "Hello", false, { afterMessageId: "m-1" });
+    update("assistant", "Hi", false, { itemId: "a", afterMessageId: "m-1" });
+    update("user", "Hello there", true, { afterMessageId: "m-2" });
+    update("assistant", "Hi again", true, { itemId: "a", afterMessageId: "m-2" });
+    update("user", "Next", true, { afterMessageId: "m-2" });
+    expect(state.entries.map(({ text, afterMessageId }) => [text, afterMessageId])).toEqual([
+      ["Hello there", "m-1"],
+      ["Hi again", "m-1"],
+      ["Next", "m-2"],
+    ]);
+  });
+
+  it("keeps delayed speech beside the caption the provider orders after it", () => {
+    update("assistant", "Answer", true, { itemId: "a", order: 2, afterMessageId: "m-1" });
+    update("user", "Question", true, { itemId: "q", order: 1, afterMessageId: "m-2" });
+    expect(state.entries.map(({ text, afterMessageId }) => [text, afterMessageId])).toEqual([
+      ["Question", "m-1"],
+      ["Answer", "m-1"],
+    ]);
+  });
+
   it("keeps a corrected snapshot before the answer without adding another user entry", () => {
     update("user", "How", false, { textMode: "snapshot" });
     update("assistant", "Earth is", false);
@@ -40,32 +62,44 @@ describe("realtime Talk conversation", () => {
     ]);
   });
 
-  it("inserts spacing between adjacent transcript fragments", () => {
-    update("user", "Turn off", false, { nowMs: 1 });
-    update("user", "the lights", false, { nowMs: 2 });
+  it.each([
+    ["Turn off", "the lights", "Turn off the lights"],
+    ["Ready.", "What next?", "Ready. What next?"],
+  ])("joins user fragments %s and %s", (first, next, text) => {
+    update("user", first, false, { nowMs: 1 });
+    update("user", next, false, { nowMs: 2 });
 
-    expect(state.entries).toMatchObject([
-      { role: "user", text: "Turn off the lights", isStreaming: true },
-    ]);
+    expect(state.entries).toMatchObject([{ role: "user", text, isStreaming: true }]);
   });
 
-  it("inserts spacing after punctuation-ended user transcript fragments", () => {
-    state = updateRealtimeTalkConversation(state, {
-      role: "user",
-      text: "Ready.",
-      final: false,
-      nowMs: 1,
-    });
-    state = updateRealtimeTalkConversation(state, {
-      role: "user",
-      text: "What next?",
-      final: false,
-      nowMs: 2,
-    });
+  it("reconstructs the same user caption across overlapping word windows", () => {
+    const words = "Visit İstanbul and İzmit before taking the İzmir train.".split(" ");
+    const spaces = [" ", "  ", "\u00a0", "\u2009", "\u3000"];
+    let seed = 192484;
+    const next = (limit: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return Math.floor((seed / 2 ** 32) * limit);
+    };
 
-    expect(state.entries).toMatchObject([
-      { role: "user", text: "Ready. What next?", isStreaming: true },
-    ]);
+    for (let sample = 0; sample < 32; sample++) {
+      state = createRealtimeTalkConversationState();
+      const tokens = words.map((word, i) => (i ? spaces[next(spaces.length)] + word : word));
+      let end = 2;
+      update("user", tokens.slice(0, end).join(""), false);
+      while (end < tokens.length) {
+        // Resend one or more complete words, sometimes with different casing.
+        const start = end - 1 - next(Math.min(3, end - 1));
+        const overlap = tokens.slice(start, end).join("").trimStart();
+        const nextEnd = Math.min(tokens.length, end + 1 + next(3));
+        const fragment =
+          (next(2) ? overlap : overlap.toLowerCase()) + tokens.slice(end, nextEnd).join("");
+        update("user", fragment, false);
+        expect(state.entries, JSON.stringify({ sample, fragment })).toMatchObject([
+          { role: "user", text: tokens.slice(0, nextEnd).join(""), isStreaming: true },
+        ]);
+        end = nextEnd;
+      }
+    }
   });
 
   it("keeps per-character assistant deltas verbatim across punctuation boundaries", () => {

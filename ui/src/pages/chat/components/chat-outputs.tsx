@@ -12,16 +12,19 @@ import {
 } from "solid-js";
 import type { ArtifactSummary } from "../../../../../packages/gateway-protocol/src/schema/artifacts.js";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { MiddleTruncated } from "../../../components/solid/middle-truncated.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { registerChatOutputsEnglish } from "../../../i18n/locales/en-chat-outputs.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { observeResize } from "../../../lib/reactive/observers.ts";
 import {
   hasChatDesktopOutputs,
   type ChatOutputsDashboard,
   type ChatOutputsDesktopProps,
   type ChatOutputsProps,
 } from "./chat-outputs-data.ts";
+import { splitWorkspaceFilename } from "./chat-session-workspace-catalog.ts";
 import "./chat-outputs.css";
 
 registerEnglishCatalog(registerChatOutputsEnglish);
@@ -34,11 +37,9 @@ function OutputName(props: { text: string }) {
       viewport.toggleAttribute("data-overflow", content.scrollWidth > viewport.clientWidth);
     };
     // Observe both boxes: font/text changes can overflow without resizing the row.
-    const observer = new ResizeObserver(measure);
-    observer.observe(viewport);
-    observer.observe(content);
+    const stopResize = observeResize([viewport, content], measure);
     measure();
-    return () => observer.disconnect();
+    return stopResize;
   });
   return (
     <span class="chat-outputs__name" ref={(element) => (viewport = element)}>
@@ -47,20 +48,28 @@ function OutputName(props: { text: string }) {
   );
 }
 
+const filenameSegments = new Intl.Segmenter();
+
 function ArtifactRow(props: {
   artifact: ArtifactSummary;
   outputs: ChatOutputsProps;
   mobile?: boolean;
 }) {
   const name = () => props.outputs.getArtifactName?.(props.artifact) ?? props.artifact.title;
+  const parts = createMemo(() => {
+    const { stem, extension } = splitWorkspaceFilename(name());
+    const cut = filenameSegments.segment(stem).containing(Math.max(0, stem.length - 8))?.index ?? 0;
+    return { head: stem.slice(0, cut), tail: stem.slice(cut) + extension };
+  });
   return (
     <button
       type="button"
       class="chat-outputs__row"
+      aria-label={name()}
       onClick={() => props.outputs.onOpenArtifact(props.artifact.id)}
     >
       <span class="chat-outputs__icon">{props.outputs.renderArtifactIcon(props.artifact)}</span>
-      <OutputName text={name()} />
+      <MiddleTruncated class="chat-outputs__file" {...parts()} />
       <Show when={props.mobile}>
         <Icon name="chevronRight" class="chat-outputs__chevron" />
       </Show>

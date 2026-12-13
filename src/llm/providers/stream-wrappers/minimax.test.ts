@@ -1,8 +1,8 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
-import { createMinimaxFastModeWrapper, createMinimaxThinkingDisabledWrapper } from "./minimax.js";
+import { createMinimaxThinkingDisabledWrapper } from "./minimax.js";
 
 const minimaxModel = {
   api: "anthropic-messages",
@@ -28,8 +28,8 @@ function captureThinkingPayload(
 
 describe("createMinimaxThinkingDisabledWrapper", () => {
   it.each([
-    ["minimax", "anthropic-messages", "MiniMax-M2.7", { type: "disabled" }],
-    ["minimax-portal", "anthropic-messages", "MiniMax-M2.7", { type: "disabled" }],
+    ["minimax", "anthropic-messages", "MiniMax-M2.7", undefined],
+    ["minimax", "anthropic-messages", "sample-chat", undefined],
     ["anthropic", "anthropic-messages", "claude-sonnet-4-6", undefined],
     ["minimax", "openai-completions", "MiniMax-M2.7", undefined],
     ["minimax", "anthropic-messages", "MiniMax-M3", undefined],
@@ -70,31 +70,5 @@ describe("createMinimaxThinkingDisabledWrapper", () => {
       },
     });
     expect(capturedPayload.thinking).toEqual({ type: "enabled", budget_tokens: 1024 });
-  });
-
-  it("preserves an already-set thinking value", () => {
-    expect(captureThinkingPayload(minimaxModel, { thinking: enabledThinking }).thinking).toEqual({
-      type: "enabled",
-      budget_tokens: 1024,
-    });
-  });
-});
-
-describe("createMinimaxFastModeWrapper", () => {
-  it("rewrites MiniMax-M2.7 to highspeed variant in fast mode", () => {
-    const baseStreamFn = vi.fn<StreamFn>(() => createAssistantMessageEventStream());
-    void createMinimaxFastModeWrapper(baseStreamFn, true)(minimaxModel, { messages: [] }, {});
-    expect(baseStreamFn.mock.calls.map(([model]) => model.id)).toEqual(["MiniMax-M2.7-highspeed"]);
-  });
-
-  it("resolves dynamic fast mode for each stream call", () => {
-    const baseStreamFn = vi.fn<StreamFn>(() => createAssistantMessageEventStream());
-    let enabled = true;
-    const wrapped = createMinimaxFastModeWrapper(baseStreamFn, () => enabled);
-    void wrapped(minimaxModel, { messages: [] }, {});
-    enabled = false;
-    void wrapped(minimaxModel, { messages: [] }, {});
-    const ids = baseStreamFn.mock.calls.map(([model]) => model.id);
-    expect(ids).toEqual(["MiniMax-M2.7-highspeed", "MiniMax-M2.7"]);
   });
 });

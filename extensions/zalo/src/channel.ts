@@ -12,8 +12,6 @@ import {
   buildChannelConfigSchema,
   buildChannelOutboundSessionRoute,
   createChatChannelPlugin,
-  stripChannelTargetPrefix,
-  stripTargetKindPrefix,
   type ChannelPlugin,
 } from "openclaw/plugin-sdk/channel-core";
 import {
@@ -41,6 +39,10 @@ import {
   listResolvedDirectoryUserEntriesFromAllowFrom,
 } from "openclaw/plugin-sdk/directory-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import {
+  convertMarkdownTables,
+  resolveMarkdownTableMode,
+} from "openclaw/plugin-sdk/markdown-table-runtime";
 import { sendPayloadWithChunkedTextAndMedia } from "openclaw/plugin-sdk/reply-payload";
 import {
   createComputedAccountStatusAdapter,
@@ -48,7 +50,6 @@ import {
   resolveEnabledConfiguredAccountId,
   standardDmPolicyOpenIssue,
 } from "openclaw/plugin-sdk/status-helpers";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   chunkTextForOutbound,
   sanitizeAssistantVisibleText,
@@ -67,6 +68,7 @@ import { ZaloConfigSchema } from "./config-schema.js";
 import type { ZaloProbeResult } from "./probe.js";
 import { collectRuntimeConfigAssignments, secretTargetRegistryEntries } from "./secret-contract.js";
 import { createZaloSetupWizardProxy, zaloSetupContract } from "./setup-core.js";
+import { formatZaloTarget, parseZaloTarget } from "./target.js";
 
 const meta = {
   id: "zalo",
@@ -81,11 +83,8 @@ const meta = {
 };
 
 function normalizeZaloMessagingTarget(raw: string): string | undefined {
-  const trimmed = raw?.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  return trimmed.replace(/^(zalo|zl):/i, "").trim();
+  const target = parseZaloTarget(raw);
+  return target ? formatZaloTarget(target.kind, target.chatId, target.explicitKind) : undefined;
 }
 
 const loadZaloChannelRuntime = createLazyRuntimeModule(() => import("./channel.runtime.js"));
@@ -251,40 +250,27 @@ export const zaloPlugin: ChannelPlugin<ResolvedZaloAccount, ZaloProbeResult> =
       messaging: {
         targetPrefixes: ["zalo", "zl"],
         normalizeTarget: normalizeZaloMessagingTarget,
-        inferTargetChatType: ({ to }) => {
-          const target = normalizeZaloMessagingTarget(to);
-          return target ? (/^group:/i.test(target) ? "group" : "direct") : undefined;
-        },
+        inferTargetChatType: ({ to }) => parseZaloTarget(to)?.kind,
         resolveOutboundSessionRoute: (params) => {
-          const trimmed = stripChannelTargetPrefix(params.target, "zalo", "zl");
-          if (!trimmed) {
+          const target = parseZaloTarget(params.target);
+          if (!target) {
             return null;
           }
-          const normalizedTarget = normalizeLowercaseStringOrEmpty(trimmed);
-          const isGroup = normalizedTarget.startsWith("group:");
-          const recipientSessionExact = /^(?:group|user|dm):/.test(normalizedTarget);
-          const peerId = stripTargetKindPrefix(trimmed);
-          if (!peerId) {
-            return null;
-          }
+          const address = formatZaloTarget(target.kind, target.chatId);
           return buildChannelOutboundSessionRoute({
             cfg: params.cfg,
             agentId: params.agentId,
             channel: "zalo",
             accountId: params.accountId,
-            recipientSessionExact,
-            peer: {
-              kind: isGroup ? "group" : "direct",
-              id: peerId,
-            },
-            chatType: isGroup ? "group" : "direct",
-            from: isGroup ? `zalo:group:${peerId}` : `zalo:${peerId}`,
-            to: `zalo:${peerId}`,
+            recipientSessionExact: target.explicitKind,
+            peer: { kind: target.kind, id: target.chatId },
+            chatType: target.kind,
+            from: address,
+            to: address,
           });
         },
         targetResolver: {
-          looksLikeId: (raw, normalized) =>
-            Boolean(normalizeZaloMessagingTarget(normalized ?? raw)),
+          looksLikeId: (raw, normalized) => Boolean(parseZaloTarget(normalized ?? raw)),
           hint: "<chatId>",
         },
       },
@@ -363,7 +349,11 @@ export const zaloPlugin: ChannelPlugin<ResolvedZaloAccount, ZaloProbeResult> =
       textChunkLimit: zaloTextChunkLimit,
       // Core strips only conservative runtime markers. This delivery profile also
       // removes model/tool XML and failed-tool traces before Zalo chunking.
-      sanitizeText: ({ text }) => sanitizeAssistantVisibleText(text),
+      sanitizeText: ({ text, cfg, accountId }) =>
+        convertMarkdownTables(
+          sanitizeAssistantVisibleText(text),
+          resolveMarkdownTableMode({ cfg, channel: "zalo", accountId }),
+        ),
       sendPayload: async (ctx) =>
         await sendPayloadWithChunkedTextAndMedia({
           ctx,

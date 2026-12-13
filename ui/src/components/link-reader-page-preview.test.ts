@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import { createLinkHover } from "../test-helpers/link-reader.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { flush } from "../test-helpers/solid-settle.ts";
 import { LinkReaderHovercardProvider as LinkHovercardProvider } from "./link-reader-hovercard.ts";
@@ -90,19 +91,54 @@ function focus(anchor: HTMLAnchorElement) {
   anchor.focus();
   anchor.dispatchEvent(new FocusEvent("focusin", { bubbles: true, composed: true }));
 }
-async function hover(anchor: HTMLElement) {
-  await Promise.resolve(); // Allow the bridge to mount before dispatching intent.
-  anchor.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
-  await vi.advanceTimersByTimeAsync(250);
-}
+const hover = createLinkHover(vi);
 beforeEach(() => vi.useFakeTimers());
 afterEach(async () => {
   document.body.replaceChildren();
   await Promise.resolve();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 describe("generic link hovercards", () => {
+  it("starts page observation only with intent and retires a pending shadow-root link", async () => {
+    const NativeMutationObserver = MutationObserver;
+    const observers: MutationObserver[] = [];
+    const observations: {
+      observer: MutationObserver;
+      target: Node;
+      options?: MutationObserverInit;
+    }[] = [];
+    vi.stubGlobal(
+      "MutationObserver",
+      class extends NativeMutationObserver {
+        constructor(callback: MutationCallback) {
+          super(callback);
+          observers.push(this);
+        }
+        override observe(target: Node, options?: MutationObserverInit) {
+          observations.push({ observer: this, target, options });
+          super.observe(target, options);
+        }
+      },
+    );
+    const view = fixture(true);
+    fixture();
+    expect(observers).toHaveLength(1);
+    view.anchor.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
+    const pageObserver = observations.find(({ options }) =>
+      options?.attributeFilter?.includes("data-file-path"),
+    )?.observer;
+    expect(pageObserver).toBeDefined();
+    expect(observations).toContainEqual({
+      observer: pageObserver,
+      target: view.anchor.getRootNode(),
+      options: { childList: true, subtree: true, attributes: true },
+    });
+    view.anchor.setAttribute("data-file-path", "/guide");
+    await vi.advanceTimersByTimeAsync(250);
+    expectNoPreview(view.request);
+  });
   it("keeps a rendered GitHub sign-in link ordinary while genuine issue, PR, and commit links preview", async () => {
     const view = fixture();
     const login = "https://github.com/login?return_to=%2Facme%2Fproject%2Fpull%2F42";

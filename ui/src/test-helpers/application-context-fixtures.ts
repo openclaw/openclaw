@@ -27,8 +27,12 @@ const unavailableMentionsCapability = {
 
 const emptySidebarAttentionStore = {
   entries: [],
+  hasFailedAutomation: false,
+  refreshOpenClawId: () => undefined,
   activate: () => unavailableMentionsCapability,
   dismiss: () => undefined,
+  isAutomationResultRead: () => true,
+  markAutomationResultRead: () => undefined,
   subscribe: () => () => undefined,
   dispose: () => undefined,
 } satisfies ApplicationContext["sidebarAttention"];
@@ -77,7 +81,7 @@ export function createApplicationGateway(
   return {
     gateway,
     publishEvent: (event: GatewayEventFrame) =>
-      eventListeners.forEach((listener) => listener(event)),
+      Array.from(eventListeners).forEach((listener) => listener(event)),
     publish(this: void, next: ApplicationGatewaySnapshot) {
       snapshot = next;
       listeners.forEach((listener) => listener(snapshot));

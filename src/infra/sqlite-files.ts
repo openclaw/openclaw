@@ -1,10 +1,8 @@
-import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { openRootFileSync } from "./boundary-file-read.js";
 import { sha256FileSync } from "./crypto-digest.js";
-import { resolveNodeRuntimeExecutable } from "./node-runtime-executable.js";
 
 /** SQLite main database plus every journal-mode sidecar that can contain database pages. */
 const SQLITE_DATABASE_FILE_SUFFIXES = ["", "-wal", "-shm", "-journal"] as const;
@@ -41,71 +39,6 @@ export function isAppleDoubleMetadataFile(pathname: string): boolean {
 
 const sqliteFilesLog = createSubsystemLogger("state/sqlite");
 
-// A raw descriptor closed here could release another SQLite connection's POSIX
-// locks on the same inode. Probe in a child that owns no database connections.
-const SQLITE_HEADER_PROBE_SCRIPT = `
-const fs = require("node:fs");
-const magic = Buffer.from("SQLite format 3\\0");
-const results = JSON.parse(fs.readFileSync(0, "utf8")).map((pathname) => {
-  try {
-    if (!fs.lstatSync(pathname).isFile()) return false;
-    const fd = fs.openSync(pathname, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
-    try {
-      if (!fs.fstatSync(fd).isFile()) return false;
-      const header = Buffer.alloc(magic.length);
-      return fs.readSync(fd, header, 0, header.length, 0) === header.length && header.equals(magic);
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch (error) {
-    if (error.code === "ENOENT" || error.code === "ELOOP") return false;
-    throw error;
-  }
-});
-process.stdout.write(JSON.stringify(results));
-`;
-
-/** Probe one discovery batch without disturbing live SQLite file locks. */
-export function probeSqliteDatabaseHeaders(pathnames: Iterable<string>): Map<string, boolean> {
-  const paths = [...new Set(pathnames)];
-  if (paths.length === 0) {
-    return new Map();
-  }
-  try {
-    const executable = resolveNodeRuntimeExecutable();
-    if (!executable) {
-      throw new Error("No Node.js runtime executable could be resolved");
-    }
-    const result = childProcess.spawnSync(executable, ["-e", SQLITE_HEADER_PROBE_SCRIPT], {
-      input: JSON.stringify(paths),
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: 10_000,
-    });
-    if (result.error) {
-      throw result.error;
-    }
-    if (result.status !== 0) {
-      throw new Error(`Header probe exited with status ${result.status}: ${result.stderr.trim()}`);
-    }
-    const answers: unknown = JSON.parse(result.stdout);
-    if (
-      !Array.isArray(answers) ||
-      answers.length !== paths.length ||
-      !answers.every((answer): answer is boolean => typeof answer === "boolean")
-    ) {
-      throw new Error("Header probe returned an incomplete result");
-    }
-    return new Map(paths.map((pathname, index) => [pathname, answers[index]!]));
-  } catch (cause) {
-    throw new Error(
-      "Could not determine whether backup files are SQLite databases. " +
-        "Check that Node.js can run and the source files are readable, then retry the backup.",
-      { cause },
-    );
-  }
-}
-
 class SqliteOrphanedSidecarsError extends Error {
   constructor(pathname: string, sidecarPaths: string[], cause: unknown) {
     super(
@@ -125,6 +58,34 @@ type CopiedSqliteSidecar = {
 /** Resolves the main database and all possible journal-mode sidecar paths. */
 export function resolveSqliteDatabaseFilePaths(pathname: string): string[] {
   return SQLITE_DATABASE_FILE_SUFFIXES.map((suffix) => `${pathname}${suffix}`);
+}
+
+const SQLITE_HEADER_BYTES = 100;
+// https://sqlite.org/fileformat2.html#file_format_version_numbers: 2 means WAL.
+const SQLITE_HEADER_WAL_VERSION_OFFSET = 18;
+
+/**
+ * A read-only connection to a WAL database creates its -wal and -shm files when they are
+ * missing, and cannot roll back a hot journal. Both sidecars exist while any connection
+ * (the Gateway, or Doctor itself) holds the database open.
+ */
+export function readOnlyOpenWouldCreateSqliteSidecars(pathname: string): boolean {
+  if (fs.existsSync(`${pathname}-wal`) && fs.existsSync(`${pathname}-shm`)) {
+    return false;
+  }
+  if (fs.existsSync(`${pathname}-journal`)) {
+    return true;
+  }
+  const header = Buffer.alloc(SQLITE_HEADER_BYTES);
+  const fd = fs.openSync(pathname, "r");
+  try {
+    if (fs.readSync(fd, header, 0, SQLITE_HEADER_BYTES, 0) < SQLITE_HEADER_BYTES) {
+      return true;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return header[SQLITE_HEADER_WAL_VERSION_OFFSET] === 2;
 }
 
 export function hasOrphanedSqliteSidecars(pathname: string): boolean {

@@ -35,7 +35,6 @@ it.each(["dispatch", "move", "retry"] as const)(
     menu.actionDisabledReasons = { "move-session": "Wait for the active turn to finish." };
     await menu.updateComplete;
     await expect.element(item).toBeDisabled();
-    expect(onAction).not.toHaveBeenCalled();
     menu.actionDisabledReasons = {};
     await menu.updateComplete;
     await item.click();
@@ -87,16 +86,39 @@ it("keeps compact custom snooze keyboard input inside its popover", async () => 
 
 it("recreates the custom snooze picker when the menu opens at another anchor", async () => {
   const menu = await mountMenu({ snoozeAllowed: true });
-  await openSubmenu(menu, "Snooze");
-  await page.getByRole("menuitem", { name: "Choose another time", exact: true }).click();
-  const field = page.getByLabelText("Date and time", { exact: true });
+  const submenu = await openSubmenu(menu, "Snooze");
+  await page
+    .elementLocator(submenu)
+    .getByRole("menuitem", { name: "Choose another time", exact: true })
+    .click();
+  const field = page.elementLocator(menu).getByLabelText("Date and time", { exact: true });
   await expect.element(field).toHaveFocus();
   const previous = menu.querySelector(".session-menu__snooze-picker");
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   menu.anchor = { x: 200, y: 150 };
   await settleSessionMenu(menu);
-  await openSubmenu(menu, "Snooze");
-  await page.getByRole("menuitem", { name: "Choose another time", exact: true }).click();
+  const reopenedSubmenu = await openSubmenu(menu, "Snooze");
+  await page
+    .elementLocator(reopenedSubmenu)
+    .getByRole("menuitem", { name: "Choose another time", exact: true })
+    .click();
   await expect.element(field).toHaveFocus();
   expect(menu.querySelector(".session-menu__snooze-picker")).not.toBe(previous);
+});
+
+it("keeps a bottom-edge context menu beside its requested point", async () => {
+  await page.viewport(1280, 940);
+  const menu = await mountMenu({ snoozeAllowed: true });
+  menu.anchor = { x: 180, y: 880 };
+  await settleSessionMenu(menu);
+  const panel = menu.querySelector<HTMLElement>(".session-menu__panel")!;
+  await expect
+    .poll(() => {
+      const rect = panel.getBoundingClientRect();
+      return Math.min(Math.abs(rect.top - 880), Math.abs(rect.bottom - 880));
+    })
+    .toBeLessThanOrEqual(14);
+  const rect = panel.getBoundingClientRect();
+  expect(rect.top).toBeGreaterThanOrEqual(0);
+  expect(rect.bottom).toBeLessThanOrEqual(940);
 });

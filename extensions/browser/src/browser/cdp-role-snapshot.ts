@@ -17,6 +17,7 @@ import {
   type RoleSnapshotOptions,
   type RoleSnapshotResult,
 } from "./pw-role-snapshot.js";
+import { redactSensitiveAXNodeValues } from "./sensitive-field-values.js";
 import { appendRoleSnapshotDepthTruncationMarker } from "./snapshot-depth-limit.js";
 import { CONTENT_ROLES, INTERACTIVE_ROLES } from "./snapshot-roles.js";
 import { appendSnapshotUrls, type SnapshotUrlEntry } from "./snapshot-urls.js";
@@ -260,10 +261,9 @@ async function buildCdpRoleSnapshot(params: {
           "Accessibility.getFullAXTree",
           params.frameId ? { frameId: params.frameId } : undefined,
         )) as { nodes?: RawAXNode[] }); // SAFETY: Accessibility commands return native AXNode arrays.
-  const { tree, roots } = buildRoleTree(
-    Array.isArray(res.nodes) ? res.nodes : [],
-    params.rootBackendNodeId,
-  );
+  const nodes = Array.isArray(res.nodes) ? res.nodes : [];
+  await redactSensitiveAXNodeValues(params.send, nodes);
+  const { tree, roots } = buildRoleTree(nodes, params.rootBackendNodeId);
   // Scoped captures preserve role-snapshot membership; page-wide cursor discovery
   // would add controls outside the selected root or from another frame.
   const cursorElements =
@@ -386,10 +386,28 @@ type CdpRoleSnapshotRequest = {
   options?: RoleSnapshotOptions;
   urls?: boolean;
   recurseIframes?: boolean;
+  /** Called with every child frame URL before any frame is read; throws to refuse the capture. */
+  assertFramesAllowed?: (urls: string[]) => Promise<void>;
   timeoutMs?: number;
   maxChars?: number;
   delta?: { mode: RoleSnapshotIdentityMode; previousKeys?: ReadonlySet<string> };
 };
+
+type CdpFrameTreeNode = { frame?: { url?: unknown }; childFrames?: CdpFrameTreeNode[] };
+
+/** URLs of the frames under the page's main frame, as the browser committed them. */
+async function readChildFrameUrls(send: CdpProtocolSend): Promise<string[]> {
+  const { frameTree } = (await send("Page.getFrameTree")) as { frameTree?: CdpFrameTreeNode }; // SAFETY: Browser-owned CDP reply; url fields are type-checked below.
+  const urls: string[] = [];
+  const pending = [...(frameTree?.childFrames ?? [])];
+  for (let node = pending.pop(); node; node = pending.pop()) {
+    if (typeof node.frame?.url === "string") {
+      urls.push(node.frame.url);
+    }
+    pending.push(...(node.childFrames ?? []));
+  }
+  return urls;
+}
 
 /** Capture and format refs with their backend identities on the caller-owned CDP session. */
 export async function snapshotRoleViaCdpSession(
@@ -399,6 +417,9 @@ export async function snapshotRoleViaCdpSession(
   },
 ): Promise<RoleSnapshotResult<CdpRoleRef>> {
   await prepareCdpPageSession(opts.send);
+  if (opts.assertFramesAllowed && (opts.recurseIframes ?? true)) {
+    await opts.assertFramesAllowed(await readChildFrameUrls(opts.send));
+  }
   const built = await buildCdpRoleSnapshot({
     send: opts.send,
     rootBackendNodeId: opts.rootBackendNodeId,

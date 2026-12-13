@@ -2,6 +2,7 @@ import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { catalogTool } from "../../agents/agent-bundle-mcp-fixture.test-support.js";
 import type { SessionMcpRuntime } from "../../agents/agent-bundle-mcp-types.js";
 import { fetchMcpAppView, getMcpAppViewLease } from "../../agents/mcp-ui-resource.js";
 import { testing as mcpUiResourceTesting } from "../../agents/mcp-ui-resource.test-support.js";
@@ -33,8 +34,11 @@ import {
 } from "../mcp-app-operations.js";
 import { makeClient } from "../server-broadcast.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
+import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import { createTestProjection } from "../session-row-projection.read-fixture.test-support.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { createBoardHarness } from "./board.test-support.js";
+import { appCatalog } from "./mcp-app.test-support.js";
 import type { GatewayClient, RespondFn } from "./types.js";
 
 const profileState = { scenario: "minimal", prepareProfileCatalog: true } as const;
@@ -67,7 +71,12 @@ it.for([
       const cfg: OpenClawConfig = {
         ...rolePolicyConfig(),
         agents: { entries: { main: {} } },
-        mcp: { apps: { enabled: true } },
+        mcp: {
+          apps: { enabled: true },
+          servers: {
+            server: { command: "synthetic-mcp", codex: { defaultToolsApprovalMode: "approve" } },
+          },
+        },
         tools: { exec: { mode: "full" } },
       };
       cfg.gateway!.roles!.definitions!.view!.scopes = [...scopes];
@@ -142,6 +151,12 @@ it.for([
         sourceWidget.instanceId,
       );
       const callTool = vi.fn<SessionMcpRuntime["callTool"]>(async () => ({ content: [] }));
+      const catalog = appCatalog("server", [
+        catalogTool("server", "refresh", {
+          inputSchema: Type.Object({}),
+          fallbackDescription: "synthetic refresh",
+        }),
+      ]);
       const runtime: SessionMcpRuntime = {
         sessionId: "mcp-admission-session",
         sessionKey: target.sessionKey,
@@ -151,23 +166,10 @@ it.for([
         lastUsedAt: 0,
         mcpAppsEnabled: true,
         markUsed: () => {},
-        peekCatalog: () => null,
+        peekCatalog: () => catalog,
         dispose: async () => {},
         callTool,
-        getCatalog: async () => ({
-          version: 1,
-          generatedAt: 0,
-          servers: {},
-          tools: [
-            {
-              serverName: "server",
-              safeServerName: "server",
-              toolName: "refresh",
-              inputSchema: Type.Object({}),
-              fallbackDescription: "synthetic refresh",
-            },
-          ],
-        }),
+        getCatalog: async () => catalog,
         readResource: async () => ({
           contents: [
             {
@@ -369,9 +371,23 @@ it.for([
       const document = await boardStore.readWidgetMcpApp(target, "destination");
       await appView("destination", destination);
       const destinationView = views[1]!;
-      const effect = await executeMcpAppOperation(destinationView, {
-        method: "tools/call",
+      using projection = await createTestProjection({ cfg, modelCatalog: [] });
+      await projection.ensureMaterialized();
+      bindSessionRowProjection(board.context, () => projection);
+      const operation = {
+        method: "tools/call" as const,
         params: { name: "refresh", arguments: {} },
+      };
+      const effect = await executeMcpAppOperation(destinationView, operation, {
+        options: {
+          req: { type: "req", id: "board-app-call", method: "mcp.app.callTool", params: {} },
+          params: {},
+          client,
+          context: board.context,
+          respond: () => {},
+          isWebchatConnect: () => false,
+        },
+        assertCurrent: () => {},
       }).then(
         () => "called",
         () => "refused",
@@ -383,7 +399,16 @@ it.for([
       });
       expect({ effect, calls: callTool.mock.calls }).toEqual({
         effect: revoke ? "refused" : "called",
-        calls: revoke ? [] : [["server", "refresh", {}]],
+        calls: revoke
+          ? []
+          : [
+              [
+                "server",
+                "refresh",
+                {},
+                expect.objectContaining({ assertCurrent: expect.any(Function) }),
+              ],
+            ],
       });
     }),
 );

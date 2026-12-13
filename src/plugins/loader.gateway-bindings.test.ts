@@ -64,7 +64,10 @@ it.each([
       async execute() {
         const { nodes } = await api.runtime.nodes.list();
         const { messages } = await api.runtime.subagent.getSessionMessages({ sessionKey: "probe" });
-        return { content: [], details: { nodes: nodes.map(node => node.nodeId), messages } };
+        const current = await api.runtime.subagent.getCurrentExecution?.({
+          sessionKey: "probe", sessionId: "probe", lifecycleRevision: null, taskRunId: "probe",
+        });
+        return { content: [], details: { nodes: nodes.map(node => node.nodeId), messages, current } };
       },
     });`,
   });
@@ -83,7 +86,12 @@ it.each([
       subagent: {
         complete: vi.fn<PluginRuntime["subagent"]["complete"]>(),
         forkSession: vi.fn<PluginRuntime["subagent"]["forkSession"]>(),
+        runForkedTurn: vi.fn(async () => ({
+          status: "refused" as const,
+          reason: "tool_policy" as const,
+        })),
         run: vi.fn<PluginRuntime["subagent"]["run"]>(),
+        getCurrentExecution: async () => ({ runId: owner, generation: 1 }),
         waitForRun: vi.fn<PluginRuntime["subagent"]["waitForRun"]>(),
         getSessionMessages: async () => ({ messages: [owner] }),
         deleteSession: vi.fn<PluginRuntime["subagent"]["deleteSession"]>(),
@@ -138,7 +146,13 @@ it.each([
     const donor = createDonor("gateway-a");
     setActivePluginRegistry(donor.registry, "gateway-a", "gateway-bindable");
     const registry = await loadAndActivateRootPluginRegistry(options);
-    const expected = { details: { nodes: ["gateway-a"], messages: ["gateway-a"] } };
+    const expected = {
+      details: {
+        nodes: ["gateway-a"],
+        messages: ["gateway-a"],
+        current: { runId: "gateway-a", generation: 1 },
+      },
+    };
     expect(await read(registry)).toMatchObject(expected);
     expect(getActivePluginRegistry()).toBe(registry);
     expect(await loadAndActivateRootPluginRegistry(options)).toBe(registry);
@@ -161,6 +175,7 @@ it.each([
       details: {
         nodes: [explicit.nodes ? "explicit" : owner],
         messages: [owner],
+        current: { runId: owner, generation: 1 },
       },
     });
     expect(donor.reads.nodes.mock.calls.length > 0).toBe(!explicit.nodes);

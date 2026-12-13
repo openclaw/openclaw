@@ -4,38 +4,14 @@ import XCTest
 @MainActor
 final class SidebarAttentionUITests: XCTestCase {
     func testPendingDetailsSurviveNavigationAndClearWithGatewayEvents() async throws {
-        let environment = ProcessInfo.processInfo.environment
-        try XCTSkipUnless(
-            environment["OPENCLAW_IOS_ATTENTION_FIXTURE_URL"] != nil,
-            "Requires an isolated synthetic Gateway")
-        let fixture = try XCTUnwrap(environment["OPENCLAW_IOS_ATTENTION_FIXTURE_URL"].flatMap(URL.init(string:)))
-        let setupCode = try XCTUnwrap(environment["OPENCLAW_IOS_LIVE_SETUP_CODE"])
-        continueAfterFailure = false
-        try await self.changeFixture(fixture, path: "reset")
-        let app = XCUIApplication()
+        let (app, fixture) = try await self.launchConnectedChat()
         defer { app.terminate() }
-        addUIInterruptionMonitor(withDescription: "Local network access") { alert in
-            guard alert.buttons["Allow"].exists else { return false }
-            alert.buttons["Allow"].tap()
-            return true
-        }
-        app.launchArguments = [
-            "--openclaw-reset-onboarding", "--openclaw-initial-tab", "chat",
-            "--openclaw-initial-destination", "chat", "-AppleLanguages", "(en)",
-        ]
-        app.launch()
-        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15))
-        app.buttons["Continue"].tap()
-        XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 10))
-        app.buttons["Connect Manually"].tap()
-        let setupField = app.textFields["Enter setup code"]
-        XCTAssertTrue(setupField.waitForExistence(timeout: 5))
-        setupField.tap()
-        setupField.typeText(setupCode)
-        app.buttons["Apply"].tap()
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 60))
-        app.buttons["Go to Chat"].tap()
-        XCTAssertTrue(app.staticTexts["Your research workspace is ready."].waitForExistence(timeout: 30))
+        let sidebar = app.buttons["RootTabs.Sidebar.Show"]
+        let pendingElsewhere = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "Needs approval"), object: sidebar)
+        XCTAssertEqual(XCTWaiter.wait(for: [pendingElsewhere], timeout: 15), .completed)
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "chat-session-approval").firstMatch.exists)
+        self.capture(app, named: "approval-in-other-session")
         self.openSidebar(app)
         let review = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Pending review")).firstMatch
         XCTAssertTrue(review.waitForExistence(timeout: 15), app.debugDescription)
@@ -44,11 +20,12 @@ final class SidebarAttentionUITests: XCTestCase {
         self.capture(app, named: "sidebar-pending")
 
         let question = app.buttons.matching(identifier: "sidebar-attention-question").firstMatch
-        let approval = app.buttons.matching(identifier: "sidebar-attention-approval").firstMatch
+        let reviewNeedsApproval = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "Needs approval"), object: review)
+        XCTAssertEqual(XCTWaiter.wait(for: [reviewNeedsApproval], timeout: 10), .completed)
         XCTAssertTrue(
             question.waitForExistence(timeout: 10),
             "Inactive thread questions must be discoverable in the sidebar")
-        XCTAssertFalse(approval.exists, "Each row must show only its oldest pending request kind")
         XCTAssertTrue(question.label.contains("Which draft should we review first?"))
         XCTAssertTrue(question.label.contains("2 more questions"))
         let threadQuestion = try XCTUnwrap(
@@ -56,51 +33,46 @@ final class SidebarAttentionUITests: XCTestCase {
                 .allElementsBoundByIndex.first { $0.isHittable && abs($0.frame.midY - review.frame.midY) < 2 },
             "The inactive Pending review row must expose its own question details button")
         let historyBefore = try await historyRequests(fixture)
-        let parentQuestion = try XCTUnwrap(
-            app.buttons.matching(identifier: "sidebar-attention-question")
-                .allElementsBoundByIndex.first { $0.isHittable && abs($0.frame.midY - parent.frame.midY) < 2 },
-            "The Website refresh parent row must expose pending questions from its child")
-        XCTAssertTrue(parentQuestion.label.contains("Which draft should we review first?"))
-        XCTAssertTrue(parentQuestion.label.contains("2 more questions"))
+        let badges = app.buttons.matching(identifier: "sidebar-attention-question")
+        XCTAssertEqual(badges.count, 1, "Headers and ancestor rows must not repeat the child's question")
         try await self.changeFixture(fixture, path: "questions/add-parent")
-        let parentPreview = XCTNSPredicateExpectation(
-            predicate: NSPredicate(
-                format: "label CONTAINS %@ AND label CONTAINS %@",
-                "Which page should we refresh first?",
-                "3 more questions"), object: parentQuestion)
-        XCTAssertEqual(XCTWaiter.wait(for: [parentPreview], timeout: 10), .completed)
-        XCTAssertTrue(threadQuestion.label.contains("Which draft should we review first?"))
-        XCTAssertTrue(threadQuestion.label.contains("2 more questions"))
+        let parentQuestion = badges.matching(NSPredicate(
+            format: "label CONTAINS %@", "Which page should we refresh first?")).firstMatch
+        XCTAssertTrue(parentQuestion.waitForExistence(timeout: 10))
+        XCTAssertEqual(parentQuestion.frame.midY, parent.frame.midY, accuracy: 2)
+        XCTAssertFalse(parentQuestion.label.contains("more question"))
+        let childQuestion = badges.matching(NSPredicate(
+            format: "label CONTAINS %@", "Which draft should we review first?")).firstMatch
+        XCTAssertTrue(childQuestion.label.contains("2 more questions"))
         parentQuestion.tap()
         XCTAssertTrue(app.staticTexts["Which page should we refresh first?"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["3 more questions"].exists)
         self.capture(app, named: "parent-question-details")
         try await self.changeFixture(fixture, path: "questions/cancel-parent")
-        XCTAssertTrue(
-            app.staticTexts["Waiting for answer"].waitForNonExistence(timeout: 10),
-            "Cancelling the parent's oldest request must dismiss its popup")
-        XCTAssertTrue(parentQuestion.label.contains("Which draft should we review first?"))
-        XCTAssertTrue(parentQuestion.label.contains("2 more questions"))
+        XCTAssertTrue(app.staticTexts["Waiting for answer"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(parentQuestion.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(childQuestion.label.contains("2 more questions"))
         threadQuestion.tap()
         XCTAssertTrue(app.staticTexts["Waiting for answer"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Which draft should we review first?"].exists)
         XCTAssertTrue(app.staticTexts["2 more questions"].exists)
         self.capture(app, named: "question-details")
         self.dismissPopover(app)
+        self.openSidebar(app)
         let historyAfter = try await historyRequests(fixture)
         XCTAssertEqual(
             historyAfter,
             historyBefore,
             "Opening attention details must not navigate to the inactive conversation")
-        app.buttons["RootTabs.Sidebar.Destination.overview"].tap()
-        XCTAssertTrue(app.staticTexts["Agent session"].waitForExistence(timeout: 10), app.debugDescription)
+        // Settings is a modal sheet; use a destination that leaves the sidebar reachable.
+        app.buttons["RootTabs.Sidebar.Destination.sessions"].tap()
+        XCTAssertTrue(app.buttons["Sessions.StatusScope"].waitForExistence(timeout: 10), app.debugDescription)
         self.openSidebar(app)
         XCTAssertTrue(
             question.waitForExistence(timeout: 10),
             "Questions must stay available after navigating away from Chat")
         question.tap()
         XCTAssertTrue(app.staticTexts["Which draft should we review first?"].waitForExistence(timeout: 5))
-        self.capture(app, named: "overview-question-details")
+        self.capture(app, named: "sessions-question-details")
         let priorReadbacks = try await self.approvalReadbackCount(fixture, id: "attention-approval-6")
         try await self.changeFixture(fixture, path: "approvals/expire-last")
         try await self.waitForApprovalReadback(fixture, id: "attention-approval-6", after: priorReadbacks)
@@ -123,34 +95,91 @@ final class SidebarAttentionUITests: XCTestCase {
             app.staticTexts["Waiting for approval"].exists,
             "The dismissed popover must not turn into another request's details")
         XCTAssertTrue(question.waitForNonExistence(timeout: 10))
-        XCTAssertTrue(
-            approval.waitForExistence(timeout: 10),
-            "The next request kind must appear after questions settle")
-        XCTAssertTrue(approval.label.contains("Inspect the synthetic review folder"))
-        let loadedApprovals = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "label CONTAINS %@", "4 more approvals"), object: approval)
-        XCTAssertEqual(XCTWaiter.wait(for: [loadedApprovals], timeout: 10), .completed)
-        let threadApproval = try XCTUnwrap(
-            app.buttons.matching(identifier: "sidebar-attention-approval")
-                .allElementsBoundByIndex.first { $0.isHittable && abs($0.frame.midY - review.frame.midY) < 2 },
-            "The inactive Pending review row must expose its own approval details button")
-        threadApproval.tap()
-        XCTAssertTrue(app.staticTexts["Waiting for approval"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Inspect the synthetic review folder"].exists)
-        XCTAssertTrue(app.staticTexts["4 more approvals"].exists)
-        self.capture(app, named: "approval-details")
-        self.dismissPopover(app)
+        XCTAssertTrue((review.value as? String)?.contains("Needs approval") == true)
+        review.tap()
+        let commandCard = app.descendants(matching: .any).matching(identifier: "chat-session-approval").firstMatch
+        XCTAssertTrue(commandCard.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["echo synthetic-review"].exists)
+        XCTAssertEqual(sidebar.value as? String ?? "", "")
+        XCTAssertTrue(app.buttons["Allow once"].exists)
+        XCTAssertTrue(app.buttons["Deny"].exists)
+        self.capture(app, named: "approval-in-session")
         try await self.changeFixture(fixture, path: "approvals/cancel")
-        XCTAssertTrue(approval.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(commandCard.waitForNonExistence(timeout: 10))
+        self.openSidebar(app)
+        XCTAssertFalse((review.value as? String)?.contains("Needs approval") == true)
         self.capture(app, named: "sidebar-cleared")
     }
 
-    private func openSidebar(_ app: XCUIApplication) {
-        let show = app.buttons["RootTabs.Sidebar.Show"]
-        if show.exists, show.isHittable {
-            show.tap()
+    func testSwitchingChatsKeepsSidebarRoster() async throws {
+        let (app, fixture) = try await self.launchConnectedChat()
+        defer { app.terminate() }
+        // Pairing is setup. Start the measured switch with an open sidebar on the saved Gateway.
+        app.terminate()
+        try await self.changeFixture(fixture, path: "reset")
+        app.launchArguments = [
+            "--openclaw-sidebar-visibility", "visible", "--openclaw-chat-session", "agent:main:main",
+            "-AppleLanguages", "(en)",
+        ]
+        app.launch()
+        let planning = app.buttons.matching(NSPredicate(format: "label == %@", "Planning notes")).firstMatch
+        XCTAssertTrue(planning.waitForExistence(timeout: 30), app.debugDescription)
+        let before = try await self.sidebarRosterRequests(fixture)
+        XCTAssertGreaterThan(before, 0)
+        planning.tap()
+        XCTAssertTrue(app.staticTexts["Your planning notes are ready."].waitForExistence(timeout: 15))
+        let after = try await self.sidebarRosterRequests(fixture)
+        XCTAssertEqual(after, before, "Switching chats within the same agent must not reload the sidebar roster")
+    }
+
+    private func sidebarRosterRequests(_ fixture: URL) async throws -> Int {
+        let state = try await self.fixtureState(fixture)
+        return state.requests.filter { $0.method == "sessions.list" && $0.includeDerivedTitles == true }.count
+    }
+
+    private func launchConnectedChat() async throws -> (XCUIApplication, URL) {
+        let environment = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(
+            environment["OPENCLAW_IOS_ATTENTION_FIXTURE_URL"] != nil,
+            "Requires an isolated synthetic Gateway")
+        let fixture = try XCTUnwrap(environment["OPENCLAW_IOS_ATTENTION_FIXTURE_URL"].flatMap(URL.init(string:)))
+        let setupCode = try XCTUnwrap(environment["OPENCLAW_IOS_LIVE_SETUP_CODE"])
+        continueAfterFailure = false
+        try await self.changeFixture(fixture, path: "reset")
+        let app = XCUIApplication()
+        addUIInterruptionMonitor(withDescription: "Local network access") { alert in
+            guard alert.buttons["Allow"].exists else { return false }
+            alert.buttons["Allow"].tap()
+            return true
         }
-        XCTAssertTrue(app.buttons["RootTabs.Sidebar.Destination.chat"].waitForExistence(timeout: 10))
+        app.launchArguments = [
+            "--openclaw-reset-onboarding", "--openclaw-initial-tab", "chat",
+            "--openclaw-initial-destination", "chat", "-AppleLanguages", "(en)",
+        ]
+        app.launch()
+        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15))
+        app.buttons["Continue"].tap()
+        XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 10))
+        app.buttons["Connect Manually"].tap()
+        let setupField = app.textFields["Enter setup code"]
+        XCTAssertTrue(setupField.waitForExistence(timeout: 5))
+        setupField.tap()
+        setupField.typeText(setupCode)
+        app.buttons["Apply"].tap()
+        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 60))
+        app.buttons["Go to Chat"].tap()
+        XCTAssertTrue(app.staticTexts["Your research workspace is ready."].waitForExistence(timeout: 30))
+        return (app, fixture)
+    }
+
+    private func openSidebar(_ app: XCUIApplication) {
+        let home = app.buttons["RootTabs.Sidebar.Destination.chat"]
+        if !home.exists {
+            let show = app.buttons["RootTabs.Sidebar.Show"]
+            XCTAssertTrue(show.waitForExistence(timeout: 5))
+            show.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(home.waitForExistence(timeout: 10))
     }
 
     private func dismissPopover(_ app: XCUIApplication) {
@@ -212,6 +241,7 @@ final class SidebarAttentionUITests: XCTestCase {
     private struct FixtureState: Decodable {
         struct Request: Decodable {
             let method: String
+            let includeDerivedTitles: Bool?
             let sessionKey: String?
             let id: String?
         }

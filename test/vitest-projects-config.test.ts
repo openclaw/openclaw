@@ -21,6 +21,7 @@ import { createExtensionDatabaseWorkersVitestConfig } from "./vitest/vitest.exte
 import { createExtensionImessageVitestConfig } from "./vitest/vitest.extension-imessage.config.ts";
 import { createExtensionsVitestConfig } from "./vitest/vitest.extensions.config.ts";
 import { diagnosticForksPool } from "./vitest/vitest.forks-pool.ts";
+import { createGatewayDatabaseWorkersVitestConfig } from "./vitest/vitest.gateway-database-workers.config.ts";
 import { createGatewayMethodsIsolatedVitestConfig } from "./vitest/vitest.gateway-methods-isolated.config.ts";
 import { createGatewayMethodsVitestConfig } from "./vitest/vitest.gateway-methods.config.ts";
 import { createGatewayServerIsolatedVitestConfig } from "./vitest/vitest.gateway-server-isolated.config.ts";
@@ -53,7 +54,7 @@ import { createUnitFastVitestConfig } from "./vitest/vitest.unit-fast.config.ts"
 const defaultPool = process.platform === "win32" ? "forks" : "threads";
 const patternFiles = createPatternFileHelper("openclaw-vitest-projects-config-");
 const scopedGatewayMethodsIsolatedTestFiles = `chat-metadata-runtime.cache agent
-  agent.followup-owner agent.visitor-access board.runtime-boundaries chat.reset-visible-yield
+  agent.visitor-access board.runtime-boundaries chat.reset-visible-yield
   environments.pairing-snapshot health.owner-routing sessions.send-yield-resume
   system-agent-nested-inference.integration system-agent-setup-control-ui transcripts
   users-preferences users-role.worker usage usage.sessions-usage`
@@ -79,7 +80,7 @@ afterEach(() => patternFiles.cleanup());
 
 function runConfigScript(source: string) {
   const result = spawnNodeEvalSync(source, {
-    imports: ["tsx"],
+    imports: ["./scripts/tsx.mjs"],
     env: { ...process.env, GITHUB_ACTIONS: "true", OPENCLAW_VITEST_INCLUDE_FILE: undefined },
     timeout: DEFAULT_VITEST_TEST_TIMEOUT_MS,
   });
@@ -88,6 +89,21 @@ function runConfigScript(source: string) {
 }
 
 describe("projects vitest config", () => {
+  it("keeps both Gateway phases within the selected worker budget", () => {
+    runConfigScript(`
+      import assert from "node:assert/strict";
+      import { resolveConfig } from "vitest/node";
+      process.env.OPENCLAW_VITEST_MAX_WORKERS = "2";
+      const { createGatewayServerVitestConfig } = await import("./test/vitest/vitest.gateway-server.config.ts");
+      const resolved = await resolveConfig({ config: false }, createGatewayServerVitestConfig(undefined, true));
+      assert.equal(resolved.test.maxWorkers, 2);
+      assert.deepEqual(
+        resolved.test.resolvedProjects.map(({ projectConfig }) => [projectConfig.name, projectConfig.maxWorkers]),
+        [["gateway-server-native", 1], ["gateway-server-parallel", 2]],
+      );
+    `);
+  });
+
   it("pins an explicit full-suite project worker limit", () => {
     withEnv({ OPENCLAW_VITEST_MAX_WORKERS: "8" }, () => {
       const config = requireTestConfig(
@@ -98,6 +114,32 @@ describe("projects vitest config", () => {
     });
   });
 
+  it("keeps actual full-shard exports aligned with inventory and worker policy", () => {
+    runConfigScript(
+      `
+        import assert from "node:assert/strict";
+        import { pathToFileURL } from "node:url";
+        import { nonIsolatedRunnerPath, sharedVitestConfig } from "./test/vitest/vitest.shared.config.ts";
+        import { fullSuiteVitestShards } from "./test/vitest/vitest.test-shards.mjs";
+        const shards = fullSuiteVitestShards.filter(shard => shard.name !== "core-unit-fast" && shard.projects[0] !== shard.config);
+        assert.equal(shards.length, 11);
+        for (const shard of shards) {
+          process.env.OPENCLAW_VITEST_MAX_WORKERS = "8";
+          const { default: config } = await import(pathToFileURL(process.cwd() + "/" + shard.config).href);
+          const tooling = shard.name === "core-tooling";
+          assert.deepEqual(config.test, {
+            ...sharedVitestConfig.test,
+            runner: nonIsolatedRunnerPath,
+            projects: shard.projects,
+            ...(tooling ? { fileParallelism: false, maxWorkers: 1 } : {}),
+          }, shard.config);
+          assert.equal(process.env.OPENCLAW_VITEST_MAX_WORKERS, tooling ? "1" : "8", shard.config);
+          assert.notEqual(config.test.projects, shard.projects, "aggregate must own its project array");
+        }
+      `,
+    );
+  });
+
   it("keeps the resolved root and generated projects in their explicit environments", () => {
     runConfigScript(
       `
@@ -105,6 +147,8 @@ describe("projects vitest config", () => {
         import { resolveConfig } from "vitest/node";
         import rootConfig from "./vitest.config.ts";
         import { sharedVitestConfig } from "./test/vitest/vitest.shared.config.ts";
+        // File ownership is audited separately; resolve every project with bounded discovery.
+        process.argv = [process.execPath, "vitest", "test/vitest-projects-config.test.ts"];
         const resolved = await resolveConfig({ config: false }, rootConfig);
         const generated = await resolveConfig({ config: false }, {
           plugins: sharedVitestConfig.plugins,
@@ -119,12 +163,10 @@ describe("projects vitest config", () => {
             })),
           },
         });
-        const projects = [
-          resolved.test,
-          ...resolved.test.resolvedProjects.map(({ projectConfig }) => projectConfig),
-          generated.test,
-          ...generated.test.resolvedProjects.map(({ projectConfig }) => projectConfig),
-        ];
+        const projects = [resolved.test, generated.test].flatMap(test => [
+          test,
+          ...test.resolvedProjects.map(({ projectConfig }) => projectConfig),
+        ]);
         for (const project of projects) {
           if (!/^ui(?:-|$)/u.test(project.name ?? "")) {
             assert.equal(project.environment, "node", project.name || "root");
@@ -161,11 +203,12 @@ describe("projects vitest config", () => {
       expect(projects.map((project) => project.name)).toEqual([
         "gateway",
         "gateway-database-workers",
+        "gateway-unit-fast-isolated",
       ]);
-      expect(projects.map((project) => project.pool)).toEqual(["forks", "forks"]);
+      expect(projects.map((project) => project.pool)).toEqual(["forks", "forks", defaultPool]);
       const original = configFor(createGatewayVitestConfig, env);
       expect(original.pool).toBe(defaultPool);
-      for (const project of projects) {
+      for (const project of projects.slice(0, 2)) {
         expect(project).toMatchObject({ runner: original.runner, setupFiles: original.setupFiles });
       }
       const filesByProject = projects.map((project) => {
@@ -186,6 +229,35 @@ describe("projects vitest config", () => {
       } else {
         expect(files.toSorted()).toEqual(selected.toSorted());
       }
+    },
+  );
+
+  it.each(["0", "1"])(
+    "keeps Gateway light coverage isolated in aggregate mode %s",
+    async (mode) => {
+      const guard = "src/gateway/client-callsites.guard.test.ts";
+      const env = {
+        ...includeEnv([guard, "src/system-agent/assistant.configured.test.ts"]),
+        OPENCLAW_GATEWAY_PROJECT_SHARDS: mode,
+      };
+      const resolved = await resolveConfig(
+        { config: false },
+        createGatewayProjectShardVitestConfig(env),
+      );
+      const projects = resolved.test.resolvedProjects.map(({ projectConfig }) => projectConfig);
+      const isolated = projects.find((project) => project.name === "gateway-unit-fast-isolated");
+      assert(isolated);
+      expect(isolated).toMatchObject({ isolate: true, include: [guard] });
+      expect(isolated.setupFiles.map((file) => path.relative(process.cwd(), file))).toEqual([
+        "test/setup.env.ts",
+      ]);
+      const guardOwners = projects.filter((project) =>
+        globSync(project.include, { cwd: project.dir, exclude: project.exclude }).some(
+          (file) =>
+            path.relative(repoRoot, path.join(project.dir, file)).replaceAll("\\", "/") === guard,
+        ),
+      );
+      expect(guardOwners).toEqual([isolated]);
     },
   );
 
@@ -474,6 +546,33 @@ describe("projects vitest config", () => {
       expect(configFor(createExtensionsVitestConfig).exclude).toContain(`${pluginId}/**`);
     },
   );
+
+  it.each([
+    "extensions/deep-research/src/jobs.test.ts",
+    "extensions/deep-research/src/jobs.cancel.test.ts",
+    "extensions/deep-research/src/jobs.control.test.ts",
+    "extensions/deep-research/src/jobs.wake.test.ts",
+    "extensions/google/research-gateway.test.ts",
+  ])("routes %s through the host database owner exactly once", (file) => {
+    const project = "test/vitest/vitest.extension-database-workers.config.ts";
+    expect(buildVitestRunPlans([file]).map((plan) => plan.config)).toEqual([project]);
+    expect(requireTestConfig(createExtensionDatabaseWorkersVitestConfig({})).pool).toBe(
+      diagnosticForksPool,
+    );
+    expect(requireTestConfig(createExtensionsVitestConfig({})).exclude).toContain(
+      file.slice("extensions/".length),
+    );
+  });
+
+  it.each([
+    "test/plugins/deep-research-routing.gateway.test.ts",
+    "src/gateway/server/ws-connection/connect-role-catalog.test.ts",
+  ])("routes %s through the Gateway database owner exactly once", (file) => {
+    const project = "test/vitest/vitest.gateway-database-workers.config.ts";
+    expect(buildVitestRunPlans([file]).map((plan) => plan.config)).toEqual([project]);
+    expect(requireTestConfig(createGatewayDatabaseWorkersVitestConfig({})).pool).toBe("forks");
+    expect(requireTestConfig(createGatewayMethodsVitestConfig({})).exclude).toContain(file);
+  });
 
   it.each([
     {

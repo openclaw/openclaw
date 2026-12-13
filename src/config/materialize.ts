@@ -2,7 +2,6 @@ import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { isPlainObject, resolveUserPath } from "../utils.js";
 import { attachAgentListProjection } from "./agent-list-projection.js";
 import {
-  applyCompactionDefaults,
   applyContextPruningDefaults,
   applyAgentDefaults,
   applyMessageDefaults,
@@ -11,6 +10,7 @@ import {
 } from "./defaults.js";
 import { normalizeExecSafeBinProfilesInConfig } from "./normalize-exec-safe-bin.js";
 import { captureConfigResolutionFactsThroughRewrite } from "./resolution-facts.js";
+import { projectSkillWorkshopPluginPolicy } from "./skill-workshop-plugin-migration.js";
 import { normalizeTalkConfig } from "./talk.js";
 import type { OpenClawConfig, ResolvedSourceConfig, RuntimeConfig } from "./types.js";
 
@@ -44,12 +44,13 @@ export function materializeRuntimeConfig(
   next = applySessionDefaults(next);
   next = applyAgentDefaults(next);
   next = applyContextPruningDefaults(next, options);
-  next = applyCompactionDefaults(next);
   next = applyModelDefaults(next, {
     manifestRegistry: options.manifestRegistry,
     loadManifestRegistry: options.loadManifestRegistry,
   });
   next = normalizeTalkConfig(next);
+  // Unmarked configs keep the built-in Workshop outcome until Doctor records the migration.
+  next = projectSkillWorkshopPluginPolicy(next).config;
   // Status can read a daemon's config from a different home. Capture that
   // resolution context once so nested paths cannot fall back to the CLI home.
   function normalizeAny(key: string | undefined, value: unknown): unknown {

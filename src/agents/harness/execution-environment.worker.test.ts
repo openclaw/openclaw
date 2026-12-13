@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.js";
-import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
+import { expectNoMainThreadSql as withoutMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { assertAgentHarnessExecutionEnvironment } from "./execution-environment.js";
 import type { AgentHarness } from "./types.js";
@@ -30,16 +30,6 @@ async function createSession(
     upsertSessionEntryCore(scope, value);
   await update({ sessionId, updatedAt: 1, sandboxMode: "off", permissionMode: "full", ...entry });
   return { update, params: { ...scope, sessionId, permissionMode: "full" as const, config } };
-}
-
-async function withoutMainThreadSql(run: () => Promise<void>) {
-  const calls = observeMainThreadSql();
-  try {
-    await run();
-    calls.expectIdle();
-  } finally {
-    calls.restore();
-  }
 }
 
 it("reads native consent in the worker and observes a committed revocation", async () => {
@@ -79,5 +69,37 @@ it("evaluates agent-scoped remembered consent each turn without copying it into 
     await update({ sandboxMode: "off" });
     config.agents.entries.main.nativeRuntimeConsent = [];
     await check(params).resolves.toBe(false);
+  });
+});
+
+it("applies remembered consent to a scheduled owner run with no tool cap", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config = { agents: { entries: { main: { nativeRuntimeConsent: ["fixture"] } } } };
+    setRuntimeConfigSnapshot(config);
+    const { params } = await createSession("scheduled-native", config, {
+      sandboxMode: undefined,
+      permissionMode: undefined,
+    });
+    const scheduled = {
+      ...params,
+      permissionMode: undefined,
+      toolsAllow: ["*"],
+      scheduledToolPolicy: { version: 1 as const, mode: "trusted" as const },
+    };
+    await check(scheduled).resolves.toBe(true);
+    for (const overrides of [
+      { senderIsOwner: false },
+      { toolsAllow: ["exec"] },
+      { toolsAllow: [] },
+      {
+        scheduledToolPolicy: {
+          ...scheduled.scheduledToolPolicy,
+          execTarget: { host: "gateway" as const, ask: "always" as const },
+        },
+      },
+    ]) {
+      await check({ ...scheduled, ...overrides }).resolves.toBe(false);
+    }
+    await check({ ...params, permissionMode: undefined }).resolves.toBe(false);
   });
 });

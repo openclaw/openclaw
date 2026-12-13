@@ -1,4 +1,4 @@
-// Real HTTP/SSRF/NDJSON proof for #122513 and the delta shape used by tool-call-repair.
+// Real HTTP/SSRF/NDJSON coverage for streamed plain-text tool calls and the delta shape used by tool-call-repair.
 import { createServer, type Server } from "node:http";
 import type { Tool } from "openclaw/plugin-sdk/llm";
 import { afterEach, describe, expect, it } from "vitest";

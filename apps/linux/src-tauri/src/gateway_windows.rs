@@ -250,6 +250,27 @@ struct Routing {
 }
 
 impl Routing {
+    fn capture_remote_destinations(
+        &mut self,
+        mut current_url: impl FnMut(&str) -> Option<Url>,
+    ) -> Result<(), String> {
+        if self.primary_ownership != Some(GatewayOwnership::Remote) {
+            return Err(STALE.into());
+        }
+        // The ready handshake follows the first committed page. Before then,
+        // keep the requested destination already recorded by navigation.
+        for (label, route) in &mut self.windows {
+            if let Some(document) = route.document.as_mut().filter(|document| {
+                document.phase == NavigationPhase::Active && document.nonce.is_some()
+            }) {
+                if let Some(url) = current_url(label) {
+                    document.navigation_url = url;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn select_primary(
         &mut self,
         url: &Url,
@@ -1125,6 +1146,30 @@ impl DocumentRegistration {
             let app = registration.app.clone();
             let label = registration.label.clone();
             let lifetime = registration.lifetime.clone();
+            #[cfg(target_os = "linux")]
+            let microphone = {
+                let app = app.clone();
+                let label = label.clone();
+                let lifetime = lifetime.clone();
+                crate::native_browser_platform::install_dashboard_microphone(&view, move |url| {
+                    app.state::<GatewayWindows>()
+                        .routing
+                        .lock()
+                        .is_ok_and(|state| {
+                            !state.closing
+                                && state
+                                    .windows
+                                    .get(&label)
+                                    .and_then(|route| route.document.as_ref())
+                                    .is_some_and(|doc| {
+                                        doc.lifetime == lifetime
+                                            && doc.phase == NavigationPhase::Active
+                                            && matches_route(url, &doc.url)
+                                    })
+                        })
+                })
+                .await
+            };
             let observer_app = app.clone();
             let observer_label = label.clone();
             let observer_lifetime = lifetime.clone();
@@ -1164,6 +1209,8 @@ impl DocumentRegistration {
                     else {
                         return Ok(());
                     };
+                    #[cfg(target_os = "linux")]
+                    let observed = observed.and(microphone);
                     if observed.is_err() {
                         None
                     } else {
@@ -1374,20 +1421,14 @@ impl GatewayWindows {
             let mut state = self.routing.lock().map_err(|_| STALE)?;
             // History API transitions do not necessarily trigger a navigation
             // callback. Capture the live destination before fencing replacement.
-            for (label, route) in &mut state.windows {
-                if let (Some(document), Some(url)) = (
-                    route.document.as_mut(),
-                    app.get_webview(label).and_then(|view| view.url().ok()),
-                ) {
-                    document.navigation_url = url;
-                }
-            }
+            state.capture_remote_destinations(|label| {
+                app.get_webview(label).and_then(|view| view.url().ok())
+            })?;
             client.with_native_control_bootstrap(generation, |dashboard, script| {
-                if state.primary_ownership != Some(GatewayOwnership::Remote)
-                    || state
-                        .primary
-                        .as_ref()
-                        .is_none_or(|route| route.url != dashboard)
+                if state
+                    .primary
+                    .as_ref()
+                    .is_none_or(|route| route.url != dashboard)
                 {
                     return Err(STALE.into());
                 }
@@ -1430,13 +1471,12 @@ impl GatewayWindows {
                 }
                 let view = app
                     .get_webview("main")
-                    .ok_or("The dashboard is no longer available.")?;
+                    .ok_or("This window is no longer available.")?;
                 let current = view
                     .url()
-                    .map_err(|_| "Could not read the current dashboard address.")?;
-                view.navigate(current).map_err(|_| {
-                    "Could not reload the current dashboard. Open Connection Settings to retry."
-                })?;
+                    .map_err(|_| "Could not read the current address.")?;
+                view.navigate(current)
+                    .map_err(|_| "Could not reload OpenClaw. Open Connection Settings to retry.")?;
                 Ok(true)
             }
         }
@@ -1496,7 +1536,7 @@ impl GatewayWindows {
         url: &Url,
     ) -> Result<DocumentRegistration, String> {
         if !crate::external_browser_url_allowed(url) {
-            return Err("Invalid Gateway dashboard address.".into());
+            return Err("Invalid Gateway address.".into());
         }
         let origin = url.origin().ascii_serialization();
         let grant = {
@@ -1631,6 +1671,36 @@ impl GatewayWindows {
         if current {
             crate::window_chrome::loading(&webview);
         }
+    }
+
+    /// External package links reuse the selected document; they never connect or install.
+    /// Called on the main thread, like the existing dashboard navigation owner.
+    pub(crate) fn open_clawhub_review(
+        &self,
+        app: &AppHandle,
+        review: &crate::deep_links::ClawHubReview,
+    ) -> Result<(), String> {
+        const UNAVAILABLE: &str =
+            "Connect to a Gateway in the main window, then open the ClawHub link again.";
+        if !self.ready_document(app, "main") {
+            return Err(UNAVAILABLE.into());
+        }
+        let target = {
+            let state = self.routing.lock().map_err(|_| STALE)?;
+            if state.closing {
+                return Err(STALE.into());
+            }
+            let document = state
+                .windows
+                .get("main")
+                .and_then(|route| route.document.as_ref())
+                .filter(|document| document.phase == NavigationPhase::Active)
+                .ok_or(UNAVAILABLE)?;
+            review.dashboard_url(&document.url)
+        };
+        let view = app.get_webview("main").ok_or(UNAVAILABLE)?;
+        self.navigate_document(&view, target)?;
+        Ok(())
     }
 
     pub fn navigate_document(&self, view: &Webview, url: Url) -> Result<bool, String> {
@@ -2259,7 +2329,7 @@ fn notify_profile_view(view: &Webview, detail: &Value) {
     let _=view.eval(format!("if(window===window.top && location.href==={expected}) window.dispatchEvent(new CustomEvent('openclaw:gateway-profiles-changed',{{detail:{detail}}}));"));
 }
 
-fn publish_profile_catalog(
+pub(crate) fn publish_profile_catalog(
     app: &AppHandle,
     source: &str,
     previous_id: Option<&str>,
@@ -2453,7 +2523,7 @@ fn replace_document(
     }
     let owner = app.state::<GatewayWindows>();
     let window = app.get_window(label).ok_or(STALE)?;
-    retire_document(app, label, "Could not replace the Gateway dashboard.")?;
+    retire_document(app, label, "Could not switch this window to the Gateway.")?;
     let size = window
         .inner_size()
         .map_err(|_| "Could not measure the Gateway window.")?;
@@ -2484,7 +2554,7 @@ fn replace_document(
         });
     let view = window
         .add_child(builder, LogicalPosition::new(0, 0), size)
-        .map_err(|_| "Could not open the Gateway dashboard.")?;
+        .map_err(|_| "Could not open OpenClaw for this Gateway.")?;
     #[cfg(target_os = "macos")]
     crate::window_chrome_macos::install_webview(&view)
         .map_err(|_| "Could not prepare Gateway window controls.")?;
@@ -3042,9 +3112,22 @@ pub(crate) async fn gateway_profile_request(
             return Err(STALE.into());
         }
         let owner = app.state::<GatewayWindows>();
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        if action == "use-bundled-runtime" {
+            crate::tray::confirm_runtime_action(app);
+            return Ok((Value::Null, Vec::new()));
+        }
         if action == "list" {
-            let result =
-                json!({"profiles":owner.profiles.list()?,"selectedId":owner.profiles.selected()?});
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+            let bundled_runtime = {
+                let mut enabled = false;
+                app.state::<crate::DesktopState>()
+                    .with_tray(|tray| enabled = tray.runtime_action_enabled());
+                enabled
+            };
+            #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+            let bundled_runtime = false;
+            let result = json!({"profiles":owner.profiles.list()?,"selectedId":owner.profiles.selected()?,"bundledRuntime":bundled_runtime});
             owner.publish(app);
             return Ok((result, Vec::new()));
         }
@@ -3137,7 +3220,7 @@ fn notice_script(message: &str) -> String {
     format!("window.dispatchEvent(new CustomEvent('openclaw:gateway-notice',{{detail:{detail}}}));")
 }
 
-fn show_error(app: &AppHandle, label: &str, error: &str) {
+pub(crate) fn show_error(app: &AppHandle, label: &str, error: &str) {
     let owner = app.state::<GatewayWindows>();
     let mut local_notice = true;
     let document = owner.routing.lock().ok().and_then(|mut state| {
@@ -3429,6 +3512,64 @@ mod tests {
             nonce: None,
             completion: Some(completion),
             ..document(lifetime)
+        }
+    }
+
+    #[test]
+    fn remote_auth_refresh_reads_only_ready_remote_document_destinations() {
+        let mut routing = Routing::default();
+        for (label, phase) in [
+            ("active", NavigationPhase::Active),
+            ("preparing", NavigationPhase::Preparing),
+            ("failed", NavigationPhase::Failed),
+        ] {
+            routing.windows.insert(
+                label.into(),
+                WindowRoute {
+                    document: Some(Document {
+                        phase,
+                        ..document(label)
+                    }),
+                    ..Default::default()
+                },
+            );
+        }
+        routing.windows.insert(
+            "loading".into(),
+            WindowRoute {
+                document: Some(loading_document("loading", SelectionCompletion::Automatic)),
+                ..Default::default()
+            },
+        );
+        routing
+            .windows
+            .insert("empty".into(), WindowRoute::default());
+        routing.primary_ownership = Some(GatewayOwnership::Local);
+        assert!(routing
+            .capture_remote_destinations(|_| panic!("local startup has no remote auth to refresh"))
+            .is_err());
+
+        routing.primary_ownership = Some(GatewayOwnership::Remote);
+        let destination = Url::parse("https://gateway.example/team/chat/session").unwrap();
+        let mut reads = Vec::new();
+        routing
+            .capture_remote_destinations(|label| {
+                reads.push(label.to_string());
+                Some(destination.clone())
+            })
+            .unwrap();
+        assert_eq!(reads, ["active"]);
+        assert_eq!(
+            routing.windows["active"]
+                .document
+                .as_ref()
+                .unwrap()
+                .navigation_url,
+            destination
+        );
+        for label in ["preparing", "failed", "loading"] {
+            let document = routing.windows[label].document.as_ref().unwrap();
+            assert_eq!(document.navigation_url, document.url);
         }
     }
 

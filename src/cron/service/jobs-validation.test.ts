@@ -68,6 +68,7 @@ describe("event source schedule validation", () => {
 const triggerJob = {
   schedule: { kind: "every" as const, everyMs: 30_000 },
   trigger: { script: "json({ fire: true })" },
+  payload: { kind: "agentTurn" as const, message: "check" },
 };
 
 describe("cron trigger enablement", () => {

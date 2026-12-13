@@ -46,7 +46,7 @@ import { asFiniteNumber } from "../packages/normalization-core/src/number-coerci
 import { isRecord } from "../packages/normalization-core/src/record-coerce.ts";
 import { sliceUtf16Safe } from "../packages/normalization-core/src/utf16-slice.ts";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
-import type { createAgentTurnService } from "../src/gateway/agent-turn/agent-turn-service.js";
+import type { prepareExactAgentTurnWait } from "../src/gateway/agent-turn/agent-wait.js";
 import type { SessionsListResult } from "../src/gateway/session-utils.types.js";
 import { createDeferredCore } from "../src/shared/deferred.ts";
 import { applyMockOpenAiModelConfig } from "./e2e/lib/fixtures/mock-openai-config.mjs";
@@ -197,6 +197,7 @@ type BenchmarkRun = {
   };
   heapProfile?: GatewayHeapProfile & MainProfileArtifacts;
   loadCpuProfile?: GatewayCpuProfile & MainProfileArtifacts;
+  diagnosticsTimelinePath?: string;
   loadDiagnostics?: Awaited<ReturnType<Awaited<ReturnType<typeof startGatewayDiagnostics>>>>;
   controlPlane: Array<TimedProbe & { method: string }>;
   controlUi: ControlUiProbe[];
@@ -295,7 +296,11 @@ type FailedBenchmarkAttempt = Extract<BenchmarkAttempt, { status: "failure" }> &
 };
 
 type CliOptions = GatewayBenchRuntimeOptions & {
-  controlUiLoad?: ControlUiLoadOptions & { cgroupParent: string; transpilerCache: string };
+  controlUiLoad?: ControlUiLoadOptions & {
+    cgroupParent: string;
+    transpilerCache: string;
+    memoryLimitBytes?: number;
+  };
   durationMs?: number;
   provider: "mock" | "openai";
   startBarrier?: string;
@@ -334,6 +339,7 @@ type CliOptions = GatewayBenchRuntimeOptions & {
   visibleObserver: boolean;
   warmup: number;
   workspaceFanout: boolean;
+  postgres: boolean;
 };
 
 const DEFAULT_CADENCE_MS = 100;
@@ -342,6 +348,7 @@ const DEFAULT_ENTRY = "dist/entry.js";
 const DEFAULT_RUNS = 1;
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_WARMUP = 0;
+const POSTGRES_CONNECTION_ENV = "OPENCLAW_BENCH_POSTGRES_CONNECTION";
 const MOCK_RESPONSE_CHUNK_DELAY_MS = 1_000;
 const STREAM_SUCCESS_MARKER = "OpenClaw gateway concurrency benchmark streaming response.";
 const TOOL_SUCCESS_MARKER = "OPENCLAW_E2E_DRAFTPROOF";
@@ -377,6 +384,7 @@ const BOOLEAN_FLAGS = new Set([
   "--help",
   "-h",
   "--json",
+  "--postgres",
   "--control-plane",
   "--no-diagnostics-timeline",
   "--activity-summary-diagnostics",
@@ -391,6 +399,7 @@ const VALUE_FLAGS = new Set([
   "--duration-ms",
   "--start-barrier",
   "--resource-cgroup",
+  "--gateway-memory-gib",
   "--transpiler-cache",
   "--provider",
   "--agent-count",
@@ -442,6 +451,7 @@ function parseOptions(argv: string[] = process.argv.slice(2)): CliOptions {
   const options: CliOptions = {
     ...parseGatewayBenchRuntimeOptions(flags),
     provider,
+    postgres: flags.has("--postgres"),
     agentCount: boundedInt("--agent-count", 1, MAX_AGENT_COUNT),
     browserHistoryMessages: boundedInt("--browser-history-messages", 80, 500),
     browserSessionClicks: boundedInt("--browser-session-clicks", 0, 20, true),
@@ -502,6 +512,7 @@ function parseOptions(argv: string[] = process.argv.slice(2)): CliOptions {
       "--drivers",
       "--duration-ms",
       "--resource-cgroup",
+      "--gateway-memory-gib",
       "--transpiler-cache",
       "--gateway-runtime",
       "--gateway-cpus",
@@ -524,6 +535,10 @@ function parseOptions(argv: string[] = process.argv.slice(2)): CliOptions {
         "Control UI load requires --runs 1 --warmup 0; interleave independent invocations",
       );
     }
+    const memoryGiB = flags.get("--gateway-memory-gib")?.[0];
+    if (memoryGiB !== undefined && memoryGiB !== "2" && memoryGiB !== "4") {
+      throw new CliArgumentError("--gateway-memory-gib must be 2 or 4");
+    }
     options.concurrency = activeClients;
     options.controlUiLoad = {
       totalClients,
@@ -532,12 +547,17 @@ function parseOptions(argv: string[] = process.argv.slice(2)): CliOptions {
       durationMs: boundedInt("--duration-ms", 60_000, 600_000),
       timeoutMs: options.timeoutMs,
       cgroupParent: path.resolve(cgroupParent),
+      memoryLimitBytes: memoryGiB === undefined ? undefined : Number(memoryGiB) * 1024 ** 3,
       transpilerCache: path.resolve(transpilerCache),
     };
   } else if (
-    ["--active-clients", "--drivers", "--resource-cgroup", "--transpiler-cache"].some((flag) =>
-      flags.has(flag),
-    )
+    [
+      "--active-clients",
+      "--drivers",
+      "--resource-cgroup",
+      "--gateway-memory-gib",
+      "--transpiler-cache",
+    ].some((flag) => flags.has(flag))
   ) {
     throw new CliArgumentError("Control UI load options require --control-ui-clients");
   }
@@ -624,8 +644,10 @@ Options:
   --duration-ms <ms> Fixed admission window; normal mode repeats turns, then drains (mock only)
   --start-barrier <path> Wait for a fresh shared release file after writing <output>.ready (normal fixed-duration mode only)
   --resource-cgroup <path> Writable delegated cgroup-v2 parent; benchmark owns a unique child
+  --gateway-memory-gib <2|4> Cap just the Gateway and its descendants; requires delegated memory accounting
   --transpiler-cache <path> Explicit Gateway Bun transpiler-cache directory (prime separately)
   --provider <name> mock (default) or openai (live ${LIVE_GATEWAY_MODEL_ID}; requires OPENAI_API_KEY)
+  --postgres        Use PostgreSQL from ${POSTGRES_CONNECTION_ENV} (default: SQLite; disposable fixture only)
   --agent-count <n> Configured agents sharing the fixed session inventory (default: 1, max: ${MAX_AGENT_COUNT})
   --browser-history-messages <n> Messages per browser click target, independent of inventory history (default: 80, max: 500)
   --browser-session-clicks <n> Click n existing sessions and revisit one during load (default: 0, max: 20; requires built UI and Chromium)
@@ -1268,6 +1290,18 @@ function buildConfig(
   return writeGatewayBenchConfig(root, config, { agentList, pluginFixtures });
 }
 
+function configurePostgresBenchConfig(configPath: string): void {
+  const config: OpenClawConfig = JSON.parse(readFileSync(configPath, "utf8"));
+  config.database = {
+    engine: "postgres",
+    postgres: {
+      connection: { source: "env", provider: "default", id: POSTGRES_CONNECTION_ENV },
+      schemaPrefix: `gwbench_${randomUUID().replaceAll("-", "").slice(0, 16)}`,
+    },
+  } satisfies NonNullable<OpenClawConfig["database"]>;
+  writeFileSync(configPath, JSON.stringify(config));
+}
+
 async function readGatewayProtocolVersion(entry: string): Promise<number> {
   const protocolPath = path.join(
     path.dirname(path.resolve(entry)),
@@ -1612,7 +1646,7 @@ async function runTurn(
   const rpcTimeoutMs = Math.max(1, Math.ceil(remaining));
   const runId = started.runId ?? requestedRunId;
   const completed = await rpc<
-    Awaited<ReturnType<ReturnType<typeof createAgentTurnService>["waitForTurn"]>>["result"]
+    Awaited<ReturnType<ReturnType<typeof prepareExactAgentTurnWait>["wait"]>>["result"]
   >(
     "agent.wait",
     {
@@ -2017,6 +2051,7 @@ async function runGatewaySample(
   let agentWarmupStarted = false;
   let providerBeforeLoad: number | undefined;
   let providerAfterLoad: number | undefined;
+  const postgresConnection = options.postgres ? process.env[POSTGRES_CONNECTION_ENV] : undefined;
 
   try {
     if (
@@ -2027,6 +2062,9 @@ async function runGatewaySample(
     }
     if (options.provider === "openai" && !process.env.OPENAI_API_KEY?.trim()) {
       throw new Error("OpenAI benchmark requires OPENAI_API_KEY");
+    }
+    if (options.postgres && !postgresConnection?.trim()) {
+      throw new Error(`--postgres requires ${POSTGRES_CONNECTION_ENV}`);
     }
     const fixtureRoot = mkdtempSync(
       path.join(realpathSync(tmpdir()), "openclaw-gateway-concurrency-"),
@@ -2072,12 +2110,18 @@ async function runGatewaySample(
         Boolean(options.durationMs && options.toolEvents && options.workspaceFanout),
       );
       const workersPath = path.join(fixtureRoot, "workers.jsonl");
+      if (options.postgres) {
+        configurePostgresBenchConfig(configPath);
+      }
       if (options.controlUiLoad) {
         const config = JSON.parse(readFileSync(configPath, "utf8"));
         config.gateway.auth = { mode: "token", token: controlUiToken };
         config.gateway.controlUi.allowedOrigins = [`http://127.0.0.1:${port}`];
         writeFileSync(configPath, JSON.stringify(config));
-        loadResources = createGatewayLoadResources(options.controlUiLoad.cgroupParent);
+        loadResources = createGatewayLoadResources(
+          options.controlUiLoad.cgroupParent,
+          options.controlUiLoad.memoryLimitBytes,
+        );
         loadResources.start();
         mkdirSync(options.controlUiLoad.transpilerCache, { recursive: true });
       }
@@ -2162,12 +2206,10 @@ async function runGatewaySample(
       if (options.controlUiLoad) {
         gatewayArgs[gatewayArgs.indexOf("--auth") + 1] = "token";
       }
-      if (options.controlUiLoad || options.durationMs) {
-        const stopPreload = new URL("./lib/gateway-bench-stop-preload.mjs", import.meta.url);
-        stopPreload.searchParams.set("parentPid", String(process.pid));
-        stopPreload.searchParams.set("entry", path.resolve(options.entry));
-        gatewayArgs.unshift("--import", stopPreload.href);
-      }
+      const stopPreload = new URL("./lib/gateway-bench-stop-preload.mjs", import.meta.url);
+      stopPreload.searchParams.set("parentPid", String(process.pid));
+      stopPreload.searchParams.set("entry", path.resolve(options.entry));
+      gatewayArgs.unshift("--import", stopPreload.href);
       if (heapProfilePath || loadCpuProfilePath) {
         for (const profilePath of [heapProfilePath, loadCpuProfilePath]) {
           if (profilePath) {
@@ -2201,6 +2243,7 @@ async function runGatewaySample(
                   }
                 : {}),
               OPENCLAW_SKIP_CHANNELS: "1",
+              ...(postgresConnection ? { [POSTGRES_CONNECTION_ENV]: postgresConnection } : {}),
             },
           }),
           OPENAI_API_KEY: live ? process.env.OPENAI_API_KEY : "gateway-concurrency-benchmark",
@@ -2232,6 +2275,12 @@ async function runGatewaySample(
       if (options.controlUiLoad && loadResources && controlUiToken) {
         if (!gateway.pid) {
           throw new Error("Gateway PID missing");
+        }
+        if (
+          options.controlUiLoad.memoryLimitBytes !== undefined &&
+          !loadResources.read().pids.includes(gateway.pid)
+        ) {
+          throw new Error("Ready Gateway is outside its benchmark memory cgroup");
         }
         controlUiRun = await runControlUiLoad({
           ...options.controlUiLoad,
@@ -3102,26 +3151,12 @@ async function runGatewaySample(
         await captureFailure("cleanup", () => auxiliaryClient.close());
       }
       await captureFailure("cleanup", async () => {
-        if (
-          gateway &&
-          options.cpuProfDir &&
-          !options.controlUiLoad &&
-          !options.durationMs &&
-          gateway.exitCode === null &&
-          gateway.signalCode === null
-        ) {
-          // V8 flushes the main-isolate CPU profile on its normal interrupt path.
-          const profileFlushed = new Promise<void>((resolve) => {
-            gateway!.once("exit", () => resolve());
-          });
-          gateway.kill("SIGINT");
-          await Promise.race([profileFlushed, delay(2_000)]);
-        }
-      });
-      await captureFailure("cleanup", async () => {
         if (gateway) {
+          const exitedBeforeShutdown = gateway.exitCode !== null || gateway.signalCode !== null;
           try {
-            if (options.controlUiLoad || options.durationMs) {
+            // Every mode joins Gateway-owned drain before bounded process-tree cleanup.
+            // This also flushes startup CPU profiles without a competing signal path.
+            if (!exitedBeforeShutdown) {
               shutdown = await stopGatewayGracefully(gateway, GATEWAY_SERVICE_STOP_TIMEOUT_MS);
             }
           } finally {
@@ -3130,7 +3165,7 @@ async function runGatewaySample(
                 forcedCleanup = true;
               },
             });
-            if (shutdown) {
+            if (!exitedBeforeShutdown) {
               gatewayExit.exitedBeforeTeardown = false;
             }
           }
@@ -3187,6 +3222,17 @@ async function runGatewaySample(
         if (result) {
           result.pluginMetadataScans = scans;
         }
+        // Keep owner spans with explicit profiles before fixture cleanup.
+        // Copy only after shutdown so artifact retention adds no measured load work.
+        const profilePath = loadCpuProfilePath ?? heapProfilePath;
+        if (profilePath) {
+          const diagnosticsTimelinePath = `${profilePath}.timeline.jsonl`;
+          copyFileSync(timelinePath, diagnosticsTimelinePath);
+          partialRun.diagnosticsTimelinePath = diagnosticsTimelinePath;
+          if (result) {
+            result.diagnosticsTimelinePath = diagnosticsTimelinePath;
+          }
+        }
       }
       if (!result) {
         return;
@@ -3239,9 +3285,12 @@ async function runGatewaySample(
     });
     await captureFailure("cleanup", async () => {
       if (loadResources) {
-        resourceReport ??= loadResources.finish();
-        const resourceCleanup = await loadResources.close();
-        forcedCleanup ||= resourceCleanup.forced;
+        try {
+          resourceReport ??= loadResources.finish();
+        } finally {
+          const resourceCleanup = await loadResources.close();
+          forcedCleanup ||= resourceCleanup.forced;
+        }
       }
       if (
         spawnedChildren.some(
@@ -3255,6 +3304,10 @@ async function runGatewaySample(
         cleanup.rootRemoved = true;
       }
     });
+  }
+  const memoryBudget = resourceReport?.memoryBudget;
+  if (memoryBudget && (memoryBudget.events.oom > 0 || memoryBudget.events.oom_kill > 0)) {
+    errors.push({ phase: "diagnostics", error: "Gateway cgroup recorded out-of-memory events" });
   }
   if (controlUiRun) {
     if (
@@ -3695,6 +3748,7 @@ async function main(): Promise<void> {
   });
   const payload = {
     agentCount: options.agentCount,
+    databaseEngine: options.postgres ? "postgres" : "sqlite",
     browserHistoryMessages: options.browserHistoryMessages,
     browserSessionClicks: options.browserSessionClicks,
     cadenceMs: options.cadenceMs,
@@ -3784,6 +3838,7 @@ export const testing = {
   createTurnEvidence,
   captureChildOutput,
   buildConfig,
+  configurePostgresBenchConfig,
   formatProbeFailure,
   formatRunFailure,
   requestHttp,

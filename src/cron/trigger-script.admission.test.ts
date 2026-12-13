@@ -10,8 +10,22 @@ import { ToolSearchRuntime } from "../agents/tool-search-runtime.js";
 import { resolveToolSearchConfig, type ToolSearchToolContext } from "../agents/tool-search.js";
 import { jsonResult, type AnyAgentTool } from "../agents/tools/common.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
+import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { makeCronJob } from "./delivery.test-helpers.js";
+import { admitScheduledOccurrence } from "./execution-context-admission.js";
+import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
+import { createCronScriptRuntime as createAdmittedCronScriptRuntime } from "./trigger-script.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
+import type { CronStoredJob } from "./types.js";
 
 function completed(value: unknown): CodeModeHeadlessResult {
   return { status: "completed", value, output: [], toolCallCount: 1 };
@@ -44,6 +58,7 @@ function fixture(
       },
     ],
     context: { config, agentId: "main", sessionKey: "agent:main:cron:probe" },
+    scheduledToolPolicy: undefined,
   }));
   const runtime = createCronScriptRuntime({
     config,
@@ -157,4 +172,159 @@ it("keeps concurrent invocations independent while sharing prepared tools", asyn
     release.forEach((entry) => entry.resolve());
     await Promise.all([first, second]);
   }
+});
+
+it.each([undefined, "required"] as const)(
+  "runs scripts of a child whose parent sandbox is %s only off the host",
+  async (sandbox) => {
+    const { runtime, prepare, input } = fixture(async () => jsonResult("ran"));
+    const occurrence = {
+      ...TEST_SCHEDULED_OCCURRENCE,
+      childParent: { ...(sandbox ? { sandbox } : {}), assertCurrent() {} },
+    };
+    for (const run of [runtime.executePayload, runtime.evaluateTrigger]) {
+      const result = await run({ ...input, occurrence });
+      if (sandbox) {
+        expect(result).toMatchObject({
+          kind: "error",
+          error: expect.stringContaining("restricted environment"),
+        });
+      } else {
+        expect(result.kind).not.toBe("error");
+      }
+    }
+    expect(prepare).toHaveBeenCalledTimes(sandbox ? 0 : 1);
+  },
+);
+
+it("applies the current requester's sandbox to old scripts and condition checks", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ workspaceDir }) => {
+    const profileId = ensureProfileForEmail("script-owner@example.test").id;
+    const config: OpenClawConfig = {
+      agents: { defaults: { workspace: workspaceDir } },
+      gateway: {
+        roles: {
+          default: "restricted",
+          definitions: {
+            administrator: {
+              agents: "*",
+              sessions: { others: "write" },
+              scopes: ["operator.admin"],
+            },
+            restricted: {
+              agents: "*",
+              sessions: { others: "write" },
+              scopes: ["operator.write"],
+              sandbox: "required",
+            },
+          },
+        },
+      },
+    };
+    setUserProfileRole(profileId, "administrator");
+    setRuntimeConfigSnapshot(config);
+    const profiles = await prepareUserProfileCatalog();
+    const effect = vi.fn(async () => jsonResult({ recorded: true }));
+    const script = "await probe({}); return { fire: true };";
+    // Historical rows can identify their requester without a saved operator source.
+    const job: CronStoredJob = {
+      ...makeCronJob({
+        id: "old-script",
+        ownerProfileId: profileId,
+        payload: { kind: "script", script, toolsAllow: ["probe"] },
+      }),
+      createdActor: { type: "human", source: "profile", id: profileId },
+    };
+    const conditionJob: CronStoredJob = {
+      ...job,
+      id: "old-condition",
+      payload: { kind: "agentTurn", message: "Check the queue", toolsAllow: ["probe"] },
+      trigger: { script },
+    };
+    try {
+      for (const mode of ["off", "all"] as const) {
+        const runConfig: OpenClawConfig = {
+          ...config,
+          agents: { defaults: { ...config.agents?.defaults, sandbox: { mode } } },
+        };
+        setRuntimeConfigSnapshot(runConfig);
+        const runtime = createAdmittedCronScriptRuntime({
+          config: runConfig,
+          prepareRuntime: async ({ jobId }) => ({
+            context: {
+              config: runConfig,
+              agentId: "main",
+              sessionKey: `agent:main:cron:${jobId}`,
+            },
+            scheduledToolPolicy: undefined,
+            createTools: async () => [
+              {
+                name: "probe",
+                label: "Probe",
+                description: "Record a script effect",
+                parameters: { type: "object", properties: {} },
+                execute: effect,
+              },
+            ],
+          }),
+        });
+        for (const role of ["administrator", "restricted"] as const) {
+          setUserProfileRole(profileId, role);
+          const occurrence = await admitScheduledOccurrence({
+            cfg: runConfig,
+            job,
+            agentId: "main",
+            trigger: "cron",
+          });
+          const conditionOccurrence = await admitScheduledOccurrence({
+            cfg: runConfig,
+            job: conditionJob,
+            agentId: "main",
+            trigger: "cron",
+          });
+          effect.mockClear();
+          try {
+            const payload = await runtime.executePayload({
+              job,
+              occurrence,
+              deliveryAttemptFence: null,
+            });
+            const condition = await runtime.evaluateTrigger({
+              job: conditionJob,
+              occurrence: conditionOccurrence,
+              deliveryAttemptFence: null,
+              script,
+              state: null,
+            });
+            if (role === "restricted") {
+              expect(payload).toMatchObject({
+                kind: "error",
+                error: expect.stringContaining("restricted environment"),
+              });
+              expect(condition).toMatchObject({
+                kind: "error",
+                error: expect.stringContaining("restricted environment"),
+              });
+              expect(effect).not.toHaveBeenCalled();
+            } else {
+              expect(payload, JSON.stringify({ mode, role, payload })).toMatchObject({
+                kind: "completed",
+              });
+              expect(condition, JSON.stringify({ mode, role, condition })).toMatchObject({
+                kind: "evaluated",
+                fire: true,
+              });
+              expect(effect).toHaveBeenCalledTimes(2);
+            }
+          } finally {
+            conditionOccurrence.release();
+            occurrence.release();
+          }
+        }
+      }
+    } finally {
+      profiles.release();
+      clearRuntimeConfigSnapshot();
+    }
+  });
 });

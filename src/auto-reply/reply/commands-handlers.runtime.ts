@@ -10,6 +10,7 @@ import { handleContextCommand } from "./commands-context-command.js";
 import { handleDashboardCommand } from "./commands-dashboard.js";
 import { handleDiagnosticsCommand } from "./commands-diagnostics.js";
 import { handleFollowupCommand } from "./commands-followup.js";
+import { handleForkCommand } from "./commands-fork.js";
 import { handleGoalCommand } from "./commands-goal.js";
 import {
   handleCommandsListCommand,
@@ -29,7 +30,6 @@ import { handleNameCommand } from "./commands-name.js";
 import { handlePluginCommand } from "./commands-plugin.js";
 import { handlePluginsCommand } from "./commands-plugins.js";
 import {
-  handleAbortTrigger,
   handleActivationCommand,
   handleFastCommand,
   handleRestartCommand,
@@ -72,6 +72,7 @@ export function loadCommandHandlers(): CommandHandler[] {
     handleLearnCommand,
     handleLoopCommand,
     handleNameCommand,
+    handleForkCommand,
     handleDiagnosticsCommand,
     handleSteerCommand,
     handleFollowupCommand,
@@ -91,6 +92,5 @@ export function loadCommandHandlers(): CommandHandler[] {
     handleModelsCommand,
     handleStopCommand,
     handleCompactCommand,
-    handleAbortTrigger,
   ];
 }

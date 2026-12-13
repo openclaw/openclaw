@@ -8,12 +8,14 @@ import type {
 } from "../../gateway/session-transcript-read.types.js";
 import {
   SessionTranscriptSourceMessageTooLargeError,
+  resolveTranscriptStandInThresholdBytes,
   SOURCE_PAGE_MAX_BYTES,
   SOURCE_PAGE_MAX_MESSAGES,
 } from "../../gateway/session-transcript-source-pages.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import {
+  boundHistoryAnchorPageRange,
   resolveHistoryAnchorPageRange,
   resolveTranscriptPageEnd,
 } from "../../sessions/transcript-anchor-page.js";
@@ -25,7 +27,7 @@ import type {
   TranscriptReadWindow,
   TranscriptReadWindowOptions,
 } from "../../sessions/transcript-read-window.js";
-import { isVisibleTranscriptRecord } from "../../sessions/transcript-visible-record.js";
+import { isVisibleTranscriptRecord } from "../../sessions/transcript-record-visibility.js";
 import type {
   SessionTranscriptRawDeltaLimits,
   SessionTranscriptRawDeltaResult,
@@ -33,6 +35,8 @@ import type {
 import { readSessionActorMemoryBoundedTail } from "./session-actor-memory-history-facts.js";
 import {
   createSessionActorMemoryHistoryNavigation,
+  memoryHistoryDisplayEvent,
+  memoryHistoryDisplayRowBytes,
   resolveSessionActorMemoryHistoryStart,
   type SessionActorMemoryHistoryRow,
 } from "./session-actor-memory-history-navigation.js";
@@ -147,10 +151,24 @@ export function readSessionActorMemoryProjection(
           },
         )
       : undefined;
-  const message = (row: SessionActorMemoryHistoryRow, seq: number) =>
-    projectTranscriptEntryMessage(row.event, seq, position(row));
-  const messages = (rows: SessionActorMemoryHistoryRow[], offset: number) =>
-    rows.map((row, index) => message(row, offset + index + 1)).filter((value) => value !== null);
+  const message = (
+    row: SessionActorMemoryHistoryRow,
+    seq: number,
+    standInAboveBytes = Number.POSITIVE_INFINITY,
+  ) =>
+    projectTranscriptEntryMessage(
+      memoryHistoryDisplayEvent(row, standInAboveBytes),
+      seq,
+      position(row),
+    );
+  const messages = (
+    rows: SessionActorMemoryHistoryRow[],
+    offset: number,
+    standInAboveBytes = Number.POSITIVE_INFINITY,
+  ) =>
+    rows
+      .map((row, index) => message(row, offset + index + 1, standInAboveBytes))
+      .filter((value) => value !== null);
   const deltaCursor = generation
     ? createTranscriptRawDeltaCursor({
         agentId: scope.agentId,
@@ -209,7 +227,7 @@ export function readSessionActorMemoryProjection(
           );
     const rows = history.slice(start);
     return {
-      messages: messages(rows, start),
+      messages: messages(rows, start, SOURCE_PAGE_MAX_BYTES),
       totalMessages: history.length,
       activeLeafEntryId: tree.leafId,
       displaySource,
@@ -249,11 +267,12 @@ export function readSessionActorMemoryProjection(
     }
     const maxMessages = resolveIntegerOption(options.maxMessages, 0, { min: 0 });
     const requestedStart = Math.max(0, end - maxMessages);
+    const maxBytes = resolveIntegerOption(options.maxBytes, SOURCE_PAGE_MAX_BYTES, { min: 1024 });
     const start = resolveSessionActorMemoryHistoryStart(
       history,
       requestedStart,
       end,
-      resolveIntegerOption(options.maxBytes, SOURCE_PAGE_MAX_BYTES, { min: 1024 }),
+      maxBytes,
       maxMessages,
       options.allowOversizedFirst ?? options.maxBytes === undefined,
       0,
@@ -263,7 +282,7 @@ export function readSessionActorMemoryProjection(
     const consumedStart = omittedOversized ? end - 1 : start;
     const rows = history.slice(start, end);
     return {
-      messages: messages(rows, start),
+      messages: messages(rows, start, resolveTranscriptStandInThresholdBytes(maxBytes)),
       totalMessages: history.length,
       activeLeafEntryId: tree.leafId,
       displaySource,
@@ -443,49 +462,39 @@ export function readSessionActorMemoryProjection(
       }
       const range = resolveHistoryAnchorPageRange(rows.length, anchor, options);
       const limit = Math.min(options.maxBytes ?? SOURCE_PAGE_MAX_BYTES, SOURCE_PAGE_MAX_BYTES);
-      const start = resolveSessionActorMemoryHistoryStart(
-        rows,
-        range.readStart,
-        range.endExclusive,
+      const standInAboveBytes = resolveTranscriptStandInThresholdBytes(limit);
+      const { start, endExclusive } = boundHistoryAnchorPageRange(
+        range,
+        anchor,
         Math.max(1024, Math.floor(limit)),
-        Infinity,
-        options.maxBytes === undefined,
-        2,
-        options.maxBytes === undefined,
+        (index, remainingBytes) => {
+          const candidate = rows[index]!;
+          // Projection tests the raw row, not its larger response envelope.
+          return candidate.serializedBytes > standInAboveBytes ||
+            options.maxBytes === undefined ||
+            candidate.serializedBytes > remainingBytes
+            ? memoryHistoryDisplayRowBytes(candidate, standInAboveBytes)
+            : jsonUtf8Bytes({
+                event: candidate.event,
+                eventSeq: candidate.rawSeq,
+                seq: index + 1,
+                displayPosition: position(candidate),
+              }) + 1;
+        },
       );
-      let selected = rows.slice(start, range.endExclusive);
-      let selectedStart = start;
-      if (options.maxBytes !== undefined) {
-        const responseLimit = Math.max(1024, Math.floor(limit));
-        let bytes = 2;
-        let index = selected.length;
-        while (index > 0) {
-          const candidate = selected[index - 1]!;
-          const size = jsonUtf8Bytes({
-            event: candidate.event,
-            eventSeq: candidate.rawSeq,
-            seq: start + index,
-            displayPosition: position(candidate),
-          });
-          const separator = index === selected.length ? 0 : 1;
-          if (bytes + size + separator > responseLimit) {
-            break;
-          }
-          bytes += size + separator;
-          index--;
-        }
-        selectedStart += index;
-        selected = selected.slice(index);
-      }
+      const selected = rows.slice(start, endExclusive);
       return {
         found: true,
-        messages: messages(selected, selectedStart),
+        messages: messages(selected, start, standInAboveBytes),
         totalMessages: rows.length,
-        hasOverreadContext: range.hasOverreadContext && selectedStart === range.readStart,
-        offset: range.offset,
+        hasOverreadContext: range.hasOverreadContext && start === range.readStart,
+        offset: rows.length - endExclusive,
         displaySource,
         transcriptPath: window.hot.target.sessionKey,
-        ...(changed ? { windowReset: true, readWindow: capture(selected, selectedStart) } : {}),
+        ...(changed ? { windowReset: true } : {}),
+        ...(changed || options.captureReadWindow
+          ? { readWindow: rows === history ? capture(selected, start) : capture([], 0) }
+          : {}),
       };
     }
     case "source": {

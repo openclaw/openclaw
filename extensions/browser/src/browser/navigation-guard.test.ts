@@ -2,6 +2,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { SsrFBlockedError, type LookupFn } from "openclaw/plugin-sdk/security-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  assertBrowserFramesAllowed,
   assertBrowserNavigationAllowed,
   assertBrowserNavigationRedirectChainAllowed,
   assertBrowserNavigationResultAllowed,
@@ -20,6 +21,14 @@ const PROXY_ENV_KEYS = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"].flatMap((key) 
 
 function strictPolicy(allowedHostnames: string[]) {
   return { dangerouslyAllowPrivateNetwork: false, allowedHostnames };
+}
+
+function checkHostname(hostname: string, pattern: string, lookupFn: LookupFn) {
+  return assertBrowserNavigationAllowed({
+    url: `https://${hostname}`,
+    lookupFn,
+    ssrfPolicy: strictPolicy([pattern]),
+  });
 }
 
 type Request = Parameters<typeof assertBrowserNavigationRedirectChainAllowed>[0]["request"];
@@ -101,26 +110,16 @@ describe("browser navigation guard", () => {
     ["sub.example.com", "*.example.com", "93.184.216.34"],
   ])("allows strict-mode hostname %s through %s", async (hostname, pattern, address) => {
     const lookupFn = createLookupFn(address);
-    await expect(
-      assertBrowserNavigationAllowed({
-        url: `https://${hostname}`,
-        lookupFn,
-        ssrfPolicy: strictPolicy([pattern]),
-      }),
-    ).resolves.toBeUndefined();
+    await expect(checkHostname(hostname, pattern, lookupFn)).resolves.toBeUndefined();
   });
 
   it.each(["example.com", "evil-example.com"])(
     "does not match %s against a wildcard allowlist entry",
     async (hostname) => {
       const lookupFn = createLookupFn("93.184.216.34");
-      await expect(
-        assertBrowserNavigationAllowed({
-          url: `https://${hostname}`,
-          lookupFn,
-          ssrfPolicy: strictPolicy(["*.example.com"]),
-        }),
-      ).rejects.toThrow(/dns rebinding protections are unavailable/i);
+      await expect(checkHostname(hostname, "*.example.com", lookupFn)).rejects.toThrow(
+        /dns rebinding protections are unavailable/i,
+      );
       expect(lookupFn).not.toHaveBeenCalled();
     },
   );
@@ -186,23 +185,44 @@ describe("browser navigation guard", () => {
     ).rejects.toBeInstanceOf(InvalidBrowserNavigationUrlError);
   });
 
+  it("rejects a read when any frame under an allowed tab is denied", async () => {
+    const ssrfPolicy = strictPolicy(["localhost"]);
+    await expect(
+      assertBrowserFramesAllowed({ urls: ["http://localhost:3000/ad"], ssrfPolicy }),
+    ).resolves.toBeUndefined();
+    await expect(
+      assertBrowserFramesAllowed({
+        urls: ["http://localhost:3000/ad", "http://127.0.0.1:8080/admin"],
+        ssrfPolicy,
+      }),
+    ).rejects.toBeInstanceOf(SsrFBlockedError);
+  });
+
+  it("ignores frames that have no network document", async () => {
+    await expect(
+      assertBrowserFramesAllowed({
+        urls: ["", "about:blank", "chrome-error://chromewebdata/"],
+        ssrfPolicy: strictPolicy([]),
+      }),
+    ).resolves.toBeUndefined();
+  });
+
   it.each([
     ["http://private.example/internal", true],
     ["https://public.example/middle", false],
   ] as const)("checks intermediate redirect %s", async (middle, blocked) => {
-    const publicLookup = createLookupFn("93.184.216.34");
-    const privateLookup = createLookupFn("127.0.0.1");
     const result = assertBrowserNavigationRedirectChainAllowed({
       request: redirectChain(
         "https://public.example/start",
         middle,
         "https://public.example/final",
       ),
-      lookupFn: vi.fn(async (hostname: string) =>
-        hostname === "private.example"
-          ? privateLookup(hostname, { all: true })
-          : publicLookup(hostname, { all: true }),
-      ) as unknown as LookupFn,
+      lookupFn: vi.fn(async (hostname: string) => [
+        {
+          address: hostname === "private.example" ? "127.0.0.1" : "93.184.216.34",
+          family: 4,
+        },
+      ]) as unknown as LookupFn,
     });
     if (blocked) {
       await expect(result).rejects.toBeInstanceOf(SsrFBlockedError);

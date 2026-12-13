@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
-import { describe, expect, it, vi } from "vitest";
+import path from "node:path";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { onMaintenanceWorktreeArchive } from "../../sessions/session-lifecycle-events.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import type { SessionActor, SessionActorStorage } from "./session-actor-contract.js";
 import { authority, memoryOwnerFixture } from "./session-actor-memory-family.test-support.js";
-import type {
-  SessionActorStorageReads,
-  SessionActorStorageWrites,
-} from "./session-actor-storage-contract.js";
+import {
+  mutateMemory as mutate,
+  readMemory as read,
+} from "./session-actor-memory-publication.test-support.js";
+import type { SessionActorStorageWrites } from "./session-actor-storage-contract.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 vi.mock("node:sqlite", async (importOriginal) => ({
@@ -24,7 +28,12 @@ vi.mock("node:worker_threads", async (importOriginal) => ({
 
 const sessionKey = "agent:main:dashboard:incognito-storage";
 const siblingKey = "agent:main:dashboard:incognito-sibling";
-const openFixture = memoryOwnerFixture({ agentId: "main", path: "/synthetic/incognito" });
+const stateDir = path.resolve("synthetic-archive-state");
+const storePath = resolveIncognitoOpenClawAgentSqlitePath({
+  agentId: "main",
+  env: { OPENCLAW_STATE_DIR: stateDir },
+});
+const openFixture = memoryOwnerFixture({ agentId: "main", path: storePath });
 
 function storage(actor: SessionActor): SessionActorStorage {
   assert(actor.storage, "Memory actor has no storage capability");
@@ -44,16 +53,6 @@ function create(
   return mutate(store, "session.entry.create", { entry, cwd: "/synthetic" });
 }
 
-const read = <K extends keyof SessionActorStorageReads>(
-  store: SessionActorStorage,
-  type: K,
-  input: SessionActorStorageReads[K]["input"],
-) => store.read({ type, input }, authority);
-const mutate = <K extends keyof SessionActorStorageWrites>(
-  store: SessionActorStorage,
-  type: K,
-  input: SessionActorStorageWrites[K]["input"],
-) => store.mutate({ type, input }, authority);
 const entry = (store: SessionActorStorage) => read(store, "session.entry.read", {});
 const patch = (store: SessionActorStorage, label: string) =>
   mutate(store, "session.entry.patch", {
@@ -84,14 +83,17 @@ const activity = (actor: SessionActor) =>
     { commandId: "activity", phaseId: "turn", reducers: [{ kind: "activity", updatedAt: 50 }] },
     authority,
   );
-const expectCommitted = (outcome: unknown, value: object) =>
-  expect(outcome).toMatchObject({ kind: "committed", value });
+const expectCommitted = async (outcome: unknown, value?: object) =>
+  expect(await outcome).toMatchObject({ kind: "committed", ...(value ? { value } : {}) });
 const expectRollback = (outcome: unknown, error: object) =>
   expect(outcome).toMatchObject({ kind: "rolled-back", error });
 const readById = (store: SessionActorStorage, sessionId = "session-1") =>
   read(store, "session.entry.readById", { sessionId });
-const pendingHistory = (store: SessionActorStorage, sessionId: string) =>
-  read(store, "session.pendingInput.history", { sessionKey, sessionId });
+const pendingHistory = (
+  store: SessionActorStorage,
+  sessionId: string,
+  liveInputIds?: readonly string[],
+) => read(store, "session.pendingInput.history", { sessionKey, sessionId, liveInputIds });
 const fields = (changes: Partial<SessionEntry>) => ({
   operation: { kind: "fields" as const, patch: changes },
 });
@@ -143,7 +145,7 @@ describe("actor-owned memory storage", () => {
 
   it("creates without a user turn and serializes typed patches with phase writes across handles", async () => {
     const { actor, store, acquire } = await fixture();
-    expect(await create(store)).toMatchObject({ kind: "committed", value: { incognito: true } });
+    await expectCommitted(create(store), { incognito: true });
     expect(await read(store, "session.history.hydrate", {})).toMatchObject({
       kind: "full",
       snapshot: { events: [{ type: "session", id: "session-1" }] },
@@ -152,8 +154,8 @@ describe("actor-owned memory storage", () => {
     const phaseWrite = activity(actor);
     const patched = patch(storage(second), "Current");
     const queuedRead = entry(store);
-    expect((await phaseWrite).kind).toBe("committed");
-    expect((await patched).kind).toBe("committed");
+    await expectCommitted(phaseWrite);
+    await expectCommitted(patched);
     expect(await queuedRead).toMatchObject({ updatedAt: 50, label: "Current", incognito: true });
     await Promise.all([actor.release(), second.release()]);
     const reopened = await acquire();
@@ -180,25 +182,25 @@ describe("actor-owned memory storage", () => {
       const expected = await entry(store);
       assert(expected, "Expected seeded entry");
       if (change === "entry") {
-        expect(await patch(store, "Keep this update")).toMatchObject({ kind: "committed" });
+        await expectCommitted(patch(store, "Keep this update"));
       } else {
-        expect(
-          await mutate(store, "session.transcript.appendMessage", {
+        await expectCommitted(
+          mutate(store, "session.transcript.appendMessage", {
             scope: {
               agentId: "main",
-              storePath: "/synthetic/incognito",
+              storePath,
               sessionKey,
               sessionId: expected.sessionId,
             },
             messageJson: JSON.stringify({ role: "user", content: "Keep this message" }),
             cwd: "/synthetic",
           }),
-        ).toMatchObject({ kind: "committed" });
+        );
         // Appends leave the entry unchanged; cleanup must inspect the current transcript.
         expect(await entry(store)).toEqual(expected);
       }
-      expectCommitted(
-        await reclaim(store, {
+      await expectCommitted(
+        reclaim(store, {
           entries: [{ sessionKey, expected, requiresMissingTranscript: true }],
         }),
         { removedSessionKeys: [], beforeCount: 1, afterCount: 1 },
@@ -213,11 +215,20 @@ describe("actor-owned memory storage", () => {
   );
 
   it("archives a current entry without overwriting a newer entry from a stale plan", async () => {
-    const { actor, store } = await fixture(true);
+    const { actor, store } = await fixture();
+    await create(store, {
+      sessionId: "session-1",
+      updatedAt: 1,
+      worktree: { id: "checkout", repoRoot: "/synthetic/repo", branch: "task" },
+    });
+    const wake = vi.fn(() => true);
+    const other = vi.fn(() => true);
+    onTestFinished(onMaintenanceWorktreeArchive(stateDir, wake));
+    onTestFinished(onMaintenanceWorktreeArchive(path.resolve("other-archive-state"), other));
     const expected = await entry(store);
     assert(expected, "Expected seeded entry");
-    expect(await patch(store, "Newer label")).toMatchObject({ kind: "committed" });
-    expectCommitted(await archive(store, expected), {
+    await expectCommitted(patch(store, "Newer label"));
+    await expectCommitted(archive(store, expected), {
       archivedSessionKeys: [],
       beforeCount: 1,
       afterCount: 1,
@@ -225,11 +236,28 @@ describe("actor-owned memory storage", () => {
     expect(actor.snapshot(authority)?.entry).toMatchObject({ label: "Newer label" });
     expect(actor.snapshot(authority)?.entry?.archivedAt).toBeUndefined();
     const current = (await entry(store))!;
-    expectCommitted(await archive(store, current), {
+    const request = {
+      entries: [],
+      archives: [{ sessionKey, expected: current, entry: { ...current, archivedAt: 10 } }],
+    };
+    const rolledBack = await store.mutate(
+      { type: "session.lifecycle.reclaim", input: request },
+      authority,
+      {
+        beforeCommit() {
+          throw new Error("archive rollback");
+        },
+      },
+    );
+    expectRollback(rolledBack, { message: "archive rollback" });
+    expect(wake).not.toHaveBeenCalled();
+    await expectCommitted(archive(store, current), {
       archivedSessionKeys: [sessionKey],
       beforeCount: 1,
       afterCount: 1,
     });
+    expect(wake).toHaveBeenCalledOnce();
+    expect(other).not.toHaveBeenCalled();
     expect(actor.snapshot(authority)?.entry).toMatchObject({
       label: "Newer label",
       archivedAt: 10,
@@ -256,8 +284,8 @@ describe("actor-owned memory storage", () => {
       authority,
     );
     const expected = await entry(store);
-    expectCommitted(
-      await reset(store, expected, {
+    await expectCommitted(
+      reset(store, expected, {
         context: "clear",
         reason: "reset",
         cwd: "/synthetic",
@@ -284,10 +312,35 @@ describe("actor-owned memory storage", () => {
       sessionKey,
       entry: { sessionId: "session-1" },
     });
-    expectCommitted(await mutate(currentStore, "session.lifecycle.delete", {}), { deleted: true });
+    await expectCommitted(mutate(currentStore, "session.lifecycle.delete", {}), { deleted: true });
     const empty = await acquire();
     expect(await readById(storage(empty))).toBeUndefined();
     expect(empty.snapshot(authority)?.entry).toBeUndefined();
+  });
+
+  it("keeps a shared current MCP generation until its last memory entry is removed", async () => {
+    const { store, acquire } = await fixture(true);
+    const sibling = storage(await acquire(siblingKey));
+    await create(sibling, { sessionId: "session-1", updatedAt: 2 });
+    const first = await entry(store);
+    const second = await entry(sibling);
+    assert(first && second);
+    const retainedMcpSessionIds = [first.sessionId];
+    const shared = await reclaim(store, {
+      entries: [{ sessionKey, expected: first }],
+      retainedMcpSessionIds,
+    });
+    expect(shared.kind).toBe("committed");
+    if (shared.kind === "committed") {
+      expect(shared.value.retiredMcpSessionIds).toBeUndefined();
+    }
+    await expectCommitted(
+      reclaim(sibling, {
+        entries: [{ sessionKey: siblingKey, expected: second }],
+        retainedMcpSessionIds,
+      }),
+      { retiredMcpSessionIds: [first.sessionId] },
+    );
   });
 
   it("installs multi-session replacements atomically and authorizes every affected owner", async () => {
@@ -315,9 +368,7 @@ describe("actor-owned memory storage", () => {
     expectRollback(result, { message: "sibling access revoked" });
     expect(actor.snapshot(authority)?.entry?.label).toBeUndefined();
     expect(sibling.snapshot(authority)?.entry?.label).toBeUndefined();
-    expect((await mutate(store, "session.entry.replacements", { replacements })).kind).toBe(
-      "committed",
-    );
+    await expectCommitted(mutate(store, "session.entry.replacements", { replacements }));
     expect(sibling.snapshot(authority)?.entry?.label).toBe("Two");
   });
 
@@ -349,10 +400,7 @@ describe("actor-owned memory storage", () => {
   it("keeps committed results after publication failure and detaches observer and caller values", async () => {
     const { actor, store } = await fixture(true);
     const result = await store.mutate(
-      {
-        type: "session.entry.patch",
-        input: fields({ label: "Saved" }),
-      },
+      { type: "session.entry.patch", input: fields({ label: "Saved" }) },
       authority,
       {
         committed(outcome) {
@@ -403,9 +451,9 @@ describe("actor-owned memory storage", () => {
         messageJson: JSON.stringify({ role: "user", content: inputId, timestamp: 1 }),
       });
     };
-    expect((await stage(store, oldInput, "old-input")).kind).toBe("committed");
+    await expectCommitted(stage(store, oldInput, "old-input"));
     const expected = await entry(store);
-    expect((await reset(store, expected)).kind).toBe("committed");
+    await expectCommitted(reset(store, expected));
     const current = storage(await acquire());
     const newInput = {
       ...oldInput,
@@ -414,23 +462,29 @@ describe("actor-owned memory storage", () => {
       requestHash: "new-hash",
       lifecycleGeneration: "new-lifecycle",
     };
-    expect((await stage(current, newInput, "new-input")).kind).toBe("committed");
-    expect(
-      (
-        await mutate(current, "session.pendingInput.mutate", {
-          ...oldInput,
-          kind: "finish",
-          inputId: "old-input",
-          disposition: "interrupted",
-        })
-      ).kind,
-    ).toBe("committed");
+    await expectCommitted(stage(current, newInput, "new-input"));
+    await expectCommitted(
+      mutate(current, "session.pendingInput.mutate", {
+        ...oldInput,
+        kind: "finish",
+        endCause: "failed",
+        inputId: "old-input",
+        disposition: "interrupted",
+      }),
+    );
     const old = await pendingHistory(current, "session-1");
-    const fresh = await pendingHistory(current, "session-2");
+    const fresh = await pendingHistory(current, "session-2", ["new-input"]);
     expect(old).toMatchObject({
       currentSessionId: "session-2",
-      rows: [{ input_id: "old-input", state: "interrupted" }],
+      rows: [],
     });
+    expect(
+      await read(current, "session.pendingInput.receipts", {
+        sessionKey,
+        sessionId: "session-1",
+        runIds: [oldInput.runId],
+      }),
+    ).toEqual([{ runId: oldInput.runId, state: "pending" }]);
     expect(fresh).toMatchObject({
       currentSessionId: "session-2",
       rows: [{ input_id: "new-input", state: "queued" }],
@@ -441,7 +495,7 @@ describe("actor-owned memory storage", () => {
     const { actor, store, acquire, owner } = await fixture();
     const accepted = create(store);
     const release = actor.release();
-    expect((await accepted).kind).toBe("committed");
+    await expectCommitted(accepted);
     await release;
     expect(() => create(store)).toThrow("released");
     const current = await acquire();

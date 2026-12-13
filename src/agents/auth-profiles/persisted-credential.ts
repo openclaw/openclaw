@@ -4,7 +4,10 @@ import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { parseSecretRef } from "../../config/types.secrets.js";
 import { asBoolean } from "../../utils/boolean.js";
 import { copyAuthProfileAuthorizationIntent } from "./authorization-lifetime.js";
-import { oauthCredentialMetadataSchema } from "./credential-schema.js";
+import {
+  inlineAuthProfileCredentialSchema,
+  oauthCredentialMetadataSchema,
+} from "./credential-schema.js";
 import { isLegacyOAuthRef } from "./legacy-oauth-ref.js";
 import type { AuthProfileCredential, SavedSetupCredential } from "./types.js";
 
@@ -119,6 +122,15 @@ export function normalizeRawCredentialEntry(
       if (value !== undefined) {
         normalized[field] = value;
       }
+    }
+    const { dpop, refreshExpiresAt } = inlineAuthProfileCredentialSchema.options[2].shape;
+    const parsedDpop = dpop.safeParse(entry.dpop);
+    if (parsedDpop.success && parsedDpop.data !== undefined) {
+      normalized.dpop = parsedDpop.data;
+    }
+    const parsedRefreshExpiresAt = refreshExpiresAt.safeParse(entry.refreshExpiresAt);
+    if (parsedRefreshExpiresAt.success && parsedRefreshExpiresAt.data !== undefined) {
+      normalized.refreshExpiresAt = parsedRefreshExpiresAt.data;
     }
   }
   if (normalized.type === "token" || normalized.type === "oauth") {

@@ -2,6 +2,7 @@
   "id": "memory-wiki",
   "categories": ["memory"],
   "doctorContract": {
+    "configRepair": true,
     "stateMigrations": [
       { "id": "memory-wiki-compiled-cache-file-cleanup" },
       { "id": "memory-wiki-source-sync-json-to-plugin-state" },
@@ -20,7 +21,7 @@
       "hasSubcommands": true
     }
   ],
-  "catalog": { "featured": true, "order": 30 },
+  "catalog": { "featured": true, "order": 30, "sidebar": true },
   "contracts": {
     "tools": ["wiki_apply", "wiki_get", "wiki_lint", "wiki_search", "wiki_status"]
   },
@@ -49,6 +50,10 @@
     "bridge.enabled": {
       "label": "Enable Bridge Mode",
       "help": "Read public memory artifacts and events from the active memory plugin in bridge mode."
+    },
+    "bridge.ownership": {
+      "label": "Bridge Ownership",
+      "help": "Use sandboxed-only (default) for shared bridge reads, or owner to scope every caller's bridge reads to its agent. Native wiki pages stay shared. This filters wiki tool results, not filesystem access."
     },
     "bridge.readMemoryArtifacts": {
       "label": "Read Memory Artifacts",
@@ -181,9 +186,6 @@
           },
           "vaultName": {
             "type": "string"
-          },
-          "openAfterWrites": {
-            "type": "boolean"
           }
         }
       },
@@ -191,6 +193,10 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "ownership": {
+            "type": "string",
+            "enum": ["sandboxed-only", "owner"]
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -232,13 +238,6 @@
         "properties": {
           "autoCompile": {
             "type": "boolean"
-          },
-          "maxConcurrentJobs": {
-            "type": "number",
-            "minimum": 1
-          },
-          "allowUrlIngest": {
-            "type": "boolean"
           }
         }
       },
@@ -269,9 +268,6 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "preserveHumanBlocks": {
-            "type": "boolean"
-          },
           "createBacklinks": {
             "type": "boolean"
           },
@@ -282,5 +278,10 @@
       }
     }
   },
-  "commandAliases": [{ "name": "wiki" }]
+  "commandAliases": [{ "name": "wiki" }],
+  "recommendedPrompts": [
+    "Help me plan Memory Wiki setup alongside my current memory provider.",
+    "Preview how a few of my sources could become a navigable Memory Wiki.",
+    "Explore a topic in my Memory Wiki and trace claims to sources without editing pages."
+  ]
 }

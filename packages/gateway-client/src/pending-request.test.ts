@@ -63,6 +63,28 @@ function refuse(
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
+it("backs off repeated startup refusals without shortening server hints", async () => {
+  const { requests, sender, frames, frame } = fixture();
+  const result = requests.request(sender, "models.list", {}, { timeoutMs: 60_000 });
+  for (const delay of [500, 1_000, 2_000, 4_000, 8_000, 8_000]) {
+    const count = frames.length;
+    refuse(requests, frame(), "startup-sidecars", 500);
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(frames).toHaveLength(count);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(frames).toHaveLength(count + 1);
+  }
+  refuse(requests, frame(), "startup-sidecars", 10_000);
+  const count = frames.length;
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(frames).toHaveLength(count);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(frames).toHaveLength(count + 1);
+  requests.handleResponse({ type: "res", id: frame().id, ok: true, payload: { models: [] } });
+  await expect(result).resolves.toEqual({ models: [] });
+  expectSettled(requests);
+});
+
 it.each([false, true])(
   "unblocks a ready agent after probing startup, newer pause=%s",
   async (newerPause) => {
@@ -156,6 +178,40 @@ it.each(["waiting", "synchronous refusal", "redispatched", "overdue retry"])(
     });
     expect(frames).toHaveLength(phase === "redispatched" ? 2 : 1);
     expectSettled(requests);
+  },
+);
+
+it.each([false, true])(
+  "bounds opening history even if admission never finishes (dispatched: %s)",
+  async (dispatched) => {
+    const { requests, sender, frame, frames } = fixture();
+    const pending = requests
+      .request(
+        sender,
+        "sessions.messages.subscribe",
+        { key: "main", initialHistory: { limit: 24 } },
+        { timeoutMs: 1_000, initialHistoryResponseWindow: true },
+        true,
+      )
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(800);
+    if (dispatched) {
+      requests.releaseHeldRequests(() => true);
+      refuse(requests, frame(), "startup-sidecars", 500);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(frames).toHaveLength(2);
+      expect(frames[1]).toBe(frames[0]);
+      await vi.advanceTimersByTimeAsync(500);
+    } else {
+      await vi.advanceTimersByTimeAsync(200);
+      requests.releaseHeldRequests(() => true);
+      expect(frames).toHaveLength(0);
+    }
+    expectSettled(requests);
+    await expect(pending).resolves.toMatchObject({
+      code: "CLIENT_TIMEOUT",
+      requestSent: dispatched,
+    });
   },
 );
 
