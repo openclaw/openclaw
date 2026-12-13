@@ -222,7 +222,11 @@ export function GitHubPublication(props: {
               id: choice.source,
               label: `@${choice.login} · ${choice.label}`,
               type: "radio" as const,
-              checked: props.publication.source === choice.source,
+              // A captured account the offer no longer names checks no row; picking the
+              // replacement is an explicit choice.
+              checked:
+                props.publication.source === choice.source &&
+                props.publication.account === choice.login,
             }))}
             onSelect={(item) => {
               if (item.id === "shared" || item.id === "personal") {

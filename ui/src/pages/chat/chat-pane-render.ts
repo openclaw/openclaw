@@ -593,6 +593,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         // Hiding the merged PR must not revive its receipt as an unmatched row.
         this.sessionPullRequests,
         this.sessionPullRequestsBranch,
+        this.repository.dismissedIds,
       ),
       ...sessionWorkspaceFileLinkProps(state, selectedSession, composerControls?.permissionPicker),
       onOpenSessionLink: (target) => navigateMarkdownSession(this.context, target),

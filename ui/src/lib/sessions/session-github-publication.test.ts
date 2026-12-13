@@ -863,3 +863,42 @@ it("reads a pending receipt's status as a read, not as publishing", async () => 
   release!({ result: requested, confirmation: null });
   await settled();
 });
+
+it("retires the earlier My GitHub request on a direct shared acknowledgement", async () => {
+  const requested = {
+    requestId: "request-old",
+    publisher: { source: "personal" as const, ...account },
+    status: "requested" as const,
+  };
+  let acknowledged = false;
+  const { binding, settled, harness, calls } = setup({
+    // Before the shared send the Gateway reports the request pending; afterwards it projects the
+    // same request as an identity_changed failure.
+    "sessions.github.options": () => ({
+      ...options,
+      pendingPersonal: {
+        result: acknowledged
+          ? {
+              ...failed,
+              requestId: "request-old",
+              publisher: requested.publisher,
+              code: "identity_changed" as const,
+            }
+          : requested,
+        confirmation: null,
+      },
+      latestShared: acknowledged ? { result: published, confirmation: null } : null,
+    }),
+    "sessions.github.publish": () => {
+      acknowledged = true;
+      return published;
+    },
+  });
+  expect((await settled()).result).toEqual(requested);
+  binding.view()!.select("shared");
+  binding.view()!.publish();
+  await vi.waitFor(async () => expect((await settled()).result).toEqual(published));
+  harness.emitEvent(publicationEvent);
+  await vi.waitFor(() => expect(calls("options")).toHaveLength(2));
+  expect((await settled()).result).toEqual(published);
+});

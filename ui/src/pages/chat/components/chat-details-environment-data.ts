@@ -23,16 +23,13 @@ export function detailsEnvironmentWork<
   >,
 >(candidate: Work | undefined): Work | undefined {
   const publication = candidate?.publication;
-  const published = publication?.result?.status === "published" ? publication.result : undefined;
+  const published = publication?.result?.status === "published";
   // A live PR replaces the branch unless a pending, failed or uncertain publication needs attention.
-  // A new branch, or a closed or merged PR, offers the next publication.
+  // The pane's presentation already retired a receipt whose PR closed, merged or was hidden, or
+  // whose branch moved, so a published receipt here is live.
   if (
     !candidate ||
-    (published &&
-      (!candidate.branch || candidate.branch.branch === published.branch) &&
-      !candidate.pullRequests.some(
-        (pr) => pr.url === published.url && pr.state !== "open" && pr.state !== "draft",
-      )) ||
+    published ||
     (!candidate.branch &&
       !retainedPublication(publication) &&
       candidate.pullRequests.some((pr) => pr.state === "open" || pr.state === "draft"))

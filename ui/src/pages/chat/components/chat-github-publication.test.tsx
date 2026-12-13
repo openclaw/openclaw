@@ -280,7 +280,7 @@ it("holds an unconfirmed My GitHub Retry until the workspace is ready", () => {
   expect(retry).toHaveBeenCalledOnce();
 });
 
-it("names the captured account when the offer changed since it was picked", () => {
+it("names the captured account when the offer changed since it was picked", async () => {
   const view = render(
     publication({
       source: "personal",
@@ -304,6 +304,16 @@ it("names the captured account when the offer changed since it was picked", () =
   expect(
     view.container.querySelector(".chat-pr__actions-trigger")?.getAttribute("aria-label"),
   ).toContain("@alice-tools");
+  // The captured account is no longer offered, so no row claims to be it; the replacement
+  // stays available for an explicit pick.
+  view.container.querySelector<HTMLButtonElement>(".chat-pr__actions-trigger")!.click();
+  await vi.waitFor(() =>
+    expect(document.querySelectorAll('[role="menuitemradio"]').length).toBeGreaterThan(1),
+  );
+  const rows = [...document.querySelectorAll('[role="menuitemradio"]')];
+  const bob = rows.find((row) => row.getAttribute("aria-label")?.startsWith("@bob-tools"));
+  expect(bob?.getAttribute("aria-checked")).toBe("false");
+  expect(rows.some((row) => row.getAttribute("aria-checked") === "true")).toBe(false);
 });
 
 it("explains a disabled confirmation without dropping its checkpoint", () => {

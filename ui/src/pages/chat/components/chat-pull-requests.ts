@@ -60,6 +60,7 @@ export function presentedPublication(
   publication: GitHubPublicationView | undefined,
   pullRequests: readonly ControlUiSessionPullRequest[],
   branch: ControlUiSessionBranch | undefined,
+  dismissedPullRequests: ReadonlySet<string>,
 ): GitHubPublicationView | undefined {
   const result = publication?.result;
   if (!publication || result?.status !== "published") {
@@ -67,7 +68,11 @@ export function presentedPublication(
   }
   const state = publicationPullRequest(publication, pullRequests)?.state;
   const moved = branch !== undefined && branch.branch !== result.branch;
-  return state === "merged" || state === "closed" || moved
+  // A PR the viewer hid stays hidden after reload, listed or not; a receipt whose PR is
+  // simply not listed yet still shows.
+  const target = publicationPullRequestTarget(publication);
+  const hidden = target !== undefined && dismissedPullRequests.has(chatPullRequestId(target));
+  return state === "merged" || state === "closed" || moved || hidden
     ? { ...publication, result: null }
     : publication;
 }

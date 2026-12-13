@@ -146,6 +146,22 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
     listeners.forEach((listener) => listener());
   };
 
+  /**
+   * A shared publish answered, directly or by its keyed recovery read, settles custody and
+   * replaces this browser's My GitHub outcome, including the earlier My GitHub request the
+   * Gateway keeps projecting (for example, as an identity_changed failure).
+   */
+  function acknowledgeShared(key: string, projected: SessionGitHubStatusResult | null | undefined) {
+    release(key);
+    keep(null);
+    // Accepted edge case: a superseded My GitHub request that still lands later stays hidden;
+    // its PR still appears through the session's PR list.
+    const earlier = projected?.result;
+    if (earlier && earlier.status !== "published" && !dismissed().includes(earlier.requestId)) {
+      context.dismiss(earlier.requestId);
+    }
+  }
+
   async function run(
     kind: "loading" | "publishing",
     failed: "read" | "publish",
@@ -204,16 +220,9 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
           ? { ...target, idempotencyKey: pending.key }
           : target,
       );
-      // The keyed shared read returns only the lost invocation's receipt; finding it settles
-      // custody and, like its direct response, replaces an earlier My GitHub outcome, including a
-      // pending one the Gateway now reports as finished (for example, identity changed).
+      // The keyed shared read returns only the lost invocation's receipt.
       if (pending?.selection.source === "shared" && options.latestShared) {
-        release(pending.key);
-        keep(null);
-        const stalePersonal = options.pendingPersonal?.result;
-        if (stalePersonal && !publicationPending(stalePersonal)) {
-          context.dismiss(stalePersonal.requestId);
-        }
+        acknowledgeShared(pending.key, options.pendingPersonal);
       }
       const hidden = (receipt: SessionGitHubStatusResult | null | undefined) =>
         receipt && !dismissed().includes(receipt.result.requestId) ? receipt : null;
@@ -289,9 +298,10 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
         }
         throw error;
       }
-      release(invocation.key);
-      if (result.publisher?.source !== "personal") {
-        keep(null);
+      if (result.publisher?.source === "personal") {
+        release(invocation.key);
+      } else {
+        acknowledgeShared(invocation.key, state.options?.pendingPersonal);
       }
       // The confirmation details are a read; its failure must not resend the publish.
       stale ||= result.status === "needs_confirmation";

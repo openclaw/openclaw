@@ -250,11 +250,18 @@ it("finishes a published receipt once its PR merges or the checkout moves branch
   });
   const listed = pullRequest({ number: 4321, url, branch: "openclaw/work", state: "open" });
   const same = sessionBranch({ branch: "openclaw/work" });
-  expect(presentedPublication(receipt, [listed], same)?.result).toBe(receipt.result);
+  const none = new Set<string>();
+  expect(presentedPublication(receipt, [listed], same, none)?.result).toBe(receipt.result);
   const merged = { ...listed, state: "merged" as const };
-  expect(presentedPublication(receipt, [merged], same)?.result).toBeNull();
+  expect(presentedPublication(receipt, [merged], same, none)?.result).toBeNull();
   const moved = sessionBranch({ branch: "openclaw/next" });
-  expect(presentedPublication(receipt, [], moved)?.result).toBeNull();
+  expect(presentedPublication(receipt, [], moved, none)?.result).toBeNull();
+  // A saved PR dismissal outlives the in-memory receipt state, listed or not; an unlisted PR the
+  // viewer never hid still shows its receipt.
+  const hidden = new Set([chatPullRequestId(listed)]);
+  expect(presentedPublication(receipt, [listed], same, hidden)?.result).toBeNull();
+  expect(presentedPublication(receipt, [], same, hidden)?.result).toBeNull();
+  expect(presentedPublication(receipt, [], same, none)?.result).toBe(receipt.result);
 });
 
 describe("branch row dismissal", () => {
