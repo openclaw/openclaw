@@ -669,10 +669,14 @@ private struct ChatPluginReceiptRow: View {
                     Text(self.title)
                 }
                 if self.failed {
-                    Label("Failed", systemImage: "exclamationmark.circle")
-                        .font(OpenClawChatTypography.footnoteSemiBold)
-                        .foregroundStyle(OpenClawChatTheme.danger)
-                        .layoutPriority(1)
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Image(systemName: "exclamationmark.circle")
+                            .accessibilityHidden(true)
+                        Text("Failed")
+                    }
+                    .font(OpenClawChatTypography.footnoteSemiBold)
+                    .foregroundStyle(OpenClawChatTheme.danger)
+                    .layoutPriority(1)
                 }
             }
             if self.failed, let reason {
