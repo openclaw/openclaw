@@ -129,7 +129,7 @@ export async function collectRetiredWorktreeArtifacts({
   const branchOwners = [...records, ...pending.map(({ record }) => record)];
   const retiringRepositories = new Set(expired.map((record) => record.repoRoot));
   for (const record of records) {
-    if (!expired.includes(record)) {
+    if (record.removedAt === undefined || record.removedAt >= expiresBefore) {
       retiringRepositories.delete(record.repoRoot);
     }
   }
