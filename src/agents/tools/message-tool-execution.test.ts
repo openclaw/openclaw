@@ -459,10 +459,10 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
         await tool.execute("plain", args);
         expect(sessionsSend).not.toHaveBeenCalled();
         finalizeAgentToolAvailability([tool, sender]);
-        expect(tool.parameters.properties).not.toHaveProperty("run");
+        expect(tool.parameters).not.toHaveProperty("properties.run");
         await expect(tool.execute("raw", { ...args, run: true })).rejects.toThrow("sessions_send");
         finalizeAgentToolAvailability([tool, wrapToolWithBeforeToolCallHook(sender, { config })]);
-        expect(tool.parameters.properties).toHaveProperty("run");
+        expect(tool.parameters).toHaveProperty("properties.run");
         await expect(
           tool.execute("long", { ...args, run: true, message: "x".repeat(281) }),
         ).rejects.toThrow("description");
