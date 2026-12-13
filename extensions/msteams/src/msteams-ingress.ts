@@ -27,7 +27,7 @@ type MSTeamsIngressPayload = {
   rawActivity: string;
 };
 
-type HistoryEdit = { body: string };
+type HistoryEdit = { body: string | undefined };
 
 export type MSTeamsIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission"> & {
   historyEdit?: HistoryEdit;

@@ -59,7 +59,10 @@ export function trackMSTeamsPendingHistory(
   if (!historyKey || (conversationType === "personal" && !activity.conversation?.isGroup)) {
     return;
   }
-  return createChannelHistoryWindow({ owner, historyKey }).track({ messageId, body: "" }, senderId);
+  return createChannelHistoryWindow({ owner, historyKey }).track(
+    { messageId, body: undefined },
+    senderId,
+  );
 }
 
 export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
@@ -196,7 +199,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
 
     const historyEdits = createChannelHistoryWindow({ owner: deps, historyKey: facts.historyKey });
     if (isEdit) {
-      if (text || mediaLabel) {
+      if (text || typeof activity.text === "string") {
         historyEdits.edit(activity.id, senderId, text);
       }
       return;
@@ -321,7 +324,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
           mentioned,
         });
         if (text || mediaLabel) {
-          let caption = params.historyEdit?.body || text;
+          let caption = params.historyEdit?.body ?? text;
           enqueuePrimaryMessageSystemEvent();
           createChannelHistoryWindow({ historyMap: conversationHistories }).record({
             historyKey: facts.historyKey,
@@ -341,7 +344,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
               senderId,
               batch?.map((part) => ({
                 messageId: part.context.activity.id,
-                body: part.historyEdit?.body || part.text,
+                body: part.historyEdit?.body ?? part.text,
               })),
             ),
           });

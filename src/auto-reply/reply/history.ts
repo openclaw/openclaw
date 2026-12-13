@@ -8,7 +8,7 @@ export { DEFAULT_GROUP_HISTORY_LIMIT } from "./history-limit.js";
 
 const MAX_HISTORY_KEYS = 1000;
 
-type EditableHistoryRow = { body: string; messageId?: string; message_id?: string };
+type EditableHistoryRow = { body: string | undefined; messageId?: string; message_id?: string };
 type HistoryReaders = Map<string, Set<WeakRef<EditableHistoryRow>>>;
 const historyOwners = new WeakMap<object, HistoryReaders>();
 const historySource = Symbol.for("openclaw.history.editSource");
@@ -54,7 +54,7 @@ export function channelHistoryEdits(owner: object, scope: string) {
     const ref = new WeakRef(entry);
     rows.add(ref);
     releasedHistoryRows.register(entry, { readers, key, ref });
-    Object.defineProperty(entry, historySource, { value: () => entry.body });
+    Object.defineProperty(entry, historySource, { value: () => entry.body ?? "" });
     return entry;
   }
   return {
