@@ -201,6 +201,10 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   const unrelated = await initRepo(tempDirs.make("worktree-unrelated-"));
   const retainedRoot = tempDirs.make("worktree-sandbox-off-");
   const retained = await initRepo(retainedRoot);
+  const readerScratchRoot = tempDirs.make("worktree-sandbox-ro-root-");
+  const readerScratch = await initRepo(readerScratchRoot);
+  const isolatedRoot = tempDirs.make("worktree-sandbox-none-root-");
+  const isolated = await initRepo(isolatedRoot);
   const remoteRoot = tempDirs.make("worktree-sandbox-ssh-");
   const remote = await initRepo(remoteRoot);
   const config = {
@@ -215,6 +219,7 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
           sandbox: {
             mode: "all" as const,
             workspaceAccess: "ro" as const,
+            workspaceRoot: readerScratchRoot,
             docker: { binds: [`${bindRoot}:/source:rw`, `${readOnlyRoot}:/reference:ro`] },
           },
         },
@@ -225,6 +230,13 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
             workspaceAccess: "rw" as const,
             workspaceRoot: retainedRoot,
             docker: { binds: [`${retainedRoot}:/source:rw`] },
+          },
+        },
+        isolated: {
+          sandbox: {
+            mode: "all" as const,
+            workspaceAccess: "none" as const,
+            workspaceRoot: isolatedRoot,
           },
         },
         remote: {
@@ -239,7 +251,16 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
       },
     },
   };
-  const repos = { writable, readOnly, bound, unrelated, retained, remote };
+  const repos = {
+    writable,
+    readOnly,
+    bound,
+    unrelated,
+    retained,
+    remote,
+    readerScratch,
+    isolated,
+  };
   for (const [name, repo] of Object.entries(repos)) {
     await insertRegistryWorktree(env, makeWorktreeRecord(repo, name));
     for (let sequence = 0; sequence < 3; sequence++) {
@@ -264,7 +285,7 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   await createWorktreeGitMaintenance(env, () => config)({ automatic: true, progress: automatic });
 
   expect(automatic.result.issues.toSorted((a, b) => a.id!.localeCompare(b.id!))).toEqual(
-    [bound, writable].toSorted().map((id) => ({
+    [bound, writable, isolated].toSorted().map((id) => ({
       id,
       stage: "git-maintenance",
       outcome: "deferred",
@@ -277,6 +298,8 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   expect(await packs(unrelated)).toBeLessThan(before.unrelated);
   expect(await packs(retained)).toBeLessThan(before.retained);
   expect(await packs(remote)).toBeLessThan(before.remote);
+  expect(await packs(readerScratch)).toBeLessThan(before.readerScratch);
+  expect(await packs(isolated)).toBe(before.isolated);
 
   const requested = new WorktreeGcProgress();
   await createWorktreeGitMaintenance(env, () => config)({ progress: requested });

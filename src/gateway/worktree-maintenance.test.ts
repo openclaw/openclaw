@@ -354,8 +354,8 @@ it("maintains Git while a cleanup sweep is still waiting under load", async () =
 
 it("schedules unattended cleanup and Git maintenance as automatic, but not requested cleanup", async () => {
   await using fixture = maintenanceFixture();
-  const gc = vi.mocked(managedWorktrees.gc);
-  const maintain = vi.mocked(managedWorktrees.maintainGit);
+  const gc = vi.spyOn(managedWorktrees, "gc").mockResolvedValue(completedResult());
+  const maintain = vi.spyOn(managedWorktrees, "maintainGit").mockResolvedValue();
   fixture.start();
   await fixture.run();
   await fixture.run();
