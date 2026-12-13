@@ -30,7 +30,7 @@ private struct ChatMessageActionText: Identifiable {
 @MainActor
 public struct OpenClawChatView: View {
     // The caller owns model lifetime; transport replacement can preserve presentation identity.
-    private let viewModel: OpenClawChatViewModel
+    let viewModel: OpenClawChatViewModel
     private let resolveComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
     @State private var contentWidth: CGFloat = 0
@@ -86,7 +86,7 @@ public struct OpenClawChatView: View {
     private let loadsOnAppear: Bool
     private let drawsBackground: Bool
     private let style: Style
-    private let markdownVariant: ChatMarkdownVariant
+    let markdownVariant: ChatMarkdownVariant
     private let userAccent: Color?
     private let displayOptions: OpenClawChatDisplayOptions
     private let assistantName: String?
