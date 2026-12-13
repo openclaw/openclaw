@@ -3,13 +3,8 @@ import {
   formatInboundMediaUnavailableText,
   formatLocationText,
 } from "openclaw/plugin-sdk/channel-inbound";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
-import {
-  formatChannelMediaLimitExceeded,
-  resolveChannelMediaLimit,
-} from "openclaw/plugin-sdk/media-store";
+import { resolveWhatsAppMediaMaxBytes } from "../accounts.js";
 import { getStatusCode } from "../session-errors.js";
 import {
   describeReplyContext,
@@ -62,8 +57,7 @@ function logMediaMaterializationFailure(params: {
 export async function enrichWhatsAppInboundMessage(params: {
   msg: WAMessage;
   sock: WASocket;
-  cfg: OpenClawConfig;
-  accountId: string;
+  mediaMaxMb?: number;
 }) {
   const { msg, sock } = params;
   const messageProjection = projectWhatsAppInboundMessage(msg.message ?? undefined);
@@ -90,6 +84,7 @@ export async function enrichWhatsAppInboundMessage(params: {
   const nativeMedia = mediaKind ? { contentType: mediaType, kind: mediaKind } : undefined;
   let mediaFileName: string | undefined;
   let savedContentType: string | undefined;
+  const maxBytes = resolveWhatsAppMediaMaxBytes(params);
   const saveInboundMedia = (inboundMedia: Awaited<ReturnType<typeof downloadInboundMedia>>) => {
     if (!inboundMedia) {
       return;
@@ -99,39 +94,50 @@ export async function enrichWhatsAppInboundMessage(params: {
     mediaFileName = inboundMedia.fileName;
     savedContentType = inboundMedia.saved.contentType;
   };
-  let failureStage: "direct" | "quoted" = "direct";
   try {
-    // Entry zero retains Baileys normalization; later projections are extraction-only.
+    // Entry zero is exactly the Baileys normalization that downloadInboundMedia performed here
+    // previously; later projection entries are extraction-only future-proof payloads.
     saveInboundMedia(
-      await downloadInboundMedia(msg as proto.IWebMessageInfo, sock, params, messageProjection[0]),
+      await downloadInboundMedia(
+        msg as proto.IWebMessageInfo,
+        sock,
+        maxBytes,
+        messageProjection[0],
+      ),
     );
-    if (!mediaPath && !mediaKind && replyContext?.media) {
-      failureStage = "quoted";
-      saveInboundMedia(
-        await downloadQuotedInboundMedia(msg as proto.IWebMessageInfo, sock, params),
-      );
-      mediaKind = replyContext.media.kind ?? undefined;
-      mediaType = mediaType ?? replyContext.media.contentType ?? undefined;
-    }
   } catch (error) {
     logMediaMaterializationFailure({
       messageId: msg.key?.id,
-      mediaKind: mediaKind ?? replyContext?.media?.kind ?? undefined,
-      mimeType: mediaType ?? replyContext?.media?.contentType ?? undefined,
-      failureStage,
+      mediaKind,
+      mimeType: mediaType,
+      failureStage: "direct",
       error,
     });
-    const notice =
-      failureStage === "direct"
-        ? "[whatsapp attachment unavailable]"
-        : "[whatsapp quoted attachment unavailable]";
     body = formatInboundMediaUnavailableText({
       body,
-      notice:
-        extractErrorCode(error) === "too-large"
-          ? `${notice} ${formatChannelMediaLimitExceeded(resolveChannelMediaLimit({ cfg: params.cfg, channel: "whatsapp", accountId: params.accountId }))}.`
-          : notice,
+      notice: "[whatsapp attachment unavailable]",
     });
+  }
+  if (!mediaPath && !mediaKind && replyContext?.media) {
+    try {
+      saveInboundMedia(
+        await downloadQuotedInboundMedia(msg as proto.IWebMessageInfo, sock, maxBytes),
+      );
+      mediaKind = replyContext.media.kind ?? undefined;
+      mediaType = mediaType ?? replyContext.media.contentType ?? undefined;
+    } catch (error) {
+      logMediaMaterializationFailure({
+        messageId: msg.key?.id,
+        mediaKind: replyContext.media.kind ?? undefined,
+        mimeType: replyContext.media.contentType ?? undefined,
+        failureStage: "quoted",
+        error,
+      });
+      body = formatInboundMediaUnavailableText({
+        body,
+        notice: "[whatsapp quoted attachment unavailable]",
+      });
+    }
   }
 
   if (mediaKind === "document" && savedContentType?.startsWith("image/")) {

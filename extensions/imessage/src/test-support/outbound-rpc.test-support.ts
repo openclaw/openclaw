@@ -96,6 +96,7 @@ if (args.join(" ") === "rpc --json") {
         target: "chat_id:10",
         accountId: "default",
         runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+        maxBytes: 4096,
         textLimit,
       });
     },

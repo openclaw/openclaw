@@ -1,5 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import path from "node:path";
+import { resolveChannelMediaMaxBytes } from "openclaw/plugin-sdk/account-helpers";
 import {
   createMessageReceiptFromOutboundResults,
   isRecentOutboundMessageIdentity,
@@ -7,7 +8,6 @@ import {
   type ChannelMessageSendMediaContext,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
-import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
 import {
   readProviderJsonResponse,
@@ -279,12 +279,12 @@ export async function sendMediaNextcloudTalk(
       );
     }
   }
-  const { maxBytes } = resolveChannelMediaLimit({
-    cfg: ctx.cfg,
-    channel: "nextcloud-talk",
-    accountId: account.accountId,
-    direction: "outbound",
-  });
+  const maxBytes =
+    resolveChannelMediaMaxBytes({
+      cfg: ctx.cfg,
+      accountId: account.accountId,
+      resolveChannelLimitMb: () => account.config.mediaMaxMb,
+    }) ?? 20 * 1024 * 1024;
   const media = await loadOutboundMediaFromUrl(ctx.mediaUrl, {
     maxBytes,
     mediaAccess: ctx.mediaAccess,

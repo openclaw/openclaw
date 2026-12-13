@@ -1,7 +1,4 @@
-import {
-  channelMediaLimitReloadPrefixes,
-  describeAccountSnapshot,
-} from "openclaw/plugin-sdk/account-helpers";
+import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import {
   msteamsConfigAdapter,
@@ -20,14 +17,9 @@ export const msteamsSetupPlugin: ChannelPlugin<ResolvedMSTeamsAccount> = {
     polls: true,
     threads: true,
     media: true,
-    // Retain bounded in-memory transfers; file-consent and Graph use separate upload APIs.
-    mediaMaxMb: { inbound: 8, outbound: 100 },
     reactions: true,
   },
-  reload: {
-    configPrefixes: ["channels.msteams"],
-    noopPrefixes: ["messages.inbound", ...channelMediaLimitReloadPrefixes("msteams")],
-  },
+  reload: { configPrefixes: ["channels.msteams"], noopPrefixes: ["messages.inbound"] },
   configSchema: MSTeamsChannelConfigSchema,
   config: {
     ...msteamsConfigAdapter,

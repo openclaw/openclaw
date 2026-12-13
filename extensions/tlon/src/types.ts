@@ -1,4 +1,7 @@
-import { createAccountListHelpers } from "openclaw/plugin-sdk/account-helpers";
+import {
+  createAccountListHelpers,
+  resolveChannelMediaMaxBytes,
+} from "openclaw/plugin-sdk/account-helpers";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
 import type { ResolvedChannelImplicitMentions } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -14,6 +17,7 @@ export type TlonResolvedAccount = {
   name: string | null;
   enabled: boolean;
   configured: boolean;
+  mediaMaxBytes?: number;
   requireMentionInBotThreads?: boolean;
   ship: string | null;
   url: string | null;
@@ -74,7 +78,16 @@ export function resolveTlonAccount(
     name: merged.name ?? null,
     enabled: Boolean(base) && merged.enabled !== false,
     configured: Boolean(ship && url && code),
-    requireMentionInBotThreads: merged.requireMentionInBotThreads,
+    ...(base
+      ? {
+          requireMentionInBotThreads: merged.requireMentionInBotThreads,
+          mediaMaxBytes: resolveChannelMediaMaxBytes({
+            cfg,
+            accountId: resolvedAccountId,
+            resolveChannelLimitMb: () => merged.mediaMaxMb,
+          }),
+        }
+      : {}),
     ship,
     url,
     code,

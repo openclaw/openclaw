@@ -11,9 +11,6 @@ describe("whatsapp bundled entries", () => {
         "channels.whatsapp.selfChatMode",
       ],
       noopPrefixes: [
-        "agents.defaults.mediaMaxMb",
-        "channels.whatsapp.mediaMaxMb",
-        "channels.whatsapp.accounts.*.mediaMaxMb",
         "channels.whatsapp",
         "channels.whatsapp.accounts.*.allowFrom",
         "messages.inbound",

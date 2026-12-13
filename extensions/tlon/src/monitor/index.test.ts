@@ -10,10 +10,6 @@ import {
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
@@ -542,57 +538,6 @@ describe("monitorTlonProvider reply prefixes", () => {
 });
 
 describe("monitorTlonProvider inbound media truth", () => {
-  it.each([false, true])("reads each image cap (explicit config=%s)", async (explicit) => {
-    const cfg = {
-      channels: {
-        tlon: {
-          code: "code",
-          ship: "~zod",
-          url: "https://urbit.example.com",
-          ownerShip: "~nec",
-          mediaMaxMb: 1,
-        },
-      },
-    };
-    realUrbitFixture.config = cfg;
-    setRuntimeConfigSnapshot(
-      explicit ? { channels: { tlon: { ...cfg.channels.tlon, mediaMaxMb: 3 } } } : cfg,
-    );
-    authenticateMock.mockResolvedValueOnce("urbauth-~zod=proof");
-    ingressMock.receive.mockResolvedValue({ kind: "ignored" });
-    saveRemoteMediaMock.mockImplementation(async () => {
-      const next = { channels: { tlon: { ...cfg.channels.tlon, mediaMaxMb: 2 } } };
-      setRuntimeConfigSnapshot(next, structuredClone(next));
-      return { id: "image", path: "/tmp/image.png", size: 10, contentType: "image/png" };
-    });
-    try {
-      await withMonitor(async () => {
-        const chatSubscription = getSubscription("chat");
-        await chatSubscription.event({
-          whom: "~nec",
-          id: "dm-media-limit",
-          response: {
-            add: {
-              essay: {
-                author: "~nec",
-                content: [
-                  { block: { image: { src: "https://example.com/photo.png" } } },
-                  { block: { image: { src: "https://example.com/second.png" } } },
-                ],
-                sent: 1_700_000_000_000,
-              },
-            },
-          },
-        });
-        expect(saveRemoteMediaMock.mock.calls.map(([options]) => options.maxBytes)).toEqual([
-          1024 * 1024,
-          (explicit ? 1 : 2) * 1024 * 1024,
-        ]);
-      });
-    } finally {
-      clearRuntimeConfigSnapshot();
-    }
-  });
   it.each([
     {
       name: "a failed download beside successful images",

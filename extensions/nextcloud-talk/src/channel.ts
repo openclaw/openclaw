@@ -1,7 +1,4 @@
-import {
-  channelMediaLimitReloadPrefixes,
-  describeWebhookAccountSnapshot,
-} from "openclaw/plugin-sdk/account-helpers";
+import { describeWebhookAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import { createChannelApprovalAuth } from "openclaw/plugin-sdk/approval-auth-runtime";
 import {
@@ -32,7 +29,6 @@ import {
 import { resolveLoggerBackedRuntime } from "openclaw/plugin-sdk/extension-shared";
 import { resolveGatewayPort } from "openclaw/plugin-sdk/gateway-config-runtime";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
-import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   buildWebhookChannelStatusSummary,
   createComputedAccountStatusAdapter,
@@ -216,7 +212,6 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
         reactions: true,
         threads: false,
         media: true,
-        mediaMaxMb: { inbound: 20, outbound: 20 },
         tts: {
           voice: {
             synthesisTarget: "audio-file",
@@ -227,10 +222,7 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
         nativeCommands: false,
         blockStreaming: true,
       },
-      reload: {
-        configPrefixes: ["channels.nextcloud-talk"],
-        noopPrefixes: channelMediaLimitReloadPrefixes("nextcloud-talk"),
-      },
+      reload: { configPrefixes: ["channels.nextcloud-talk"] },
       configSchema: NextcloudTalkChannelConfigSchema,
       config: {
         ...createScopedChannelConfigAdapter<
@@ -370,7 +362,6 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
             start: async () => {
               const core = getNextcloudTalkRuntime();
               const cfg = ctx.cfg;
-              const readConfig = createRuntimeConfigReader(cfg);
               const monitoredAccount = resolveNextcloudTalkAccount({
                 cfg,
                 accountId: account.accountId,
@@ -411,7 +402,7 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
                   await handleNextcloudTalkInbound({
                     message,
                     account: monitoredAccount,
-                    config: readConfig(),
+                    config: cfg,
                     runtime,
                     statusSink,
                     turnAdoptionLifecycle: lifecycle,

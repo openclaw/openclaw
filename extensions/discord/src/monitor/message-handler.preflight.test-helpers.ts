@@ -125,6 +125,7 @@ export function createDiscordPreflightArgs(
     botUserId: params.botUserId ?? "openclaw-bot",
     guildHistories: new Map(),
     historyLimit: 0,
+    mediaMaxBytes: 1_000_000,
     textLimit: 2_000,
     replyToMode: "all",
     dmEnabled: true,

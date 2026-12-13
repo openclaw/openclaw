@@ -156,7 +156,6 @@ function installRuntime(bulkReads = true) {
     return { ...store, lookupMany: bulkReads ? store.lookupMany : undefined };
   });
   setSmsRuntime({
-    config: { current: () => ({}) },
     state: {
       openKeyedStore,
     },

@@ -1,6 +1,6 @@
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { OpenClawConfig } from "../runtime-api.js";
+import { resolveChannelMediaMaxBytes, type OpenClawConfig } from "../runtime-api.js";
 import {
   resolveDefaultMSTeamsAccountId,
   resolveMSTeamsAccount,
@@ -257,6 +257,11 @@ export async function resolveMSTeamsSendContext(params: {
             : { replyStyle };
         })();
 
+  const mediaMaxBytes = resolveChannelMediaMaxBytes({
+    cfg: params.cfg,
+    resolveChannelLimitMb: () => msteamsCfg.mediaMaxMb,
+  });
+
   return {
     accountId,
     conversationId,
@@ -268,5 +273,6 @@ export async function resolveMSTeamsSendContext(params: {
     sdkCloudOptions,
     tokenProvider,
     sharePointSiteId: msteamsCfg.sharePointSiteId,
+    mediaMaxBytes,
   };
 }

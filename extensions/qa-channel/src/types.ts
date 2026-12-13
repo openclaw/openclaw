@@ -18,5 +18,6 @@ export type ResolvedQaChannelAccount = {
   botUserId: string;
   botDisplayName: string;
   pollTimeoutMs: number;
+  mediaMaxBytes?: number;
   config: QaChannelAccountConfig;
 };

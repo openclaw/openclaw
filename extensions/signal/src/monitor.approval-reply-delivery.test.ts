@@ -30,13 +30,13 @@ const cfg = {
 async function deliverReplyPayload(payload: ReplyPayload) {
   await deliverReplies({
     cfg,
-    readConfig: () => cfg,
     replies: [payload],
     target: approver,
     baseUrl: "http://127.0.0.1:8080",
     accountUuid,
     accountId: "default",
     runtime: { log: vi.fn() } as never,
+    maxBytes: 8 * 1024 * 1024,
     textLimit: 4000,
     chunkMode: "length",
   });

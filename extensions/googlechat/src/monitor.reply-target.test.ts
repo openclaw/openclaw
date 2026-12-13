@@ -126,6 +126,7 @@ async function processEvent(params: {
     config: {},
     runtime: params.runtime ?? { error: vi.fn(), log: vi.fn() },
     core,
+    mediaMaxMb: 10,
     path: "/googlechat",
   });
 }

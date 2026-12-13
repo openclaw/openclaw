@@ -24,7 +24,6 @@ import {
   upsertChannelPairingRequest,
 } from "openclaw/plugin-sdk/conversation-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
-import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import {
   DEFAULT_GROUP_HISTORY_LIMIT,
   createChannelHistoryWindow,
@@ -92,6 +91,7 @@ interface LineHandlerContext {
   cfg: OpenClawConfig;
   account: ResolvedLineAccount;
   runtime: RuntimeEnv;
+  mediaMaxBytes: number;
   processMessage: (
     ctx: LineInboundContext,
     control: {
@@ -435,7 +435,7 @@ export async function handleLineWebhookEvents(
         const messageSetParts = setParts.filter(
           (part): part is MessageEvent => part.type === "message",
         );
-        const { cfg, account, runtime, processMessage } = context;
+        const { cfg, account, runtime, mediaMaxBytes, processMessage } = context;
         const message = event.message;
 
         const decision = await resolveLineEventAdmission(event, context);
@@ -512,8 +512,7 @@ export async function handleLineWebhookEvents(
               const media = await downloadLineMedia(
                 part.id,
                 account.channelAccessToken,
-                resolveChannelMediaLimit({ cfg, channel: "line", accountId: account.accountId })
-                  .maxBytes,
+                mediaMaxBytes,
                 {
                   originalFilename,
                   ...(abortSignal ? { signal: abortSignal } : {}),

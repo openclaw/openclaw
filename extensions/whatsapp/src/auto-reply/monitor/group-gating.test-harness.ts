@@ -45,6 +45,7 @@ export function createGroupGatingTestHandler(params: {
     cfg: params.cfg,
     verbose: false,
     connectionId: "group-admission-test",
+    maxMediaBytes: 1024,
     groupHistoryLimit: 20,
     groupHistories,
     groupMemberNames: new Map(),

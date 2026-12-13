@@ -64,6 +64,7 @@ type MonitorMatrixOpts = {
   runtime?: RuntimeEnv;
   channelRuntime?: ChannelRuntimeSurface;
   abortSignal?: AbortSignal;
+  mediaMaxMb?: number;
   initialSyncLimit?: number;
   replyToMode?: ReplyToMode;
   accountId?: string | null;
@@ -102,6 +103,8 @@ function formatSyncLifecycleError(state: MatrixSyncState, error?: unknown): Erro
   }
   return new Error(message ?? `Matrix sync entered ${state} unexpectedly`);
 }
+
+const DEFAULT_MEDIA_MAX_MB = 20;
 
 export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promise<void> {
   // Fast-cancel callers should not pay the full Matrix startup/import cost.
@@ -285,6 +288,8 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
     accountConfig.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
     0,
   );
+  const mediaMaxMb = opts.mediaMaxMb ?? accountConfig.mediaMaxMb ?? DEFAULT_MEDIA_MAX_MB;
+  const mediaMaxBytes = Math.max(1, mediaMaxMb) * 1024 * 1024;
   const streaming = resolveMatrixStreamingMode(accountConfig.streaming);
   const previewToolProgressEnabled = resolveMatrixPreviewToolProgressEnabled(
     accountConfig.streaming,
@@ -475,6 +480,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
       blockStreamingEnabled,
       dmEnabled,
       dmPolicy,
+      mediaMaxBytes,
       historyLimit,
       directTracker,
       getRoomInfo,

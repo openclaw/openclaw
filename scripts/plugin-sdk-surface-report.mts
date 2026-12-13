@@ -166,11 +166,7 @@ const defaultPublicDeprecatedExportsByEntrypointBudget = Object.freeze({
   "ssrf-policy": 1,
   "ssrf-runtime": 1,
   // +1: deprecated agent media projection re-export during the media migration window.
-  // +2: resolveChannelMediaMaxBytes and createScopedChannelMediaMaxBytesResolver delegate to
-  // resolveChannelMediaLimit; shipped contracts with no bundled caller.
-  "media-runtime": 4,
-  // +1: resolveChannelMediaMaxBytes delegates to resolveChannelMediaLimit (shipped contract).
-  "account-helpers": 1,
+  "media-runtime": 3,
   // +3: deprecated media projection type, builder, and local-roots compatibility re-export.
   "agent-media-payload": 3,
   // +2: deprecated media projection type and builder.
@@ -364,8 +360,7 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +2: resolveVendorModelRow and VendorModelRow on vendor-model-row-runtime.
       // +3: resolveChannelMediaLimit, formatChannelMediaLimitExceeded and ChannelMediaLimit on
       // media-store, so channels read media caps from live config at each transfer.
-      // +1: channelMediaLimitReloadPrefixes on account-helpers (mediaMaxMb no-restart keys).
-      3977,
+      3976,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -441,8 +436,7 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +5: the same channel command-source projection helpers (#214012).
       // +1: resolveVendorModelRow for hosted vendor models.
       // +2: resolveChannelMediaLimit and formatChannelMediaLimitExceeded on media-store.
-      // +1: channelMediaLimitReloadPrefixes on account-helpers.
-      2288,
+      2287,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
@@ -465,9 +459,7 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: released snapshot publication remains during its approved async replacement.
       // +2: retained Workshop guidance exports migrate to listToolPromptGuidance (#187661).
       // +1: deprecated agent-runtime DEFAULT_PROVIDER remains available during migration (#203271).
-      // +3: shipped media-limit resolvers delegate to resolveChannelMediaLimit (media-runtime,
-      // account-helpers).
-      225,
+      222,
       env,
     ),
     publicWildcardReexports: readPluginSdkSurfaceBudgetEnv(

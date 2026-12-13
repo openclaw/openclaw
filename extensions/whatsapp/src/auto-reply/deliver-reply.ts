@@ -4,13 +4,12 @@ import {
   type MessageReceipt,
   type MessageReceiptSourceResult,
 } from "openclaw/plugin-sdk/channel-outbound";
-import type { MarkdownTableMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
 import {
   buildOutboundMediaLoadOptions,
   resolveFfmpegBin,
   type OutboundMediaAccess,
 } from "openclaw/plugin-sdk/media-runtime";
-import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import type { ChunkMode, ReplyPayload } from "openclaw/plugin-sdk/reply-chunking";
 import {
   isReasoningReplyPayload,
@@ -115,8 +114,7 @@ type WhatsAppReplyDeliveryParams = {
   transport: WhatsAppReplyTransportContext;
   mediaLocalRoots?: readonly string[];
   mediaAccess?: OutboundMediaAccess;
-  cfg: OpenClawConfig;
-  loadMediaConfig?: () => OpenClawConfig;
+  maxMediaBytes: number;
   textLimit: number;
   chunkMode?: ChunkMode;
   replyLogger: {
@@ -133,7 +131,7 @@ export async function deliverWebReply(params: WhatsAppReplyDeliveryParams) {
 }
 
 async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParams) {
-  const { replyResult, transport, textLimit, replyLogger, connectionId } = params;
+  const { replyResult, transport, maxMediaBytes, textLimit, replyLogger, connectionId } = params;
   const conversationId = transport.conversationId;
   const isGroupConversation = transport.conversationKind === "group";
   const replyStarted = Date.now();
@@ -291,12 +289,7 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
       mediaStep = "loading";
       // Keep raw localRoots ([] still denies local reads); only add the remote deny list.
       const loaded = await loadWebMedia(mediaUrl, {
-        maxBytes: resolveChannelMediaLimit({
-          cfg: params.loadMediaConfig?.() ?? params.cfg,
-          channel: "whatsapp",
-          accountId: transport.accountId,
-          direction: "outbound",
-        }).maxBytes,
+        maxBytes: maxMediaBytes,
         localRoots: params.mediaLocalRoots,
         ssrfPolicy: buildOutboundMediaLoadOptions({ mediaAccess: params.mediaAccess }).ssrfPolicy,
       });

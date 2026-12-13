@@ -1,5 +1,4 @@
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
-import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import {
   loadOutboundMediaFromUrl,
   type OutboundMediaLoadOptions,
@@ -12,7 +11,7 @@ import {
 import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { MarkdownTableMode, MSTeamsReplyStyle, OpenClawConfig } from "../runtime-api.js";
+import type { MarkdownTableMode, MSTeamsReplyStyle } from "../runtime-api.js";
 import type { MSTeamsAccessTokenProvider } from "./attachments/types.js";
 import type { MSTeamsSdkCloudOptions } from "./cloud.js";
 import type { StoredConversationReference } from "./conversation-store.js";
@@ -26,7 +25,13 @@ import {
   uploadAndShareSharePoint,
 } from "./graph-upload.js";
 import { normalizeMSTeamsConversationId } from "./inbound.js";
-import { extractFilename, extractMessageId, getMimeType, isLocalPath } from "./media-helpers.js";
+import {
+  extractFilename,
+  extractMessageId,
+  getMimeType,
+  isLocalPath,
+  MSTEAMS_MAX_MEDIA_BYTES,
+} from "./media-helpers.js";
 import {
   buildMSTeamsAdaptiveCardActivity,
   buildMSTeamsMessageActivity,
@@ -154,8 +159,8 @@ export async function sendMSTeamsMessages(
     tokenProvider?: MSTeamsAccessTokenProvider;
     /** SharePoint site ID for file uploads in group chats/channels */
     sharePointSiteId?: string;
-    cfg?: OpenClawConfig;
-    readConfig?: () => OpenClawConfig;
+    /** Max media size in bytes. Default: 100MB. */
+    mediaMaxBytes?: number;
     /** Agent-scoped local media access; omitted roots fall back to the process defaults. */
     mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
     mediaLocalRoots?: readonly string[];
@@ -182,7 +187,7 @@ export async function sendMSTeamsMessages(
       pendingUploadId?: string;
     }> {
       const msg = message;
-      const { conversationRef, tokenProvider, sharePointSiteId } = params;
+      const { conversationRef, tokenProvider, sharePointSiteId, mediaMaxBytes } = params;
       const options = {
         feedbackLoopEnabled: params.feedbackLoopEnabled,
         assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
@@ -203,12 +208,7 @@ export async function sendMSTeamsMessages(
         let fileName = await extractFilename(msg.mediaUrl);
 
         if (isLocalPath(msg.mediaUrl)) {
-          const { maxBytes } = resolveChannelMediaLimit({
-            cfg: params.readConfig?.() ?? params.cfg ?? {},
-            channel: "msteams",
-            accountId: params.accountId,
-            direction: "outbound",
-          });
+          const maxBytes = mediaMaxBytes ?? MSTEAMS_MAX_MEDIA_BYTES;
           const media = await loadOutboundMediaFromUrl(msg.mediaUrl, {
             maxBytes,
             mediaAccess: params.mediaAccess,

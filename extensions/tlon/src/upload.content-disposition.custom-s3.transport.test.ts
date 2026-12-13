@@ -33,11 +33,6 @@ vi.mock("./urbit/channel-ops.js", () => ({
   scryUrbitPath: vi.fn(),
 }));
 
-// mock-isolation: the plugin runtime store is process-global; only its config reader is needed.
-vi.mock("./runtime.js", () => ({
-  getTlonRuntime: () => ({ config: { current: () => ({}) } }),
-}));
-
 import { uploadImageFromUrl } from "./urbit/upload.js";
 
 const mockAuthenticate = vi.mocked(authenticate);

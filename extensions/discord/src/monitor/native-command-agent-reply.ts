@@ -28,7 +28,6 @@ import type { DiscordConfig, DiscordDispatchReplyFromConfig } from "./native-com
 
 export async function dispatchDiscordNativeAgentReply(params: {
   cfg: OpenClawConfig;
-  readConfig?: () => OpenClawConfig;
   discordConfig: DiscordConfig;
   accountId: string;
   interaction: CommandInteraction | BaseComponentInteraction;
@@ -43,7 +42,6 @@ export async function dispatchDiscordNativeAgentReply(params: {
   pluginCommandDispatch: PluginCommandCatalogDecision;
 }) {
   const blockStreamingEnabled = resolveChannelStreamingBlockEnabled(params.discordConfig);
-  const replyOptions = resolveDiscordInteractionReplyOptions(params);
 
   let didReply = false;
   let finalReplyOutcome: "accepted" | "failed" | "suppressed" | undefined;
@@ -76,7 +74,7 @@ export async function dispatchDiscordNativeAgentReply(params: {
               params.ctxPayload.CommandTargetSessionKey ?? params.effectiveRoute.sessionKey,
           },
           mediaLocalRoots: params.mediaLocalRoots,
-          ...replyOptions,
+          ...resolveDiscordInteractionReplyOptions(params),
           responseEphemeral: params.responseEphemeral,
         });
         didReply ||= payloadDelivered;

@@ -18,6 +18,7 @@ import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coe
 import {
   createChannelMessageReplyPipeline,
   logTypingFailure,
+  resolveChannelMediaMaxBytes,
   type OpenClawConfig,
   type MSTeamsReplyStyle,
   type ReplyPayload,
@@ -46,7 +47,6 @@ import type { MSTeamsApp } from "./sdk.js";
 
 export function createMSTeamsReplyDispatcher(params: {
   cfg: OpenClawConfig;
-  readConfig?: () => OpenClawConfig;
   agentId: string;
   sessionKey: string;
   accountId?: string;
@@ -62,6 +62,10 @@ export function createMSTeamsReplyDispatcher(params: {
 }) {
   const core = getMSTeamsRuntime();
   const msteamsCfg = resolveMSTeamsAccountConfig(params.cfg, params.accountId);
+  const mediaMaxBytes = resolveChannelMediaMaxBytes({
+    cfg: params.cfg,
+    resolveChannelLimitMb: () => msteamsCfg.mediaMaxMb,
+  });
   const mediaLocalRoots = getAgentScopedMediaLocalRoots(params.cfg, params.agentId);
   const mediaAccess = resolveOutboundMediaAccessForConfig(params.cfg);
   const feedbackLoopEnabled = msteamsCfg.feedbackEnabled !== false;
@@ -274,8 +278,7 @@ export function createMSTeamsReplyDispatcher(params: {
             },
             tokenProvider: params.tokenProvider,
             sharePointSiteId: params.sharePointSiteId,
-            cfg: params.cfg,
-            readConfig: params.readConfig,
+            mediaMaxBytes,
             mediaAccess,
             mediaLocalRoots,
             feedbackLoopEnabled,

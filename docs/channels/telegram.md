@@ -113,14 +113,14 @@ Primary reference: [Configuration reference - Telegram](/gateway/config-channels
 
 </Accordion>
 
-`mediaMaxMb` accepts fractional limits and applies to the next transfer without restarting Telegram.
-OpenClaw checks the account setting, channel setting, then `agents.defaults.mediaMaxMb`.
-Otherwise, the cloud Bot API defaults to [20 MB downloads](https://core.telegram.org/bots/api#getfile)
-and [50 MB uploads](https://core.telegram.org/bots/api#senddocument).
-A custom `apiRoot` uses 2000 MB downloads, or 100 MB with `trustedLocalFileRoots` because local reads buffer files.
-Custom-server uploads also keep a 100 MB memory ceiling.
-The [local Bot API server](https://core.telegram.org/bots/api#using-a-local-bot-api-server) supports unlimited downloads and 2000 MB uploads.
-Oversize warnings use binary units, so `mediaMaxMb: 0.5` appears as `512KB`.
+`mediaMaxMb` accepts fractional limits. For downloads, OpenClaw checks the account setting, the
+channel setting, then `agents.defaults.mediaMaxMb`, and a change applies to the next download.
+Otherwise, the cloud Bot API downloads up to its [20 MB `getFile` limit](https://core.telegram.org/bots/api#getfile).
+The [local Bot API server](https://core.telegram.org/bots/api#using-a-local-bot-api-server) has no
+download limit; with a custom `apiRoot`, OpenClaw uses a local 2000 MB default, or 100 MB with
+`trustedLocalFileRoots` because local file reads load the whole file into memory. Outbound media
+uses `mediaMaxMb` (default 100). Oversize warnings report the effective limit using binary units,
+so `mediaMaxMb: 0.5` appears as `512KB`.
 
 <Note>
 Multi-account precedence: with two or more account IDs configured, set `channels.telegram.defaultAccount` (or include `channels.telegram.accounts.default`) to make default routing explicit. Otherwise OpenClaw falls back to the first normalized account ID and `openclaw doctor` warns. Omitted account `dmPolicy`, `groupPolicy`, `allowFrom`, and `groupAllowFrom` inherit the channel root, not `accounts.default.*`. Explicit account policies win; if neither scope sets them, DMs use `pairing` and groups use `allowlist`.

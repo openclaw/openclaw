@@ -15,7 +15,7 @@ export type GoogleChatUser = {
   type?: string;
 };
 
-type GoogleChatAttachment = {
+export type GoogleChatAttachment = {
   name?: string;
   contentName?: string;
   contentType?: string;

@@ -9,7 +9,7 @@ import {
 } from "../../auto-reply/reply/reply-media-paths.js";
 import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
 import { createBoundedOutboundMediaReadFile } from "../../media/bounded-read-file.js";
-import { resolveChannelMediaLimit } from "../../media/configured-max-bytes.js";
+import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { resolveOutboundAttachmentFromBuffer } from "../../media/outbound-attachment.js";
 import { buildEmbeddedRunPayloads } from "../embedded-agent-runner/run/payloads.js";
 import { toRelativeWorkspacePath } from "../path-policy.js";
@@ -30,8 +30,7 @@ export async function prepareHarnessReplyMedia(params: {
   assertCurrent: () => void;
 }): ReturnType<Prepare> {
   const { request, context, signal, assertCurrent } = params;
-  const { maxBytes } = resolveChannelMediaLimit({
-    direction: "outbound",
+  const maxBytes = resolveOutboundMediaMaxBytes({
     cfg: context.cfg,
     channel: context.messageProvider,
     accountId: context.accountId,

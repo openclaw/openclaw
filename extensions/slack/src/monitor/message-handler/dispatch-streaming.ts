@@ -136,6 +136,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       accountId: account.accountId,
       runtime,
       textLimit: ctx.textLimit,
+      mediaMaxBytes: ctx.mediaMaxBytes,
       replyThreadTs,
       replyToMode: replyDeliveryMode,
       ...(slackIdentity ? { identity: slackIdentity } : {}),

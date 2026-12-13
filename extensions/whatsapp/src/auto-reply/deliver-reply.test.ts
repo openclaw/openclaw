@@ -138,7 +138,7 @@ function createDelivery(
     params: {
       replyResult,
       transport: createWhatsAppReplyTransportContext(msg),
-      cfg: {},
+      maxMediaBytes: 1024 * 1024,
       textLimit: 200,
       replyLogger,
       ...overrides,

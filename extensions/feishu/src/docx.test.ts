@@ -1,9 +1,5 @@
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -74,13 +70,11 @@ function mockLocalFileUpload(fileName = "test-local.txt") {
 
 describe("feishu_doc image fetch hardening", () => {
   afterAll(() => {
-    clearRuntimeConfigSnapshot();
     vi.restoreAllMocks();
     vi.resetModules();
   });
 
   beforeEach(() => {
-    clearRuntimeConfigSnapshot();
     vi.clearAllMocks();
 
     createFeishuClientMock.mockReturnValue({
@@ -379,10 +373,6 @@ describe("feishu_doc image fetch hardening", () => {
   });
 
   it("rejects oversized base64 before creating an image block", async () => {
-    setRuntimeConfigSnapshot(
-      { channels: { feishu: { mediaMaxMb: 1 / (1024 * 1024) } } },
-      { channels: { feishu: { enabled: true, appId: "app_id", appSecret: "app_secret" } } },
-    );
     resolveFeishuToolAccountMock.mockReturnValue({
       config: { mediaMaxMb: 1 / (1024 * 1024) },
     });

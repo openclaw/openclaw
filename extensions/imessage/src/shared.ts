@@ -1,7 +1,4 @@
-import {
-  channelMediaLimitReloadPrefixes,
-  describeAccountSnapshot,
-} from "openclaw/plugin-sdk/account-helpers";
+import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
 import {
   adaptScopedAccountAccessor,
   createScopedChannelConfigAdapter,
@@ -82,10 +79,7 @@ export function createIMessagePluginBase(params: {
       exposure: { configured: false },
     },
     setupWizard: params.setupWizard,
-    reload: {
-      configPrefixes: ["channels.imessage"],
-      noopPrefixes: ["messages.inbound", ...channelMediaLimitReloadPrefixes("imessage")],
-    },
+    reload: { configPrefixes: ["channels.imessage"], noopPrefixes: ["messages.inbound"] },
     configSchema: IMessageChannelConfigSchema,
     security: imessageSecurityAdapter,
     setupContract: params.setupContract,
@@ -95,7 +89,6 @@ export function createIMessagePluginBase(params: {
     capabilities: {
       chatTypes: ["direct", "group"],
       media: true,
-      mediaMaxMb: { inbound: 16, outbound: 16 },
       tts: {
         voice: {
           synthesisTarget: "audio-file",

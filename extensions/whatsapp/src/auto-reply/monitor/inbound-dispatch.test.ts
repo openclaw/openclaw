@@ -5,18 +5,12 @@ import {
   createChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
-import {
-  clearRuntimeConfigSnapshot,
-  createRuntimeConfigReader,
-  setRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAcceptedWhatsAppSendResult } from "../../inbound/send-result.test-helper.js";
 import { createTestWebInboundMessage } from "../../inbound/test-message.test-helper.js";
 import { deliverWebReply } from "../deliver-reply.js";
-import { resolveWebMonitorConfigSnapshot } from "./config.js";
 import {
   buildWhatsAppInboundTransportContext,
   createWhatsAppReplyPlan,
@@ -100,6 +94,7 @@ async function fixture(overrides: Partial<Params> & { msg?: Message } = {}) {
     connectionId: "conn",
     context: { Body: "hi", CommandAuthorized: false },
     deliverReply,
+    maxMediaBytes: 1,
     conversationId: inbound.conversation.id,
     replyLogger: replyLogger as never,
     replyPipeline: {},
@@ -179,46 +174,6 @@ beforeEach(() => {
   verboseLog.mockClear();
   vi.mocked(loadWebMedia).mockReset();
 });
-
-afterEach(() => clearRuntimeConfigSnapshot());
-
-it.each([true, false])(
-  "reads delayed reply attachment limits from the full config (runtime-owned: %s)",
-  async (runtimeOwned) => {
-    const config = (mediaMaxMb: number) => ({
-      channels: { whatsapp: { accounts: { default: { mediaMaxMb } } } },
-    });
-    const cfgA = config(1);
-    setRuntimeConfigSnapshot(runtimeOwned ? cfgA : config(9));
-    const loadMediaConfig = createRuntimeConfigReader(cfgA);
-    const cfg = resolveWebMonitorConfigSnapshot({ cfg: cfgA, accountId: "default" }).cfg;
-    const reply = await fixture({
-      cfg,
-      loadMediaConfig,
-      deliverReply: deliverWebReply,
-      msg: message({
-        platform: {
-          sendMedia: async () => createAcceptedWhatsAppSendResult("media", "sent"),
-        },
-      }),
-    });
-    const cfgB = config(2);
-    setRuntimeConfigSnapshot(cfgB, config(2));
-    vi.mocked(loadWebMedia).mockImplementation(async () => {
-      const cfgC = config(3);
-      setRuntimeConfigSnapshot(cfgC, config(3));
-      return { buffer: Buffer.from("pdf"), contentType: "application/pdf", kind: "document" };
-    });
-    await reply.deliver({ mediaUrls: ["https://example.com/a.pdf", "https://example.com/b.pdf"] });
-    expect(
-      vi
-        .mocked(loadWebMedia)
-        .mock.calls.map(([, options]) =>
-          typeof options === "number" ? options : options?.maxBytes,
-        ),
-    ).toEqual((runtimeOwned ? [2, 3] : [1, 1]).map((mb) => mb * 1024 * 1024));
-  },
-);
 
 describe("prepared WhatsApp inbound boundary", () => {
   it("carries the display dimensions of a received EXIF portrait into the turn", async () => {

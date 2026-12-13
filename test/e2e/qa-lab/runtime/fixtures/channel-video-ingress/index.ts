@@ -61,6 +61,7 @@ export default {
               cfg,
               verbose: false,
               connectionId: "fixture",
+              maxMediaBytes: 100_000,
               groupHistoryLimit: 0,
               groupHistories: new Map(),
               groupMemberNames: new Map(),

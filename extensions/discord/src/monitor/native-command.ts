@@ -19,10 +19,7 @@ import {
   pluginCommandResultContinuesAgent,
   type PluginCommandNativeCandidate,
 } from "openclaw/plugin-sdk/plugin-command-runtime";
-import {
-  createRuntimeConfigReader,
-  getRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createSubsystemLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import { recordDeliveredCommandExchange } from "openclaw/plugin-sdk/session-transcript-runtime";
@@ -242,7 +239,6 @@ async function dispatchDiscordCommandInteraction(
   const policy = await params.readPolicy?.();
   const cfg = policy?.cfg ?? getRuntimeConfigSnapshot() ?? inputConfig;
   const discordConfig = policy?.discordConfig ?? inputDiscordConfig;
-  const readConfig = createRuntimeConfigReader(cfg);
   const commandName = command.nativeName ?? command.key;
   const respond = async (content: string, options?: { ephemeral?: boolean }) => {
     const ephemeral = options?.ephemeral ?? responseEphemeral;
@@ -567,7 +563,7 @@ async function dispatchDiscordCommandInteraction(
         await deliverDiscordInteractionReply({
           interaction,
           payload: pluginReply,
-          ...resolveDiscordInteractionReplyOptions({ cfg, discordConfig, accountId, readConfig }),
+          ...resolveDiscordInteractionReplyOptions({ cfg, discordConfig, accountId }),
           responseEphemeral,
           onDelivered: recordReply,
         });
@@ -634,7 +630,7 @@ async function dispatchDiscordCommandInteraction(
         interaction,
         payload: statusReply,
         mediaLocalRoots,
-        ...resolveDiscordInteractionReplyOptions({ cfg, discordConfig, accountId, readConfig }),
+        ...resolveDiscordInteractionReplyOptions({ cfg, discordConfig, accountId }),
         responseEphemeral,
         onDelivered: recordReply,
       });
@@ -649,7 +645,6 @@ async function dispatchDiscordCommandInteraction(
 
   const { dispatched, hiddenFinalReply } = await dispatchDiscordNativeAgentReply({
     cfg,
-    readConfig,
     discordConfig,
     accountId,
     interaction,

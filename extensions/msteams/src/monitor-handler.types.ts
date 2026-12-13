@@ -16,6 +16,7 @@ export type MSTeamsMessageHandlerDeps = {
   app: MSTeamsApp;
   tokenProvider: MSTeamsAccessTokenProvider;
   textLimit: number;
+  mediaMaxBytes: number;
   conversationStore: MSTeamsConversationStore;
   pollStore: MSTeamsPollStore;
   log: MSTeamsMonitorLogger;

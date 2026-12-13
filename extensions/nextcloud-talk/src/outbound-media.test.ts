@@ -4,16 +4,6 @@ import path from "node:path";
 import type { ChannelMessageSendMediaContext } from "openclaw/plugin-sdk/channel-outbound";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
-import {
-  createTestRegistry,
-  setActivePluginRegistry,
-  resetPluginRuntimeStateForTest,
-} from "openclaw/plugin-sdk/plugin-test-runtime";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { nextcloudTalkPlugin } from "../channel-plugin-api.js";
 import { resolveNextcloudTalkAccount } from "./accounts.js";
@@ -52,8 +42,6 @@ beforeEach(() => {
   vi.spyOn(Date, "now").mockImplementation(() => clock);
 });
 afterEach(() => {
-  resetPluginRuntimeStateForTest();
-  clearRuntimeConfigSnapshot();
   transport.beforeLookup = undefined;
   vi.restoreAllMocks();
 });
@@ -465,21 +453,12 @@ it.each([403, 500, "lost-ack"] as const)(
   },
 );
 
-it("uses a changed cap on the next attachment without replacing its send context", async () => {
-  setActivePluginRegistry(
-    createTestRegistry([
-      { pluginId: "nextcloud-talk", source: "test", plugin: nextcloudTalkPlugin },
-    ]),
-  );
-  expect(resolveChannelMediaLimit({ cfg: {}, channel: "nextcloud-talk" }).maxBytes).toBe(
-    20 * 1024 * 1024,
-  );
+it("rejects oversize attachments before writing Nextcloud storage", async () => {
   await withTalk(async ({ ctx, requests }) => {
-    setRuntimeConfigSnapshot({ channels: { "nextcloud-talk": { mediaMaxMb: 0.000001 } } }, ctx.cfg);
-    await expect(send(ctx)).rejects.toThrow();
+    const cfg = structuredClone(ctx.cfg) as CoreConfig;
+    cfg.channels!["nextcloud-talk"]!.accounts!.work!.mediaMaxMb = 0.000001;
+    await expect(send({ ...ctx, cfg })).rejects.toThrow();
     expect(requests).toEqual([]);
-    setRuntimeConfigSnapshot({ channels: { "nextcloud-talk": { mediaMaxMb: 20 } } }, ctx.cfg);
-    await expect(send(ctx)).resolves.toMatchObject({ messageId: "42" });
   });
 });
 

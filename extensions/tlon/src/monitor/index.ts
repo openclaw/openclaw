@@ -12,12 +12,10 @@ import {
   waitUntilAbort,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import type { GetReplyOptions, ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
-import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import {
   asFiniteNumber,
@@ -86,7 +84,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
   const discoveryScheduler = opts.scheduler.scope();
   const core = getTlonRuntime();
   const cfg = core.config.current() as OpenClawConfig;
-  const readConfig = createRuntimeConfigReader(cfg);
   if (cfg.channels?.tlon?.enabled === false) {
     return;
   }
@@ -297,12 +294,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
 
     const { attachments, unavailableCount: unavailableMediaCount } = await downloadMessageImages(
       messageContent,
-      () =>
-        resolveChannelMediaLimit({
-          cfg: readConfig(),
-          channel: "tlon",
-          accountId: account.accountId,
-        }).maxBytes,
+      account.mediaMaxBytes,
       turnAdoptionLifecycle?.abortSignal,
     );
     if (attachments.length > 0) {

@@ -7,7 +7,6 @@ import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
-import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   registerUnhandledRejectionHandler,
   getChildLogger,
@@ -17,6 +16,7 @@ import {
   type RuntimeEnv,
 } from "openclaw/plugin-sdk/runtime-env";
 import { enqueueSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
+import { resolveWhatsAppMediaMaxBytes } from "../accounts.js";
 import { WHATSAPP_AUTH_UNSTABLE_CODE, WhatsAppAuthUnstableError } from "../auth-store.js";
 import {
   WhatsAppConnectionController,
@@ -95,17 +95,17 @@ export async function monitorWebChannel(
   const heartbeatLogger = getChildLogger({ module: "web-heartbeat", runId });
   const reconnectLogger = getChildLogger({ module: "web-reconnect", runId });
   const baseCfg = getRuntimeConfig();
-  const loadMediaConfig = createRuntimeConfigReader(baseCfg);
   const { cfg, account } = resolveWebMonitorConfigSnapshot({
     cfg: baseCfg,
     accountId: tuning.accountId,
   });
   const loadCurrentMonitorConfig = () =>
     resolveWebMonitorConfigSnapshot({
-      cfg: loadMediaConfig(),
+      cfg: getRuntimeConfig(),
       accountId: account.accountId,
     }).cfg;
 
+  const maxMediaBytes = resolveWhatsAppMediaMaxBytes(account);
   const heartbeatSeconds = resolveHeartbeatSeconds(tuning.heartbeatSeconds);
   const reconnectPolicy = resolveReconnectPolicy(tuning.reconnect);
   const socketTiming = resolveWhatsAppSocketTiming(tuning.socketTiming);
@@ -196,9 +196,9 @@ export async function monitorWebChannel(
             const onMessage = createWebOnMessageHandler({
               cfg,
               loadConfig: loadCurrentMonitorConfig,
-              loadMediaConfig,
               verbose,
               connectionId,
+              maxMediaBytes,
               groupHistoryLimit,
               groupHistories,
               groupMemberNames,
@@ -216,6 +216,7 @@ export async function monitorWebChannel(
               verbose,
               accountId: account.accountId,
               authDir: account.authDir,
+              mediaMaxMb: account.mediaMaxMb,
               selfChatMode: account.selfChatMode,
               sendReadReceipts: account.sendReadReceipts,
               socketTiming,

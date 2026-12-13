@@ -12,6 +12,7 @@ import { createSubsystemLogger, danger } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
 import { expandTelegramAllowFromWithAccessGroups } from "./access-groups.js";
 import { resolveTelegramAccount, resolveTelegramMediaRuntimeOptions } from "./accounts.js";
+import { normalizeTelegramApiRoot } from "./api-root.js";
 import { normalizeAllowFrom } from "./bot-access.js";
 import {
   createTelegramMessageContextRuntime,
@@ -120,6 +121,21 @@ export function createTelegramMessagePipeline({
 }: RegisterTelegramHandlerParams) {
   const { token } = opts;
   const readConfig = createRuntimeConfigReader(cfg);
+  // Cloud Bot API getFile refuses files over 20 MB. A local Bot API server has no download
+  // limit; its default is a local cap, lower when trusted local-file reads buffer the file.
+  const cloudApi =
+    new URL(normalizeTelegramApiRoot(telegramCfg.apiRoot)).hostname === "api.telegram.org";
+  const defaultInboundMb = cloudApi ? 20 : telegramCfg.trustedLocalFileRoots?.length ? 100 : 2000;
+  const resolveInboundMediaLimit = () => {
+    const limit = resolveChannelMediaLimit({ cfg: readConfig(), channel: "telegram", accountId });
+    return limit.source === "default"
+      ? {
+          ...limit,
+          maxBytes: defaultInboundMb * 1024 * 1024,
+          source: cloudApi ? ("platform" as const) : limit.source,
+        }
+      : limit;
+  };
   const mediaRuntimeOptions = resolveTelegramMediaRuntimeOptions({
     cfg,
     accountId,
@@ -143,7 +159,7 @@ export function createTelegramMessagePipeline({
     return {
       ...mediaRuntimeOptions,
       get limit() {
-        return resolveChannelMediaLimit({ cfg: readConfig(), channel: "telegram", accountId });
+        return resolveInboundMediaLimit();
       },
       abortSignal: abortSignals.length > 1 ? AbortSignal.any(abortSignals) : abortSignals[0],
       budget: createMediaBatchBudget(),

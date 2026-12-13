@@ -1,7 +1,4 @@
-import {
-  channelMediaLimitReloadPrefixes,
-  describeAccountSnapshot,
-} from "openclaw/plugin-sdk/account-helpers";
+import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
 import {
   adaptScopedAccountAccessor,
   createScopedChannelConfigAdapter,
@@ -43,13 +40,8 @@ export const matrixPluginBase = {
     reactions: true,
     threads: true,
     media: true,
-    // Downloads and encrypted uploads buffer media; retain the 20 MiB safety cap.
-    mediaMaxMb: { inbound: 20, outbound: 20 },
   },
-  reload: {
-    configPrefixes: ["channels.matrix"],
-    noopPrefixes: ["messages.ackReactionScope", ...channelMediaLimitReloadPrefixes("matrix")],
-  },
+  reload: { configPrefixes: ["channels.matrix"], noopPrefixes: ["messages.ackReactionScope"] },
   lifecycle: {
     // channels remove loads the setup plugin; a removed account must not hand its cached
     // login to a later account with the same id.

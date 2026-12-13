@@ -43,6 +43,7 @@ type DiscordMessagePreflightSharedFields = {
   isPolicyCurrent?: () => boolean;
   guildHistories: Map<string, DiscordHistoryEntry[]>;
   historyLimit: number;
+  mediaMaxBytes: number;
   textLimit: number;
   replyToMode: ReplyToMode;
   ackReactionScope: "all" | "direct" | "group-all" | "group-mentions" | "off" | "none";

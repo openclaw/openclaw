@@ -1,7 +1,4 @@
-import {
-  channelMediaLimitReloadPrefixes,
-  describeAccountSnapshot,
-} from "openclaw/plugin-sdk/account-helpers";
+import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
 import { formatAllowFromLowercase } from "openclaw/plugin-sdk/allow-from";
 import {
   adaptScopedAccountAccessor,
@@ -82,10 +79,7 @@ export function createZalouserPluginBase(params: {
       blockStreaming: true,
     },
     doctor: zalouserDoctor,
-    reload: {
-      configPrefixes: ["channels.zalouser"],
-      noopPrefixes: channelMediaLimitReloadPrefixes("zalouser"),
-    },
+    reload: { configPrefixes: ["channels.zalouser"] },
     configSchema: buildChannelConfigSchema(ZalouserConfigSchema),
     config: {
       ...zalouserConfigAdapter,

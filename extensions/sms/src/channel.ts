@@ -1,4 +1,3 @@
-import { channelMediaLimitReloadPrefixes } from "openclaw/plugin-sdk/account-helpers";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/account-resolution";
 import {
@@ -358,10 +357,7 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
       effects: false,
       blockStreaming: false,
     },
-    reload: {
-      configPrefixes: [`channels.${CHANNEL_ID}`],
-      noopPrefixes: channelMediaLimitReloadPrefixes("sms"),
-    },
+    reload: { configPrefixes: [`channels.${CHANNEL_ID}`] },
     configSchema: SmsChannelConfigSchema,
     setupContract: smsSetupContract,
     config: {

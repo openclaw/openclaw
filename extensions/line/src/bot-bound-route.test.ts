@@ -97,6 +97,7 @@ it.each([
         cfg,
         account,
         runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+        mediaMaxBytes: 1024,
         processMessage,
       });
     registerSessionBindingAdapter(adapter);

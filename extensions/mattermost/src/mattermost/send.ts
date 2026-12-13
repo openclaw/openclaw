@@ -1,3 +1,4 @@
+import { resolveChannelMediaMaxBytes } from "openclaw/plugin-sdk/account-helpers";
 import type { ChannelOutboundContext } from "openclaw/plugin-sdk/channel-contract";
 import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import {
@@ -8,7 +9,6 @@ import {
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
-import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { resolveTextChunksWithFallback } from "openclaw/plugin-sdk/reply-payload";
 import {
@@ -187,11 +187,10 @@ export async function sendMessageMattermost(
   }
 
   const accountId = account.accountId;
-  const mediaLimit = resolveChannelMediaLimit({
+  const mediaMaxBytes = resolveChannelMediaMaxBytes({
     cfg,
-    channel: "mattermost",
-    accountId,
-    direction: "outbound",
+    accountId: account.accountId,
+    resolveChannelLimitMb: () => account.config.mediaMaxMb,
   });
   client.assertRequestCurrent?.();
 
@@ -216,7 +215,7 @@ export async function sendMessageMattermost(
   if (mediaUrl) {
     try {
       const media = await loadOutboundMediaFromUrl(mediaUrl, {
-        maxBytes: mediaLimit.maxBytes,
+        maxBytes: mediaMaxBytes,
         mediaAccess: opts.mediaAccess,
         mediaLocalRoots: opts.mediaLocalRoots,
         mediaReadFile: opts.mediaReadFile,
@@ -233,10 +232,7 @@ export async function sendMessageMattermost(
       client.assertRequestCurrent?.();
       uploadError = err instanceof Error ? err : new Error(String(err));
       // An unchecked URL fallback would bypass an explicit operator media cap.
-      if (
-        opts.requireMediaUpload ||
-        (mediaLimit.source !== "platform" && mediaLimit.source !== "default")
-      ) {
+      if (opts.requireMediaUpload || mediaMaxBytes !== undefined) {
         throw new Error(`Mattermost media upload failed: ${uploadError.message}`, {
           cause: err,
         });

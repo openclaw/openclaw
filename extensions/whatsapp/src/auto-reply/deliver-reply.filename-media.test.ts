@@ -67,7 +67,7 @@ describe("WhatsApp filename-only media delivery", () => {
       await deliverWebReply({
         replyResult: { text: "caption", mediaUrl: "https://example.com/download" },
         transport: createWhatsAppReplyTransportContext(msg),
-        cfg: {},
+        maxMediaBytes: 1024 * 1024,
         textLimit: 200,
         replyLogger: { info: vi.fn(), warn: vi.fn() },
       });

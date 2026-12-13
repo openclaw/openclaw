@@ -33,6 +33,7 @@ import type { ChannelAccountSnapshot, OpenClawConfig, RuntimeEnv } from "./runti
 import {
   createChannelPairingController,
   resolveAllowlistProviderRuntimeGroupPolicy,
+  resolveChannelMediaMaxBytes,
   resolveDefaultGroupPolicy,
   warnMissingProviderGroupPolicyFallbackOnce,
 } from "./runtime-api.js";
@@ -149,6 +150,12 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
       logger.debug?.(message);
     }
   };
+  const mediaMaxBytes =
+    resolveChannelMediaMaxBytes({
+      cfg,
+      resolveChannelLimitMb: () => account.config.mediaMaxMb,
+      accountId: account.accountId,
+    }) ?? 8 * 1024 * 1024;
   const { groupPolicy, providerMissingFallbackApplied } =
     resolveAllowlistProviderRuntimeGroupPolicy({
       providerConfigPresent: cfg.channels?.mattermost !== undefined,
@@ -166,7 +173,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     callbackUrl,
     client,
     logger: { debug: (message) => logger.debug?.(String(message)) },
-    readConfig,
+    mediaMaxBytes,
     saveRemoteMedia: (params) => core.channel.media.saveRemoteMedia(params),
     mediaKindFromMime: (contentType) => core.media.mediaKindFromMime(contentType),
   });

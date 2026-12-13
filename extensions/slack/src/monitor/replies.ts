@@ -127,6 +127,7 @@ export async function deliverReplies(params: {
   accountId?: string;
   runtime: RuntimeEnv;
   textLimit: number;
+  mediaMaxBytes?: number;
   replyThreadTs?: string;
   replyToMode: ReplyToMode;
   identity?: SlackSendIdentity;
@@ -221,6 +222,9 @@ export async function deliverReplies(params: {
           ? {
               eventScope: params.eventScope,
               textLimit: params.textLimit,
+              ...(params.mediaMaxBytes !== undefined
+                ? { mediaMaxBytes: params.mediaMaxBytes }
+                : {}),
             }
           : {}),
         ...(params.identity ? { identity: params.identity } : {}),

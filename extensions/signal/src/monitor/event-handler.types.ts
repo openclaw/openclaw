@@ -125,6 +125,7 @@ export type SignalEventHandlerDeps = {
   groupPolicy: GroupPolicy;
   reactionMode: SignalReactionNotificationMode;
   reactionAllowlist: string[];
+  mediaMaxBytes: number;
   ignoreAttachments: boolean;
   sendReadReceipts: boolean;
   readReceiptsViaDaemon: boolean;
@@ -138,7 +139,6 @@ export type SignalEventHandlerDeps = {
   }) => Promise<{ path: string; contentType?: string } | null>;
   deliverReplies: (params: {
     cfg: OpenClawConfig;
-    readConfig: () => OpenClawConfig;
     replies: ReplyPayload[];
     target: string;
     baseUrl: string;
@@ -146,6 +146,7 @@ export type SignalEventHandlerDeps = {
     accountUuid?: string;
     accountId?: string;
     runtime: RuntimeEnv;
+    maxBytes: number;
     textLimit: number;
     replyContext?: SignalNativeReplyContext;
     chatType?: "direct" | "group";

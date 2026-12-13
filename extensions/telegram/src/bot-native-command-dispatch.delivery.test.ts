@@ -20,10 +20,6 @@ import {
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
-  createRuntimeConfigReader,
-  setRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
-import {
   parseSqliteSessionFileMarker,
   resolveStorePath,
   upsertSessionEntry,
@@ -34,7 +30,6 @@ import {
   readVisibleSessionTranscriptMessageEntries,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import * as webMedia from "openclaw/plugin-sdk/web-media";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   apiCalls,
@@ -47,7 +42,6 @@ import {
   harness,
   photo,
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
-import { deliverReplies } from "./bot/delivery.js";
 import { resetTelegramClientOptionsCacheForTests } from "./send.js";
 import {
   resolveTelegramTestUpload,
@@ -439,74 +433,6 @@ describe("Telegram registered plugin delivery", () => {
       { method: "sendMessage", payload: expect.objectContaining(payload) },
     ]);
   }
-
-  it("refreshes a native command reply media limit after the plugin waits", async () => {
-    const cfgA = pluginConfig({ mediaMaxMb: 1 });
-    const cfgB = pluginConfig({ mediaMaxMb: 2 });
-    const started = Promise.withResolvers<void>();
-    const resume = Promise.withResolvers<void>();
-    registerCommand(
-      async () => {
-        started.resolve();
-        await resume.promise;
-        return { mediaUrl: "https://example.com/report.pdf" };
-      },
-      { progress: false },
-    );
-    const loader = vi.spyOn(webMedia, "loadWebMedia").mockResolvedValue({
-      buffer: Buffer.from("%PDF-1.7\nreport"),
-      contentType: "application/pdf",
-      kind: "document",
-    });
-    try {
-      const bot = await createBot(true, true, cfgA);
-      setRuntimeConfigSnapshot(cfgA);
-      const pending = bot.handleUpdate({ update_id: 3290, message: commandMessage("/plug") });
-      await started.promise;
-      setRuntimeConfigSnapshot(cfgB, pluginConfig({ mediaMaxMb: 2 }));
-      resume.resolve();
-      await pending;
-      await harness.settleUpdates();
-      expect(loader).toHaveBeenCalledWith(
-        "https://example.com/report.pdf",
-        expect.objectContaining({ maxBytes: 2 * 1024 * 1024 }),
-      );
-      expectMethods("sendDocument");
-    } finally {
-      resume.resolve();
-      loader.mockRestore();
-    }
-  });
-
-  it("keeps an explicit reply config isolated from runtime media limits", async () => {
-    const cfg = pluginConfig({ mediaMaxMb: 1 });
-    setRuntimeConfigSnapshot(pluginConfig({ mediaMaxMb: 9 }));
-    const mediaLoader = vi.fn<typeof webMedia.loadWebMedia>().mockResolvedValue({
-      buffer: Buffer.from("%PDF-1.7\nreport"),
-      contentType: "application/pdf",
-      kind: "document",
-    });
-    const loadMediaConfig = createRuntimeConfigReader(cfg);
-    setRuntimeConfigSnapshot(pluginConfig({ mediaMaxMb: 2 }), pluginConfig({ mediaMaxMb: 2 }));
-    await deliverReplies({
-      cfg,
-      loadMediaConfig,
-      bot: http.bot,
-      runtime: http.runtime,
-      token: http.cfg.channels.telegram.botToken,
-      chatId: String(chat.id),
-      accountId: "default",
-      replyToMode: "off",
-      textLimit: 4000,
-      replies: [{ mediaUrl: "https://example.com/scoped.pdf" }],
-      mediaLoader,
-    });
-    expect(mediaLoader).toHaveBeenCalledWith(
-      "https://example.com/scoped.pdf",
-      expect.objectContaining({ maxBytes: 1024 * 1024 }),
-    );
-    expectMethods("sendDocument");
-  });
 
   it.each([false, true])("settles a progress edit once (rejected: %s)", async (rejected) => {
     rejectEdit = rejected;

@@ -1,4 +1,3 @@
-import { channelMediaLimitReloadPrefixes } from "openclaw/plugin-sdk/account-helpers";
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { defineChannelSetupContract } from "openclaw/plugin-sdk/channel-setup";
 import { patchScopedAccountConfig } from "openclaw/plugin-sdk/setup";
@@ -35,10 +34,7 @@ export function createQaChannelPluginBase(): QaChannelPluginBase {
     capabilities: {
       chatTypes: ["direct", "group"],
     },
-    reload: {
-      configPrefixes: ["channels.qa-channel"],
-      noopPrefixes: channelMediaLimitReloadPrefixes("qa-channel"),
-    },
+    reload: { configPrefixes: ["channels.qa-channel"] },
     configSchema: qaChannelPluginConfigSchema,
     setupContract: defineChannelSetupContract({
       fields: {

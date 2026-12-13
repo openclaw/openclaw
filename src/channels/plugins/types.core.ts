@@ -227,8 +227,6 @@ export type ChannelTtsVoiceDeliveryCapabilities = {
   preferAudioFileFormat?: "caf";
 };
 
-type ChannelMediaMaxMb = { inbound?: number; outbound?: number };
-
 export type ChannelCapabilities = {
   chatTypes: Array<ChatType | "thread">;
   polls?: boolean;
@@ -243,12 +241,10 @@ export type ChannelCapabilities = {
   threads?: boolean;
   media?: boolean;
   /**
-   * Default cap, in MB, for one download (`inbound`) or upload (`outbound`): a documented platform limit for that direction, or a safety default.
-   * Applies when neither the channel/account nor `agents.defaults` sets `mediaMaxMb`.
+   * Largest file, in MB, the platform lets a bot download. Applies when neither the
+   * channel/account nor `agents.defaults` sets `mediaMaxMb`.
    */
-  mediaMaxMb?: ChannelMediaMaxMb;
-  /** Per-account platform limit, e.g. a self-hosted server that allows more; replaces `mediaMaxMb`. */
-  resolveMediaMaxMb?: (params: { cfg: OpenClawConfig; accountId?: string }) => ChannelMediaMaxMb;
+  mediaMaxMb?: { inbound?: number };
   tts?: {
     voice?: ChannelTtsVoiceDeliveryCapabilities;
   };

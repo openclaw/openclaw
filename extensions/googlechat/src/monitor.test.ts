@@ -6,22 +6,12 @@ import {
   closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
-import {
-  createTestRegistry,
-  setActivePluginRegistry,
-  resetPluginRuntimeStateForTest,
-} from "openclaw/plugin-sdk/channel-test-helpers";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import type * as RoutingModule from "openclaw/plugin-sdk/routing";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import type { ResolvedGoogleChatAccount } from "./accounts.js";
 import { GoogleChatApiError } from "./api.js";
-import { googlechatPlugin } from "./channel.js";
 import {
   createGoogleChatIngressMonitor,
   type GoogleChatIngressLifecycle,
@@ -125,11 +115,13 @@ function createHarness() {
       account = googleChatMediaTestAccount,
       config = {},
       runtime = createRuntimeSpies(),
+      mediaMaxMb = 10,
       turnAdoptionLifecycle,
     }: {
       account?: ResolvedGoogleChatAccount;
       config?: Record<string, unknown>;
       runtime?: GoogleChatRuntimeEnv;
+      mediaMaxMb?: number;
       turnAdoptionLifecycle?: GoogleChatIngressLifecycle;
     } = {},
   ) => {
@@ -138,7 +130,7 @@ function createHarness() {
     }
     await routingMocks.processEvent(
       "id" in input ? makeEvent(input) : input,
-      { account, config, runtime, core, path: "/googlechat" },
+      { account, config, runtime, core, mediaMaxMb, path: "/googlechat" },
       turnAdoptionLifecycle,
     );
   };
@@ -395,7 +387,7 @@ it("continues after oversized files and emits their notice once", async () => {
   expect(apiMocks.downloadGoogleChatMedia).toHaveBeenCalledTimes(3);
   expect(saveMediaBuffer).toHaveBeenCalledOnce();
   expect(readGoogleChatTestIngest(runTurn)).toMatchObject({
-    textForAgent: expect.stringContaining("Google Chat attachment too large; larger than the"),
+    textForAgent: "[Google Chat attachment too large; maximum 10 MB]",
   });
   expect(runtime.error).toHaveBeenCalledOnce();
 });
@@ -418,7 +410,7 @@ it("honors an inbound media cap below one MiB", async () => {
       text: "summarize this",
       attachments: [attachment("fractional-cap")],
     },
-    { config: { channels: { googlechat: { mediaMaxMb: 0.5 } } } },
+    { mediaMaxMb: 0.5 },
   );
 
   expect(apiMocks.downloadGoogleChatMedia).toHaveBeenCalledExactlyOnceWith({
@@ -428,38 +420,8 @@ it("honors an inbound media cap below one MiB", async () => {
   });
   expect(saveMediaBuffer).not.toHaveBeenCalled();
   expect(readGoogleChatTestIngest(runTurn)).toMatchObject({
-    rawText: expect.stringContaining("channels.googlechat.mediaMaxMb"),
+    rawText: "summarize this\n\n[Google Chat attachment too large; maximum 0.5 MB]",
   });
-});
-
-it("uses the declared cap and reads a live override before the next download", async () => {
-  setActivePluginRegistry(
-    createTestRegistry([{ pluginId: "googlechat", source: "test", plugin: googlechatPlugin }]),
-  );
-  const cfg = {};
-  setRuntimeConfigSnapshot(cfg, cfg);
-  const { dispatch } = createHarness();
-  const next = { channels: { googlechat: { mediaMaxMb: 2 } } };
-  apiMocks.downloadGoogleChatMedia.mockImplementation(async () => {
-    setRuntimeConfigSnapshot(next, next);
-    return { buffer: Buffer.from("file"), contentType: "application/pdf" };
-  });
-  try {
-    await dispatch(
-      {
-        id: "limit-files",
-        attachments: [attachment("limit-first"), attachment("limit-second")],
-      },
-      { config: cfg },
-    );
-    expect(apiMocks.downloadGoogleChatMedia.mock.calls.map(([params]) => params.maxBytes)).toEqual([
-      20 * 1024 * 1024,
-      2 * 1024 * 1024,
-    ]);
-  } finally {
-    clearRuntimeConfigSnapshot();
-    resetPluginRuntimeStateForTest();
-  }
 });
 
 it.each([
@@ -525,7 +487,7 @@ it.each([
   {
     failure: "oversized",
     error: new MediaFetchError("max_bytes", "Google Chat media exceeds max bytes (10485760)"),
-    notice: "[Google Chat attachment too large;",
+    notice: "[Google Chat attachment too large; maximum 10 MB]",
   },
   {
     failure: "missing",
@@ -581,10 +543,7 @@ it.each([
       await ingress.receive(second);
       await ingress.waitForIdle();
 
-      expect(receivedBodies).toEqual([
-        expect.stringContaining(`first caption\n\n${notice}`),
-        "next message",
-      ]);
+      expect(receivedBodies).toEqual([`first caption\n\n${notice}`, "next message"]);
       expect(receivedMedia[0]).toEqual([
         expect.objectContaining({ path: "/tmp/googlechat-first.png", contentType: "image/png" }),
         expect.objectContaining({ contentType: "application/pdf" }),

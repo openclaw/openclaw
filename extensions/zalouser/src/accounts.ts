@@ -1,4 +1,7 @@
-import { createAccountListHelpers } from "openclaw/plugin-sdk/account-helpers";
+import {
+  createAccountListHelpers,
+  resolveChannelMediaMaxBytes,
+} from "openclaw/plugin-sdk/account-helpers";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
@@ -51,6 +54,11 @@ export function resolveZalouserAccountSync(params: {
     enabled: baseEnabled && merged.enabled !== false,
     profile: resolveProfile(merged, accountId),
     authenticated: false,
+    mediaMaxBytes: resolveChannelMediaMaxBytes({
+      cfg: params.cfg,
+      accountId,
+      resolveChannelLimitMb: () => merged.mediaMaxMb,
+    }),
     config: merged,
   };
 }

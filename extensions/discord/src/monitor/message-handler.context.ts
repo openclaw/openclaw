@@ -9,7 +9,6 @@ import {
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/conversation-runtime";
 import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-name-runtime";
-import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
 import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import {
@@ -72,6 +71,7 @@ export async function buildDiscordMessageProcessContext(params: {
     accountId,
     runtime,
     botUserId,
+    mediaMaxBytes,
     discordRestFetch,
     abortSignal,
     guildHistories,
@@ -535,7 +535,7 @@ export async function buildDiscordMessageProcessContext(params: {
             media: async () => {
               const referencedReplyMediaList = await resolveReferencedReplyMediaList(
                 message,
-                resolveChannelMediaLimit({ cfg, accountId, channel: "discord" }).maxBytes,
+                mediaMaxBytes,
                 {
                   fetchImpl: discordRestFetch,
                   ssrfPolicy: cfg.browser?.ssrfPolicy,

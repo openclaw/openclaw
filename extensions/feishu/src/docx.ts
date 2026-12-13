@@ -1,7 +1,6 @@
 import type * as Lark from "@larksuiteoapi/node-sdk";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { OutboundMediaAccess } from "openclaw/plugin-sdk/media-runtime";
-import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import {
   filterStringEntries,
@@ -707,12 +706,7 @@ export function registerFeishuDocTools(api: OpenClawPluginApi) {
           requiredTool: { family: "doc", label: "Doc" },
         });
         const client = createFeishuClient(account);
-        const { maxBytes: mediaMaxBytes } = resolveChannelMediaLimit({
-          cfg,
-          channel: "feishu",
-          accountId: account.accountId,
-          direction: "outbound",
-        });
+        const mediaMaxBytes = (account.config.mediaMaxMb ?? 30) * 1024 * 1024;
         const imageReadTimeoutMs = resolveConfiguredHttpTimeoutMs(account);
         switch (p.action) {
           case "read":

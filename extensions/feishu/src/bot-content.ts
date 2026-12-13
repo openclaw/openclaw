@@ -1,4 +1,3 @@
-import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import type { ClawdbotConfig } from "../runtime-api.js";
 import {
   buildFeishuConversationId,
@@ -104,10 +103,11 @@ export async function resolveFeishuMediaList(params: {
   messageId: string;
   messageType: string;
   content: string;
+  maxBytes: number;
   log?: (msg: string) => void;
   accountId?: string;
 }): Promise<FeishuMediaInfo[]> {
-  const { cfg, messageId, messageType, content, log, accountId } = params;
+  const { cfg, messageId, messageType, content, maxBytes, log, accountId } = params;
   // Sticker keys are reusable, but Feishu does not expose their resource bytes.
   const mediaTypes = ["image", "file", "audio", "video", "media", "post"];
   if (!mediaTypes.includes(messageType)) {
@@ -170,7 +170,7 @@ export async function resolveFeishuMediaList(params: {
         fileKey: resource.key,
         type: resource.type,
         accountId,
-        maxBytes: resolveChannelMediaLimit({ cfg, channel: "feishu", accountId }).maxBytes,
+        maxBytes,
         originalFilename: resource.fileName,
       });
       out.push({ path: saved.path, contentType: saved.contentType, kind: resource.kind });

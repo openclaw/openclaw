@@ -10,7 +10,6 @@ import {
   type OutboundMediaAccess,
   resolveOutboundAttachmentFromUrl,
 } from "openclaw/plugin-sdk/media-runtime";
-import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import {
   asPositiveSafeInteger,
@@ -169,12 +168,7 @@ export async function sendMessageSignal(
   const textMode = opts.textMode ?? "markdown";
   const maxBytes =
     opts.maxBytes ??
-    resolveChannelMediaLimit({
-      cfg,
-      channel: "signal",
-      accountId: accountInfo.accountId,
-      direction: "outbound",
-    }).maxBytes;
+    (accountInfo.config.mediaMaxMb ?? cfg.agents?.defaults?.mediaMaxMb ?? 8) * 1024 * 1024;
 
   let attachments: string[] | undefined;
   if (opts.mediaUrl?.trim()) {

@@ -84,6 +84,7 @@ export type MonitorSignalOpts = {
   sendReadReceipts?: boolean;
   allowFrom?: Array<string | number>;
   groupAllowFrom?: Array<string | number>;
+  mediaMaxMb?: number;
   reconnectPolicy?: Partial<BackoffPolicy>;
   waitForTransportReady?: typeof waitForTransportReady;
   statusSink?: SignalStatusSink;
@@ -136,6 +137,7 @@ export async function deliverReplies(
     accountUuid,
     accountId,
     runtime,
+    maxBytes,
     textLimit,
     chunkMode,
   } = params;
@@ -169,13 +171,15 @@ export async function deliverReplies(
     });
     const send = async (visibleText: string, mediaUrl?: string) => {
       const replyToId = replyPlan.peek();
-      const cfg = params.readConfig();
       const result = await sendMessageSignal(target, visibleText, {
-        cfg,
+        cfg: params.cfg,
         baseUrl,
         account,
+        maxBytes,
         accountId,
-        ...(mediaUrl ? { mediaUrl, mediaAccess: resolveOutboundMediaAccessForConfig(cfg) } : {}),
+        ...(mediaUrl
+          ? { mediaUrl, mediaAccess: resolveOutboundMediaAccessForConfig(params.cfg) }
+          : {}),
         ...(replyToId
           ? {
               replyToId,
@@ -261,6 +265,7 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
   });
   const reactionMode = accountInfo.config.reactionNotifications ?? "own";
   const reactionAllowlist = normalizeStringEntries(accountInfo.config.reactionAllowlist);
+  const mediaMaxBytes = (opts.mediaMaxMb ?? accountInfo.config.mediaMaxMb ?? 8) * 1024 * 1024;
   const transportKind = accountInfo.transport.kind;
   const managedTransport =
     accountInfo.transport.kind === "managed-native" ? accountInfo.transport : undefined;
@@ -420,6 +425,7 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
       groupPolicy,
       reactionMode,
       reactionAllowlist,
+      mediaMaxBytes,
       ignoreAttachments,
       sendReadReceipts,
       readReceiptsViaDaemon,
@@ -479,7 +485,7 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
         );
         return { path: saved.path, contentType: saved.contentType };
       },
-      deliverReplies: (params) => deliverReplies({ ...params, chunkMode }),
+      deliverReplies: (params) => deliverReplies({ ...params, cfg, chunkMode }),
     });
 
     ingressMonitor = await startSignalIngressMonitor({

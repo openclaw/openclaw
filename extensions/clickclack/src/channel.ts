@@ -16,9 +16,7 @@ import {
 import {
   CLICKCLACK_CHANNEL_ID,
   clickClackConfigAdapter,
-  clickClackMediaMaxMb,
   clickClackMeta,
-  clickClackReload,
   DEFAULT_ACCOUNT_ID,
 } from "./channel-config.js";
 import { clickClackConfigSchema } from "./config-schema.js";
@@ -89,10 +87,9 @@ export const clickClackPlugin: ChannelPlugin<ResolvedClickClackAccount> = create
       chatTypes: ["direct", "group"],
       threads: true,
       media: true,
-      mediaMaxMb: clickClackMediaMaxMb,
       blockStreaming: true,
     },
-    reload: clickClackReload,
+    reload: { configPrefixes: ["channels.clickclack"] },
     configSchema: clickClackConfigSchema,
     config: clickClackConfigAdapter,
     setupContract: clickClackSetupContract,

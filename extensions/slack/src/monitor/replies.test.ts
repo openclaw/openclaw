@@ -333,6 +333,7 @@ describe("deliverReplies identity passthrough", () => {
       identity: { username: "Bot", iconEmoji: ":chart_with_upwards_trend:" },
       metadata: { event_type: "openclaw_test", event_payload: { source: "chart" } },
       eventScope: { teamId: "T1", client: { chat: { postMessage: vi.fn() } } as never },
+      mediaMaxBytes: 1024,
     };
     const params = baseParams({
       ...context,

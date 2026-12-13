@@ -1,14 +1,8 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import {
-  createTestRegistry,
-  resetPluginRuntimeStateForTest,
-  setActivePluginRegistry,
-} from "openclaw/plugin-sdk/plugin-test-runtime";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { mergeDiscordAccountConfig } from "../accounts.js";
-import { discordSetupPlugin } from "../channel.setup.js";
 import { Client, CommandInteraction, createInteraction } from "../internal/discord.js";
 import { createInternalInteractionPayload } from "../internal/test-builders.test-support.js";
 import { createDiscordLoopbackRest } from "../send.test-harness.js";
@@ -16,13 +10,6 @@ import {
   deliverDiscordInteractionReply,
   resolveDiscordInteractionReplyOptions,
 } from "./native-command-reply.js";
-
-beforeEach(() =>
-  setActivePluginRegistry(
-    createTestRegistry([{ pluginId: "discord", source: "test", plugin: discordSetupPlugin }]),
-  ),
-);
-afterEach(resetPluginRuntimeStateForTest);
 
 // Two actual GIF frames, enlarged with valid GIF comment blocks rather than trailing junk.
 function gif(bytes: number) {
@@ -155,7 +142,6 @@ it.each([10, 11])(
         expectedFiles.map((file) => fs.writeFile(path.join(dir, file.name), file.text)),
       );
       await deliverDiscordInteractionReply({
-        cfg: {},
         interaction,
         payload: {
           text: "Reports ready",

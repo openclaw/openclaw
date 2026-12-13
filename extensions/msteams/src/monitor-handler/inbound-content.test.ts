@@ -1,16 +1,5 @@
 import { createChannelCommandSource } from "openclaw/plugin-sdk/channel-inbound";
-import {
-  createTestRegistry,
-  setActivePluginRegistry,
-  resetPluginRuntimeStateForTest,
-} from "openclaw/plugin-sdk/channel-test-helpers";
-import {
-  setRuntimeConfigSnapshot,
-  createRuntimeConfigReader,
-  clearRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { msteamsSetupPlugin } from "../channel.setup.js";
 
 vi.mock("../attachments/download.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../attachments/download.js")>()),
@@ -52,7 +41,7 @@ const bfUrl = "https://smba.trafficmanager.net/amer/";
 const personalChat = { conversationType: "personal", conversationId: "a:bf-dm-id" };
 type ContentParams = Parameters<typeof prepareMSTeamsInboundContent>[0];
 type ContentOptions = Partial<
-  Omit<ContentParams, "entry" | "resolveTeamAadGroupId" | "tokenProvider" | "log">
+  Omit<ContentParams, "entry" | "resolveTeamAadGroupId" | "mediaMaxBytes" | "tokenProvider" | "log">
 > & { attachments?: MSTeamsAttachmentLike[]; serviceUrl?: string };
 
 function prepare({ attachments = markedHtml, serviceUrl, ...options }: ContentOptions = {}) {
@@ -73,12 +62,12 @@ function prepare({ attachments = markedHtml, serviceUrl, ...options }: ContentOp
       turnAdoptionLifecycle: undefined,
     },
     rawBody: "hello",
-    cfg: {},
     advertisedMedia: [],
     conversationType: "channel",
     conversationId: "19:channel-thread@thread.tacv2",
     ...options,
     resolveTeamAadGroupId: async () => options.teamAadGroupId,
+    mediaMaxBytes: 1024 * 1024,
     tokenProvider: { getAccessToken: vi.fn(async () => "token") },
     log: { debug: vi.fn(), info: vi.fn(), error: vi.fn() },
   });
@@ -90,44 +79,6 @@ describe("Teams inbound content", () => {
     graph.mockReset().mockResolvedValue({ media: [] });
     botFramework.mockReset().mockResolvedValue({ media: [] });
   });
-
-  it.each([
-    { explicit: false, fallback: "graph" },
-    { explicit: true, fallback: "graph" },
-    { explicit: false, fallback: "botFramework" },
-    { explicit: true, fallback: "botFramework" },
-  ])(
-    "refreshes the $fallback fallback cap (explicit config=$explicit)",
-    async ({ explicit, fallback }) => {
-      setActivePluginRegistry(
-        createTestRegistry([{ pluginId: "msteams", source: "test", plugin: msteamsSetupPlugin }]),
-      );
-      const cfg = { channels: { msteams: { mediaMaxMb: 1 } } };
-      setRuntimeConfigSnapshot(explicit ? { channels: { msteams: { mediaMaxMb: 3 } } } : cfg);
-      const readConfig = createRuntimeConfigReader(cfg);
-      direct.mockImplementationOnce(async ({ maxBytes }) => {
-        const next = { channels: { msteams: { mediaMaxMb: 2 } } };
-        setRuntimeConfigSnapshot(next, structuredClone(next));
-        expect(maxBytes).toBe(1024 * 1024);
-        return [];
-      });
-      try {
-        await prepare({
-          cfg,
-          readConfig,
-          ...(fallback === "botFramework"
-            ? { ...personalChat, serviceUrl: bfUrl }
-            : { teamAadGroupId: "team-aad-guid" }),
-        });
-        expect(fallback === "botFramework" ? botFramework : graph).toHaveBeenLastCalledWith(
-          expect.objectContaining({ maxBytes: (explicit ? 1 : 2) * 1024 * 1024 }),
-        );
-      } finally {
-        clearRuntimeConfigSnapshot();
-        resetPluginRuntimeStateForTest();
-      }
-    },
-  );
 
   it("reports advertised unavailable attachments", async () => {
     expect(await prepare({ rawBody: "", advertisedMedia: [{ kind: "document" }] })).toEqual({

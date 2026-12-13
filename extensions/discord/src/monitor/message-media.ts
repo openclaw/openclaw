@@ -55,7 +55,7 @@ type DiscordMediaResolveOptions = {
 
 type DiscordMediaOperation = DiscordMediaResolveOptions & {
   endpointRuntime: DiscordEndpointRuntime | null;
-  maxBytes: number | (() => number);
+  maxBytes: number;
   out: DiscordMediaInfo[];
 };
 
@@ -64,7 +64,7 @@ type DiscordMediaSource = Parameters<typeof resolveDiscordMessageStickers>[0] & 
 };
 
 function createDiscordMediaOperation(
-  maxBytes: number | (() => number),
+  maxBytes: number,
   options?: DiscordMediaResolveOptions,
 ): DiscordMediaOperation {
   return {
@@ -212,7 +212,7 @@ async function resolveMessageMedia(
 
 export async function resolveMediaList(
   message: DiscordMediaSource,
-  maxBytes: number | (() => number),
+  maxBytes: number,
   options?: DiscordMediaResolveOptions,
 ): Promise<DiscordMediaInfo[]> {
   return resolveMessageMedia(
@@ -224,7 +224,7 @@ export async function resolveMediaList(
 
 async function resolveForwardedMediaList(
   message: Message,
-  maxBytes: number | (() => number),
+  maxBytes: number,
   options?: DiscordMediaResolveOptions,
 ): Promise<DiscordMediaInfo[]> {
   const snapshots = resolveDiscordMessageSnapshots(message);
@@ -247,7 +247,7 @@ async function resolveForwardedMediaList(
 
 export async function resolveDiscordMessageBatchMedia(
   messages: readonly Message[],
-  maxBytes: number | (() => number),
+  maxBytes: number,
   options: DiscordMediaResolveOptions,
 ): Promise<DiscordMediaInfo[]> {
   const media: DiscordMediaInfo[] = [];
@@ -302,12 +302,10 @@ async function fetchDiscordMedia(
   },
 ) {
   const endpointGuard = resolveDiscordEndpointMediaGuard(params.url, operation.endpointRuntime);
-  const maxBytes =
-    typeof operation.maxBytes === "function" ? operation.maxBytes() : operation.maxBytes;
   const save = (signal?: AbortSignal) =>
     saveRemoteMedia({
       ...params,
-      maxBytes,
+      maxBytes: operation.maxBytes,
       // Endpoint media owns its pinned transport; an account proxy must not replace it.
       fetchImpl: endpointGuard ? undefined : operation.fetchImpl,
       ssrfPolicy: endpointGuard?.ssrfPolicy ?? operation.ssrfPolicy,

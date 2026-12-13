@@ -1,4 +1,3 @@
-import { channelMediaLimitReloadPrefixes } from "openclaw/plugin-sdk/account-helpers";
 import type { ChannelPlugin } from "openclaw/plugin-sdk/core";
 import {
   describeMattermostAccount,
@@ -19,12 +18,11 @@ export const mattermostSetupPlugin: ChannelPlugin<ResolvedMattermostAccount> = {
     reactions: true,
     threads: true,
     media: true,
-    mediaMaxMb: { inbound: 100, outbound: 100 },
     nativeCommands: true,
   },
   reload: {
     configPrefixes: ["channels.mattermost"],
-    noopPrefixes: ["messages.inbound", ...channelMediaLimitReloadPrefixes("mattermost")],
+    noopPrefixes: ["messages.inbound"],
     /**
      * accounts.default is promoted; named resolution merges only channel-wide fields
      * plus the selected account. Runtime monitor, debounce, and ingress use accountId.

@@ -182,6 +182,7 @@ describe("googlechat monitor webhook", () => {
       runtime: {},
       core: {} as never,
       path: "/googlechat",
+      mediaMaxMb: 20,
     } as unknown as WebhookTarget;
     const webhookTargets = new Map([["/googlechat", [target]]]);
     const webhookInFlightLimiter = {} as never;

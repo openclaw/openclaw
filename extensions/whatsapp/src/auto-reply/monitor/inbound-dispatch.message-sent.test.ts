@@ -85,6 +85,7 @@ async function observe(
     connectionId: "conn-1",
     context,
     deliverReply: deliverWebReply,
+    maxMediaBytes: 1024,
     conversationId: "+1000",
     replyLogger: replyLogger as never,
     replyPipeline: {},

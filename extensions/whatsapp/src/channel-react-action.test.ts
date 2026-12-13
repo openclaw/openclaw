@@ -17,6 +17,8 @@ const hoisted = vi.hoisted(() => ({
       accountId: accountId ?? "default",
     }),
   ),
+  resolveWhatsAppAccount: vi.fn(() => ({ accountId: "default", mediaMaxMb: 50 })),
+  resolveWhatsAppMediaMaxBytes: vi.fn(() => 50 * 1024 * 1024),
   sendMessageWhatsApp: vi.fn(async () => ({
     messageId: "msg-media-1",
     toJid: "1555@s.whatsapp.net",
@@ -28,6 +30,8 @@ vi.mock("./channel-react-action.runtime.js", async () => {
   return {
     handleWhatsAppAction: hoisted.handleWhatsAppAction,
     resolveAuthorizedWhatsAppOutboundTarget: hoisted.resolveAuthorizedWhatsAppOutboundTarget,
+    resolveWhatsAppAccount: hoisted.resolveWhatsAppAccount,
+    resolveWhatsAppMediaMaxBytes: hoisted.resolveWhatsAppMediaMaxBytes,
     sendMessageWhatsApp: hoisted.sendMessageWhatsApp,
     resolveReactionMessageId: ({
       args,
@@ -131,6 +135,10 @@ describe("whatsapp react action messageId resolution", () => {
   beforeEach(() => {
     hoisted.handleWhatsAppAction.mockClear();
     hoisted.resolveAuthorizedWhatsAppOutboundTarget.mockClear();
+    hoisted.resolveWhatsAppAccount.mockClear();
+    hoisted.resolveWhatsAppMediaMaxBytes.mockClear();
+    hoisted.resolveWhatsAppAccount.mockReturnValue({ accountId: "default", mediaMaxMb: 50 });
+    hoisted.resolveWhatsAppMediaMaxBytes.mockReturnValue(50 * 1024 * 1024);
     hoisted.sendMessageWhatsApp.mockClear();
   });
 
@@ -364,25 +372,19 @@ describe("whatsapp react action messageId resolution", () => {
   );
 
   it("rejects upload-file buffers above the WhatsApp media limit", async () => {
-    const cfg: OpenClawConfig = {
-      channels: { whatsapp: { mediaMaxMb: 4 / (1024 * 1024) } },
-    };
+    hoisted.resolveWhatsAppMediaMaxBytes.mockReturnValueOnce(4);
     const encoded = Buffer.from("hello").toString("base64");
     const bufferFromSpy = vi.spyOn(Buffer, "from");
 
     try {
       await expect(
-        handleWhatsAppMessageAction({
-          action: "upload-file",
-          cfg,
-          params: {
-            to: "+1555",
-            buffer: encoded,
-            contentType: "text/plain",
-            filename: "hello.txt",
-          },
+        upload({
+          to: "+1555",
+          buffer: encoded,
+          contentType: "text/plain",
+          filename: "hello.txt",
         }),
-      ).rejects.toThrow("channels.whatsapp.mediaMaxMb");
+      ).rejects.toThrow("WhatsApp upload-file buffer exceeds configured media limit");
       const bufferFromCalls = bufferFromSpy.mock.calls as unknown[][];
       expect(bufferFromCalls.some((call) => call[1] === "base64")).toBe(false);
       expect(hoisted.sendMessageWhatsApp).not.toHaveBeenCalled();

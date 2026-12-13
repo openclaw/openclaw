@@ -43,6 +43,7 @@ export function createDiscordHandlerParams(overrides?: {
     botUserId: overrides?.botUserId ?? DEFAULT_DISCORD_BOT_USER_ID,
     guildHistories: new Map(),
     historyLimit: 0,
+    mediaMaxBytes: 10_000,
     dmEnabled: true,
     dmPolicy: "pairing",
     groupDmEnabled: false,

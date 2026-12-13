@@ -3,12 +3,6 @@ import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inb
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as keyedAsyncQueue from "openclaw/plugin-sdk/keyed-async-queue";
 import type { SavedRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
-import {
-  createTestRegistry,
-  getActivePluginRegistry,
-  resetPluginRuntimeStateForTest,
-  setActivePluginRegistry,
-} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { setLoggerOverride, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,7 +19,6 @@ import {
   telegramIngestGroupForTest,
   waitForTelegramMockCalls,
 } from "./bot.create-telegram-bot.test-support.js";
-import { telegramSetupPlugin } from "./channel.setup.js";
 
 const saveRemoteMedia = vi.fn();
 const { triggerInternalHookMock } = vi.hoisted(() => ({
@@ -224,12 +217,7 @@ function mediaFile(fileId: string, file_path: string): TelegramFile {
 }
 
 describe("createTelegramBot channel_post media", () => {
-  let previousRegistry = getActivePluginRegistry();
   beforeEach(() => {
-    previousRegistry = getActivePluginRegistry();
-    setActivePluginRegistry(
-      createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramSetupPlugin }]),
-    );
     triggerInternalHookMock.mockClear();
     saveRemoteMedia.mockReset();
     saveRemoteMedia.mockImplementation(
@@ -248,14 +236,7 @@ describe("createTelegramBot channel_post media", () => {
       },
     );
   });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    if (previousRegistry) {
-      setActivePluginRegistry(previousRegistry);
-    } else {
-      resetPluginRuntimeStateForTest();
-    }
-  });
+  afterEach(() => vi.restoreAllMocks());
 
   it.each([
     ["cloud", undefined, undefined, 20, 99100],

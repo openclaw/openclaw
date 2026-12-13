@@ -12,7 +12,6 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import type { OutboundMediaAccess } from "openclaw/plugin-sdk/media-runtime";
-import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import {
   chunkMarkdownTextWithMode,
@@ -132,6 +131,7 @@ type SlackSendOpts = {
   authoredTextPlacement?: SlackAuthoredTextPlacement;
   /** Slack-private authored text outside blocks; enables ordered plain accessibility text. */
   nativeDataFallbackBaseText?: string;
+  mediaMaxBytes?: number;
   threadTs?: string;
   replyBroadcast?: boolean;
   identity?: SlackSendIdentity;
@@ -987,6 +987,12 @@ export async function sendMessageSlack(
           );
           resolvedChunks = resolveTextChunksWithFallback(trimmedMessage, chunks);
         }
+        const mediaMaxBytes =
+          opts.mediaMaxBytes ??
+          (typeof account.config.mediaMaxMb === "number"
+            ? account.config.mediaMaxMb * 1024 * 1024
+            : undefined);
+
         let chunksToPost: string[];
         if (opts.mediaUrl) {
           const [firstChunk, ...rest] = resolvedChunks;
@@ -1002,12 +1008,7 @@ export async function sendMessageSlack(
             mediaReadFile: opts.mediaReadFile,
             caption: firstChunk,
             threadTs: opts.threadTs,
-            maxBytes: resolveChannelMediaLimit({
-              cfg,
-              channel: "slack",
-              accountId: account.accountId,
-              direction: "outbound",
-            }).maxBytes,
+            maxBytes: mediaMaxBytes,
             ...(opts.forceDocument ? { optimizeImages: false } : {}),
             onPlatformSendDispatch: dispatchOnce,
             assertDirectAdapterHandoff: opts.assertDirectAdapterHandoff,

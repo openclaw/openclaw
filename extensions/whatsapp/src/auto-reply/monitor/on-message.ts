@@ -29,7 +29,6 @@ import {
   buildAgentMainSessionKey,
   DEFAULT_MAIN_KEY,
 } from "openclaw/plugin-sdk/routing";
-import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveWhatsAppAccount } from "../../accounts.js";
 import { resolveWhatsAppGroupsConfigPath } from "../../group-config-path.js";
@@ -91,9 +90,9 @@ const groupDropWarned = createDedupeCache({
 export function createWebOnMessageHandler(params: {
   cfg: OpenClawConfig;
   loadConfig?: () => OpenClawConfig;
-  loadMediaConfig?: () => OpenClawConfig;
   verbose: boolean;
   connectionId: string;
+  maxMediaBytes: number;
   groupHistoryLimit: number;
   groupHistories: Map<string, GroupHistoryEntry[]>;
   groupMemberNames: Map<string, Map<string, string>>;
@@ -104,7 +103,6 @@ export function createWebOnMessageHandler(params: {
   dispatchReplyFromConfig?: NonNullable<ChannelInboundTurnPlan["dispatchReplyFromConfig"]>;
   onDirectDispatch?: () => void;
 }) {
-  const loadMediaConfig = params.loadMediaConfig ?? createRuntimeConfigReader(params.cfg);
   const withDirectSenderPeer = (
     msg: AdmittedWebInboundMessage,
     peerId: string,
@@ -148,7 +146,6 @@ export function createWebOnMessageHandler(params: {
     return processMessage({
       ...params,
       cfg,
-      loadMediaConfig,
       msg,
       route,
       groupHistoryKey,

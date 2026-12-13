@@ -6,10 +6,6 @@ import { processDiscordMessage } from "./message-handler.process.js";
 installDiscordIngressTestRuntime();
 import { ComponentType, MessageReferenceType } from "discord-api-types/v10";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as discordMessagesApi from "../internal/api.messages.js";
 import { ChannelType, MessageType } from "../internal/discord.js";
@@ -240,36 +236,6 @@ async function runBotReply(
 }
 
 describe("preflightDiscordMessage", () => {
-  it.each([false, true])("reads each attachment cap (explicit config=%s)", async (explicit) => {
-    const cfg = { ...DEFAULT_PREFLIGHT_CFG, channels: { discord: { mediaMaxMb: 1 } } };
-    setRuntimeConfigSnapshot(explicit ? { ...cfg, channels: { discord: { mediaMaxMb: 3 } } } : cfg);
-    saveRemoteMediaMock.mockImplementation(async ({ filePathHint }) => {
-      const next = { ...cfg, channels: { discord: { mediaMaxMb: 2 } } };
-      setRuntimeConfigSnapshot(next, structuredClone(next));
-      return { id: "image", path: `/tmp/${filePathHint}`, size: 1, contentType: "image/png" };
-    });
-    try {
-      const result = await runDmPreflight({
-        cfg,
-        channelId: "dm-live-cap",
-        message: makeMessage("live-cap", "dm-live-cap", "photos", {
-          attachments: ["one", "two"].map((id) => ({
-            id,
-            url: `https://cdn.discordapp.com/attachments/${id}.png`,
-            filename: `${id}.png`,
-            content_type: "image/png",
-          })),
-        }),
-      });
-      expect(result?.preparedMedia).toHaveLength(2);
-      expect(saveRemoteMediaMock.mock.calls.map(([options]) => options.maxBytes)).toEqual([
-        1024 * 1024,
-        (explicit ? 1 : 2) * 1024 * 1024,
-      ]);
-    } finally {
-      clearRuntimeConfigSnapshot();
-    }
-  });
   beforeEach(() => {
     transcribeFirstAudioMock.mockReset();
     resolveDiscordDmCommandAccessMock.mockReset();

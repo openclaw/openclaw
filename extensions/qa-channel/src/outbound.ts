@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import {
   loadOutboundMediaFromUrl,
   type OutboundMediaLoadOptions,
@@ -72,15 +71,9 @@ export async function sendQaChannelText(params: QaChannelTextSendParams) {
 export async function sendQaChannelMediaBatch(
   params: QaChannelTextSendParams & QaChannelMediaAccessParams & { mediaUrls: readonly string[] },
 ) {
-  const account = resolveQaChannelAccount(params);
+  const { mediaMaxBytes: maxBytes } = resolveQaChannelAccount(params);
   const attachments: QaBusAttachment[] = await Promise.all(
     params.mediaUrls.map(async (mediaUrl) => {
-      const { maxBytes } = resolveChannelMediaLimit({
-        cfg: params.cfg,
-        channel: "qa-channel",
-        accountId: account.accountId,
-        direction: "outbound",
-      });
       const media = await loadOutboundMediaFromUrl(mediaUrl, {
         maxBytes,
         mediaAccess: params.mediaAccess,

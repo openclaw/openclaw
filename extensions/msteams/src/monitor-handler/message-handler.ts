@@ -57,6 +57,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     app,
     tokenProvider,
     textLimit,
+    mediaMaxBytes,
     conversationStore,
     pollStore,
     log,
@@ -321,9 +322,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       conversationMessageId,
       teamAadGroupId: resolvedTeamAadGroupId,
       resolveTeamAadGroupId,
-      cfg: readConfig(),
-      readConfig,
-      accountId,
+      mediaMaxBytes,
       tokenProvider,
       mediaAllowHosts: currentMSTeamsCfg?.mediaAllowHosts,
       mediaAuthAllowHosts: currentMSTeamsCfg?.mediaAuthAllowHosts,
@@ -535,7 +534,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
 
     const { dispatcherOptions, delivery, replyOptions } = createMSTeamsReplyDispatcher({
       cfg: currentCfg,
-      readConfig,
       agentId: route.agentId,
       sessionKey: route.sessionKey,
       accountId: route.accountId,

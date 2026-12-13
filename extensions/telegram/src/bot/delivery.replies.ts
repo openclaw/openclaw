@@ -6,18 +6,13 @@ import {
   createMessageReceiptFromOutboundResults,
   projectOutboundPayloadPlanForDelivery,
 } from "openclaw/plugin-sdk/channel-outbound";
-import type {
-  MarkdownTableMode,
-  OpenClawConfig,
-  ReplyToMode,
-} from "openclaw/plugin-sdk/config-contracts";
+import type { MarkdownTableMode, ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import {
   buildOutboundMediaLoadOptions,
   MediaFetchError,
   probeVideoDimensions,
 } from "openclaw/plugin-sdk/media-runtime";
-import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
@@ -266,12 +261,7 @@ function createReplyDeliverer(
         buildOutboundMediaLoadOptions({
           mediaLocalRoots: config.mediaLocalRoots,
           mediaAccess: resolveOutboundMediaAccessForConfig(config.cfg),
-          maxBytes: resolveChannelMediaLimit({
-            cfg: config.loadMediaConfig?.() ?? config.cfg ?? {},
-            channel: "telegram",
-            accountId: config.accountId,
-            direction: "outbound",
-          }).maxBytes,
+          maxBytes: config.mediaMaxBytes,
         }),
       );
       const mediaPlan = prepareTelegramOutboundMedia({
@@ -480,8 +470,7 @@ function createReplyDeliverer(
 
 type DeliverRepliesParams = {
   replies: ReplyPayload[];
-  cfg?: OpenClawConfig;
-  loadMediaConfig?: () => OpenClawConfig;
+  cfg?: import("openclaw/plugin-sdk/config-contracts").OpenClawConfig;
   ownerAgentId?: string;
   chatId: string;
   accountId?: string;
@@ -493,6 +482,7 @@ type DeliverRepliesParams = {
   runtime: RuntimeEnv;
   bot: Bot;
   mediaLocalRoots?: readonly string[];
+  mediaMaxBytes?: number;
   replyToMode: ReplyToMode;
   textLimit: number;
   thread?: TelegramThreadSpec | null;

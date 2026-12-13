@@ -1,7 +1,4 @@
-import {
-  channelMediaLimitReloadPrefixes,
-  describeAccountSnapshot,
-} from "openclaw/plugin-sdk/account-helpers";
+import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
 import {
   adaptScopedAccountAccessor,
   createScopedChannelConfigAdapter,
@@ -107,11 +104,7 @@ export function createSignalPluginBase(params: {
     },
     reload: {
       configPrefixes: ["channels.signal"],
-      noopPrefixes: [
-        "messages.inbound",
-        "messages.ackReactionScope",
-        ...channelMediaLimitReloadPrefixes("signal"),
-      ],
+      noopPrefixes: ["messages.inbound", "messages.ackReactionScope"],
     },
     configSchema: SignalChannelConfigSchema,
     doctor: signalDoctor,
@@ -123,7 +116,6 @@ export function createSignalPluginBase(params: {
     capabilities: {
       chatTypes: ["direct", "group"],
       media: true,
-      mediaMaxMb: { inbound: 8, outbound: 8 },
       reactions: true,
     },
     config: {

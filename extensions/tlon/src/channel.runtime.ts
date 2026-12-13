@@ -5,7 +5,6 @@ import type {
   ChannelOutboundContext,
 } from "openclaw/plugin-sdk/channel-contract";
 import type { ChannelOutboundAdapter } from "openclaw/plugin-sdk/channel-send-result";
-import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { runChannelProbe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { monitorTlonProvider } from "./monitor/index.js";
 import { formatTargetHint, normalizeShip, parseTlonTarget } from "./targets.js";
@@ -66,12 +65,6 @@ async function sendTlonOutbound(params: ChannelOutboundContext, kind: "text" | "
   let uploadedUrl: string | undefined;
   if (kind === "media") {
     const { mediaUrl } = params;
-    const limit = resolveChannelMediaLimit({
-      cfg,
-      channel: "tlon",
-      accountId: account.accountId,
-      direction: "outbound",
-    });
     uploadedUrl = mediaUrl
       ? await uploadImageFromUrl(
           mediaUrl,
@@ -82,9 +75,7 @@ async function sendTlonOutbound(params: ChannelOutboundContext, kind: "text" | "
             dangerouslyAllowPrivateNetwork: account.dangerouslyAllowPrivateNetwork ?? undefined,
             assertDirectAdapterHandoff,
           },
-          limit.source === "account" || limit.source === "channel" || limit.source === "agent"
-            ? limit.maxBytes
-            : undefined,
+          account.mediaMaxBytes,
           params.mediaAccess,
         )
       : undefined;
