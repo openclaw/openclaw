@@ -99,11 +99,17 @@ extension OpenClawChatViewModel {
 
     @discardableResult
     public func send(queueMode: OpenClawChatQueueMode? = nil) -> Task<Void, Never>? {
+        self.send(queueMode: queueMode, onLocalAcceptance: nil)
+    }
+
+    @discardableResult
+    func send(queueMode: OpenClawChatQueueMode?, onLocalAcceptance: (@MainActor () -> Void)?) -> Task<Void, Never>? {
         guard !self.usesWebConversation else { return nil }
         if self.usesSuggestionComposer { return self.submitSuggestion() }
         // Reserve the accepted draft before scheduling work so initial route
         // hydration cannot retire its owner before asynchronous validation starts.
-        guard let draft = captureSendDraft(queueMode: queueMode) else { return nil }
+        guard var draft = captureSendDraft(queueMode: queueMode) else { return nil }
+        draft.onLocalAcceptance = onLocalAcceptance
         isSubmittingDraft = true
         isSendingAttachmentDraft = !draft.attachments.isEmpty || !draft.preparationIDs.isEmpty
         self.statusStrip.didSend()
@@ -356,6 +362,7 @@ extension OpenClawChatViewModel {
         let optimisticMessageID: UUID?
         /// The composer had a stored draft at the tap; without one its text lives only in memory.
         let isDraftStored: Bool
+        var onLocalAcceptance: (@MainActor () -> Void)?
         var isRecalled = false
         /// People picked in the composer; spans are found in the text that is actually sent.
         var isImageComment = false
@@ -492,6 +499,11 @@ extension OpenClawChatViewModel {
         }
         self.optimisticSendMessageID = nil
         self.heldAttachmentIDs = []
+        if self.isCurrentSession(draft.session), self.visibleComposerKey == draft.composerSessionKey,
+           self.composerRevision(for: draft.session.key) == draft.composerRevision
+        {
+            draft.onLocalAcceptance?()
+        }
     }
 
     /// A send stopped before it was sent or queued: the row leaves the transcript and the message goes back to
@@ -760,6 +772,8 @@ extension OpenClawChatViewModel {
         pendingLocalUserEchoMessageIDsByRunID[runId] = userMessageID
         runMessageScopesByRunID[runId] = currentRunMessageScope()
 
+        self.settleOptimisticSend(draft)
+
         // A recalled message borrowed the editor. Bring back its working draft before waiting for the
         // response. Only a regular send turns the empty editor into an edit to save.
         if !draft.isImageComment, input.isEmpty, visibleComposerKey == draft.composerSessionKey,
@@ -769,7 +783,6 @@ extension OpenClawChatViewModel {
         }
         let sentAttachmentIDs = Set(draft.attachments.map(\.id))
         attachments.removeAll { sentAttachmentIDs.contains($0.id) }
-        self.settleOptimisticSend(draft)
         // A live send has no outbox insert to clear its draft, so save the resulting composer now.
         if !draft.isImageComment { self.flushComposerDraftText() }
 
