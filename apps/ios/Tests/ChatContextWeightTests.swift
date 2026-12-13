@@ -1,0 +1,33 @@
+import Foundation
+import Testing
+@testable import OpenClaw
+
+struct ChatContextWeightTests {
+    private func weight(agentsChars: String) throws -> ChatContextWeight {
+        let json = """
+        {"source":"run","generatedAt":1,"sessionId":"s1","systemPrompt":{"chars":40000,"projectContextChars":0,
+        "nonProjectContextChars":0},"injectedWorkspaceFiles":[
+        {"name":"AGENTS.md","path":"/w/AGENTS.md","origin":{"kind":"agent-workspace","rootPath":"/w"},
+        "missing":false,"rawChars":12400,"injectedChars":\(agentsChars),"truncated":false},
+        {"name":"SOUL.md","path":"/w/SOUL.md","missing":false,"rawChars":3600,"injectedChars":3600,"truncated":false}],
+        "skills":{"promptChars":8000,"entries":[{"name":"a","blockChars":5000},{"name":"b","blockChars":3000}]},
+        "tools":{"listChars":400,"schemaChars":11600,
+        "entries":[{"name":"read","schemaChars":11600,"summaryChars":400}]}}
+        """
+        return try JSONDecoder().decode(ChatContextWeight.self, from: Data(json.utf8))
+    }
+
+    @Test func `splits the prompt like the Control UI`() throws {
+        let categories = try self.weight(agentsChars: "12400").categories(used: 50000)
+        #expect(categories.map(\.kind) == [.messages, .files, .tools, .skills, .system])
+        #expect(categories.map(\.tokens) == [37100, 4000, 3000, 2000, 3900])
+        #expect(categories[1].entries.map(\.detail) == ["/w", "/w"])
+        #expect(categories[3].entries.map(\.tokens) == [1250, 750])
+    }
+
+    @Test func `leaves categories unverified when a file size is unknown`() throws {
+        let categories = try self.weight(agentsChars: "null").categories(used: 50000)
+        #expect(categories.map(\.tokens) == [nil, nil, 3000, 2000, nil])
+        #expect(categories[1].entries.map(\.tokens) == [nil, 900])
+    }
+}
