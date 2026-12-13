@@ -507,6 +507,7 @@ export class AcpSessionManager {
                   runTurn,
                   () => "ok",
                   turnSignal,
+                  "preserve",
                 );
               },
               turnSignal,
