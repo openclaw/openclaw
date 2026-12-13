@@ -156,22 +156,6 @@
   align-items: stretch;
 }
 
-/* A grid cell keeps its square tile; status and recovery stack beneath it. */
-.workspace-desktop__session-scroll--grid > .workspace-desktop__item {
-  flex-wrap: wrap;
-  align-content: start;
-  min-width: 0;
-}
-
-.workspace-desktop__tile-note {
-  flex: 1 0 100%;
-  min-width: 0;
-  padding: 0 4px;
-  font-size: 12px;
-  text-align: start;
-  overflow-wrap: anywhere;
-}
-
 .workspace-desktop__tile-media {
   aspect-ratio: 1;
   object-fit: cover;

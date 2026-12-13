@@ -1,4 +1,3 @@
-import type { ChatImageRenditionWidth } from "../../../../../src/shared/chat-image-renditions.js";
 import { fetchControlUiResource } from "../../../app/browser-http.ts";
 import type { ImageLightboxItem } from "../../../components/image-lightbox.types.ts";
 import { resolveSafeExternalUrl } from "../../../lib/open-external-url.ts";
@@ -30,7 +29,6 @@ async function loadGalleryImage(
   opts: ImageRenderOptions | undefined,
   retryFailed: boolean,
   original = false,
-  renditionWidth: ChatImageRenditionWidth = chatImageRenditionWidth("viewer"),
 ): Promise<ImageLightboxItem | null> {
   let src: string | null;
   let release: (() => void) | undefined;
@@ -43,7 +41,7 @@ async function loadGalleryImage(
         ? "full"
         : managedImageInlineVariant(image),
       retryFailed,
-      renditionWidth,
+      chatImageRenditionWidth("viewer"),
     );
     src = resource.value ?? (await resource.pending) ?? null;
     if (!src || !isChatMediaResourceCurrent(resource)) {
@@ -62,7 +60,7 @@ async function loadGalleryImage(
       opts,
       image.fileName,
       original ? undefined : "thumbnail",
-      renditionWidth,
+      chatImageRenditionWidth("viewer"),
     );
   }
   const safeSrc = resolveSafeExternalUrl(src, window.location.href, { allowDataImage: true });
@@ -117,28 +115,12 @@ export function withMessageImageGallery(
   };
 }
 
-/** Opens an image selected before its preview arrived once the row's preview loads. */
-export function openPendingMessageImage(img: ImageBlock, opts: ImageRenderOptions | undefined) {
-  if (opts?.mediaReadAllowed === false || !opts?.onOpenImage) {
-    return;
-  }
-  const requestVersion = opts.onRequestOpenImage?.();
-  // The viewer upgrades from this preview as an immediate open does; a failed preview opens nothing.
-  void loadGalleryImage(img, opts, false, false, chatImageRenditionWidth("inline"))
-    .then((preview) => {
-      if (preview) {
-        openMessageImage(img, preview.src, opts, requestVersion);
-        preview.release?.();
-      }
-    })
-    .catch(() => {});
-}
-
 export function openMessageImage(
   img: ImageBlock,
   previewUrl: string,
   opts: ImageRenderOptions | undefined,
   requestVersion = opts?.onRequestOpenImage?.(),
+  previewWidth = chatImageRenditionWidth("inline"),
 ) {
   if (opts?.mediaReadAllowed === false) {
     return;
@@ -179,7 +161,7 @@ export function openMessageImage(
           img.artifactId,
           managedImageInlineVariant(img),
           false,
-          chatImageRenditionWidth("inline"),
+          previewWidth,
         )
       : undefined;
     const bounded = managed

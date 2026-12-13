@@ -59,6 +59,8 @@ it("opens a catalog image tapped before its preview arrives from that preview, w
   try {
     expect(action()).toMatchObject({ pending: true });
     expect(action().onRetry).toBeUndefined();
+    // Zooming after mount must not make the tap select a different rendition than the row shows.
+    vi.stubGlobal("devicePixelRatio", 1.25);
     action().onOpen?.();
     await waitForSolid(() => expect(fetch).toHaveBeenCalled());
     expect(action().onRetry).toBeUndefined();
@@ -70,6 +72,7 @@ it("opens a catalog image tapped before its preview arrives from that preview, w
       ),
     );
     expect(action()).toMatchObject({ pending: false, previewUrl: "blob:release-diagram" });
+    expect(fetch).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
   }

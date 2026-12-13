@@ -28,11 +28,7 @@ import {
   readCachedManagedImageUrl,
   resolveManagedImageResource,
 } from "./chat-message-image-loading.ts";
-import {
-  openMessageImage,
-  openPendingMessageImage,
-  withMessageImageGallery,
-} from "./chat-message-image-open.ts";
+import { openMessageImage, withMessageImageGallery } from "./chat-message-image-open.ts";
 import {
   buildAssistantAttachmentUrl,
   isCanonicalInboundMediaSource,
@@ -84,6 +80,7 @@ function createMessageImagePresentation(props: MessageImageProps) {
   let frameSize: ReturnType<typeof resolveChatImagePreviewSize> | undefined;
   let retainedImage: RetainedInlineImage | { status: "unavailable" } | undefined;
   let admitted = false;
+  let pendingOpen: ((previewUrl: string) => void) | undefined;
   let stopObserving: (() => void) | undefined;
   const observeFrame = (element: Element | undefined) => {
     stopObserving?.();
@@ -105,6 +102,11 @@ function createMessageImagePresentation(props: MessageImageProps) {
       stopObserving = undefined;
       refreshImage();
     }
+  };
+  // A selection made before the preview arrived opens the preview this row then shows.
+  const openWhenShown = (open: (previewUrl: string) => void) => {
+    pendingOpen = open;
+    admit();
   };
   // Resource updates stay in this part; row ResizeObserver owns layout changes.
   const refreshImage = () => {
@@ -499,6 +501,18 @@ function createMessageImagePresentation(props: MessageImageProps) {
   const model = createMemo<ImagePresentation>(() => {
     const image = props.image;
     const view = readPresentation(image, props.options);
+    const open = pendingOpen;
+    if (open && (view.previewUrl || view.reason !== undefined)) {
+      pendingOpen = undefined;
+      const previewUrl = view.previewUrl;
+      if (previewUrl) {
+        queueMicrotask(() => {
+          if (active) {
+            open(previewUrl);
+          }
+        });
+      }
+    }
     const placeholder: Pick<ImagePresentation, "state" | "actions"> | undefined = view.previewUrl
       ? undefined
       : {
@@ -557,13 +571,14 @@ function createMessageImagePresentation(props: MessageImageProps) {
     stopObserving?.();
     stopObserving = undefined;
     admitted = false;
+    pendingOpen = undefined;
     releaseRetainedImage();
     loadedElement = undefined;
     pendingPreview = undefined;
     imageKey = Symbol("image-presentation");
     releaseChatMediaResourceOwner(refreshImage);
   });
-  return { model, observeFrame, admit, renderPreviewElement };
+  return { model, observeFrame, admit, openWhenShown, previewWidth, renderPreviewElement };
 }
 
 export type MessageImagesProps = {
@@ -740,11 +755,26 @@ export function MessageImageAction(
             observeElement: presentation.observeFrame,
             onFocus: state === "unavailable" ? undefined : presentation.admit,
             onOpen: previewUrl
-              ? () => openMessageImage(props.image, previewUrl, props.options)
+              ? () =>
+                  openMessageImage(
+                    props.image,
+                    previewUrl,
+                    props.options,
+                    undefined,
+                    presentation.previewWidth,
+                  )
               : state === "loading" && props.options.mediaReadAllowed !== false
                 ? () => {
-                    presentation.admit();
-                    openPendingMessageImage(props.image, props.options);
+                    const requestVersion = props.options.onRequestOpenImage?.();
+                    presentation.openWhenShown((shown) =>
+                      openMessageImage(
+                        props.image,
+                        shown,
+                        props.options,
+                        requestVersion,
+                        presentation.previewWidth,
+                      ),
+                    );
                   }
                 : undefined,
           };

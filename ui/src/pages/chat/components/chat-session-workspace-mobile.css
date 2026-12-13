@@ -221,33 +221,6 @@
   position: relative;
 }
 
-/* Status and recovery wrap onto their own line under the row. */
-.chat-workspace-mobile__item.row {
-  flex-wrap: wrap;
-  row-gap: 0;
-}
-
-.chat-workspace-mobile__item.row > .chat-workspace-mobile__row {
-  flex: 1 0 0;
-  width: auto;
-  min-width: 0;
-}
-
-.chat-workspace-mobile__note {
-  flex: 1 0 100%;
-  min-width: 0;
-  padding: 0 12px 8px 42px;
-  color: var(--muted);
-  font-size: 13px;
-  text-align: start;
-}
-
-button.chat-workspace-mobile__note {
-  flex: none;
-  margin: 0 0 8px 42px;
-  padding: 2px 8px;
-}
-
 .chat-workspace-mobile__item + .chat-workspace-mobile__item::before {
   position: absolute;
   top: 0;

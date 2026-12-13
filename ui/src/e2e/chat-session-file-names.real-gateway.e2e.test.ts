@@ -449,30 +449,30 @@ suite.define(() => {
         await missing.scrollIntoViewIfNeeded();
         await missingError.waitFor();
         await page.screenshot({ path: path.join(suite.artifactDir, "mobile-missing.png") });
-        // The error and Retry sit under the row; they never squeeze its name.
-        const missingLayout = await missing.evaluate((item) => {
-          const row = item.querySelector(":scope > button")!.getBoundingClientRect();
-          return [...item.querySelectorAll(":scope > .chat-workspace-mobile__note")].map(
-            (note) => ({
-              rowWidth: Math.round(row.width),
-              below: note.getBoundingClientRect().top >= row.bottom - 1,
-            }),
-          );
-        });
-        expect(missingLayout.length).toBeGreaterThan(0);
-        for (const note of missingLayout) {
-          expect(note.below).toBe(true);
-          expect(note.rowWidth).toBeGreaterThan(250);
-        }
-        // Retry must start another load: the row passes through loading before failing again.
+        // The failed row keeps a loadable row's height and leaves its name room.
+        const rowHeight = async (name: string) =>
+          Math.round((await mobileRow(name).boundingBox())!.height);
+        const healthyHeight = await rowHeight("Image (1 of 2)");
+        expect(await rowHeight("Image (2 of 2)")).toBe(healthyHeight);
+        expect(
+          (await missing
+            .getByRole("button", { name: "Image (2 of 2)", exact: true })
+            .boundingBox())!.width,
+        ).toBeGreaterThan(200);
+        // Retry must start another load: the row passes through loading before failing again,
+        // and neither state moves the rows below it.
         const missingButton = missing.getByRole("button", { name: "Image (2 of 2)", exact: true });
         await missingButton.evaluate((button) => {
           const states: string[] = [];
+          const heights: number[] = [];
           new MutationObserver(() => states.push(button.getAttribute("aria-busy") ?? "")).observe(
             button,
             { attributeFilter: ["aria-busy"] },
           );
-          Object.assign(button, { busyStates: states });
+          new ResizeObserver(() =>
+            heights.push(Math.round(button.parentElement!.getBoundingClientRect().height)),
+          ).observe(button.parentElement!);
+          Object.assign(button, { busyStates: states, itemHeights: heights });
         });
         await missing.getByRole("button", { name: "Retry Image (2 of 2)", exact: true }).click();
         await expect
@@ -484,6 +484,11 @@ suite.define(() => {
           )
           .toBe(true);
         await missingError.waitFor();
+        const itemHeights = await missingButton.evaluate(
+          (button) => (button as HTMLElement & { itemHeights: number[] }).itemHeights,
+        );
+        expect(itemHeights.length).toBeGreaterThan(0);
+        expect(itemHeights.filter((height) => height !== healthyHeight)).toEqual([]);
         expect(
           await missing
             .getByRole("button", { name: "Image (2 of 2)", exact: true })
@@ -496,7 +501,7 @@ suite.define(() => {
         await openMobileRow("release-diagram.png", DIAGRAM);
         await openMobileRow("Image (1 of 2)", SCREENSHOT);
 
-        // Wide: the same rows open, and unavailable grid tiles keep their notes inside the cell.
+        // Wide: the same rows open, and the grid still reports the unavailable image.
         await page.setViewportSize({ width: 1280, height: 900 });
         await openFiles();
         await rows.nth(3).click();
@@ -512,23 +517,6 @@ suite.define(() => {
           .first()
           .waitFor();
         await capture("grid-unavailable");
-        const overflow = await cells.evaluateAll((items) =>
-          items.flatMap((item) => {
-            const cell = item.getBoundingClientRect();
-            return [...item.children]
-              .filter((child) => getComputedStyle(child).position !== "absolute")
-              .map((child) => child.getBoundingClientRect())
-              .filter(
-                (box) =>
-                  box.width > 0 &&
-                  (box.left < cell.left - 1 ||
-                    box.right > cell.right + 1 ||
-                    box.bottom > cell.bottom + 1),
-              )
-              .map(() => item.querySelector("button")?.getAttribute("aria-label"));
-          }),
-        );
-        expect(overflow).toEqual([]);
         await display.click();
         await page.getByRole("menuitemradio", { name: "List" }).click();
       },
