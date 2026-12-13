@@ -486,6 +486,7 @@ describe("dashboardCommand --json", () => {
 
   beforeEach(() => {
     mockGateway({ bind: "custom", customBindHost: "10.0.0.5", auth: { token: fakeToken } });
+    gatherStatus.mockResolvedValue({ ...stopped, rpc: { ok: true } });
     mockAliasOwnership();
   });
 
