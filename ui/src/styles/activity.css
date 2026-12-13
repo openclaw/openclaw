@@ -1139,10 +1139,6 @@ openclaw-activity-page {
   margin: 22px 0 26px;
 }
 
-.activity-profile[data-reading] > .activity-feed__loading {
-  min-height: 100dvh;
-}
-
 .activity-profile__feedback {
   display: flex;
   flex: 1;

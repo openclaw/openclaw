@@ -135,9 +135,13 @@ function DaySessions(props: {
   );
 }
 
-function renderActivityLoading() {
+function renderActivityLoading(reserveHeight?: () => boolean) {
   return (
-    <section class="activity-feed__loading" aria-busy="true">
+    <section
+      class="activity-feed__loading"
+      aria-busy="true"
+      style={{ "min-height": reserveHeight?.() ? "100dvh" : undefined }}
+    >
       <span class="sr-only" role="status">
         {t("common.loading")}
       </span>
@@ -321,12 +325,18 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       </Errored>
     </Loading>
   );
+  const reserveHeight = () => Boolean(props.filters.personId && readingScope());
   const loadingRegion = () => (
     <Errored fallback={() => null}>
-      <Loading on={request()} fallback={!props.result ? renderActivityLoading() : undefined}>
+      <Loading
+        on={request()}
+        fallback={!props.result ? renderActivityLoading(reserveHeight) : undefined}
+      >
         {
           (latest(read),
-          (props.loading || isPending(read)) && !props.result ? renderActivityLoading() : undefined)
+          (props.loading || isPending(read)) && !props.result
+            ? renderActivityLoading(reserveHeight)
+            : undefined)
         }
       </Loading>
     </Errored>
@@ -409,7 +419,6 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       <div
         class={["activity-feed__main", { "activity-profile": Boolean(props.filters.personId) }]}
         ref={(element) => (main = element)}
-        data-reading={readingScope() !== undefined ? "" : undefined}
         style={
           profileHue() === undefined
             ? undefined
