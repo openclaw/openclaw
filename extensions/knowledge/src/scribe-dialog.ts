@@ -34,6 +34,7 @@ export type StartDialogInput = {
   scribe: ScribeDefinition;
   agentName: string;
   detection: ScribeDetection;
+  memorySources?: MemorySource[];
   canWrite: boolean;
   canAdmin: boolean;
   basePath: string;
@@ -388,16 +389,24 @@ function reviewFields(changed: () => void) {
   return { nodes: [often], options: () => ({ schedule }) };
 }
 
-function memoryFields(detection: ScribeDetection, agentName: string, changed: () => void) {
-  const sources = new Set<MemorySource>(["memory-md", "daily-notes"]);
-  const toggle = (source: MemorySource) => (checked: boolean) => {
-    if (checked) {
-      sources.add(source);
-    } else {
-      sources.delete(source);
-    }
-    changed();
-  };
+function memoryFields(
+  { detection, agentName, memorySources }: StartDialogInput,
+  changed: () => void,
+) {
+  const sources = new Set<MemorySource>(memorySources ?? defaultOptions("memory").sources);
+  const combined = !sources.has("memory-md") || sources.has("lancedb");
+  const toggle =
+    (...keys: MemorySource[]) =>
+    (checked: boolean) => {
+      for (const key of keys) {
+        if (checked) {
+          sources.add(key);
+        } else {
+          sources.delete(key);
+        }
+      }
+      changed();
+    };
   const file = detection.memoryFile;
   const memoryNote =
     file === null
@@ -414,11 +423,11 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
     choice(
       "checkbox",
       "scribe-memory-md",
-      "MEMORY.md",
-      memoryNote,
+      combined ? t("knowledge.scribeDialog.memory.combined") : "MEMORY.md",
+      combined ? `${memoryNote} ${t("knowledge.scribeDialog.memory.saved")}` : memoryNote,
       false,
-      toggle("memory-md"),
-      true,
+      combined ? toggle("memory-md", "lancedb") : toggle("memory-md"),
+      sources.has("memory-md"),
     ),
     choice(
       "checkbox",
@@ -427,7 +436,7 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
       t("knowledge.scribeDialog.memory.datedHint"),
       false,
       toggle("daily-notes"),
-      true,
+      sources.has("daily-notes"),
     ),
     choice(
       "checkbox",
@@ -436,13 +445,16 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
       t("knowledge.scribeDialog.memory.dreamsHint"),
       false,
       toggle("dreams"),
+      sources.has("dreams"),
     ),
   );
   return {
     nodes: [picks],
     valid: () => sources.size > 0,
     options: () => ({
-      sources: (["memory-md", "daily-notes", "dreams"] as const).filter((s) => sources.has(s)),
+      sources: (["memory-md", "lancedb", "daily-notes", "dreams"] as const).filter((s) =>
+        sources.has(s),
+      ),
     }),
   };
 }
@@ -602,7 +614,7 @@ export function openStartDialog(input: StartDialogInput) {
     frame.body.append(...fields.nodes);
     options = fields.options;
   } else if (scribe.id === "memory") {
-    const fields = memoryFields(input.detection, input.agentName, changed);
+    const fields = memoryFields(input, changed);
     frame.body.append(...fields.nodes);
     valid = fields.valid;
     options = fields.options;

@@ -3,6 +3,8 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Page } from "./page-context.js";
 import {
   checkRunMessage,
+  previousMemorySources,
+  type MemorySource,
   SCRIBE_SESSION_TARGET,
   SCRIBES,
   scribeDeclarationKey,
@@ -92,6 +94,7 @@ export type ScribeSnapshot = {
   result?: ScribeResult;
   savedRecords?: { count: number; kind: "claims" | "records"; morePossible: boolean };
   runMessage?: RunMessageCheck;
+  memorySources?: MemorySource[];
 };
 
 export type PluginReadiness = "missing" | "disabled" | "needs-sign-in" | "ready";
@@ -385,6 +388,9 @@ export async function loadScribes(
         jobs: keyed,
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
+      if (scribe.id === "memory" && session) {
+        snapshot.memorySources = previousMemorySources(messageText(messages[sentIndex]));
+      }
       if (feature && (result?.state === "done" || result?.state === "on")) {
         const history = run?.run;
         const beforeAnswer = messages.slice(0, answer.index);

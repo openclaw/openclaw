@@ -257,6 +257,7 @@ it("keeps the start dialog open with the error when the Gateway rejects the star
   buttonNamed(view, "Import…").click();
   const dialog = page.querySelector("dialog")!;
   expect(dialog.textContent).toContain("8 KB in Main’s workspace.");
+  expect(dialog.textContent).toContain("MEMORY.md and saved memories");
   buttonNamed(dialog, "Start import").click();
   await vi.waitFor(() =>
     expect(dialog.querySelector(".knowledge-error")?.textContent).toContain(
@@ -806,8 +807,8 @@ it("starts a failed one-time scribe again from the start dialog with a new attem
   expect(calls.at(-1)![1]).toEqual({
     sessionKey: "s-mem",
     agentId: "main",
-    message: setupPrompt(scribeSetup("memory", "once", defaultOptions("memory"), timezone)),
-    toolBindings: { knowledge_scribe: { kind: "memory", sources: ["memory-md", "daily-notes"] } },
+    message: setupPrompt(scribeSetup("memory", "once", setup.options, timezone)),
+    toolBindings: { knowledge_scribe: { kind: "memory", sources: ["memory-md", "dreams"] } },
     idempotencyKey: expect.stringMatching(/^knowledge:scribe:memory:s-mem:[0-9a-f-]{36}$/),
   });
 });
@@ -834,6 +835,7 @@ it("recovers a conversation whose start never arrived or whose once turn stopped
   expect(detail.querySelector(".scribe-chip-warn")?.textContent).toBe("Failing");
   expect(buttonNamed(detail, "Repair")).toBeUndefined();
   buttonNamed(detail, "Start again…").click();
+  expect(page.querySelector("dialog fieldset")?.textContent).not.toContain("saved memories");
   buttonNamed(page.querySelector("dialog")!, "Start import").click();
   await vi.waitFor(() => expect(calls.at(-1)![1]!.sessionKey).toBe("s-mem-stopped"));
 });

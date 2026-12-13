@@ -11,7 +11,7 @@ export type ScribeId =
 export type ScribeMode = "once" | "ongoing";
 export type ConversationScope = "active" | "all";
 export type ConversationSince = "30d" | "90d" | "all" | "today";
-export type MemorySource = "memory-md" | "daily-notes" | "dreams";
+export type MemorySource = "memory-md" | "lancedb" | "daily-notes" | "dreams";
 export type GranolaMeetings = "mine" | "all";
 export type GranolaSince = "7d" | "30d" | "today";
 export type NotionCoverage = "edited" | "created";
@@ -185,7 +185,7 @@ export function defaultOptions<Id extends ScribeId>(id: Id): ScribeOptions[Id] {
     conversations: { scope: "active", since: "30d", schedule: CONVERSATIONS_SCHEDULE },
     granola: { meetings: "mine", since: "7d", schedule: GRANOLA_SCHEDULE },
     mail: { since: "7d", sent: true, schedule: MAIL_SCHEDULE },
-    memory: { sources: ["memory-md", "daily-notes"] },
+    memory: { sources: ["memory-md", "lancedb", "daily-notes"] },
     notion: { coverage: "edited", since: "7d", schedule: NOTION_SCHEDULE },
     slack: { since: "7d", userToken: false, dms: false, schedule: SLACK_SCHEDULE },
   };
@@ -262,6 +262,7 @@ const SLACK_DM_WORDS = {
 } as const;
 const MEMORY_WORDS: Record<MemorySource, string> = {
   "memory-md": "MEMORY.md",
+  lancedb: "saved LanceDB memories for this agent",
   "daily-notes": "daily notes (memory/YYYY-MM-DD.md) and reset notes (memory/YYYY-MM-DD-slug.md)",
   dreams: "the Dreaming diary (DREAMS.md)",
 };
@@ -277,6 +278,19 @@ export const scheduleWords = (expr: string): string | undefined => SCHEDULE_WORD
 
 const listWords = (items: string[]) =>
   items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : (items[0] ?? "none");
+
+function memorySettings(sources: readonly MemorySource[]) {
+  return `Memory sources: ${listWords(sources.map((source) => MEMORY_WORDS[source]))}.`;
+}
+
+export function previousMemorySources(message: string) {
+  const line = message.split("\n").find((s) => s.startsWith("- Memory sources: "));
+  const sources = choicesOf(MEMORY_WORDS).filter((source) => line?.includes(MEMORY_WORDS[source]));
+  if (sources.includes("lancedb") && !sources.includes("memory-md")) {
+    return [];
+  }
+  return line === "- " + memorySettings(sources) ? sources : [];
+}
 
 const CONSOLIDATION_AMOUNTS: Record<ReviewSchedule, { timelines: number; pages: number }> = {
   [REVIEW_WEEKLY_SCHEDULE]: { timelines: 15, pages: 6 },
@@ -306,7 +320,7 @@ function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = t
     ];
   }
   if ("sources" in options) {
-    return [`Memory sources: ${listWords(options.sources.map((source) => MEMORY_WORDS[source]))}.`];
+    return [memorySettings(options.sources)];
   }
   if ("sent" in options) {
     return [

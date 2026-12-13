@@ -165,7 +165,7 @@ export default {
       },
       memory: {
         blurb:
-          "Brings what Memory already knows (MEMORY.md, daily notes and Dreaming promotions) into Knowledge, once. Memory itself is left as it is.",
+          "Copies what you select into private Knowledge once. Leaves the originals unchanged.",
         cadence: "One time",
         start: "Import…",
         dialogTitle: "Import from Memory",
@@ -286,9 +286,12 @@ export default {
         "Every day at 3:45 AM, after maintenance links what it can. Each run uses one agent reply to review every unlinked claim, so it uses more tokens.",
     },
     memory: {
-      notFound: "Not found in {agent}’s workspace.",
+      notFound: "MEMORY.md was not found in {agent}’s workspace.",
       size: "{size} KB in {agent}’s workspace.",
       hint: "Long-term memory in the workspace.",
+      combined: "MEMORY.md and saved memories",
+      saved:
+        "Copies this agent’s saved LanceDB memories into private Knowledge even if MEMORY.md is missing.",
       what: "What to bring in",
       daily: "Daily notes",
       datedHint: "Dated notes in memory/, including notes saved by /new or /reset.",

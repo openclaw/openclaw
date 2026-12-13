@@ -102,6 +102,16 @@ checks.
   Your original Memory files stay intact.
   The import checks private write access before reading the workspace. It saves facts cited
   from a selected file before marking that file complete.
+
+  **MEMORY.md and saved memories** includes this agent’s eligible memories from
+  [Memory (LanceDB)](/plugins/memory-lancedb) when available. The import copies
+  the original text into private Knowledge without sending it to the Scribe.
+  Long memories can span several cited passages or numbered original files.
+  The saved time identifies the source. It does not date the event.
+  **Start again** keeps the previous selection. Older file-only imports stay file-only.
+  If the previous selection is unavailable, choose the sources again. Knowledge resumes
+  pending writes and skips published rows. If a table has no agent assignments,
+  run `openclaw doctor --fix` and restart OpenClaw before retrying.
 - **Learn from Notion** reads Notion pages, read-only, through the
   [Notion plugin](#the-notion-plugin) and saves the decisions, commitments, and
   project state in them, updating the people, companies, and projects involved.
