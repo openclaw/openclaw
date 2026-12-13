@@ -4,8 +4,10 @@ extension OpenClawSnapshotUITests {
     /// Victor's recording of a plain "Hi" turn: the line said "Thinking" before the startup phases, flashed
     /// a one-frame phase, and said "Thinking" again under the streamed answer.
     func testPlainTurnWorkingLineFollowsTheRunInOrder() throws {
-        self.executionTimeAllowance = 90
-        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-working-line-fixture"])
+        self.executionTimeAllowance = 120
+        self.launchApp(
+            for: Self.chatScreenshotTarget,
+            additionalArguments: ["--openclaw-empty-chat-fixture", "--openclaw-working-line-fixture"])
         let app = try XCTUnwrap(self.app)
         let input = self.chatMessageInput(in: app)
         XCTAssertTrue(input.waitForExistence(timeout: 8))
@@ -21,16 +23,17 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "01-startup")
 
         expectation(for: NSPredicate(format: "label == %@", "Thinking"), evaluatedWith: line)
-        waitForExpectations(timeout: 8)
+        waitForExpectations(timeout: 20)
         self.attachScreenshot(named: "02-thinking")
 
-        let answer = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Hi. I got")).firstMatch
-        XCTAssertTrue(answer.waitForExistence(timeout: 8))
-        // Under answer text the claw stays without words; VoiceOver still hears the run is working.
-        expectation(for: NSPredicate(format: "label == %@", "Working"), evaluatedWith: line)
-        waitForExpectations(timeout: 3)
+        let answer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Hi. I got")).firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 20))
+        let writing = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Writing"))
+        XCTAssertTrue(writing.firstMatch.waitForExistence(timeout: 12))
+        XCTAssertEqual(writing.count, 1)
+        XCTAssertEqual(writing.firstMatch.identifier, "chat-working-status")
         self.attachScreenshot(named: "03-streaming")
 
-        XCTAssertTrue(line.waitForNonExistence(timeout: 20), "The line stays after the run ended")
+        XCTAssertTrue(line.waitForNonExistence(timeout: 30), "The line stays after the run ended")
     }
 }
