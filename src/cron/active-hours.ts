@@ -54,7 +54,7 @@ export function canCronScheduleReachActiveHours(
   runAtMs: number,
   staggerOffsetMs: number,
   userTimezone?: string,
-): boolean {
+): boolean | "unknown" {
   if (active.start === active.end) {
     return false;
   }
@@ -71,7 +71,7 @@ export function canCronScheduleReachActiveHours(
       !sameTimeZone(activeHoursTimezone(active, userTimezone), "UTC") ||
       schedule.anchorMs === undefined
     ) {
-      return true;
+      return isCronWithinActiveHours(active, runAtMs, userTimezone) || "unknown";
     }
     let periodMs = 86_400_000;
     let intervalMs = Math.floor(schedule.everyMs);
@@ -92,7 +92,7 @@ export function canCronScheduleReachActiveHours(
     !sameTimeZone(timezone, activeHoursTimezone(active, userTimezone)) ||
     (staggerOffsetMs > 0 && !sameTimeZone(timezone, "UTC"))
   ) {
-    return true;
+    return "unknown";
   }
   let pattern: CronPattern;
   try {

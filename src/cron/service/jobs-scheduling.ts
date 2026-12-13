@@ -398,7 +398,7 @@ export function resolveFirstTriggerCheckAtMs(
 export function computeJobNextRunAtMs(
   job: CronJob,
   nowMs: number,
-  opts?: { preserveEveryAnchor?: boolean },
+  opts?: { preserveEveryAnchor?: boolean; afterRunning?: boolean },
 ): number | undefined {
   if (!isJobEnabled(job)) {
     return undefined;
@@ -420,7 +420,11 @@ export function computeJobNextRunAtMs(
       schedule: job.schedule,
       fallbackAnchorMs,
     });
-    const lastRunAtMs = opts?.preserveEveryAnchor ? undefined : lastRunAtMsForSchedule(job);
+    const lastRunAtMs = opts?.preserveEveryAnchor
+      ? undefined
+      : opts?.afterRunning && job.state.runningAtMs !== undefined
+        ? job.state.runningAtMs
+        : lastRunAtMsForSchedule(job);
     if (isFiniteTimestamp(lastRunAtMs) && lastRunAtMs >= anchorMs) {
       const nextFromLastRun = Math.floor(lastRunAtMs) + everyMs;
       if (!isFiniteTimestamp(nextFromLastRun)) {

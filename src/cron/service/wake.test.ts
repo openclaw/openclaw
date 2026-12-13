@@ -231,6 +231,51 @@ describe("wake (cron timer)", () => {
     },
   );
 
+  it("ranks a running interval from its actual start, not its old anchor", async () => {
+    const hour = 3_600_000;
+    const interval = receiverJob({
+      id: "interval",
+      schedule: { kind: "every", everyMs: 24 * hour, anchorMs: 8 * hour },
+      activeHours: restrictedHours,
+      pacing: { max: "36h" },
+      state: { nextRunAtMs: 15 * hour, pacedNextRunAtMs: 15 * hour, runningAtMs: 15 * hour },
+    });
+    const earlier = receiverJob({
+      id: "earlier",
+      schedule: { kind: "at", at: new Date(34 * hour).toISOString() },
+      state: { nextRunAtMs: 34 * hour },
+    });
+    const { state, deferSessionEvent } = createState([interval, earlier]);
+    state.deps.nowMs = () => 15 * hour + 60_000;
+    await wake(state, { mode: "next-heartbeat", hookAction: "wake", text: "Import finished" });
+    expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe(earlier.id);
+  });
+
+  it("does not rely on an unconfirmed staggered check outside UTC", async () => {
+    const timezone = "America/New_York";
+    const runningAtMs = Date.parse("2030-01-02T14:15:00Z");
+    const job = receiverJob({
+      id: "paced",
+      schedule: { kind: "cron", expr: "0 8 * * *", tz: timezone, staggerMs: 300_000 },
+      activeHours: { start: "09:00", end: "10:00", timezone },
+      pacing: { max: "26h" },
+      state: { nextRunAtMs: runningAtMs, pacedNextRunAtMs: runningAtMs, runningAtMs },
+    });
+    const { state, deferSessionEvent } = createState([job]);
+    state.deps.nowMs = () => runningAtMs + 60_000;
+    const opts = { mode: "next-heartbeat", hookAction: "wake", text: "Import finished" } as const;
+    expect(await wake(state, opts)).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/try again/i),
+    });
+    expect(deferSessionEvent).not.toHaveBeenCalled();
+    state.store!.jobs.push(
+      receiverJob({ id: "fallback", state: { nextRunAtMs: runningAtMs + 120_000 } }),
+    );
+    await wake(state, opts);
+    expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe("fallback");
+  });
+
   it.each([false, true])(
     "only promotes an in-window reminder (one-shot waiting: %s)",
     async (waiting) => {

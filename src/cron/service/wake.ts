@@ -65,14 +65,16 @@ export function resolveDeferredReceiver(
     (job.schedule.kind === "at"
       ? resolveForcePreservedOneShotAtMs(job) !== undefined
       : isCronRunPreservingCadence(state, job.state.runningReceiptId));
-  const preserveEveryAnchor = shouldPreserveEveryAnchor(job);
   if (preservesOccurrence && runningAtMs !== undefined) {
     runAt = Math.max(next, runningAtMs + 1);
   } else if (next <= nowMs && (typeof runningAtMs === "number" || isCronJobActive(job.id))) {
     const future =
       job.schedule.kind === "at"
         ? resolveForcePreservedOneShotAtMs(job)
-        : computeJobNextRunAtMs(job, nowMs, { preserveEveryAnchor });
+        : computeJobNextRunAtMs(job, nowMs, {
+            preserveEveryAnchor: shouldPreserveEveryAnchor(job),
+            afterRunning: job.state.runningScheduleChangeId === undefined,
+          });
     if (!hasScheduledNextRunAtMs(future) || future <= nowMs) {
       return undefined;
     }
@@ -96,32 +98,29 @@ export function resolveDeferredReceiver(
           }),
         }
       : job.schedule;
-  const canReach = (atMs: number) =>
-    canCronScheduleReachActiveHours(
-      schedule,
-      activeHours,
-      atMs,
-      schedule.kind === "cron"
-        ? resolveStableCronOffsetMs(job.id, resolveCronStaggerMs(schedule))
-        : 0,
-      userTimezone,
-    );
-  if (canReach(Math.max(nowMs, runAt))) {
+  const reachable = canCronScheduleReachActiveHours(
+    schedule,
+    activeHours,
+    Math.max(nowMs, runAt),
+    schedule.kind === "cron"
+      ? resolveStableCronOffsetMs(job.id, resolveCronStaggerMs(schedule))
+      : 0,
+    userTimezone,
+  );
+  if (reachable === true) {
     return occurrence;
   }
   if (
-    preservesOccurrence ||
-    job.state.runningScheduleChangeId !== undefined ||
-    runningAtMs === undefined
+    !preservesOccurrence &&
+    job.state.runningScheduleChangeId === undefined &&
+    runningAtMs !== undefined &&
+    isRecurringTimeSchedule(schedule) &&
+    job.pacing &&
+    activeHours.start !== activeHours.end
   ) {
-    return undefined;
+    return { ...occurrence, awaitingNextCheck: true };
   }
-  if (schedule.kind === "every" && !preserveEveryAnchor && canReach(runningAtMs)) {
-    return occurrence;
-  }
-  return isRecurringTimeSchedule(schedule) && job.pacing && activeHours.start !== activeHours.end
-    ? { ...occurrence, awaitingNextCheck: true }
-    : undefined;
+  return reachable === "unknown" ? occurrence : undefined;
 }
 
 export async function enqueueCronNotification(
