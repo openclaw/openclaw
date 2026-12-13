@@ -451,6 +451,42 @@ describe("structured_output", () => {
     consume(`${runId}-encoded-required-union`);
   });
 
+  it("keeps array item union errors scoped to their own index after decoding", async () => {
+    const { submit } = makeTool({
+      schema: {
+        type: "array",
+        items: { anyOf: [{ type: "number" }, summaryObjectSchema()] },
+      },
+    });
+    const overlong = { summary: "longer than ten characters" };
+    const encoded = JSON.stringify(["retry", overlong, overlong, overlong]);
+    await expect(submit(encoded)).rejects.toThrow("must match a schema in anyOf");
+    const retry = await submit(encoded);
+    expectRejected(retry);
+    const schemaError = (retry.details as { schemaError: string }).schemaError;
+    expect(schemaError).toContain("must match a schema in anyOf");
+    expect(schemaError).toContain("summary: must not have more than 10 characters");
+  });
+
+  it("keeps forbidden property errors visible within the error limit after decoding", async () => {
+    const { submit } = makeTool({
+      schema: {
+        type: "object",
+        properties: {
+          extra: false,
+          a: { type: "number" },
+          b: { type: "number" },
+          c: { type: "number" },
+        },
+      },
+    });
+    const encoded = JSON.stringify({ extra: 1, a: "x", b: "x", c: "x" });
+    await expect(submit(encoded)).rejects.toThrow("extra:");
+    const retry = await submit(encoded);
+    expectRejected(retry);
+    expect((retry.details as { schemaError: string }).schemaError).toContain("extra:");
+  });
+
   it("demotes allOf-wrapped union alternatives before the field limit", async () => {
     const { submit } = makeTool({
       schema: {

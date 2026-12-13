@@ -142,10 +142,9 @@ function isRejectedUnionAlternative(
     return true;
   }
   return (
-    raw.keyword === "boolean" ||
-    ((raw.keyword === "const" || raw.keyword === "enum") &&
-      typeof raw.schemaPath === "string" &&
-      UNION_ALTERNATIVE_PATH.test(raw.schemaPath))
+    (raw.keyword === "boolean" || raw.keyword === "const" || raw.keyword === "enum") &&
+    typeof raw.schemaPath === "string" &&
+    UNION_ALTERNATIVE_PATH.test(raw.schemaPath)
   );
 }
 
@@ -201,12 +200,18 @@ function prioritizeValidationErrors(
       continue;
     }
     const alternativePrefix = `${raw.schemaPath}/${raw.keyword}/`;
+    const aggregateInstancePath = raw.instancePath ?? "";
     const hasMatchedAlternative = errorEntries.some((candidate) => {
       const candidateRaw = candidate.rawError;
-      return (
-        candidateRaw?.schemaPath?.startsWith(alternativePrefix) === true &&
-        !isRejectedUnionAlternative(candidateRaw, rejectedBranchPaths)
-      );
+      if (candidateRaw?.schemaPath?.startsWith(alternativePrefix) !== true) {
+        return false;
+      }
+      const candidateInstancePath = candidateRaw.instancePath ?? "";
+      const sharesInstance =
+        aggregateInstancePath === "" ||
+        candidateInstancePath === aggregateInstancePath ||
+        candidateInstancePath.startsWith(`${aggregateInstancePath}/`);
+      return sharesInstance && !isRejectedUnionAlternative(candidateRaw, rejectedBranchPaths);
     });
     if (hasMatchedAlternative) {
       resolvedUnionAggregates.add(aggregateKey);
