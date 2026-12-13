@@ -1976,12 +1976,18 @@ describe("uninstallLegacySystemdUnits", () => {
     "ExecStart=/opt/chat-bridge/bin/bridge gateway --config /home/test/.clawdbot/bridge.json",
     "ExecStart=/usr/bin/clawdbot gateway\nExecStart=\nExecStart=/usr/bin/sleep infinity",
     "ExecStart=/bin/sh -c 'openclaw gateway run & exec /usr/local/bin/bridge'",
+    "ExecStart=/usr/bin/clawdbot gateway status",
   ])("preserves an unowned definition and orphan backup: %s", async (command) => {
     const env = { HOME: tempDirs.make("openclaw-unowned-command-") };
     const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
     const definition = `[Service]\n${command}\n`;
     await writeUnit(unitPath, definition);
     await writeUnit(`${unitPath}.bak`, definition);
+    vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+      programArguments: ["/usr/bin/sleep", "infinity"],
+      sourcePath: unitPath,
+    });
+    execFileMock.mockResolvedValue(nativeExit());
 
     await expect(
       uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
@@ -1992,7 +1998,27 @@ describe("uninstallLegacySystemdUnits", () => {
     ).resolves.toEqual([]);
 
     await expectFiles({ [`${unitPath}.bak`]: definition });
-    expect(execFileMock).not.toHaveBeenCalled();
+    expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
+  });
+
+  it("refuses cleanup when a foreign disk definition still has a loaded Gateway", async () => {
+    const env = { HOME: tempDirs.make("openclaw-replaced-legacy-") };
+    const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+    const definition = "[Service]\nExecStart=/usr/bin/sleep infinity\n";
+    await writeUnit(unitPath, definition);
+    vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+      programArguments: ["/usr/bin/clawdbot", "gateway"],
+      sourcePath: unitPath,
+      reloadPending: true,
+    });
+    execFileMock.mockResolvedValue(nativeExit());
+
+    await expect(
+      uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+    ).rejects.toThrow("retry uninstall before deleting Gateway data");
+
+    await expectFiles({ [unitPath]: definition });
+    expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
   });
 
   it.each(["fragment", "launcher", "reload", "foreign", "owned"])(
@@ -2040,6 +2066,10 @@ describe("uninstallLegacySystemdUnits", () => {
         await writeUnit(unitPath, definition);
       }
       await writeUnit(`${unitPath}.bak`, backup);
+      vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+        programArguments: ["/usr/bin/sleep", "infinity"],
+        sourcePath: unitPath,
+      });
       execFileMock.mockResolvedValue(nativeExit("enabled"));
 
       await expect(
@@ -2047,7 +2077,7 @@ describe("uninstallLegacySystemdUnits", () => {
       ).resolves.toEqual([]);
 
       await expectFiles({ [unitPath]: present ? definition : null, [`${unitPath}.bak`]: backup });
-      expect(execFileMock).not.toHaveBeenCalled();
+      expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
     },
   );
 
@@ -2080,26 +2110,33 @@ describe("uninstallLegacySystemdUnits", () => {
     expect(execFileMock).not.toHaveBeenCalled();
   });
 
-  it.each(["loaded", "unavailable"])(
+  it.each(["loaded", "unavailable", "pending-job", "pid", "inspection-failed"])(
     "preserves an owned backup when the manager is %s",
     async (manager) => {
       const env = { HOME: tempDirs.make("openclaw-loaded-foreign-") };
       const backupPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service.bak");
       const backup = legacyGatewayUnit("2026.6.35");
       await writeUnit(backupPath, backup);
-      execFileMock.mockImplementation(async (_command, args) =>
-        manager === "unavailable"
-          ? failure("spawn systemctl ENOENT", { errorCode: "ENOENT" })
-          : nativeExit(
-              args.includes("--property=LoadState,ActiveState,MainPID,Job")
-                ? "LoadState=loaded\nActiveState=active\nMainPID=123\nJob=\n"
-                : "",
-            ),
-      );
+      execFileMock.mockImplementation(async (_command, args) => {
+        if (manager === "unavailable") {
+          return failure("spawn systemctl ENOENT", { errorCode: "ENOENT" });
+        }
+        if (!args.includes("--property=LoadState,ActiveState,MainPID,Job")) {
+          return nativeExit();
+        }
+        if (manager === "inspection-failed") {
+          return failure("Failed to connect to bus");
+        }
+        return nativeExit(
+          manager === "loaded"
+            ? "LoadState=loaded\nActiveState=active\nMainPID=123\nJob=\n"
+            : `LoadState=not-found\nActiveState=inactive\nMainPID=${manager === "pid" ? "123" : "0"}\nJob=${manager === "pending-job" ? "7" : ""}\n`,
+        );
+      });
 
       await expect(
         uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
-      ).resolves.toEqual([]);
+      ).rejects.toThrow("retry uninstall before deleting Gateway data");
       await expectFiles({ [backupPath]: backup });
       expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
     },

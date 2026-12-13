@@ -161,8 +161,8 @@ type LegacySystemdUnit = {
 
 async function findLegacySystemdUnits(
   env: GatewayServiceEnv,
-): Promise<Array<LegacySystemdUnit & { backupOnly: boolean }>> {
-  const results: Array<LegacySystemdUnit & { backupOnly: boolean }> = [];
+): Promise<Array<LegacySystemdUnit & { backupOnly: boolean; owned: boolean }>> {
+  const results: Array<LegacySystemdUnit & { backupOnly: boolean; owned: boolean }> = [];
   for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
     const unitPath = resolveSystemdUnitPathForName(env, name);
     const contents = await fs.readFile(unitPath, "utf8").catch(ignoreMissingPath);
@@ -170,8 +170,13 @@ async function findLegacySystemdUnits(
     const definition = backupOnly
       ? await fs.readFile(`${unitPath}.bak`, "utf8").catch(ignoreMissingPath)
       : contents;
-    if (definition !== undefined && detectSystemdGatewayServiceMarker(definition)) {
-      results.push({ name, unitPath, backupOnly });
+    if (definition !== undefined) {
+      results.push({
+        name,
+        unitPath,
+        backupOnly,
+        owned: Boolean(detectSystemdGatewayServiceMarker(definition)),
+      });
     }
   }
   return results;
@@ -193,18 +198,13 @@ export async function uninstallLegacySystemdUnits({
   }
 
   if (!(await isSystemctlAvailable(env))) {
-    const installed = units.find((unit) => !unit.backupOnly);
-    if (installed) {
-      throw legacySystemdOwnershipError(`${installed.name}.service`);
-    }
-    stdout.write("systemctl unavailable; legacy Gateway ownership could not be verified\n");
-    return [];
+    throw legacySystemdOwnershipError(`${units[0]!.name}.service`);
   }
   const removedUnits: LegacySystemdUnit[] = [];
   let removedAny = false;
   for (const unit of units) {
     const unitName = `${unit.name}.service`;
-    if (unit.backupOnly) {
+    if (unit.backupOnly && unit.owned) {
       const loaded = await execSystemctlUser(
         env,
         ["show", "--property=LoadState,ActiveState,MainPID,Job", unitName],
@@ -218,7 +218,7 @@ export async function uninstallLegacySystemdUnits({
         state.mainpid !== "0" ||
         (state.job !== "" && state.job !== "0")
       ) {
-        continue;
+        throw legacySystemdOwnershipError(unitName);
       }
       await fs.unlink(`${unit.unitPath}.bak`).catch(ignoreMissingPath);
       stdout.write(
@@ -233,13 +233,22 @@ export async function uninstallLegacySystemdUnits({
         systemdReadTarget: { scope: "user", unitName, unitPath: unit.unitPath },
       },
     );
+    const effectiveOwned =
+      command &&
+      (hasGatewayServiceMarker(command.environment) ||
+        Boolean(detectGatewayCommandMarker(command.programArguments)));
+    if (!unit.owned) {
+      if (effectiveOwned || command?.reloadPending) {
+        throw legacySystemdOwnershipError(unitName);
+      }
+      continue;
+    }
     if (
       !command ||
+      !effectiveOwned ||
       command.sourcePath !== unit.unitPath ||
       command.reloadPending ||
-      hasGatewayServiceLauncherOverride(command) ||
-      (!hasGatewayServiceMarker(command.environment) &&
-        !detectGatewayCommandMarker(command.programArguments))
+      hasGatewayServiceLauncherOverride(command)
     ) {
       throw legacySystemdOwnershipError(unitName);
     }

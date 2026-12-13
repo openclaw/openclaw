@@ -176,14 +176,23 @@ export function detectGatewayCommandMarker(programArguments: string[]): Marker |
   if (!args || !hasGatewaySubcommandArg(args)) {
     return null;
   }
-  if (classifyOpenClawArgv(args, { command: "gateway" }).kind === "openclaw") {
-    return "openclaw";
-  }
   const { position } = resolveRuntimeScriptPosition(args);
   if (typeof position !== "number" && position.kind !== "not-runtime") {
     return null;
   }
-  const entry = normalizeLowercaseStringOrEmpty(args[typeof position === "number" ? position : 0]);
+  const entryIndex = typeof position === "number" ? position : 0;
+  const subcommand = getCommandPositionalsWithRootOptions(["node", ...args.slice(entryIndex)], {
+    commandPath: ["gateway"],
+    maxPositionals: 1,
+    mode: "command-path",
+  })?.[0];
+  if (subcommand !== undefined && subcommand !== "run") {
+    return null;
+  }
+  if (classifyOpenClawArgv(args, { command: "gateway" }).kind === "openclaw") {
+    return "openclaw";
+  }
+  const entry = normalizeLowercaseStringOrEmpty(args[entryIndex]);
   const direct = /(?:^|\/)(openclaw|clawdbot)(?:\.mjs)?$/.exec(entry);
   const packaged =
     /(?:^|\/)(openclaw|clawdbot)\/(?:dist\/(?:entry|index)\.m?js|src\/(?:entry|index)\.ts|scripts\/run-node\.mjs)$/.exec(
