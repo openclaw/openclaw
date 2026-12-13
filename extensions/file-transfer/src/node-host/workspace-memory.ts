@@ -20,7 +20,6 @@ import { readWorkspaceMemoryRequest } from "../shared/workspace-memory-request.j
 import { readWorkspaceSkillsRequest } from "../shared/workspace-skills-request.js";
 import { prepareSkillSource, retireSkillSource } from "./workspace-skill-source.js";
 
-/** Run the same packaged file worker used by SSH adapters; never run arbitrary argv. */
 export async function handleWorkspaceCommand(
   api: OpenClawPluginApi,
   kind: "memory" | "skills",
@@ -45,7 +44,6 @@ export async function handleWorkspaceCommand(
   if (!configured) {
     throw new Error("Workspace does not belong to this node");
   }
-  // Keep the existing file-node no-alias policy; native Memory still owns file IO.
   for (const access of request.paths) {
     if ((await canonicalPathFromExistingAncestor(access.path)) !== access.path) {
       throw new Error("Node workspace paths must use their resolved location");
@@ -139,8 +137,6 @@ export async function handleWorkspaceCommand(
         return;
       }
       if (allowRollback) {
-        // EOF refuses pending publication checkpoints. The native installer
-        // must restore its displaced target before we terminate the worker.
         child.stdin.end();
         stopTimer ??= setTimeout(() => child.kill("SIGKILL"), 30_000);
         stopTimer.unref();
@@ -213,7 +209,6 @@ export async function handleWorkspaceCommand(
             assertFileAccess(cardPath, await fs.realpath(cardPath));
           }
         }
-        // Reject the whole result before any metadata or derived status crosses the boundary.
         io.signal.throwIfAborted();
         await io.frames.send(bytes);
       }
@@ -222,8 +217,6 @@ export async function handleWorkspaceCommand(
       io.signal.removeEventListener("abort", stop);
       childInput = undefined;
       stop();
-      // Also drain when frame delivery fails: closing stdout can interrupt
-      // the installer's failure response before rollback has settled.
       child.stdout.resume();
       await exited.catch(() => {});
       clearTimeout(stopTimer);

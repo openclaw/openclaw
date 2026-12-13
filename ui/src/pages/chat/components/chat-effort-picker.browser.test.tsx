@@ -127,7 +127,6 @@ async function fixture(
       details.addEventListener("toggle", () => resolve(), { once: true });
     });
     details.open = true;
-    // The details toggle commits its native top-layer surface.
     await opened;
   }
   expect(host.querySelector("[data-anchored-overlay]")!.matches(":popover-open")).toBe(open);
@@ -174,10 +173,8 @@ describe("effort selection", () => {
     await userEvent.keyboard("{Escape}");
     await expect.poll(() => details.open).toBe(false);
     await userEvent.keyboard("{Enter}");
-    // A visible slider proves the reopen and waits out the lazy panel chunk before Tab.
     const range = () => host!.querySelector<HTMLInputElement>("input[type=range]");
     await expect.poll(() => range()?.checkVisibility()).toBe(true);
-    // macOS WebKit uses Option-Tab to traverse controls inside the open picker.
     await userEvent.keyboard(
       navigator.platform.includes("Mac") &&
         navigator.userAgent.includes("AppleWebKit") &&
@@ -426,7 +423,6 @@ it("plays Ultra feedback only when entering Ultra, including an uncommitted drag
   await emulateOverlayMedia({ reducedMotion: "reduce" });
   onTestFinished(() => emulateOverlayMedia({ reducedMotion: "no-preference" }));
   await expect.poll(() => matchMedia("(prefers-reduced-motion: reduce)").matches).toBe(true);
-  // WebKit delivers changes to existing MediaQueryLists after the emulation response.
   await expect
     .poll(() => host!.querySelector(".chat-controls__effort-value")!.getAnimations().length)
     .toBe(0);

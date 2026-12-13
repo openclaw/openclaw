@@ -76,7 +76,6 @@ export function createSessionsPage(
     publish();
   }
 
-  // Query and mutation decisions read these facts synchronously; the projection only observes.
   const observation = observeState<SessionsPageState>({
     sortColumn: "updated",
     sortDir: "desc",
@@ -113,8 +112,6 @@ export function createSessionsPage(
   });
   let deepLinkSessionKey: string | null = null;
 
-  // Async completions belong to one context/capability/connection/scope epoch. Bump
-  // before releasing locks so stale finally blocks cannot clear newer work.
   let pageEpoch = 0;
   let pluginActionLifetime = new AbortController();
   let commandRetirement = Promise.withResolvers<void>();
@@ -165,7 +162,6 @@ export function createSessionsPage(
     selectedDeleteDisabledReason,
   } = mutations;
   const observeAgentScope = watchAgentScope(() => {
-    // Keep same-connection list serialization.
     retirePageOperations();
     transcriptSearch.reset();
     if (!deepLinkSessionKey) {
@@ -191,7 +187,6 @@ export function createSessionsPage(
         state.result = null;
         state.error = null;
         state.selectedSessions = new Map();
-        // A replacement client retires reads and selections, not the reader's place.
         if (presentationChanged) {
           transcriptSearch.reset("");
           deepLinkSessionKey = null;
@@ -345,7 +340,6 @@ export function createSessionsPage(
     const current = listBinding;
     const transcriptKey = JSON.stringify(sessionListOptions(application, ""));
     if (current?.sessions !== sessions || current.key !== key) {
-      // An event refresh can already own the old query's request.
       if (current?.sessions === sessions && sessions.listSnapshot(current.query).loading) {
         void loadSessionList(current);
       }
@@ -354,7 +348,6 @@ export function createSessionsPage(
       if (current?.sessions !== sessions || current.transcriptKey !== transcriptKey) {
         transcriptSearch.reset();
       }
-      // Retired rows cannot be selected under replacement text, even during debounce.
       state.result = null;
       state.error = null;
       state.selectedSessions = new Map();
@@ -375,7 +368,6 @@ export function createSessionsPage(
       applyListSnapshot(binding, snapshot);
     };
     const stopList = sessions.subscribeList(query, apply);
-    // A held archive changes row visibility without publishing a new list result.
     const stopArchiveVisibility = sessions.subscribe(() => apply(sessions.listSnapshot(query)));
     unsubscribeList = () => {
       stopList();
@@ -449,7 +441,6 @@ export function createSessionsPage(
     options: { force?: boolean; offset?: number; append?: boolean } = {},
   ): Promise<void> {
     if (listRequest) {
-      // Only the bound query may queue mutation invalidation in its managed owner.
       if (options.force && unsubscribeList) {
         void binding.sessions.refreshList({ ...binding.query, ...options });
       }
@@ -458,8 +449,6 @@ export function createSessionsPage(
     if (!captureRequestScope()) {
       return Promise.resolve();
     }
-    // Claim before refreshList publishes. Only this connection's completion may
-    // release the slot; the next query is read from page state, never queued here.
     const completion = createDeferredCore();
     const pending = completion.promise.finally(() => {
       if (listRequest !== pending) {
@@ -488,7 +477,6 @@ export function createSessionsPage(
     state.groupFilter = next.groupFilter;
     state.ownerFilter = next.ownerFilter;
     state.selectedSessions = new Map();
-    // Explicit filter edits leave deep-link mode; load the full roster.
     deepLinkSessionKey = null;
     void refreshSessionList();
   }
@@ -501,8 +489,6 @@ export function createSessionsPage(
     clearSearchTimer();
     state.selectedSessions = new Map();
     deepLinkSessionKey = null;
-    // Route navigation changes the managed query; mask the old view's rows
-    // until its current list subscription publishes.
     state.loading = true;
     state.error = null;
     application.navigate(
@@ -543,7 +529,6 @@ export function createSessionsPage(
       transcriptSearchAvailable: application.gateway.snapshot.phase === "connected",
       agentIdentityById: agentIdentityById(),
       personGroupingAvailable,
-      // Keep the stored Person preference while the owner roster is unavailable.
       groupBy:
         personGroupingAvailable || state.groupBy !== "person" ? state.groupBy : ("none" as const),
       categoryCatalog: categoryCatalog.read(),
@@ -605,9 +590,7 @@ export function createSessionsPage(
         state.groupBy = mode;
         try {
           getSafeLocalStorage()?.setItem(GROUP_BY_STORAGE_KEY, mode);
-        } catch {
-          // Storage may be unavailable or full; the in-memory selection still applies.
-        }
+        } catch {}
       },
       onAssignCategory: groups.assign,
       onRequestNewCategory: (sessionKey?: string): void =>
@@ -707,7 +690,6 @@ export function createSessionsPage(
   });
   return {
     actions,
-    // Retire presentation waits without changing an issued mutation's settlement.
     observeCommandCompletion: <T>(completion: Promise<T>): Promise<T | void> =>
       Promise.race([completion, commandRetirement.promise]),
     setRouteData,

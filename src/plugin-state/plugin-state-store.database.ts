@@ -34,8 +34,6 @@ export function wrapPluginStateError(
     return error;
   }
   let publicMessage = message;
-  // Only owner-classified failures get public hints. Cause messages can contain
-  // database paths, SQL, or stored values and must stay out of this message.
   if (fallbackCode === "PLUGIN_STATE_OPEN_FAILED") {
     if (isSqliteSchemaVersionError(error)) {
       publicMessage +=
@@ -83,7 +81,6 @@ export function isMissingPluginStateTableError(error: unknown): boolean {
   );
 }
 
-/** Read plugin state without joining the shared writable database lifecycle. */
 export function withPluginStateDatabaseReadOnly<T>(
   operationName: PluginStateStoreOperation,
   operation: (store: PluginStateDatabase) => T,
@@ -98,8 +95,6 @@ export function withPluginStateDatabaseReadOnly<T>(
         return operation({ db, path });
       } catch (error) {
         if (isMissingPluginStateTableError(error)) {
-          // The lease bootstrap creates exactly schema_meta + state_leases before the first write;
-          // any other table means the missing plugin-state table is damage, not fresh state.
           if (!hasOpenClawStateTablesBeyondStartupCheckpoint(db)) {
             return undefined;
           }
@@ -125,8 +120,6 @@ export function runWriteTransaction<T>(
   write: (store: PluginStateDatabase) => T,
   options: OpenClawStateDatabaseOptions = {},
 ): T {
-  // Only cold acquisition failures are open errors. A held owner's ownership or
-  // transaction failure must remain a write error, with its callback supplying the handle.
   if (!isOpenClawStateDatabaseOpen(resolveOpenClawStateSqlitePath(options.env ?? process.env))) {
     openPluginStateDatabase(operation, options);
   }
@@ -137,7 +130,6 @@ export function runWriteTransaction<T>(
         throw new Error("Plugin state writer has no admitted source");
       }
       const publication = beginPluginStatePublication(() => identity);
-      // Savepoints keep denial until the outer owner installs all committed facts.
       stageSqliteTransactionState(sqlPublicationAnchor(store.db), {
         stage() {},
         commit() {},

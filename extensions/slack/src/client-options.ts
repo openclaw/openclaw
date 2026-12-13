@@ -42,8 +42,6 @@ function normalizeSlackFetchInit(init?: RequestInit): RequestInit | undefined {
   if (init?.body !== "") {
     return init;
   }
-  // Parameterless Slack Web API calls use an explicit empty body. Older Undici HTTP/2
-  // clients can leave that request stream open instead of setting END_STREAM on HEADERS.
   const { body: _body, ...rest } = init;
   return rest;
 }
@@ -56,7 +54,6 @@ function resolveSlackProxyDispatcher(): SlackProxyDispatcher | undefined {
   try {
     return createHttp1EnvHttpProxyAgent(options, undefined, process.env);
   } catch {
-    // Malformed proxy URL; degrade gracefully to direct connections.
     return undefined;
   }
 }
@@ -64,17 +61,6 @@ function resolveSlackProxyDispatcher(): SlackProxyDispatcher | undefined {
 type SlackSocketModeUndici = Pick<typeof import("undici"), "EnvHttpProxyAgent">;
 let slackSocketModeUndici: SlackSocketModeUndici | undefined;
 
-/**
- * Load the undici copy that @slack/socket-mode opens its WebSocket with.
- *
- * Socket Mode 3 calls `new undici.WebSocket(url, { dispatcher })` with its own
- * undici. A dispatcher from another undici copy fails the handshake, so we must
- * identify whether Socket Mode can share the runtime dispatcher. The explicit
- * `undici/index.js` subpath keeps Bun's bare-`undici` placeholder out of the
- * dispatcher (the same reason the runtime loads undici this way); under Bun,
- * Socket Mode's bare import gets Bun's WebSocket, which does not consult a
- * dispatcher at all.
- */
 function loadSlackSocketModeUndici(): SlackSocketModeUndici {
   if (slackSocketModeUndici) {
     return slackSocketModeUndici;
@@ -89,14 +75,6 @@ function loadSlackSocketModeUndici(): SlackSocketModeUndici {
   return slackSocketModeUndici;
 }
 
-/**
- * Build the env-proxy dispatcher for Socket Mode's WebSocket.
- *
- * Reuse the Web API dispatcher when both transports load the same undici copy;
- * its custom proxy routing supports Socket Mode's CONNECT handshake. Otherwise
- * build one from Socket Mode's copy. Without a proxy env, preserve the default
- * direct connection.
- */
 function resolveSlackSocketModeDispatcher(
   webApi: SlackProxyDispatcher | undefined,
 ): SlackSocketModeDispatcher | undefined {
@@ -104,8 +82,6 @@ function resolveSlackSocketModeDispatcher(
   if (!options) {
     return undefined;
   }
-  // Loading the matching runtime is part of the Socket Mode compatibility
-  // contract. Do not silently bypass a configured proxy if packaging breaks it.
   const { EnvHttpProxyAgent } = loadSlackSocketModeUndici();
   if (webApi instanceof EnvHttpProxyAgent) {
     return webApi;
@@ -114,12 +90,10 @@ function resolveSlackSocketModeDispatcher(
   try {
     return new EnvHttpProxyAgent(agentOptions);
   } catch {
-    // Preserve the existing direct-connection fallback for malformed proxy URLs.
     return undefined;
   }
 }
 
-/** Pair each Slack monitor transport with the dispatcher from the undici copy it uses. */
 export function resolveSlackMonitorDispatchers(mode: "socket" | "http" | "relay") {
   const webApi = resolveSlackProxyDispatcher();
   const socketMode = mode === "socket" ? resolveSlackSocketModeDispatcher(webApi) : undefined;
@@ -141,13 +115,11 @@ const DIRECT_SLACK_DISPATCHER_OPTIONS = {
   noProxy: "*",
 };
 
-/** Create a probe-owned dispatcher so timeout cleanup can retire every socket. */
 export function createSlackProbeDispatcher(timeoutMs: number): SlackProxyDispatcher {
   const options = resolveEnvHttpProxyAgentOptions() ?? DIRECT_SLACK_DISPATCHER_OPTIONS;
   try {
     return createHttp1EnvHttpProxyAgent(options, timeoutMs, process.env);
   } catch {
-    // Invalid ambient proxy settings must not prevent a direct health check.
     return createHttp1EnvHttpProxyAgent(DIRECT_SLACK_DISPATCHER_OPTIONS, timeoutMs, {});
   }
 }
@@ -156,8 +128,6 @@ function buildSlackFetch(
   dispatcher?: SlackProxyDispatcher,
 ): NonNullable<WebClientOptions["fetch"]> | undefined {
   if (!dispatcher || isDebugProxyGlobalFetchPatchInstalled()) {
-    // Debug capture patches global fetch after installing its proxy-aware dispatcher.
-    // A package-owned fetch would bypass capture whenever ambient proxy env is present.
     const slackFetch = resolveFetch();
     if (!slackFetch) {
       return undefined;
@@ -177,8 +147,6 @@ function fenceSlackReadFetch(
   slackFetch: NonNullable<WebClientOptions["fetch"]>,
   assertDirectAdapterHandoff?: () => void,
 ): NonNullable<WebClientOptions["fetch"]> {
-  // Read/lookup clients are operation-local. Capture before the SDK queues or
-  // retries, and also honor a caller scope when an unscoped client is reused.
   const assertReadAuthority = captureChannelReadAuthority();
   return async (input, init) => {
     assertReadAuthority?.();
@@ -226,8 +194,6 @@ export function resolveSlackReadClientOptions(
   dispatcher = resolveSlackProxyDispatcher(),
   assertDirectAdapterHandoff?: () => void,
 ): WebClientOptions {
-  // The Slack SDK applies timeout per retry attempt. Keep its established read retry
-  // policy, while ensuring any one stalled request eventually releases the caller.
   const resolved = resolveSlackWebClientOptions(options, dispatcher, assertDirectAdapterHandoff);
   resolved.timeout ??= SLACK_READ_TIMEOUT_MS;
   return resolved;
@@ -240,12 +206,9 @@ export function resolveSlackWriteClientOptions(
 ): WebClientOptions {
   const resolved = resolveSlackClientOptions(options, dispatcher, assertDirectAdapterHandoff);
   resolved.retryConfig ??= SLACK_WRITE_RETRY_OPTIONS;
-  // A caller's nonzero SDK retry policy already owns rate-limit recovery.
   if (resolved.rejectRateLimitedCalls !== true && resolved.retryConfig.retries === 0) {
     const slackFetch = resolved.fetch ?? buildSlackFetch(dispatcher);
     if (slackFetch) {
-      // Replay the SDK's serialized body, not chatStream.append(), which retains
-      // its buffer after rejection. Only an HTTP 429 proves this write was refused.
       resolved.fetch = (input, init) =>
         retryAsync(
           async () => {
@@ -255,14 +218,11 @@ export function resolveSlackWriteClientOptions(
               return response;
             }
             const retryAfter = parseRetryAfterHeaderSeconds(response.headers.get("retry-after"));
-            // Do not wait for peer EOF or a capture tee before retry/abort can proceed.
             // SAFETY: Runtime fetch responses expose an optional standard body stream.
             void (response as { body?: ReadableStream | null }).body
               ?.cancel()
               .catch(() => undefined);
             init?.signal?.throwIfAborted();
-            // The shared abortable timer caps one sleep at this platform limit;
-            // refuse an unrepresentable delay instead of retrying before Slack allows.
             if (retryAfter === undefined || retryAfter * 1000 > 2_147_000_000) {
               return response;
             }
@@ -279,7 +239,6 @@ export function resolveSlackWriteClientOptions(
           },
         );
     }
-    // Preserve the explicit opt-out and avoid SDK sleeps/retries after our budget.
     resolved.rejectRateLimitedCalls = true;
   }
   return resolved;
@@ -291,8 +250,6 @@ export function resolveSlackLookupClientOptions(
   assertDirectAdapterHandoff?: () => void,
 ): WebClientOptions {
   const resolved = resolveSlackClientOptions(options, dispatcher, assertDirectAdapterHandoff);
-  // Slack otherwise sleeps through the full Retry-After window after receiving 429,
-  // outside the Axios request timeout.
   resolved.rejectRateLimitedCalls = true;
   resolved.retryConfig = SLACK_LOOKUP_RETRY_OPTIONS;
   resolved.timeout ??= SLACK_READ_TIMEOUT_MS;

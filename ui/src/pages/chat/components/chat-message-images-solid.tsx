@@ -101,7 +101,6 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       refreshImage();
     }
   };
-  // Resource updates stay in this part; row ResizeObserver owns layout changes.
   const refreshImage = () => {
     if (active && currentImage) {
       void refresh(model);
@@ -112,7 +111,6 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       ? { ...options, onMediaChange: refreshImage }
       : options;
   const onSettled = (event: Event) => {
-    // A removed IMG may finish after denial; it no longer owns displayed pixels.
     const element = previewElement;
     if (!active || event.currentTarget !== element || !element?.isConnected) {
       return;
@@ -181,7 +179,6 @@ export function createMessageImagePresentation(props: MessageImageProps) {
         source?.origin === location.origin &&
         source.searchParams.get("variant") === "thumbnail"
       ) {
-        // A native preview already populated HTTP cache; this read cannot use the network.
         void fetch(source.href, {
           cache: "only-if-cached",
           mode: "same-origin",
@@ -220,8 +217,6 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       pendingPreview = undefined;
       loadedBlob = undefined;
       releaseRetainedImage();
-      // The gallery binds the exact submission/slot. Retain only pixels this
-      // mounted IMG has loaded, never another pane's cached preview.
       retainedImage =
         image.factIndex !== undefined &&
         previous &&
@@ -249,7 +244,6 @@ export function createMessageImagePresentation(props: MessageImageProps) {
     }
     currentImage = image;
     currentOptions = options;
-    // Recording already displayed pixels must not replace the mounted live image.
     if (
       active &&
       row &&
@@ -267,7 +261,6 @@ export function createMessageImagePresentation(props: MessageImageProps) {
         };
       }
       releaseChatMediaResourceOwner(refreshImage);
-      // These bytes were displayed under this snapshot's scope. They authorize no read or action.
       return { previewUrl: thumbnail.url };
     }
     if (!active || (options?.mediaReadAllowed === false && !isInlineImageSource(image.url))) {
@@ -275,7 +268,6 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       releaseChatMediaResourceOwner(refreshImage);
       return {};
     }
-    // Reuse decoded images only within the metadata cache and ticket lifetime.
     if (!admitted) {
       if (managed) {
         admitted = Boolean(
@@ -293,13 +285,10 @@ export function createMessageImagePresentation(props: MessageImageProps) {
         admitted = Boolean(loadedElement);
       }
     }
-    // Admit network work before resolving metadata, artifact tickets, or blobs.
-    // Local bytes and a mounted decoded handoff never wait for the observer.
     if (!admitted && !isInlineImageSource(image.url) && !retainedImage) {
       return {};
     }
     admitted = true;
-    // A pane owns cancellation; this image alone owns its presentation updates.
     const subscriptionOptions = subscribedOptions(options);
     if (subscriptionOptions !== options && !isInlineImageSource(image.url)) {
       pendingPreview = undefined;
@@ -314,8 +303,6 @@ export function createMessageImagePresentation(props: MessageImageProps) {
     const availability = resolveAssistantAttachmentAvailability(source, subscriptionOptions);
     const decodeFailed = retainedImage?.status === "unavailable";
     const failure = availability.status === "unavailable" ? availability : undefined;
-    // Tickets authorize new reads, not already decoded pixels. Only this
-    // mounted image can survive an unconfirmed renewal; denial still clears it.
     const displayUrl =
       availability.status === "available"
         ? buildAssistantAttachmentUrl(
@@ -375,8 +362,6 @@ export function createMessageImagePresentation(props: MessageImageProps) {
         retained?.status === "retaining" &&
         retained.timeout === undefined
       ) {
-        // IMG keeps its current decoded request while the new src loads. One
-        // native load/error boundary replaces the detached decode preloader.
         retained.timeout = setTimeout(() => failImage(), CANONICAL_IMAGE_HANDOFF_TIMEOUT_MS);
       }
       return { previewUrl: displayUrl };
@@ -400,7 +385,6 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       previewWidth,
     );
     loadedBlob = readManagedImageBlob(resource.cacheKey);
-    // Standalone previews settle once without opting into a pane's automatic retries.
     if (!subscriptionOptions?.onMediaChange && resource.pending) {
       observeStandalonePreview(resource.pending);
     }
@@ -423,7 +407,6 @@ export function createMessageImagePresentation(props: MessageImageProps) {
   }
 
   function knownImageSize(image: ImageBlock) {
-    // Gallery slots retain wire identity; saved dimensions describe presentation only.
     const key = image.width && image.height ? undefined : displayKey(image);
     return (key ? display?.()?.read()?.facts?.images?.[key] : undefined) ?? image;
   }
@@ -436,8 +419,6 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       previewElement.decoding = "async";
     }
     const element = previewElement;
-    // Decoded images transfer between rows through the media owner. Bind this
-    // presentation only while it has custody of that foreign DOM node.
     if (previewEvents?.element !== element) {
       previewEvents?.stop();
       const listeners = [listen(element, "load", onSettled), listen(element, "error", onSettled)];
@@ -487,7 +468,6 @@ export function createMessageImagePresentation(props: MessageImageProps) {
     previewElement = undefined;
     loadedElement = undefined;
     releaseChatMediaResourceOwner(refreshImage);
-    // Transcript disposal can run inside a render computation; only invalidation waits.
     queueMicrotask(refreshImage);
   };
 
@@ -519,8 +499,6 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       image,
       managed,
       key: active ? imageKey : undefined,
-      // Keep an admitted remote frame stable through decode and display-fact writes.
-      // Newly learned dimensions size its next admission; local pastes still adopt their pixels.
       previewSize: isInlineImageSource(image.url) ? previewSize : (frameSize ??= previewSize),
       ...view,
       ...placeholder,
@@ -537,7 +515,6 @@ export function createMessageImagePresentation(props: MessageImageProps) {
     }
     previewEvents?.stop();
     previewEvents = undefined;
-    // Do not retain the removed row through the image's parent or listeners.
     previewElement?.remove();
     if (loadedElement && currentImage?.url) {
       retainAssistantImage(
@@ -611,7 +588,6 @@ export function MessageImages(props: MessageImagesProps): JSX.Element {
     const previousSlots = new Map(
       previousImages.map((image, index) => [image.factIndex, slots[index]?.key]),
     );
-    // Publish options with the slot key so retiring images keep their previous policy.
     const imageOptions = withMessageImageGallery(options, images);
     slots = images.map((image, index) => {
       const slot = slots[index];
@@ -635,7 +611,6 @@ export function MessageImages(props: MessageImagesProps): JSX.Element {
         (image.url !== undefined && isCanonicalInboundMediaSource(image.url));
       return {
         image,
-        // Hello changes read authority; identical scoped display bytes keep their native IMG.
         key:
           (sameScope && ((continuing && preservePresentation) || sameDisplay) && previous) ||
           Symbol("image-slot"),
@@ -684,7 +659,6 @@ export function MessageImages(props: MessageImagesProps): JSX.Element {
 
 function MessageImage(props: MessageImageProps): JSX.Element {
   const presented = useContext(ContentPresentation);
-  // Inline bytes have no remote resource custody and can retain decoded pixels while parked.
   return (
     <Show when={presented() || isInlineImageSource(props.image.url)}>
       {(_presented) => {

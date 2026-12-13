@@ -34,7 +34,6 @@ function modelCost(usage) {
 }
 const difference = (a, b) => (a === null || b === null ? null : a - b);
 
-/** A what-if model: job allocation time is not CPU utilization or workflow latency. */
 export function estimateAdaptiveCosts(input) {
   assert(
     input?.version === 1 && ["shadow", "projection"].includes(input.mode),
@@ -70,8 +69,6 @@ export function estimateAdaptiveCosts(input) {
       cost = (seconds) => ((Math.ceil(seconds / quantum) * quantum) / 60) * price;
     }
     const baselineListUsd = cost(baselineSeconds);
-    // Round the two possible executions separately, then weight them. Rounding an
-    // averaged duration can distort the cost of sampled full-run audits.
     const candidateListUsd =
       price === null || price === undefined
         ? null

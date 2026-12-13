@@ -9,7 +9,6 @@ import {
 } from "./session-key.ts";
 import type { SessionGateway } from "./session-types.ts";
 
-/** Created thinking choices remain claimed until their canonical row catches up. */
 export function createSessionThinkingClaims(
   gateway: Pick<SessionGateway, "snapshot">,
   readRequestRevision: () => number,
@@ -72,7 +71,6 @@ export function createSessionThinkingClaims(
     settle(row: GatewaySessionRow, requestRevision: number, agentId?: string) {
       const key = claimKey(row.key, agentId);
       const claim = claims.get(key);
-      // Equal clocks need a read dispatched after the claim, not a held older response.
       const newer =
         claim?.[1] !== undefined
           ? (row.updatedAt ?? -1) > claim[1] ||
@@ -124,7 +122,6 @@ export function createSessionThinkingClaims(
           thinkingLevel !== undefined &&
           (!reconciled.row || reconciled.admittedRow)
         ) {
-          // A rejected snapshot retains the old row; it cannot retire a newer thinking claim.
           claimChanged = claims.delete(key);
         }
       }

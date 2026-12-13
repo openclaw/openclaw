@@ -1,12 +1,3 @@
-/**
- * 200 real isolated completions against a synthetic loopback SSE provider with 500 catalog rows.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/isolated-completion-registry-measure.ts
- *   [--owner /absolute/model-registry.core.ts] [--allocation] [--counts]
- * Run five serial A1/A2/B rounds; timing and GC-inclusive allocation are separate processes.
- * --owner selects the baseline registry implementation before importing the production flow.
- * Accept identical selections/replies, one copied row per completion, lower allocation/CPU;
- * report latency spread and cold preparation separately. No external provider or Team data.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";

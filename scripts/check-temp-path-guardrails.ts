@@ -108,7 +108,6 @@ async function readRuntimeSourceFiles(
           source: await fs.readFile(absolutePath, "utf8"),
         };
       } catch {
-        // File tracked by git but deleted on disk (e.g. pending deletion).
         return pMapSkip;
       }
     },

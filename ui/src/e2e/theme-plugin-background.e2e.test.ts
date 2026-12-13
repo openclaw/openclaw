@@ -13,7 +13,6 @@ const suite = createControlUiE2eSuite({
 const openThemedChat = createThemedChatOpener(suite);
 const id = "ghost-claw-theme/ghost-claw";
 const darkUrl = "/__openclaw__/plugin-theme-art/ghost-claw-theme/ghost-claw/background/dark?v=1";
-// 16 × 10 lossless WebP in a single green.
 const darkImage = Buffer.from("UklGRh4AAABXRUJQVlA4TBEAAAAvD0ACAAfQtXZUp/+BiOh/AAA=", "base64");
 const definition: ThemeDefinition = {
   name: "Ghost Claw",
@@ -67,7 +66,6 @@ suite.define(() => {
       theme: "custom",
     });
     expect(artRequests).toEqual([darkUrl.split("?")[0]]);
-    // Dimmed like a default-strength upload: at least half theme-colored scrim, never opaque.
     const scrim = Number(/(\d+(?:\.\d+)?)%, transparent/u.exec((await paint()).overlay)?.[1]);
     expect(scrim).toBeGreaterThanOrEqual(50);
     expect(scrim).toBeLessThan(100);

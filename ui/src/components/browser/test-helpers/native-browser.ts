@@ -123,7 +123,6 @@ export function setupNativeBrowserPanelTests() {
     clock = createFrameClock();
     hit = null;
     vi.stubGlobal("localStorage", createStorageMock());
-    // Geometry and hit testing below own this no-layout native presentation.
     stubResizeObserver();
     vi.stubGlobal("IntersectionObserver", ResizeObserver);
     vi.stubGlobal("requestAnimationFrame", clock.request);

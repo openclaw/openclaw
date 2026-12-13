@@ -4,7 +4,6 @@ import {
   createBrowserPanelTestTab,
 } from "../browser-panel-controller-test-support.ts";
 
-/** Gateway responses for a rendered remote page; user actions still cross the native host. */
 export function createBrowserPageClient(
   id: string,
   url = "https://example.test/page",

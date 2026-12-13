@@ -17,8 +17,6 @@ export function resolveMacosPrlctlInvocation(
   ) {
     return { command, args };
   }
-  // Select before execution: an SDK failure must never replay a guest command.
-  // The client verifies the installed binary; other versions retain prlctl.
   const timeoutArgs =
     timeoutMs === undefined ? [] : ["--timeout-ms", String(clampTimerTimeoutMs(timeoutMs) ?? 1)];
   return {
@@ -65,8 +63,6 @@ export function runWindowsHostCommand(
   if (!canRetryStartup) {
     return result;
   }
-  // Windows can fail PowerShell DLL initialization after cmd reports ready.
-  // Retry only initialization failure, with fresh stdin and one budget.
   for (
     let attempt = 1;
     attempt < 5 &&
