@@ -13,7 +13,6 @@ type MeasureStep = (
 
 const WHATSAPP_WAITING_FOR_SCAN = "Waiting for a scan. The code refreshes on its own.";
 
-/** Lets the fixture answer the view's pending wait as a phone scan would. */
 async function scanWhatsAppCode(page: Page) {
   await page.waitForFunction(() => Reflect.has(globalThis, "__openclawBenchWhatsAppScan"));
   await page.evaluate(() => {
@@ -107,7 +106,6 @@ export async function exerciseRemainingPlugin(
     await expect(refresh).toHaveAccessibleName("Refresh");
     await expect(input).toHaveAccessibleName("Add by X handle");
     await expect(guestMode).toHaveAccessibleName("Guest mode");
-    // The benchmark also compares older plugin bundles.
     await expect(accountSelect).toHaveAccessibleName(/^(X|Bot) account$/);
     await expect(add).toHaveAccessibleName("Add account");
     const retained = await rows.first().elementHandle();
@@ -264,7 +262,6 @@ export async function exerciseRemainingPlugin(
       capture.observer.disconnect();
       return capture.state;
     });
-    // Baseline reconstruction/focus loss is a measured observation, not a setup failure.
     const rowRetained = await first.evaluate((row, old) => row === old, retained);
     const focusRetained = await first
       .getByRole("button", { name: "Revoke", exact: true })
@@ -470,7 +467,6 @@ export async function exerciseRemainingPlugin(
       force: false,
       timeoutMs: 30_000,
     });
-    // The shown code is watched at once; there is no separate wait action.
     await gateway.waitForRequest("web.login.wait");
     expect((await gateway.getRequests("web.login.wait")).at(-1)?.params).toEqual({
       channel: "whatsapp",
@@ -595,7 +591,6 @@ async function exerciseWhatsAppLocaleProof(
         .first()
         .evaluate((node, old) => node === old, originalValue),
     ).toBe(true);
-    // The waiting line has no translation yet, so every locale keeps the English node.
     expect(
       await detail
         .getByText(WHATSAPP_WAITING_FOR_SCAN, { exact: true })

@@ -251,7 +251,6 @@ export async function publishGitHubWorktree(params: {
   const { login, accountId } = identity.account;
   const email = `${accountId}+${login}@users.noreply.github.com`;
   const signoff = `Signed-off-by: ${login} <${email}>`;
-  const headMessage = await git(["log", "-1", "--format=%B", headCommit]);
   const content = await prepareGitHubPublicationContent({
     row: { ...row, branch: target.branch },
     requesterProfileId: params.requesterProfileId,
@@ -266,23 +265,79 @@ export async function publishGitHubWorktree(params: {
     history: { cwd, base: baseCommit, head: headCommit, run: runPublicationCommand },
     existingPullRequest: target.pullRequestUrl,
   });
-  const headMarker = headMessage.trimEnd().split("\n").at(-1) ?? "";
-  const headCarriesCredit =
-    headMarker.startsWith("OpenClaw-Publication: ") &&
-    (content.trailers.length === 0 ||
-      hasGitHubPublicationMessageFooter(headMessage, content.trailers, headMarker) ||
-      hasGitHubPublicationMessageFooter(headMessage, [...content.trailers, signoff], headMarker));
+  const canReuseHead = async () => {
+    const raw = await git(["cat-file", "commit", headCommit]);
+    const separator = raw.indexOf("\n\n");
+    const headers = raw.slice(0, separator);
+    if (!params.materialized && headers.includes("\ngpgsig -----BEGIN SSH SIGNATURE-----\n")) {
+      if (content.trailers.length === 0) {
+        return true;
+      }
+      const trailers = await git([
+        "-c",
+        "trailer.separators=:",
+        "log",
+        "-1",
+        "--no-show-signature",
+        "--encoding=UTF-8",
+        "--format=%(trailers:key=Co-authored-by,valueonly,separator=%x00)",
+        headCommit,
+      ]);
+      const credit = new Set(trailers.split("\0").map((value) => `Co-authored-by: ${value}`));
+      if (!content.trailers.every((line) => credit.has(line))) {
+        throw new GitHubPublicationKnownFailure(
+          published === headCommit
+            ? "Add the required contributor trailers in a new signed commit on top of the published head, then retry"
+            : "Add the required contributor trailers to the unpublished commit, re-sign it, then retry",
+          { code: "identity_changed" },
+        );
+      }
+      return true;
+    }
+    const matchesMarker = (message: string) => {
+      const marker = message.trimEnd().split("\n").at(-1) ?? "";
+      return (
+        marker.startsWith("OpenClaw-Publication: ") &&
+        (content.trailers.length === 0 ||
+          hasGitHubPublicationMessageFooter(message, content.trailers, marker) ||
+          hasGitHubPublicationMessageFooter(message, [...content.trailers, signoff], marker))
+      );
+    };
+    const message = await git([
+      "log",
+      "-1",
+      "--no-show-signature",
+      "--encoding=UTF-8",
+      "--format=%B",
+      headCommit,
+    ]);
+    return (
+      matchesMarker(message) ||
+      (/^encoding /mu.test(headers) && matchesMarker(raw.slice(separator + 2)))
+    );
+  };
   const commit =
-    treeChanged || !headCarriesCredit
-      ? await git(["commit-tree", "--no-gpg-sign", snapshot.workspaceTree, "-p", headCommit], {
-          input: content.commitMessage,
-          env: {
-            GIT_AUTHOR_NAME: login,
-            GIT_COMMITTER_NAME: login,
-            GIT_AUTHOR_EMAIL: email,
-            GIT_COMMITTER_EMAIL: email,
+    treeChanged || !(await canReuseHead())
+      ? await git(
+          [
+            "-c",
+            "i18n.commitEncoding=UTF-8",
+            "commit-tree",
+            "--no-gpg-sign",
+            snapshot.workspaceTree,
+            "-p",
+            headCommit,
+          ],
+          {
+            input: content.commitMessage,
+            env: {
+              GIT_AUTHOR_NAME: login,
+              GIT_COMMITTER_NAME: login,
+              GIT_AUTHOR_EMAIL: email,
+              GIT_COMMITTER_EMAIL: email,
+            },
           },
-        })
+        )
       : headCommit;
   await params.recordHead?.({
     sourceHeadCommit: snapshot.sourceHeadCommit,
