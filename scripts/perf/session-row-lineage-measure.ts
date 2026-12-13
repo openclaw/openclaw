@@ -1,15 +1,3 @@
-// Run: node --import ./scripts/tsx.mjs scripts/perf/session-row-lineage-measure.ts
-// Save the base record module before editing, then pass --base-file <saved.ts>.
-// Run timing and --allocation separately, alternating base/candidate order.
-// Default: 10,000 rows for --passes 5, --reads 1 per publication, after
-// two warmup passes. Per-sender and global-alias scopes are reported separately.
-// Acceptance: identical retained rows, lower CPU/allocation, no adverse control.
-// --materialize --sessions 700 --reads 20 --passes 30 adds materialization and
-// transcript-fact publication once per 20 reads. --snapshots acquires freshly decoded
-// equivalents. --base-dir overlays saved src/gateway owners without swapping files.
-// --corpus records rows and change decisions for reparent/archive/compaction.
-// This measures in-memory owners only, not Gateway RPCs, database size, or production share.
-// --refresh resolves live inputs in 64-row slices and publishes changing transcript previews.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -306,7 +294,6 @@ try {
           }
           const previous = row;
           const publishedBefore = publications;
-          // Older source overlays report a boolean for child invalidation.
           const related: (boolean | RelatedRows)[] = [];
           row = records.acquireSessionRowEntry({
             ...owner,

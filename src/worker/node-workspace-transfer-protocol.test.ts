@@ -132,7 +132,6 @@ it("never lazily fetches through worker-controlled repository config", async () 
     const tree = await git(worker, ["mktree", "--missing"], `100644 blob ${blob}\tpromised.txt\n`);
     const commit = await git(worker, ["commit-tree", tree, "-p", "HEAD", "-m", "promised"]);
     await git(worker, ["update-ref", "HEAD", commit]);
-    // Prove that this platform can execute the configured helper before testing its removal.
     await git(
       worker,
       ["pack-objects", "--revs", "--stdout"],

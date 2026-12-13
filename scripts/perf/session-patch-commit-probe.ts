@@ -1,20 +1,3 @@
-/**
- * Add unread-only RPC traffic to an already-running canonical Team stress Gateway:
- * node --import ./scripts/tsx.mjs scripts/perf/session-patch-commit-probe.ts \
- *   --state-dir .local/team-stress/timing-1-base \
- *   --config .local/team-stress/timing-1-base/broadcast-measure-<time>/openclaw.json \
- *   --output .local/unread-base.json --duration-ms 600000 --interval-ms 250
- * Add --port when the running Gateway CLI overrides the fixture config port.
- * Use the running arm's config, not its original offline fixture config. Only
- * generated fixtures beneath this checkout's .local and unauthenticated loopback
- * ports >=40000 are accepted. The probe creates no fixture/server and sends no
- * process signals. It marks each stress target unread, then read, before advancing.
- * Requests are serial: slow replies reduce achieved rate rather than building an
- * unbounded queue. Results include every request and raw timestamps for correlation
- * with the Gateway's patch phases, reservation holds, SQL holds, and stall profiles.
- * Client latency alone cannot distinguish writer wait, SQL, receipt publication,
- * or GC. Capture those existing server diagnostics alongside this output.
- */
 import assert from "node:assert/strict";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { loadavg } from "node:os";
