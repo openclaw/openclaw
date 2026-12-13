@@ -11,6 +11,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   GOOGLE_GEMINI_MANIFEST_PROVIDER,
+  GOOGLE_GEMINI_TEXT_MODEL_BY_ID,
   GOOGLE_GEMINI_TEXT_MODEL_IDS,
   GOOGLE_GEMINI_COST,
   buildGoogleStaticCatalogProvider,
@@ -65,9 +66,9 @@ function buildGoogleLiveModel(
   // same weights; ids that do not resolve keep no compat (fail closed).
   const staticId = resolveGoogleStaticModelId(id, GOOGLE_GEMINI_TEXT_MODEL_IDS);
   const staticModel = staticId ? byId.get(staticId) : undefined;
-  const compat =
-    staticModel?.compat &&
-    (staticId === id ? staticModel.compat : structuredClone(staticModel.compat));
+  const compat = (
+    staticId === id ? staticModel : GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(staticId ?? "")
+  )?.compat;
   return {
     id,
     name: normalizeOptionalString(record.displayName) ?? id,

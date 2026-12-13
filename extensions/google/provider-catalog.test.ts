@@ -70,23 +70,24 @@ it("keeps Google AI Studio and Vertex model ids aligned", () => {
   ).toBeUndefined();
 });
 
-it("preserves manifestModelDefaults origin on exact live ids and strips it on aliases", async () => {
+it("applies manifestModelDefaults only on exact live ids", async () => {
   const origin = Symbol("origin");
   const compat = Object.assign({ defaultThinkingLevel: "high" as const }, { [origin]: true });
-  const rows = [
+  const models = [
     liveRow("gemini-4-neon", "Neon", { thinking: undefined }),
     liveRow("gemini-4-neon-preview-06-17"),
   ];
-  vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation(inventory({ models: rows }));
-  const defaults = { models: [{ id: "gemini-4-neon", compat }] };
-  const { provider } = await loadGoogleLiveCatalog({
-    apiKey: "k",
-    manifestModelDefaults: defaults,
-  });
+  vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation(inventory({ models }));
+  const manifestModelDefaults = { models: [{ id: "gemini-4-neon", compat }] };
+  const { provider } = await loadGoogleLiveCatalog({ apiKey: "k", manifestModelDefaults });
   const [exact, alias] = provider.models;
-  const s = (m: typeof exact) => Object.getOwnPropertySymbols(m?.compat ?? {});
+  const syms = (m: typeof exact) => Object.getOwnPropertySymbols(m?.compat ?? {});
   expect([exact?.reasoning, exact?.compat?.defaultThinkingLevel]).toEqual([true, "high"]);
-  expect([s(exact), alias?.compat?.defaultThinkingLevel, s(alias)]).toEqual([[origin], "high", []]);
+  expect([syms(exact), alias?.compat?.defaultThinkingLevel, syms(alias)]).toEqual([
+    [origin],
+    undefined,
+    [],
+  ]);
 });
 
 it("builds the authenticated text catalog from Google models.list metadata", async () => {
