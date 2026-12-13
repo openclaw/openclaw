@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import fs from "node:fs/promises";
 import path from "node:path";
 import {
   getAgentWorkspaceAccess,
@@ -6,7 +9,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ArchiveLogger } from "../../infra/archive.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
-import { formatErrorMessage } from "../../infra/errors.js";
+import { formatErrorMessage, isMissingPathError } from "../../infra/errors.js";
 import { pathExists } from "../../infra/fs-safe.js";
 import { withExtractedArchiveRoot } from "../../infra/install-flow.js";
 import {
@@ -60,16 +63,56 @@ function installFailure(
   return { ok: false, error, failureKind };
 }
 
-async function hasSkillArchiveRoot(
-  rootDir: string,
-  rootMarkers: readonly string[],
-): Promise<boolean> {
-  for (const candidate of rootMarkers) {
-    if (await pathExists(path.join(rootDir, candidate))) {
-      return true;
+async function resolveSkillArchiveRoot(rootDir: string, rootMarkers: readonly string[]) {
+  if (!rootMarkers.includes("skills.md")) {
+    for (const marker of rootMarkers) {
+      if (await pathExists(path.join(rootDir, marker))) {
+        return {};
+      }
     }
+    return undefined;
   }
-  return false;
+
+  const entries = await fs.readdir(rootDir, { withFileTypes: true }).catch((error: unknown) => {
+    if (isMissingPathError(error)) {
+      throw new Error(
+        "ClawHub skill source directory is missing. Check the skill reference or choose another version.",
+      );
+    }
+    throw error;
+  });
+  const files = entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
+  const singular = files.filter((name) => name.toLowerCase() === "skill.md");
+  if (singular.length > 1) {
+    throw new Error("ClawHub skill has conflicting root filenames. Publish one SKILL.md file.");
+  }
+  if (entries.some((entry) => entry.name === "SKILL.md" && entry.isDirectory())) {
+    throw new Error(
+      "ClawHub skill has a directory where SKILL.md must go. Choose another version.",
+    );
+  }
+  const marker = rootMarkers.find((name) => files.includes(name)) ?? singular[0];
+  if (!marker) {
+    return undefined;
+  }
+  if (marker === "SKILL.md") {
+    return {};
+  }
+  const afterCopy = async (stageDir: string) => {
+    const canonical = path.join(stageDir, "SKILL.md");
+    const alias = singular[0];
+    if (marker === "skills.md" && !(await pathExists(canonical))) {
+      await fs.copyFile(path.join(stageDir, marker), canonical, constants.COPYFILE_EXCL);
+      return;
+    }
+    if (!alias) {
+      throw new Error("A folder conflicts with SKILL.md on this drive. Choose another version.");
+    }
+    const intermediate = path.join(stageDir, `.openclaw-skill-${randomUUID()}`);
+    await fs.rename(path.join(stageDir, alias), intermediate);
+    await fs.rename(intermediate, canonical);
+  };
+  return { afterCopy };
 }
 
 const TRANSIENT_ARCHIVE_ERROR_PATTERNS = [
@@ -223,12 +266,11 @@ export async function applyExtractedSkillRoot(
         "invalid-request",
       );
     }
-    if (
-      !(await hasSkillArchiveRoot(
-        params.extractedRoot,
-        params.rootMarkers ?? DEFAULT_SKILL_ARCHIVE_ROOT_MARKERS,
-      ))
-    ) {
+    const root = await resolveSkillArchiveRoot(
+      params.extractedRoot,
+      params.rootMarkers ?? DEFAULT_SKILL_ARCHIVE_ROOT_MARKERS,
+    );
+    if (!root) {
       return installFailure("archive is missing SKILL.md", "invalid-request");
     }
     let targetDir: string;
@@ -279,6 +321,7 @@ export async function applyExtractedSkillRoot(
       timeoutMs: params.timeoutMs ?? 120_000,
       logger: params.logger,
       copyErrorPrefix: "failed to install skill",
+      afterCopy: root.afterCopy,
       beforePersistentApply: params.beforePersistentApply,
       authorizeMutation: params.authorizeMutation,
       requireExistingTarget: Boolean(params.deferCommit && expectedClawHubState),

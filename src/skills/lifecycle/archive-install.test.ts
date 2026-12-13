@@ -227,8 +227,8 @@ describe("skill archive install", () => {
     },
   );
 
-  it.each(["skill.md", "skills.md", "SKILL.MD"])(
-    "installs a single-root ClawHub archive with legacy marker %s",
+  it.each(["SKILL.md", "skill.md", "skills.md", "SKILL.MD"])(
+    "installs a single-root ClawHub archive with marker %s",
     async (marker) => {
       const root = await tempDirs.make("openclaw-skill-archive-install-");
       const archivePath = path.join(root, "legacy.zip");
@@ -259,11 +259,52 @@ describe("skill archive install", () => {
       if (!result.ok) {
         return;
       }
-      await expect(fs.readFile(path.join(result.targetDir, marker), "utf8")).resolves.toContain(
-        "Legacy Marker",
-      );
+      const files = await fs.readdir(result.targetDir);
+      expect(files.filter((name) => name.toLowerCase() === "skill.md")).toEqual(["SKILL.md"]);
+      await expect(read(result.targetDir)).resolves.toBe(skillFileContent("Legacy Marker"));
+      if (marker === "skills.md") {
+        await expect(read(result.targetDir, marker)).resolves.toBe(
+          skillFileContent("Legacy Marker"),
+        );
+      }
     },
   );
+
+  it.each(["SKILL.MD", "skill.md", "Skill.md"])(
+    "preserves the tracked instructions when skills.md accompanies %s",
+    async (alias) => {
+      const { root, workspaceDir, extractedRoot, install } = await fixture("Singular");
+      await fs.unlink(path.join(extractedRoot, "SKILL.md"));
+      await fs.writeFile(path.join(extractedRoot, alias), "Singular");
+      await fs.writeFile(path.join(extractedRoot, "skills.md"), "Plural");
+      const sensitive = await isCaseSensitiveFileSystem(root);
+      const pluralFirst = sensitive && alias !== "skill.md";
+      const result = await install("mixed", { rootMarkers: clawHubMarkers });
+      expect(result.ok).toBe(true);
+      const dir = path.join(workspaceDir, "skills/mixed");
+      expect(await fs.readdir(dir)).toContain("SKILL.md");
+      await expect(read(dir)).resolves.toBe(pluralFirst ? "Plural" : "Singular");
+      await expect(read(dir, "skills.md")).resolves.toBe("Plural");
+      if (pluralFirst) {
+        await expect(read(dir, alias)).resolves.toBe("Singular");
+      }
+    },
+  );
+
+  it("preserves a resource folder beside a plural marker when both names fit", async (context) => {
+    const { root, workspaceDir, extractedRoot, install } = await fixture("Plural");
+    if (!(await isCaseSensitiveFileSystem(root))) {
+      context.skip();
+      return;
+    }
+    await fs.rename(path.join(extractedRoot, "SKILL.md"), path.join(extractedRoot, "skills.md"));
+    await fs.mkdir(path.join(extractedRoot, "SKILL.MD"));
+    await fs.writeFile(path.join(extractedRoot, "SKILL.MD/resource.txt"), "resource");
+    expect((await install("files", { rootMarkers: clawHubMarkers })).ok).toBe(true);
+    const dir = path.join(workspaceDir, "skills/files");
+    await expect(read(dir)).resolves.toBe("Plural");
+    await expect(read(dir, "SKILL.MD/resource.txt")).resolves.toBe("resource");
+  });
 
   it.each(["skills.md", "skill.md"])(
     "rejects flat-root %s with strict packed-root resolution",

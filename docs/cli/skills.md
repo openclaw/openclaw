@@ -159,12 +159,16 @@ Gateway.
 
 Git and local directory installs expect `SKILL.md` at the source root. ClawHub
 registry archives use `SKILL.md`, `skill.md`, `skills.md`, and `SKILL.MD` as root
-markers. After selecting a root, including a pinned GitHub skill directory, the
-installer renames a lone singular case variant such as `Skill.md` to `SKILL.md`
-and preserves a separate `skills.md`. A plural-only marker gets a canonical copy.
-On case-sensitive filesystems, a flat registry archive containing only an
-unlisted case variant is still refused before normalization. Conflicting singular
-case variants are refused before replacing an installed skill.
+markers. On case-sensitive filesystems, a flat archive with only an unlisted
+spelling such as `Skill.md` is refused before root selection.
+
+After selecting a root, including a pinned GitHub skill directory, ClawHub
+installs the instructions as `SKILL.md`. A lone singular variant is renamed.
+A separate `skills.md` stays in place. If the root contains both `skills.md`
+and `SKILL.MD`, a case-sensitive drive gets a canonical copy of `skills.md`
+and keeps both originals. A case-insensitive drive keeps using the instructions
+in `SKILL.MD`. Multiple singular variants are refused before replacement.
+
 Run `openclaw skills update <slug>` for an already-installed legacy skill. You can
 use `@owner/<slug>` when that owner matches the recorded install; add `--global`
 if it was installed globally.
