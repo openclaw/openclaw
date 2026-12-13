@@ -1,9 +1,13 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { vi } from "vitest";
 import { insertRegistryWorktree } from "../../agents/worktrees/registry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveExecutablePath } from "../../infra/executable-path.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { withLocalWorkspaceStore } from "../worker-environments/local-workspace-store.js";
 import { localWorkspaceProjectionFixture } from "../worker-environments/local-workspace-store.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
@@ -39,6 +43,45 @@ export async function seedManagedReview(
 
 export function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
+}
+
+export async function installSystemGitConfigFixture(
+  repoRoot: string,
+  tempDir: (prefix: string) => string,
+) {
+  const installation = tempDir("openclaw-git-installation-");
+  const realGit = resolveExecutablePath("git", { cwd: repoRoot, useCache: false })!;
+  // A host Git wrapper must not resolve this fixture again when it delegates.
+  const originalPath = process.env.PATH ?? "";
+  const config = path.join(installation, "system.config");
+  const excludes = path.join(installation, "system.ignore");
+  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  fs.writeFileSync(
+    path.join(installation, "git"),
+    `#!/bin/sh
+if [ "$1" = "-C" ]; then
+  cd "$2" || exit 1
+  shift 2
+fi
+if [ "$1" = "var" ] && [ "$2" = "GIT_CONFIG_SYSTEM" ]; then
+  printf '%s\\n' ${quote(config)}
+else
+  PATH=${quote(originalPath)} GIT_CONFIG_SYSTEM=${quote(config)} exec ${quote(realGit)} "$@"
+fi
+`,
+    { mode: 0o755 },
+  );
+  vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+  vi.stubEnv("GIT_CONFIG_SYSTEM", undefined);
+  vi.stubEnv("GIT_CONFIG_NOSYSTEM", "0");
+  vi.stubEnv("PATH", `${installation}${path.delimiter}${originalPath}`);
+  await drainGlobalSingletonLifecycleState("restart");
+  return {
+    ignore(file: string) {
+      fs.writeFileSync(excludes, `${file}\n`);
+      git(repoRoot, "config", "--file", config, "core.excludesFile", excludes);
+    },
+  };
 }
 
 export function initRepo(root: string, objectFormat?: "sha1" | "sha256"): void {

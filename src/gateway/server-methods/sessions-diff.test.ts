@@ -1,5 +1,5 @@
 import "./sessions-files.repository.test-support.js";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -10,7 +10,6 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { resolveExecutablePath } from "../../infra/executable-path.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import * as execRunner from "../../process/exec-runner.js";
 import { captureSessionDiffBaseline } from "../../sessions/session-diff.js";
@@ -31,6 +30,7 @@ import {
   filePaths,
   callSessionsDiff,
   createDiffRepositoryFixture,
+  installSystemGitConfigFixture,
   initRepo,
   fixedStoreConfig,
   seedManagedReview,
@@ -935,36 +935,11 @@ describe("loadSessionDiff", () => {
   it.skipIf(process.platform === "win32")(
     "invalidates cached diffs when the Git installation's system configuration appears",
     async () => {
-      const realGit = resolveExecutablePath("git", { cwd: repoRoot, useCache: false })!;
-      const installation = tempDir("openclaw-git-installation-");
-      const config = path.join(installation, "system.config");
-      const excludes = path.join(installation, "system.ignore");
-      const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-      fs.writeFileSync(
-        path.join(installation, "git"),
-        `#!/bin/sh
-if [ "$1" = "-C" ]; then
-  cd "$2" || exit 1
-  shift 2
-fi
-if [ "$1" = "var" ] && [ "$2" = "GIT_CONFIG_SYSTEM" ]; then
-  printf '%s\\n' ${quote(config)}
-else
-  GIT_CONFIG_SYSTEM=${quote(config)} exec ${quote(realGit)} "$@"
-fi
-`,
-        { mode: 0o755 },
-      );
-      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
-      vi.stubEnv("GIT_CONFIG_SYSTEM", undefined);
-      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "0");
-      vi.stubEnv("PATH", `${installation}${path.delimiter}${process.env.PATH ?? ""}`);
-      await drainGlobalSingletonLifecycleState("restart");
+      const fixture = await installSystemGitConfigFixture(repoRoot, tempDir);
       seedRepo({ "tracked.txt": "base\n" });
       write("system-ignored.txt", "new\n");
       expect(filePaths(await readDiff())).toContain("system-ignored.txt");
-      fs.writeFileSync(excludes, "system-ignored.txt\n");
-      execFileSync(realGit, ["config", "--file", config, "core.excludesFile", excludes]);
+      fixture.ignore("system-ignored.txt");
       expect(filePaths(await readDiff())).not.toContain("system-ignored.txt");
     },
   );
