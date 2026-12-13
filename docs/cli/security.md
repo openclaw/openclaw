@@ -151,6 +151,8 @@ Applies safe, fixed repairs:
 - also tightens config include files referenced from `openclaw.json`
 - uses `chmod` on POSIX hosts and `icacls` resets on Windows
 
+For a configured `agentDir` outside the state directory, `--fix` skips the store if the directory or an ancestor is a symlink, isn't trusted, or is writable by others. Inspect skip reasons with `--fix --json`. On macOS, the standard root-owned `/tmp` and `/var` system aliases are checked at their `/private` destinations; a shared writable destination still causes a skip. The audit reports a writable external store directory even when its database file has private permissions.
+
 `--fix` does **not**:
 
 - rotate tokens/passwords/API keys

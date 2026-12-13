@@ -1,9 +1,11 @@
+import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createIcaclsResetCommand, formatIcaclsResetCommand } from "@openclaw/fs-safe/advanced";
-import { modeBits } from "@openclaw/fs-safe/permissions";
+import { inspectPathPermissions, modeBits } from "@openclaw/fs-safe/permissions";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
 import {
+  listAgentEntries,
   listAgentIds,
   resolveEffectiveAgentDir,
   tryResolveDefaultAgentId,
@@ -14,8 +16,11 @@ import { createConfigIO, replaceConfigFile } from "../config/config.js";
 import { collectIncludePathsRecursive } from "../config/includes-scan.js";
 import { resolveConfigPath, resolveOAuthDir, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { runExec } from "../process/exec.js";
 import { LEGACY_IMPLICIT_AGENT_ID } from "../routing/session-key.js";
+import { hasWritableDarwinAcl } from "./audit-extra.async.js";
+import { isPathInsideWithRealpath } from "./scan-paths.js";
 
 type SecurityFixAction = {
   path: string;
@@ -28,11 +33,89 @@ type SecurityPermissionTarget = {
   path: string;
   mode: number;
   require: "dir" | "file";
+  externalStore?: string;
 };
+
+async function inspectExternalStorePath(
+  store: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{ directory: string } | { skipped: string }> {
+  const { root } = path.parse(store);
+  if (
+    store === root ||
+    (process.platform === "darwin" && ["/private", "/private/tmp", "/private/var"].includes(store))
+  ) {
+    return { skipped: "external-store: system directory" };
+  }
+  let directory = root;
+  for (const segment of ["", ...store.slice(root.length).split(path.sep).filter(Boolean)]) {
+    directory = path.join(directory, segment);
+    try {
+      let stat = await fs.lstat(directory);
+      if (stat.isSymbolicLink()) {
+        const systemAlias =
+          process.platform === "darwin" &&
+          directory !== store &&
+          (directory === "/tmp" || directory === "/var") &&
+          stat.uid === 0;
+        if (
+          !systemAlias ||
+          path.resolve("/", await fs.readlink(directory)) !== "/private" + directory
+        ) {
+          return {
+            skipped: directory === store ? "symlink" : `external-store: symlink at ${directory}`,
+          };
+        }
+        directory = path.join("/private", directory);
+        const systemParent = await fs.lstat("/private");
+        if (
+          !systemParent.isDirectory() ||
+          systemParent.uid !== 0 ||
+          (systemParent.mode & 0o022) !== 0 ||
+          (await hasWritableDarwinAcl("/private"))
+        ) {
+          return { skipped: "external-store: untrusted directory at /private" };
+        }
+        stat = await fs.lstat(directory);
+      }
+      if (!stat.isDirectory()) {
+        return { skipped: `external-store: not a directory at ${directory}` };
+      }
+      if (process.platform === "win32") {
+        const permissions = await inspectPathPermissions(directory, { env });
+        if (
+          !permissions.ok ||
+          permissions.source !== "windows-acl" ||
+          permissions.isSymlink ||
+          !permissions.isDir ||
+          permissions.ownerTrusted !== true
+        ) {
+          return { skipped: `external-store: unverified directory ACL at ${directory}` };
+        }
+        if (permissions.groupWritable || permissions.worldWritable) {
+          return { skipped: `external-store: writable by others at ${directory}` };
+        }
+      } else if ((stat.uid !== 0 && stat.uid !== process.getuid?.()) || (stat.mode & 0o022) !== 0) {
+        return { skipped: `external-store: untrusted owner or writable by others at ${directory}` };
+      }
+      if (process.platform === "darwin" && (await hasWritableDarwinAcl(directory))) {
+        return { skipped: `external-store: writable ACL at ${directory}` };
+      }
+    } catch (error) {
+      return {
+        skipped: hasErrnoCode(error, "ENOENT")
+          ? "missing"
+          : `external-store: cannot inspect ${directory}`,
+      };
+    }
+  }
+  return { directory };
+}
 
 async function applyPermissionFix(
   target: SecurityPermissionTarget,
   env: NodeJS.ProcessEnv,
+  blockedStore?: string,
 ): Promise<SecurityFixAction> {
   const action: SecurityFixAction =
     process.platform === "win32"
@@ -46,8 +129,64 @@ async function applyPermissionFix(
           ok: false,
         }
       : { kind: "chmod", path: target.path, mode: target.mode, ok: false };
+  if (blockedStore) {
+    return { ...action, skipped: blockedStore };
+  }
   try {
-    const st = await fs.lstat(target.path);
+    let targetPath = target.path;
+    if (target.externalStore) {
+      const inspected = await inspectExternalStorePath(target.externalStore, env);
+      if ("skipped" in inspected) {
+        return { ...action, skipped: inspected.skipped };
+      }
+      targetPath = path.join(inspected.directory, path.relative(target.externalStore, target.path));
+      if (action.kind === "chmod") {
+        const flags =
+          constants.O_NOFOLLOW |
+          constants.O_NONBLOCK |
+          (target.require === "dir" ? constants.O_DIRECTORY : 0);
+        const handle = await fs
+          .open(targetPath, flags | constants.O_RDONLY)
+          .catch((error: unknown) => {
+            if (target.require === "file" && hasErrnoCode(error, "EACCES")) {
+              return fs.open(targetPath, flags | constants.O_WRONLY);
+            }
+            throw error;
+          })
+          .catch((error: unknown) => {
+            if (hasErrnoCode(error, "ELOOP") || hasErrnoCode(error, "ENOTDIR")) {
+              return undefined;
+            }
+            throw error;
+          });
+        if (!handle) {
+          return { ...action, skipped: "symlink" };
+        }
+        try {
+          const st = await handle.stat();
+          if (target.require === "dir" && !st.isDirectory()) {
+            return { ...action, skipped: "not-a-directory" };
+          }
+          if (target.require === "file" && !st.isFile()) {
+            return { ...action, skipped: "not-a-file" };
+          }
+          if (
+            target.require === "dir" &&
+            ((st.uid !== 0 && st.uid !== process.getuid?.()) || (st.mode & 0o022) !== 0)
+          ) {
+            return { ...action, skipped: "external-store: untrusted owner or writable by others" };
+          }
+          if (modeBits(st.mode) === target.mode) {
+            return { ...action, skipped: "already" };
+          }
+          await handle.chmod(target.mode);
+          return { ...action, ok: true };
+        } finally {
+          await handle.close();
+        }
+      }
+    }
+    const st = await fs.lstat(targetPath);
     if (st.isSymbolicLink()) {
       return { ...action, skipped: "symlink" };
     }
@@ -63,7 +202,7 @@ async function applyPermissionFix(
       }
       await fs.chmod(target.path, target.mode);
     } else {
-      const cmd = createIcaclsResetCommand(target.path, {
+      const cmd = createIcaclsResetCommand(targetPath, {
         isDir: st.isDirectory(),
         env,
       });
@@ -205,24 +344,39 @@ async function collectSecurityPermissionTargets(params: {
   for (const id of listAgentIds(params.cfg)) {
     ids.add(id);
   }
+  const configuredStores = new Set(
+    listAgentEntries(params.cfg)
+      .filter((entry) => entry.agentDir?.trim())
+      .map((entry) => entry.id),
+  );
+  const realpaths = new Map<string, string>();
 
   for (const normalizedAgentId of ids) {
     const agentRoot = path.join(params.stateDir, "agents", normalizedAgentId);
     const agentDir = resolveEffectiveAgentDir(params.cfg, normalizedAgentId, params);
     const sessionsDir = path.join(agentRoot, "sessions");
+    const externalStore =
+      configuredStores.has(normalizedAgentId) &&
+      !isPathInsideWithRealpath(params.stateDir, agentDir, {
+        cache: realpaths,
+        requireRealpath: false,
+      })
+        ? path.resolve(agentDir)
+        : undefined;
 
     targets.push({ path: agentRoot, mode: 0o700, require: "dir" });
-    targets.push({ path: agentDir, mode: 0o700, require: "dir" });
+    targets.push({ path: agentDir, mode: 0o700, require: "dir", externalStore });
 
     const customAgentDirIsSymlink =
+      !externalStore &&
       agentDir !== path.join(agentRoot, "agent") &&
       (await fs.lstat(agentDir).catch(() => null))?.isSymbolicLink();
     if (!customAgentDirIsSymlink) {
       for (const databasePath of resolveAuthProfileDatabaseFilePaths(agentDir)) {
-        targets.push({ path: databasePath, mode: 0o600, require: "file" });
+        targets.push({ path: databasePath, mode: 0o600, require: "file", externalStore });
       }
       const authPath = path.join(agentDir, "auth-profiles.json");
-      targets.push({ path: authPath, mode: 0o600, require: "file" });
+      targets.push({ path: authPath, mode: 0o600, require: "file", externalStore });
     }
 
     targets.push({ path: sessionsDir, mode: 0o700, require: "dir" });
@@ -232,7 +386,31 @@ async function collectSecurityPermissionTargets(params: {
 
     await collectFiles(sessionsDir, ".jsonl");
   }
-  return targets;
+  const externalTargets = targets.filter((target) => target.externalStore);
+  if (externalTargets.length === 0) {
+    return targets;
+  }
+  const directories = new Map<string, string>();
+  const targetIdentity = async (target: SecurityPermissionTarget): Promise<string> => {
+    const directory = target.require === "dir" ? target.path : path.dirname(target.path);
+    let resolved = directories.get(directory);
+    if (resolved === undefined) {
+      resolved = await fs.realpath(directory).catch(() => path.resolve(directory));
+      directories.set(directory, resolved);
+    }
+    return target.require === "dir" ? resolved : path.join(resolved, path.basename(target.path));
+  };
+  const guardedPaths = new Set<string>();
+  for (const target of externalTargets) {
+    guardedPaths.add(await targetIdentity(target));
+  }
+  const distinctTargets: SecurityPermissionTarget[] = [];
+  for (const target of targets) {
+    if (target.externalStore || !guardedPaths.has(await targetIdentity(target))) {
+      distinctTargets.push(target);
+    }
+  }
+  return distinctTargets;
 }
 
 export async function fixSecurityFootguns(opts?: {
@@ -298,8 +476,18 @@ export async function fixSecurityFootguns(opts?: {
     errors.push(`collectSecurityPermissionTargets failed: ${String(err)}`);
     return [] as SecurityPermissionTarget[];
   });
+  const blockedStores = new Map<string, string>();
   for (const target of permissionTargets) {
-    actions.push(await applyPermissionFix(target, env));
+    const store = target.externalStore;
+    const action = await applyPermissionFix(
+      target,
+      env,
+      store ? blockedStores.get(store) : undefined,
+    );
+    if (store && target.require === "dir" && action.skipped && action.skipped !== "already") {
+      blockedStores.set(store, action.skipped);
+    }
+    actions.push(action);
   }
 
   return {

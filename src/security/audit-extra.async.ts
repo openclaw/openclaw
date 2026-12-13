@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 import { clearTimeout as clearNodeTimeout, setTimeout as setNodeTimeout } from "node:timers";
 import type { PermissionExec as ExecFn } from "@openclaw/fs-safe/advanced";
@@ -14,9 +15,11 @@ import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig, ConfigFileSnapshot } from "../config/config.js";
 import { collectIncludePathsRecursive } from "../config/includes-scan.js";
 import { resolveOAuthDir } from "../config/paths.js";
+import { runExec } from "../process/exec.js";
 import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
 import { createLazyRuntimeModule, createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
+import { isPathInsideWithRealpath } from "./scan-paths.js";
 
 type ExecDockerRawFn = typeof import("../agents/sandbox/docker.js").execDockerRaw;
 type DockerProbeOptions = {
@@ -349,6 +352,29 @@ export async function collectIncludeFilePermFindings(params: {
   return findings;
 }
 
+export async function hasWritableDarwinAcl(directory: string): Promise<boolean> {
+  const { stdout } = await runExec("/bin/ls", ["-lde", directory], {
+    env: { ...process.env, LC_ALL: "C" },
+    timeoutMs: 3000,
+  });
+  const trustedUsers = new Set(["user:root", "user:" + os.userInfo().username]);
+  return stdout
+    .split("\n")
+    .slice(1)
+    .some((line) => {
+      const [, principal, rights] =
+        /^\s*\d+:\s(.+?)\s(?:inherited\s+)?allow\s(.+)$/u.exec(line) ?? [];
+      return Boolean(
+        principal &&
+        rights &&
+        !trustedUsers.has(principal) &&
+        /\b(?:write|append|delete|add_file|add_subdirectory|delete_child|writeattr|writeextattr|writesecurity|chown)\b/u.test(
+          rights,
+        ),
+      );
+    });
+}
+
 export async function collectStateDeepFilesystemFindings(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -384,7 +410,12 @@ export async function collectStateDeepFilesystemFindings(params: {
   });
 
   const agentScope = await loadAgentScopeModule();
-  const agentIds = agentScope.listAgentEntries(params.cfg).map((agent) => agent.id);
+  const agentEntries = agentScope.listAgentEntries(params.cfg);
+  const agentIds = agentEntries.map((agent) => agent.id);
+  const configuredStores = new Set(
+    agentEntries.filter((entry) => entry.agentDir?.trim()).map((entry) => entry.id),
+  );
+  const realpaths = new Map<string, string>();
   let defaultAgentId: string | undefined;
   if (agentIds.length > 0) {
     try {
@@ -399,6 +430,28 @@ export async function collectStateDeepFilesystemFindings(params: {
 
   for (const agentId of ids) {
     const agentDir = agentScope.resolveEffectiveAgentDir(params.cfg, agentId, params);
+    if (
+      configuredStores.has(agentId) &&
+      !isPathInsideWithRealpath(params.stateDir, agentDir, {
+        cache: realpaths,
+        requireRealpath: false,
+      })
+    ) {
+      const aclWritable =
+        params.platform !== "win32" &&
+        process.platform === "darwin" &&
+        (await hasWritableDarwinAcl(agentDir).catch(() => false));
+      await auditPermissions(agentDir, true, (perms) =>
+        perms.isDir && (perms.groupWritable || perms.worldWritable || aclWritable)
+          ? {
+              checkId: "fs.auth_profiles.perms_writable",
+              severity: "critical",
+              title: "External auth store directory is writable by others",
+              detail: "another user could replace stored model credentials.",
+            }
+          : undefined,
+      );
+    }
     const authTargets = [
       { path: path.join(agentDir, "auth-profiles.json"), label: "legacy auth-profiles.json" },
       ...resolveAuthProfileDatabaseFilePaths(agentDir).map((targetPath) => ({
