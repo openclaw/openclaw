@@ -1,5 +1,3 @@
-// Selects safe user/assistant tails for in-log lifecycle boundaries.
-
 /** Default reset tail; kept here so this module stays dependency-free. */
 export const DEFAULT_RESET_TAIL_MESSAGES = 6;
 
@@ -54,7 +52,6 @@ export function selectRecentUserAssistantReplayRecords(
   while (startIdx < kept.length && kept[startIdx]?.role === "assistant") {
     startIdx += 1;
   }
-  // Keep the newest record from each same-role run without changing its replay bytes.
   const tail: KeptParsedRecord[] = [];
   for (const entry of kept.slice(startIdx)) {
     const lastIdx = tail.length - 1;

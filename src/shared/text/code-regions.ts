@@ -331,8 +331,7 @@ function forEachReferenceDefinitionCandidate(text: string, visit: (labelStart: n
   while (lineStart <= text.length) {
     const lineEnd = findLineEnd(text, lineStart);
     const labelStart = findReferenceDefinitionLabelStart(text, lineStart, lineEnd);
-    if (labelStart >= 0 && !hasReferenceDefinitionColon(text, labelStart)) {
-    } else if (labelStart >= 0 && !visit(labelStart)) {
+    if (labelStart >= 0 && hasReferenceDefinitionColon(text, labelStart) && !visit(labelStart)) {
       return;
     }
 

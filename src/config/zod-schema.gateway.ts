@@ -252,13 +252,9 @@ const GatewayConfigObjectSchema = z
         identityScopes: z.record(z.string().min(1), z.array(OperatorScopeSchema)).optional(),
         rateLimit: z
           .strictObject({
-            /** Maximum failed attempts per IP before blocking.  @default 10 */
             maxAttempts: z.number().optional(),
-            /** Sliding window duration in milliseconds.  @default 60000 (1 min) */
             windowMs: z.number().optional(),
-            /** Lockout duration in milliseconds after the limit is exceeded.  @default 300000 (5 min) */
             lockoutMs: z.number().optional(),
-            /** Exempt localhost/loopback addresses from auth rate limiting.  @default true */
             exemptLoopback: z.boolean().optional(),
           })
           .optional(),
@@ -266,11 +262,6 @@ const GatewayConfigObjectSchema = z
           .strictObject({
             userHeader: z.string().min(1, "userHeader is required for trusted-proxy mode"),
             requiredHeaders: z.array(z.string()).optional(),
-            /**
-             * Optional allowlist of user identities that can access the gateway.
-             * If empty or omitted, all authenticated users from the proxy are allowed.
-             * Example: ["nick@example.com", "admin@company.org"]
-             */
             allowUsers: z.array(z.string()).optional(),
             allowLoopback: z.boolean().optional(),
             delegation: z
@@ -305,23 +296,10 @@ const GatewayConfigObjectSchema = z
               .optional(),
             deviceAutoApprove: z
               .strictObject({
-                /** Enable automatic browser enrollment and same-key scope upgrades. @default false */
                 enabled: z.boolean().optional(),
-                /**
-                 * Maximum operator scopes granted by automatic approval. Listing
-                 * operator.admin explicitly lets every proxy-authenticated user request
-                 * automatic full-admin device grants. Requests without scopes receive the
-                 * configured maximum. @default operator.read, operator.write,
-                 * operator.approvals, operator.questions
-                 */
                 scopes: z.array(z.string().min(1)).optional(),
               })
               .optional(),
-            /**
-             * Let approved CLI and TUI devices that request more than their paired
-             * scopes connect within them instead of filing a scope-upgrade request,
-             * and issue the TUI a device token. @default false
-             */
             narrowToDeviceGrant: z.boolean().optional(),
           })
           .optional(),
