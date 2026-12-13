@@ -58,7 +58,8 @@ vi.mock("../infra/net/undici-global-dispatcher.js", () => ({
   ensureGlobalUndiciEnvProxyDispatcher: startup.ensureDispatcher,
 }));
 
-vi.mock("./dotenv.js", () => ({
+vi.mock("./dotenv.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./dotenv.js")>()),
   loadCliDotEnv: startup.loadDotEnv,
 }));
 
