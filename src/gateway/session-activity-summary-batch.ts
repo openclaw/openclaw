@@ -13,13 +13,15 @@ import {
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
   createChatHistoryRecoveryProjection,
-  isChatHistoryRecoveryUserBoundary,
   projectChatDisplayMessages,
   projectRecoveredChatMessages,
   type ChatDisplayProjectionOptions,
 } from "./chat-display-projection.core.js";
 import { extractProjectedText } from "./chat-display-projection.helpers.js";
-import { readChatHistoryMessageSeq } from "./session-history-tail.js";
+import {
+  readChatHistoryMessageSeq,
+  SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES,
+} from "./session-history-tail.js";
 import { projectTranscriptEntryMessage } from "./session-transcript-entry-message.js";
 import type { SubagentCoordinationDisplayResolver } from "./session-transcript-read.types.js";
 
@@ -56,8 +58,8 @@ export function selectActivitySummaryBatch(params: {
     previous?.omittedContent &&
     (previous.formatRevision === ACTIVITY_SUMMARY_FORMAT_REVISION ||
       params.readPage(covered, 0, true).hasOversizedMessages);
-  const readBatch = (start: number) => {
-    let size = Math.min(64, snapshot.totalMessages - start);
+  const readBatch = (start: number, end = snapshot.totalMessages) => {
+    let size = Math.min(64, end - start);
     let page = params.readPage(start, size);
     while (size > 1 && page.events.length < page.scannedMessages) {
       size = Math.floor(size / 2);
@@ -73,39 +75,38 @@ export function selectActivitySummaryBatch(params: {
     resolveCronJobName: () => undefined,
     maxChars: ACTIVITY_SUMMARY_MAX_BYTES,
   };
-  const messages: unknown[] = [];
-  for (const { event, seq } of page.events) {
+  const projectRow = ({ event, seq }: Row) => {
     const message = projectTranscriptEntryMessage(event, seq);
-    if (covered > 0 && isTranscriptOnlyOpenClawAssistantMessage(message)) {
+    if (isTranscriptOnlyOpenClawAssistantMessage(message)) {
       const mirror = asOptionalRecord(asOptionalRecord(message)?.openclawDeliveryMirror);
       const id = mirror?.sourceAssistantMessageId ?? asOptionalRecord(event)?.parentId;
       const source = typeof id === "string" ? params.messageById(id) : undefined;
-      if (source && source.seq < page.events[0]!.seq) {
+      if (source && source.seq < seq) {
         const original = projectTranscriptEntryMessage(source.event, source.seq);
         const pair = projectChatDisplayMessages([original, message], display);
         if (!pair.some((entry) => readChatHistoryMessageSeq(entry) === seq)) {
-          continue;
+          return [];
         }
       }
     }
-    messages.push(message);
-  }
+    return projectPreservedCatalogMessageForDisplay(message);
+  };
   const recovery = createChatHistoryRecoveryProjection(display);
-  recovery.append(messages.flatMap(projectPreservedCatalogMessageForDisplay));
+  recovery.append(page.events.flatMap(projectRow));
   let next = covered + page.scannedMessages;
+  const end = Math.min(snapshot.totalMessages, next + SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES);
   let remaining = ACTIVITY_SUMMARY_MAX_BYTES;
-  lookahead: while (recovery.pending && next < snapshot.totalMessages) {
-    const newer = readBatch(next);
-    if (!newer.events.length) {
+  lookahead: while (recovery.pending && next < end) {
+    const newer = readBatch(next, end);
+    if (!newer.scannedMessages || newer.hasOversizedMessages) {
       break;
     }
-    for (const { event, seq } of newer.events) {
-      const message = projectTranscriptEntryMessage(event, seq);
-      remaining -= Buffer.byteLength(JSON.stringify(message));
-      if (remaining < 0 || isChatHistoryRecoveryUserBoundary(message)) {
+    for (const row of newer.events) {
+      remaining -= Buffer.byteLength(JSON.stringify(row.event));
+      if (remaining < 0) {
         break lookahead;
       }
-      recovery.append(projectPreservedCatalogMessageForDisplay(message));
+      recovery.append(projectRow(row));
       if (!recovery.pending) {
         break lookahead;
       }

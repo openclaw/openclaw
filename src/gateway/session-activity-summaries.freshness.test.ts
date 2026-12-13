@@ -94,16 +94,30 @@ const streamFailure = {
   content: STREAM_ERROR_FALLBACK_TEXT,
 };
 
-it("resolves a failed attempt before committing the batch ending with it", async () => {
-  await messages(63);
-  await append([
-    transcriptMessage("failed", "message-62", streamFailure),
-    transcriptMessage("retry", "failed", { role: "assistant", content: "Booking confirmed." }),
-  ]);
-  await ensure();
-  expect(JSON.parse(complete.mock.calls[0]![0].prompt).messages).toEqual(outcomeNotes(63));
-  expectPrompt(2, recap, ["assistant: Booking confirmed."]);
-});
+it.each([false, true])(
+  "resolves a failure across batches (oversized tool output: %s)",
+  async (oversized) => {
+    await messages(63);
+    await append([
+      transcriptMessage("failed", "message-62", streamFailure),
+      ...(oversized
+        ? [
+            transcriptMessage("tool", "failed", {
+              role: "toolResult",
+              content: "x".repeat(128 * 1024),
+            }),
+          ]
+        : []),
+      transcriptMessage("retry", oversized ? "tool" : "failed", {
+        role: "assistant",
+        content: "Booking confirmed.",
+      }),
+    ]);
+    await ensure();
+    expect(JSON.parse(complete.mock.calls[0]![0].prompt).messages).toEqual(outcomeNotes(63));
+    expectPrompt(2, recap, ["assistant: Booking confirmed."]);
+  },
+);
 
 it("keeps an unresolved run failure before a new user turn", async () => {
   await append([
@@ -138,18 +152,35 @@ it("recaps the final answer without progress or the failed attempt it replaces",
   expectPrompt(1, "", ["assistant: Fixed."]);
 });
 
+const delivery = (id: string, parent: string, content = "Outcome 3") =>
+  transcriptMessage(id, parent, {
+    role: "assistant",
+    provider: "openclaw",
+    model: "delivery-mirror",
+    openclawDeliveryMirror: { kind: "channel-final", sourceAssistantMessageId: "message-3" },
+    content,
+  });
+
+it.each([5, 63])(
+  "keeps a failure before a delayed delivery copy after %i messages",
+  async (count) => {
+    await messages(count);
+    await append([
+      transcriptMessage("failed", `message-${count - 1}`, streamFailure),
+      delivery("copy", "failed"),
+    ]);
+    await ensure();
+    expectPrompt(1, "", [
+      ...outcomeNotes(count),
+      "assistant: The agent run failed before producing a reply.",
+    ]);
+  },
+);
+
 it("counts a delivered answer once and refreshes only for different delivery text", async () => {
   await messages(5);
-  const deliver = async (id: string, parent: string, content = "Outcome 3") => {
-    await append([
-      transcriptMessage(id, parent, {
-        role: "assistant",
-        provider: "openclaw",
-        model: "delivery-mirror",
-        openclawDeliveryMirror: { kind: "channel-final", sourceAssistantMessageId: "message-3" },
-        content,
-      }),
-    ]);
+  const deliver = async (id: string, parent: string, content?: string) => {
+    await append([delivery(id, parent, content)]);
     await ensure();
   };
   await deliver("copy", "message-4");
