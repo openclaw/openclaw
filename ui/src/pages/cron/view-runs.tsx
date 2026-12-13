@@ -586,6 +586,7 @@ function runStatusLabel(entry: CronRunLogEntry): string {
 }
 /** Long errors stay two lines tall until the reader asks for the rest. */
 const RUN_ERROR_PREVIEW_CHARS = 160;
+const PLAIN_MARKDOWN_HTML_RE = /^(?:<p>(?:[^<]|<br\s*\/?>)*<\/p>\s*)+$/i;
 function RunError(props: { error: string }) {
   const [expanded, setExpanded] = createSignal(false);
   const long = () => props.error.length > RUN_ERROR_PREVIEW_CHARS || props.error.includes("\n");
@@ -693,7 +694,11 @@ function Run(props: {
       props.entry.summary;
     const rawError = props.entry.error?.trim();
     if (text && rawError && text.trim() === rawError && error() === rawError) {
-      return expanded() && /<a\b/i.test(toSanitizedMarkdownHtml(text)) ? text : undefined;
+      if (!expanded()) {
+        return undefined;
+      }
+      const html = toSanitizedMarkdownHtml(text).trim();
+      return !html || PLAIN_MARKDOWN_HTML_RE.test(html) ? undefined : text;
     }
     return text;
   };

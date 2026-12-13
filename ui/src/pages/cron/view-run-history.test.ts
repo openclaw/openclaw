@@ -208,6 +208,13 @@ describe("cron view run history", () => {
         summary: "Calendar unavailable. [Reconnect the calendar](https://example.com/reconnect)",
         error: "Calendar unavailable. [Reconnect the calendar](https://example.com/reconnect)",
       },
+      {
+        status: "error",
+        summary:
+          "Calendar unavailable.\n\n<details><summary>Recovery steps</summary>Reconnect the calendar.</details>",
+        error:
+          "Calendar unavailable.\n\n<details><summary>Recovery steps</summary>Reconnect the calendar.</details>",
+      },
       { summary: delivery, deliveryStatus: "unknown", deliveryError: delivery },
       { status: "error", summary: "Partial metrics.", error: "Upstream timed out." },
       { status: "error", error: "Token expired." },
@@ -223,6 +230,7 @@ describe("cron view run history", () => {
       authDistinct,
       authMatching,
       linkMatching,
+      detailsMatching,
       deliveryRow,
       distinct,
       standalone,
@@ -234,6 +242,11 @@ describe("cron view run history", () => {
     ];
     expect(fields(dup)).toEqual([undefined, repeated, undefined]);
     expect(entryText(dup, "facts")).not.toContain("Unknown");
+    dup?.querySelector<HTMLButtonElement>(".cron-run-entry__header")?.click();
+    await vi.waitFor(() => {
+      expect(dup?.classList.contains("cron-run-entry--expanded")).toBe(true);
+      expect(fields(dup)).toEqual([undefined, repeated, undefined]);
+    });
     expect(fields(wrapRow)).toEqual([undefined, wrapProne, undefined]);
     expect(wrapRow?.querySelector(".cron-error--clamped")).toBeNull();
     expect(entryText(longRow, "summary")).toBeUndefined();
@@ -270,6 +283,19 @@ describe("cron view run history", () => {
       const link = linkMatching?.querySelector<HTMLAnchorElement>(".cron-run-entry__summary a");
       expect(link?.getAttribute("href")).toBe("https://example.com/reconnect");
       expect(link?.textContent).toBe("Reconnect the calendar");
+    });
+    expect(entryText(detailsMatching, "summary")).toBeUndefined();
+    expect(entryText(detailsMatching, "error")).toContain("Calendar unavailable.");
+    detailsMatching?.querySelector<HTMLButtonElement>(".cron-run-entry__header")?.click();
+    await vi.waitFor(() => {
+      const disclosure = detailsMatching?.querySelector<HTMLDetailsElement>(
+        ".cron-run-entry__summary details",
+      );
+      const summaryEl = disclosure?.querySelector("summary");
+      expect(summaryEl?.textContent?.trim()).toBe("Recovery steps");
+      expect(disclosure?.textContent).toContain("Reconnect the calendar.");
+      summaryEl?.click();
+      expect(detailsMatching?.classList.contains("cron-run-entry--expanded")).toBe(true);
     });
     expect(entryText(deliveryRow, "facts")).toContain("Unknown");
     expect(entryText(deliveryRow, "delivery-error")).toBe(`Delivery: ${delivery}`);
