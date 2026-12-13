@@ -1,6 +1,7 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { readSubagentRunAnnounceResult } from "../agents/subagents/announce/subagent-announce-output.js";
 import {
   childStatusTarget,
   restoreSavedChildStatuses,
@@ -23,6 +24,9 @@ import {
   isSameSubagentRunOwner,
 } from "../agents/subagents/registry/subagent-run-generation.js";
 import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-liveness.js";
+import { listContinuationRecords } from "../auto-reply/continuation/custody/custody-store.js";
+import { continuationBracketDelegateRecordId } from "../auto-reply/continuation/delegate-store.js";
+import { stripContinuationSignal } from "../auto-reply/continuation/signal.js";
 import { getRuntimeConfigSnapshot } from "../config/config.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
@@ -223,6 +227,70 @@ export function selectPendingRequesterCompletionRuns(
   );
 }
 
+export async function selectPendingRequesterCompletionRunsWithLateBrackets(
+  sessionKey: string,
+  agentId: string,
+  continuationEnabled = false,
+): Promise<SubagentRunRecord[]> {
+  const base = selectPendingRequesterCompletionRuns(sessionKey, agentId, continuationEnabled);
+  const selectedIds = new Set(base.map((child) => child.runId));
+  const reopened: SubagentRunRecord[] = [];
+  for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
+    if (
+      selectedIds.has(child.runId) ||
+      child.requesterAgentId !== agentId ||
+      !subagentRuns.isCompletionAuthorityRetired(child) ||
+      typeof child.execution.endedAt !== "number" ||
+      child.cleanupCompletedAt === undefined ||
+      child.execution.outcome?.status !== "ok"
+    ) {
+      continue;
+    }
+    const bracketRecordId = continuationBracketDelegateRecordId(child.childSessionKey, child.runId);
+    const existingRecords = await listContinuationRecords({
+      ownerSessionKey: child.childSessionKey,
+    });
+    if (existingRecords.some((record) => record.recordId === bracketRecordId)) {
+      continue;
+    }
+    try {
+      const raw = await readSubagentRunAnnounceResult(child, () => child);
+      const hasUnelectedBracket = (raw.continuationParts ?? []).some(
+        (part) => stripContinuationSignal(part).signal?.kind === "delegate",
+      );
+      if (!hasUnelectedBracket) {
+        continue;
+      }
+    } catch {
+      continue;
+    }
+    const updated = await mutateSubagentRuns([child.runId], (rows) => {
+      const current = rows.get(child.runId);
+      if (!current) {
+        return { value: undefined };
+      }
+      const next: SubagentRunRecord = {
+        ...current,
+        completion: {
+          required: current.expectsCompletionMessage === true,
+          ...current.completion,
+          terminalReply: current.completion?.terminalReply ?? { disposition: "empty" },
+        },
+        continuationElectionPending: true,
+        cleanupHandled: false,
+        cleanupCompletedAt: undefined,
+      };
+      return { value: next, postimages: new Map([[next.runId, next]]) };
+    });
+    if (updated) {
+      subagentRuns.set(updated.runId, updated);
+      selectedIds.add(updated.runId);
+      reopened.push(updated);
+    }
+  }
+  return [...base, ...reopened];
+}
+
 /** Recover the obligation under a fresh exact requester admission, never its stored bearer. */
 async function recoverRequesterCompletionCustody(params: {
   context: GatewayRequestContext;
@@ -240,7 +308,11 @@ async function recoverRequesterCompletionCustody(params: {
   }
   const continuationEnabled =
     getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true;
-  const pending = selectPendingRequesterCompletionRuns(sessionKey, agentId, continuationEnabled);
+  const pending = await selectPendingRequesterCompletionRunsWithLateBrackets(
+    sessionKey,
+    agentId,
+    continuationEnabled,
+  );
   if (!pending.length) {
     return { recovered: [], settledWithoutNotice: 0 };
   }

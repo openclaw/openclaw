@@ -440,7 +440,10 @@ import { resolveSessionStorePathCore } from "../config/sessions.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { deliverQueuedSessionDelivery } from "../gateway/server-restart-sentinel.js";
-import { selectPendingRequesterCompletionRuns } from "../gateway/session-restart-resume-custody.js";
+import {
+  selectPendingRequesterCompletionRuns,
+  selectPendingRequesterCompletionRunsWithLateBrackets,
+} from "../gateway/session-restart-resume-custody.js";
 import { emitAgentEvent, resetAgentEventsForTest } from "../infra/agent-events.js";
 import { recoverPendingSessionDeliveries } from "../infra/session-delivery-queue-recovery.js";
 import {
@@ -3422,6 +3425,19 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       });
       expect(costCapOutcome).toBe("election_unresolved");
       expect(costCapUnresolved).toBe(1);
+      // Reset rootRequester chain tokens after the cost-cap control.
+      await upsertSessionEntryCore(
+        {
+          agentId: rootRequester.agentId,
+          sessionKey: rootRequester.sessionKey,
+          storePath: rootStorePath,
+        },
+        {
+          ...(existingRoot ?? { sessionId: "root-session" }),
+          continuationChainTokens: 0,
+          updatedAt: costCapEndedAt + 1,
+        },
+      );
 
       // Mirrors WITHOUT sourceTurnId (message-tool-source-reply) and channel-final mirrors
       // must NEVER supply continuationParts or clear a pending bracket election.
@@ -3505,47 +3521,120 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         expect(mUnresolved, mirrorSpec.label).toBe(1);
       }
 
-      // Late-append invariant (Option A): once a run's cleanup is completed, the real transcript
-      // writer refuses to append a same-run raw delegate bracket (both in-memory and from SQLite).
-      const completedRun = await spawnRun();
-      const completedEndedAt = await markRunEnd();
-      await writeRealRunTranscript(completedRun, completedEndedAt, ["Plain completed reply."]);
+      // Late-append recovery (Option B): cold-start recovery selects any completed run whose
+      // authoritative raw transcript holds an unelected bracket — robust across EVERY writer
+      // (including synchronous appendMessage, async appendMessageAsync, worker commit, Doctor import).
+      const lateRun = await spawnRun();
+      const lateTask = "QR-LATE-APPEND-COLDSTART-RECOVERED";
+      const lateEndedAt = await markRunEnd();
+      const lateEarlier = await writeEarlierBuildToolRow(lateRun, lateTask);
+      await closeOpenClawStateDatabaseAsync();
+      const lateEarlierDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      lateEarlierDb
+        .prepare(
+          "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, phase = 'Already dispatched' WHERE record_id = ?",
+        )
+        .run(lateEndedAt + 1, lateEarlier.recordId);
+      lateEarlierDb.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+
+      await endRun(lateRun, lateEndedAt, "Plain completed reply.");
+      await waitFor(
+        () => getSubagentRunByRunId(lateRun.runId)?.execution.status === "terminal",
+        10_000,
+      );
+      await settle(200);
       await closeOpenClawStateDatabaseAsync();
       const completedDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
       const completedRow = completedDb
         .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
-        .get(completedRun.runId) as { payload_json: string } | undefined;
+        .get(lateRun.runId) as { payload_json: string } | undefined;
       const completedParsed = JSON.parse(completedRow!.payload_json) as Record<string, unknown>;
-      completedParsed.execution = {
-        ...(completedParsed.execution as Record<string, unknown>),
-        status: "terminal",
-        endedAt: completedEndedAt,
-        outcome: { status: "ok" },
+      completedParsed.delivery = {
+        ...(completedParsed.delivery as Record<string, unknown>),
+        status: "delivered",
+        deliveredAt: lateEndedAt,
+        announcedAt: lateEndedAt,
       };
       completedParsed.cleanupHandled = true;
-      completedParsed.cleanupCompletedAt = completedEndedAt + 1;
+      completedParsed.cleanupCompletedAt = lateEndedAt + 1;
+      delete completedParsed.continuationElectionPending;
       completedDb
         .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
-        .run(JSON.stringify(completedParsed), completedRun.runId);
+        .run(JSON.stringify(completedParsed), lateRun.runId);
       completedDb.close();
+
+      // Append a late same-run raw bracket via synchronous SessionManager.open().appendMessage
+      // (a writer path that Option A could not guard without cross-DB write locks).
+      const lateStorePath = resolveSessionStorePathCore(undefined, {
+        agentId: lateRun.childAgentId,
+      });
+      const lateSessionId = (await loadSessionEntryByKey(lateRun.childSessionKey))!.sessionId;
+      const lateManager = SessionManager.open({
+        agentId: lateRun.childAgentId,
+        sessionKey: lateRun.childSessionKey,
+        sessionId: lateSessionId,
+        storePath: lateStorePath,
+      });
+      lateManager.appendMessage({
+        ...makeAgentAssistantMessage({
+          content: [{ type: "text", text: `Late reply. [[CONTINUE_DELEGATE: ${lateTask}]]` }],
+          stopReason: "stop",
+          timestamp: lateEndedAt + 5,
+        }),
+        __openclaw: { runId: lateRun.runId, runTerminal: true },
+      } as never);
+
+      // Full restart: close BOTH agent & state SQLite DBs, reopen, and run Option B cold-start.
       await resetSubagentRegistryForTests({ persist: false });
+      await restartGateway();
+      await closeOpenClawAgentDatabasesForTestAsync();
+      await closeOpenClawStateDatabaseAsync();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
       initSubagentRegistry();
-      await waitFor(
-        () => getSubagentRunByRunId(completedRun.runId)?.cleanupCompletedAt !== undefined,
-        5_000,
+      await waitFor(() => getSubagentRunByRunId(lateRun.runId) !== undefined, 5_000);
+      const lateBefore = getSubagentRunByRunId(lateRun.runId)!;
+      const lateRaw = await readSubagentRunAnnounceResult(lateBefore, () => lateBefore);
+      expect(lateRaw.continuationParts).toEqual([`Late reply. [[CONTINUE_DELEGATE: ${lateTask}]]`]);
+
+      const discoveredLate = await selectPendingRequesterCompletionRunsWithLateBrackets(
+        rootRequester.sessionKey,
+        rootRequester.agentId,
+        true,
       );
-      await expect(
-        writeRealRunTranscript(completedRun, completedEndedAt + 5, [
-          "[[CONTINUE_DELEGATE: QR-LATE-APPEND-REFUSED]]",
-        ]),
-      ).rejects.toThrow(/completed subagent run/);
-      // Even when in-memory subagentRuns is empty (cold process), SQLite fallback still refuses.
-      await resetSubagentRegistryForTests({ persist: false });
-      await expect(
-        writeRealRunTranscript(completedRun, completedEndedAt + 6, [
-          "[[CONTINUE_DELEGATE: QR-LATE-APPEND-REFUSED-COLD]]",
-        ]),
-      ).rejects.toThrow(/completed subagent run/);
+      const reopenedLate = discoveredLate.find((candidate) => candidate.runId === lateRun.runId);
+      expect(reopenedLate).toBeDefined();
+      expect(reopenedLate?.continuationElectionPending).toBe(true);
+      expect(reopenedLate?.cleanupCompletedAt).toBeUndefined();
+
+      subagentRuns.bindCompletionAuthority(reopenedLate!, {
+        signal: new AbortController().signal,
+        assertCurrent: () => {},
+        run: <T>(fn: () => T) => fn(),
+        runWithRequester: <T>(fn: () => T) => fn(),
+        release: () => {},
+      } as never);
+      resumeSubagentRun(lateRun.runId);
+      await waitFor(
+        async () => (await readCustodyRecordForTest(lateRun.bracketRecordId))?.status === "failed",
+        10_000,
+      );
+      await settle(200);
+      expect(await readCustodyRecordForTest(lateRun.bracketRecordId)).toMatchObject({
+        status: "failed",
+      });
+      expect(await receiptRows(lateRun)).toHaveLength(1);
+      expect(dispatchesOf(lateTask)).toBe(0);
+
+      // Once durably resolved, a subsequent cold-start does NOT re-select the completed run.
+      const discoveredAfter = await selectPendingRequesterCompletionRunsWithLateBrackets(
+        rootRequester.sessionKey,
+        rootRequester.agentId,
+        true,
+      );
+      expect(discoveredAfter.some((candidate) => candidate.runId === lateRun.runId)).toBe(false);
     },
   );
 
