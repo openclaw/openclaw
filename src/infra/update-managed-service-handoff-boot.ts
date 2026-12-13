@@ -41,7 +41,7 @@ export function createManagedHandoffBootIdentityReader(serviceManagerEnv: NodeJS
         {
           env: serviceManagerEnv,
           encoding: "utf8",
-          timeout: windows ? 5000 : 1000,
+          timeout: windows ? 10_000 : 1000,
           killSignal: "SIGKILL",
           windowsHide: true,
           stdio: ["ignore", "pipe", "ignore"],

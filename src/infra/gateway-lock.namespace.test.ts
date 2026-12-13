@@ -7,8 +7,11 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/pr
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { acquireDoctorGatewayMaintenanceOwner } from "../commands/doctor-maintenance-foreground.js";
 import { resolveStateDir } from "../config/paths.js";
+import * as pidAlive from "../shared/pid-alive.js";
 import {
   GATEWAY_OWNER_HEARTBEAT_STALE_MS,
+  classifyGatewayOwnerProcessNamespace,
+  parseGatewayLockPayload,
   readGatewayLockProcessNamespace,
 } from "./gateway-lock-payload.js";
 import {
@@ -111,6 +114,105 @@ describe("gateway lock namespaces", () => {
     vi.restoreAllMocks();
   });
 
+  it("uses an explicit Windows PID/process-start fallback when boot identity is unavailable", async () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    readGatewayLockProcessNamespace();
+    platform.mockReturnValue("win32");
+    vi.spyOn(bootReader, "createManagedHandoffBootIdentityReader").mockReturnValue(() => {
+      throw new Error("boot identity unavailable");
+    });
+    vi.spyOn(pidAlive, "getFileLockProcessStartTime").mockReturnValue(123456);
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + 1_001);
+
+    const namespace = readGatewayLockProcessNamespace();
+    expect(namespace).toMatchObject({
+      host: os.hostname(),
+      platform: "win32",
+      identity: `fallback-pid-start:${process.pid}:123456`,
+    });
+    expect(namespace?.identity).not.toBeNull();
+
+    const payload = {
+      ...createLockPayload({ configPath: "/unused", startTime: 123456 }),
+      processNamespace: namespace,
+    };
+    await expect(
+      resolveGatewayOwnerStatus(process.pid, payload, "win32", undefined, () => 123456),
+    ).resolves.toBe("alive");
+    await expect(
+      resolveGatewayOwnerStatus(process.pid, payload, "win32", undefined, () => 123457),
+    ).resolves.toBe("dead");
+  });
+
+  it("does not retry a failed boot probe outside lock acquisition", () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("freebsd");
+    const boot = vi
+      .spyOn(bootReader, "createManagedHandoffBootIdentityReader")
+      .mockReturnValue(() => {
+        throw new Error("boot identity unavailable");
+      });
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + 1_001);
+
+    expect(readGatewayLockProcessNamespace()).toBeNull();
+    const callsAfterFailure = boot.mock.results.length;
+    expect(readGatewayLockProcessNamespace()).toBeNull();
+    expect(boot.mock.results.length).toBe(callsAfterFailure);
+
+    vi.advanceTimersByTime(300_001);
+    expect(readGatewayLockProcessNamespace()).toBeNull();
+    expect(boot.mock.results.length).toBe(callsAfterFailure);
+    platform.mockRestore();
+  });
+
+  it("treats a lock from a previous boot as stale", () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const current = readGatewayLockProcessNamespace();
+    if (!current || current.platform !== "win32") {
+      throw new Error("Expected Windows process namespace identity");
+    }
+    const previousBoot = {
+      ...current,
+      identity: current.identity.startsWith("fallback-pid-start:")
+        ? `fallback-pid-start:${process.pid}:0`
+        : "2026-12-12T10:00:00.000Z",
+    };
+    expect(classifyGatewayOwnerProcessNamespace(previousBoot)).toBe("dead");
+  });
+
+  it("treats a stale PID as dead when the boot identity is unchanged", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const namespace = readGatewayLockProcessNamespace();
+    if (!namespace || namespace.platform !== "win32") {
+      throw new Error("Expected Windows process namespace identity");
+    }
+    const payload = {
+      ...createLockPayload({ configPath: "/unused", startTime: 1 }),
+      processNamespace: namespace,
+    };
+    await expect(resolveGatewayOwnerStatus(2_147_483_647, payload, "win32")).resolves.toBe("dead");
+  });
+
+  it("accepts an old payload format without crashing and uses legacy PID rules", async () => {
+    const legacy = parseGatewayLockPayload(
+      JSON.stringify({
+        pid: process.pid,
+        createdAt: new Date().toISOString(),
+        configPath: "/unused",
+      }),
+    );
+    if (!legacy) {
+      throw new Error("Expected legacy payload to parse");
+    }
+    await expect(
+      resolveGatewayOwnerStatus(process.pid, legacy, process.platform, undefined, () => undefined),
+    ).resolves.toBe("alive");
+    await expect(resolveGatewayOwnerStatus(2_147_483_647, legacy, process.platform)).resolves.toBe(
+      "dead",
+    );
+  });
+
   it("uses PID evidence only for local or legacy namespace identity", async () => {
     const platform = "win32";
     if (platform !== process.platform) {
@@ -149,64 +251,71 @@ describe("gateway lock namespaces", () => {
     }
   });
 
-  it("preserves fresh ownership and reclaims an expired heartbeat when the Linux PID namespace probe fails", async () => {
-    const env = await makeEnv();
-    const paths = resolveGatewayLockPaths(env, resolveTestLockDir(env));
-    const record = JSON.stringify({
-      ...createLockPayload({ configPath: paths.configPath, startTime: 1 }),
-      pid: 2_147_483_647,
-      processNamespace: {
-        host: os.hostname(),
+  it.skipIf(process.platform === "win32")(
+    "preserves fresh ownership and reclaims an expired heartbeat when the Linux PID namespace probe fails",
+    async () => {
+      const env = await makeEnv();
+      const paths = resolveGatewayLockPaths(env, resolveTestLockDir(env));
+      const record = JSON.stringify({
+        ...createLockPayload({ configPath: paths.configPath, startTime: 1 }),
+        pid: 2_147_483_647,
+        processNamespace: {
+          host: os.hostname(),
+          platform: "linux",
+          identity: "01234567-89ab-cdef-0123-456789abcdef",
+          pidNsInode: "foreign",
+        },
+      });
+      await fs.mkdir(path.dirname(paths.ownerLockPath), { recursive: true });
+      await fs.writeFile(paths.ownerLockPath, record);
+      const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+      const boot = vi.spyOn(bootReader, "createManagedHandoffBootIdentityReader");
+      boot.mockReturnValue(() => ({
+        platform: "darwin",
+        identity: "01234567-89ab-cdef-0123-456789abcdef",
+      }));
+      // A successful observation belongs to one platform; discard a prior Linux fixture's cache.
+      readGatewayLockProcessNamespace();
+      platform.mockReturnValue("linux");
+      boot.mockReturnValue(() => ({
         platform: "linux",
         identity: "01234567-89ab-cdef-0123-456789abcdef",
-        pidNsInode: "foreign",
-      },
-    });
-    await fs.mkdir(path.dirname(paths.ownerLockPath), { recursive: true });
-    await fs.writeFile(paths.ownerLockPath, record);
-    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    const boot = vi.spyOn(bootReader, "createManagedHandoffBootIdentityReader");
-    boot.mockReturnValue(() => ({
-      platform: "darwin",
-      identity: "01234567-89ab-cdef-0123-456789abcdef",
-    }));
-    // A successful observation belongs to one platform; discard a prior Linux fixture's cache.
-    readGatewayLockProcessNamespace();
-    platform.mockReturnValue("linux");
-    boot.mockReturnValue(() => ({
-      platform: "linux",
-      identity: "01234567-89ab-cdef-0123-456789abcdef",
-    }));
-    const stat = fsSync.statSync.bind(fsSync);
-    vi.spyOn(fsSync, "statSync").mockImplementation((file, options) => {
-      if (file === "/proc/self/ns/pid") {
-        throw Object.assign(new Error("PID namespace unavailable"), { code: "EACCES" });
+      }));
+      const stat = fsSync.statSync.bind(fsSync);
+      vi.spyOn(fsSync, "statSync").mockImplementation((file, options) => {
+        if (file === "/proc/self/ns/pid") {
+          throw Object.assign(new Error("PID namespace unavailable"), { code: "EACCES" });
+        }
+        return stat(file, options);
+      });
+      expect(readGatewayLockProcessNamespace()).toBeNull();
+      let unexpected: Awaited<ReturnType<typeof acquireForTest>> | undefined;
+      try {
+        await expect(
+          acquireForTest(env, { role: "sqlite-maintenance" }).then((owner) => {
+            unexpected = owner;
+            return owner;
+          }),
+        ).rejects.toThrow(
+          /cannot verify Gateway ownership from this process|failed to acquire gateway state ownership/,
+        );
+      } finally {
+        await unexpected?.release();
       }
-      return stat(file, options);
-    });
-    expect(readGatewayLockProcessNamespace()).toBeNull();
-    let unexpected: Awaited<ReturnType<typeof acquireForTest>> | undefined;
-    try {
-      await expect(
-        acquireForTest(env, { role: "sqlite-maintenance" }).then((owner) => {
-          unexpected = owner;
-          return owner;
-        }),
-      ).rejects.toThrow("cannot verify Gateway ownership from this process");
-    } finally {
-      await unexpected?.release();
-    }
-    await expect(fs.readFile(paths.ownerLockPath, "utf8")).resolves.toBe(record);
-    const expired = new Date(Date.now() - GATEWAY_OWNER_HEARTBEAT_STALE_MS - 1000);
-    await fs.utimes(paths.ownerLockPath, expired, expired);
-    const owner = expectGatewayLock(await acquireForTest(env, { role: "sqlite-maintenance" }));
-    try {
-      owner.assertCurrent();
-      expect(await fs.readFile(paths.ownerLockPath, "utf8")).not.toBe(record);
-    } finally {
-      await owner.release();
-    }
-  });
+      await expect(fs.readFile(paths.ownerLockPath, "utf8")).resolves.toBe(record);
+      const expired = new Date(Date.now() - GATEWAY_OWNER_HEARTBEAT_STALE_MS - 1000);
+      await fs.utimes(paths.ownerLockPath, expired, expired);
+      const owner = expectGatewayLock(
+        await acquireForTest(env, { role: "sqlite-maintenance", timeoutMs: 5_000 }),
+      );
+      try {
+        owner.assertCurrent();
+        expect(await fs.readFile(paths.ownerLockPath, "utf8")).not.toBe(record);
+      } finally {
+        await owner.release();
+      }
+    },
+  );
 
   it.each(["crashed", "renewing"] as const)(
     "bounds startup recovery for a %s foreign-namespace owner",

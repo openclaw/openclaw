@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import { z } from "zod";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { safeParseJsonWithSchema } from "../utils/zod-parse.js";
 import { createManagedHandoffBootIdentityReader } from "./update-managed-service-handoff-boot.js";
 import { managedHandoffBootSchema } from "./update-managed-service-handoff-schema.js";
@@ -12,22 +14,31 @@ export const GATEWAY_OWNER_HEARTBEAT_STALE_MS = 90_000;
 
 const [uuidBoot, windowsBoot, freebsdBoot] = managedHandoffBootSchema.options;
 const host = z.string().min(1);
+const windowsFallbackIdentity = z.string().regex(/^fallback-pid-start:\d+:\d+$/);
+const windowsNamespace = windowsBoot.extend({
+  host,
+  identity: z.union([windowsBoot.shape.identity, windowsFallbackIdentity]),
+});
 export const GatewayProcessNamespaceSchema = z.discriminatedUnion("platform", [
   uuidBoot.extend({ host, platform: z.literal("linux"), pidNsInode: z.string().min(1) }),
   uuidBoot.extend({ host, platform: z.literal("darwin") }),
-  windowsBoot.extend({ host }),
+  windowsNamespace,
   freebsdBoot.extend({ host }),
 ]);
 type ProcessNamespace = z.infer<typeof GatewayProcessNamespaceSchema>;
-let processNamespace: { platform: NodeJS.Platform; value: ProcessNamespace | null } | undefined;
+let processNamespace: { platform: NodeJS.Platform; value: ProcessNamespace } | undefined;
+let processNamespaceFailure: { platform: NodeJS.Platform; at: number } | undefined;
+const log = createSubsystemLogger("gateway");
 
-/** Cache OS subprocess failures too; only Linux's cheap /proc probes remain retryable. */
-export function readGatewayLockProcessNamespace(): ProcessNamespace | null {
-  if (
-    processNamespace?.platform === process.platform &&
-    (processNamespace.value !== null || process.platform !== "linux")
-  ) {
+/** Cache successful identities; failed probes retry only when lock acquisition requests it. */
+export function readGatewayLockProcessNamespace(
+  options: { retryFailedProbe?: boolean } = {},
+): ProcessNamespace | null {
+  if (processNamespace?.platform === process.platform) {
     return processNamespace.value;
+  }
+  if (processNamespaceFailure?.platform === process.platform && !options.retryFailedProbe) {
+    return null;
   }
   try {
     const boot = createManagedHandoffBootIdentityReader(process.env)();
@@ -40,8 +51,26 @@ export function readGatewayLockProcessNamespace(): ProcessNamespace | null {
     });
     processNamespace = { platform: value.platform, value };
     return value;
-  } catch {
-    processNamespace = { platform: process.platform, value: null };
+  } catch (error) {
+    if (process.platform === "win32") {
+      const startTime = getFileLockProcessStartTime(process.pid, process.env, 1000);
+      if (startTime !== null) {
+        const value = GatewayProcessNamespaceSchema.parse({
+          host: os.hostname(),
+          platform: "win32",
+          identity: `fallback-pid-start:${process.pid}:${startTime}`,
+        });
+        processNamespace = { platform: value.platform, value };
+        log.warn(
+          `Windows boot identity unavailable; using PID/process-start fallback for Gateway lock ownership: ${String(error)}`,
+        );
+        return value;
+      }
+      log.error(
+        `Windows boot identity and process-start fallback unavailable; Gateway lock namespace identity is unverified: ${String(error)}`,
+      );
+    }
+    processNamespaceFailure = { platform: process.platform, at: Date.now() };
     return null;
   }
 }

@@ -129,6 +129,76 @@ export function isGatewayLifecycleContentionError(error: unknown): boolean {
   );
 }
 
+export type GatewayLifecycleContentionClassification =
+  | {
+      kind: "incumbent-running";
+      identity: GatewayLockOwnerIdentity;
+      message: string;
+    }
+  | {
+      kind: "incumbent-starting";
+      identity: GatewayLockOwnerIdentity;
+      message: string;
+    }
+  | {
+      kind: "stale-owner-suspected";
+      message: string;
+      cause?: unknown;
+    }
+  | {
+      kind: "maintenance-required";
+      message: string;
+      cause?: unknown;
+    };
+
+export async function classifyGatewayLifecycleContention(
+  params: GatewayLockObservationOptions & {
+    error: unknown;
+    healthProbe?: (identity: GatewayLockOwnerIdentity) => Promise<boolean> | boolean;
+  },
+): Promise<GatewayLifecycleContentionClassification | undefined> {
+  if (!isGatewayLifecycleContentionError(params.error)) {
+    return undefined;
+  }
+  try {
+    const identity = await readActiveGatewayLockIdentity({
+      ...params,
+      includeEmbedded: true,
+      requireInspection: true,
+      timeoutMs: params.timeoutMs ?? CMDLINE_EXEC_TIMEOUT_MS,
+    });
+    if (!identity) {
+      return {
+        kind: "maintenance-required",
+        message:
+          "Gateway state ownership is contended, but no live incumbent Gateway identity could be verified. Preserve the lock and inspect with openclaw gateway status before retrying.",
+        cause: params.error,
+      };
+    }
+    if (identity.port && params.healthProbe && (await params.healthProbe(identity))) {
+      return {
+        kind: "incumbent-running",
+        identity,
+        message:
+          "A healthy Gateway already owns state lifecycle; this startup attempt should exit without recording a startup failure.",
+      };
+    }
+    return {
+      kind: "incumbent-starting",
+      identity,
+      message:
+        "Another OpenClaw process owns state lifecycle but is not yet semantically healthy; wait with bounded backoff, then retry ownership acquisition.",
+    };
+  } catch (error) {
+    return {
+      kind: "stale-owner-suspected",
+      message:
+        "Gateway state ownership is contended and incumbent identity could not be safely verified; fail closed and require operator inspection instead of deleting locks.",
+      cause: error,
+    };
+  }
+}
+
 type LockOwnerStatus = "alive" | "dead" | "unknown";
 
 const CMDLINE_EXEC_TIMEOUT_MS = 1000;
@@ -507,6 +577,8 @@ export async function acquireGatewayLock(
         CMDLINE_EXEC_TIMEOUT_MS,
       ))
   )(process.pid);
+  let namespaceRetryPending = false;
+  let namespaceRetryDelayMs = 1_000;
   const payload: LockPayload = {
     pid: process.pid,
     ownerId: randomUUID(),
@@ -544,6 +616,10 @@ export async function acquireGatewayLock(
         sleep: opts.sleep,
         acquire: async () => {
           opts.assertCurrent?.();
+          if (namespaceRetryPending) {
+            payload.processNamespace = readGatewayLockProcessNamespace({ retryFailedProbe: true });
+            namespaceRetryPending = false;
+          }
           const owner = acquireGatewayStateOwner({
             databasePath,
             payload,
@@ -575,13 +651,29 @@ export async function acquireGatewayLock(
           }
         },
         shouldRetry: (error) => {
-          if (
-            error instanceof GatewayLockNamespaceError &&
-            (role === "gateway" || role === "sqlite-maintenance")
-          ) {
+          let namespaceError: GatewayLockNamespaceError | undefined;
+          for (let current: unknown = error; current;) {
+            if (current instanceof GatewayLockNamespaceError) {
+              namespaceError = current;
+              break;
+            }
+            current = current instanceof Error ? current.cause : undefined;
+          }
+          if (namespaceError && (role === "gateway" || role === "sqlite-maintenance")) {
             const remaining = Math.min(deadlineMs, heartbeatDeadlineMs) - now();
             if (remaining <= 0) {
               return false;
+            }
+            if (payload.processNamespace === null) {
+              namespaceRetryPending = true;
+              const delayMs = namespaceRetryDelayMs;
+              namespaceRetryDelayMs =
+                delayMs < 5_000
+                  ? 5_000
+                  : delayMs < 30_000
+                    ? 30_000
+                    : Math.min(300_000, delayMs * 10);
+              return { delayMs: Math.min(delayMs, remaining) };
             }
             if (!waited) {
               (opts.onWait ?? log.warn)(
@@ -612,9 +704,18 @@ export async function acquireGatewayLock(
     const detail =
       error instanceof GatewayStateOwnerContentionError
         ? `${message}: ${error.message}. Stop the Gateway or wait for the current OpenClaw operation to finish, then retry.`
-        : error instanceof GatewayLockNamespaceError
-          ? error.message
-          : message;
+        : (() => {
+            for (let current: unknown = error; current;) {
+              if (current instanceof GatewayLockNamespaceError) {
+                return current.message;
+              }
+              current = current instanceof Error ? current.cause : undefined;
+            }
+            return error instanceof Error &&
+              error.message.includes("cannot verify Gateway ownership")
+              ? error.message
+              : message;
+          })();
     throw new GatewayLockError(detail, error);
   }
   if (waited && role === "gateway") {
