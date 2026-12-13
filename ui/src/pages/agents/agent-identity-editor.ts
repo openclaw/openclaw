@@ -19,7 +19,6 @@ type IdentityHost = Parameters<typeof saveIdentityDraft>[0]["host"] & {
   requestGeneration: number;
 };
 
-/** Coordinates editor work; identity-actions retains mutation authority and draft settlement. */
 export function createAgentIdentityEditor(
   context: IdentityOwners & Pick<ApplicationContext, "config" | "runtimeConfig">,
   state: IdentityHost,

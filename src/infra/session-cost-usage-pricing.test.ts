@@ -3,6 +3,7 @@ import {
   applyUsageCostEstimate,
   needsUsageCostEstimate,
   parseUsageCostTranscriptRecord,
+  readLargeUsageCostTranscriptRecord,
 } from "./session-cost-usage-pricing.js";
 
 const flatPricing = { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 0 };
@@ -68,34 +69,38 @@ it.each([
   ),
   tools("non-array content", { content: "nope" }, []),
 ])("parses tool accounting for $name", ({ message, toolNames, toolResultCounts }) => {
-  expect(
-    parseUsageCostTranscriptRecord({ message: { role: "assistant", ...message } }),
-  ).toMatchObject({ toolNames, toolResultCounts });
+  const event = { message: { role: "assistant", ...message } };
+  const entry = parseUsageCostTranscriptRecord(event);
+  expect(entry).toMatchObject({ toolNames, toolResultCounts });
+  expect(readLargeUsageCostTranscriptRecord(JSON.stringify(event)).usage).toEqual(entry);
 });
 
 it("counts a Code Mode inner call as its own tool, not the exec wrapper", () => {
-  const wrapper = parseUsageCostTranscriptRecord({
+  const wrapper = {
     message: {
       role: "assistant",
       content: [
-        { type: "toolCall", id: "c1", name: "exec", arguments: { code: "await read()" } },
+        { type: "toolCall", id: "c1", name: " exec ", arguments: { code: "await read()" } },
         { type: "toolCall", id: "c2", name: "exec", arguments: { command: "ls" } },
       ],
     },
-  });
-  const inner = parseUsageCostTranscriptRecord({
+  };
+  const inner = {
     message: {
       role: "custom",
       customType: "openclaw.nested-tool.v1",
       details: { toolName: "read", toolCallId: "n1", parentToolCallId: "c1" },
       timestamp: 1,
     },
-  });
-  expect([wrapper?.toolNames, inner?.toolNames, inner?.role]).toEqual([
-    ["exec"],
-    ["read"],
-    undefined,
-  ]);
+  };
+  for (const [event, expected] of [
+    [wrapper, ["exec"]],
+    [inner, ["read"]],
+  ] as const) {
+    const parsed = parseUsageCostTranscriptRecord(event);
+    expect(parsed?.toolNames).toEqual(expected);
+    expect(readLargeUsageCostTranscriptRecord(JSON.stringify(event)).usage).toEqual(parsed);
+  }
 });
 
 function estimate(usage: Record<string, unknown>, cost: typeof flatPricing) {

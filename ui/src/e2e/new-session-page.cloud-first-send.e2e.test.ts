@@ -94,7 +94,7 @@ suite.define(() => {
         const send = await gateway.waitForRequest("chat.send");
         expect(send.params).toMatchObject({ sessionKey, sessionId, message });
       } else {
-        const alert = page.getByRole("alert").filter({ hasText: "Couldn’t start this session" });
+        const alert = page.getByRole("alert").filter({ hasText: "Session setup needs attention" });
         await pollLocatorText(alert).toContain("placement draft session no longer exists");
         await page
           .locator(".chat-group.user")

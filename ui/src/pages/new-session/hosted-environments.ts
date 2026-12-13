@@ -13,7 +13,6 @@ import {
 
 registerNewSessionSetupEnglish();
 
-/** Presentation only: readiness, auth, and manual policy are projected by models.list. */
 export function resolveHostedEnvironments(
   catalog: ModelCatalogEntry[],
   currentModel: string,

@@ -25,7 +25,6 @@ it.each(["heap", "external"] as const)(
     const warmPorts = new MessageChannel();
     const { port1, port2 } = new MessageChannel();
     try {
-      // A disposable payload guarantees collection before measuring the warm baseline.
       const warmed = once(warmPorts.port1, "message");
       const startup = await pool.run(
         { receipt: warmPorts.port2 },

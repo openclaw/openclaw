@@ -1,4 +1,3 @@
-/** Coordinates automatic Control UI bootstrap work for one Gateway connection epoch. */
 import { createDeferredCore } from "../../../src/shared/deferred.js";
 
 export type ConnectionBootstrapCoordinator = ReturnType<
@@ -15,7 +14,6 @@ type QueuedBootstrapTask = {
   run: () => Promise<unknown>;
 };
 
-/** Owns the queue and clears pending work when its connection ends. */
 export function createConnectionBootstrapCoordinator() {
   let client: object | null = null;
   let active = 0;
@@ -31,7 +29,6 @@ export function createConnectionBootstrapCoordinator() {
       foregroundPane.sessionKey !== foregroundRoute);
 
   const drain = () => {
-    // The map owns both ordering and deduplication; route prerequisites can pass held bulk jobs.
     for (const [key, task] of tasks) {
       if (!client || active >= MAX_CONNECTION_BOOTSTRAP_CONCURRENCY) {
         return;
@@ -71,7 +68,6 @@ export function createConnectionBootstrapCoordinator() {
 
   return {
     reset,
-    /** Retiring a caller releases only its unstarted work, never an active slot. */
     cancelQueued(this: void, key: string | object) {
       const task = tasks.get(key);
       if (task && !task.started) {
@@ -90,7 +86,6 @@ export function createConnectionBootstrapCoordinator() {
       client = nextClient;
       drain();
     },
-    /** Undefined is unresolved native navigation; null leaves background work unblocked. */
     setForegroundRoute(this: void, sessionKey: string | null | undefined) {
       foregroundRoute = sessionKey;
       drain();

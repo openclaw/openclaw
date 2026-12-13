@@ -53,7 +53,6 @@ export type NativeSessionBindingLineage = {
   createSupersededError: (sessionId: string) => Error;
 };
 
-/** Admit the synchronous effect against current lineage and caller liveness. */
 export type NativeSessionBindingWithCurrent = <T>(consume: () => T) => Promise<T>;
 type NativePreparedPolicy = ReplyToolAuthorityPreparation & {
   onRefused?: (error: unknown) => "discarded";
@@ -94,11 +93,9 @@ function assertLegacyNativePolicies(policies: readonly CapturedNativePolicy[]): 
       }
     }
   }
-  // A late compatibility refusal rejects the whole undispatched batch.
   for (const policy of survivors) {
     assertLegacyPreparedToolAuthority(policy.preparation, policy.reads);
   }
-  // Refusal callbacks can revoke earlier survivors before the effect.
   for (const policy of survivors) {
     policy.preparation.assertCurrent();
   }
@@ -106,9 +103,7 @@ function assertLegacyNativePolicies(policies: readonly CapturedNativePolicy[]): 
 
 export type NativeSessionBindingAuthority = {
   readonly lineage: readonly NativeSessionBindingLineage[];
-  /** Prepared authorities include lineage; legacy authorities check it through withCurrent. */
   assertCurrent: () => void;
-  /** For shipped synchronous capabilities that cannot await worker admission. */
   assertLegacyCurrent: SessionSourceAssertion;
   withCurrent: NativeSessionBindingWithCurrent;
   withPreparedCurrent?: <T>(
@@ -121,7 +116,6 @@ export type NativeSessionBindingAuthority = {
   }>;
 };
 
-/** A borrowed view; the capture owner releases its shared source after settlement. */
 export type PreparedNativeSessionBindingAuthority = NativeSessionBindingAuthority & {
   readonly prepared: {
     source: PreparedSessionSourceAssertion;
@@ -130,7 +124,6 @@ export type PreparedNativeSessionBindingAuthority = NativeSessionBindingAuthorit
   withLiveness(assertCurrent: () => void): PreparedNativeSessionBindingAuthority;
 };
 
-/** Bind live owner checks without acquiring any session lineage or storage. */
 export function createNativeSessionBindingScope(
   assertCurrent: () => void,
 ): PreparedNativeSessionBindingAuthority {
@@ -142,7 +135,6 @@ export function createNativeSessionBindingScope(
   });
 }
 
-/** Prepared lineage stays current through the session entry owner's write publications. */
 export function createPreparedNativeSessionBindingAuthority(params: {
   lineage: readonly NativeSessionBindingLineage[];
   source: PreparedSessionSourceAssertion;
@@ -169,7 +161,6 @@ export function createPreparedNativeSessionBindingAuthority(params: {
       assertCurrent();
       const policies = await captureNativePolicies(preparations);
       if (policies.some((policy) => policy.assertCompatibility)) {
-        // Shipped policy callbacks can read SQLite and cannot run inside a worker grant.
         return withSessionEntriesFromStoresInWorker([], () => {
           assertLegacyNativePolicies(policies);
           assertLegacyCurrent();
@@ -215,11 +206,9 @@ export function readNativeSessionBindingEntries<T>(
     left.sessionKey === right.sessionKey &&
     left.storePath === right.storePath &&
     left.env === right.env;
-  // Share row observations, not lineage assertions or their lifecycle guards.
   const unique = reads.filter(
     (read, index) => reads.findIndex((candidate) => sameRead(candidate, read)) === index,
   );
-  // Pin process-owned incarnations before any durable read yields.
   const native = new Map(
     unique
       .filter((read) => isIncognitoSessionKey(read.sessionKey))
@@ -282,7 +271,6 @@ export function readNativeSessionBindingEntries<T>(
           }
         }
       }
-      // Refusal callbacks can revoke earlier survivors; recheck them before the effect.
       for (const assertPolicyCurrent of finalPolicyChecks) {
         assertPolicyCurrent();
       }
@@ -390,8 +378,6 @@ export function createNativeSessionBindingAuthorityInternal(
         check();
       }
       if (policies.some((policy) => policy.assertCompatibility)) {
-        // Released synchronous policies may read this same database. Keep their
-        // complete final check outside worker grants, with no await before the effect.
         return withSessionEntriesFromStoresInWorker([], () => {
           assertLegacyNativePolicies(policies);
           for (const check of sources) {
@@ -520,7 +506,6 @@ function readNativeBindingLineage(
   return { sessionId: entry.sessionId, previousSessionId };
 }
 
-/** Combine borrowed owner facts without acquiring another lineage read. */
 export function combinePreparedNativeSessionBindingAuthority(
   ...authorities: readonly (PreparedNativeSessionBindingAuthority | undefined)[]
 ): PreparedNativeSessionBindingAuthority {

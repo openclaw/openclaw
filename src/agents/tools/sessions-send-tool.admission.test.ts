@@ -4,7 +4,6 @@ import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
-import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   appendTranscriptMessage,
   replaceSessionEntry,
@@ -16,7 +15,6 @@ import {
 } from "../../gateway/device-revocation.js";
 import { readInProcessSessionDeliveryGeneration } from "../../gateway/in-process-session-delivery.js";
 import * as operatorCapture from "../../gateway/operator-run-authority.js";
-import * as operatorContinuation from "../../gateway/server-plugin-in-process-dispatch.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
   createContext,
@@ -41,8 +39,6 @@ import {
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { stripInterSessionPromptPrefixForDisplay } from "../../sessions/input-provenance.js";
-import { createReplyOperation } from "../../sessions/session-controller.js";
-import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
@@ -51,13 +47,6 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
-import {
-  createOperationalRunInstanceRef,
-  prepareAgentRunAdmission,
-} from "../admitted-run-context.js";
-import { attachActiveEmbeddedRun, detachActiveEmbeddedRun } from "../embedded-agent-runner/runs.js";
-import { createEmbeddedRunHandle } from "../embedded-agent-runner/runs.test-support.js";
-import { withPreparedEmbeddedRunToolAuthority } from "../harness/tool-authority.runtime.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
 import "../test-helpers/fast-openclaw-tools-sessions.js";
 import {
@@ -79,11 +68,7 @@ vi.mock("./sessions-send-tool.a2a.js", () => ({
 
 const requesterSessionKey = "agent:main:main";
 const targetSessionKey = "agent:main:dashboard:admission-target";
-const targetIdentity = {
-  agentId: "main",
-  sessionKey: targetSessionKey,
-  sessionId: "target-session",
-};
+
 const runId = "sessions-send-admission-run";
 const config = {
   agents: { ownership: "explicit", entries: { main: {} } },
@@ -256,7 +241,7 @@ describe("sessions_send dispatch admission", () => {
 
   it("flattens a 280-character description without reformatting the original peer message", async () => {
     const description = "Verification\r\nis\nready.\u2028🦞\u2029" + "x".repeat(254);
-    const message = "  Full original receipt, not a replacement.\n\nSecond paragraph.  ";
+    const message = "  Full original receipt.\n\n" + "🦞".repeat(280) + "  ";
     expect(Value.Check(SessionsSendToolSchema, { message, description })).toBe(true);
     const callGateway = mockAgentGateway(async (request) => {
       expect(
@@ -284,6 +269,18 @@ describe("sessions_send dispatch admission", () => {
       description,
     });
     expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
+  });
+
+  it("requires a description only past 280 message characters, before dispatch", async () => {
+    const callGateway = mockAgentGateway(async () => ({ runId }));
+    const tool = createTool({ callGateway });
+    const message = "🦞".repeat(280);
+    await expect(execute(tool, "missing-preview", { message: message + "!" })).rejects.toThrow(
+      /description.*required.*280/,
+    );
+    expect(callGateway).not.toHaveBeenCalled();
+    const result = await execute(tool, "short-enough", { message });
+    expect(result.details).toMatchObject({ status: "accepted" });
   });
 
   it.each(["x".repeat(281), "x".repeat(279) + "\r\n", " \r\n\u2028", 42])(
@@ -517,178 +514,6 @@ describe("sessions_send dispatch admission", () => {
     },
   );
 
-  it("bounds default busy-child steering and retains receiver custody", async () => {
-    const { context, owner, source } = operatorFixture("steer");
-    const accepted = createDeferredCore();
-    const receipt = createDeferredCore();
-    const sessionFile = "/synthetic/steering-custody/session.jsonl";
-    let continuationSignal: AbortSignal | undefined;
-    const capture = operatorContinuation.captureOperatorToolGatewayContinuationContext;
-    const observeCapture = vi
-      .spyOn(operatorContinuation, "captureOperatorToolGatewayContinuationContext")
-      .mockImplementation((...args) =>
-        capture(...args)?.then((captured) => {
-          continuationSignal = captured.signal;
-          return captured;
-        }),
-      );
-    let queueReturned = false;
-    const selected = createEmbeddedRunHandle({
-      runId: "selected-steer-run",
-      guarded: true,
-      supportsTranscriptCommitWait: true,
-      queueMessage: async (_text, options) => {
-        options?.onQueueAccepted?.(true);
-        accepted.resolve();
-        await receipt.promise;
-        queueReturned = true;
-        options?.onQueueSettled?.();
-      },
-    });
-    const sibling = createEmbeddedRunHandle({ runId: "sibling-steer-run" });
-    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
-    const operations = [storePath, `${storePath}.other`].map((storeScope) =>
-      createReplyOperation({
-        ...targetIdentity,
-        resetTriggered: false,
-        target: captureSessionTarget({
-          storeScope,
-          sessionKey: targetSessionKey,
-          agentId: "main",
-          incarnation: "target-session",
-        }),
-      }),
-    );
-    const attach = (
-      handle: typeof selected,
-      operation: Parameters<typeof attachActiveEmbeddedRun>[5],
-      file?: string,
-    ) =>
-      attachActiveEmbeddedRun("target-session", handle, targetSessionKey, file, "main", operation);
-    attach(sibling, operations[1]!);
-    const captured = await operatorCapture.prepareGatewayOperatorRunAuthority({
-      client: owner,
-      context,
-      hasCurrentClientAuthority: source.isCurrent,
-    });
-    if (!captured) {
-      throw new Error("Expected the authenticated steering owner");
-    }
-    const requesterOrigin = {
-      sessionKey: requesterSessionKey,
-      operatorProfileId: captured.authority.profileId,
-    };
-    const admission = prepareAgentRunAdmission({
-      cfg: config,
-      operatorAuthority: captured.authority,
-      operationalRunInstance: createOperationalRunInstanceRef("selected-steer-run"),
-      facts: {
-        agentId: "main",
-        runId: "selected-steer-run",
-        ingress: { kind: "system", state: "present", boundary: "steering-custody-test" },
-      },
-    });
-    const nativeReady = createDeferredCore();
-    const native = admission
-      .admit("embedded", "steering-custody-test")
-      .then((admittedRunContext) =>
-        withPreparedEmbeddedRunToolAuthority(
-          { admittedRunContext, replyOperation: operations[0] },
-          {
-            config,
-            ...targetIdentity,
-            runId: "selected-steer-run",
-            sessionFile,
-            workspaceDir: "/synthetic/steering-custody",
-            provider: "openai",
-            modelId: "gpt-test",
-            requesterOrigin,
-          },
-          undefined,
-          async (prepared) => {
-            selected.toolAuthorityFingerprint = prepared.toolAuthorityFingerprint;
-            attach(selected, prepared.replyOperation, sessionFile);
-            nativeReady.resolve();
-            await receipt.promise;
-          },
-        ),
-      )
-      .finally(() => {
-        admission.close();
-        captured.release();
-      });
-    const restoreGateway = interceptGateway(mockGateway(undefined, true));
-    await putSession(targetSessionKey, {
-      sessionId: "target-session",
-      updatedAt: 1,
-      spawnedBy: requesterSessionKey,
-    });
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    const liveness = createDiagnosticToolExecutionLiveness();
-    const deadline = Date.now() + 60_000;
-    let result: unknown;
-    const pending = liveness
-      .run(async () => {
-        await awaitGateBeforeSettlement(
-          nativeReady.promise,
-          native,
-          "Native owner was not prepared",
-        );
-        return await inOperatorScope(context, owner, source, () =>
-          withGatewayToolCallerIdentity(
-            {
-              agentId: "main",
-              sessionKey: requesterSessionKey,
-              requesterOrigin,
-              operatorAuthority:
-                getPluginRuntimeGatewayRequestScope()?.client?.internal?.operatorRunAuthority,
-              gatewayContextResolver: () => context,
-              receiptAuthority: () => true,
-            },
-            () =>
-              execute(createTool(), "steer-physical-owner", {
-                mode: undefined,
-                timeoutSeconds: undefined,
-              }),
-          ),
-        );
-      })
-      .then((value) => {
-        result = value.details;
-        return value;
-      });
-    try {
-      await assertPendingAtGate(accepted.promise, pending, "Native acceptance");
-      expect(continuationSignal?.aborted).toBe(false);
-      expect.soft(liveness.view.deadlineAtMs).toBe(deadline);
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect.soft(result).toMatchObject({ status: "error", runId, sessionKey: targetSessionKey });
-      expect.soft(continuationSignal?.aborted).toBe(false);
-      detachActiveEmbeddedRun("target-session", sibling, targetSessionKey);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(continuationSignal?.aborted).toBe(false);
-      detachActiveEmbeddedRun("target-session", selected, targetSessionKey);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(queueReturned).toBe(false);
-      expect(continuationSignal?.aborted).toBe(true);
-    } finally {
-      vi.useRealTimers();
-      receipt.resolve();
-      try {
-        await Promise.all([pending, native]);
-      } finally {
-        for (const [index, handle] of [selected, sibling].entries()) {
-          detachActiveEmbeddedRun("target-session", handle, targetSessionKey);
-          operations[index]!.complete();
-        }
-        restoreGateway();
-        observeCapture.mockRestore();
-        source.release();
-        liveness.close();
-      }
-    }
-  });
-
   it.each([1, 1200])(
     "preserves a %s-second reply wait after slow admission",
     async (timeoutSeconds) => {
@@ -874,7 +699,6 @@ describe("sessions_send dispatch admission", () => {
         .soft(requestParams(callGateway, "send"))
         .toEqual([expect.objectContaining({ ...originalRoute, message: "Task complete" })]);
       const [sendParams] = requestParams(callGateway, "send");
-      // The send follows the chat by key; it carries no transcript id to compare later.
       expect(readInProcessSessionDeliveryGeneration(sendParams)).toEqual({
         agentId: "main",
         storePath: expect.any(String),

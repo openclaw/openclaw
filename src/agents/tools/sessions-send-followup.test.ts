@@ -159,7 +159,6 @@ describe("followup retained session authorization", () => {
       request,
       {
         cfg: mocks.config(),
-        admissionConfig: mocks.config(),
         callGateway,
         runId,
         sessionKey: input.targetSessionKey,
@@ -209,7 +208,6 @@ describe("followup retained session authorization", () => {
       const inputs = await (async () => {
         const params: Parameters<typeof dispatchSessionsSendFollowup>[0] = {
           cfg: mocks.config(),
-          admissionConfig: mocks.config(),
           callGateway: async () => {
             throw new Error("Unexpected transport call");
           },

@@ -83,7 +83,7 @@ openclaw sandbox explain --agent mail_reader
 
 ## Sender authentication
 
-The plugin checks the parsed `From` address against `allowedSenders` before any message reaches a model. Entries can be complete email addresses or `@domain` entries. Display names and `Reply-To` do not grant access, messages with multiple `From` addresses are rejected, and an empty allowlist disables that account.
+The plugin checks the parsed `From` address against `allowedSenders` before any message reaches a model. Matching is case-insensitive for both complete email addresses (including the part before `@`) and `@domain` entries. Display names and `Reply-To` do not grant access, messages with multiple `From` addresses are rejected, and an empty allowlist disables that account.
 
 | Evidence                                                                 | Recorded strength | Accepted by default                                                |
 | ------------------------------------------------------------------------ | ----------------- | ------------------------------------------------------------------ |

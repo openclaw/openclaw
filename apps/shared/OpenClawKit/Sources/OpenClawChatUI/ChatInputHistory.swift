@@ -10,12 +10,13 @@ struct ChatInputHistory: Equatable, Sendable {
     private(set) var cursor: Int?
     private(set) var stashedDraft: String?
     private var stashedDraftRevision: UInt64?
+    private(set) var lastEditRevision: UInt64 = 0
     private var hasSeededTranscript = false
     private var transcriptSnapshot: [String] = []
     private var pendingTranscriptEchoes: [String] = []
 
     var isRecalling: Bool {
-        self.cursor != nil
+        self.stashedDraft != nil
     }
 
     mutating func record(_ input: String, transcriptEcho: String? = nil, submittedRevision: UInt64? = nil) {
@@ -30,7 +31,7 @@ struct ChatInputHistory: Equatable, Sendable {
                 if let index = self.entries.firstIndex(of: echo) {
                     self.entries.remove(at: index)
                     if self.cursor == index {
-                        self.resetNavigation()
+                        self.cursor = nil
                     } else if let cursor, cursor > index {
                         self.cursor = cursor - 1
                     }
@@ -46,12 +47,7 @@ struct ChatInputHistory: Equatable, Sendable {
             }
         }
         // An edit can bring the draft back to the submitted text before recall starts.
-        if let stash = self.stashedDraft,
-           self.stashedDraftRevision == submittedRevision,
-           Self.normalized(stash) == text
-        {
-            self.stashedDraft = ""
-        }
+        if self.stashedDraftRevision == submittedRevision { self.retireStashedDraft(matching: text) }
     }
 
     /// Reconciles canonical user messages with locally captured inputs. Inputs
@@ -86,42 +82,42 @@ struct ChatInputHistory: Equatable, Sendable {
     }
 
     mutating func previous(draft: String, revision: UInt64? = nil) -> String? {
-        guard !self.entries.isEmpty else { return nil }
-        if self.cursor == nil {
+        let index = self.cursor.map { $0 + 1 } ?? 0
+        guard self.entries.indices.contains(index) else { return nil }
+        if !self.isRecalling {
             self.stashedDraft = draft
             self.stashedDraftRevision = revision
-            self.cursor = 0
-            return self.entries[0]
         }
-        guard let cursor, cursor + 1 < self.entries.count else { return nil }
-        self.cursor = cursor + 1
-        return self.entries[cursor + 1]
+        self.cursor = index
+        return self.entries[index]
     }
 
     mutating func next() -> String? {
-        guard let cursor else { return nil }
-        if cursor == 0 {
-            return self.cancel()
-        }
+        guard let cursor, cursor > 0 else { return self.cancel() }
         self.cursor = cursor - 1
         return self.entries[cursor - 1]
     }
 
     mutating func cancel() -> String? {
-        guard self.cursor != nil else { return nil }
-        let draft = self.stashedDraft ?? ""
+        guard let draft = self.stashedDraft else { return nil }
         self.resetNavigation()
         return draft
     }
 
-    mutating func draftChanged(to draft: String) {
-        guard let cursor, self.entries.indices.contains(cursor),
-              !self.entries[cursor].utf8.elementsEqual(draft.utf8) else { return }
-        self.resetNavigation()
+    @discardableResult
+    mutating func retireStashedDraft(matching input: String) -> Bool {
+        guard let stash = self.stashedDraft, Self.normalized(stash) == Self.normalized(input) else { return false }
+        self.stashedDraft = ""
+        return true
+    }
+
+    mutating func draftChanged(revision: UInt64) {
+        self.lastEditRevision = revision
+        if self.isRecalling { self.resetNavigation() }
     }
 
     func draftForSessionSwitch(currentDraft: String) -> String {
-        self.cursor == nil ? currentDraft : (self.stashedDraft ?? "")
+        self.stashedDraft ?? currentDraft
     }
 
     mutating func resetNavigation() {
@@ -146,7 +142,7 @@ struct ChatInputHistory: Equatable, Sendable {
         if self.entries.count > Self.limit {
             self.entries.removeLast(self.entries.count - Self.limit)
             if let cursor, !self.entries.indices.contains(cursor) {
-                self.resetNavigation()
+                self.cursor = nil
             }
         }
     }
@@ -215,13 +211,8 @@ extension OpenClawChatViewModel {
         return { [weak self] in
             guard let self, !self.isTransportDetached,
                   self.sessionKey == session.key,
-                  self.currentSessionSnapshot().deliveryAgentID == session.deliveryAgentID
-            else { return nil }
-            let contractSensitive = self.usesMutableContractRouting(
-                sessionKey: self.sessionKey,
-                contract: session.sessionRoutingContract) ||
-                self.usesMutableContractRouting(sessionKey: self.sessionKey, contract: self.sessionRoutingContract)
-            guard !contractSensitive || self.sessionRoutingContract == session.sessionRoutingContract
+                  self.currentSessionSnapshot().deliveryAgentID == session.deliveryAgentID,
+                  !self.routingContractChangeAffectsSession(session.sessionRoutingContract)
             else { return nil }
             return self
         }
@@ -312,7 +303,8 @@ extension OpenClawChatViewModel {
         let key = self.visibleComposerKey
         self.composerRevisionsBySession[key, default: 0] &+= 1
         self.clearComposerNotice()
-        self.inputHistoriesBySession[key, default: ChatInputHistory()].draftChanged(to: self.input)
+        self.inputHistoriesBySession[key, default: ChatInputHistory()].draftChanged(
+            revision: self.composerRevisionsBySession[key, default: 0])
         self.scheduleComposerDraftSave()
     }
 
@@ -347,11 +339,12 @@ extension OpenClawChatViewModel {
         }
         self.inputHistoriesBySession[currentKey, default: ChatInputHistory()].resetNavigation()
         self.inputHistoriesBySession[nextKey, default: ChatInputHistory()].resetNavigation()
-        self.replyTarget = nil
+        self.savedReplyTargetsBySession[currentKey] = self.replyTarget
     }
 
     func restoreComposerAfterSessionSwitch() {
         let key = self.composerSessionKey(for: self.sessionKey)
+        self.replyTarget = self.savedReplyTargetsBySession.removeValue(forKey: key)
         guard self.composerDraftStore != nil else {
             self.applyRecalledInput(self.draftsBySession[key] ?? "", advancesRevision: false)
             return

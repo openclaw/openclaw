@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { type Page, webkit } from "playwright";
 import { expect, it, onTestFinished } from "vitest";
@@ -72,9 +73,11 @@ const suite = createControlUiE2eSuite({
   },
 });
 
-async function holdOlderHistory(page: Page, key: string) {
+async function holdOlderHistory(page: Page, key: string, holdRefresh = false) {
   let heldId: string | undefined;
+  let refreshId: string | undefined;
   const held = Promise.withResolvers<() => void>();
+  const refresh = Promise.withResolvers<() => void>();
   await page.routeWebSocket("**/*", (socket) => {
     const server = socket.connectToServer();
     socket.onMessage((data) => {
@@ -85,9 +88,20 @@ async function holdOlderHistory(page: Page, key: string) {
         frame?.method === "chat.history" &&
         typeof frame.id === "string" &&
         params?.sessionKey === key &&
-        params.cursor
+        (params.cursor || (holdRefresh && params.messageId)) &&
+        !params.knownState
       ) {
         heldId = frame.id;
+      } else if (
+        holdRefresh &&
+        heldId &&
+        !refreshId &&
+        frame?.method === "chat.history" &&
+        typeof frame.id === "string" &&
+        params?.sessionKey === key &&
+        params.knownState
+      ) {
+        refreshId = frame.id;
       }
       server.send(data);
     });
@@ -95,15 +109,108 @@ async function holdOlderHistory(page: Page, key: string) {
       const frame = asOptionalRecord(JSON.parse(data.toString()));
       if (heldId && frame?.id === heldId && frame.type === "res" && frame.ok) {
         held.resolve(() => socket.send(data));
+      } else if (refreshId && frame?.id === refreshId && frame.type === "res" && frame.ok) {
+        refresh.resolve(() => socket.send(data));
       } else {
         socket.send(data);
       }
     });
   });
-  return { received: held.promise };
+  return { received: held.promise, refreshReceived: refresh.promise };
 }
 
 suite.define(() => {
+  it("returns to a reply original after a tail refresh interrupts older history", async () => {
+    const key = "agent:main:reply-refresh-proof";
+    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+      key,
+      agentId: "main",
+      label: "Field trip planning",
+    });
+    const original = "Travel budget approved: reserve $480 for the field trip.";
+    const latest = "I will reserve the vans within that budget.";
+    await appendTranscriptMessages(
+      { agentId: "main", sessionKey: key, sessionId, env: instance.env },
+      {
+        messages: [
+          { eventId: "trip-budget", message: { role: "user", content: [text(original)] } },
+          ...Array.from({ length: 96 }, (_, i) => ({
+            message: {
+              role: i % 2 ? "assistant" : "user",
+              content: [
+                text("Field trip planning note " + (i + 1) + ": confirm the route and supplies."),
+              ],
+            },
+          })),
+          {
+            eventId: "trip-reply",
+            message: {
+              role: "user",
+              content: [text(latest)],
+              __openclaw: { replyToId: "trip-budget" },
+            },
+          },
+        ],
+      },
+    );
+    const context = await suite.newBrowserContext({
+      viewport,
+      colorScheme: "light",
+      reducedMotion: "reduce",
+      serviceWorkers: "block",
+    });
+    const page = await context.newPage();
+    await pairFixture(page, instance);
+    const history = await holdOlderHistory(page, key, true);
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+    await waitForControlUiGatewayReady(page);
+    await assertServedUi(page, suite.server.baseUrl);
+    const { pane } = chatControls(page);
+    await pane.getByText(latest, { exact: true }).waitFor();
+    await pane
+      .locator('[data-entry-id="trip-reply"] .chat-reply-attribution--inline')
+      .getByRole("button")
+      .click();
+    const releaseOlder = await withTimeout(history.received, 10_000);
+    expect(new URL(page.url()).searchParams.get("message")).toBe("trip-budget");
+    await client.request("chat.inject", {
+      sessionKey: key,
+      message: "The route map is now ready.",
+    });
+    const releaseRefresh = await withTimeout(history.refreshReceived, 10_000);
+    if (captureMedia) {
+      await page.screenshot({
+        path: path.join(suite.artifactDir, "reply-refresh-interrupted.png"),
+      });
+    }
+    releaseRefresh();
+    releaseOlder();
+    const selected = pane.locator('[data-entry-id="trip-budget"].chat-bubble--reply-target');
+    try {
+      await selected.waitFor({ timeout: 5000 });
+      await expect
+        .poll(() =>
+          selected.evaluate((el) => {
+            const rect = el.getBoundingClientRect();
+            const thread = el.closest(".chat-thread")!.getBoundingClientRect();
+            return rect.top >= thread.top && rect.bottom <= thread.bottom;
+          }),
+        )
+        .toBe(true);
+      expect(new URL(page.url()).searchParams.has("message")).toBe(false);
+    } finally {
+      if (captureMedia) {
+        const frame = await takeControlUiScreenshotFrame(
+          page,
+          pane,
+          [pane.getByRole("textbox", { name: "Chat composer", exact: true })],
+          { animations: "disabled" },
+        );
+        await writeFile(path.join(suite.artifactDir, "reply-refresh-after-retry.png"), frame.png);
+      }
+    }
+  });
+
   it("recovers a newly completed turn when returning to the retained conversation", async () => {
     const key = "agent:main:retained-completion";
     const other = "agent:main:retained-neighbor";
@@ -167,7 +274,6 @@ suite.define(() => {
       await visible.getByText(question, { exact: true }).waitFor();
       await select(other);
       await visible.getByText("Another chat.", { exact: true }).waitFor();
-      // A separate writer persists the turn. The Gateway publishes its roster row, not the message body.
       await appendTranscriptMessages(
         { ...scope, sessionId },
         {
@@ -246,7 +352,6 @@ suite.define(() => {
       ],
     });
     if (query === "parser 東京") {
-      // The paired browser opts in at connect; this ordinary RPC client did not.
       const { results } = await client.request<{
         results: { sessionKey: string; matchLines?: number[] }[];
       }>("sessions.search", { query, scope: { agentId: "main" } });
@@ -291,7 +396,7 @@ suite.define(() => {
         expect(await pane.getByText(unrelated, { exact: true }).isVisible()).toBe(false);
         expect(await highlight.getByText(final, { exact: true }).isVisible()).toBe(false);
         expect(
-          await page.getByText("The original message is unavailable.", { exact: true }).isVisible(),
+          await page.getByText("Couldn’t open the original message.", { exact: true }).isVisible(),
         ).toBe(false);
         await page.reload();
         await pane.getByText(final, { exact: true }).waitFor();
@@ -634,7 +739,6 @@ suite.define(() => {
         ],
       },
     );
-    // Pair before recording so the single-use handoff stays outside proof media.
     const setup = await suite.newBrowserContext({
       viewport,
       permissions: ["local-network-access"],
@@ -653,7 +757,6 @@ suite.define(() => {
         ...(captureMedia ? { recordVideo: { dir: suite.artifactDir, size: viewport } } : {}),
       },
       async ({ page }) => {
-        // Reuse the loading fixture's passive frame boundary, retaining only history facts.
         type HistoryRead = {
           cursor: boolean;
           completed: boolean;
@@ -766,7 +869,6 @@ suite.define(() => {
             sessionKey,
             sidebarView: "sessions",
           };
-          // Sidebar persistence has its own writer; transcript settlement does not flush it.
           await page
             .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
             .waitFor();
@@ -802,8 +904,6 @@ suite.define(() => {
             ),
           },
         };
-        // Preserve the real scope/session/current cursor and replace only the affected rows.
-        // Unload pagehide writers before replacing one snapshot; draft/outbox stores stay owned.
         const url = page.url();
         const resetUrl = new URL("/__control-ui-bench-warm-reset__", url).href;
         await page.route(resetUrl, (route) =>
@@ -837,7 +937,6 @@ suite.define(() => {
         await page.goto(url);
         await waitForControlUiGatewayReady(page);
         await capture("warm-version12", staleStart, true);
-        // A replacement snapshot must also survive an ordinary current-cursor reload.
         if (captureMedia) {
           await page.evaluate(() => {
             const cue = document.createElement("aside");
@@ -854,14 +953,14 @@ suite.define(() => {
             });
             document.body.append(cue);
           });
-          await page.waitForTimeout(700); // Readable cue after the settled capture.
+          await page.waitForTimeout(700);
         }
         const warmStart = reads.length;
         await page.reload();
         await waitForControlUiGatewayReady(page);
         await capture("warm-current", warmStart, false);
         if (captureMedia) {
-          await page.waitForTimeout(700); // Keep the settled result legible.
+          await page.waitForTimeout(700);
         }
         for (const observation of observations) {
           expect(observation.ids, observation.phase).toEqual(expectedIds);

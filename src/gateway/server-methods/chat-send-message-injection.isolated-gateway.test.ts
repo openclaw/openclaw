@@ -1,8 +1,3 @@
-/**
- * Loopback Gateway proof of ordinary steering order and durable input admission.
- * Synthetic active sources exercise the real chat.send handler and wire delivery.
- */
-
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -73,9 +68,7 @@ function clearLiveOperation() {
   if (liveOperation) {
     try {
       liveOperation.complete();
-    } catch {
-      // Best-effort cleanup of an operation left behind by a failed test.
-    }
+    } catch {}
     liveOperation = undefined;
   }
 }
@@ -93,7 +86,6 @@ beforeEach(() => {
 
 afterEach(async () => {
   const sessionKey = liveOperation?.key;
-  // Capture producer custody before completing the synthetic active turn.
   const settled =
     sessionKey && testState.sessionStorePath
       ? captureSessionControllerSettlement({
@@ -108,7 +100,6 @@ afterEach(async () => {
 async function seedActiveTurn(params: { sessionKey?: string; sourceTurnId?: string }) {
   const { sessionKey = SESSION_KEY } = params;
   const sessionId = "session-steer";
-  // One suite Gateway keeps one physical store; retained populated stores collide in discovery.
   sessionStoreDir ??= await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-iso-gw-"));
   testState.sessionStorePath = path.join(sessionStoreDir, "sessions.json");
   await writeSessionStore({
@@ -169,7 +160,6 @@ async function seedActiveTurn(params: { sessionKey?: string; sourceTurnId?: stri
 afterAll(async () => {
   clearLiveOperation();
   if (sessionStoreDir) {
-    // Defer removal until Gateway teardown; Windows may still hold SQLite handles.
     await fs.rm(sessionStoreDir, { recursive: true, force: true }).catch(() => undefined);
     sessionStoreDir = undefined;
   }
@@ -229,9 +219,6 @@ describe("ordinary steering isolated-gateway proof", () => {
     });
     try {
       for (const [index, runId] of runIds.entries()) {
-        // `older` is retired only after this loop, so an acknowledgement that waited for
-        // injection would never arrive; the default RPC timeout still fails that case.
-        // A tighter bound is unsafe: the first call pays cold handler setup (>1s on CI).
         const response = await rpcReq(ws, "chat.send", {
           sessionKey: SESSION_KEY,
           message: messages[index],
@@ -266,7 +253,6 @@ describe("ordinary steering isolated-gateway proof", () => {
       expect(report.durationMs).toBeGreaterThanOrEqual(clock);
       expect(runIds).toContain(report.details?.runId);
       await waitForDiagnosticEventsDrained();
-      // Queue entry can precede this nested span; the parent duration owns the injected delay.
       const settlement = phases.find(
         (event) =>
           event.name === "chat.send.detail.run_admission.steer_settlement" &&

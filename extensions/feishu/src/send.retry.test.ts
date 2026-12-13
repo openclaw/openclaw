@@ -79,7 +79,6 @@ describe("requestFeishuApi", () => {
     },
   ])("exhausts the retry budget and wraps $name", async ({ fail, diagnostic }) => {
     const request = vi.fn(fail);
-    // Fulfilled rate-limit bodies must also reject on exhaustion, never escape as success.
     const result = requestFeishuApi(request, "Feishu send failed").catch((error: unknown) => error);
 
     await vi.advanceTimersByTimeAsync(1499);

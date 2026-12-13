@@ -6,16 +6,19 @@ import { captureWorktreeRunEndContext } from "../../agents/worktrees/run-end-lif
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { localWorkspaceProjectionPath } from "./local-workspace-checkout.js";
 
-/** Read the live backing without capturing, publishing, or stopping guest writers. */
 export async function readLocalWorkspacePath(params: {
   cwd: string;
   worktreeId: string;
   assertCurrent?: () => void;
 }) {
   const context = captureWorktreeRunEndContext(process.env);
-  const accept = captureWorktreeRegistryReadGuard(context, "lifecycle");
+  const accept = captureWorktreeRegistryReadGuard(context, "lifecycle", {
+    id: params.worktreeId,
+    ownerKind: "session",
+  });
+  const acceptMissing = captureWorktreeRegistryReadGuard(context, "lifecycle");
   const worktree = await readLiveRegistryWorktreeByPath(context, params.cwd);
-  const assertWorktreeCurrent = accept(worktree);
+  const assertWorktreeCurrent = (worktree ? accept : acceptMissing)(worktree);
   const assertCurrent = () => {
     assertWorktreeCurrent();
     params.assertCurrent?.();

@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-// Browser-owned WASM and independent child runtimes are not part of this host VM.
 const HOST_WASM = new Set([
   "photon_rs_bg.wasm",
   "pdfium.esm.wasm",
@@ -29,9 +28,6 @@ function walk(node, visit) {
   }
 }
 
-// libopus-wasm 0.4.1 exposes only an Emscripten single-file payload. Decode at build
-// time without evaluating package code; reject a changed decoder instead of registering
-// different bytes from those consumed by the existing runtime loader.
 function inlineOpusBytes(filename, parse) {
   const source = fs.readFileSync(filename, "utf8");
   const ast = parse(source, { ecmaVersion: "latest", sourceType: "module" });
@@ -130,14 +126,12 @@ export function prepareStandaloneWasm({ resources, outputRoot, parse }) {
     imports.push(`import ${JSON.stringify(`./wasm/${name}`)};`);
   }
   const registration = imports.join("\n") + "\n";
-  // Importing entries are fingerprinted; their paths must capture every WASM byte change.
   const registrationSha256 = createHash("sha256").update(registration).digest("hex");
   const registrationPath = path.join(outputRoot, `standalone-wasm-${registrationSha256}.mjs`);
   fs.writeFileSync(registrationPath, registration);
   return { assets, registrationPath };
 }
 
-/** Keep the temporary build root out of the graph's content fingerprint. */
 export function standaloneWasmImport(filename, registrationPath) {
   const relative = path
     .relative(path.dirname(filename), registrationPath)

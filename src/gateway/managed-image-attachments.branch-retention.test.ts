@@ -136,8 +136,6 @@ describe("managed attachment branch retention", () => {
       if (switchAt !== "after cleanup") {
         ordering.afterRead = restoreBranch;
       }
-      // Indexed membership finishes before the branch switch even when unrelated controls
-      // would have forced the old full scan to fetch another page.
       await cleanupManagedOutgoingMediaRecords({ stateDir, sessionKey });
       expect(switched).toBe(switchAt !== "after cleanup");
       expect(await readManagedImageRecord(attachmentId, stateDir)).not.toBeNull();

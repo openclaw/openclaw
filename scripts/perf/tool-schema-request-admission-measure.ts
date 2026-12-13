@@ -1,14 +1,3 @@
-/**
- * Provider-request schema admission probe (synthetic tools; no network or model calls).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-schema-request-admission-measure.ts
- * --tools 40|80 --iterations 2000 --samples 3 --mode repeated|across-runs|published|publication
- * Across-runs creates a fresh catalog every 20 requests, outside measurement.
- * Publication measures fresh owner publications and provider variants each turn, including
- * consuming the source canonical fingerprints for prompt diagnostics.
- * --tools 80 models two tools from each of 40 synthetic plugins.
- * CPU is untraced; allocation is sampled separately, including collected objects.
- * Compare baseline/candidate in counterbalanced order with the same arguments.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { HeapProfiler, Profiler } from "node:inspector";
@@ -145,8 +134,6 @@ const goldenCatalog = catalog();
 const goldenPayload = convertResponsesToolPayload(goldenCatalog, { strict: false });
 assert.ok(goldenPayload.every((tool) => tool.strict === false));
 const golden = JSON.stringify(goldenPayload);
-// Key sorting preserves the byte length of these JSON-only fixtures. Both publications
-// (source and provider variant) have the same length, so coverage supplies exact byte work.
 const schemaBytes = Buffer.byteLength(JSON.stringify(goldenCatalog[0]!.parameters));
 if (values.mode === "publication") {
   for (const tool of goldenPayload) {

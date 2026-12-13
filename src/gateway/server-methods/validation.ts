@@ -73,12 +73,10 @@ export function defineValidatedGatewayHandler<T>(
     if (!hasValidMethodParams(options, validate, method)) {
       return;
     }
-    // Opaque request authority is bound to this exact options object.
     return run(options);
   };
 }
 
-/** Bind a core method to its schema before exposing it through the open plugin registry. */
 export function defineValidatedGatewayMethod<Method extends keyof GatewayCoreRequestParams>(
   method: Method,
   validate: Validator<NoInfer<GatewayCoreRequestParams[Method]>>,

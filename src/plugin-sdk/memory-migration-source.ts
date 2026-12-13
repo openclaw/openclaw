@@ -4,7 +4,6 @@ import type { MigrationItem, MigrationPlan } from "../plugins/types.js";
 
 export const MAX_MEMORY_MIGRATION_FILE_BYTES = 64 * 1024 * 1024;
 
-/** Bind copyable memory items to the exact source bytes reviewed by an embedded migration UI. */
 export async function bindMemoryMigrationPlanSources(
   plan: MigrationPlan,
   opts: { includeConflicts?: boolean } = {},
@@ -35,7 +34,6 @@ export async function bindMemoryMigrationPlanSources(
   return { ...plan, items };
 }
 
-/** Reject source bytes that differ from an embedded migration's reviewed plan. */
 export function assertMemoryMigrationSourceRevision(
   item: MigrationItem,
   sourceBuffer: Buffer,

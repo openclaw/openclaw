@@ -20,6 +20,48 @@ import UIKit
         #expect((info["UIBackgroundModes"] as? [String])?.contains("fetch") == true)
     }
 
+    @Test @MainActor func `background wake resubmission count`() async {
+        await withUserDefaults(["gateway.autoconnect": true, "talk.enabled": false]) {
+            let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+            let delegate = OpenClawAppDelegate()
+            let previousModel = OpenClawAppModelRegistry.appModel
+            OpenClawAppModelRegistry.appModel = nil
+            defer { OpenClawAppModelRegistry.appModel = previousModel }
+
+            @MainActor func deliverWake() async -> Int {
+                var submissions = 0
+                let success: Bool = await withCheckedContinuation { continuation in
+                    delegate.handleBackgroundWakeRefresh(
+                        reschedule: { submissions += 1 },
+                        completion: { continuation.resume(returning: $0) })
+                }
+                #expect(!success)
+                return submissions
+            }
+
+            let coldLaunch = await deliverWake()
+            delegate.appModel = model
+            model.isBackgrounded = true
+            let recoverable = await deliverWake()
+            await model.resetGatewaySessionsForTargetSwitch()
+            #expect(!model.canAutoReconnect)
+            let suspended = await deliverWake()
+            model.disconnectGateway()
+            let disconnected = await deliverWake()
+            _ = model.beginGatewayConnectAttempt()
+            #expect(!model.canAutoReconnect)
+            let admitted = await deliverWake()
+
+            print("BGAppRefresh resubmits: startup=\(coldLaunch) recoverable=\(recoverable) "
+                + "suspended=\(suspended) disconnected=\(disconnected) admitted=\(admitted)")
+            #expect(coldLaunch == 1)
+            #expect(recoverable == 1)
+            #expect(suspended == 1)
+            #expect(disconnected == 0)
+            #expect(admitted == 1)
+        }
+    }
+
     @Test func `live voice intent exposes its description through the AppIntent protocol`() {
         let intent: any AppIntent.Type = StartLiveVoiceIntent.self
         #expect(intent.description != nil)

@@ -1,10 +1,8 @@
-// Canonical Responses terminal mapping is shared by the package processor and the agent transport.
 import { describe, expect, it } from "vitest";
 import { mapResponsesTerminalUsage } from "./openai-responses-terminal-usage.js";
 
 describe("mapResponsesTerminalUsage", () => {
   it("keeps totalTokens at the bucket sum when clamping outgrows the reported total", () => {
-    // cached_tokens exceeding input_tokens clamps input to 0, so the reported total understates it.
     expect(
       mapResponsesTerminalUsage({
         input_tokens: 2,

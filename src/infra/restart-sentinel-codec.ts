@@ -17,8 +17,6 @@ export type RestartSentinelPayload = SchemaContract<
   stats?: RestartSentinelStats | null;
 };
 
-// Optional properties are absent from the canonical payload, including when an
-// input explicitly supplies undefined. Keep nested diagnostic records untouched.
 const restartSentinelLogSchema = z
   .object({
     stdoutTail: z.string().nullish(),
@@ -49,7 +47,6 @@ const restartSentinelStepsSchema = z.custom<unknown[]>(Array.isArray).transform(
 );
 const restartSentinelStatsSchema = z
   .object({
-    // Unsupported recovery metadata must not suppress the restart notice.
     recovery: updateRecoverySchema.optional().catch(undefined),
     mode: z.string().optional(),
     root: z.string().optional(),
@@ -98,8 +95,6 @@ export const restartSentinelPayloadSchema = z
       .transform((value) => value ?? undefined),
     stats: restartSentinelStatsSchema.nullish().transform((value) => value ?? undefined),
   })
-  // SQL NULL is canonical absence for optional top-level columns. Keep legacy
-  // nulls and empty routes consistent between writes and typed-column reads.
   .transform(omitUndefinedFields);
 
 export function parseRestartSentinelPayload(value: unknown): RestartSentinelPayload | null {
@@ -127,7 +122,6 @@ export function buildRestartSentinelRow(
     continuation_json: payload.continuation ? JSON.stringify(payload.continuation) : null,
     doctor_hint: payload.doctorHint ?? null,
     stats_json: payload.stats ? JSON.stringify(payload.stats) : null,
-    // Debug shadow only. Reads reconstruct exclusively from typed columns above.
     payload_json: JSON.stringify(payload),
     updated_at_ms: revision,
   };

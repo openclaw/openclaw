@@ -4,7 +4,6 @@ import { readBoundedSessionCatalogHistory } from "./session-catalog-history-impo
 
 export function catalogReader(items: SessionCatalogTranscriptItem[], maxPageSize = 50) {
   return vi.fn(async ({ cursor, limit }: { cursor?: string; limit: number }) => {
-    // Both native provider parsers reject transcript pages above 50 items.
     if (limit > 50) {
       throw new Error("limit must be an integer from 1 to 50");
     }

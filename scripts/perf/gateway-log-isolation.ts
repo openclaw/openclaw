@@ -1,5 +1,3 @@
-// Run after build:runtime: node --import ./scripts/tsx.mjs scripts/perf/gateway-log-isolation.ts
-// Two real Gateway processes, no provider calls or operator state.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";

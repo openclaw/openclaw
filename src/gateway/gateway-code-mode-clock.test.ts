@@ -291,10 +291,7 @@ it(
           type: "function_call_output",
           output: expect.any(String),
         });
-        const result = JSON.parse(String((output as { output?: unknown }).output)) as {
-          status?: unknown;
-        };
-        expect(result.status).toBe("completed");
+        expect((output as { output?: unknown }).output).toBe("CODE_MODE_APPROVAL_OK");
       } finally {
         await disconnectGatewayClient(client);
         await server.close({ reason: "Code Mode clock rollback proof complete" });

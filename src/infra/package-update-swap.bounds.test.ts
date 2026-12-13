@@ -114,7 +114,6 @@ describe("package verification bounds", () => {
       const files = hashedFiles();
       expect(files).toContain(empty);
       expect(new Set(files).size).toBe(files.length);
-      // Aging alone cannot turn an earlier racy read into settled evidence.
       for (const age of [0, 6_000]) {
         if (age) {
           now = clock() + age;
@@ -221,7 +220,6 @@ describe("package verification bounds", () => {
           const originalRoot = `${transaction.backupRoot}.original`;
           await fs.rename(transaction.backupRoot, originalRoot);
           await fs.mkdir(transaction.backupRoot);
-          // Replace only the root identity without copying the large sparse payload.
           for (const name of await fs.readdir(originalRoot)) {
             await fs.rename(path.join(originalRoot, name), path.join(transaction.backupRoot, name));
           }
@@ -261,7 +259,6 @@ describe("package verification bounds", () => {
           await fs.truncate(manifest, size);
           grew = true;
         }
-        // The first main-thread open is the bounded manifest read, after hashing.
         const rejectOversizedRead = async () => {
           oversizedRead = true;
           throw new Error("oversized metadata allocation intercepted");
@@ -366,7 +363,6 @@ describe("package verification bounds", () => {
           return next();
         }
         admitted.push(file);
-        // Delay the real hash report; worker tests own mid-syscall descriptor proof.
         const result = next();
         started.push(result);
         if (admitted.length === window) {
@@ -428,7 +424,6 @@ describe("package verification bounds", () => {
         await waitForGate(entered.promise, update, signal, "directory cleanup never started");
         await vi.advanceTimersByTimeAsync(40);
         const result = await withinTest(update, signal);
-        // Cleanup is best effort once the verification deadline expires.
         expect(result.status).toBe("committed");
       } finally {
         release.resolve();
@@ -461,7 +456,6 @@ describe("npm rollback content diagnostics", () => {
           let cacheReads = 0;
           vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
             if (String(args[0]) === cache && ++cacheReads === 2) {
-              // Substitute before this entry's recheck, independent of sibling IO order.
               await fs.unlink(cache);
               await fs.symlink("../dist/index.js", cache);
             }
@@ -520,8 +514,6 @@ describe.skipIf(process.platform === "win32")("managed publication drift facts",
     await fs.mkdir(path.join(f.packageRoot, "nested"));
     await fs.writeFile(path.join(f.packageRoot, "nested", "a.txt"), "nested content");
     await fs.symlink("../drift-0.js", path.join(f.packageRoot, "nested", "link"));
-    // Private-mode digests keep the version-1 shape; the oracle names the
-    // fixture's postorder explicitly instead of replaying the reader's walk.
     const expectedEntries: Array<[string, "file" | "directory" | "symlink"]> = [
       ["dist/index.js", "file"],
       ["dist/postinstall-content-inventory.json", "file"],

@@ -12,12 +12,6 @@ export type WindowsTestShard = {
   predicted_seconds: number;
 };
 
-// Run 35530187452, Windows jobs 106129453146/106129453046/106129453011/
-// 106129453124/106129453082: elapsed whole-file segments, including imports
-// and hooks, rounded up to 0.1s. Concurrent case sums overcount fixture walls.
-// Project startup belongs to its first file; keep compatible project files
-// together. Timings guide placement; package scripts alone own coverage.
-// Census timings: run 36437664939, Windows jobs 108980729190/108980729152.
 const fileSeconds: Readonly<Record<string, number>> = {
   "extensions/acpx/src/runtime-argv.process.test.ts": 16.2,
   "extensions/lobster/src/lobster-runner.test.ts": 6.4,
@@ -147,15 +141,12 @@ const fileSeconds: Readonly<Record<string, number>> = {
   "test/scripts/write-unified-entry-dts.test.ts": 66.8,
 };
 
-// Maximum observed setup (77s), shared worker compilation (21s), and
-// wrapper/project transitions (6s). Runtime preparation is charged once below.
 const setupSeconds = 104;
 const runtimeBuildSeconds = 68;
 const fallbackFileSeconds = 3;
 const targetSeconds = 420;
 
 function addTimingSeconds(total: number, seconds: number): number {
-  // Preserve measured 0.1s precision so floating-point drift cannot inflate Math.ceil.
   return Math.round((total + seconds) * 10) / 10;
 }
 
@@ -171,7 +162,6 @@ export function createWindowsTestShards(
     .toSorted()) {
     const seconds = fileSeconds[file] ?? fallbackFileSeconds;
     if (resolveVitestPretestBuildMode([{ includePatterns: [file] }]) !== undefined) {
-      // test-projects prepares one runtime before all serial project borrowers.
       runtime.targets.push(file);
       runtime.seconds = addTimingSeconds(runtime.seconds, seconds);
     } else {
@@ -187,7 +177,6 @@ export function createWindowsTestShards(
     if (Math.ceil(project.seconds + setupSeconds) < targetSeconds) {
       envelopes.push(project);
     } else {
-      // A large project (currently tooling) still keeps each fixture file whole.
       envelopes.push(
         ...project.targets.map((file) => ({
           targets: [file],
@@ -217,8 +206,6 @@ export function createWindowsTestShards(
       shard.predicted_seconds = addTimingSeconds(shard.predicted_seconds, envelope.seconds);
       shard.targets.push(...envelope.targets);
     }
-    // Keep whole files: splitting a fixture file would repeat its prepared compiler.
-    // Growth may exceed the estimate, but must never remove coverage or exceed five jobs.
     if (
       count === 5 ||
       shards.every((shard) => Math.ceil(shard.predicted_seconds) < targetSeconds)

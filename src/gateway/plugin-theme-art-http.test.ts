@@ -18,7 +18,6 @@ vi.mock("./http-utils.js", () => ({ authorizeControlUiReadRequestOrReply: author
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h20v10H0z"/></svg>';
 const ART_PATH = "/__openclaw__/plugin-theme-art/%40scope%2Fpack/neon/hat/beret";
-// 1 × 1 lossless WebP.
 const WEBP = Buffer.from("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "base64");
 
 function snapshot(svg = SVG, enabled = true, background = WEBP) {

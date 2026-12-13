@@ -142,6 +142,11 @@ extension RealtimeTalkRelayTransport {
             isCurrent: { await gateway.currentRoute() == route },
             supportsCloseDisposition: {
                 await gateway.supportsServerCapability(.talkSessionCloseDisposition, ifCurrentRoute: route) == true
+            },
+            makeConsultCompletionSubscription: {
+                await gateway.makeServerEventSubscription(matching: {
+                    GatewayPush.event($0).isTerminalChatEvent
+                })
             })
     }
 }

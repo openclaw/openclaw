@@ -194,7 +194,6 @@ export function registerWaitingStatusCases({
           assert(params.preparedRunAdmission);
           assert(params.sessionKey);
           await params.preparedRunAdmission.admit("embedded");
-          // Media tools admit their runs under the attempt's sandbox (runtime policy) key.
           handle = admitMediaHandle({
             taskId: "waiting-image",
             runId: `tool:image_generate:${randomUUID()}`,
@@ -210,8 +209,9 @@ export function registerWaitingStatusCases({
         },
       );
       const onPendingContinuation = vi.fn();
+      const onReplyPending = vi.fn();
       const { run } = createMinimalRun({
-        opts: { onPendingContinuation },
+        opts: { onPendingContinuation, onReplyPending },
         runtimePolicySessionKey,
       });
 
@@ -219,7 +219,7 @@ export function registerWaitingStatusCases({
       expect(result).toMatchObject({
         text: "I’m continuing this work and will send the result when it is ready.",
       });
-      // Delivering the status must not require a child that never owns the reply.
+      expect(onReplyPending).toHaveBeenCalledOnce();
       await onPendingContinuation.mock.calls[0]?.[0]?.settle(true);
       assert(result && !Array.isArray(result) && handle);
       const draft = { push: vi.fn(), retire: vi.fn() };
@@ -231,7 +231,6 @@ export function registerWaitingStatusCases({
         lifecycle.completeTaskRun({ handle, count: 1 });
         expect(draft.retire).toHaveBeenCalledOnce();
       } else {
-        // An undelivered result keeps the card as the chat's visible outcome.
         lifecycle.failTaskRun({ handle });
         expect(draft.push.mock.calls.at(-1)).toEqual([{ ...item, phase: "end", status: "failed" }]);
         expect(draft.retire).not.toHaveBeenCalled();

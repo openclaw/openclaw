@@ -17,6 +17,7 @@
     },
     "providers": {
       "openrouter": {
+        "api": "openai-completions",
         "models": [
           {
             "id": "parallel/decisions-fast",

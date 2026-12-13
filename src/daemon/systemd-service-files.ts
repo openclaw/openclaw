@@ -53,7 +53,11 @@ const SYSTEMD_NODE_DOTENV_FILENAME = "node.systemd.env";
 
 export function resolveSystemdUnitPathForName(env: GatewayServiceEnv, name: string): string {
   const home = normalizeWindowsPathSeparators(resolveDaemonHomeDir(env));
-  return path.posix.join(home, ".config", "systemd", "user", `${name}.service`);
+  const configHome =
+    env.XDG_CONFIG_HOME && path.posix.isAbsolute(env.XDG_CONFIG_HOME)
+      ? env.XDG_CONFIG_HOME
+      : path.posix.join(home, ".config");
+  return path.posix.join(configHome, "systemd", "user", `${name}.service`);
 }
 
 export function resolveSystemdServiceName(env: GatewayServiceEnv): string {
@@ -64,13 +68,6 @@ export function resolveSystemdServiceName(env: GatewayServiceEnv): string {
   return resolveGatewaySystemdServiceName(env.OPENCLAW_PROFILE);
 }
 
-/**
- * Unit-base names to probe for an installed gateway (or node/custom) service.
- *
- * When OPENCLAW_SYSTEMD_UNIT is set, only that explicit identity is used so
- * Node (`openclaw-node`) and operator-custom units keep working. Without an
- * override, use gateway profile candidates (current + legacy openclaw-<profile>).
- */
 export function resolveInstalledSystemdServiceNameCandidates(env: GatewayServiceEnv): string[] {
   const override = env.OPENCLAW_SYSTEMD_UNIT?.trim();
   if (override) {
@@ -88,10 +85,6 @@ const UNKNOWN_SYSTEMD_OVERRIDES = {
   environment: true,
 } satisfies GatewayServiceManagedOverrides;
 
-// systemd reports FragmentPath/DropInPaths under its own HOME spelling (for example
-// /home/<user> when /home -> var/home) without realpath(). Match only when both paths
-// refer to the exact same regular file in the same canonical directory (never a file
-// symlink or a cross-directory hardlink).
 async function isSameRegularFileDirectoryAlias(
   candidate: string,
   target: string,
@@ -147,7 +140,6 @@ async function readSystemdManagerCommand(
   let effectiveExecutable: string | undefined;
   try {
     const assertAbsentWithoutLoading = async (): Promise<null> => {
-      // Missing loaded objects do not prove an authored/native unit definition is absent.
       const fileState = await query(
         systemdUnitCallArgs(destination, unitName, "GetUnitFileState"),
         ["s"],
@@ -175,7 +167,6 @@ async function readSystemdManagerCommand(
       ["o"],
     );
     if (!loaded) {
-      // GetUnit absence proves there is no loaded runtime, not that its saved definition is absent.
       if (locationOnly && opts?.requireLoaded) {
         await binding?.verify();
         return "not-loaded";
@@ -225,7 +216,6 @@ async function readSystemdManagerCommand(
     if (startRefusal && loadState === "masked") {
       throw new ServiceStartRefusalError(startRefusal);
     }
-    // LoadUnit also returns objects for missing units; only LoadState proves absence.
     if (loadState === "not-found") {
       return opts?.requireLoaded ? await assertAbsentWithoutLoading() : null;
     }
@@ -287,7 +277,6 @@ async function readSystemdManagerCommand(
       !isStringArray(unset) ||
       unset.some((assignment) => !assignment || assignment.startsWith("="))
     ) {
-      // Invalid ExecStart must not hide a known hold before update preflight reads runtime.
       if (startRefusal) {
         throw new ServiceStartRefusalError(startRefusal);
       }
@@ -327,8 +316,6 @@ async function readSystemdManagerCommand(
       (user === account.username ||
         user === String(account.uid) ||
         (user === "" && account.uid === 0));
-    // Root may inspect any account's unit; only a non-root caller reading another
-    // account's unit must not adopt that unit's endpoint and credentials.
     const foreignServiceAccount =
       account && !sameAccount && account.uid !== 0 && typeof user === "string"
         ? user || "root"
@@ -393,7 +380,6 @@ async function readSystemdManagerCommand(
       ) {
         snapshot.stateIdentityUnverified = true;
       } else {
-        // systemd supplies User='s home; the inspecting account's HOME is unrelated.
         snapshot.environment = { ...snapshot.environment, HOME: home };
       }
     }
@@ -429,7 +415,6 @@ export async function readSystemdServiceExecStart(
   return command;
 }
 
-/** Root may inspect an explicitly selected service account; this grants no lifecycle authority. */
 export async function readSystemdServiceExecStartAsRoot(
   env: GatewayServiceEnv,
   target: SystemdServiceReadTarget,
@@ -457,7 +442,6 @@ export async function readSystemdServiceExecStartAsRoot(
   return command;
 }
 
-/** Loaded artifact location only; never an environment or service-mutation grant. */
 export async function readSystemdServiceCommandLocation(
   env: GatewayServiceEnv,
   systemdReadTarget?: GatewayServiceReadOptions["systemdReadTarget"],
@@ -564,7 +548,6 @@ async function readSystemdServiceCommand(
         execStart = value;
       } else if (directive === "WorkingDirectory") {
         const expanded = expandSystemdSpecifier(value.replace(/^-/, ""), env);
-        // Undo the renderer's terminal /. without collapsing symlink-sensitive .. segments.
         workingDirectory = expanded.endsWith("/.") ? expanded.slice(0, -2) || "/" : expanded;
       } else if (directive === "Environment") {
         if (!value) {
@@ -588,7 +571,6 @@ async function readSystemdServiceCommand(
         }
       }
     }
-    // Only manager-effective EnvironmentFile entries are required; drop-ins can reset the base.
     const programArguments = parseSystemdExecStart(execStart).map((argument) =>
       expandSystemdSpecifier(argument, env),
     );

@@ -1,4 +1,3 @@
-/** Versioned ownership payload for agent state that predates Template enrollment. */
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 
 export const TEMPLATE_INSTALL_RECORD_ADOPTED_SCHEMA_VERSION =

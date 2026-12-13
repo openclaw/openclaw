@@ -58,14 +58,12 @@ suite.define(() => {
           pane.evaluate((element) => (element as HTMLElement & { sessionKey: string }).sessionKey);
         await page.goto(suite.server.baseUrl + "chat");
         await page.locator(".agent-chat__composer-combobox textarea").first().waitFor();
-        // Short-key resolution closes the popover, so activate before opening it.
         await pane.locator(".agent-chat__composer-combobox textarea").click();
         await expect.poll(paneKey).toBe("agent:main:notes");
         await openChatDetails(pane);
         const retainedCard = await card.elementHandle();
         await gateway.setOnline(false);
         await pane.locator(".agent-chat__input--offline").waitFor({ state: "visible" });
-        // Disconnect clears selected-session metadata and closes the popover.
         await openChatDetails(pane);
         const summary = card.locator("summary");
         await summary.waitFor({ state: "visible" });

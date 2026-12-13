@@ -36,7 +36,6 @@ suite.define(() => {
           await waitForControlUiRoute(page, { routeId: "activity", search: "" });
           const row = page.locator('[data-activity-session="' + sessions[8]!.key + '"]');
           await row.waitFor();
-          // When nobody is scrolling, the newest session becomes visible automatically.
           await gateway.emitGatewayEvent("sessions.changed", {
             agentId: "main",
             reason: "patch",
@@ -89,7 +88,6 @@ suite.define(() => {
           });
           expect(Math.abs(after!.y - before!.y)).toBeLessThan(1);
 
-          // Rows above the reader may change height without moving the reading row.
           const recap =
             "The review is complete. The desktop layout, mobile navigation, and keyboard flow all preserve the session being read. Follow-up notes and screenshots are attached for the next reviewer. ".repeat(
               4,
@@ -113,7 +111,6 @@ suite.define(() => {
             .poll(async () => Math.abs((await row.boundingBox())!.y - before!.y))
             .toBeLessThan(1);
 
-          // Authoritative refreshes can admit new sessions, but not insert them under the reader.
           const newest = {
             ...sessions[0]!,
             key: "agent:main:new-activity",
@@ -153,8 +150,6 @@ suite.define(() => {
           const scroller = page.locator(width > 768 ? ".activity-feed__main" : "main.content");
           const firstKey = () =>
             page.locator("[data-activity-session]").first().getAttribute("data-activity-session");
-          // Reaching the edge isn't a refresh command. Reverse direction before the
-          // browser paints the next frame: pending rows must not have been adopted.
           const edgeKey = await scroller.evaluate(async (element) => {
             element.scrollTop = 0;
             await new Promise(requestAnimationFrame);
@@ -179,7 +174,6 @@ suite.define(() => {
           });
           await expect.poll(firstKey).toBe(sessions[10]!.key);
 
-          // A new filter must not inherit the previous reading window.
           await row.evaluate((element) => element.scrollIntoView({ block: "start" }));
           const match = {
             ...newest,

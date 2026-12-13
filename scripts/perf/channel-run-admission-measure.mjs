@@ -1,9 +1,3 @@
-// Measure the private ingress adapter, with already-admitted synthetic upstream facts.
-// node --expose-gc scripts/perf/channel-run-admission-measure.mjs OWNER.ts timing|allocation
-// Save each revision's owner; run five alternating pairs per mode (5,000 admissions/arm).
-// Acceptance: identical facts/callback behavior, fewer freezes, lower CPU or allocation.
-// Upstream authentication, audit persistence, and complete Gateway turns are excluded.
-// The adapter has constant-size inputs; session/plugin/client counts do not enter it.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

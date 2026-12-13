@@ -132,7 +132,7 @@ struct QuickChatView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
-                .disabled(self.model.routingTarget == nil)
+                .disabled(self.model.conversationTarget == nil)
                 .help(self.isExpanded ? "Collapse conversation" : "Expand conversation")
                 .accessibilityLabel(self.isExpanded ? "Collapse conversation" : "Expand conversation")
                 .accessibilityIdentifier("quick-chat-toggle-conversation")

@@ -324,7 +324,8 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
 
     func loadComposerCapabilityCatalog(
         sessionKey _: String,
-        agentID _: String?) async -> OpenClawChatComposerCapabilityCatalog
+        agentID _: String?,
+        isLocalDraft _: Bool) async -> OpenClawChatComposerCapabilityCatalog
     {
         self.composerCapabilityCatalog ?? OpenClawChatComposerCapabilityCatalog()
     }
@@ -1337,8 +1338,8 @@ struct ChatViewModelBusySendTests {
         #expect(await store.loadCommands().isEmpty)
     }
 
-    @Test @MainActor
-    func `image comment preserves composer and queues only selected image`() async throws {
+    @Test(arguments: [false, true]) @MainActor
+    func `image comment preserves composer and queues only selected image`(oversized: Bool) async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let vm = await makeOutboxViewModel(
@@ -1347,9 +1348,13 @@ struct ChatViewModelBusySendTests {
             transcriptCache: store)
         vm.load()
         await vm.bootstrapTask?.value
+        var image = try #require(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4////GQAJ+wP/2hN8NwAAAABJRU5ErkJggg=="))
+        let limit = GatewayAttachmentLimits.legacyClientFallback.maxImageBytes
+        if oversized { image.append(Data(count: limit)) }
         let attachment = OpenClawPendingAttachment(
             url: nil,
-            data: Data([2, 3]),
+            data: image,
             fileName: "second.png",
             mimeType: "image/png",
             type: "image",
@@ -1365,7 +1370,15 @@ struct ChatViewModelBusySendTests {
         let command = try #require(commands.first)
         #expect(commands.count == 1)
         #expect(command.replyToId == "album")
-        #expect(command.attachments.map(\.data) == [attachment.data])
+        #expect(command.attachments.count == 1)
+        let queued = try #require(command.attachments.first)
+        if oversized {
+            #expect(queued.data.count <= limit)
+            #expect(queued.data.starts(with: [0xFF, 0xD8]))
+            #expect(queued.mimeType == "image/jpeg" && queued.fileName == "second.jpg")
+        } else {
+            #expect(queued.data == image)
+        }
         #expect(vm.input == "Same text")
         #expect(vm.replyTarget?.sourceMessageID == "other")
     }
@@ -1763,6 +1776,40 @@ struct ChatViewModelOutboxTests {
         #expect(await transport.state.sentSessionKeys == ["agent:alpha:main"])
         #expect(await transport.state.sentAgentIDs == ["alpha"])
         #expect(await transport.state.sentThinkingLevels == ["max"])
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor
+    func `a previous session list failure cannot disconnect a healthy chat`(switchChats: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let oldList = DeleteGate()
+        let newHistory = OutboxTestGate()
+        await transport.state.update {
+            $0.sessionListGate = oldList
+            $0.sessionListFails = true
+            $0.historyGate = newHistory
+        }
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        vm.applyTransportHealth(true, refreshSessionsOnReconnect: false)
+        let request = Task { await vm.fetchSessions(limit: 50, sessionSnapshot: vm.currentSessionSnapshot()) }
+        await transport.state.sessionListStarted.wait()
+
+        if switchChats {
+            vm.switchSession(to: "agent:main:next")
+            await newHistory.waitUntilStarted()
+        } else {
+            vm.applyTransportHealth(false)
+        }
+        vm.applyTransportHealth(true, refreshSessionsOnReconnect: false)
+        #expect(vm.healthOK && !vm.hasCurrentSessionMetadata)
+        await oldList.open()
+        await request.value
+        #expect(vm.healthOK)
+
+        vm.detachTransport()
+        if switchChats { await newHistory.release() }
     }
 
     @Test func `reconnect retries metadata after a transient session list failure`() async throws {

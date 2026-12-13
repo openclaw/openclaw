@@ -39,12 +39,9 @@ import { removeTrailingRequestBoundaryCompactedMessage } from "./attempt-transcr
 import { boundForkWorkingContext } from "./fork-working-context.js";
 import { sessionMessagesContainIdempotencyKey } from "./pre-persisted-user-turn.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
-import {
-  createEngineRequestedCompactionBoundary,
-  createRequestBoundaryCompaction,
-  requestBoundaryOwnsCompaction,
-} from "./request-boundary-compaction.js";
+import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
+import { appendWorkspaceDependencyNotice } from "./runtime-context-prompt.js";
 
 type PromptPreflightState = Parameters<typeof prepareEmbeddedAttemptPromptPreflight>[0]["state"];
 
@@ -89,7 +86,7 @@ export async function runEmbeddedAttemptPromptPhase(
     state: sessionRuntimeState,
     toolResultPromptProjectionState,
     trajectoryRecorder,
-    transcriptPolicy: { supportsTurnInstructionReferences },
+    transcriptPolicy: { supportsTurnInstructionReferences, preserveSignedThinkingBeforeCompaction },
     transport: { effectiveAgentTransport, effectiveExtraParams, streamStrategy },
   } = sessionRuntime;
   const { effectiveFsWorkspaceOnly, effectiveWorkspace, sandbox, sessionAgentId } = input.setup;
@@ -112,20 +109,10 @@ export async function runEmbeddedAttemptPromptPhase(
   let skipPromptSubmission = false;
   let requestBoundaryCompacted = false;
   let engineCompactionRequested = false;
-  const requestBoundaryOwns = requestBoundaryOwnsCompaction({
-    compactionEnabled,
-    contextEngineOwnsCompaction: activeContextEngine?.info.ownsCompaction,
-    operation: attempt.operation,
-    trigger: attempt.trigger,
-  });
-  // Same exclusions as the host boundary; the engine, not the host, writes the compaction.
-  const engineRequestBoundary =
-    activeContextEngine?.info.ownsCompaction === true &&
-    requestBoundaryOwnsCompaction({
-      compactionEnabled,
-      operation: attempt.operation,
-      trigger: attempt.trigger,
-    });
+  const useRequestBoundary =
+    compactionEnabled &&
+    attempt.operation !== "settled-tool-finalization" &&
+    attempt.trigger !== "memory";
 
   const setFailure = (error: unknown, source: AgentRunAttemptFailureSource | null) => {
     input.state.terminal = setAgentRunAttemptTerminalFailure(
@@ -158,16 +145,15 @@ export async function runEmbeddedAttemptPromptPhase(
       isRawModelRun,
       ...(orphanRepair ? { orphanRepair } : {}),
       sessionAgentId,
-      // A blind child's prompt never names its own model.
       runtimeModel: attempt.blindPrompt ? undefined : runtimeInfo.model,
       systemPromptText,
       runAbortSignal: input.runAbortController.signal,
       getPluginToolRoutes: () => promptToolPolicy.current.getPluginToolRoutes(),
       workspaceMemoryPath: prepared.bootstrap.workspaceMemoryPath,
+      projectMemoryBudget: prepared.systemPrompt.projectMemoryBudget,
       hasBaselineTools: promptToolPolicy.hasBaselineTools,
       setActiveSessionSystemPrompt,
       applyPromptBuildToolsAllow: (toolsAllow, pruneForDecision) => {
-        // Hook authority follows reachable capabilities, not just provider-visible controls.
         return promptToolPolicy.apply(toolsAllow, pruneForDecision).callableToolNames;
       },
       prepareSystemPrompt: async (currentSystemPrompt) => {
@@ -186,11 +172,17 @@ export async function runEmbeddedAttemptPromptPhase(
     }
     const { hookCtx, promptBuildPrependContext, promptBuildAppendContext } = promptAssembly;
     transcriptLeafId = promptAssembly.transcriptLeafId;
+    const currentInboundContext = isRawModelRun
+      ? attempt.currentInboundContext
+      : await appendWorkspaceDependencyNotice(attempt.currentInboundContext, sandbox);
 
     const promptContext = await prepareEmbeddedAttemptPromptContext({
       supportsTurnInstructionReferences,
       sessionVersion: sessionManager.getHeader()?.version,
-      attempt,
+      attempt:
+        currentInboundContext === attempt.currentInboundContext
+          ? attempt
+          : { ...attempt, currentInboundContext },
       systemPromptRuntimeContextFragments: prepared.systemPrompt.runtimeContextFragments,
       mcpDiagnostics: prepared.bundleTools.bundleMcpRuntime?.diagnostics,
       capabilityToolNames: prepared.toolCatalog.toolSearchRunPlan.capabilityToolNames,
@@ -259,6 +251,7 @@ export async function runEmbeddedAttemptPromptPhase(
             );
             activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
               sessionManager.buildSessionContext().messages,
+              { preserveSignedThinking: preserveSignedThinkingBeforeCompaction },
             );
           } catch (err) {
             log.warn(
@@ -333,7 +326,6 @@ export async function runEmbeddedAttemptPromptPhase(
         transcriptLeafId,
       }).skipPromptSubmission,
     };
-    // Publish each admission transition before the next fallible phase so outer cleanup sees it.
     publishDispatchState(state);
 
     const fixedTokenPressure = state.skipPromptSubmission
@@ -413,8 +405,6 @@ export async function runEmbeddedAttemptPromptPhase(
       state,
       systemPrompt: promptContext.systemPromptForHook,
       toolResultMaxChars: promptContext.promptToolResultMaxChars,
-      // Use the installed model-facing tool surface (same source as the compaction
-      // request budget) so client tools appended by attempt-client-tools are counted.
       toolSchemaTokens: fixedTokenPressure
         ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
         : undefined,
@@ -429,10 +419,20 @@ export async function runEmbeddedAttemptPromptPhase(
         registration: preparedStreamRuntime.stream.registration,
         activeSession,
         contextTokenBudget: promptContext.contextTokenBudget,
-        ...(requestBoundaryOwns
+        ...(useRequestBoundary
           ? {
               compactBeforeRequest: createRequestBoundaryCompaction({
                 session: activeSession,
+                engineRequest: activeContextEngine?.info.ownsCompaction
+                  ? {
+                      owner: activeContextEngine,
+                      compactionRequested: sessionRuntime.contextGuards.engineRequestedCompaction,
+                      onRequested: () => {
+                        requestBoundaryCompacted = true;
+                        engineCompactionRequested = true;
+                      },
+                    }
+                  : undefined,
                 contextTokenBudget: promptContext.contextTokenBudget,
                 reserveTokens,
                 maxOutputTokens: resolveMaxTokensParam(effectiveExtraParams),
@@ -485,20 +485,7 @@ export async function runEmbeddedAttemptPromptPhase(
                 },
               }),
             }
-          : engineRequestBoundary
-            ? {
-                compactBeforeRequest: createEngineRequestedCompactionBoundary({
-                  session: activeSession,
-                  runId: attempt.runId,
-                  isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
-                  compactionRequested: sessionRuntime.contextGuards.engineRequestedCompaction,
-                  onRequested: () => {
-                    requestBoundaryCompacted = true;
-                    engineCompactionRequested = true;
-                  },
-                }),
-              }
-            : {}),
+          : {}),
         prepareRequestTokenPressure: (context) => {
           const pressure = estimateFixedRequest(context);
           if (!activeSession.isCompacting) {
@@ -565,6 +552,7 @@ export async function runEmbeddedAttemptPromptPhase(
       activeSession,
       attempt,
       error,
+      withdrawnYieldMail: preparedStreamRuntime.stream.withdrawnYieldMail,
       markYieldAborted: () => {
         promptState.yieldAborted = true;
         input.state.terminal = mergeAgentRunAttemptTerminal(input.state.terminal, {
@@ -575,8 +563,6 @@ export async function runEmbeddedAttemptPromptPhase(
       withOwnedTranscriptWrite,
       ...input.lifecycle.readYieldState(),
     });
-    // The timeout owner records its terminal before aborting the prompt. That
-    // abort is not a provider failure and must leave timeout salvage eligible.
     if (
       promptErrorOutcome.promptFailure &&
       !(
@@ -592,8 +578,6 @@ export async function runEmbeddedAttemptPromptPhase(
     stopAcceptingSteerMessages();
   }
 
-  // The boundary committed a compaction and stopped the loop; recovery continues the
-  // turn from the compacted transcript.
   if (requestBoundaryCompacted) {
     await withTranscriptWrite(() =>
       removeTrailingRequestBoundaryCompactedMessage({ activeSession, sessionManager }),

@@ -1,8 +1,3 @@
-// Owner microbench; does not measure Gateway/RPC or storage latency.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/core-quadratic-scans-measure.ts
-//   --workload plugins|memory --mode timing|allocation --iterations 2000 [--owner saved-base.ts]
-// Alternate base/candidate order. Memory uses 512 retained entries and 32 daily signals;
-// only storage, workspace lock, file inspection, lineage, and host-event I/O are replaced.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

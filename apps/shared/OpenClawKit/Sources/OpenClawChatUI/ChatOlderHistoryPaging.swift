@@ -24,6 +24,9 @@ final class ChatOlderHistoryReader {
             readingPosition?.canPublishOlderHistory ?? true
         }
         viewModel.olderHistoryWillPrepend = { [weak readingPosition] in readingPosition?.olderPageWillPrepend() }
+        viewModel.olderHistoryWillFinishCachedPage = { [weak readingPosition] in
+            readingPosition?.olderPageWillPrepend(finishesCachedPage: true)
+        }
         Task { @MainActor in await viewModel.loadOlderHistory() }
     }
 

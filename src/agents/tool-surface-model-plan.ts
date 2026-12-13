@@ -20,8 +20,6 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   const restrictions = params.toolsAllow
     ? (readToolAllowlistIntersection(params.toolsAllow) ?? [params.toolsAllow])
     : [];
-  // Private completion replies have one message capability. Ordinary forced
-  // delivery keeps message direct while other tools can still use discovery.
   const completionPrivateMessageOnly =
     params.forceDirectMessageTool &&
     restrictions.some(
@@ -39,18 +37,16 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     params,
     completionPrivateMessageOnly,
   );
-  // Apply restrictions after snapshot selection so config rebinding cannot
-  // restore discovery for direct-tool or persistence-only turns.
   const isMemoryFlushRun = params.trigger === "memory";
   const disablesToolSearch =
-    params.disableToolSearch || (isMemoryFlushRun && !params.memoryFlushToolSearch);
+    params.disableToolSearch ||
+    (isMemoryFlushRun && params.memoryFlushDispatcher !== "tool-search");
   const toolSearchRuntimeConfig = disablesToolSearch
     ? {
         ...selectedToolConfig,
         tools: { ...selectedToolConfig?.tools, toolSearch: false as const },
       }
     : selectedToolConfig;
-  // A supplied plan owns selection, including an intentionally unresolved native profile.
   const modelProfile = params.runtimePlan
     ? params.runtimePlan.modelProfile
     : resolveBuiltInModelProfile({
@@ -61,7 +57,6 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
         task: "chat",
       });
   const toolSearch = modelProfile?.toolSearch ?? BASE_TOOL_SEARCH_PROFILE;
-  // SDK callers can supply structural profiles; validate and detach their defaults at intake.
   const toolSearchDefaults =
     params.runtimePlan && modelProfile?.toolSearch
       ? Object.freeze(profileToolSearchDefaultsSchema.parse(toolSearch.defaults))
@@ -99,7 +94,9 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     restrictions.every((allow) => allow.length > 0) &&
     !completionPrivateMessageOnly;
   const codeModeControlsEnabled =
-    toolsAvailable && !isMemoryFlushRun && isCodeModeEngagedForModel(codeModeConfig, params.model);
+    toolsAvailable &&
+    (!isMemoryFlushRun || params.memoryFlushDispatcher === "code-mode") &&
+    isCodeModeEngagedForModel(codeModeConfig, params.model);
   const toolSearchControlsEnabled =
     toolsAvailable && !codeModeControlsEnabled && toolSearchConfig.enabled;
   return {
@@ -114,7 +111,6 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   };
 }
 
-/** Only resolved presentation facts cross a placement boundary; runtime config stays on its owner. */
 export function prepareAgentToolSurfacePresentation(
   params: AgentToolSurfacePlanParams,
 ): AgentToolSurfacePresentation {

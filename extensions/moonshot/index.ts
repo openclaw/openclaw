@@ -18,7 +18,6 @@ import {
 import {
   isMoonshotAlwaysThinkingModelId,
   isMoonshotK3NativeVideoRoute,
-  isNativeMoonshotBaseUrl,
   resolveThinkingProfile,
 } from "./provider-policy-api.js";
 import { createKimiWebSearchProvider } from "./src/kimi-web-search-provider.js";
@@ -76,21 +75,6 @@ export default defineSingleProviderPluginEntry({
       buildStaticProvider: buildMoonshotProvider,
       allowExplicitBaseUrl: true,
       liveModelDiscovery: true,
-    },
-    resolveDynamicModel: (ctx) => {
-      const model = ctx.modelRegistry.find(PROVIDER_ID, ctx.modelId);
-      const baseUrl = ctx.providerConfig?.baseUrl;
-      if (
-        !model ||
-        model.api !== "openai-completions" ||
-        !isNativeMoonshotBaseUrl(model.baseUrl) ||
-        !baseUrl ||
-        !isNativeMoonshotBaseUrl(baseUrl) ||
-        (ctx.providerConfig?.api && ctx.providerConfig.api !== model.api)
-      ) {
-        return undefined;
-      }
-      return { ...model, baseUrl };
     },
     normalizeResolvedModel: (ctx) =>
       ({

@@ -12,7 +12,6 @@ import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js"
 import { parseNodeWorkerResponse } from "./node-worker-response.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
 
-/** Process observations use one pinned node owner; an uncertain stop is never retried. */
 export function createNodeWorkerProcessObserver(options: {
   gatewayNamespace: string;
   getEnvironment: (environmentId: string) => WorkerEnvironmentRecord | undefined;
@@ -67,7 +66,6 @@ export function createNodeWorkerProcessObserver(options: {
         return false;
       }
     };
-    // Do not retry a stop whose transport outcome is unknown.
     const result = await transport.invoke({
       node,
       command: NODE_WORKER_PROCESSES_COMMAND,

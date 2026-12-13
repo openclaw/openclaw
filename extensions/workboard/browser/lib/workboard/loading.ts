@@ -1,4 +1,5 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isWorkboardReadRefused } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { setWorkboardCards } from "./card-state.ts";
 import { normalizeWorkboardChange } from "./change-payload.ts";
@@ -15,6 +16,7 @@ import {
 import type { WorkboardRefreshSource, WorkboardUiState } from "./types.ts";
 
 type LoadWorkboardParams = WorkboardClientContext & {
+  source?: WorkboardRefreshSource;
   force?: boolean;
   more?: boolean;
   refreshDiagnostics?: boolean;
@@ -28,7 +30,6 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
 }
 
 export async function reloadDispatchedWorkboard(params: WorkboardClientContext): Promise<boolean> {
-  // A disconnect during dispatch leaves the next canonical load to the new connection.
   return (
     workboardMutationsReady(getWorkboardState(params.host)) &&
     (await loadWorkboardCards({ ...params, force: true }))
@@ -40,6 +41,7 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
   const state = getWorkboardState(params.host);
   if (
     !params.client ||
+    runtime.refusedClient === params.client ||
     workboardHasActiveWrites(state) ||
     (params.more && !state.nextCursor) ||
     (!params.force && !params.more && (state.loaded || state.loadAttempted))
@@ -50,8 +52,6 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
   const existingLoad = runtime.loadPromise;
   if (existingLoad) {
     const result = await existingLoad;
-    // Forced callers carry their own diagnostics/task-refresh contract, so a
-    // weaker in-flight load cannot satisfy them.
     return params.force &&
       runtime.loadClient === client &&
       !state.dispatching &&
@@ -60,6 +60,7 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
       : result;
   }
   runtime.loadClient = client;
+  runtime.loadSource = params.source ?? (params.more ? "manual" : "initial");
   state.loadAttempted = true;
   state.loading = true;
   if (!params.preserveError) {
@@ -69,6 +70,7 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
   state.lastRefreshError = null;
   notifyWorkboard(params.host);
   const loadPromise: Promise<boolean> = Promise.resolve().then(async () => {
+    let method = "workboard.cards.list";
     try {
       if (params.refreshDiagnostics) {
         try {
@@ -93,8 +95,6 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
       const unchanged = isRecord(payload) && payload.unchanged === true;
       const normalized = unchanged ? state : normalizeCardsPayload(payload);
       if (!unchanged && !params.more) {
-        // Refresh the held window through bounded pages; do not collapse a reader
-        // back to the first page after every live write.
         const windowSize =
           state.cards.length -
           Number(state.cards.some((card) => card.id === runtime.outsideWindowCardId));
@@ -112,8 +112,6 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
       if (params.preserveError && shouldDeferWorkboardLiveRefresh(state)) {
         return false;
       }
-      // A linked card may be beyond the held window. Read that one exact card and
-      // keep it available to its open drawer on refresh; never scan later pages.
       const includeId = params.includeCardId ?? state.editingCardId ?? state.detailCardId;
       let outsideWindowCardId = runtime.outsideWindowCardId;
       if (
@@ -129,6 +127,7 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
         includeId &&
         !cards.some((card) => card.id === includeId)
       ) {
+        method = "workboard.cards.runs";
         const extra = normalizeCardPayload(
           await client.request("workboard.cards.runs", { id: includeId }),
         );
@@ -155,19 +154,21 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
       state.nextCursor = normalized.nextCursor;
       state.boards = normalized.boards;
       state.statuses = normalized.statuses;
+      delete runtime.refusedClient;
       const recoveredLoadError = runtime.loadError;
       if (recoveredLoadError !== undefined && state.error === recoveredLoadError) {
         state.error = null;
       }
       delete runtime.loadError;
-      // Preserve stale edit text for recovery, but never re-enable its full-card
-      // save payload after canonical state may have changed.
       state.mutationReadiness = state.editingCardId ? "stale_edit_draft" : "ready";
       state.loaded = true;
       params.publishRefreshStatus?.(true);
       return true;
     } catch (error) {
       if (runtime.loadPromise === loadPromise) {
+        if (isWorkboardReadRefused(error, method)) {
+          runtime.refusedClient = client;
+        }
         const formattedError = formatError(error);
         if (params.preserveError) {
           state.lastRefreshError = formattedError;
@@ -214,6 +215,7 @@ export async function refreshWorkboard(
   return await loadWorkboard({
     host: params.host,
     client: params.client,
+    source: params.source,
     force: true,
     refreshDiagnostics: params.refreshDiagnostics,
     includeCardId: params.includeCardId,

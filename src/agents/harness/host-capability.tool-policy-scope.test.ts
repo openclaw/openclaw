@@ -40,7 +40,6 @@ async function observeScoped(hostScope: "conversation" | "turn" | undefined) {
   });
   hosts.push(host);
   host.setToolPolicyScope(hostScope);
-  // A plugin cannot claim conversation lifetime itself; only host preparation sets it.
   const pluginOptions = { toolPolicyScope: "conversation" } as Record<string, unknown>;
   const tools =
     host.hostCapabilities.createToolSurface?.({

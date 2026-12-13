@@ -10,7 +10,6 @@ export type DatabaseFileIdentity = Readonly<{
 }>;
 export type DatabasePathIdentity = DatabaseFileIdentity & Readonly<{ canonicalPath: string }>;
 
-// The physical host policy stays fixed across every admission in this process.
 const useDatabaseBirthtime = process.platform !== "linux" && process.platform !== "android";
 
 export function databaseFileIdentityKey(file: Pick<BigIntStats, "dev" | "ino">): string {
@@ -18,8 +17,6 @@ export function databaseFileIdentityKey(file: Pick<BigIntStats, "dev" | "ino">):
 }
 
 export function readDatabaseIdentityBirthtime(file: Pick<BigIntStats, "birthtimeNs">): string {
-  // Node does not expose STATX_BTIME availability on Linux or Android (Termux) and can
-  // substitute ctime. Keep the unknown creation-time value stable across ordinary database writes.
   return useDatabaseBirthtime ? file.birthtimeNs.toString() : "0";
 }
 
@@ -27,11 +24,9 @@ export function readSqliteDatabaseAdmissionIdentity(file: BigIntStats): string {
   return `${databaseFileIdentityKey(file)}:${readDatabaseIdentityBirthtime(file)}`;
 }
 
-/** Native SQLite namespaces are filesystem locators, not distinct database owners. */
 export function normalizeDatabasePath(location: string): string {
   const normalized =
     process.platform === "win32" ? normalizeWindowsPathPreservingCase(location) : location;
-  // Preserve other path dialects and device namespaces that do not normalize to a drive or UNC.
   return process.platform === "win32" && !/^(?:[a-z]:[\\/]|[\\/]{2})/iu.test(normalized)
     ? location
     : normalized;
@@ -106,7 +101,6 @@ function missingAncestorParent(ancestor: string, missing: string[], error: unkno
   return parent;
 }
 
-/** In-process owner key only; never rewrite a configured or persisted database locator. */
 export function resolveDatabasePathKey(databasePath: string): string {
   let ancestor = path.resolve(databasePath);
   const missing: string[] = [];
@@ -119,7 +113,6 @@ export function resolveDatabasePathKey(databasePath: string): string {
   }
 }
 
-/** Inspect a native-owner path without replacing its diagnostic for a non-file target. */
 export function inspectDatabasePathIdentitySync(
   databasePath: string,
 ): DatabasePathIdentity | undefined {
@@ -143,7 +136,6 @@ export function inspectDatabasePathIdentitySync(
   return { key: `path:${canonicalPath}`, canonicalPath };
 }
 
-/** Capture identity before yielding; worker admission requires a regular file or absent path. */
 export function readDatabasePathIdentitySync(databasePath: string): DatabasePathIdentity {
   const identity = inspectDatabasePathIdentitySync(databasePath);
   if (!identity) {
@@ -152,7 +144,6 @@ export function readDatabasePathIdentitySync(databasePath: string): DatabasePath
   return identity;
 }
 
-/** Inspect retained aliases only while binding a newly observed database path. */
 export function findChangedDatabasePaths(
   paths: Iterable<string>,
   observed: DatabasePathIdentity,
@@ -172,7 +163,6 @@ export async function readDatabasePathIdentity(
   return identity;
 }
 
-/** Async counterpart of native-owner inspection; the eventual opener owns non-file diagnostics. */
 export async function inspectDatabasePathIdentity(
   databasePath: string,
 ): Promise<DatabasePathIdentity | undefined> {
@@ -197,7 +187,6 @@ export async function inspectDatabasePathIdentity(
       throw error;
     }
   }
-  // Resolve the existing ancestor before a first open so directory aliases share admission.
   const canonicalPath = await resolveDatabasePathKeyAsync(databasePath);
   return { key: `path:${canonicalPath}`, canonicalPath };
 }
@@ -214,7 +203,6 @@ export async function resolveDatabasePathKeyAsync(databasePath: string): Promise
   }
 }
 
-/** Revalidate the captured file, or keep an observed absence from adopting a replacement. */
 export function assertDatabasePathIdentity(
   databasePath: string,
   expected: DatabasePathIdentity,
@@ -226,7 +214,6 @@ export function assertDatabasePathIdentity(
   }
 }
 
-/** Async admission preserves the same existing-file and observed-absence checks. */
 export async function assertDatabasePathIdentityAsync(
   databasePath: string,
   expected: DatabasePathIdentity,
@@ -255,7 +242,6 @@ export const CLOSED_DESCRIPTOR = -3;
 
 export type SqliteAdmissionDescriptors = {
   descriptor: number;
-  /** Shared across generations, including snapshots sent before a second fd was adopted. */
   racingDescriptor: Int32Array<SharedArrayBuffer>;
 };
 
@@ -273,7 +259,6 @@ export function readRacingDescriptor(owner: SqliteAdmissionDescriptors): number 
   return fd;
 }
 
-/** The lifecycle owner calls this after joining native users and submitted opens. */
 export function closeSqliteAdmissionDescriptors(
   owner: SqliteAdmissionDescriptors,
   identity: string,
@@ -304,7 +289,6 @@ export function closeSqliteAdmissionDescriptors(
     Atomics.store(racingDescriptor, 0, racing);
     return false;
   }
-  // A failed close may already have freed the fd. Leave the pair claimed on uncertainty.
   for (const fd of descriptors) {
     fs.closeSync(fd);
   }
