@@ -65,12 +65,21 @@ it.each([
 });
 
 it.each([
+  ["[Open](file:///ws/report%3A12)", "/ws/report:12", undefined],
+  ["[Open](file:///ws/app.ts:12)", "/ws/app.ts", "12"],
+])("keeps an encoded colon in the filename: %s", (source, path, line) => {
+  workspaceLink(render(source), path, line);
+});
+
+it.each([
   "[Open](file://server/share/hello.html)",
   "[Open](sandbox://server/hello.html)",
   "[Open](file:///)",
   "[Open](sandbox:/)",
   "[Open](file:///ws/bad%E0%A4%A.html)",
   "[Open](file:///ws/a%2F..%2Fsecret.txt)",
+  "[Open](file:///ws/reports%2Ftoday.html)",
+  "[Open](file:///ws/reports%5Ctoday.html)",
   "[Open](file:///ws/a%0Ab.txt)",
 ])("does not open an unsafe or non-local file URL: %s", (source) => {
   const fragment = render(source);

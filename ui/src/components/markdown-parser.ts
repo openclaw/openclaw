@@ -306,13 +306,15 @@ export function createMarkdownParser(): MarkdownItParser {
               if (/^(?:file:|sandbox:\/(?!\/))/i.test(href)) {
                 localTarget = null;
                 const url = new URL(href.replace(/^sandbox:/i, "file://"));
-                const path = decodeURIComponent(url.pathname).replace(/^\/(?=[A-Za-z]:\/)/, "");
+                const { path: encoded, line } = splitMarkdownFileLineSuffix(url.pathname);
+                const path = decodeURIComponent(encoded).replace(/^\/(?=[A-Za-z]:\/)/, "");
                 if (
                   /^(localhost)?$/i.test(url.hostname) &&
+                  !/%2f|%5c/i.test(encoded) &&
                   !/[\0-\x1f]|(^|[\\/])\.{0,2}$|[\\/]\.\.?(?=[\\/])/.test(path)
                 ) {
                   decodedHref = path;
-                  localTarget = splitMarkdownFileLineSuffix(path);
+                  localTarget = { path, line };
                 }
               } else {
                 decodedHref = decodeURIComponent(href);
