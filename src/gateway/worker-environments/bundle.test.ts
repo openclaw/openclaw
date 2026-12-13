@@ -667,7 +667,6 @@ describe("worker bundle producer", () => {
         await expect(producer(packageRoot, cacheDir).prepare()).rejects.toThrow(
           "Unsafe worker deploy artifact",
         );
-        // Sibling artifacts stage concurrently; their writes must settle before staging cleanup.
         await expect(fs.readdir(cacheDir)).resolves.toEqual([]);
       });
     }
