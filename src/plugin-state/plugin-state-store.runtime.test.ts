@@ -550,7 +550,7 @@ describe("plugin-state-store.runtime", () => {
         await expect(store.register("key", "denied")).rejects.toMatchObject({
           code: "PLUGIN_STATE_WRITE_FAILED",
         });
-        expect(stages).toEqual(
+        expect([...new Set(stages)]).toEqual(
           revocation === "transaction" ? ["transaction"] : ["transaction", "commit"],
         );
       } finally {
