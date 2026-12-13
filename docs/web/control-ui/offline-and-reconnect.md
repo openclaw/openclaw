@@ -716,6 +716,10 @@ same connection. While the Gateway confirms that run is still active, the chat
 does not download the transcript again. Otherwise, it checks for a saved reply
 without resending your message or requiring a page reload.
 
+After a rewind, the chat removes a reply only when a complete history read confirms
+it no longer belongs to the conversation. If the Gateway returns only part of the
+history, the chat keeps the reply and any earlier pages you loaded.
+
 Transient history and live-subscription reads retry with backoff while their
 conversation and connection remain current. The bottom-left connection indicator
 shows **Restoring…** while an open conversation recovers. No extra recovery notice
