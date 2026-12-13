@@ -583,14 +583,14 @@ export function selectSwitchView(params: {
     serializedBefore[index + 1] =
       serializedBefore[index]! + serializedMessageBytes(messages[index]!);
   }
-  const serializedFrom = (index: number) =>
-    serializedBefore[pendingStart]! - serializedBefore[index]!;
+  const serializedBetween = (from: number, to: number) =>
+    serializedBefore[to]! - serializedBefore[from]!;
   // A route that has read this context from its start keeps it; small histories replay whole
   // while the transcript limit, if set, keeps them whole too.
   if (
     anchor === 0 ||
     (bytesBetween(0, anchor) + (hasSummary ? replayMessageBytes(messages[0]!) : 0) <= maxBytes &&
-      (limit === undefined || serializedFrom(0) + 2 <= limit))
+      (limit === undefined || serializedBetween(0, pendingStart) + 2 <= limit))
   ) {
     return undefined;
   }
@@ -696,26 +696,22 @@ export function selectSwitchView(params: {
     ];
     return { prefix, omitted: selection.omitted, end };
   };
-  // Later turns only grow, so the earliest boundary whose view and later turns fit the limit
-  // never moves back: the prefix stays the same until they outgrow it.
-  let chosen: ReturnType<typeof view> | undefined;
+  // Each request walks the same chain from the transcript: the view holds while it and the
+  // later turns fit the limit, and is packed again at the first turn that would overflow it,
+  // which then had no later turns. The prefix changes only at those turns.
+  let chosen = view(historyEnd);
   if (limit !== undefined) {
-    for (const end of [...turns.slice(anchor).map((turn) => turn.start), pendingStart]) {
-      if (serializedFrom(end) + 2 > limit) {
-        continue;
-      }
-      const candidate = view(end);
-      const prefixBytes = candidate.prefix.reduce(
-        (sum, message) => sum + serializedMessageBytes(message),
-        0,
-      );
-      if (prefixBytes + serializedFrom(end) + 2 <= limit) {
-        chosen = candidate;
-        break;
+    const prefixBytes = (prefix: readonly AgentMessage[]) =>
+      prefix.reduce((sum, message) => sum + serializedMessageBytes(message), 0);
+    let bytes = prefixBytes(chosen.prefix);
+    for (const start of [...turns.slice(anchor).map((turn) => turn.start), pendingStart]) {
+      if (start > chosen.end && bytes + serializedBetween(chosen.end, start) + 2 > limit) {
+        chosen = view(start);
+        bytes = prefixBytes(chosen.prefix);
       }
     }
   }
-  const { prefix, omitted, end } = chosen ?? view(historyEnd);
+  const { prefix, omitted, end } = chosen;
   return {
     messages: [...prefix, ...messages.slice(end)],
     omitted,
