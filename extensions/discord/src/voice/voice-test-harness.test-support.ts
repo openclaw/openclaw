@@ -157,17 +157,21 @@ function buildVoiceTestHarness() {
   const createManager = (
     discordConfig: DiscordConfig = { voice: { enabled: true, mode: "stt-tts" } },
     clientOverride?: ReturnType<typeof createClient>,
-    // The harness mocks transcription and provider sessions; don't load installed providers.
-    cfgOverride: OpenClawConfig = { plugins: { enabled: false } },
+    cfgOverride: OpenClawConfig = {},
     accountId = "default",
     botUserId?: string,
     scheduler = createTestPluginServiceScheduler(),
   ) => {
+    // Keep installed provider discovery off even when a fixture supplies unrelated config.
+    const fixtureConfig: OpenClawConfig =
+      cfgOverride.plugins?.enabled === undefined
+        ? { ...cfgOverride, plugins: { ...cfgOverride.plugins, enabled: false } }
+        : cfgOverride;
     const manager = new managerModule.DiscordVoiceManager({
       scheduler,
       client: (clientOverride ?? createClient()) as never,
       // Same reader the Discord monitor passes: follows the runtime snapshot when one is published.
-      readConfig: createRuntimeConfigReader(cfgOverride),
+      readConfig: createRuntimeConfigReader(fixtureConfig),
       discordConfig,
       accountId,
       runtime: createRuntime(),
