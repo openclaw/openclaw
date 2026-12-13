@@ -103,9 +103,11 @@ function deadlineOf(items: unknown[]) {
   );
 }
 
+type DialogueIdentity = { key: string; shape: string; completed?: boolean };
+
 export type CompactedDeadlineEvidence = {
   timingIds: Set<string>;
-  dialogue: Array<{ key: string; completed: boolean }>;
+  dialogue: DialogueIdentity[];
 };
 
 export function restoreCompactedResponsesDeadline(
@@ -217,33 +219,50 @@ export function responsesInputFingerprint(item: unknown): string {
   return sha256Hex(stableStringify(item));
 }
 
-function messageFingerprint(item: Record<string, unknown>, includeText: boolean): string {
-  const message =
-    !includeText && Array.isArray(item.content)
-      ? {
-          ...item,
-          content: item.content.map((part: unknown) =>
-            isRecord(part) &&
-            part.type === (item.role === "user" ? "input_text" : "output_text") &&
-            typeof part.text === "string"
-              ? { ...part, text: "" }
-              : part,
-          ),
-        }
-      : !includeText && typeof item.content === "string"
-        ? { ...item, content: "" }
-        : item;
-  return responsesInputFingerprint(projectJsonObject(message));
+function messageIdentity(item: Record<string, unknown>): DialogueIdentity {
+  const { content, ...envelope } = item;
+  const shape =
+    item.role === "user"
+      ? envelope
+      : {
+          ...envelope,
+          content: Array.isArray(content)
+            ? content.map((part: unknown) =>
+                isRecord(part) && part.type === "output_text" && typeof part.text === "string"
+                  ? { ...part, text: "" }
+                  : part,
+              )
+            : typeof content === "string"
+              ? ""
+              : content,
+        };
+  return {
+    key: responsesInputFingerprint(projectJsonObject(item)),
+    shape: responsesInputFingerprint(projectJsonObject(shape)),
+  };
 }
 
-function dialogueKey(item: unknown, includeText = true): string | undefined {
-  if (!isRecord(item)) {
-    return undefined;
+function preservesDialogue(
+  admitted: readonly DialogueIdentity[],
+  candidate: readonly DialogueIdentity[],
+) {
+  if (admitted.length !== candidate.length) {
+    return false;
   }
-  if (item.role === "user") {
-    return "user";
-  }
-  return item.role === "assistant" ? messageFingerprint(item, includeText) : undefined;
+  const origins = new Map(admitted.map(({ key }) => [key, key]));
+  return candidate.every(({ key, shape }, index) => {
+    const original = admitted[index];
+    if (
+      !original ||
+      original.shape !== shape ||
+      (original.completed && original.key !== key) ||
+      (origins.has(key) && origins.get(key) !== original.key)
+    ) {
+      return false;
+    }
+    origins.set(key, original.key);
+    return true;
+  });
 }
 
 export function preserveCompactedWireTransition(request: unknown): (payload: unknown) => unknown {
@@ -252,7 +271,7 @@ export function preserveCompactedWireTransition(request: unknown): (payload: unk
       return undefined;
     }
     const input: unknown[] = [];
-    const dialogue: string[] = [];
+    const dialogue: DialogueIdentity[] = [];
     for (const item of payload.input) {
       if (!isRecord(item)) {
         return undefined;
@@ -262,8 +281,8 @@ export function preserveCompactedWireTransition(request: unknown): (payload: unk
       } else if (item.role === "system" || item.role === "developer") {
         continue;
       } else if (item.role === "assistant" || item.role === "user") {
-        dialogue.push(messageFingerprint(item, true));
-        input.push(messageFingerprint(item, false));
+        dialogue.push(messageIdentity(item));
+        input.push(item.role);
       } else {
         input.push([item.role ?? item.type, item.call_id ?? null]);
       }
@@ -280,19 +299,11 @@ export function preserveCompactedWireTransition(request: unknown): (payload: unk
   const admitted = controls(request);
   return (payload) => {
     const candidate = controls(payload);
-    const origins = new Map(admitted?.dialogue.map((key) => [key, key]));
     if (
       !admitted ||
       !candidate ||
       !projectedJsonEqual(admitted.transition, candidate.transition) ||
-      candidate.dialogue.some((key, index) => {
-        const original = admitted.dialogue[index];
-        if (original === undefined || (origins.has(key) && origins.get(key) !== original)) {
-          return true;
-        }
-        origins.set(key, original);
-        return false;
-      })
+      !preservesDialogue(admitted.dialogue, candidate.dialogue)
     ) {
       throw new Error(
         "Persistent lost the response chain. Check completed tool actions before starting another turn.",
@@ -302,39 +313,32 @@ export function preserveCompactedWireTransition(request: unknown): (payload: unk
   };
 }
 
+function historicalDialogue(input: readonly unknown[], completed?: ReadonlySet<unknown>) {
+  const lastUser = input.findLastIndex((item) => isRecord(item) && item.role === "user");
+  const dialogue: Array<DialogueIdentity & { index: number }> = [];
+  for (let index = 0; index <= lastUser; index++) {
+    const item = input[index];
+    if (isRecord(item) && (item.role === "user" || item.role === "assistant")) {
+      dialogue.push({ ...messageIdentity(item), index, completed: completed?.has(item) });
+    }
+  }
+  return dialogue;
+}
+
 export function matchCompletedReplies(
   input: readonly unknown[],
-  dialogue: CompactedDeadlineEvidence["dialogue"],
+  admitted: CompactedDeadlineEvidence["dialogue"],
 ): ReadonlySet<number> {
-  const matched = new Set<number>();
-  const actual: Array<{ key: string; shape?: string; index: number }> = [];
-  const matches = (source: (typeof dialogue)[number] | undefined, item: (typeof actual)[number]) =>
-    source && source.key === (source.completed ? item.key : item.shape);
-  const first: number[] = [];
-  for (const [index, item] of input.entries()) {
-    const key = dialogueKey(item);
-    if (key !== undefined) {
-      const entry = { key, shape: dialogueKey(item, false), index };
-      if (matches(dialogue[first.length], entry)) {
-        first.push(actual.length);
-      }
-      actual.push(entry);
-    }
-  }
-  if (first.length === dialogue.length) {
-    let expected = dialogue.length - 1;
-    for (let i = actual.length - 1; expected >= 0 && i >= 0; --i) {
-      const item = actual[i];
-      const source = dialogue[expected];
-      if (item && source && matches(source, item)) {
-        if (source.completed && first[expected] === i) {
-          matched.add(item.index);
-        }
-        expected--;
+  const current = historicalDialogue(input);
+  const matches = new Set<number>();
+  if (preservesDialogue(admitted, current)) {
+    for (const [i, item] of current.entries()) {
+      if (admitted[i]?.completed) {
+        matches.add(item.index);
       }
     }
   }
-  return matched;
+  return matches;
 }
 
 export function recordCompactedDeadlineEvidence(
@@ -342,25 +346,16 @@ export function recordCompactedDeadlineEvidence(
   input: ResponseInput,
   completed: ReadonlySet<ResponseInput[number]>,
 ) {
-  evidence.dialogue.length = 0;
-  let unanchored = true;
-  const lastUser = input.findLastIndex((item) => "role" in item && item.role === "user");
-  for (const [index, item] of input.entries()) {
+  evidence.dialogue = historicalDialogue(input, completed);
+  for (const item of input) {
     const timing: unknown = item;
-    if (unanchored && isTimingItem(timing)) {
-      if (timing.type === "reasoning_deadline") {
-        unanchored = false;
-      } else {
-        evidence.timingIds.add(timing.id);
-      }
+    if (!isTimingItem(timing)) {
+      continue;
     }
-    if (index <= lastUser) {
-      const done = completed.has(item);
-      const key = dialogueKey(item, done);
-      if (key !== undefined) {
-        evidence.dialogue.push({ key, completed: done });
-      }
+    if (timing.type === "reasoning_deadline") {
+      break;
     }
+    evidence.timingIds.add(timing.id);
   }
 }
 

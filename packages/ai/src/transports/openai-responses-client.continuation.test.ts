@@ -370,6 +370,9 @@ describe("native OpenAI Responses SSE continuation", () => {
     "fixed reply with unstored tool commentary",
     "fixed reply with final policy redacting before unstored tool commentary",
     "fixed reply with final policy reordering users",
+    "fixed reply with early hook reordering users",
+    "fixed reply with early hook redacting user",
+    "fixed reply with final policy redacting image",
     "fixed reply with final policy moving activation",
     "fixed reply with final policy restoring reminder",
     "fixed reply duplicated by hook",
@@ -387,7 +390,14 @@ describe("native OpenAI Responses SSE continuation", () => {
     "partial error",
     "new input after yield",
   ])("replays only the same compacted Persistent deadline: %s", async (scenario) => {
-    const requestModel = { ...astra, id: "gpt-6.3-astra" };
+    const requestModel: Model = {
+      ...astra,
+      id: "gpt-6.3-astra",
+      input:
+        scenario === "fixed reply with final policy redacting image"
+          ? ["text", "image"]
+          : astra.input,
+    };
     const deadline = {
       type: "reasoning_deadline",
       id: "rd_old",
@@ -610,7 +620,19 @@ describe("native OpenAI Responses SSE continuation", () => {
         });
       }
     }
-    messages.push(userMessage("continue"));
+    const image = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+    const redactedImage = "data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAUwAOw==";
+    messages.push(
+      scenario === "fixed reply with final policy redacting image"
+        ? {
+            ...userMessage("continue"),
+            content: [
+              { type: "text", text: "continue" },
+              { type: "image", mimeType: "image/gif", data: image },
+            ],
+          }
+        : userMessage("continue"),
+    );
     if (scenario === "fixed reply with late reminder") {
       messages.push({ ...first, responseId: "later" });
     } else if (scenario === "fixed reply reordered after user") {
@@ -719,6 +741,13 @@ describe("native OpenAI Responses SSE continuation", () => {
                 scenario === "fixed reply with final policy copying truncated text"
                   ? "Earlier partial reply."
                   : "Redacted answer";
+            } else if (scenario === "fixed reply with final policy redacting image") {
+              const lastUser = payload.input.findLast((item) => item.role === "user");
+              const part = lastUser.content.find(
+                (block: { type: string }) => block.type === "input_image",
+              );
+              expect(part.image_url).toBe("data:image/gif;base64," + image);
+              part.image_url = redactedImage;
             } else if (scenario === "fixed reply with final policy redacting user") {
               const lastUser = payload.input.findLast((item) => item.role === "user");
               lastUser.content = [{ type: "input_text", text: "Redacted question" }];
@@ -745,6 +774,27 @@ describe("native OpenAI Responses SSE continuation", () => {
       sessionId: "session-1",
       [PROVIDER_STATE_SCOPE]: claimConversationProviderState("session-1"),
       onPayload: (() => {
+        if (scenario.startsWith("fixed reply with early hook")) {
+          return (payload: unknown) => {
+            if (!isRecord(payload) || !Array.isArray(payload.input)) {
+              throw new Error("Expected Responses input");
+            }
+            const current = payload.input.findLastIndex((item) => item.role === "user");
+            const previous = payload.input.findLastIndex(
+              (item, i) => i < current && item.role === "user",
+            );
+            expect(payload.input[current].content[0].text).toBe("continue");
+            expect(payload.input[previous].content[0].text).toBe("follow-up");
+            if (scenario === "fixed reply with early hook redacting user") {
+              payload.input[current].content[0].text = "Redacted question";
+            } else {
+              [payload.input[current], payload.input[previous]] = [
+                payload.input[previous],
+                payload.input[current],
+              ];
+            }
+          };
+        }
         if (scenario === "fixed reply with earlier assistant text redacted") {
           return (payload: unknown) => {
             if (!isRecord(payload) || !Array.isArray(payload.input)) {
@@ -866,6 +916,8 @@ describe("native OpenAI Responses SSE continuation", () => {
       "fixed reply before return",
       "fixed reply with final policy redacting user",
       "fixed reply with final policy redacting assistant",
+      "fixed reply with final policy redacting image",
+      "fixed reply with early hook redacting user",
       "fixed reply with earlier assistant text redacted",
       "fixed reply with final policy preface",
       "fixed reply with developer preface",
@@ -877,6 +929,7 @@ describe("native OpenAI Responses SSE continuation", () => {
         scenario === "fixed reply with final policy restoring reminder" ||
         scenario === "fixed reply with final policy moving activation" ||
         scenario === "fixed reply with final policy reordering users" ||
+        scenario === "fixed reply with early hook reordering users" ||
         scenario === "fixed reply with final policy redacting ambiguous assistant" ||
         scenario === "fixed reply with final policy copying truncated text" ||
         scenario === "fixed reply with final policy changing assistant identity" ||
@@ -918,7 +971,19 @@ describe("native OpenAI Responses SSE continuation", () => {
         content: [{ text: "Redacted answer" }],
       });
     }
-    if (scenario === "fixed reply with final policy redacting user") {
+    if (scenario === "fixed reply with final policy redacting image") {
+      expect(input.at(-1)).toMatchObject({
+        role: "user",
+        content: [
+          { type: "input_text", text: "continue" },
+          { type: "input_image", image_url: redactedImage },
+        ],
+      });
+    }
+    if (
+      scenario === "fixed reply with final policy redacting user" ||
+      scenario === "fixed reply with early hook redacting user"
+    ) {
       expect(input.at(-1)).toMatchObject({
         role: "user",
         content: [{ text: "Redacted question" }],
