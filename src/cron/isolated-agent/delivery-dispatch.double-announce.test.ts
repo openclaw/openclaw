@@ -463,10 +463,8 @@ describe("dispatchCronDelivery", () => {
 
     beforeEach(() => {
       vi.useFakeTimers();
-      // Production wait timings (5 s synthesis grace) under fake time.
       vi.stubEnv("OPENCLAW_TEST_FAST", "0");
       runStartedAt = Date.now();
-      // Use production settlement; only registry and Gateway I/O are fixed.
       childResult.mockImplementation(realFollowup.waitForDescendantSubagentResult);
       childSummary.mockImplementation(realFollowup.waitForDescendantSubagentSummary);
       childFallback.mockImplementation(realFollowup.readDescendantSubagentFallbackReply);
@@ -486,7 +484,6 @@ describe("dispatchCronDelivery", () => {
       return params;
     }
 
-    /** The registry settles the child at `settleAfterMs` with the given terminal reply. */
     function childSettlesAt(
       settleAfterMs: number,
       terminalReply: NonNullable<SubagentRunRecord["completion"]>["terminalReply"],
@@ -1244,7 +1241,6 @@ describe("dispatchCronDelivery", () => {
       vi.doUnmock("./helpers.js");
       vi.doUnmock("../../channels/plugins/index.js");
       runCronIsolatedAgentTurn = await harness.loadRunCronIsolatedAgentTurn();
-      // Load the facade's lazy executor once for the adapter-outcome fixture.
       await import("./run-executor.runtime.js");
       realDeliver = (
         await vi.importActual<typeof import("../../infra/outbound/deliver.js")>(
