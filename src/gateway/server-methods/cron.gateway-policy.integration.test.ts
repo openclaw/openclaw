@@ -158,6 +158,7 @@ function createPolicyFixture(storePath: string) {
     getRuntimeConfig: () => getRuntimeConfigSnapshot() ?? {},
     validateAgentRuntimeApprovalAuthority: createAgentRuntimeApprovalAuthorityValidator(),
   });
+  context.resolveGatewayContext = () => context;
   const invoke = async (
     method: string,
     params: Record<string, unknown>,
@@ -579,7 +580,19 @@ it.each([true, false])("transfers an automation without changing enabled=%s", as
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
     async (state) => {
-      const cfg = rolePolicyConfig();
+      const email = "automation-bob@example.test";
+      const policy = rolePolicyConfig();
+      const cfg: OpenClawConfig = {
+        ...policy,
+        gateway: {
+          ...policy.gateway,
+          auth: {
+            mode: "trusted-proxy",
+            trustedProxy: { userHeader: "x-fixture-user", allowUsers: [email] },
+            identityScopes: { [email]: ["operator.read", "operator.write"] },
+          },
+        },
+      };
       await state.writeConfig(cfg);
       setRuntimeConfigSnapshot(cfg);
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
@@ -641,7 +654,6 @@ it.each([true, false])("transfers an automation without changing enabled=%s", as
             ),
             "Automation not found",
           );
-          const email = "automation-bob@example.test";
           const recipient: GatewayClient = {
             ...bob,
             connId: "transfer-recipient",
