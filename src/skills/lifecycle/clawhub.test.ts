@@ -109,7 +109,7 @@ describe("skills-clawhub", () => {
       }
       expect(await install("agentreceipt")).toMatchObject({
         ok: false,
-        error: expect.stringContaining("conflicting root filenames"),
+        error: "This skill has conflicting SKILL.md files. Choose another version.",
       });
       expect(mocks.install).not.toHaveBeenCalled();
       expect(await fs.readFile(path.join(source, marker), "utf8")).toBe("# Selected\n");

@@ -85,7 +85,7 @@ async function resolveSkillArchiveRoot(rootDir: string, rootMarkers: readonly st
   const files = entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
   const singular = files.filter((name) => name.toLowerCase() === "skill.md");
   if (singular.length > 1) {
-    throw new Error("ClawHub skill has conflicting root filenames. Publish one SKILL.md file.");
+    throw new Error("This skill has conflicting SKILL.md files. Choose another version.");
   }
   if (entries.some((entry) => entry.name === "SKILL.md" && entry.isDirectory())) {
     throw new Error(
