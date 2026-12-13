@@ -1,4 +1,3 @@
-// Vitest extension active memory config wires the extension active memory test shard.
 import { activeMemoryExtensionTestRoots } from "./vitest.extension-active-memory-paths.mjs";
 import { createExtensionVitestConfig } from "./vitest.extension-config.ts";
 
