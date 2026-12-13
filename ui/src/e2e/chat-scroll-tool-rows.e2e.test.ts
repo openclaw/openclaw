@@ -275,12 +275,15 @@ suite.define(() => {
             }
           });
         } else {
-          for (const [delta, steps] of [
+          const wheelPhases = [
             [-180, 100],
             [-1100, 100],
-          ] as const) {
+          ] as const;
+          const travel = wheelPhases.reduce((total, [delta, steps]) => total - delta * steps, 0);
+          const end = Math.max(5000, start - travel);
+          for (const [delta, steps] of wheelPhases) {
             for (let step = 0; step < steps; step++) {
-              if ((await thread.evaluate((element) => element.scrollTop)) < 5000) {
+              if ((await thread.evaluate((element) => element.scrollTop)) <= end) {
                 break;
               }
               await page.mouse.wheel(0, delta);
