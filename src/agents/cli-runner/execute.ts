@@ -515,6 +515,35 @@ export async function executePreparedCliRun(
           });
         }
       }
+      const prepareUserSettingsAttempt = context.preparedBackend.prepareUserSettingsAttempt;
+      if (
+        prepareUserSettingsAttempt &&
+        !nodePlacement &&
+        params.cliToolAvailability === undefined &&
+        params.isolatedCompletion !== true
+      ) {
+        const userSettingsAttempt = await prepareUserSettingsAttempt({
+          backendPreparedEnv: context.preparedBackend.backendPreparedEnv,
+          resolvePackageVersion: async () => {
+            const identity = await resolveCliExecutableIdentity({
+              command: backend.command,
+              cwd,
+              env,
+              runtimeArtifact: backendResolved.runtimeArtifact,
+            });
+            const artifact = identity?.runtimeArtifact;
+            return artifact?.kind === "package-tree" ? artifact.packageVersion : undefined;
+          },
+          ...(initialGatewayCaptureKey ? { captureKey: initialGatewayCaptureKey } : {}),
+        });
+        if (userSettingsAttempt) {
+          const cleanupCaptureFiles = cleanupMcpCaptureAttempt;
+          cleanupMcpCaptureAttempt = async () => {
+            await Promise.all([cleanupCaptureFiles?.(), userSettingsAttempt.cleanup()]);
+          };
+          Object.assign(env, userSettingsAttempt.env);
+        }
+      }
       // Process supervision can add a scope wait after the CLI queue and backend setup.
       const resolveExecutionArgs = () => {
         const resolvedExecutionArgs = context.backendResolved.resolveExecutionArgs?.({
