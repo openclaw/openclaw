@@ -87,46 +87,6 @@ struct ChatViewModelOlderHistoryTests {
         model.messages.flatMap { $0.content.compactMap(\.text) }
     }
 
-    @Test @MainActor
-    func `reopened earlier page paints before Gateway and reconciles edits and deletions`() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let newest = [historyPage([historyRow("latest", id: "m3", seq: 3)], olderCursor: "before-m3")]
-        let databases = try OpenClawClientDatabases(directoryURL: directory)
-        let (_, warm) = self.fixture(newest: newest, older: ["before-m3": historyPage([
-            historyRow("before edit", id: "m1", seq: 1),
-            historyRow("remove me", id: "m2", seq: 2),
-        ])], cache: databases.store(gatewayID: "gateway"))
-        #expect(await warm.refreshHistoryAfterRun().applied)
-        #expect(await warm.loadOlderHistory())
-        warm.detachTransport()
-        try databases.close()
-
-        let reopened = try OpenClawClientDatabases(directoryURL: directory)
-        let cache = reopened.store(gatewayID: "gateway")
-        let gate = OlderHistoryGate()
-        let (log, reader) = self.fixture(newest: newest, older: ["before-m3": historyPage([
-            historyRow("after edit", id: "m1", seq: 1),
-        ])], gate: gate, cache: cache)
-        defer { reader.detachTransport() }
-        #expect(await reader.refreshHistoryAfterRun().applied)
-        let load = Task { await reader.loadOlderHistory() }
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(2)
-        while Self.texts(reader).count != 3, clock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(Self.texts(reader) == ["before edit", "remove me", "latest"])
-        let retainedID = reader.messages.first?.id
-        await gate.open()
-        #expect(await load.value)
-        #expect(await log.cursors == ["before-m3"])
-        #expect(Self.texts(reader) == ["after edit", "latest"])
-        #expect(reader.messages.first?.id == retainedID)
-        let saved = await cache.loadHistoryPage(sessionKey: "main", agentID: nil, cursor: "before-m3")
-        #expect(saved?.flatMap { $0.content.compactMap(\.text) } == ["after edit"])
-    }
-
     @Test(arguments: [1, 200]) @MainActor
     func `revalidating an earlier page keeps prompt order and a clean second open`(repetitions: Int) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -194,6 +154,46 @@ struct ChatViewModelOlderHistoryTests {
         #expect(returning.recallPreviousInput(caretOnFirstLine: true))
         #expect(returning.input == "corrected?")
         await returning.pendingCacheWriteTask?.value
+    }
+
+    @Test @MainActor
+    func `reopened earlier page paints before Gateway and reconciles edits and deletions`() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let newest = [historyPage([historyRow("latest", id: "m3", seq: 3)], olderCursor: "before-m3")]
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        let (_, warm) = self.fixture(newest: newest, older: ["before-m3": historyPage([
+            historyRow("before edit", id: "m1", seq: 1),
+            historyRow("remove me", id: "m2", seq: 2),
+        ])], cache: databases.store(gatewayID: "gateway"))
+        #expect(await warm.refreshHistoryAfterRun().applied)
+        #expect(await warm.loadOlderHistory())
+        warm.detachTransport()
+        try databases.close()
+
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        let cache = reopened.store(gatewayID: "gateway")
+        let gate = OlderHistoryGate()
+        let (log, reader) = self.fixture(newest: newest, older: ["before-m3": historyPage([
+            historyRow("after edit", id: "m1", seq: 1),
+        ])], gate: gate, cache: cache)
+        defer { reader.detachTransport() }
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        let load = Task { await reader.loadOlderHistory() }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(2)
+        while Self.texts(reader).count != 3, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(Self.texts(reader) == ["before edit", "remove me", "latest"])
+        let retainedID = reader.messages.first?.id
+        await gate.open()
+        #expect(await load.value)
+        #expect(await log.cursors == ["before-m3"])
+        #expect(Self.texts(reader) == ["after edit", "latest"])
+        #expect(reader.messages.first?.id == retainedID)
+        let saved = await cache.loadHistoryPage(sessionKey: "main", agentID: nil, cursor: "before-m3")
+        #expect(saved?.flatMap { $0.content.compactMap(\.text) } == ["after edit"])
     }
 
     @Test @MainActor
