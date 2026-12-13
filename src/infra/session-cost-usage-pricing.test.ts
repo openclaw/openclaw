@@ -203,7 +203,14 @@ const unbilledCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 
 it.each([
   [
     "estimates a compaction's cost from the catalog when the provider billed none",
-    { input: 1_000, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 1_020, cost: unbilledCost },
+    {
+      input: 1_000,
+      output: 20,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 1_020,
+      cost: unbilledCost,
+    },
     flatPricing,
     0.00104,
   ],

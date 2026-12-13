@@ -827,7 +827,7 @@ describe("checkpoint compaction", () => {
   );
 
   it("sums every billed summary call, including a regeneration the provider still charged for", async () => {
-    const billed = (text: string) => ({
+    const charged = (text: string) => ({
       ...reply(text),
       usage: {
         input: 100,
@@ -842,8 +842,8 @@ describe("checkpoint compaction", () => {
     });
     const warm = vi
       .fn<CheckpointRequest>()
-      .mockResolvedValueOnce(billed("## Goal\nShip the flag rename."))
-      .mockResolvedValueOnce(billed(checkpointText()));
+      .mockResolvedValueOnce(charged("## Goal\nShip the flag rename."))
+      .mockResolvedValueOnce(charged(checkpointText()));
 
     const { summaryUsage } = await run({ warm });
 
