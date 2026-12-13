@@ -83,3 +83,41 @@ it.each(["plan", "inventory"] as const)(
     });
   },
 );
+
+it.each(["plan", "inventory"] as const)(
+  "%s honors a single-hyphen redirect spelled through a state alias",
+  async (kind) => {
+    await withTempDir("backup-resource-alias-", async (root) => {
+      const actualState = path.join(root, "actual-state");
+      const stateAlias = path.join(root, "state-link");
+      const redirected = "browser/openclaw/user-data/Default/Cache/profile-data";
+      await fs.mkdir(path.join(actualState, redirected, "Default"), { recursive: true });
+      await fs.symlink(actualState, stateAlias);
+      // Full backup resolves the state root; the operator configures the alias and omits
+      // one hyphen, which Chromium's command line still accepts.
+      const stateDir = await fs.realpath(actualState);
+      const resources = await createBackupResourcePlan({
+        stateDir,
+        configPaths: [],
+        oauthDirs: [],
+        workspaceDirs: [],
+        excludedWorkspaceDirs: [],
+        agentRoots: [],
+        pluginResources: [],
+        pluginRoots: [],
+        chromiumExtraArgs: [`-user-data-dir=${path.join(stateAlias, redirected)}`],
+      });
+      const policy = kind === "plan" ? resources : sealBackupResourceInventory(resources, []);
+
+      for (const durable of ["Bookmarks", "Cookies"]) {
+        expect(policy.isVolatile(path.join(stateDir, redirected, "Default", durable))).toBe(false);
+      }
+      // A sibling cache is not the redirected root, so it stays disposable.
+      expect(
+        policy.isVolatile(
+          path.join(stateDir, "browser/openclaw/user-data/Default/Code Cache/js/index.bin"),
+        ),
+      ).toBe(true);
+    });
+  },
+);

@@ -1,9 +1,11 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { withTempDir } from "../test-utils/temp-dir.js";
 import {
+  classifyChromiumBrowserPath,
   isTransientSqliteBackupPath,
   isVolatileBackupPath,
-  matchChromiumCachePath,
 } from "./backup-volatile-filter.js";
 
 const stateDir = "/opt/openclaw/state";
@@ -11,6 +13,19 @@ const plan = { stateDirs: [stateDir] };
 const browserRoot = `${stateDir}/browser/openclaw/user-data`;
 const expectVolatile = (relative: string, expected: boolean, root = stateDir) =>
   expect(isVolatileBackupPath(`${root}/${relative}`, { stateDirs: [root] })).toBe(expected);
+const classifyCache = (
+  p: string,
+  extraArgs?: readonly string[],
+): { root: string | null; prunable: boolean } => {
+  const match = classifyChromiumBrowserPath(p, {
+    stateDirs: [stateDir],
+    ...(extraArgs ? { chromiumExtraArgs: extraArgs } : {}),
+  });
+  return {
+    root: match.kind === "cache" ? match.root : null,
+    prunable: match.kind === "cache" && match.prunable,
+  };
+};
 
 it.each([
   [`${browserRoot}/Default/Cache`, `${browserRoot}/Default/Cache`, true],
@@ -24,9 +39,7 @@ it.each([
   [`${browserRoot}/Default/Bookmarks`, null, false],
   [`${stateDir}/agents/main/notes.txt`, null, false],
 ])("classifies %s as a prunable Chromium cache path=%s", (p, expectedRoot, expected) => {
-  const match = matchChromiumCachePath(p, plan);
-  expect(match?.root ?? null).toBe(expectedRoot);
-  expect(match?.prunable ?? false).toBe(expected);
+  expect(classifyCache(p)).toEqual({ root: expectedRoot, prunable: expected });
 });
 
 it.each([
@@ -39,36 +52,93 @@ it.each([
     `--user-data-dir=${browserRoot}/Default/Cache/profile-data`,
     `${browserRoot}/Default/Cache/profile-data/Default/Bookmarks`,
   ],
+  // Chromium's command-line parser accepts a single hyphen for any switch, so the
+  // forwarded spelling may drop one and still relocate the data root.
+  [`-user-data-dir=${browserRoot}/Default/Cache`, `${browserRoot}/Default/Cache`],
+  [
+    `-user-data-dir=${browserRoot}/Default/Cache/profile-data`,
+    `${browserRoot}/Default/Cache/profile-data/Default/Bookmarks`,
+  ],
+  ["-user-data-dir", `${browserRoot}/Default/Cache`],
+  [
+    `-user-data-dir ${browserRoot}/Default/Cache/profile-data`,
+    `${browserRoot}/Default/Cache/profile-data/Default/Bookmarks`,
+  ],
   // A value the backup cannot resolve is not evidence that the tree is disposable.
   ["--user-data-dir", `${browserRoot}/Default/Cache`],
   ["--user-data-dir=relative-profile", `${browserRoot}/Default/Cache`],
 ])("keeps the cache position archived for extraArgs %s", (arg, p) => {
-  const match = matchChromiumCachePath(p, { stateDirs: [stateDir], chromiumExtraArgs: [arg] });
-  expect(match?.root ?? null).toBe(`${browserRoot}/Default/Cache`);
-  expect(match?.prunable).toBe(false);
+  const extraArgs = arg.includes(" ") ? arg.split(" ") : [arg];
+  expect(classifyCache(p, extraArgs)).toEqual({
+    root: `${browserRoot}/Default/Cache`,
+    prunable: false,
+  });
 });
 
 it.each([
   ["--window-size=1920,1080", `${browserRoot}/Default/GPUCache/file_0`],
+  // Spelling the default root out explicitly selects the same layout OpenClaw launches.
   [`--user-data-dir=${browserRoot}`, `${browserRoot}/Default/Cache/file`],
   [`--user-data-dir=${browserRoot}/`, `${browserRoot}/Default/Code Cache/js/abc.123`],
+  [`-user-data-dir=${browserRoot}`, `${browserRoot}/Default/GPUCache/file_0`],
   // The redirect lands outside this profile, so nothing below the cache position is live.
   ["--user-data-dir=/srv/chrome-profile", `${browserRoot}/Default/Cache/file`],
   // A sibling cache is still a cache when the redirect names another cache directory.
   [`--user-data-dir=${browserRoot}/Default/Cache`, `${browserRoot}/Default/Code Cache/js/abc.123`],
+  // Neither spelling changes what an unrelated redirect means for this profile.
+  ["-user-data-dir=/srv/chrome-profile", `${browserRoot}/Default/Cache/file`],
 ])("still prunes the default layout for extraArgs %s", (arg, p) => {
-  const match = matchChromiumCachePath(p, { stateDirs: [stateDir], chromiumExtraArgs: [arg] });
-  expect(match?.prunable).toBe(true);
+  expect(classifyCache(p, [arg]).prunable).toBe(true);
 });
 
 it("honors the last --user-data-dir the launcher forwards", () => {
   const last = `${browserRoot}/Default/Cache`;
-  const match = matchChromiumCachePath(`${last}/Default/Bookmarks`, {
-    stateDirs: [stateDir],
-    chromiumExtraArgs: [`--user-data-dir=${browserRoot}`, `--user-data-dir=${last}`],
-  });
-  expect(match?.prunable).toBe(false);
+  expect(
+    classifyCache(`${last}/Default/Bookmarks`, [
+      `--user-data-dir=${browserRoot}`,
+      `--user-data-dir=${last}`,
+    ]).prunable,
+  ).toBe(false);
+  // The spellings are interchangeable, so a later single-hyphen switch still wins.
+  expect(
+    classifyCache(`${last}/Default/Bookmarks`, [
+      `-user-data-dir=${browserRoot}`,
+      `-user-data-dir=${last}`,
+    ]).prunable,
+  ).toBe(false);
 });
+
+it.runIf(process.platform !== "win32")(
+  "compares a redirect through a symlinked state alias in the backup root's namespace",
+  async () => {
+    await withTempDir("backup-volatile-alias-", async (root) => {
+      const actualState = path.join(root, "actual-state");
+      const stateAlias = path.join(root, "state-link");
+      const redirected = "browser/openclaw/user-data/Default/Cache/profile-data";
+      await fs.mkdir(path.join(actualState, redirected, "Default"), { recursive: true });
+      await fs.symlink(actualState, stateAlias);
+      // Full backup anchors on the resolved root while the operator configures the alias.
+      const canonicalState = await fs.realpath(actualState);
+      const aliasPlan = {
+        stateDirs: [canonicalState],
+        chromiumExtraArgs: [`-user-data-dir=${path.join(stateAlias, redirected)}`],
+      };
+      const bookmarks = path.join(canonicalState, redirected, "Default", "Bookmarks");
+      expect(classifyChromiumBrowserPath(bookmarks, aliasPlan)).toMatchObject({
+        kind: "cache",
+        prunable: false,
+      });
+      expect(isVolatileBackupPath(bookmarks, aliasPlan)).toBe(false);
+      // A sibling cache is still disposable: only the redirected position is live data.
+      expect(
+        isVolatileBackupPath(
+          path.join(canonicalState, "browser/openclaw/user-data/Default/Code Cache/js/x"),
+          aliasPlan,
+        ),
+      ).toBe(true);
+    });
+  },
+);
 
 it.each([
   [`${stateDir}/ipc/gateway.sock`, true],

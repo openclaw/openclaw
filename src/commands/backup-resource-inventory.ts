@@ -7,9 +7,9 @@ import { isNotFoundPathError, isPathInside } from "@openclaw/fs-safe/path";
 import { normalizeWindowsNamespaceAlias } from "../infra/backup-archive-path-policy.js";
 import type { ReportBackupProgress } from "../infra/backup-progress.js";
 import {
+  classifyChromiumBrowserPath,
   isTransientBackupPath,
   isVolatileBackupPath,
-  matchChromiumCachePath,
 } from "../infra/backup-volatile-filter.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { walkDirectory } from "../infra/fs-safe.js";
@@ -359,13 +359,6 @@ function createBackupPathPolicy({
     return segments.includes("node_modules");
   };
   const volatilePlan = { stateDirs: [stateDir], chromiumExtraArgs };
-  // One classifier answers both questions below: whether a path sits in a Chromium cache
-  // tree and whether that tree is disposable. Reusing that single result keeps the
-  // omission and the exception for owners nested inside the tree from disagreeing.
-  const cacheMatch = (candidate: string) => {
-    const match = matchChromiumCachePath(candidate, volatilePlan);
-    return match?.prunable ? match : null;
-  };
   const isVolatile = (sourcePath: string): boolean => {
     const candidate = path.resolve(sourcePath);
     // State-specific rules do not apply inside explicit owners. Transient names
@@ -373,17 +366,23 @@ function createBackupPathPolicy({
     const ownedPath = protectedPaths.some((protectedPath) =>
       isPathInside(protectedPath, candidate),
     );
+    // One browser-layout evaluation serves the ancestor exemption and the ordinary
+    // predicate below, so a retained `Default/Bookmarks` costs one layout check.
+    const browserPath = classifyChromiumBrowserPath(candidate, volatilePlan);
+    const ancestorOfProtectedPath = protectedPaths.some((protectedPath) =>
+      isPathInside(candidate, protectedPath),
+    );
     // A selected owner may sit below a pruned Chromium cache root, because an
     // operator can point agents.defaults.workspace anywhere. The cache rule alone
     // gets an ancestor exemption; borrowing it for transient names would drop a
     // workspace whose own name merely looks transient (`projects.tmp`).
-    const ancestorOfProtectedPath = protectedPaths.some((protectedPath) =>
-      isPathInside(candidate, protectedPath),
-    );
-    const ancestorOfCacheOwner = ancestorOfProtectedPath && cacheMatch(candidate) !== null;
+    const ancestorOfCacheOwner =
+      ancestorOfProtectedPath && browserPath.kind === "cache" && browserPath.prunable;
     return (
       (candidate !== stateDir && !ancestorOfProtectedPath && isTransientBackupPath(candidate)) ||
-      (!ownedPath && !ancestorOfCacheOwner && isVolatileBackupPath(candidate, volatilePlan))
+      (!ownedPath &&
+        !ancestorOfCacheOwner &&
+        isVolatileBackupPath(candidate, volatilePlan, browserPath))
     );
   };
 
