@@ -53,7 +53,6 @@ describe("worktree Git size estimates", () => {
       .filter((line) => line.startsWith("?"))
       .map((line) => line.slice(1));
     expect(missing).toHaveLength(2);
-    // The production executor inherits this guard, so old objectsize cannot hydrate the fixture.
     await expectMissing(clone, [missing[0]!]);
     return { root, source, origin, clone, commit, missing };
   }
@@ -143,7 +142,6 @@ describe("worktree Git size estimates", () => {
     vi.stubEnv("GIT_CONFIG_COUNT", "1");
     vi.stubEnv("GIT_CONFIG_KEY_0", "safe.directory");
     vi.stubEnv("GIT_CONFIG_VALUE_0", await fs.realpath(repo));
-    // Managed Git intentionally replaces caller config with its hook/fsmonitor policy.
     await expect(estimateWorktreeGitBytes(repo, "HEAD")).rejects.toThrow("dubious ownership");
     const pending = estimateWorktreeGitBytes(repo, "HEAD", {
       git: {
@@ -151,7 +149,6 @@ describe("worktree Git size estimates", () => {
         buffered: gitExec.executeGitCommandBuffered,
       },
     });
-    // Later caller changes must not replace the environment captured at admission.
     vi.stubEnv("GIT_CONFIG_VALUE_0", path.join(root, "not-the-repository"));
     await expect(pending).resolves.toBe(4096);
     await expect(estimateWorktreeGitBytes(repo, "HEAD")).rejects.toThrow("dubious ownership");
@@ -171,7 +168,6 @@ describe("worktree Git size estimates", () => {
       const bufferedSpy = vi
         .spyOn(commandExec, "runCommandBuffered")
         .mockImplementation(async (argv, options) => {
-          // Older Git ignores GIT_NO_LAZY_FETCH; transport denial must still prevent per-blob fetches.
           const executionOptions = argv.includes("ls-tree")
             ? { ...options, env: { ...options?.env, GIT_NO_LAZY_FETCH: "0" } }
             : options;
@@ -207,8 +203,6 @@ describe("worktree Git size estimates", () => {
       );
       const fetches = commandSpy.mock.calls.filter(([, args]) => args[0] === "fetch");
       expect(fetches).toHaveLength(1);
-      // Promisor membership scans every promised pack, even with --max-count=1.
-      // Creation needs the selected tree's contents, not snapshot retirement proof.
       expect(
         commandSpy.mock.calls.filter(([, args]) => args.includes("--missing=allow-promisor")),
       ).toHaveLength(0);
@@ -224,12 +218,10 @@ describe("worktree Git size estimates", () => {
       );
       expect(sizes).toHaveLength(2);
       expect(sizes[0]?.[1]?.env?.GIT_NO_LAZY_FETCH).toBe("1");
-      // The worker boundary carries only missing IDs, not the complete checkout inventory.
       expect(censusBytes).toEqual([missing.reduce((bytes, oid) => bytes + oid.length + 2, 0)]);
       commandSpy.mockClear();
       await expect(estimateWorktreeGitBytes(clone, commit)).resolves.toBe(16_384);
       expect(commandSpy.mock.calls.filter(([, args]) => args[0] === "fetch").length).toBe(0);
-      // Another preparation can finish after this caller captured its missing-object inventory.
       await fs.writeFile(packetTrace, "");
       await hydrateCommitObjects(clone, commit, missing);
       expect(await fs.readFile(packetTrace, "utf8")).not.toMatch(/>\s+want [0-9a-f]{40}/u);
@@ -239,7 +231,6 @@ describe("worktree Git size estimates", () => {
   it("hydrates without reading unrelated ref tips or starting auto-maintenance", async () => {
     const { root, clone, commit } = await partialClone();
     const tree = await git(clone, "rev-parse", `${commit}^{tree}`);
-    // Clones do not inherit the fixture's repo-local identity; CI has no global one.
     await git(clone, "config", "user.name", "OpenClaw Test");
     await git(clone, "config", "user.email", "openclaw-test@example.invalid");
     const unrelated = await git(clone, "commit-tree", tree, "-m", "unrelated session");
@@ -253,7 +244,6 @@ describe("worktree Git size estimates", () => {
     vi.stubEnv("GIT_TRACE_PACK_ACCESS", packAccess);
     const traceDir = path.join(root, "hydrate-trace2");
     await fs.mkdir(traceDir);
-    // A directory target gives one event file per Git process, so nothing interleaves.
     vi.stubEnv("GIT_TRACE2_EVENT", traceDir);
     await expect(estimateWorktreeGitBytes(clone, commit)).resolves.toBe(16_384);
     expect(await fs.readFile(packAccess, "utf8")).not.toContain(
@@ -279,7 +269,6 @@ describe("worktree Git size estimates", () => {
     const spawned = events
       .filter((event) => event.event === "child_start" && event.sid.startsWith(fetchSid ?? ""))
       .map((event) => event.argv ?? []);
-    // The transfer itself still happens inside the fetch; only the maintenance child must go.
     expect(spawned.some((argv) => argv.includes("index-pack"))).toBe(true);
     expect(spawned.filter((argv) => argv[1] === "maintenance" || argv[1] === "gc")).toEqual([]);
   });

@@ -58,7 +58,6 @@ it("reads live, dead, reused, and unverifiable owners without reaping or writer 
   }
 
   const { leases } = await readWorktreeCleanupState(env);
-  // A renewed owner after discovery must survive the batched reap.
   query("UPDATE state_leases SET payload_json = ? WHERE scope = ?").run(
     JSON.stringify({ pid: process.pid }),
     scope("dead"),

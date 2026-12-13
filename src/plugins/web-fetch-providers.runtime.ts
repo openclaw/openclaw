@@ -27,7 +27,6 @@ const providerResolution = {
   resolveBundledPublicArtifactProviders: resolveBundledWebFetchProvidersFromPublicArtifacts,
 } satisfies WebProviderRuntimeResolution<PluginWebFetchProviderEntry>;
 
-/** Resolves web fetch providers from setup artifacts, the turn's generation, or a scoped load. */
 export function resolvePluginWebFetchProviders(
   params: ResolvePluginWebProvidersParams,
 ): PluginWebFetchProviderEntry[] {

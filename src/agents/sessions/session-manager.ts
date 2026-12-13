@@ -1,9 +1,3 @@
-/**
- * Session tree manager backed by an explicit SQLite transcript identity.
- *
- * The public facade lives here; codec, storage, persistence, and branching
- * behavior are split into focused internal modules.
- */
 import { isDeepStrictEqual } from "node:util";
 import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
@@ -103,7 +97,6 @@ export type {
   SessionMessageEntry,
 } from "./session-manager-types.js";
 
-/** End of the copied path in this view, unless a child reset or compaction replaced it. */
 export function findInheritedBranchEnd(
   manager: SessionManager,
   branch: SessionEntry[],
@@ -112,7 +105,6 @@ export function findInheritedBranchEnd(
   if (!through?.length) {
     return -1;
   }
-  // Model and navigation views may hydrate different rows. Match local entry IDs.
   const copied = new Set(
     through.flatMap((id) =>
       manager[sessionManagerReadTranscriptBranch](id).map((entry) => entry.id),
@@ -189,8 +181,6 @@ export class SessionManager extends SessionManagerBranching {
     ) {
       return buildInitialContext(this[sessionManagerReadTranscriptBranch](), undefined, restore);
     }
-    // A deliberate local branch owns its view; a concurrent selection must not
-    // install the database's different active path into the same writer.
     const initial = this.captureTranscriptView();
     const target = this.persistenceTarget;
     const cwd = this.cwd;
@@ -205,8 +195,6 @@ export class SessionManager extends SessionManagerBranching {
         (key) => Reflect.get(prepared.view, key) === Reflect.get(initial, key),
       )
     ) {
-      // The cohort owns these bytes. Unrelated session writes leave its receipt current;
-      // materializing this snapshot need not join a later, still-pending write.
       this.assertTranscriptWriteActive();
       reader.assertCurrent();
       return restore(prepared.branch);
@@ -226,10 +214,8 @@ export class SessionManager extends SessionManagerBranching {
     return buildInitialContext(context[sessionManagerReadTranscriptBranch](), this.byId, restore);
   }
 
-  /** No buffered writes remain here; asynchronous metadata methods own their settlement. */
   flushPendingPersistence(): void {}
 
-  // Worker rollback instrumentation wraps the method on this public prototype.
   /** @deprecated Await appendMessageAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   override appendMessage(
     message: Message | CustomMessage | BashExecutionMessage,
@@ -264,7 +250,6 @@ export class SessionManager extends SessionManagerBranching {
     };
   }
 
-  /** Preparation returns a detached branch; only its awaited commit publishes changes. */
   async prepareTranscriptRewriteAsync() {
     return withSessionManagerWrite(this, async (writeAdmission) => {
       this.assertTranscriptWriteActive();
@@ -429,18 +414,13 @@ export class SessionManager extends SessionManagerBranching {
         const first = entries[0];
         const source = first && sources.get(first.id);
         const parentId = source ? this.boundedParentIds.get(source.id) : undefined;
-        // The bounded reader owns logical ancestry, including parents outside its payload window.
         if (first?.parentId === null && parentId !== undefined) {
           first.parentId = parentId;
           publication.boundedParentIds.set(first.id, first.parentId);
         }
-        // A maintenance branch may cross a reset. Side entries preserve its
-        // explicit ancestry; ordinary appends would normalize onto the old leaf.
         for (const entry of entries) {
           entry.appendMode = "side";
         }
-        // Reconstruct with the reader's canonical reset/leaf rules, then retain
-        // the bounded reader's ancestry for payloads absent from the loaded view.
         publication.buildIndex();
         for (const [id, parent] of this.opaqueParentsById) {
           publication.opaqueParentsById.set(id, parent);
@@ -476,7 +456,6 @@ export class SessionManager extends SessionManagerBranching {
     };
   }
 
-  /** Opens an existing store off-thread; empty transcripts keep lazy header initialization. */
   static async openAsync(
     target: SessionTranscriptRuntimeTarget,
     cwdOverride?: string,
@@ -566,7 +545,6 @@ export class SessionManager extends SessionManagerBranching {
     });
   }
 
-  /** Reads an existing store's bounded view under the history worker's database custody. */
   static async [sessionManagerOpenTranscriptCohort](
     target: SessionTranscriptRuntimeTarget,
     options: SessionManagerBoundedContextLimits & { cwd?: string; signal?: AbortSignal },
@@ -601,7 +579,6 @@ export class SessionManager extends SessionManagerBranching {
     );
   }
 
-  /** Reads an existing store's bounded view under the history worker's database custody. */
   static async openBoundedAsync(
     target: SessionTranscriptRuntimeTarget,
     options: SessionManagerBoundedContextLimits & {
@@ -627,7 +604,6 @@ export class SessionManager extends SessionManagerBranching {
     return detached;
   }
 
-  /** Detach the prepared bounded branch without retaining database custody. */
   static async openDetachedBoundedAsync(
     target: SessionTranscriptRuntimeTarget,
     options: Parameters<typeof SessionManager.openBoundedAsync>[1],
@@ -661,7 +637,6 @@ export class SessionManager extends SessionManagerBranching {
     return SessionManager.fromSelectedEntries(context.events, options.cwd, context.version);
   }
 
-  /** The same detached model view, with durable transcript scanning off the event loop. */
   static async openModelContextAsync(
     target: SessionTranscriptRuntimeTarget,
     options: {
@@ -714,7 +689,6 @@ export class SessionManager extends SessionManagerBranching {
     );
   }
 
-  /** Consume a full-fidelity snapshot while retaining its owner through the consumer. */
   static async readSessionContextAsync<T>(
     target: SessionTranscriptRuntimeTarget,
     read: (messages: Iterable<AgentMessage>, header: unknown) => T | Promise<T>,

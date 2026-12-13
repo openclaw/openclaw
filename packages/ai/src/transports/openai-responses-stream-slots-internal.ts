@@ -52,7 +52,6 @@ type ResponsesOutputState = {
 
 export type ResponsesOutputTracker = ReturnType<typeof createResponsesOutputTracker>;
 
-// Long hidden reasoning may emit only bookkeeping; Codex treats every SSE event as liveness.
 export const RESPONSES_BOOKKEEPING_TIMEOUT_MS = 15 * 60_000;
 
 export function createResponsesOutputTracker(
@@ -126,7 +125,6 @@ export function createResponsesOutputTracker(
     trackStream(sink: ResponsesEventSink): ResponsesEventSink {
       return {
         push(event) {
-          // A later snapshot can clear text that has already reached the consumer.
           visibleTextEmitted ||=
             (event.type === "text_delta" && event.delta.length > 0) ||
             (event.type === "text_end" && event.content.length > 0);
@@ -139,7 +137,6 @@ export function createResponsesOutputTracker(
       outputSlots: Pick<ReturnType<typeof createResponsesOutputSlotTracker>, "resolveOutputItem">,
     ): boolean {
       currentEventType = event.type;
-      // An earlier conflict cannot establish whether a later terminal will reject the response.
       terminalAllowsRetry = false;
       if (
         event.type === "response.output_item.added" ||
@@ -177,8 +174,6 @@ export function createResponsesOutputTracker(
           event.response.incomplete_details == null &&
           !terminalHasRefusal;
       }
-      // Physical activity always preserves liveness; only advancing output
-      // resets progress. Peek must not preempt the reducer's identity validators.
       if (event.type.endsWith(".delta") && "delta" in event) {
         return typeof event.delta === "string" && event.delta.length > 0;
       }
@@ -211,7 +206,6 @@ export function createResponsesOutputTracker(
       };
       Object.assign(output, { contentIndex, completed });
       if (completedProse !== undefined) {
-        // Collapsed message items share a public block, not their completed prose.
         output.completedProse = completedProse;
       }
       if (item.call_id) {
@@ -221,8 +215,6 @@ export function createResponsesOutputTracker(
         output.outputIndex = outputIndex;
         outputs.set(outputIndex, output);
       }
-      // Output positions survive encrypted ID rotation. Aliases retain the
-      // supported unindexed stream contract without owning lifecycle state.
       const key = identity(item);
       if (key !== undefined) {
         outputs.set(key, output);
@@ -240,14 +232,12 @@ export function appendResponsesPendingTextDelta<
   const offset = slot.pendingText?.length ?? 0;
   slot.pendingText = `${slot.pendingText ?? ""}${delta}`;
   const priorText = slot.collapseCandidate?.rendered.prose ?? "";
-  // Earlier deltas already matched; only compare the new overlap with the prior item.
   if (
     offset >= priorText.length ||
     priorText.startsWith(delta.slice(0, priorText.length - offset), offset)
   ) {
     return;
   }
-  // Divergence means this is a distinct message; materialize its withheld delta.
   materialize(slot);
 }
 
@@ -297,7 +287,6 @@ export function createResponsesOutputSlotTracker<TSlot extends { type: string }>
       return readResponsesOutputIndex(event) === undefined ? undefined : this.get(event);
     },
     values(): TSlot[] {
-      // Unindexed slots follow indexed slots regardless of admission order.
       const indexed = [...slots].filter(([index]) => index !== undefined).map(([, slot]) => slot);
       const unindexed = slots.get(undefined);
       return [...new Set([...indexed, ...(unindexed ? [unindexed] : [])])];

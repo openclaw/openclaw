@@ -1,7 +1,6 @@
 import { listPluginCompatRecords } from "./compat/registry.js";
 import { recordPluginSdkDeprecationUsage } from "./sdk-deprecation-usage.js";
 
-// Exact subpaths only: a deprecated member does not deprecate its whole module.
 const deprecatedSubpaths = new Map(
   listPluginCompatRecords().flatMap((record) =>
     record.status === "deprecated" || record.status === "removal-pending"

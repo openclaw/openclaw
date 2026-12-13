@@ -133,7 +133,6 @@ it.for([
       shape === "exec-completion" ? createDeferredCore<SessionEventOutcome>() : undefined;
     const execAccepted = createDeferredCore<{ ok: true }>();
     if (execCompletion) {
-      // Hold completion before admission, when no session-controller work exists yet.
       vi.spyOn(sessionEventBatch, "enqueueBatchedSessionEventForHost").mockReturnValue({
         id: "synthetic-exec-completion",
         cancel: () => true,
@@ -218,7 +217,6 @@ it.for([
             delivered: false,
           });
           await execCompletion.promise;
-          // A cancelled wake withholds its owed row asynchronously; the sweep reads stored rows.
           await vi.waitFor(async () => expect(await shouldWake(chatRef(target))).toBe(false));
           await clock.advanceBy(60_000);
           expect(loadExactSessionEntry(target)!.entry.status).toBe("failed");

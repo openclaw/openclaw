@@ -29,8 +29,6 @@ const delta = (text: string) => ({
   delta: text,
 });
 
-// Real HTTP, fetch, SDK parsing, reducer and watchdog; only the
-// provider's wire frames are scripted. No credentials or external endpoint.
 describe("Responses watchdog through the loopback transport", () => {
   it.for([
     ["bookkeeping", bookkeeping, 29, 60_000, false],
@@ -126,8 +124,6 @@ describe("Responses watchdog through the loopback transport", () => {
       let settleStream: (() => Promise<void>) | undefined;
       const within = <T>(promise: Promise<T>) => withinTest(promise, signal);
       try {
-        // Qualify lazy provider startup separately: this proof measures an
-        // accepted response's progress deadline, not cold module preparation.
         const warmup = await within(
           Promise.resolve(
             base(
@@ -187,7 +183,6 @@ describe("Responses watchdog through the loopback transport", () => {
               reason: activity === "output limit" ? "output_limit" : "timeout",
               onRetry: async () => {
                 retryScheduled.resolve();
-                // Cross a watchdog tick before retry admission, as cleanup/status work can.
                 if (activity === "output limit") {
                   await new Promise((resolve) => {
                     setTimeout(resolve, 1_100);
@@ -219,8 +214,6 @@ describe("Responses watchdog through the loopback transport", () => {
               "stream settled before body receipt",
             ),
           );
-          // Body receipt precedes reducer processing; drain real I/O and its
-          // cooperative yield before advancing the controlled watchdog clock.
           await setImmediate();
           await vi.advanceTimersByTimeAsync(0);
         };
@@ -229,8 +222,6 @@ describe("Responses watchdog through the loopback transport", () => {
         );
         await waitForReceipt('"output_index":0');
         if (activity === "repeated snapshot") {
-          // The first completed snapshot is progress; only unchanged repeats
-          // must leave the established progress deadline untouched.
           send(response, { ...snapshot, sequence_number: 0 });
           await waitForReceipt('"sequence_number":0}');
         }
@@ -300,8 +291,6 @@ describe("Responses watchdog through the loopback transport", () => {
           expect(stop).not.toHaveBeenCalled();
           expect(retryController.transientRetryCount).toBe(1);
         }
-        // The controlled deadline and retry admission are proven. Restore real
-        // scheduling for ordinary HTTP completion and SDK cooperative yields.
         activeWatchdog.close();
         await vi.advanceTimersByTimeAsync(1);
         vi.useRealTimers();

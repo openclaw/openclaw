@@ -1,4 +1,3 @@
-/** Collects text-to-speech secret refs from runtime config. */
 import { appendConfigPathSegment } from "../shared/dot-path.js";
 import {
   createConfigSecretInputCollector,
@@ -9,7 +8,6 @@ import { isRecord } from "./shared.js";
 
 type ProviderSecretOwnerId = string | ((providerId: string) => string);
 
-/** Collects provider API key SecretRefs from a TTS-compatible provider config block. */
 export function collectTtsApiKeyAssignments(params: {
   tts: Record<string, unknown>;
   pathPrefix: string;
@@ -43,7 +41,6 @@ export function collectTtsApiKeyAssignments(params: {
                 : (params.ownerId ?? "tts"),
             requiredForGateway: false,
             disposition: "isolate",
-            // Persona selection may change without reload; retain the complete TTS owner contract.
             contract: params.tts,
           },
         },

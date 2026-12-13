@@ -6,7 +6,6 @@ import { clearFollowupQueue, getExistingFollowupQueue } from "../auto-reply/repl
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { getWorkerPlacementStartupMocks } from "./server-worker-placement-startup.test-harness.js";
 
-// Install the shared module mocks before any source imports can load the runtime.
 const { runtimeFactoryMocks, moveDestinationMocks } = getWorkerPlacementStartupMocks();
 
 vi.mock("./worker-environments/workspace-sync-preflight.js", () => ({

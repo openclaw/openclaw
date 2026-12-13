@@ -22,8 +22,6 @@ import {
 } from "./portal-tool-contract.js";
 import type { SessionPortalToolTarget } from "./session-portal-target.js";
 
-// Reading a portal's bearer URL is a write-scope capability: it is the same
-// credential action=open mints, so listing must ask for it explicitly.
 const PORTAL_URL_SCOPE = WRITE_SCOPE;
 
 type PortalToolOutcome =
@@ -49,13 +47,10 @@ export function formatPortalResult(
 export function createAvailablePortalTools(
   options: {
     sessionPortalTarget?: SessionPortalToolTarget;
-    /** A worker-placed session only ever reaches its own worker. */
     workerScoped?: boolean;
   } = {},
 ): AnyAgentTool[] {
   const target = options.sessionPortalTarget;
-  // One definition for every turn keeps the session's prompt prefix stable; the turn's
-  // owner-only tool gate refuses a non-owner call that has no conversation worker.
   return [
     {
       label: "Portal",
@@ -83,10 +78,6 @@ export function createAvailablePortalTools(
             ? { environmentId }
             : {};
         if (action === "list") {
-          // portal.list redacts the bearer URL for read-scope callers. Least-privilege
-          // resolution would make every list call read-scope, hiding the URL from a
-          // caller that can mint the same portal through action=open; ask with the
-          // write authority this tool already requires so the listing stays usable.
           const result = target
             ? await callInProcessGatewayTool<PortalListResult>("portal.session.list", environment)
             : await callAgentToolGatewayRequest<PortalListResult>({

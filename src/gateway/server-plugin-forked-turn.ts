@@ -31,13 +31,8 @@ import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-w
 
 type ForkOutcome = Parameters<SubagentForkedTurnParams<unknown>["onSettled"]>[0];
 
-/** Core tools a plugin fork may run under the source session's own policy. */
 const FORK_SESSION_TOOLS = new Set(["read", "ls", "exec"]);
 
-/**
- * Plugin adapter over the core session fork owner: resolves the caller's identity, its own
- * tools, the `through` anchor and the model, then runs `runSessionFork` with the plugin as owner.
- */
 export async function runPluginForkedTurn<T>(
   request: SubagentForkedTurnParams<T>,
   deps: {
@@ -45,7 +40,6 @@ export async function runPluginForkedTurn<T>(
     pluginId: string;
     context: GatewayRequestContext;
     assertConversationAccess: (cfg: OpenClawConfig) => void;
-    /** Authorizes a model other than the turn's or session's own; throws when not allowed. */
     authorizeModelOverride: (model: ModelRef, authProfileId?: string) => void;
     resolveGatewayContext?: GatewayContextResolver;
     runtimeLifetime?: AbortSignal;
@@ -54,11 +48,6 @@ export async function runPluginForkedTurn<T>(
   const params = { ...request, tools: [...request.tools] };
   const { scope, pluginId, context, assertConversationAccess, runtimeLifetime } = deps;
   const { resolveGatewayContext } = deps;
-  // Trust rule: a plugin may let a fork run tools it uniquely registered, plus read, ls and exec.
-  // Those three never join the plugin grant, which widens the session's tool profile: the
-  // source session's own policy must already allow them (checked below), and exec runs only for
-  // a caller with owner authority. Other core tools and other plugins' tools are refused.
-  // Host-captured registration of the calling plugin; a reload or disable revokes it.
   const assertOwnerCurrent = scope?.assertSystemOwnerCurrent;
   if (!assertOwnerCurrent) {
     throw new Error("Plugin forked turns require a live plugin registration.");
@@ -81,15 +70,11 @@ export async function runPluginForkedTurn<T>(
     sessionKey: params.sessionKey,
     config: context.getRuntimeConfig(),
   });
-  // A session-scoped RPC admitted this existing session for writing; its fork runs as that
-  // session's own run, whatever other scopes the caller holds. Without that admission the fork
-  // stays a sessionless agent launch: a session key named by a plugin is not an execution grant.
   const resource = scope?.sessionResourceForFork;
   const source = resource?.target;
   if (source && (source.sessionKey !== params.sessionKey || source.agentId !== agentId)) {
     throw new Error("Plugin fork must use the admitted session.");
   }
-  // The fork may outlive its RPC. Let the resource owner fence resets and replacements.
   const sessionLifetime = resource?.retainSession();
   using _ = sessionLifetime && { [Symbol.dispose]: sessionLifetime.release };
   const sessionRun = source && {
@@ -180,18 +165,11 @@ export async function runPluginForkedTurn<T>(
   }
 }
 
-/**
- * One plugin-owned session fork through an active entry of a loaded session: the anchored
- * turn supplies the conversation facts and model, the caller's admitted authority the owner
- * flag, the session's policy admits the tools, then `runSessionFork` runs it. `forkSession`
- * and `runForkedTurn` both fork through here.
- */
 export async function forkPluginSession<T>(input: {
   cfg: OpenClawConfig;
   agentId: string;
   pluginId: string;
   session: { key: string; storePath: string; sessionId: string; entry: SessionEntry };
-  /** The entry the fork reads through; the session's latest entry when omitted. */
   entryId?: string;
   prompt: string;
   tools: readonly string[];
@@ -208,7 +186,6 @@ export async function forkPluginSession<T>(input: {
   onSettled: (outcome: ForkOutcome, usage: NormalizedUsage | undefined) => Promise<T> | T;
 }): Promise<SubagentForkedTurnResult<T>> {
   const { cfg, agentId, session, assertCurrent } = input;
-  // Lazy: the fork runtime stays out of the Gateway startup chunk.
   const [
     { readActiveTranscriptEntryAnchorAsync },
     { readSessionForkTurn, prepareSessionFork, resolveSessionForkModel, runSessionFork },
@@ -224,7 +201,6 @@ export async function forkPluginSession<T>(input: {
     sessionKey: session.key,
     storePath: session.storePath,
   };
-  // Only messages anchor a fork; the leaf may be a custom entry such as the prompt checkpoint.
   const entryId =
     input.entryId ??
     (await SessionManager.openModelContextAsync(scope, { signal: input.abortSignal }))
@@ -239,12 +215,9 @@ export async function forkPluginSession<T>(input: {
   if (!source) {
     throw new Error(`Session "${session.key}" has no active entry "${entryId}".`);
   }
-  // The anchored turn supplies its own conversation facts and model, never the plugin.
   const turn = await readSessionForkTurn(source, input.abortSignal);
   assertCurrent();
   if (!turn && input.tools.length > 0) {
-    // Without the turn's own requester, sender-specific tool policy cannot be checked. A
-    // tool-free fork runs nothing, so it proceeds on the session's own facts.
     throw new Error(`Session "${session.key}" no longer holds the input of entry "${entryId}".`);
   }
   const {
@@ -268,7 +241,6 @@ export async function forkPluginSession<T>(input: {
   if (!model) {
     throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
   }
-  // Running on the turn's or session's own model needs no override trust.
   const ownModel =
     !override?.profile &&
     [turnModel, sessionModel].some(
@@ -281,9 +253,6 @@ export async function forkPluginSession<T>(input: {
     );
   }
   assertOperatorModelAllowed(input.operatorAuthority, model);
-  // Owner authority is the caller's, decided once here: stored rows record who typed an
-  // input, and internal wakes are never owner-attributed. Explicit, since consumers restrict
-  // on `false` and treat a missing flag as unknown.
   const requester = {
     ...turn?.requester,
     senderIsOwner: input.operatorAuthority?.grant.owner === true,
@@ -312,7 +281,6 @@ export async function forkPluginSession<T>(input: {
         prompt: input.prompt,
         tools: input.tools,
         runId: input.runId,
-        // Lane, admission origin and diagnostics belong to the calling plugin.
         owner: `plugin:${input.pluginId}`,
         model,
         workspaceDir: prepared.workspaceDir,
@@ -332,7 +300,6 @@ export async function forkPluginSession<T>(input: {
         },
       },
       async (outcome) => {
-        // A revoked plugin's settlement code never runs; the call rejects instead.
         assertCurrent();
         const base = { runId: input.runId, ...(admitted ? { source: admitted } : {}) };
         if (!outcome.ok) {

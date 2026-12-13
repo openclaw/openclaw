@@ -59,7 +59,6 @@ const EMPTY: SessionChildActivity = {
 const childId = (link: ChildIdentity) =>
   `${link.agentId ?? ""}\0${link.storePath ?? ""}\0${link.key}`;
 
-/** The resident projection updates child contributions; consumers reuse their visible aggregate. */
 export function createSessionRowChildActivity(
   readChildren: (link: ChildIdentity) => readonly Link[],
 ) {
@@ -71,7 +70,6 @@ export function createSessionRowChildActivity(
     if (!canRead || !links.length) {
       return links;
     }
-    // One unreadable physical link excludes the key for this parent at every depth.
     const hidden = new Set<string>();
     for (const link of links) {
       if (!canRead(link.key, link.entry, link.agentId, link.storePath)) {
@@ -173,7 +171,6 @@ export function createSessionRowChildActivity(
     parents.delete(id);
   }
   return {
-    // Cold selection has committed links even before their parent has a display row.
     readLinkedSubagentWork(
       this: void,
       parent: ChildIdentity,
@@ -187,7 +184,6 @@ export function createSessionRowChildActivity(
       let active = false;
       let expiresAt = Infinity;
       const path = new Set([childId(parent)]);
-      // Publication supplies its already authorized direct links. Selection starts from metadata.
       for (const link of publishedLinks ?? readableLinks(readChildren(parent), canRead)) {
         const child = projectChild(
           link,
@@ -202,7 +198,6 @@ export function createSessionRowChildActivity(
         active ||= child.included && child.active === true;
         expiresAt = Math.min(expiresAt, child.expires);
         if (active && publishedLinks) {
-          // Presentation consumes the work flag; only list selection schedules a deadline.
           break;
         }
       }
@@ -352,8 +347,6 @@ export function createSessionRowChildActivity(
         for (const key of parent.dirty) {
           for (const child of parent.byKey.get(key) ?? []) {
             const { link } = child;
-            // Stored child chains need the same effective activity as registry
-            // chains, even when their intermediate rows are not in the UI window.
             const {
               included,
               active: propagated,
@@ -414,7 +407,6 @@ export function createSessionRowChildActivity(
       parent.sampledAt = now;
       let view = parent.views.get(viewKey);
       if (!view) {
-        // Match the bounded audience history of child authorization; never retain clients.
         if (parent.views.size === MAX_SESSION_ROW_AUDIENCES) {
           parent.views.delete(parent.views.keys().next().value);
         }
@@ -450,7 +442,6 @@ export function createSessionRowChildActivity(
   };
 }
 
-/** Bind derived child facts to the resident projection's publications and disposal. */
 export function createSessionRowChildProjection(params: {
   context(): SessionListRowContext;
   matching(query: Query, kind?: string): Row[];
@@ -511,7 +502,6 @@ export function createSessionRowChildProjection(params: {
     replace(row: Row) {
       invalidate(row.key);
       if (row.entry?.archivedAt !== undefined && !row.materialized) {
-        // Archive pages release display custody independently of the stored row generation.
         activity.remove(row);
         visibility.remove(row);
       }
@@ -525,7 +515,6 @@ export function createSessionRowChildProjection(params: {
               invalidate(row.key);
             }
           }
-          // Both runtime keys and session-ID aliases have invalidated their ancestors.
           activity.invalidateRuntime([]);
         }
         return;

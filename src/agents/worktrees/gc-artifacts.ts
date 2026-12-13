@@ -118,8 +118,6 @@ export async function collectRetiredWorktreeArtifacts({
     entries?.some((entry) => entry.isDirectory() && entry.name !== WORKTREE_TEMPLATE_DIRECTORY) ??
     false;
   if (hasOrphanCandidates && entries && expired.length === 0 && pending.length === 0) {
-    // Exact registered paths can only suppress a sweep. Unknown paths still get
-    // the fresh registry and canonical safety checks under allocation custody.
     hasOrphanCandidates = await hasUnregisteredArtifacts(worktreesRoot, entries, records);
   }
   if (entries && !hasOrphanCandidates) {
@@ -268,12 +266,9 @@ async function reconcileOrphans(
   if (!managedPaths) {
     return 0;
   }
-  // Cloning briefly removes its destination; the reserved canonical path still owns its parent.
   for (const pendingPath of pendingPaths) {
     managedPaths.add(process.platform === "win32" ? pendingPath.toLowerCase() : pendingPath);
   }
-  // Only the default state-owned area grants orphan cleanup authority. A custom
-  // root can contain unrelated directories; its cleanup is registry-bound above.
   const worktreesRoot = path.join(resolveStateDir(env), "worktrees");
   const fingerprints = await fs.readdir(worktreesRoot, { withFileTypes: true });
   if (fingerprints.length === 0) {
@@ -281,8 +276,6 @@ async function reconcileOrphans(
   }
   const defaultRoot = await canonicalPathKey(worktreesRoot);
   const customRoots = new Set<string>();
-  // Retain roots from recorded paths after configuration changes. Canonical
-  // overlap protects nested roots and symlink aliases before recursive deletion.
   for (const root of [
     getConfig?.().worktreeRoot,
     ...records.map((record) => path.dirname(path.dirname(record.path))),
@@ -312,8 +305,6 @@ async function reconcileOrphans(
       continue;
     }
     const fingerprintPath = path.join(defaultRoot, fingerprint.name);
-    // A root entry can be a checkout, not a fingerprint container; descending
-    // before applying the same preservation rule would expose its contents to deletion.
     if (
       isRetiredCheckoutDeletionPending(fingerprintPath) ||
       (await hasOrphanPathProtection(fingerprintPath, managedPaths, customRoots)) ||
@@ -331,7 +322,6 @@ async function reconcileOrphans(
         return undefined;
       });
     if (!names) {
-      // Failed enumeration does not prove that remembered orphans disappeared.
       for (const candidate of orphanFailures.keys()) {
         if (isPathInside(fingerprintPath, candidate)) {
           candidates.add(candidate);
@@ -363,7 +353,6 @@ async function reconcileOrphans(
         }
         orphanFailures.delete(candidate);
       }
-      // Stop before a new removal starts; one already started settles first.
       beforeRemoval();
       let removalAttempted = false;
       try {
@@ -401,8 +390,6 @@ async function reconcileOrphans(
           }
           allocation.commitGuard();
           assertRegistryCurrent();
-          // The atomic namespace change commits retirement. Recursive deletion owns only this
-          // unselectable sibling after allocation is released; a crash leaves it for the next GC.
           const retired = path.join(
             fingerprintPath,
             retirement ? retiredCheckoutName(retirement.id) : `.openclaw-retired-${randomUUID()}`,
@@ -421,7 +408,6 @@ async function reconcileOrphans(
             "Worktree inventory changed during orphan planning; directories preserved",
             candidate,
           );
-          // Remaining candidates use the same stale inventory. Keep unvisited failure records.
           return deleted;
         }
         candidate = target;
@@ -455,7 +441,6 @@ async function reconcileOrphans(
     }
     if (!pendingPaths.some((pendingPath) => isPathInside(fingerprintPath, pendingPath))) {
       guard.commitGuard?.();
-      // Leave the empty namespace container: a creator may already have reserved a child.
     }
   }
   for (const candidate of orphanFailures.keys()) {

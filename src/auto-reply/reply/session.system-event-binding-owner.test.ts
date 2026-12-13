@@ -1,4 +1,3 @@
-/** System events (restart resume, cron, heartbeat) must not read channel-owned conversation bindings. */
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -24,8 +23,6 @@ const SESSION_KEY = `agent:main:${CHANNEL}:group:room-1`;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let stateDir: string;
 
-// A channel whose bindings live in an account adapter that only registers once the
-// channel account starts (Telegram, Discord, Matrix). Startup restart resume runs first.
 function installAdapterOwnedChannel() {
   setActivePluginRegistry(
     createTestRegistry([
@@ -73,7 +70,6 @@ function routedTurn(extra: Record<string, unknown>) {
   });
 }
 
-// Mirrors buildSessionEventContext for a restart-resume event.
 const restartResumeEvent = () =>
   routedTurn({
     Body: "Gateway restarted; continue the interrupted turn.",

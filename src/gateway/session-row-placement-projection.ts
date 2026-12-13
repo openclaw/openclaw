@@ -47,7 +47,6 @@ type PlacementReadBatch = {
   completion: Deferred<WorkerSessionPlacementProjection>;
 };
 
-/** Placement facts share the resident row lifecycle; private exact reads retain only their frame. */
 export function createSessionRowPlacementProjection(
   reader:
     | (Pick<WorkerSessionPlacementStore, "readProjection"> &
@@ -93,7 +92,6 @@ export function createSessionRowPlacementProjection(
       batch.settled = true;
       activeReads.delete(batch);
       releaseRead(batch);
-      // Physical settlement frees capacity before consumers release their input reservations.
       dispatchQueuedReads();
     }
   }
@@ -103,7 +101,6 @@ export function createSessionRowPlacementProjection(
     }
     const covers = (batch: PlacementReadBatch) =>
       batch.kind === kind && ids.every((id) => batch.ids.has(id));
-    // Exact requests must not join broader resident preparation and wait for unrelated work.
     let read = [...activeReads].find(covers) ?? queuedReads.find(covers);
     let addedBytes = 0;
     if (!read) {
@@ -113,7 +110,6 @@ export function createSessionRowPlacementProjection(
         for (const id of ids) {
           if (!tail.ids.has(id)) {
             count++;
-            // Upper-bound JSON escaping without allocating another copy of each ID.
             addedBytes += 6 * id.length + 3;
           }
         }
@@ -126,7 +122,6 @@ export function createSessionRowPlacementProjection(
       }
     }
     if (!read) {
-      // A large caller keeps one snapshot. Capacity counts batches, never joined consumers.
       if (reads.size >= DEFAULT_WORKER_PENDING_TASKS) {
         throw new WorkerTaskError("Placement read capacity reached", "overloaded");
       }
@@ -212,7 +207,6 @@ export function createSessionRowPlacementProjection(
       registered.add(id);
       let prepared = resident.get(id) ?? exact?.get(id);
       if (!prepared) {
-        // Row preparation can yield after its exact placement read has settled.
         for (const read of reads) {
           if (read.snapshot && read.ids.has(id)) {
             prepared = read.ids.get(id) ?? select(read.snapshot, id);
@@ -236,13 +230,11 @@ export function createSessionRowPlacementProjection(
       if (!published) {
         return false;
       }
-      // Receipts use normalized placement IDs; pending reads and resident rows use stored IDs.
       const placementId = id.trim();
       if (!published.placements.has(placementId)) {
         return false;
       }
       const facts = select(published, placementId);
-      // Store rediscovery can clear resident rows before an older dispatched read is consumed.
       for (const read of reads) {
         if (read.started && read.ids.has(id)) {
           read.ids.set(id, facts);
@@ -256,7 +248,6 @@ export function createSessionRowPlacementProjection(
       return true;
     },
     invalidate(id?: string) {
-      // A dispatched read may return the previous snapshot. Queued reads still see the change.
       for (const read of reads) {
         if (read.started) {
           if (id) {
@@ -280,7 +271,6 @@ export function createSessionRowPlacementProjection(
         return;
       }
       if (change.scope === "stores") {
-        // Store discovery reselects the rows. In-flight placement reads still cover matching session IDs.
         invalidateResidentPlacements();
       } else if (change.scope === "worker-placements" || change.scope === "worker-environments") {
         owner.invalidate();
@@ -400,7 +390,6 @@ export function createSessionRowPlacementProjection(
         }
       };
       const prepareSelectedRows = () => {
-        // These rows belong to this synchronous selection; every yield reselects them.
         let pending = inOwnerContext(() => prepareRows(preparedQueries, selectedRows));
         if (pending) {
           return pending;
@@ -475,7 +464,6 @@ export function createSessionRowPlacementProjection(
         return runWithMainThreadTask(task, prepareSelectedRows, "session-rows:prepare");
       };
       const assertPublicationCurrent = () => {
-        // Only actor-backed preparation retains resources past the synchronous consumer.
         if (!hasPrivateQueries) {
           return;
         }
@@ -509,7 +497,6 @@ export function createSessionRowPlacementProjection(
         try {
           const snapshot = await read.result;
           assertActive();
-          // Caller facts can retire while the placement read yields.
           for (let pending = prepare(); pending; pending = prepare()) {
             await pending;
             assertActive();
@@ -546,7 +533,6 @@ export function createSessionRowPlacementProjection(
       }
       const read = acquireRead(requested, "resident");
       try {
-        // Dequeue this batch; invalidations during its read remain queued for the next pass.
         for (const id of requested) {
           dirty.delete(id);
         }

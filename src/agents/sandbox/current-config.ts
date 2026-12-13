@@ -1,4 +1,3 @@
-// Hot sandbox config mismatches stay live for normal sessions but fail closed for delegation.
 import { formatCliCommand } from "../../cli/command-format.js";
 import { defaultRuntime } from "../../runtime.js";
 import { resolveSandboxAgentId } from "./shared.js";

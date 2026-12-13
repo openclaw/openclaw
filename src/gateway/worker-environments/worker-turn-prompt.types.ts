@@ -3,7 +3,6 @@ import type { FastMode } from "../../shared/fast-mode.js";
 
 export type WorkerTurnPromptCacheContext = Readonly<{
   promptCacheKey?: string;
-  /** The placed turn's writer scope; the Gateway keeps its provider state for the worker. */
   providerStateScope?: ProviderStateScope;
   fastMode?: FastMode;
   fastModeStartedAtMs?: number;

@@ -1,4 +1,3 @@
-// Gateway lifecycle readiness tests distinguish healthy, still-starting, and failed outcomes.
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
@@ -75,7 +74,6 @@ vi.mock("./restart-health.js", () => ({
 }));
 
 const { runDaemonStart, runDaemonRestart } = await import("./lifecycle.js");
-// A static recovery import initializes the restart-health mock before its formatter dependency.
 const { waitForGatewayUpdateRecovery } = await import("./lifecycle-context.js");
 
 function mockRestart(preserveDefinition?: boolean) {
@@ -337,7 +335,6 @@ describe("Gateway service readiness", () => {
     { outcome: "auth-rejected", code: 1, message: "Gateway start failed: the Gateway rejected" },
   ])("reports managed start $outcome with exit $code", async (testCase) => {
     const { outcome, runtime = "running", code, message } = testCase;
-    // The 45s timeout message is the non-Windows startup deadline.
     mockProcessPlatform("linux");
     const { writeJson } = captureFailure();
     waitForGatewayHealthyRestart.mockResolvedValue({
@@ -355,7 +352,6 @@ describe("Gateway service readiness", () => {
 
     const response = writeJson.mock.calls[0]?.[0];
     expect(response).toMatchObject({ ok: false, action: "start" });
-    // Each failure names what actually happened rather than a generic timeout.
     if (message) {
       expect(response).toHaveProperty("error", expect.stringMatching(message));
     }

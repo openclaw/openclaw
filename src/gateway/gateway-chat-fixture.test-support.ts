@@ -129,7 +129,6 @@ export function createChatFixture(
       }
       await disconnectGatewayClient(gateway.client);
       await gateway.server.close({ reason: "prompt-prefix restart proof" });
-      // Match the run loop's in-process restart, which starts a new lifecycle generation.
       const [lifecycleRuntime, { prepareGatewayRestartIteration }] = await Promise.all([
         import("../cli/gateway-cli/lifecycle.runtime.js"),
         import("../cli/gateway-cli/run-loop-startup.js"),

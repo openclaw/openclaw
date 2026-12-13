@@ -323,7 +323,6 @@ describe("automations output contract", () => {
         });
       }
     }
-    // Similar error text cannot turn a validation failure into a native decision.
     gatewayCall.mockRejectedValueOnce(
       new GatewayClientRequestError({
         code: "INVALID_REQUEST",
@@ -388,8 +387,6 @@ describe("automations output contract", () => {
       update: { ...streamJob, streamExecutionApproval: receipt },
     };
     const execute = tool.execute;
-    // Approval integration owns receipt production. These accepted result samples
-    // exercise the strict model-facing schema and both result projections.
     tool.execute = async (...args) => {
       const input = args[1];
       if (isRecord(input) && input.action === "add") {

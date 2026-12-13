@@ -12,14 +12,11 @@ export type PackageRuntimeRecovery = {
   installCommand?: NodeRuntimeInstallCommand;
 };
 
-/** Select the newest patch in the lowest compatible even-numbered Node release line. */
 export async function resolveTargetNodeRuntime(params: {
   engine: string;
   recovery: PackageRuntimeRecovery;
   timeoutMs?: number;
 }): Promise<string | undefined> {
-  // The bootstrap module owns package-relative installer assets. Bundling it into
-  // dist changes import.meta.url and points those assets at nonexistent dist/scripts.
   const driverRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
   if (!driverRoot) {
     return undefined;
@@ -33,8 +30,6 @@ export async function resolveTargetNodeRuntime(params: {
   if (available || !params.recovery.installCommand) {
     return available?.nodePath;
   }
-  // Fixed upstream metadata selects an exact checksum-verified installer target.
-  // An unavailable release is not permission to install a merely newer runtime.
   let nodeVersion: string | undefined;
   try {
     const signal = AbortSignal.timeout(resolveTimerTimeoutMs(params.timeoutMs, 30_000));
