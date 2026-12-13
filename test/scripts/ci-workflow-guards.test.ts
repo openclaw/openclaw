@@ -4632,22 +4632,24 @@ server.listen(0, "127.0.0.1", () => {
     }
   });
 
-  it("keeps full ancestry but only checks out the files Mantis ref validation needs", () => {
+  it("keeps full ancestry but only checks out the files Mantis and QA ref validation need", () => {
     const validator = ".github/actions/mantis-validate-trusted-ref/action.yml";
     const cases = [
-      ["discord-smoke", "validate_selected_ref", []],
-      ["discord-status-reactions", "validate_refs", [validator]],
-      ["discord-thread-attachment", "validate_candidate", [validator]],
-      ["slack-desktop-smoke", "validate_ref", [validator]],
+      ["mantis-discord-smoke", "validate_selected_ref", []],
+      ["mantis-discord-status-reactions", "validate_refs", [validator]],
+      ["mantis-discord-thread-attachment", "validate_candidate", [validator]],
+      ["mantis-slack-desktop-smoke", "validate_ref", [validator]],
       [
-        "telegram-bot-e2e-proof",
+        "mantis-telegram-bot-e2e-proof",
         "admit_request",
         [validator, "scripts/mantis/request-workflow-admission.mjs"],
       ],
-      ["web-ui-chat-proof", "validate_candidate", [validator]],
+      ["mantis-web-ui-chat-proof", "validate_candidate", [validator]],
+      ["qa-live-transports-convex", "validate_selected_ref", []],
+      ["qa-profile-evidence", "validate_selected_ref", []],
     ] as const;
     for (const [name, job, files] of cases) {
-      const workflow = readWorkflow(`.github/workflows/mantis-${name}.yml`);
+      const workflow = readWorkflow(`.github/workflows/${name}.yml`);
       const steps: WorkflowStep[] = workflow.jobs[job].steps;
       const inputs = steps.find((step) => step.uses === CHECKOUT_V6)?.with;
       expect(inputs, name).toMatchObject({
