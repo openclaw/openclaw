@@ -371,22 +371,6 @@ export async function processMessage(params: {
     unregisterCheckpoint = undefined;
   };
   const checkpointRows = () => [...carriedGroupHistory, ...(visibleGroupHistory ?? [])];
-  const registerCheckpoint = () => {
-    if (
-      turnDeferred &&
-      !checkpointClosed &&
-      ingressLifecycle?.saveGroupHistory &&
-      (visibleGroupHistory?.length || carriedGroupHistory.length)
-    ) {
-      unregisterCheckpoint ??= registerGroupHistoryCheckpoint(
-        params.groupHistories,
-        params.groupHistoryKey,
-        historyVisibility.authDir,
-        { rows: checkpointRows, refresh: checkpointGroupHistory },
-        ingressLifecycle.abortSignal,
-      );
-    }
-  };
   const writeCheckpoint = async () => {
     if (
       !ingressLifecycle?.saveGroupHistory ||
@@ -400,7 +384,15 @@ export async function processMessage(params: {
     if (!admittedGroupHistory && !hasRestoredHistory && !ingressLifecycle.hasBufferedMentionEdit) {
       return false;
     }
-    registerCheckpoint();
+    if (rows.length) {
+      unregisterCheckpoint ??= registerGroupHistoryCheckpoint(
+        params.groupHistories,
+        params.groupHistoryKey,
+        historyVisibility.authDir,
+        { rows: checkpointRows, refresh: checkpointGroupHistory },
+        ingressLifecycle.abortSignal,
+      );
+    }
     let updated: boolean;
     try {
       updated = await ingressLifecycle.saveGroupHistory(admittedGroupHistory);
@@ -421,6 +413,11 @@ export async function processMessage(params: {
       ? checkpointWrite.then(writeCheckpoint, writeCheckpoint)
       : writeCheckpoint();
     return checkpointWrite;
+  };
+  const onHistoryRetained = () => {
+    if (turnDeferred && !checkpointWrite) {
+      trackBackgroundTask(params.backgroundTasks, checkpointGroupHistory());
+    }
   };
   const baseTurnAdoptionLifecycle = ingressLifecycle
     ? bindIngressLifecycleToReplyOptions(ingressLifecycle).turnAdoptionLifecycle
@@ -604,7 +601,7 @@ export async function processMessage(params: {
                       historyVisibility.authDir,
                       inbound.message.inboundHistory ?? [],
                       visibleRows,
-                      registerCheckpoint,
+                      onHistoryRetained,
                       (entries) => {
                         if (
                           carriedGroupHistory.length === entries.length &&

@@ -786,9 +786,14 @@ describe("WhatsApp queued followup group context across restart", () => {
         await sendNote(first, "msg-cross-note", "Delivery: Thursday", 1_700_000_044);
         sendQuestion(first, "msg-cross-a", "@123 When is delivery?", 1_700_000_045);
         if (scenario === "overlapping dispatch") {
-          await vi.waitFor(() => expect(readQueued?.()).toBe("Delivery: Thursday"), {
-            timeout: 5_000,
-          });
+          await vi.waitFor(
+            async () => {
+              expect(readQueued?.()).toBe("Delivery: Thursday");
+              const [claim] = await queue.listClaims();
+              expect(claim?.metadata?.admittedGroupHistory?.[0]?.body).toBe("Delivery: Thursday");
+            },
+            { timeout: 5_000 },
+          );
         } else {
           await waitForInboundWorkDrained();
         }
