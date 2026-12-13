@@ -159,8 +159,8 @@ export const CORE_TOOL_DEFINITIONS = [
       { executionLocation: "gateway", factoryFamily: undefined, pluginBuilt: true },
     ],
     ["skill_library", { executionLocation: "gateway", runGranted: true }],
-    ["skills_search", { factoryFamily: undefined, replay: "blind" }],
-    ["skills_read", { factoryFamily: undefined, replay: "blind" }],
+    ["skills_search", { replay: "blind" }],
+    ["skills_read", { replay: "blind" }],
   ]),
   ...coreTools("media", { profiles: ["coding"], includeInOpenClawGroup: true }, [
     ["view_image", { replay: "both" }],
