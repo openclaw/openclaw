@@ -34,26 +34,20 @@ vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
   });
   return {
     ...actual,
-    listPluginDoctorStateMigrationEntries: vi.fn(() => [
-      ...pluginDoctorStateMigrationEntries.entries,
-      ...legacyChannelStateMigrationEntries.entries,
-    ]),
+    readPluginDoctorContracts: vi.fn(
+      async (params: Parameters<typeof actual.readPluginDoctorContracts>[0]) => {
+        if (params.surface === "inventory") {
+          return buildStateMigrationInventory(params);
+        }
+        if (params.surface === "stateMigrations") {
+          return [
+            ...pluginDoctorStateMigrationEntries.entries,
+            ...legacyChannelStateMigrationEntries.entries,
+          ];
+        }
+        return actual.readPluginDoctorContracts(params);
+      },
+    ),
     resolvePluginDoctorStateMigrationInventory: vi.fn(buildStateMigrationInventory),
-  };
-});
-
-vi.mock("../plugins/doctor-contract-preparation.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../plugins/doctor-contract-preparation.js")>();
-  const registry = await import("../plugins/doctor-contract-registry.js");
-  return {
-    ...actual,
-    prepareLivePluginDoctorStateMigrationInventory: async (
-      params: Parameters<typeof actual.prepareLivePluginDoctorStateMigrationInventory>[0],
-    ) => registry.resolvePluginDoctorStateMigrationInventory(params),
-    preparePluginDoctorSessionStoreAgentIds: async (
-      params: Parameters<typeof actual.preparePluginDoctorSessionStoreAgentIds>[0],
-    ) => registry.listPluginDoctorSessionStoreAgentIds(params),
-    // This suite supplies callback entries directly and owns no source modules.
-    preparePluginDoctorContractModules: vi.fn(async () => {}),
   };
 });

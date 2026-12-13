@@ -8,7 +8,8 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { isRetryableGhJsonErrorMessage } from "./ci-run-timings.mjs";
 import {
-  timingCaptureSchema,
+  readTimingCapture,
+  writeTimingCapture,
   timingRunSchema,
   type CapturedTimingRun,
   type TimingSource,
@@ -46,13 +47,11 @@ async function readGh(args: string[]): Promise<string> {
   const retryDelays = [1000, 3000, 6000];
   for (let attempt = 0; ; attempt += 1) {
     try {
-      // Awaited so retries stay inside this try; the transport bounds concurrent children.
       return await execPlainGhAsync(args, {
         timeout: 120_000,
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (error) {
-      // The async transport reports its child timeout as code ETIMEDOUT, not in the message.
       const detail =
         error instanceof Error
           ? `${(error as NodeJS.ErrnoException).code ?? ""} ${error.message}`
@@ -96,9 +95,7 @@ async function main() {
       "Use --capture or --replay separately; capture must not overwrite --out or use --dry-run.",
     );
   }
-  const capture = values.replay
-    ? timingCaptureSchema.parse(JSON.parse(readFileSync(values.replay, "utf8")))
-    : undefined;
+  const capture = values.replay ? await readTimingCapture(values.replay) : undefined;
   const seedTooling = capture?.seedTooling ?? toolingRunIds.length > 0;
   const repo = z
     .string()
@@ -107,7 +104,6 @@ async function main() {
   if (capture && capture.repository !== repo) {
     throw new Error("Timing capture repository does not match --repo. No timing file written.");
   }
-  // Freeze both bounds once. Pagination and retries must not move the cohort.
   const upper = capture?.upper ?? new Date().toISOString();
   const lower = capture?.lower ?? new Date(Date.parse(upper) - 7 * 86_400_000).toISOString();
   const inWindow = (timestamp: string) =>
@@ -131,9 +127,8 @@ async function main() {
     "PR compact and tooling measurements execute the merge-ref; workflow/job SHAs identify the PR head.\n",
   );
   console.log(
-    "| Source | Run | Attempt | Workflow SHA | Created (UTC) | Workflow result | Parsed profiles | Timing jobs |\n| --- | ---: | ---: | --- | --- | --- | --- | ---: |",
+    "| Source | Run | Attempts | Workflow SHA | Created (UTC) | Workflow result | Run profiles | Timing jobs |\n| --- | ---: | --- | --- | --- | --- | --- | ---: |",
   );
-  // New gh versions reject reporter ANSI unless opted in; logs are parsed, never printed.
   const logFlags =
     !capture && (await readGh(["api", "--help"])).includes("--allow-escape-sequences")
       ? ["--allow-escape-sequences"]
@@ -143,17 +138,9 @@ async function main() {
   const seenJobs = new Map<number, string>();
   async function readRun(run: z.infer<typeof runSchema>, source: TimingSource) {
     const logs: CiTimingRun["logs"] = [];
-    // Successful PRs can select a strict subset of the suite.
-    const completeInventory =
-      source !== "pull-request" &&
-      source !== "tooling" &&
-      source !== "packed-release" &&
-      run.conclusion === "success";
     const jobsByAttempt: TimingJob[][] = [];
     let afterCutoff = false;
     let pages = 0;
-    // A partial retry omits successful original jobs. Read every captured attempt,
-    // then give the refit one run so retries cannot become independent samples.
     for (let attempt = 1; attempt <= run.run_attempt; attempt += 1) {
       const timingJobs: TimingJob[] = [];
       jobsByAttempt.push(timingJobs);
@@ -170,7 +157,6 @@ async function main() {
             `repos/${repo}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
           ]);
         } catch (error) {
-          // The read owner exhausted retries; only its final HTTP 5xx permits an omission.
           if (
             error instanceof Error &&
             /(?:^|\n)(?:gh: [^\r\n]*\(HTTP 5\d\d\)|error: github returned status 5\d\d)\s*$/iu.test(
@@ -263,15 +249,11 @@ async function main() {
         }
       }
     }
-    // A run can finish after the frozen cutoff while earlier cohorts download.
-    // Validate every captured attempt first; dropping only its late jobs would
-    // misrepresent a partial inventory as complete evidence for pruning.
     if (afterCutoff) {
       return null;
     }
     for (const [index, timingJobs] of jobsByAttempt.entries()) {
       const attempt = index + 1;
-      // Job logs dominate the refit: release validation runs carry ~180 timing jobs per attempt.
       const attemptLogs: CiTimingRun["logs"] = await Promise.all(
         timingJobs.map(async (job) => {
           console.error(`[ci-timings] ${run.id} attempt ${attempt}: ${job.name}`);
@@ -283,25 +265,24 @@ async function main() {
           return { kind: job.kind, labels: job.labels, text };
         }),
       );
-      const { contributingRunIds } = refitTestTimings([
-        { id: run.id, createdAt: run.created_at, logs: attemptLogs, completeInventory },
-      ]);
-      const profiles = Object.entries(contributingRunIds)
-        .filter(([, ids]) => ids.length > 0)
-        .map(([profile]) => profile);
-      console.log(
-        `| ${source} | ${run.id} | ${attempt} | ${run.head_sha} | ${run.created_at} | ${run.conclusion} | ${profiles.join(", ") || "none"} | ${attemptLogs.length} |`,
-      );
       logs.push(...attemptLogs);
     }
     const { conclusion } = run;
     if (conclusion !== "success" && conclusion !== "failure") {
       throw new Error(`Run ${run.id} has no usable conclusion`);
     }
-    return { ...run, conclusion, source, logs };
+    const timingRun: CapturedTimingRun = { ...run, conclusion, source, logs };
+    const { contributingRunIds } = refitTestTimings([forRefit(timingRun)]);
+    const profiles = Object.entries(contributingRunIds)
+      .filter(([, ids]) => ids.length > 0)
+      .map(([profile]) => profile);
+    const attempts = run.run_attempt === 1 ? "1" : `1-${run.run_attempt}`;
+    console.log(
+      `| ${source} | ${run.id} | ${attempts} | ${run.head_sha} | ${run.created_at} | ${run.conclusion} | ${profiles.join(", ") || "none"} | ${logs.length} |`,
+    );
+    return { run: timingRun, contributingRunIds };
   }
   function forRefit(run: CapturedTimingRun, excludeChangedUi = false): CiTimingRun {
-    // Recompute against the replay checkout. Captured exclusions would price stale source.
     const changedUiFiles =
       excludeChangedUi && run.logs.some((log) => log.kind === "uiE2e")
         ? execFileSync(
@@ -374,9 +355,6 @@ async function main() {
           .array(
             runSchema.extend({
               conclusion: completedRuns ? z.string().nullable() : z.literal("success"),
-              // PR measurements retain their merge-ref provenance and partial inventory.
-              // Their workflow/job head_sha identifies the PR head, not that merge.
-              // A release dispatch can check out target_ref; scheduled CI binds main.
               event: z.literal(event),
               head_branch: source === "main" ? z.literal("main") : z.string().min(1),
             }),
@@ -398,7 +376,6 @@ async function main() {
     let listedRows = 0;
     let sampled = 0;
     let expectedTotal: number | undefined;
-    // GitHub caps filtered searches at 1,000 results, even when total_count is larger.
     const maxPages = Math.min(25, Math.ceil(1000 / pageSize));
     for (let page = 1; page <= maxPages; page += 1) {
       const payload = pageSchema.parse(
@@ -409,7 +386,6 @@ async function main() {
           ]),
         ),
       );
-      // Conclusions can change while job logs download; later totals must not extend this sample.
       expectedTotal ??= payload.total_count;
       listedRows += payload.workflow_runs.length;
       if (listedRows > 1000) {
@@ -425,8 +401,6 @@ async function main() {
           continue;
         }
         seenRuns.set(run.id, identity);
-        // Completed failed workflows still contain successful independent jobs.
-        // Cancellation and other conclusions do not supply a timing cohort.
         if (run.conclusion !== "success" && run.conclusion !== "failure") {
           continue;
         }
@@ -437,7 +411,6 @@ async function main() {
           if (!(error instanceof UnavailableRunJobsError)) {
             throw error;
           }
-          // No attempt from an unavailable cohort supplies measurements or pruning evidence.
           console.log(`Skipped unavailable ${source} run ${run.id}: ${error.message}`);
           continue;
         }
@@ -447,7 +420,7 @@ async function main() {
           );
           continue;
         }
-        const { contributingRunIds } = refitTestTimings([forRefit(timingRun)]);
+        const { contributingRunIds } = timingRun;
         const compact = CI_TIMING_PROFILES.some(
           (profile) => contributingRunIds[profile].length > 0,
         );
@@ -462,7 +435,7 @@ async function main() {
                   0
               : contributingRunIds.repoE2e.length > 0;
         if (contributes) {
-          runs.push(timingRun);
+          runs.push(timingRun.run);
           sampled += 1;
           if (sampled === count) {
             return;
@@ -502,15 +475,12 @@ async function main() {
           `Requested tooling run ${id} has jobs completed after frozen UTC cutoff ${upper}.`,
         );
       }
-      runs.push(timingRun);
+      runs.push(timingRun.run);
     }
     validateContributors();
   } else {
-    // Scheduled CI owns main validation even when per-push test work is disabled.
     await sampleWorkflow("ci.yml", "main");
     validateContributors();
-    // Release workflows validate their target before Gateway tests. Their head SHA
-    // binds jobs to tooling, never substitutes for the measured source identity.
     for (const workflow of [
       "openclaw-release-checks.yml",
       "openclaw-live-and-e2e-checks-reusable.yml",
@@ -521,7 +491,15 @@ async function main() {
     await sampleWorkflow("ci.yml", "pull-request");
   }
   if (values.capture) {
-    const complete = timingCaptureSchema.parse({
+    const logCount = runs.reduce((total, run) => total + run.logs.length, 0);
+    const logCodeUnits = runs.reduce(
+      (total, run) => run.logs.reduce((sum, log) => sum + log.text.length, total),
+      0,
+    );
+    console.error(
+      `[ci-timings] writing capture: ${runs.length} cohorts, ${logCount} logs, ${logCodeUnits} log code units`,
+    );
+    writeTimingCapture(values.capture, {
       version: 1,
       complete: true,
       repository: repo,
@@ -531,8 +509,6 @@ async function main() {
       seedTooling,
       runs,
     });
-    mkdirSync(path.dirname(values.capture), { recursive: true });
-    writeFileSync(values.capture, JSON.stringify(complete));
     console.log(`Captured ${runs.length} timing cohorts; no timing file written.`);
     return;
   }
@@ -543,9 +519,7 @@ async function main() {
   let previous;
   try {
     previous = ciTestTimingsSchema.parse(JSON.parse(readFileSync(values.out, "utf8")));
-  } catch {
-    // A missing or invalid baseline has no measurements worth preserving.
-  }
+  } catch {}
   const { timings, changes, runIds, contributingRunIds, rejectedWorkerKeys, parentSamples } =
     refitTestTimings(timingRuns, previous, {
       seedTooling,

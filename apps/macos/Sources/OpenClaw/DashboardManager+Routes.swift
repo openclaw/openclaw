@@ -184,6 +184,7 @@ extension DashboardManager {
         -> (target: DashboardGatewayTarget, controller: DashboardWindowController)?
     {
         let controllers = self.dashboardControllers().filter(\.controller.isWindowOpen)
+        guard !controllers.isEmpty else { return nil }
         if let key = controllers.first(where: { $0.controller.window?.isKeyWindow == true }) {
             return key
         }

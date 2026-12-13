@@ -1,13 +1,9 @@
-/** Canonical tool identities and policy facts, independent of catalog presentation. */
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 
-// Shared with restart classification without importing the tool-search runtime contract.
 export const TOOL_CALL_RAW_TOOL_NAME = "dispatch_action";
 
-/** Built-in tool profile ids exposed in config and UI. */
 export type ToolProfileId = "minimal" | "coding" | "messaging" | "full";
 
-/** Allow/deny policy generated from a built-in tool profile. */
 type ToolProfilePolicy = {
   allow?: string[];
   deny?: string[];
@@ -17,11 +13,8 @@ export type CoreToolFactoryFamily = "base-coding" | "shell" | "openclaw";
 
 type CoreToolFacts = {
   factoryFamily?: CoreToolFactoryFamily;
-  // Recorded-call replay and blind attempt retry have distinct audited allowlists.
   replay?: "both" | "blind" | "recorded";
-  // Present only on runs whose owner granted it; absence is not a policy mistake.
   runGranted?: true;
-  // A plugin builds this tool; only these ids may be claimed in a manifest's contracts.tools.
   pluginBuilt?: true;
 };
 
@@ -32,6 +25,7 @@ export type CoreToolDefinition = CoreToolFacts & {
   executionLocation?: "placement" | "gateway";
   includeInSectionGroup?: boolean;
   includeInOpenClawGroup?: boolean;
+  alsoInGroups?: string[];
 };
 
 type CoreToolOptions = Omit<CoreToolDefinition, "id" | "sectionId">;
@@ -110,17 +104,19 @@ export const CORE_TOOL_DEFINITIONS = [
     ["conversations_turn"],
     ["sessions_send", { executionLocation: "gateway" }],
     ["sessions_spawn", { executionLocation: "gateway" }],
-    ["github_identity_status", { profiles: ["coding"] }],
-    ["github_publish", { profiles: ["coding"] }],
     ["session_project"],
     ["agents_wait", { profiles: ["coding"] }],
     ["sessions_yield"],
     ["subagents"],
     ["session_status", { profiles: ["minimal", "coding", "messaging"] }],
-    // Offered only when the requesting operator UI can act on suggestion cards.
     ["suggest_task", { profiles: ["coding"], runGranted: true }],
     ["dismiss_task", { profiles: ["coding"], runGranted: true }],
   ]),
+  ...coreTools(
+    "github",
+    { profiles: ["coding"], includeInOpenClawGroup: true, alsoInGroups: ["sessions"] },
+    [["github_identity_status"], ["github_publish"]],
+  ),
   ...coreTools("ui", { profiles: ["coding"], includeInOpenClawGroup: true }, [
     [
       "browser",
@@ -158,7 +154,6 @@ export const CORE_TOOL_DEFINITIONS = [
     ["update_goal"],
     ["progress_card"],
     ["ask_user", { profiles: ["coding", "messaging"] }],
-    // Owned by the skill-workshop plugin; listed for profile and group membership.
     [
       "skill_workshop",
       { executionLocation: "gateway", factoryFamily: undefined, pluginBuilt: true },
@@ -172,7 +167,6 @@ export const CORE_TOOL_DEFINITIONS = [
     ["image_generate"],
     ["music_generate"],
     ["video_generate"],
-    // Catalog visibility must not change existing media group policies.
     ["transcripts", { profiles: [], includeInSectionGroup: false, includeInOpenClawGroup: false }],
     ["tts", { profiles: [] }],
     ["pdf", { profiles: [], replay: "recorded" }],
@@ -185,7 +179,6 @@ const CORE_TOOL_BY_ID = new Map<string, CoreToolDefinition>(
   CORE_TOOL_DEFINITIONS.map((tool) => [tool.id, tool]),
 );
 
-// Runtime-only names have no configurable profile or catalog section.
 const RUNTIME_ONLY_TOOL_FACTS = new Map<string, CoreToolFacts>([
   ...["search", "find", "grep", "glob", "tool_search", "tool_describe"].map(
     (name): [string, CoreToolFacts] => [name, { replay: "both" }],
@@ -222,13 +215,11 @@ export function listCoreToolFactoryDescriptors(): readonly {
   return CORE_TOOL_FACTORY_DESCRIPTORS;
 }
 
-/** Coding primitives stay directly visible rather than requiring a tool-search round trip. */
 export function isCoreCodingSurfaceToolName(name: string): boolean {
   const family = resolveCoreToolFactoryFamily(name);
   return family === "base-coding" || family === "shell";
 }
 
-// Keep Gateway declarations for 2026.9.8 until the next supervisor dialect.
 export const CORE_WORKER_LAUNCH_TOOL_NAMES = Object.freeze(
   CORE_TOOL_DEFINITIONS.filter((tool) => tool.executionLocation).map((tool) => tool.id),
 );
@@ -264,10 +255,12 @@ function buildCoreToolGroupMap() {
     if (tool.includeInSectionGroup === false) {
       continue;
     }
-    const groupId = `group:${tool.sectionId}`;
-    const list = sectionToolMap.get(groupId) ?? [];
-    list.push(tool.id);
-    sectionToolMap.set(groupId, list);
+    for (const sectionId of [tool.sectionId, ...(tool.alsoInGroups ?? [])]) {
+      const groupId = `group:${sectionId}`;
+      const list = sectionToolMap.get(groupId) ?? [];
+      list.push(tool.id);
+      sectionToolMap.set(groupId, list);
+    }
   }
   const openclawTools = CORE_TOOL_DEFINITIONS.filter((tool) => tool.includeInOpenClawGroup).map(
     (tool) => tool.id,
@@ -278,10 +271,8 @@ function buildCoreToolGroupMap() {
   };
 }
 
-/** Built-in core tool groups keyed by group id. */
 export const CORE_TOOL_GROUPS = buildCoreToolGroupMap();
 
-/** Profile options shown in model/tool configuration UIs. */
 export const PROFILE_OPTIONS = [
   { id: "minimal", label: "Minimal" },
   { id: "coding", label: "Coding" },
@@ -289,7 +280,6 @@ export const PROFILE_OPTIONS = [
   { id: "full", label: "Full" },
 ] as const;
 
-/** Resolves the allow/deny policy for a built-in tool profile. */
 export function resolveCoreToolProfilePolicy(profile?: string): ToolProfilePolicy | undefined {
   if (!profile) {
     return undefined;
@@ -305,22 +295,18 @@ export function resolveCoreToolProfilePolicy(profile?: string): ToolProfilePolic
   };
 }
 
-/** Lists built-in profile ids that include a core tool. */
 export function resolveCoreToolProfiles(toolId: string): ToolProfileId[] {
   return [...(CORE_TOOL_BY_ID.get(toolId)?.profiles ?? [])];
 }
 
-/** Returns true when a tool id is a known core tool. */
 export function isKnownCoreToolId(toolId: string): boolean {
   return CORE_TOOL_BY_ID.has(toolId);
 }
 
-/** Core tools that only exist on runs whose owner granted them, such as `skill_library`. */
 export function isRunGrantedCoreToolId(toolId: string): boolean {
   return CORE_TOOL_BY_ID.get(toolId)?.runGranted === true;
 }
 
-/** Catalog ids a plugin builds, such as `browser`; a manifest may claim only these. */
 export function isPluginBuiltCoreToolId(toolId: string): boolean {
   return CORE_TOOL_BY_ID.get(toolId)?.pluginBuilt === true;
 }

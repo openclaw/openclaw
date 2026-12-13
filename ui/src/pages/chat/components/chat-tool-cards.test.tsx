@@ -8,7 +8,7 @@ import { projectAgentToolActivity } from "../../../../../src/infra/agent-activit
 import {
   WIDGET_PROMPT_EVENT,
   type WidgetPromptEventDetail,
-} from "../../../components/mcp-app-security.ts";
+} from "../../../components/mcp-app-pane-events.ts";
 import { t } from "../../../i18n/index.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import type { DiffLine } from "../../../lib/chat/tool-call-diff.ts";
@@ -32,7 +32,7 @@ const query = (root: ParentNode | null | undefined, selector: string) =>
 const textOf = (root: ParentNode, selector: string) => root.querySelector(selector)?.textContent;
 const cardPart = (root: ParentNode, part: string) => query(root, `.chat-tool-card__${part}`);
 const change = (path: string, diff: string, type = "update") => ({ path, kind: { type }, diff });
-const patchCard = (args: ToolCard["args"], extra: Partial<ToolCard> = {}): ToolCard => ({
+const patchCard = (args: ToolCard["args"], extra: Partial<ToolCard>): ToolCard => ({
   id: "patch",
   name: "apply_patch",
   args,
@@ -327,7 +327,6 @@ it("marks expanded raw block-art output so QR whitespace uses block-art renderin
   });
 
   const code = query(container, "code.markdown-block-art");
-  expect(code).not.toBeNull();
   expect(code?.textContent).toBe(blockArt);
 });
 
@@ -731,7 +730,6 @@ function postPrompt(port: MessagePort, prompt: unknown) {
 }
 
 async function flushPorts() {
-  // Port delivery may take more than one macrotask on loaded CI workers.
   for (let index = 0; index < 5; index += 1) {
     await new Promise((resolve) => {
       setTimeout(resolve, 0);
@@ -740,8 +738,6 @@ async function flushPorts() {
 }
 
 function emulateInteractableFrame(frame: HTMLIFrameElement) {
-  // jsdom has no layout and cannot focus iframes; emulate a visible frame the
-  // user clicked into, which is what the host checks require.
   (frame as HTMLIFrameElement & { checkVisibility: () => boolean }).checkVisibility = () => true;
   Object.defineProperty(document, "activeElement", { get: () => frame, configurable: true });
 }
@@ -752,7 +748,6 @@ function restoreActiveElement() {
 
 it("adopts the bridge's prompt port offer and enforces the prompt contract", async () => {
   const { frame, received } = promptFixture("/__openclaw__/canvas/documents/cv_prompt/index.html");
-  // The bridge posts its offer at parse time, before the frame's load event.
   const port = offerPromptPort(frame);
   const hostMessages: unknown[] = [];
   port.addEventListener("message", (event) => hostMessages.push(event.data));
@@ -764,24 +759,20 @@ it("adopts the bridge's prompt port offer and enforces the prompt contract", asy
   postPrompt(port, "  Show details  ");
   await flushPorts();
   expect(received).toEqual(["Show details"]);
-  // Widgets may send conversation, not slash/bang commands.
   for (const invalid of ["/approve", "!pwd", "   ", 42, "x".repeat(4_001)]) {
     postPrompt(port, invalid);
   }
   await flushPorts();
   expect(received).toEqual(["Show details"]);
-  // A replacement document cannot displace or re-arm the adopted grant.
   const lateOfferPort = offerPromptPort(frame);
   frame.dispatchEvent(new Event("load"));
   postPrompt(lateOfferPort, "From takeover");
   await flushPorts();
   expect(received).toEqual(["Show details"]);
-  // Without focus on the frame there is no user-activation signal; drop.
   restoreActiveElement();
   postPrompt(port, "Auto send");
   await flushPorts();
   expect(received).toEqual(["Show details"]);
-  // Rate limit: 10 accepted prompts per rolling minute per widget document.
   emulateInteractableFrame(frame);
   for (let index = 2; index <= 12; index += 1) {
     postPrompt(port, `Prompt ${index}`);

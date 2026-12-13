@@ -66,7 +66,6 @@ function inspectSearchMetadata(result: DatabaseStoreDiagnostic, value: unknown) 
     }
   }
   result.admittedExtensions = admitted;
-  // Recorded extensions do not prove the base search capability is admitted.
   result.degraded = degraded.length ? degraded : null;
 }
 
@@ -179,14 +178,8 @@ async function inspectPostgres(
   }
 }
 
-/**
- * A verified live WAL source is read in place by an isolated child: closing the
- * source there cannot release another owner's POSIX locks, and a WAL reader
- * never blocks the writer. Every other source, or any failure, keeps the copy.
- */
 async function readLiveWalSource(input: DatabaseStoreInspection, result: DatabaseStoreDiagnostic) {
   try {
-    // Shared state inspects without its descriptor; descriptor checks stay on the private copy.
     const descriptorFree = input.family === "state" || !input.descriptor?.inspectSqliteSource;
     if (!input.path || !descriptorFree || !hasVerifiedLiveSqliteOwner(input.path)) {
       return undefined;
@@ -204,7 +197,6 @@ async function readLiveWalSource(input: DatabaseStoreInspection, result: Databas
   }
 }
 
-/** Operator-only, read-only inspection: a live WAL read in place, else one private SQLite snapshot, and at most one PG connection. */
 export async function inspectDatabaseStore(
   input: DatabaseStoreInspection,
 ): Promise<DatabaseStoreDiagnostic> {

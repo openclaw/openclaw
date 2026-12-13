@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type, type TSchema } from "typebox";
+import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseVideoGenerationModelRef } from "../../media-generation/model-ref.js";
 import { resolveGeneratedMediaMaxBytes } from "../../media/configured-max-bytes.js";
@@ -46,7 +47,10 @@ import {
   buildVideoGenerationGeometryDetails,
   buildSavedMediaAttachment,
 } from "./media-generate-result-shared.js";
-import { createMediaGenerateExecute } from "./media-generate-tool-actions-shared.js";
+import {
+  createMediaGenerateExecute,
+  MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE,
+} from "./media-generate-tool-actions-shared.js";
 import { acquireMediaGenerationToolProviders } from "./media-generation-tool-providers.js";
 import {
   buildMediaReferenceDetails,
@@ -108,7 +112,6 @@ function readVideoReferenceInputs(
       `${roleKey} must be a JSON array of role strings, parallel to the reference list.`,
     );
   }
-  // Empty or non-string slots leave a role unset; extra roles cannot align to an asset.
   const roles = rawRoles.map((entry) => (typeof entry === "string" ? entry.trim() : ""));
   if (roles.length > inputs.length) {
     throw new ToolInputError(
@@ -318,7 +321,9 @@ export function createVideoGenerateTool(
     description:
       "Create video, incl. image-to-video: image refs take first_frame/last_frame/reference_image roles; video refs condition style" +
       (includeAudioReferences ? "; audio refs condition sound" : "") +
-      ". resolution up to 4K; audio/watermark toggles. action=list discovers providers/models. Session chat background: call once/request; result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. status checks active task. Duration may round to provider value.",
+      ". resolution up to 4K; audio/watermark toggles. " +
+      MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE +
+      " Session chat background: call once/request; result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. status checks active task. Duration may round to provider value.",
     parameters: includeAudioReferences
       ? VideoGenerateToolSchema
       : VideoGenerateWithoutAudioToolSchema,
@@ -328,6 +333,7 @@ export function createVideoGenerateTool(
       status: createVideoGenerateStatusActionResult,
       generate: (args, signal) => {
         const model = readToolStringParam(args, "model");
+        const operatorAuthority = readOperatorToolRunAuthority();
         return prepareMediaGenerationTask({
           generationLabel: "video",
           cfg,
@@ -429,6 +435,7 @@ export function createVideoGenerateTool(
                 workspaceDir: options?.workspaceDir,
                 cwd: options?.cwd,
                 fsPolicy: options?.fsPolicy,
+                mediaHostReadAllowed: options?.mediaHostReadAllowed,
                 sandbox: sandboxConfig,
                 ssrfPolicy: remoteMediaSsrfPolicy,
                 signal,
@@ -498,7 +505,7 @@ export function createVideoGenerateTool(
                       providerOptions,
                       timeoutMs,
                     },
-                    createCapabilityProviderRuntimeDeps(providers),
+                    createCapabilityProviderRuntimeDeps(providers, operatorAuthority),
                   );
                   videoGenerationTaskLifecycle.recordTaskProgress({
                     handle: taskHandle,
@@ -516,7 +523,6 @@ export function createVideoGenerateTool(
                   type PersistedVideo =
                     | ReturnType<typeof buildSavedMediaAttachment<"video">>
                     | ReturnType<typeof remoteAttachment>;
-                  // Validate the entire batch before any save starts, retaining provider order.
                   const saves = Array.from(result.videos, (video) => {
                     const buffer = video.buffer;
                     if (!buffer) {

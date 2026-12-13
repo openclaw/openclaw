@@ -4,11 +4,9 @@ import { TOOL_CALL_RAW_TOOL_NAME } from "./tool-catalog.js";
 export const TOOL_SEARCH_RAW_TOOL_NAME = "tool_search";
 export const TOOL_DESCRIBE_RAW_TOOL_NAME = "tool_describe";
 export { TOOL_CALL_RAW_TOOL_NAME } from "./tool-catalog.js";
-// One model-visible search response, including a batch, may expose at most this many candidates.
 export const MAX_TOOL_SEARCH_RESULTS = 50;
 export const MAX_TOOL_SEARCH_BATCH_QUERIES = 16;
 export const MAX_TOOL_SEARCH_BATCH_QUERY_GRAPHEMES = 512;
-// Includes JSON escaping and multibyte text echoed to identify batch result groups.
 export const MAX_TOOL_SEARCH_BATCH_QUERY_BYTES = 512;
 export const MAX_TOOL_SEARCH_BATCH_RESPONSE_CHARS = 4_000;
 
@@ -39,5 +37,12 @@ export type UnknownToolErrorOptions = {
   recoverySurface?: UnknownToolRecoverySurface;
 };
 
-/** Resolved Tool Search config after defaults and limits. */
-export type ToolSearchConfig = AgentToolSurfacePresentation["toolSearch"];
+type ToolSearchPresentation = AgentToolSurfacePresentation["toolSearch"];
+type ToolSearchSelector = NonNullable<ToolSearchPresentation["include"]>[number];
+
+export type ToolSearchConfig = Readonly<
+  Omit<ToolSearchPresentation, "include" | "exclude"> & {
+    include?: readonly Readonly<ToolSearchSelector>[];
+    exclude?: readonly Readonly<ToolSearchSelector>[];
+  }
+>;

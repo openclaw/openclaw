@@ -25,6 +25,7 @@ import {
   resolvePendingInputHistoryLimit,
   selectPendingInputHistoryPage,
   parseSessionPendingInputMessage,
+  projectSessionPendingInputCustody,
   restagePendingInputMessageJson,
 } from "./session-pending-input-value.js";
 import type {
@@ -34,7 +35,6 @@ import type {
 
 type PendingIdentity = Pick<PendingInputRead, "sessionKey" | "sessionId" | "idempotencyKey">;
 
-/** The memory owner lends its working state and installs it only after the phase commits. */
 export function createSessionActorMemoryPending(
   state: SessionActorMemoryWindow,
   options: {
@@ -43,7 +43,7 @@ export function createSessionActorMemoryPending(
     admit(stage: "transaction" | "commit", grant: PendingInputCustodyGrant): void;
   },
 ) {
-  const owns = (input: PendingIdentity) =>
+  const owns = (input: Pick<PendingIdentity, "sessionKey" | "sessionId">) =>
     input.sessionKey === state.hot.target.sessionKey &&
     state.hot.entry?.sessionId === input.sessionId;
   const pending = (input: PendingIdentity) => {
@@ -212,7 +212,23 @@ export function createSessionActorMemoryPending(
         )
         .toSorted((left, right) => left.seq - right.seq)
         .slice(0, 51);
-      return projectPendingInputReceipts(rows);
+      const receipts = projectPendingInputReceipts(rows);
+      if (!owns(input)) {
+        return receipts;
+      }
+      const pendingRunIds = new Set(rows.map((row) => row.run_id));
+      for (const runId of runIds) {
+        if (pendingRunIds.has(runId)) {
+          continue;
+        }
+        const identity = state.hot.transcript.idempotency.findLast(
+          ({ key }) => key === `${runId}:user`,
+        );
+        if (identity) {
+          receipts.push({ runId, state: "consumed", consumedByEventId: identity.eventId });
+        }
+      }
+      return receipts;
     },
     mutate(input: PendingInputMutation): PendingInputMutationReceipt {
       if (
@@ -225,7 +241,6 @@ export function createSessionActorMemoryPending(
       }
       const row = pending(input);
       if (input.kind === "stage") {
-        // Compare-and-set: a restage may rebind run_id, so a concurrent reopen must lose.
         if (
           row?.input_id !== input.expected.existing?.input_id ||
           row?.run_id !== input.expected.existing?.run_id ||
@@ -258,7 +273,7 @@ export function createSessionActorMemoryPending(
       };
       const grant: PendingInputCustodyGrant = {
         kind: "pending-input-settlement-custody",
-        candidate: row && structuredClone(row),
+        candidate: row && projectSessionPendingInputCustody(row),
         receipt,
         ...(input.kind !== "finish" && input.authorityAgentId
           ? { authority: authority(input.authorityAgentId) }
@@ -270,7 +285,6 @@ export function createSessionActorMemoryPending(
           ? {
               ...row,
               state: "queued",
-              // Like the SQL kernel: an adopted owed row takes the new bytes.
               message_json: restagePendingInputMessageJson(row.message_json, input.messageJson),
               run_id: input.runId,
               lifecycle_generation: input.lifecycleGeneration,
@@ -350,7 +364,7 @@ export function createSessionActorMemoryPending(
         }
       }
       state.hot.pendingInputs = [...state.pendingInputs.values()].map(
-        ({ message_json: _message, ...value }) => value,
+        projectSessionPendingInputCustody,
       );
       state.hot.completionKeys = [...state.completions.keys()];
       options.admit("commit", grant);

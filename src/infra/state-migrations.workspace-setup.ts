@@ -1,8 +1,7 @@
-// Doctor-only import for retired workspace setup and attestation files.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { root, type Root } from "@openclaw/fs-safe";
+import type { Root } from "@openclaw/fs-safe";
 import {
   LEGACY_WORKSPACE_ATTESTATION_DIRNAME,
   WORKSPACE_DOCTOR_CLAIM_SUFFIX,
@@ -16,24 +15,13 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "./errors.js";
 import { resolveUserPath } from "./home-dir.js";
 import { pathMayExistSync } from "./path-existence.js";
-import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
-import { markLegacyMigrationSourceRemoved } from "./state-migrations.receipts.js";
 import {
   type LegacyMigrationSourceClaim,
   legacyMigrationSourceOrClaimMayExist as sourceOrClaimMayExist,
   legacyMigrationSourceSnapshotsMatch as snapshotsMatch,
 } from "./state-migrations.source-snapshot.js";
 import type { MigrationMessages } from "./state-migrations.types.js";
-import {
-  archiveWorkspaceSetupSource,
-  createLegacySourceClaim,
-} from "./state-migrations.workspace-setup-files.js";
-import { readReceipt, type MigrationReceipt } from "./state-migrations.workspace-setup-receipts.js";
-import {
-  canonicalCoversParsedSource,
-  importAndRecordReceipt,
-  parseSource,
-} from "./state-migrations.workspace-setup-store.js";
+import type { MigrationReceipt } from "./state-migrations.workspace-setup-receipts.js";
 import type {
   LegacyWorkspaceStateDetection,
   LegacyWorkspaceStateSource,
@@ -75,7 +63,6 @@ function listOrphanAttestationSources(params: {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         continue;
       }
-      // Preserve a path-shaped detection so Doctor reports the unsafe directory.
       sources.push(
         createLegacySource({
           kind: "attestation",
@@ -151,13 +138,13 @@ function addLegacyWorkspaceSources(params: {
   }
 }
 
-/** Detect retired workspace files only when an explicit Doctor flow opts in. */
 export async function detectLegacyWorkspaceState(params: {
   cfg: OpenClawConfig;
   stateDir: string;
   env?: NodeJS.ProcessEnv;
   homedir?: () => string;
   doctorOnlyStateMigrations?: boolean;
+  inspectSessions?: Parameters<typeof listWorkspaceStateDirs>[0]["inspectSessions"];
 }): Promise<LegacyWorkspaceStateDetection> {
   if (params.doctorOnlyStateMigrations !== true) {
     return { sources: [], hasLegacy: false };
@@ -194,10 +181,9 @@ export async function detectLegacyWorkspaceState(params: {
       env,
       homedir,
       stateDir: params.stateDir,
+      inspectSessions: params.inspectSessions,
     }),
   );
-  // Explicit fleets may use only subdirectories of this still-configured root.
-  // Doctor must discover its retired state without making it a runtime workspace.
   const sharedWorkspace = params.cfg.agents?.defaults?.workspace?.trim();
   if (sharedWorkspace) {
     workspaceDirs.add(resolveUserPath(sharedWorkspace, env, homedir));
@@ -250,6 +236,15 @@ async function cleanupReceiptSource(params: {
   hasClaim: boolean;
 }): Promise<MigrationMessages> {
   try {
+    const [
+      { markLegacyMigrationSourceRemoved },
+      { archiveWorkspaceSetupSource },
+      { canonicalCoversParsedSource, importAndRecordReceipt, parseSource },
+    ] = await Promise.all([
+      import("./state-migrations.receipts.js"),
+      import("./state-migrations.workspace-setup-files.js"),
+      import("./state-migrations.workspace-setup-store.js"),
+    ]);
     assertConfiguredWorkspaceIdentity(params.source);
     const sourceClaim = params.sourceClaim;
     const { hasSource, hasClaim } = params;
@@ -302,7 +297,6 @@ async function cleanupReceiptSource(params: {
         params.receipt.archivePath,
       );
       if (!params.receipt.archivePath) {
-        // Receipts written before setup backups still need an archive before cleanup.
         const imported = importAndRecordReceipt({
           source: params.source,
           snapshot,
@@ -350,6 +344,19 @@ async function migrateOneSource(params: {
   beforeClaim?: (source: LegacyWorkspaceStateSource) => void;
   removeSource?: (sourcePath: string) => Promise<void> | void;
 }): Promise<MigrationMessages> {
+  const [
+    { root },
+    { markLegacyMigrationSourceRemoved },
+    { archiveWorkspaceSetupSource, createLegacySourceClaim },
+    { readReceipt },
+    { importAndRecordReceipt, parseSource },
+  ] = await Promise.all([
+    import("@openclaw/fs-safe"),
+    import("./state-migrations.receipts.js"),
+    import("./state-migrations.workspace-setup-files.js"),
+    import("./state-migrations.workspace-setup-receipts.js"),
+    import("./state-migrations.workspace-setup-store.js"),
+  ]);
   let sourceClaim: LegacyMigrationSourceClaim;
   let sourceRoot: Root;
   const unreadable = (error: unknown): MigrationMessages => ({
@@ -385,8 +392,6 @@ async function migrateOneSource(params: {
   } catch (error) {
     return unreadable(error);
   }
-  // One artifact after verified removal is a new generation, including a source
-  // already renamed before a crash. Collisions keep the stricter receipt check.
   if (receipt && !(receipt.removedSource && hasSource !== hasClaim)) {
     return cleanupReceiptSource({
       sourceRoot,
@@ -416,9 +421,6 @@ async function migrateOneSource(params: {
   let archivePath: string | undefined;
   try {
     let snapshot = await sourceClaim.read(!hasSource);
-    // Empty reserved hashed markers have no importable state. The runtime gate is
-    // presence-only, so leaving them in place blocks agent turns forever.
-    // Nonempty, linked, sibling, and unreadable sources stay fail-closed.
     const discardEmptyAttestation =
       params.source.kind === "attestation" &&
       path.basename(path.dirname(params.source.sourcePath)) ===
@@ -430,8 +432,6 @@ async function migrateOneSource(params: {
       : "migrating legacy workspace state";
 
     if (hasSource) {
-      // A failed claim may already have renamed the source; restore it on any
-      // pre-import failure, but retain committed imports for receipt-based retry.
       claimAttempted = true;
       snapshot = await sourceClaim.claim({
         snapshot,
@@ -510,7 +510,6 @@ async function migrateOneSource(params: {
   };
 }
 
-/** Import retired workspace files while excluding Gateways that can recreate them. */
 export async function migrateLegacyWorkspaceState(params: {
   detected?: LegacyWorkspaceStateDetection;
   stateDir: string;
@@ -522,6 +521,7 @@ export async function migrateLegacyWorkspaceState(params: {
   if (!detected?.hasLegacy) {
     return { changes: [], warnings: [] };
   }
+  const { withLegacyMigrationStateLock } = await import("./state-migrations.lock.js");
   return await withLegacyMigrationStateLock({
     stateDir: params.stateDir,
     env: params.env,

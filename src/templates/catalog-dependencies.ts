@@ -4,7 +4,6 @@ import type { TemplateBundledSourceSnapshot, TemplateManifest } from "./types.js
 
 type CatalogContents = NonNullable<TemplatesCatalogDetailResult["detail"]["contents"]>;
 
-/** Catalog rows disclose verified source identity without inventing a registry release for local bytes. */
 export function projectTemplateCatalogDependencies(
   manifest: TemplateManifest,
   bundledSources?: TemplateBundledSourceSnapshot[],

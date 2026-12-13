@@ -1,4 +1,3 @@
-/** Generic core consumers for provider-owned model route facts. */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   findConfiguredProviderModel,
@@ -28,13 +27,11 @@ import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { normalizeCatalogRouteBaseUrl } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
-/** Canonicalizes a model id only when its provider owns catalog equivalence. */
 export function canonicalizeProviderModelId(providerId: string, modelId: string): string {
   const provider = normalizeProviderId(providerId);
   return (provider && resolveProviderModelCatalogId({ provider, modelId })) || modelId;
 }
 
-/** Provider and authored custom-row equivalence do not change the selected OpenClaw route. */
 export function isProviderModelRerouted(
   requested: { provider: string; model: string },
   effective: { provider: string; model: string; responseModel?: string },
@@ -77,7 +74,6 @@ export function isProviderModelRerouted(
   if (row?.responseModelEquivalent !== true || row.metadataSource === "models-add") {
     return true;
   }
-  // Official ownership remains authoritative even when it supplies no policy artifact.
   const metadata = getCurrentPluginMetadataSnapshotRequiredRuntime({
     allowScopedSnapshot: true,
     allowWorkspaceScopedSnapshot: true,
@@ -106,7 +102,6 @@ function routeTupleMatches(
   );
 }
 
-/** True when materialized model metadata belongs to the selected provider route. */
 export function modelMatchesProviderModelRoute(params: {
   provider: string;
   api?: string | null;
@@ -126,7 +121,6 @@ export function modelMatchesProviderModelRoute(params: {
     return false;
   }
 
-  // Re-resolve through the owner only to canonicalize endpoint spelling.
   const configuredProvider = {
     api: params.api as ModelApi,
     baseUrl: params.baseUrl,
@@ -147,7 +141,6 @@ export function modelMatchesProviderModelRoute(params: {
   );
 }
 
-/** Creates catalog equivalence and physical-route matching from provider facts. */
 export function createProviderModelCatalogRoutePolicy(providerId: string) {
   const provider = normalizeProviderId(providerId);
   return {
@@ -180,13 +173,11 @@ const preparedRouteConfigs = new WeakMap<
   }
 >();
 
-/** Reuses selected-route config within one config generation and source publication. */
 export function projectProviderModelRouteConfig(params: {
   provider: string;
   config?: OpenClawConfig;
   route: ProviderModelRouteCandidate;
 }): OpenClawConfig {
-  // Mutable scoped inputs have no publication owner and must remain uncached.
   const canReuse =
     getRuntimeConfigCapture(params.config) || params.config === getRuntimeConfigSnapshot();
   const key = canReuse

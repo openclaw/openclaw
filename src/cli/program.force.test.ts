@@ -248,7 +248,6 @@ describe("gateway --force helpers", () => {
   });
 
   it("throws when lsof is unavailable and fuser is missing", async () => {
-    // An inconclusive four-host probe must continue into the cleanup tools.
     probePortUsageMock.mockResolvedValue("unknown");
     execFileSyncMock.mockImplementation((cmd: string) => {
       throw toolError(`spawnSync ${cmd} ENOENT`, { code: "ENOENT" });

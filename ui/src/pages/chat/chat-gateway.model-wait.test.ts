@@ -20,7 +20,7 @@ function fixture() {
   });
   const receive = (
     state: ChatEventPayload["state"],
-    event: Omit<ChatEventPayload, "state" | "sessionKey" | "runId"> = {},
+    event: Omit<ChatEventPayload, "state" | "sessionKey" | "runId">,
   ) => handleChatGatewayEvent(host, { runId: "run-1", sessionKey: "main", state, ...event });
   return { state: host, receive };
 }

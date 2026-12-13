@@ -10,7 +10,6 @@ import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-co
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 
-/** Atomically claim a completed deletion tombstone for a newly created identity. */
 export function claimCompletedAgentDeletion(
   agentId: string,
   operationId: string,

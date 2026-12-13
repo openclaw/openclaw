@@ -26,7 +26,9 @@ import {
 } from "./session-backfill-drain.js";
 import {
   markSessionBackfillRewindBaseline,
-  recordSessionBackfillRewindBatch,
+  openSessionBackfillJournal,
+  type SessionBackfillJournal,
+  type SessionBackfillCandidate,
   resetSessionBackfillIngestionState,
   rewindSessionBackfillIngestionState,
 } from "./session-backfill-lifecycle.js";
@@ -57,25 +59,13 @@ import {
 
 const SESSION_BACKFILL_QUERY_PREFIX = "__dreaming_session_backfill__";
 
-export type MemorySessionBackfillOptions = {
-  agent?: string;
-  from?: string;
-  to?: string;
-  limitDays?: number;
-  rem?: boolean;
-  apply?: boolean;
-  rollback?: boolean;
-  archiveFiles?: string[];
-  json?: boolean;
-};
-
 type SessionBackfillScan = {
   stateKey: string;
   revision: string;
   fileState: SessionIngestionFileState;
   endIndex: number;
-  // Priority follows timestamps; the durable consumption cursor follows transcript order.
-  byTime: Map<string, SessionIngestionCandidate>;
+  legacyMatch?: { firstLine: number; count: number };
+  byTime: Map<string, SessionBackfillCandidate>;
   byLine: Map<string, number>;
 };
 
@@ -121,7 +111,6 @@ async function listSessionBackfillSources(params: {
   const sources = candidates.filter((source) => !excludedReasons.has(source));
   const canonicalPaths = new Set(sources.map((entry) => path.resolve(entry.absolutePath)));
   for (const archiveFile of params.archiveFiles) {
-    // Foreign files do not inherit canonical session identity from a matching basename.
     const source = foreignSessionIngestionSource(params.agentId, archiveFile);
     if (!canonicalPaths.has(source.absolutePath)) {
       sources.push(source);
@@ -152,6 +141,7 @@ function compareSessionBackfillCandidates(
 }
 
 async function collectSessionBackfillCandidates(params: {
+  journal: SessionBackfillJournal;
   sources: SessionIngestionSource[];
   files: Record<string, SessionIngestionFileState>;
   seenMessages: Record<string, string[]>;
@@ -160,10 +150,10 @@ async function collectSessionBackfillCandidates(params: {
   timezone?: string;
   drain?: SessionBackfillDrain;
 }) {
-  const candidates: SessionIngestionCandidate[] = [];
+  const candidates = new Map<string, SessionBackfillCandidate>();
+  const copies = new Map<string, SessionIngestionCandidate>();
   const scans = new Map<string, SessionBackfillScan>();
   const perFileCap = resolveSessionIngestionFileCap(params.sources.length);
-
   for (const source of params.sources) {
     const sourceKey = JSON.stringify([source.stateKey, source.absolutePath]);
     const revision = JSON.stringify([source.contentRevision, source.buildOptions, source.scope]);
@@ -182,30 +172,49 @@ async function collectSessionBackfillCandidates(params: {
         seenMessages: params.seenMessages,
         timezone: params.timezone,
         verifyContent: true,
+        includePreviouslySeen: true,
         classifyDay: (day) =>
           (params.from === undefined || day >= params.from) &&
           (params.to === undefined || day <= params.to)
             ? "include"
             : "block",
-        // Canonical parsing emits `agent` only inside an authenticated owner
-        // turn; replies to non-owner input retain the turn's untrusted taint.
         acceptProvenance: (provenance) =>
           provenance.originClass === "owner" || provenance.originClass === "agent",
       });
       if (scan.status !== "scanned" || !scan.fileState) {
         continue;
       }
+      const pendingCandidates: SessionBackfillCandidate[] = [];
+      let legacyMatch = scan.legacyMatch;
+      let endIndex = scan.fileState.lastContentLine;
+      for (const candidate of scan.candidates) {
+        const prior = await params.journal.inspect(candidate);
+        if (prior === "copy") {
+          if (!copies.has(candidate.stateKey)) {
+            copies.set(candidate.stateKey, candidate);
+          }
+        } else if (prior === "unresolved") {
+          endIndex = Math.min(endIndex, candidate.contentIndex);
+          legacyMatch = {
+            firstLine: Math.min(legacyMatch?.firstLine ?? Infinity, candidate.lineNumber),
+            count: (legacyMatch?.count ?? 0) + 1,
+          };
+        } else if (prior !== "applied") {
+          pendingCandidates.push(prior ? { ...candidate, existingCorpusLine: prior } : candidate);
+        }
+      }
       const byLine = new Map(
-        scan.candidates.map((candidate) => [candidate.hash, candidate.contentIndex] as const),
+        pendingCandidates.map((candidate) => [candidate.hash, candidate.contentIndex] as const),
       );
       pending = {
         stateKey: source.stateKey,
         revision,
         fileState: scan.fileState,
-        endIndex: Math.min(scan.scannedEndIndex, scan.progressBlockIndex ?? Infinity),
+        endIndex,
+        legacyMatch,
         byLine,
         byTime: new Map(
-          scan.candidates
+          pendingCandidates
             .toSorted(compareSessionBackfillCandidates)
             .map((candidate) => [candidate.hash, candidate]),
         ),
@@ -214,16 +223,18 @@ async function collectSessionBackfillCandidates(params: {
     scans.set(sourceKey, pending);
     let count = 0;
     for (const candidate of pending.byTime.values()) {
-      candidates.push(candidate);
+      if (!candidates.has(candidate.hash)) {
+        candidates.set(candidate.hash, candidate);
+      }
       if (++count === perFileCap) {
         break;
       }
     }
   }
-  const selected = candidates
+  const selected = [...candidates.values()]
     .toSorted(compareSessionBackfillCandidates)
     .slice(0, SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP);
-  const byDay = new Map<string, SessionIngestionCandidate[]>();
+  const byDay = new Map<string, SessionBackfillCandidate[]>();
   for (const candidate of selected) {
     const bucket = byDay.get(candidate.day) ?? [];
     bucket.push(candidate);
@@ -232,7 +243,7 @@ async function collectSessionBackfillCandidates(params: {
   if (params.drain) {
     params.drain.scans = scans;
   }
-  return { byDay, scans };
+  return { byDay, scans, copies: [...copies.values()] };
 }
 
 function summarizeDay(day: string, candidates: SessionIngestionCandidate[]): SessionBackfillDay {
@@ -252,7 +263,6 @@ async function buildSessionBackfillDiaryEntries(params: {
 }) {
   const origins: MemoryEntryOrigin[] = [];
   const markLine = (day: string, line: string, sources: SessionIngestionCandidate[]) => {
-    // Diary dedupe keeps identical day/text blocks; their marker must accumulate every source.
     const entryKey = `memory:session-backfill:${hashMemoryContent(JSON.stringify([day, line]))}`;
     for (const source of sources) {
       const origin = source.sessionOrigin;
@@ -281,7 +291,6 @@ async function buildSessionBackfillDiaryEntries(params: {
             line,
             candidates.filter((_, index) =>
               refs.some((ref) => {
-                // The virtual markdown input has a heading and blank line before its candidates.
                 const [start, end = start] = ref
                   .slice(relPath.length + 1)
                   .split("-")
@@ -308,7 +317,6 @@ async function buildSessionBackfillDiaryEntries(params: {
     ];
     return { isoDay: day, sourcePath: `memory/.dreams/session-corpus/${day}.txt`, bodyLines };
   });
-  // Reserve lineage before publication, even when subsequent corpus/staging work fails.
   await recordMemoryEntryOrigins({ agentId: params.agentId, origins });
   return entries;
 }
@@ -333,15 +341,15 @@ function coalesceBackfillClaims(
       snippet,
     };
     claims.set(key, claim);
-    // Share the first citation for query/day dedupe, but retain each source's
-    // identity so coalescing a claim cannot discard its deletion lineage.
     return [{ ...result, ...claim }];
   });
 }
 
 async function applySessionBackfillDays(params: {
   workspaceDir: string;
-  days: Array<{ day: string; candidates: SessionIngestionCandidate[] }>;
+  journal: SessionBackfillJournal;
+  positions: SessionIngestionCandidate[];
+  days: Array<{ day: string; candidates: SessionBackfillCandidate[] }>;
   nowMs: number;
   timezone?: string;
 }): Promise<number> {
@@ -350,15 +358,18 @@ async function applySessionBackfillDays(params: {
     nowMs: params.nowMs,
   });
   for (const day of params.days) {
+    const hashes = new Set(day.candidates.map((candidate) => candidate.hash));
+    const confirm = await params.journal.reserve(
+      day.day,
+      day.candidates,
+      params.positions.filter((position) => hashes.has(position.hash)),
+    );
     const results = await appendSessionCorpusLines({
       workspaceDir: params.workspaceDir,
       day: day.day,
       lines: day.candidates,
     });
     const grounded = coalesceBackfillClaims(results);
-    if (grounded.length === 0) {
-      continue;
-    }
     await recordShortTermRecalls({
       workspaceDir: params.workspaceDir,
       query: `${SESSION_BACKFILL_QUERY_PREFIX}:${day.day}`,
@@ -378,6 +389,7 @@ async function applySessionBackfillDays(params: {
       nowMs: params.nowMs,
       ...(params.timezone !== undefined ? { timezone: params.timezone } : {}),
     });
+    await confirm();
   }
   const after = await readShortTermRecallEntries({
     workspaceDir: params.workspaceDir,
@@ -397,7 +409,6 @@ export async function executeSessionBackfillBatch(
   if (params.rem && params.apply) {
     throw new Error("Memory session-backfill --rem cannot be combined with --apply.");
   }
-  // Acquire/release the workspace lease outside request authority so accepted cleanup settles.
   const run = () => executeSessionBackfillBatchCore({ ...params, workspaceDir }, drain);
   const assertCurrent = params.assertCurrent;
   const execute = assertCurrent ? () => withMemoryMutationAuthority(assertCurrent, run) : run;
@@ -413,8 +424,6 @@ async function executeSessionBackfillBatchCore(
   const workspaceDir = params.workspaceDir;
   const nowMs = Number.isFinite(params.nowMs) ? (params.nowMs as number) : Date.now();
   if (params.rollback) {
-    // Backfill diary markers and grounded-only candidates are a shared artifact
-    // class with rem-backfill; the stable removal APIs intentionally clear both.
     const removals = [
       removeBackfillDiaryEntries({ workspaceDir }),
       removeGroundedShortTermCandidates({ workspaceDir }),
@@ -426,8 +435,6 @@ async function executeSessionBackfillBatchCore(
         agentId: params.agentId,
       });
       if (!rewind.completeCoverage && (diary.removed > 0 || staged.removed > 0)) {
-        // Applies from before the rewind journal shipped have no owned offsets to restore.
-        // Without this agent-scoped reset, rollback deletes artifacts but re-apply finds nothing.
         await resetSessionBackfillIngestionState({ workspaceDir, agentId: params.agentId });
       }
       await markSessionBackfillRewindBaseline({ workspaceDir, agentId: params.agentId });
@@ -450,7 +457,6 @@ async function executeSessionBackfillBatchCore(
         continuation: { advanced: false, hasMore: false },
       };
     } finally {
-      // Keep request authority and the workspace lease until both accepted removals settle.
       await Promise.allSettled(removals);
     }
   }
@@ -462,7 +468,9 @@ async function executeSessionBackfillBatchCore(
     archiveFiles: params.archiveFiles ?? [],
     admissionPolicy: resolveAdmissionPolicy(params.pluginConfig),
   });
+  const journal = openSessionBackfillJournal(workspaceDir, state.seenMessages);
   const collected = await collectSessionBackfillCandidates({
+    journal,
     sources,
     files: state.files,
     seenMessages: state.seenMessages,
@@ -480,10 +488,18 @@ async function executeSessionBackfillBatchCore(
   const selectedHashes = selectedDays.flatMap((day) =>
     day.candidates.map((candidate) => candidate.hash),
   );
+  const legacyProgress = [...collected.scans.values()].flatMap((scan) =>
+    scan.legacyMatch ? [{ source: scan.stateKey, ...scan.legacyMatch }] : [],
+  );
+  const positions: SessionIngestionCandidate[] = [];
   const nextFiles = { ...state.files };
   let hasMore = false;
   for (const scan of collected.scans.values()) {
     for (const hash of selectedHashes) {
+      const candidate = scan.byTime.get(hash);
+      if (candidate) {
+        positions.push(candidate);
+      }
       scan.byTime.delete(hash);
       scan.byLine.delete(hash);
     }
@@ -517,36 +533,26 @@ async function executeSessionBackfillBatchCore(
   }
 
   if (params.apply) {
-    await recordSessionBackfillRewindBatch({
-      workspaceDir,
-      candidates: selectedDays.flatMap((day) =>
-        day.candidates.map((candidate) => ({
-          contentIndex: candidate.contentIndex,
-          hash: candidate.hash,
-          scope: candidate.scope,
-          stateKey: candidate.stateKey,
-        })),
-      ),
-    });
+    await journal.recordCopies(collected.copies);
     if (selectedDays.length > 0) {
       stagedEntries = await applySessionBackfillDays({
         workspaceDir,
+        journal,
+        positions,
         days: selectedDays,
         nowMs,
         ...(params.timezone !== undefined ? { timezone: params.timezone } : {}),
       });
     }
     const nextSeenMessages = { ...state.seenMessages };
-    for (const { candidates } of selectedDays) {
-      const hashesByScope = new Map<string, string[]>();
-      for (const candidate of candidates) {
-        const hashes = hashesByScope.get(candidate.scope) ?? [];
-        hashes.push(candidate.hash);
-        hashesByScope.set(candidate.scope, hashes);
-      }
-      for (const [scope, hashes] of hashesByScope) {
-        nextSeenMessages[scope] = mergeTrackedMessageHashes(nextSeenMessages[scope] ?? [], hashes);
-      }
+    const hashesByScope = new Map<string, string[]>();
+    for (const { scope, hash } of [...positions, ...collected.copies]) {
+      const hashes = hashesByScope.get(scope) ?? [];
+      hashes.push(hash);
+      hashesByScope.set(scope, hashes);
+    }
+    for (const [scope, hashes] of hashesByScope) {
+      nextSeenMessages[scope] = mergeTrackedMessageHashes(nextSeenMessages[scope] ?? [], hashes);
     }
     await writeSessionIngestionState(workspaceDir, {
       ...state,
@@ -560,6 +566,7 @@ async function executeSessionBackfillBatchCore(
       agentId: params.agentId,
       workspaceDir,
       applied: Boolean(params.apply),
+      ...(legacyProgress.length ? { legacyProgress } : {}),
       rem: Boolean(params.rem),
       days,
       candidateCount,
@@ -571,10 +578,9 @@ async function executeSessionBackfillBatchCore(
   };
 }
 
-// The CLI owns drain-to-completion. Cursor-driven clients must keep using
-// executeSessionBackfillBatch so one request remains one bounded transaction.
 export async function runSessionBackfill(
   params: RunSessionBackfillParams,
+  connectionSignal?: AbortSignal,
 ): Promise<SessionBackfillResult> {
   if (!params.apply || params.rollback) {
     return (await executeSessionBackfillBatch(params)).result;
@@ -582,6 +588,9 @@ export async function runSessionBackfill(
 
   const drain: SessionBackfillDrain = {};
   return await drainSessionBackfill({
-    executeBatch: () => executeSessionBackfillBatch(params, drain),
+    executeBatch: () => {
+      connectionSignal?.throwIfAborted();
+      return executeSessionBackfillBatch(params, drain);
+    },
   });
 }

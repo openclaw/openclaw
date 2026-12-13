@@ -69,9 +69,7 @@ export function resolveCacheTtlPruningSettings(
   let ttlMs = 5 * 60_000;
   try {
     ttlMs = config.ttl ? parseDurationMs(config.ttl, { defaultUnit: "m" }) : ttlMs;
-  } catch {
-    // Invalid durations retain the shipped five-minute default.
-  }
+  } catch {}
   const normalize = normalizeLowercaseStringOrEmpty;
   const deny = compileGlobPatterns({ raw: config.tools?.deny, normalize });
   const allow = compileGlobPatterns({ raw: config.tools?.allow, normalize });
@@ -173,7 +171,6 @@ function softPruneCacheTtlToolResult(
   return { ...message, content: freezeTrustedJsonSnapshot([{ type: "text", text: projected }]) };
 }
 
-/** Projects expired cache-TTL history without mutating the transcript. */
 export function pruneExpiredCacheTtlToolResults(params: {
   messages: AgentMessage[];
   settings: CacheTtlPruningSettings;
@@ -182,7 +179,6 @@ export function pruneExpiredCacheTtlToolResults(params: {
   dropThinkingBlocksForEstimate: boolean;
   now: number;
   projectionState: ToolResultPromptProjectionState;
-  /** False replays existing projections only, when another owner (server clearing) prunes. */
   pruneNewRounds: boolean;
   onPruned?: () => void;
 }): AgentMessage[] {
@@ -206,7 +202,6 @@ export function pruneExpiredCacheTtlToolResults(params: {
       ? Object.assign({}, message, { [TOOL_RESULT_PROJECTION_KEY]: key })
       : message;
     if (key) {
-      // TTL gates new edits only: replay these bytes until their source leaves the session.
       recordToolResultPromptProjection(projectionState, key, replacement, mode);
       projectionState.frozen.add(key);
     }
@@ -228,7 +223,6 @@ export function pruneExpiredCacheTtlToolResults(params: {
     return unchanged;
   }
   const estimate = params.dropThinkingBlocksForEstimate ? dropThinkingBlocks(messages) : messages;
-  // Thinking removal preserves positions; reuse costs only within this pruning pass.
   const messageChars = estimate.map(cacheTtlMessageChars);
   let totalChars = messageChars.reduce((sum, chars) => sum + chars, 0);
   const charWindow = params.contextWindowTokens * 4;
@@ -254,7 +248,6 @@ export function pruneExpiredCacheTtlToolResults(params: {
     if (previousMode === "soft") {
       continue;
     }
-    // Trim the canonical source, not the oversized projection, so a restart re-derives identical bytes.
     const source = params.messages[index];
     const projected = source?.role === "toolResult" ? softPruneCacheTtlToolResult(source) : source;
     if (projected && projected !== source && projected.role === "toolResult") {
@@ -303,7 +296,6 @@ export type ToolResultTruncationOptions = {
   minimumRawWeight?: number;
 };
 
-/** Neutral omission notice; a spilled result names its file through its own suffix. */
 export function formatOmittedCharsNotice(omittedChars: number): string {
   return `[... ${Math.max(1, Math.floor(omittedChars))} chars omitted]`;
 }
@@ -349,7 +341,6 @@ function appendBoundedTruncationSuffix(params: {
   }
 }
 
-/** Keeps the head and the tail; the notice marks the omitted middle. */
 export function truncateToolResultText(
   text: string,
   maxChars: number,
@@ -361,7 +352,6 @@ export function truncateToolResultText(
   if (text.length <= maxChars && estimateToolResultTextChars(text, budgetOptions) <= maxChars) {
     return text;
   }
-  // The omitted count never exceeds the text length, so its notice never outgrows this one.
   const defaultSuffix = suffixFactory(text.length);
   const budget = Math.max(
     minKeepChars,
@@ -370,7 +360,6 @@ export function truncateToolResultText(
 
   if (budget > minKeepChars * 2) {
     const tailBudget = Math.floor(budget * 0.3);
-    // Four newlines frame the notice between head and tail, at the caller's weight.
     const headBudget = budget - tailBudget - estimateToolResultTextChars("\n\n\n\n", budgetOptions);
 
     if (headBudget > minKeepChars) {
@@ -426,7 +415,6 @@ export function resolveLiveToolResultAggregateMaxChars(params: {
   const contextWindowTokens = Number.isFinite(params.contextWindowTokens)
     ? Math.max(1, Math.floor(params.contextWindowTokens))
     : 1;
-  // Match the 0.5 safeguard/mid-turn pressure invariant so truncation cannot hide pressure.
   const contextShareChars = Math.floor(
     contextWindowTokens * 4 * AGGREGATE_TOOL_RESULT_CONTEXT_SHARE,
   );
@@ -436,7 +424,6 @@ export function resolveLiveToolResultAggregateMaxChars(params: {
   );
 }
 
-/** Bounds the text blocks of a tool result message or an executed tool result. */
 export function truncateToolResultMessage<T extends object>(
   msg: T,
   maxChars: number,
@@ -460,8 +447,6 @@ export function truncateToolResultMessage<T extends object>(
   const suffixFactory = options.suffix ?? DEFAULT_SUFFIX;
   const minKeepChars = resolveEffectiveMinKeepChars(maxChars, options, suffixFactory);
 
-  // A caller's raw-text safety floor changes cost, not which semantic blocks
-  // are short. Reserve their actual weighted cost before shrinking larger text.
   let smallBlockChars = 0;
   let largeBlockNoticeChars = 0;
   let totalNoticeChars = 0;
@@ -481,18 +466,16 @@ export function truncateToolResultMessage<T extends object>(
     totalNoticeChars += noticeChars;
     return { block, textChars, small, noticeChars };
   });
-  // Preserve short semantic blocks when larger ones can retain a complete truncation notice.
   const preserveSmallBlocks = smallBlockChars + largeBlockNoticeChars <= maxChars;
   const preservedChars = preserveSmallBlocks ? smallBlockChars : 0;
   const remainingBudget = Math.max(0, maxChars - preservedChars);
   const reducibleChars = totalTextChars - preservedChars;
   const reducibleNoticeChars = preserveSmallBlocks ? largeBlockNoticeChars : totalNoticeChars;
-  // Short records only: whole leading records beat a cut in every record.
   if (reducibleNoticeChars > remainingBudget || largeBlockNoticeChars === 0) {
     return {
       ...msg,
       content: keepToolResultTextPrefix(blocks, maxChars, suffixFactory, budgetOptions),
-    }; // Existing block shapes are retained; the only new block is text.
+    };
   }
   const distributableBudget = remainingBudget - reducibleNoticeChars;
   const newContent = blocks.map(({ block, textChars, small, noticeChars }) => {
@@ -554,7 +537,6 @@ function resolveAggregateElisionMarkers(
   const content = (message as { content?: unknown }).content;
   const footer = formatFullOutputFooter(spill.path);
   const escapedFooter = JSON.stringify(footer).slice(1, -1);
-  // Preserve only paths already visible in the original footer.
   if (
     !Array.isArray(content) ||
     !content.some(
@@ -565,8 +547,6 @@ function resolveAggregateElisionMarkers(
   ) {
     return undefined;
   }
-  // Publication owns this path. Preserve the disclosed pointer without probing the
-  // filesystem during prompt projection; a later read can report an expired artifact.
   const kind = spill.truncated ? "partial" : "full";
   const count = spill.truncated
     ? ` (${spill.chars === undefined ? "capped content" : `first ${spill.chars} chars`})`
@@ -580,7 +560,6 @@ function resolveAggregateElisionMarkers(
   };
 }
 
-/** Projects bounded tool-result history without mutating the transcript. */
 export function truncateOversizedToolResultsInMessages(
   messages: AgentMessage[],
   contextWindowTokens: number,
@@ -660,7 +639,6 @@ function resolveToolResultBudgets(params: {
   };
 }
 
-/** Reads pruned keys from the active transcript branch, never from a sibling branch. */
 export function restoreCacheTtlToolResultProjections(
   projectionState: ToolResultPromptProjectionState,
   entries: readonly { type?: unknown; customType?: unknown; data?: unknown }[],
@@ -674,7 +652,6 @@ export function restoreCacheTtlToolResultProjections(
     projectionState.ambiguousBaseKeys.add(key);
   }
   for (const { key, sourceHash, texts } of checkpoint.snapshot.frozenToolResults) {
-    // A live attempt can be ahead of its last marker; never roll it back.
     if (projectionState.sourceHashByKey.has(key)) {
       continue;
     }
@@ -693,19 +670,19 @@ export function restoreCacheTtlToolResultProjections(
   }
 }
 
-/** Drops projections whose source messages were removed or rewritten in canonical history. */
 export function reconcileToolResultPromptProjectionState(
   messages: AgentMessage[],
   projectionState: ToolResultPromptProjectionState,
 ): void {
   const keys = getToolResultProjectionKeys(messages, projectionState);
-  const canonicalKeys = new Set(
-    messages.flatMap((message, index) => {
-      const key = keys[index];
-      const source = key ? projectionState.sourceHashByKey.get(key) : undefined;
-      return key && (!source || source === hashToolResultText(message)) ? [key] : [];
-    }),
-  );
+  const canonicalKeys = new Set<string>();
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index];
+    const source = key ? projectionState.sourceHashByKey.get(key) : undefined;
+    if (key && (!source || source === hashToolResultText(messages[index]!))) {
+      canonicalKeys.add(key);
+    }
+  }
   for (const key of [
     ...projectionState.frozen,
     ...projectionState.replacements.keys(),
@@ -717,10 +694,12 @@ export function reconcileToolResultPromptProjectionState(
       projectionState.sourceHashByKey.delete(key);
     }
   }
-  const representedBaseKeys = new Set(messages.map(getToolResultProjectionBaseKey));
-  for (const baseKey of projectionState.ambiguousBaseKeys) {
-    if (!representedBaseKeys.has(baseKey)) {
-      projectionState.ambiguousBaseKeys.delete(baseKey);
+  if (projectionState.ambiguousBaseKeys.size) {
+    const representedBaseKeys = new Set(messages.map(getToolResultProjectionBaseKey));
+    for (const baseKey of projectionState.ambiguousBaseKeys) {
+      if (!representedBaseKeys.has(baseKey)) {
+        projectionState.ambiguousBaseKeys.delete(baseKey);
+      }
     }
   }
 }
@@ -754,17 +733,12 @@ export function projectToolResultMessages(params: {
             key ? params.projectionState.sourceHashByKey.get(key) : undefined,
           )
         : source;
-      // Dispatch retains frozen bytes; recovery follows a rejected provider prefix.
       aggregateEligible.push(params.recovering || !key || !frozen);
       return message;
     }),
   };
 }
 
-/**
- * Restored marker keys become replacements here, at the owner every replay path
- * uses, so the pruned bytes are sent whether or not cache-TTL pruning is still on.
- */
 function materializeRestoredCacheTtl(
   messages: AgentMessage[],
   keys: Array<string | undefined>,
@@ -785,7 +759,6 @@ function materializeRestoredCacheTtl(
       continue;
     }
     if (!exact && baseKey) {
-      // A key persisted before its tool id became ambiguous belongs to the earliest occurrence.
       state.restoredCacheTtl.delete(baseKey);
     }
     const projected =
@@ -801,7 +774,6 @@ function materializeRestoredCacheTtl(
       state.sourceHashByKey.set(key, hashToolResultText(message));
     }
   }
-  // Marks whose source left the branch (compaction, reset) are dropped with this pass.
   state.restoredCacheTtl.clear();
 }
 
@@ -817,7 +789,6 @@ function clearToolResultText(
   let remainingTextBudget = Math.max(0, Math.floor(maxTextChars));
   const spillMarkers = resolvedSpillMarkers ?? resolveAggregateElisionMarkers(message);
   if (spillMarkers) {
-    // Keep recoverable pointers; their ~130 chars are negligible against the 64k+ floor.
     remainingTextBudget = Math.max(
       remainingTextBudget,
       estimateToolResultTextChars(spillMarkers.compact),
@@ -855,7 +826,6 @@ function buildToolResultReplacementPlan(params: {
   protectTrailingToolResults?: boolean;
   preserveSentToolResults?: boolean;
 }) {
-  // Plan on message positions; transcript entry IDs belong only to the rewrite boundary.
   const { textLengths, totalChars, largestChars } = getToolResultHistoryTextBudget(params.messages);
   if (largestChars <= params.maxChars && totalChars <= params.aggregateBudgetChars) {
     return {
@@ -875,8 +845,6 @@ function buildToolResultReplacementPlan(params: {
   const trailingStart = params.protectTrailingToolResults
     ? lastAssistant + 1
     : params.messages.length;
-  // The latest assistant separates consumed results from the current tool batch.
-  // With no assistant boundary, do not assume orphan results are unsent.
   const eligibleStart = params.preserveSentToolResults
     ? lastAssistant < 0
       ? params.messages.length
@@ -945,7 +913,6 @@ function buildToolResultReplacementPlan(params: {
   let remainingReduction = aggregatePressureExceeded
     ? remainingChars - params.aggregateBudgetChars
     : 0;
-  // Trim older results before clearing any. Frozen history and the unconsumed tail stay intact.
   for (const clear of [false, true]) {
     for (const candidate of aggregateCandidates) {
       if (remainingReduction <= 0) {
@@ -959,7 +926,6 @@ function buildToolResultReplacementPlan(params: {
       }
       const spillMarkers = resolveAggregateElisionMarkers(candidate.source);
       const suffix = spillMarkers?.truncationSuffix ?? suffixFactory;
-      // A notice carries the omitted count; size it for the largest count it can show.
       const suffixChars = estimateToolResultTextChars(suffix(candidate.textLength));
       if (!clear && candidate.textLength <= suffixChars) {
         continue;
@@ -993,7 +959,6 @@ function buildToolResultReplacementPlan(params: {
     }
   }
   const aggregateReducibleChars = candidates.reduce((sum, candidate) => {
-    // Both passes may replace one result; count its reduction from the per-result plan once.
     return aggregateIndices.has(candidate.index)
       ? sum + Math.max(0, candidate.aggregateTextLength - candidate.textLength)
       : sum;
@@ -1073,7 +1038,6 @@ export async function truncateOversizedToolResultsInSessionManager(params: {
       aggregateBudgetChars,
     });
     const replacements = branch.flatMap((entry, index) => {
-      // Replaying an existing projection is not an authorized history edit.
       if (params.preserveSentToolResults && !plan.changedIndices.has(index)) {
         return [];
       }
@@ -1094,7 +1058,6 @@ export async function truncateOversizedToolResultsInSessionManager(params: {
       replacements,
     });
     if (rewriteResult.changed && params.projectionState) {
-      // Recovery changed canonical bytes; keeping their former source would undo the next TTL edit.
       reconcileToolResultPromptProjectionState(
         sessionManager.buildSessionContext().messages,
         params.projectionState,
@@ -1161,4 +1124,3 @@ export function sessionLikelyHasOversizedToolResults(params: {
   const estimate = estimateToolResultReductionPotential(params);
   return estimate.oversizedCount > 0 || estimate.aggregateReducibleChars > 0;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

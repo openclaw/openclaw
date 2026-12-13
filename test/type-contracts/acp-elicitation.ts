@@ -4,7 +4,6 @@ import type {
   AcpElicitationResponse,
 } from "../../packages/acp-core/src/runtime/types.js";
 
-// keeps elicitation requests extensible and response actions closed
 void ({
   mode: "vendor/future",
   message: "Choose a value",

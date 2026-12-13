@@ -1,4 +1,3 @@
-/** Shared command registry builders used by browser-safe and runtime command lists. */
 import { formatFastModeAutoLabel, resolveFastModeModelAutoOnSeconds } from "../shared/fast-mode.js";
 import { COMMAND_ARG_FORMATTERS } from "./commands-args.js";
 import type {
@@ -28,11 +27,6 @@ const BROWSER_SAFE_THINKING_LEVELS: ThinkLevel[] = [
   "max",
 ];
 
-/**
- * Keep simple model selections on fast client-side patch paths. Semantic reset
- * and multi-token forms require the server directive parser to own the full
- * atomic transaction.
- */
 export function shouldForwardModelCommandToServer(rawArgs: string): boolean {
   const args = rawArgs.trim();
   const normalized = args.toLowerCase();
@@ -75,7 +69,6 @@ function freeformArgs(
   };
 }
 
-/** Defines a built-in command with its aliases and argument parsing defaults. */
 function defineBuiltinCommand(
   key: string,
   description: string,
@@ -122,7 +115,6 @@ function definePathCommand(
   });
 }
 
-/** Builds the built-in command list with context-aware thinking choices. */
 export function buildBuiltinChatCommands(
   params: { listThinkingLevels?: ListThinkingLevels } = {},
 ): ChatCommandDefinition[] {
@@ -216,6 +208,7 @@ export function buildBuiltinChatCommands(
     ),
     defineBuiltinCommand("login", "Connect a model provider.", "management", "standard", {
       modelIndependent: "always",
+      activeRunSafe: (args) => /^cancel$/iu.test(args),
       nativeProviders: ["discord", "slack", "telegram"],
       args: [defineCommandArgument("provider", "Provider or connection method")],
     }),
@@ -272,7 +265,6 @@ export function buildBuiltinChatCommands(
       "session",
       "standard",
       {
-        // Slack slash commands cannot identify a message-thread source; use addressed text.
         nativeProviders: ["discord", "telegram"],
         modelIndependent: "always",
         activeRunSafe: true,
@@ -390,6 +382,10 @@ export function buildBuiltinChatCommands(
         const parsed = parseSlashCommandOrNull(`/acp ${args}`, "/acp", "help");
         return parsed !== null && (parsed.action !== "steer" || !parsed.args);
       },
+      activeRunSafe: (args) => {
+        const action = parseSlashCommandOrNull(`/acp ${args}`, "/acp", "help")?.action;
+        return action === "cancel" || action === "sessions" || action === "help";
+      },
       args: [
         defineCommandArgument("action", "Action to run", {
           preferAutocomplete: true,
@@ -414,7 +410,6 @@ export function buildBuiltinChatCommands(
         }),
         defineCommandArgument("value", "Action arguments", { captureRemaining: true }),
       ],
-      // ACP actions need free-form arguments; bare /acp must reach its help handler.
     }),
     defineBuiltinCommand(
       "agents",
@@ -504,7 +499,6 @@ export function buildBuiltinChatCommands(
         ...choiceMenu("mode", "on, off, or inherit", ["on", "off", "inherit"]),
       },
     ),
-    // Reset handlers must reach lifecycle cleanup before waiting on the work they interrupt.
     defineBuiltinCommand("reset", "Reset the current session.", "session", "essential", {
       activeRunSafe: true,
       acceptsArgs: true,
@@ -547,7 +541,6 @@ export function buildBuiltinChatCommands(
       ...choiceMenu(
         "mode",
         "on, off, ultrafast, auto, default, or status",
-        // Generic command menus have no authenticated account-tier facts for offering Ultrafast.
         ({ cfg, provider, model }) => [
           "on",
           "off",

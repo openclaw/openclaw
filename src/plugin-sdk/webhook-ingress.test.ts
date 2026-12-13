@@ -1,8 +1,10 @@
 import type { IncomingMessage } from "node:http";
 import { expect, it } from "vitest";
-import { markPluginHttpLegacyListener } from "../plugins/http-legacy-listener.js";
+import {
+  markPluginHttpLegacyListener,
+  markPluginHttpRequestClientIp,
+} from "../plugins/http-legacy-listener.js";
 import * as resources from "../plugins/legacy-sdk-resource-host.js";
-import { withPluginRuntimeGatewayRequestScope as withScope } from "../plugins/runtime/gateway-request-scope.js";
 import * as clocks from "../test-utils/gateway-scheduler-clock.js";
 import { createAuthRateLimiter, resolveRequestClientIp } from "./webhook-ingress.js";
 
@@ -10,20 +12,18 @@ it.each([
   [false, "198.51.100.42"],
   [true, "192.0.2.99"],
   [undefined, "192.0.2.99"],
-])("uses proxy attribution (legacy=%s, undefined=unscoped)", (legacy, expected) => {
+])("uses proxy attribution (legacy=%s, undefined=unattributed)", (legacy, expected) => {
   const req = {
     headers: { "x-forwarded-for": "192.0.2.99" },
     socket: { remoteAddress: "127.0.0.1" },
   } as unknown as IncomingMessage;
+  if (legacy !== undefined) {
+    markPluginHttpRequestClientIp(req, "198.51.100.42");
+  }
   if (legacy) {
     markPluginHttpLegacyListener(req, { port: 8788 });
   }
-  const resolve = () => resolveRequestClientIp(req, ["127.0.0.1"]);
-  const scope = {
-    client: { clientIp: "198.51.100.42" } as never,
-    isWebchatConnect: () => false,
-  };
-  expect(legacy === undefined ? resolve() : withScope(scope, resolve)).toBe(expected);
+  expect(resolveRequestClientIp(req, ["127.0.0.1"])).toBe(expected);
 });
 
 function scheduledHost(now: number) {

@@ -17,11 +17,6 @@ import type {
 
 const EMPTY_REPLY_DISPATCH_PUBLICATION: readonly PreparedReplyDispatchRuntime[] = Object.freeze([]);
 
-/**
- * Projects one prepared generation into the closed facts agent-turn admission consumes.
- * Configured publications serve channel inbound dispatch, so they require its registry; a run
- * generation dispatches agent turns only and serves them from its runtime registry.
- */
 export function projectReplyDispatchRuntime(
   snapshot: PreparedModelRuntimeSnapshot,
   pluginGeneration: PreparedModelRuntimePluginGeneration | undefined,
@@ -76,7 +71,6 @@ type PreparedReplyDispatchLoadParams = {
   agentId: string;
   abortSignal?: AbortSignal;
   demand?: "interactive" | "scheduled";
-  /** Transfers the captured generation to a request preparing execution from these facts. */
   onRuntimeLease?: (lease: PreparedModelRuntimeLease) => void;
 };
 
@@ -92,7 +86,6 @@ type PreparedReplyDispatchPublicationHost = Readonly<{
   ensureReady: (params: PreparedReplyDispatchLoadParams) => Promise<void>;
 }>;
 
-/** Reads an immutable dispatch generation after the lifecycle's demand preparation. */
 export class PreparedReplyDispatchPublicationOwner {
   #publication = EMPTY_REPLY_DISPATCH_PUBLICATION;
   #changed = createDeferredCore();
@@ -203,13 +196,15 @@ export class PreparedReplyDispatchPublicationOwner {
             `prepared reply dispatch runtime owner was not published for ${agentId}`,
           );
         }
-        // Retain before the projection crosses an await: catalog adoption may retire
-        // its publication while the caller is still preparing the first run.
         const lease = this.host.retainOwner(pendingOwner, pendingOwner.snapshot);
         try {
           onRuntimeLease(lease);
           const catalog = readCapturedPreparedModelRuntimeCatalog(lease.snapshot);
-          return Object.freeze({ ...runtime, readFullModelCatalog: () => catalog });
+          return Object.freeze({
+            ...runtime,
+            modelCatalog: lease.snapshot.modelCatalog,
+            readFullModelCatalog: () => catalog,
+          });
         } catch (error) {
           await lease[Symbol.asyncDispose]();
           throw error;

@@ -22,9 +22,6 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-// Regression: the actual Matrix package, Doctor contract loader,
-// migration ledger, CLI admission/registration, and shipped Commander subclass.
-// No direct registerMatrixDoctorCommands call, model, Gateway, or network account.
 it("keeps explicit Matrix recovery reachable while a required migration is pending", async () => {
   const root = dirs.make("ur-200790-");
   const stateDir = path.join(root, "state");
@@ -48,7 +45,6 @@ it("keeps explicit Matrix recovery reachable while a required migration is pendi
   fs.mkdirSync(storageRootDir, { recursive: true });
   const markerPath = path.join(storageRootDir, "crypto-idb-snapshot.json.owner.poisoned");
   fs.writeFileSync(markerPath, "unsafe\n");
-  // Persist a synthetic canonical snapshot with the shipped data format, not real keys.
   const snapshotJson = JSON.stringify([{ name: "crypto", version: 1, stores: [] }]);
   const snapshotStore = createPluginStateKeyedStore<Record<string, unknown>>("matrix", {
     namespace: "idb-snapshot",
@@ -70,7 +66,6 @@ it("keeps explicit Matrix recovery reachable while a required migration is pendi
     persistedAt: "2026-11-01T00:00:00Z",
   });
 
-  // Control: the real Matrix CLI metadata is discoverable before the obligation.
   expect(
     (await loadPluginCliDescriptors({ cfg: config, primaryCommand: "matrix" })).map(
       ({ name }) => name,
@@ -95,7 +90,6 @@ it("keeps explicit Matrix recovery reachable while a required migration is pendi
 
   const session = createPluginCliLoadSession();
   const program = new OpenClawCommand("openclaw").exitOverride();
-  // A built-in sibling makes Commander diagnose the absent root as unknown.
   program.command("doctor");
   program.configureOutput({ writeErr() {} });
   const output = vi.spyOn(console, "log").mockImplementation(() => {});

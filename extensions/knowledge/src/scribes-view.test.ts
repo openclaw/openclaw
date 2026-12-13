@@ -57,12 +57,12 @@ it("asks for the Granola plugin before the Granola scribe can start", async () =
   const { render } = fixture({});
   const view = await render();
   const row = buttonNamed(view, "Install Granola…").closest(".scribe-row")!;
-  expect(row.textContent).toContain("Needs the Granola plugin, which isn’t installed");
+  expect(row.textContent).toContain("The Granola plugin isn’t installed");
   expect(buttonNamed(row, "Set up…").disabled).toBe(true);
 
   const signIn = await fixture({ granola: { installed: true, enabled: true } }).render();
   const signInRow = buttonNamed(signIn, "Connect Granola…").closest(".scribe-row")!;
-  expect(signInRow.textContent).toContain("not connected to your Granola account");
+  expect(signInRow.textContent).toContain("Granola is installed, but its connection isn’t ready");
   expect(buttonNamed(signInRow, "Set up…").disabled).toBe(true);
 });
 
@@ -90,7 +90,6 @@ it("starts the Granola scribe once the plugin is connected", async () => {
   expect(dialog.textContent).toContain("requests its first run now");
   buttonNamed(dialog, "Start").click();
   await vi.waitFor(() => expect(load).toHaveBeenCalled());
-  // The page writes the automation itself, as the administrator, then requests its first run.
   expect(calls.some(([method]) => method === "chat.send")).toBe(false);
   expect(calls.filter(([method]) => method.startsWith("cron.") && method !== "cron.list")).toEqual([
     [
@@ -143,6 +142,7 @@ it("starts a conversations scribe: creates its titled conversation and sends the
     sessionKey: "agent:main:dock:new",
     agentId: "main",
     message: expected,
+    toolBindings: { knowledge_scribe: "conversations" },
     idempotencyKey: expect.stringMatching(
       /^knowledge:scribe:conversations:agent:main:dock:new:[0-9a-f-]{36}$/,
     ),
@@ -206,7 +206,6 @@ it("saves a hand-edited run message and stops regenerating it until asked", asyn
   await vi.waitFor(() => expect(calls.some(([method]) => method === "cron.add")).toBe(true));
   const add = calls.find(([method]) => method === "cron.add")![1]!;
   expect(add.payload).toEqual({ toolsAllow: ["*"], kind: "agentTurn", message: edited });
-  // The choice made while the text was edited still picks the schedule.
   expect(add.schedule).toEqual({ kind: "cron", expr: "45 3 * * *", tz: timezone });
 });
 
@@ -285,7 +284,6 @@ it("retries a failed start in the conversation it already created", async () => 
   buttonNamed(dialog, "Turn on").click();
   await vi.waitFor(() => expect(dialog.open).toBe(false));
   expect(create).toHaveBeenCalledTimes(1);
-  // The rejected first add bypasses the recorder; the retry is the one recorded add.
   const adds = calls.filter(([method]) => method === "cron.add");
   expect(adds.map(([, params]) => params?.sessionKey)).toEqual(["agent:main:dock:new"]);
 });
@@ -300,7 +298,6 @@ it("keeps one idempotency key per dialog and gives each dialog its own", async (
   buttonNamed(view, "Set up…").click();
   const first = page.querySelector("dialog")!;
   runOnce(first);
-  // The first send is rejected after it reaches the Gateway; the retry must reuse its key.
   request.mockImplementationOnce(async (method: string, params?: Record<string, unknown>) => {
     calls.push([method, params]);
     throw new Error("Gateway restarting");
@@ -340,7 +337,6 @@ it("lets a writer without administrator access run a scribe once, but not schedu
     jobs: [{ ...reviewJob, scheduledToolPolicy: { mode: "account" } }],
   });
   const view = await render();
-  // Without an administrator the page never rewrites earlier automations.
   expect(calls.some(([method]) => method === "cron.remove" || method === "cron.add")).toBe(false);
   expect(view.textContent).toContain("Managing a scribe’s automation requires admin access");
   const setUp = buttonNamed(view, "Set up…");
@@ -357,7 +353,6 @@ it("lets a writer without administrator access run a scribe once, but not schedu
   for (const name of ["Run now", "Disable", "Remove automation…", "Upgrade automation…"]) {
     expect(buttonNamed(detail, name).disabled, name).toBe(true);
   }
-  // Rescheduling a turn's automation would replace it, so that waits for Upgrade.
   expect(buttonNamed(detail, "Change…")).toBeUndefined();
 });
 
@@ -424,7 +419,6 @@ it.each([false, true])(
 
 const currentReview = (schedule: "45 3 * * 0" | "45 3 * * *" = "45 3 * * 0") =>
   runPrompt(scribeSetup("claim-consolidation", "ongoing", { schedule }, "UTC"));
-// The claims-only consolidation message an earlier version generated, before run amounts.
 const earlierReview = () =>
   currentReview()
     .replace(/\n\nSettings:\n- Each run: [^\n]+/, "")
@@ -435,8 +429,6 @@ const earlierReview = () =>
     .replace("; Timelines retired and left; pages reviewed, changed and left unchanged", "");
 
 it("upgrades an automation an agent turn created only when the administrator chooses to", async () => {
-  // Set up by an earlier Knowledge through a turn: account authority, an outdated message,
-  // options saved on it, and paused.
   const turnCreated = {
     ...reviewJob,
     enabled: false,
@@ -451,7 +443,6 @@ it("upgrades an automation an agent turn created only when the administrator cho
     },
     idleOnly: true,
   };
-  // A generated tool list is not an option the owner saved.
   const generatedTools = {
     ...turnCreated,
     id: "job-other",
@@ -465,7 +456,6 @@ it("upgrades an automation an agent turn created only when the administrator cho
   });
   const writes = () =>
     calls.filter(([method]) => ["cron.add", "cron.update", "cron.remove"].includes(method));
-  // Loading never replaces it: the replacement can't keep the model account recorded on it.
   expect((await render()).querySelector(".scribe-row")?.textContent).toContain("Upgrade available");
   expect(writes()).toEqual([]);
   ui.s.scribe = "claim-consolidation";
@@ -478,7 +468,6 @@ it("upgrades an automation an agent turn created only when the administrator cho
   expect(confirm.textContent).toContain("Runs then use your model account");
   buttonNamed(confirm, "Upgrade").click();
   await vi.waitFor(() => expect(confirm.open).toBe(false));
-  // Removed first: a same-key automation would take the new declaration with its old authority.
   expect(writes()).toEqual([
     ["cron.remove", { id: "job-review", expectedConfigRevision: "rev-7" }],
     ["cron.remove", { id: "job-other", expectedConfigRevision: "rev-3" }],
@@ -509,7 +498,6 @@ it("upgrades an automation an agent turn created only when the administrator cho
 });
 
 it("never updates an automation changed to another payload kind", async () => {
-  // An update would replace the owner's script with the scribe's agent turn.
   const script = {
     ...reviewJob,
     sessionKey: "s-review",
@@ -523,14 +511,18 @@ it("never updates an automation changed to another payload kind", async () => {
   ).toBe(false);
 });
 
-it("tries a failed update once per automation revision", async () => {
+function earlierAutomation() {
   const earlier = {
     ...reviewJob,
     sessionKey: "s-review",
     sessionTarget: "session:s-review",
     payload: { kind: "agentTurn", message: earlierReview() },
   };
-  const { render, calls, request, ui } = fixture({ sessions: reviewSession, jobs: [earlier] });
+  return fixture({ sessions: reviewSession, jobs: [earlier] });
+}
+
+it("tries a failed update once per automation revision", async () => {
+  const { render, calls, request, ui } = earlierAutomation();
   const answer = request.getMockImplementation()!;
   request.mockImplementation(async (method, params) => {
     if (method === "cron.update") {
@@ -548,13 +540,7 @@ it("tries a failed update once per automation revision", async () => {
 });
 
 it("updates an administrator's earlier automation in place", async () => {
-  const earlier = {
-    ...reviewJob,
-    sessionKey: "s-review",
-    sessionTarget: "session:s-review",
-    payload: { kind: "agentTurn", message: earlierReview() },
-  };
-  const { render, calls } = fixture({ sessions: reviewSession, jobs: [earlier] });
+  const { render, calls } = earlierAutomation();
   await render();
   expect(calls.filter(([method]) => method === "cron.update")).toEqual([
     [
@@ -592,7 +578,6 @@ it("offers an edited run message the current one and replaces it on confirm", as
   expect((await render()).querySelector(".scribe-row")?.textContent).toContain(
     "New run instructions",
   );
-  // An edited message is never replaced on its own.
   expect(calls.some(([method]) => method === "cron.update")).toBe(false);
   ui.s.scribe = "claim-consolidation";
   const view = await render();
@@ -602,8 +587,6 @@ it("offers an edited run message the current one and replaces it on confirm", as
   expect(buttonNamed(view, "Open run")).toBeTruthy();
   buttonNamed(view, "Replace with new…").click();
   const confirm = page.querySelector("dialog")!;
-  // Only the changed lines: the run amounts in, the claims-only step and counts out, the
-  // every-step ones in.
   const changed = [...confirm.querySelectorAll("pre del, pre ins")].map((line) => line.textContent);
   expect(changed).toEqual([
     "+ Settings:\n",
@@ -641,7 +624,7 @@ it("reports a skipped run that could not complete as failed", async () => {
   ui.errorText = (error) => String(error).replace("synthetic-private-detail", "[redacted]");
   ui.s.scribe = "claim-consolidation";
   const view = await render();
-  expect(view.textContent).toContain("1 of 1 recent run failed");
+  expect(view.textContent).toContain("Recent runs: 1 of 1 failed");
   const details = view.querySelector<HTMLDetailsElement>(".scribe-run details")!;
   expect(details.open).toBe(false);
   expect(details.querySelector("summary")?.textContent).toBe("Show details");
@@ -651,6 +634,29 @@ it("reports a skipped run that could not complete as failed", async () => {
   expect(view.textContent).not.toContain("synthetic-private-detail");
   expect(view.querySelector(".scribe-run button")).toBeNull();
   expect(view.querySelector(".scribe-run .scribe-chip-warn")?.textContent).toBe("Failing");
+});
+
+it("counts a finished run whose reply reports a failure as failed", async () => {
+  const { render, ui } = fixture({
+    sessions: reviewSession,
+    jobs: [reviewJob],
+    runs: [
+      {
+        ts: 1_793_000_000_000,
+        status: "ok",
+        summary: "Stopped before reading.\nScribe status: failed — the checkpoint needs a repair",
+      },
+      { ts: 1_792_000_000_000, status: "ok", summary: "Scribe status: on — 2 pages reviewed" },
+    ],
+  });
+  ui.s.scribe = "claim-consolidation";
+  const view = await render();
+  expect(view.textContent).toContain("1 of 2 recent runs failed");
+  expect(view.textContent).not.toContain("all succeeded");
+  const [reported, healthy] = view.querySelectorAll(".scribe-run");
+  expect(reported!.textContent).toContain("the checkpoint needs a repair");
+  expect(reported!.querySelector(".scribe-chip-warn")?.textContent).toBe("Failing");
+  expect(healthy!.querySelector(".scribe-chip-warn")).toBeNull();
 });
 
 it.each([true, false])(
@@ -687,8 +693,6 @@ it.each([true, false])(
         expectedConfigRevision: "rev-7",
       });
     } else {
-      // A deleted conversation is replaced, and so is the automation: an edit can't move the
-      // conversation it was recorded for.
       expect(create).toHaveBeenCalledTimes(1);
       expect(calls.slice(-2)).toEqual([
         ["cron.remove", { id: "job-review", expectedConfigRevision: "rev-7" }],
@@ -718,12 +722,11 @@ it("repairs an archived scribe by restoring its conversation and turning it on",
         archived: true,
       },
     },
-    // Archiving the conversation turned its automation off.
     jobs: [{ ...reviewJob, enabled: false }],
   });
   ui.s.scribe = "claim-consolidation";
   const view = await render();
-  expect(view.querySelector(".scribe-chip-warn")?.textContent).toBe("Session not found");
+  expect(view.querySelector(".scribe-chip-warn")?.textContent).toBe("Session unavailable");
   expect(buttonNamed(view, "Run now")).toBeUndefined();
   buttonNamed(view, "Repair").click();
   await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("cron.update"));
@@ -749,11 +752,9 @@ it("repairs a scribe whose conversation is gone into a new one, replacing a turn
     sessionTarget: "current",
     scheduledToolPolicy: { mode: "account" },
   };
-  // Its conversation is gone, so the scribe reads as Conversation not found until it starts again.
   const { render, calls, ui, page } = fixture({ jobs: [elsewhere] });
   ui.s.scribe = "claim-consolidation";
   buttonNamed(await render(), "Repair…").click();
-  // Replacing a turn's automation asks first, as Upgrade does.
   const dialog = page.querySelector("dialog")!;
   expect(dialog.textContent).toContain(
     "Runs then use your model account, and Recent runs starts over.",
@@ -765,7 +766,6 @@ it("repairs a scribe whose conversation is gone into a new one, replacing a turn
     id: "job-elsewhere",
     expectedConfigRevision: "rev-7",
   });
-  // Repair turns it on.
   expect(calls.find(([method]) => method === "cron.add")![1]).toMatchObject({
     sessionKey: "agent:main:dock:new",
     enabled: true,
@@ -805,6 +805,7 @@ it("starts a failed one-time scribe again from the start dialog with a new attem
     sessionKey: "s-mem",
     agentId: "main",
     message: setupPrompt(scribeSetup("memory", "once", defaultOptions("memory"), timezone)),
+    toolBindings: { knowledge_scribe: { kind: "memory", sources: ["memory-md", "daily-notes"] } },
     idempotencyKey: expect.stringMatching(/^knowledge:scribe:memory:s-mem:[0-9a-f-]{36}$/),
   });
 });
@@ -821,13 +822,11 @@ it("recovers a conversation whose start never arrived or whose once turn stopped
     history: { "s-mem-stopped": [userText(setupPrompt(setup))] },
   });
   const view = await render();
-  // The review conversation never got its automation: it is startable again, in that conversation.
   buttonNamed(view, "Turn on…").click();
   buttonNamed(page.querySelector("dialog")!, "Turn on").click();
   await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("cron.run"));
   expect(create).not.toHaveBeenCalled();
   expect(calls.find(([method]) => method === "cron.add")![1]!.sessionKey).toBe("s-review-empty");
-  // The memory start turn stopped without an answer: it shows Failing and can start again.
   ui.s.scribe = "memory";
   const detail = await render();
   expect(detail.querySelector(".scribe-chip-warn")?.textContent).toBe("Failing");
@@ -837,7 +836,16 @@ it("recovers a conversation whose start never arrived or whose once turn stopped
   await vi.waitFor(() => expect(calls.at(-1)![1]!.sessionKey).toBe("s-mem-stopped"));
 });
 
-it("shows a Run now the scheduler refused instead of reporting it running", async () => {
+it.each([
+  [
+    "ownerless",
+    "Couldn’t start the run because OpenClaw couldn’t determine which agent should run this automation. Open Automations and select an agent for it.",
+  ],
+  [
+    "invalid-spec",
+    "OpenClaw couldn’t start the run with this automation’s current settings. Review its settings in Automations.",
+  ],
+])("shows recovery guidance for a %s Run now refusal", async (reason, copy) => {
   const { render, ui, request, load } = fixture({
     sessions: reviewSession,
     jobs: [reviewJob],
@@ -846,14 +854,10 @@ it("shows a Run now the scheduler refused instead of reporting it running", asyn
   const view = await render();
   const answer = request.getMockImplementation()!;
   request.mockImplementation(async (method: string, params?: Record<string, unknown>) =>
-    method === "cron.run" ? { ok: true, ran: false, reason: "ownerless" } : answer(method, params),
+    method === "cron.run" ? { ok: true, ran: false, reason } : answer(method, params),
   );
   buttonNamed(view, "Run now").click();
-  await vi.waitFor(() =>
-    expect(view.querySelector(".knowledge-error")?.textContent).toContain(
-      "the automation no longer has an owner",
-    ),
-  );
+  await vi.waitFor(() => expect(view.querySelector(".knowledge-error")?.textContent).toBe(copy));
   expect(ui.announce).not.toHaveBeenCalledWith("Run requested for Knowledge Consolidation.");
   expect(load).not.toHaveBeenCalled();
 });
@@ -895,7 +899,6 @@ it("changes a scribe's schedule on its automation", async () => {
   buttonNamed(await render(), "Change…").click();
   const dialog = page.querySelector("dialog")!;
   const save = buttonNamed(dialog, "Save schedule");
-  // The current schedule is picked, so there is nothing to save yet.
   expect(dialog.querySelector<HTMLInputElement>("input:checked")?.id).toBe(
     "scribe-schedule-45-3-0",
   );
@@ -904,7 +907,6 @@ it("changes a scribe's schedule on its automation", async () => {
   expect(dialog.textContent).toContain("New schedule: Daily, 3:45 AM · America/Los_Angeles.");
   save.click();
   await vi.waitFor(() => expect(dialog.open).toBe(false));
-  // The generated run message follows the nightly run amounts; other saved options stay.
   expect(calls.filter(([method]) => method === "cron.update")).toEqual([
     [
       "cron.update",
@@ -926,75 +928,124 @@ it("changes a scribe's schedule on its automation", async () => {
   expect(ui.announce).toHaveBeenCalledWith("Knowledge Consolidation: schedule changed.");
 });
 
-const conversationsSession = {
-  "Scribe · Learn from conversations": {
-    key: "s-conversations",
-    displayName: "Scribe · Learn from conversations",
-  },
-};
 const conversationsRun = (scope: "active" | "all") =>
   runPrompt(
     scribeSetup("conversations", "ongoing", { ...defaultOptions("conversations"), scope }, "UTC"),
   );
-const conversationsJob = (message: string) => ({
-  ...reviewJob,
-  id: "job-conversations",
-  declarationKey: "knowledge:scribe:conversations",
-  sessionTarget: "current",
-  sessionKey: "s-conversations",
+const conversations = {
+  id: "conversations",
+  label: "conversations",
   schedule: { kind: "cron", expr: "0 4 * * *", tz: "America/Los_Angeles" },
-  payload: { kind: "agentTurn", message },
-});
-const settingsUpdate = (message: string) => [
-  "cron.update",
-  {
-    id: "job-conversations",
-    patch: {
-      name: "Knowledge scribe · Learn from conversations",
-      sessionKey: "s-conversations",
-      sessionTarget: "current",
-      enabled: true,
-      schedule: { kind: "cron", expr: "0 4 * * *", tz: "America/Los_Angeles" },
-      payload: { kind: "agentTurn", message },
-    },
-    expectedConfigRevision: "rev-7",
-  },
-];
+} as const;
 
-it("changes a scribe's settings on its automation, read from its run message", async () => {
-  const { render, ui, calls, page } = fixture({
-    sessions: conversationsSession,
-    jobs: [conversationsJob(conversationsRun("active"))],
+function settingsFixture(
+  {
+    id,
+    label,
+    schedule,
+  }: { id: string; label: string; schedule: { kind: string; expr: string; tz: string } },
+  message: string,
+  extra = {},
+) {
+  const displayName = `Scribe · Learn from ${label}`;
+  const sessionKey = `s-${id}`;
+  const job = {
+    ...reviewJob,
+    id: `job-${id}`,
+    declarationKey: `knowledge:scribe:${id}`,
+    sessionTarget: "current",
+    sessionKey,
+    schedule: { ...schedule },
+    payload: { kind: "agentTurn", message },
+    ...extra,
+  };
+  const host = fixture({
+    sessions: { [displayName]: { key: sessionKey, displayName } },
+    jobs: [job],
   });
-  ui.s.scribe = "conversations";
+  host.ui.s.scribe = id;
+  const update = (next: string) => [
+    "cron.update",
+    {
+      id: `job-${id}`,
+      patch: {
+        name: `Knowledge scribe · Learn from ${label}`,
+        sessionKey,
+        sessionTarget: "current",
+        enabled: true,
+        schedule: { ...schedule },
+        payload: { kind: "agentTurn", message: next },
+      },
+      expectedConfigRevision: "rev-7",
+    },
+  ];
+  return { ...host, update };
+}
+
+const mailRun = (sent: boolean) =>
+  runPrompt(scribeSetup("mail", "ongoing", { ...defaultOptions("mail"), sent }, "UTC"));
+const notionRun = (coverage: "edited" | "created") =>
+  runPrompt(scribeSetup("notion", "ongoing", { ...defaultOptions("notion"), coverage }, "UTC"));
+
+it.each([
+  {
+    ...conversations,
+    before: conversationsRun("active"),
+    after: conversationsRun("all"),
+    summary: "Active conversations",
+    checked: "scribe-which-active",
+    change: "scribe-which-all",
+  },
+  {
+    id: "mail",
+    label: "Mail",
+    schedule: { kind: "cron", expr: "0 8,12,16 * * 1-5", tz: "UTC" },
+    before: mailRun(true),
+    after: mailRun(false),
+    summary: "Mail you received and sent",
+    checked: "scribe-mail-sent",
+    change: "scribe-mail-sent",
+  },
+  {
+    id: "notion",
+    label: "Notion",
+    schedule: { kind: "cron", expr: "0 6 * * *", tz: "UTC" },
+    before: notionRun("edited"),
+    after: notionRun("created"),
+    summary: "Pages you edited (Business or Enterprise plan)",
+    checked: "scribe-notion-edited",
+    change: "scribe-notion-created",
+  },
+] as const)("changes $id settings on the existing automation", async (scenario) => {
+  const { id, before, after, summary, checked, change } = scenario;
+  const { render, ui, calls, page, update } = settingsFixture(scenario, before);
   const view = await render();
-  expect(view.textContent).toContain("SettingsActive conversationsChange…");
+  expect(view.textContent).toContain(`Settings${summary}Change…`);
   view.querySelector<HTMLButtonElement>('button[aria-label="Change settings"]')!.click();
   const dialog = page.querySelector("dialog")!;
   const save = buttonNamed(dialog, "Save settings");
-  // The settings the run message was generated from are picked, so there is nothing to save yet.
-  expect(dialog.querySelector<HTMLInputElement>("input:checked")?.id).toBe("scribe-which-active");
+  expect(dialog.querySelector<HTMLInputElement>("input:checked")?.id).toBe(checked);
+  const choice = dialog.querySelector<HTMLInputElement>(`#${change}`)!;
+  if (id === "notion") {
+    expect(choice.checked).toBe(false);
+  }
   expect(save.disabled).toBe(true);
-  dialog.querySelector<HTMLInputElement>("#scribe-which-all")!.click();
+  choice.click();
   expect(save.disabled).toBe(false);
   save.click();
   await vi.waitFor(() => expect(dialog.open).toBe(false));
-  // The same automation takes the run message generated from the new settings.
-  expect(
-    calls.filter(
-      ([method]) => method.startsWith("cron.") && method !== "cron.list" && method !== "cron.runs",
-    ),
-  ).toEqual([settingsUpdate(conversationsRun("all"))]);
-  expect(ui.announce).toHaveBeenCalledWith("Learn from conversations: settings changed.");
+  const writes = calls.filter(
+    ([method]) => method.startsWith("cron.") && method !== "cron.list" && method !== "cron.runs",
+  );
+  expect(writes).toEqual([update(after)]);
+  if (id === "conversations") {
+    expect(ui.announce).toHaveBeenCalledWith("Learn from conversations: settings changed.");
+  }
 });
 
 it("offers a reset instead of settings for a run message edited by hand", async () => {
   const edited = `${conversationsRun("all")}\nSkip work chats.`;
-  const { render, ui, calls, page } = fixture({
-    sessions: conversationsSession,
-    jobs: [conversationsJob(edited)],
-  });
-  ui.s.scribe = "conversations";
+  const { render, calls, page, update } = settingsFixture(conversations, edited);
   const view = await render();
   expect(view.textContent).toContain("Run message edited by hand, so its settings can't be read");
   expect(view.querySelector('button[aria-label="Change settings"]')).toBeNull();
@@ -1004,18 +1055,14 @@ it("offers a reset instead of settings for a run message edited by hand", async 
   buttonNamed(dialog, "Reset").click();
   await vi.waitFor(() => expect(dialog.open).toBe(false));
   expect(calls.filter(([method]) => method === "cron.update")).toEqual([
-    settingsUpdate(conversationsRun("active")),
+    update(conversationsRun("active")),
   ]);
 });
 
 it("asks for the upgrade before changing a turn-created scribe's settings", async () => {
-  const { render, ui, calls } = fixture({
-    sessions: conversationsSession,
-    jobs: [
-      { ...conversationsJob(conversationsRun("active")), scheduledToolPolicy: { mode: "account" } },
-    ],
+  const { render, calls } = settingsFixture(conversations, conversationsRun("active"), {
+    scheduledToolPolicy: { mode: "account" },
   });
-  ui.s.scribe = "conversations";
   const view = await render();
   expect(view.textContent).toContain("SettingsUpgrade the automation to change its settings here");
   expect(view.querySelector('button[aria-label="Change settings"]')).toBeNull();
@@ -1023,4 +1070,24 @@ it("asks for the upgrade before changing a turn-created scribe's settings", asyn
   expect(calls.some(([method]) => method === "cron.update" || method === "cron.remove")).toBe(
     false,
   );
+});
+
+it.each([
+  ["Learn from Memory", "Import…", "Start import", "knowledge_memory_import_progress"],
+  ["Learn from chat history", "Set up…", "Start", "skills_read"],
+  ["Knowledge Consolidation", "Turn on…", "Turn on", "skills_read"],
+])("does not start %s without its required tools", async (title, setup, start, missing) => {
+  const { render, page, calls, create } = fixture({ missingTools: [missing] });
+  const view = await render();
+  const row = [...view.querySelectorAll(".scribe-row")].find((node) =>
+    node.textContent?.includes(title),
+  )!;
+  buttonNamed(row, setup).click();
+  const dialog = page.querySelector("dialog")!;
+  buttonNamed(dialog, start).click();
+  await flush();
+  expect(calls.filter(([method]) => method === "chat.send" || method === "cron.add")).toEqual([]);
+  expect(create).not.toHaveBeenCalled();
+  expect(dialog.open).toBe(true);
+  expect(dialog.textContent).toContain(missing);
 });

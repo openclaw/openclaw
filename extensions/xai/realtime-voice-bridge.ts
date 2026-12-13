@@ -36,7 +36,6 @@ import { WebSocket } from "./ws-runtime.js";
 
 class XaiRealtimeMalformedAudioError extends Error {}
 
-// Quiet period before committing input that was recognized after its response settled.
 const XAI_REALTIME_INPUT_SETTLE_MS = 1_500;
 
 export class XaiRealtimeVoiceBridge
@@ -222,8 +221,6 @@ export class XaiRealtimeVoiceBridge
       return "sessionResumption=false";
     }
     if (this.pendingToolResultAcks.size > 0) {
-      // xAI has no replay-complete event, so retrying an unacknowledged output
-      // could duplicate a side effect at the recovery boundary.
       return `unacknowledgedToolResults=${this.pendingToolResultAcks.size}`;
     }
     if (!this.conversationId) {
@@ -268,8 +265,6 @@ export class XaiRealtimeVoiceBridge
 
   protected handleEvent(event: XaiRealtimeEvent, connection: RealtimeVoiceSessionConnection): void {
     const responseId = event.response_id ?? event.response?.id;
-    // A terminal retires all output from that response. Fence late deltas and
-    // duplicate terminals before they reach the relay or mutate the next response.
     if (
       event.type.startsWith("response.") &&
       event.type !== "response.created" &&
@@ -280,7 +275,6 @@ export class XaiRealtimeVoiceBridge
       return;
     }
     if (event.type === "response.created" && this.acceptsEvent(connection)) {
-      // Only an identified successor can retire an older live response's fence.
       if (
         this.outputResponse?.id &&
         !this.outputResponse.ended &&
@@ -288,7 +282,6 @@ export class XaiRealtimeVoiceBridge
         responseId !== this.outputResponse.id
       ) {
         if (!this.inputResponseStarted) {
-          // Server VAD may omit the interrupted terminal. Settle Talk before admission.
           this.outputResponse.ended = true;
           this.config.onResponseDone?.({ status: "cancelled", responseId: this.outputResponse.id });
           if (!this.acceptsEvent(connection)) {
@@ -297,12 +290,9 @@ export class XaiRealtimeVoiceBridge
         }
         this.responseCancelInFlight = false;
       }
-      // Publish the response owner before observers can interrupt its first PCM.
       this.inputResponseStarted = true;
       this.inputResponseFinished = false;
       this.outputResponse = { id: responseId, ended: false };
-      // The fence drops a retired response's late terminal, including its buffer
-      // cleanup, so the successor must not inherit the predecessor's tool calls.
       this.toolCallBuffers.clear();
       this.finalizedToolCallItems.clear();
       this.responseActive = true;
@@ -344,8 +334,6 @@ export class XaiRealtimeVoiceBridge
           return;
         }
         if (event.type === "conversation.item.created") {
-          // Session resumption replays already-finalized conversation items without
-          // another response.done; deliver that completed history at its replay boundary.
           this.emitCompletedToolCall(item, event);
         }
         return;
@@ -435,13 +423,8 @@ export class XaiRealtimeVoiceBridge
           }
         }
         this.pendingInputTranscript = { key, text: transcript };
-        // xAI's completed events are cumulative snapshots, not utterance boundaries.
-        // Preview immediately; commit once the response settles, so later corrections
-        // cannot either duplicate the user message or truncate it permanently.
         this.config.onTranscript?.("user", transcript, false, { textMode: "snapshot" });
         if (this.inputResponseFinished) {
-          // Recognition landed after the response settled; xAI may still revise
-          // this item, so commit it after a quiet period rather than at once.
           this.armInputSettleTimer();
         }
         return;
@@ -456,7 +439,6 @@ export class XaiRealtimeVoiceBridge
         return;
       }
       case "response.done": {
-        // A trailing terminal from an interrupted response must not settle new speech.
         if (this.isCurrentInputResponse(event)) {
           this.inputResponseFinished = true;
           this.flushPendingInputTranscript();
@@ -472,15 +454,11 @@ export class XaiRealtimeVoiceBridge
           response: event.response,
           responseId: event.response_id,
         });
-        // Non-completed responses discard their output. Retire those marks without
-        // claiming playback so they cannot block the next response indefinitely.
         if (outcome.status !== "completed") {
           this.markQueue = [];
           this.assistantAudioItem = null;
         }
         try {
-          // Deliver output before completion retires its response owner. Tool callbacks
-          // may close the connection, so remaining output must recheck that owner.
           if (outcome.status === "completed") {
             for (const [itemId, toolCall] of this.toolCallBuffers) {
               if (!this.acceptsEvent(connection)) {
@@ -520,8 +498,6 @@ export class XaiRealtimeVoiceBridge
           this.config.onResponseDone?.(outcome);
           emitBridgeEvent();
         } finally {
-          // Keep the response active through terminal tool discovery: callbacks can
-          // submit results synchronously and must not start the next response early.
           this.responseActive = false;
           this.responseCreateInFlight = false;
           this.responseCancelInFlight = false;
@@ -551,8 +527,6 @@ export class XaiRealtimeVoiceBridge
           return;
         }
         const buffered = this.toolCallBuffers.get(key);
-        // Keep finalized arguments for diagnostics only. response.done with a completed
-        // response is the authoritative execution boundary for provider tool calls.
         if (event.item_id) {
           this.finalizedToolCallItems.add(event.item_id);
           this.toolCallBuffers.set(event.item_id, {
@@ -619,8 +593,6 @@ export class XaiRealtimeVoiceBridge
 
   private emitCompletedToolCall(item: XaiRealtimeEvent["item"], event: XaiRealtimeEvent): void {
     if (item?.type === "function_call" && (!item.status || item.status === "completed")) {
-      // Completed items and resumed replay are authoritative; added items can
-      // still be in progress and must not dispatch incomplete arguments.
       this.emitToolCallOnce({
         itemId: item.id ?? event.item_id,
         callId: item.call_id,
@@ -684,10 +656,6 @@ export class XaiRealtimeVoiceBridge
       return;
     }
     if (detail === XAI_REALTIME_NO_ACTIVE_RESPONSE_CANCEL_ERROR) {
-      // A late error for an older response.cancel must not retire a successor
-      // response or flush another response.create. The successor's
-      // response.created clears this flag; only an in-flight cancellation may
-      // settle the cancellation error.
       if (!this.responseCancelInFlight) {
         return;
       }

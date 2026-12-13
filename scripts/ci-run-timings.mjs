@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Summarizes GitHub Actions run/job timings for CI analysis.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -42,8 +41,10 @@ function parseJsonCommand(args, onAttempt = null) {
 }
 
 export function isRetryableGhJsonErrorMessage(message) {
-  return /(?:HTTP |\bgithub returned status )(?:5\d\d|429)\b|Server Error|secondary rate limit|abuse detection|ETIMEDOUT|ECONNRESET|EAI_AGAIN/iu.test(
-    message,
+  return (
+    /(?:HTTP |\bgithub returned status )(?:5\d\d|429)\b|Server Error|secondary rate limit|abuse detection|ETIMEDOUT|ECONNRESET|EAI_AGAIN/iu.test(
+      message,
+    ) || /(?:^|\r?\n)stream error: stream ID \d+; CANCEL; received from peer\s*$/iu.test(message)
   );
 }
 
@@ -62,9 +63,6 @@ function normalizeRunJob(job) {
   };
 }
 
-/**
- * Flattens paginated GitHub run job responses.
- */
 export function collectRunJobsFromPages(pages) {
   return pages.flatMap((page) => (Array.isArray(page.jobs) ? page.jobs.map(normalizeRunJob) : []));
 }
@@ -118,8 +116,6 @@ function collectRunTimingContext(run) {
         conclusion: job.conclusion ?? "",
         durationSeconds: secondsBetween(started, completed),
         name: job.name,
-        // Actions exposes job start time, but not the split between `needs`
-        // dependency wait and runner queue. Keep the combined delay honest.
         startDelaySeconds: secondsBetween(created, started),
         started,
         completed,
@@ -130,9 +126,6 @@ function collectRunTimingContext(run) {
   return { created, jobs, updated };
 }
 
-/**
- * Summarizes longest jobs and total timing for a workflow run.
- */
 export function summarizeRunTimings(run, limit = 15) {
   const { created, jobs, updated } = collectRunTimingContext(run);
   if (jobs.length === 0) {
@@ -426,9 +419,6 @@ function summarizeTrendRun(run) {
       String(left.job.name).localeCompare(String(right.job.name)) ||
       Number(left.job.databaseId ?? 0) - Number(right.job.databaseId ?? 0),
   );
-  // The run list keeps the original workflow creation time after a rerun.
-  // Attempt-specific job data remains useful, but exclude cross-attempt run
-  // wall/admission metrics rather than mixing it with the latest attempt.
   const firstAttempt = run.runAttempt === 1;
 
   return {
@@ -595,9 +585,6 @@ function metricDelta(comparison, prior, key) {
   return comparisonValue === null || priorValue === null ? null : comparisonValue - priorValue;
 }
 
-/**
- * Aggregates main CI runs into a baseline, previous comparison window, and latest window.
- */
 export function summarizeTrendTimings(runs, options) {
   const { compareDurationMs, generatedAtMs, trendDurationMs } = options;
   const baselineFromMs = generatedAtMs - trendDurationMs;
@@ -785,9 +772,6 @@ function printSection(title, jobs, metric) {
   }
 }
 
-/**
- * Parses CI run timing CLI arguments.
- */
 export function parseRunTimingArgs(args) {
   /** @type {{ compareHours: number; detailRuns: number; explicitRunId: string | undefined; json: boolean; limit: number; outputPath: string | null; recentLimit: number | null; trendHours: number | null; useLatestMain: boolean }} */
   const options = {
@@ -985,7 +969,6 @@ async function main() {
   }
   if (recentLimit !== null) {
     for (const run of listRecentSuccessfulCiRuns(recentLimit)) {
-      // Keep metadata and jobs on the listed attempt if another rerun starts.
       const summary = summarizeJobs({
         ...run,
         jobs: loadRunJobs(run.databaseId, run.attempt).jobs,

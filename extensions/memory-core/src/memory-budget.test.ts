@@ -78,7 +78,7 @@ describe("compactMemoryForBudget — bounded MEMORY.md compaction (regression fo
     const newSection = `\n${promotionSection("2026-04-29", 1_000)}`;
     const budget = 2_000;
     const result = compact(existing, newSection, budget);
-    const headerOverhead = 20; // "# Long-Term Memory\n\n"
+    const headerOverhead = 20;
     const trailingNewline = 1;
     expect(
       result.compacted.length + newSection.length + headerOverhead + trailingNewline,

@@ -14,6 +14,7 @@ import {
   rotateAgentRunRegistryLifecycleGeneration,
   type AgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { GatewayOperatorAccessDeniedError } from "../../infra/operator-authority-error.js";
 import { isSecretValueRegisteredForRedaction } from "../../logging/secret-redaction-registry.js";
 import * as secretsRuntimeState from "../../secrets/runtime-state.js";
 import {
@@ -500,8 +501,6 @@ it.each(["release", "replacement", "rotation", "abort"] as const)(
           operationalRunInstance: requesterAuthority.operationalRunInstance,
         });
         registration.bindAgentRunDelegatedAuthority(requesterAuthority);
-        // Projection cleanup is not an abort; exercise the owner that revokes
-        // the exact claim before notifying the run's abort listeners.
         try {
           expect(
             abortChatRunById(
@@ -637,12 +636,48 @@ it("diverts operator-entered credentials into the store and exposes only a store
   });
 });
 
-it("uses operator-edited hosts and keeps invalid store submissions pending for retry", async () => {
+it("saves a started credential answer whose access policy fails only its live assertion", async () => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    setRuntimeConfigSnapshot({});
+    const id = await requestSecretQuestion();
+    const client = {
+      connect: { client: { displayName: "Trusted Operator" }, scopes: ["operator.questions"] },
+    } as GatewayClient;
+    client.internal = {
+      operatorAccessAuthority: {
+        signal: new AbortController().signal,
+        assertCurrent: () => {
+          throw new GatewayOperatorAccessDeniedError("grant-revoked");
+        },
+      },
+    };
+    const safeAnswers = { answers: { secret_value: ["stored"] } };
+    expect(
+      await call(
+        "question.resolve",
+        { id, answers: { answers: { secret_value: ["test-secret-value-started-answer"] } } },
+        { client },
+      ),
+    ).toEqual([true, { status: "answered", answers: safeAnswers }, undefined]);
+    expect(await listSecretStoreEntries({ scope: { kind: "team" } })).toMatchObject([
+      { name: "SERVICE_API_KEY", kind: "secret" },
+    ]);
+  });
+});
+
+it("rejects invalid hosts before accessing an unavailable store and accepts a corrected retry", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async (ctx) => {
     setRuntimeConfigSnapshot({});
     const id = await requestSecretQuestion();
     const value = "test-secret-value-retry-123";
     const answers = { answers: { secret_value: [value] } };
+    const write = vi.spyOn(storeWriteService, "write").mockImplementation((input) =>
+      writeSecretStoreEntry({
+        ...input,
+        scope: { kind: "team" },
+        database: { path: ctx.root },
+      }),
+    );
 
     const invalid = await call("question.resolve", {
       id,
@@ -654,13 +689,15 @@ it("uses operator-edited hosts and keeps invalid store submissions pending for r
       undefined,
       { code: "INVALID_REQUEST", message: expect.stringContaining("wildcard") },
     ]);
+    expect(write).not.toHaveBeenCalled();
     expect(manager.get(id)?.status).toBe("pending");
     expect(isSecretValueRegisteredForRedaction(value)).toBe(true);
 
+    write.mockRestore();
     const retried = await call("question.resolve", {
       id,
       answers,
-      secretStoreAllowedHosts: ["replacement.example.test"],
+      secretStoreAllowedHosts: [" Replacement.Example.Test ", "replacement.example.test"],
     });
     expect(retried[0]).toBe(true);
     expect((await listSecretStoreEntries({ scope: { kind: "team" } }))[0]).toMatchObject({

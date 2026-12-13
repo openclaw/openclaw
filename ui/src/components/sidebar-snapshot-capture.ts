@@ -89,7 +89,7 @@ export function captureSidebarSnapshotModel(
   sections: SidebarVisibleSections["sections"],
 ): SidebarSnapshotModel | null {
   const windowKeys = host.scroll?.windowKeys();
-  if (!windowKeys) {
+  if (!windowKeys || host.sessionOrganizer.draggingSession) {
     return null;
   }
   const bootRoster = context.sessions.captureBootRoster();
@@ -127,7 +127,6 @@ export function captureSidebarSnapshotModel(
       mainKey: agents.mainKey,
       scope: agents.scope,
     },
-    // The read receipt is not a display change.
     roster: { ...bootRoster, result: { ...bootRoster.result, ts: 0 } },
     mode: host.sidebarAgentsMode,
     grouping: host.effectiveSessionsGrouping(),

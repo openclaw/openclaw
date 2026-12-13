@@ -2,9 +2,6 @@ import { createProviderHttpError, type SsrFPolicy } from "./openclaw-runtime-net
 import { withRemoteHttpResponse, type RemoteEmbeddingRequestAuth } from "./remote-http.js";
 import { readResponseJsonWithLimit } from "./response-snippet.js";
 
-// Shared JSON POST helper for guarded remote memory provider calls.
-
-/** POST JSON, parse bounded response JSON, and preserve provider error metadata. */
 export async function postJson<T>(params: {
   url: string;
   headers: Record<string, string>;

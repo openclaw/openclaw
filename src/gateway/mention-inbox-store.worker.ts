@@ -27,7 +27,6 @@ const HEAD_KEY = "notifications.mentions.head";
 const SOURCE_PREFIX = "notifications.mentions.source.";
 const SOURCE_END = "notifications.mentions.source/";
 
-/** The existing machine-state primary key owns lookup; this feature creates no schema. */
 export function readMentionStoreHead(database: EngineConnection): MentionStoreHead {
   const admitted = getSqliteDatabaseAdmission(database, headAdmission);
   if (admitted) {
@@ -53,7 +52,6 @@ export function readMentionStoreSnapshot(
   if (getSqliteDatabaseAdmission(database, headAdmission)?.revision === revision) {
     return undefined;
   }
-  // Header and sources belong to one native statement snapshot, including forced repair.
   const snapshotRows = executeSqliteQuerySync(
     database,
     db
@@ -85,7 +83,6 @@ export function readMentionStoreSnapshot(
   const ids = new Set<string>();
   const sequences = new Set<number>();
   const sources = rows.map((row) => {
-    // Reject unreadable state instead of overwriting it with an empty Inbox.
     if (row.value_json.length > 32_768) {
       throw new Error("Mention source exceeds its record budget");
     }
@@ -122,7 +119,6 @@ export function readMentionStoreSnapshot(
   return { head, sources: sources.toSorted((left, right) => left.sequence - right.sequence) };
 }
 
-/** Called only inside the owning SQLite write transaction. */
 export function writeMentionStoreChanges(
   database: EngineConnection,
   head: MentionStoreHead,

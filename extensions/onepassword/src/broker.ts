@@ -185,10 +185,6 @@ export class OnePasswordBroker {
 
   private observeConfigFingerprint(fingerprint: string | null): void {
     if (this.lastConfigFingerprint !== undefined && this.lastConfigFingerprint !== fingerprint) {
-      // A reload can revoke policy or retarget a slug: drop this instance's
-      // cached secrets. Shared pending entries are NOT cleared here - that
-      // would race sibling broker instances with stale local tracking; get()
-      // rejects stale entries via their per-entry configFingerprint instead.
       this.cache.clear();
     }
     this.lastConfigFingerprint = fingerprint;
@@ -353,8 +349,6 @@ export class OnePasswordBroker {
         description: `Agent ${context.agentId} requests ${input.slug}. Reason: ${input.reason}`,
         severity: "warning",
         timeoutMs: APPROVAL_TIMEOUT_MS,
-        // Durable grants must bind to a concrete core-provided agent identity.
-        // Unknown callers can still receive one-call approval, never shared access.
         allowedDecisions:
           context.agentId === "unknown"
             ? ["allow-once", "deny"]
@@ -429,9 +423,6 @@ export class OnePasswordBroker {
       slug: input.slug,
       reason: input.reason,
     };
-    // A present-but-unknown nonce means forgery, replay, or a consumed entry:
-    // fail closed. The identity fallback applies only when the nonce param was
-    // dropped entirely by another hook's params rewrite.
     let authorization: PendingAuthorization | undefined;
     try {
       authorization = await consumePendingAuthorization(

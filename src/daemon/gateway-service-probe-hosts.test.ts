@@ -87,6 +87,7 @@ describe("resolveGatewayServiceProbeHosts", () => {
       expect(mocks.createConfigIO).toHaveBeenCalledWith(
         expect.objectContaining({
           env: expect.objectContaining({ OPENCLAW_STATE_DIR: "/tmp/service-state" }),
+          observe: false,
           pluginValidation: "skip",
           suppressFutureVersionWarning: true,
         }),

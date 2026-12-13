@@ -29,6 +29,8 @@ Referral link for MiniMax Coding Plan (10% off): [MiniMax Coding Plan](https://p
 | `MiniMax-H3-Image`           | Image generation | Text-to-image and multi-image editing                                          |
 | `MiniMax-H3-Image-Highspeed` | Image generation | Faster H3 tier with the same parameters                                        |
 | `music-2.6`                  | Music generation | Default music model                                                            |
+| `music-3.0`                  | Music generation | MiniMax Music 3.0 model                                                        |
+| `music-3.0-free`             | Music generation | MiniMax Music 3.0 free-tier model id                                           |
 | `MiniMax-Hailuo-2.3`         | Video generation | Default V1 video model (text-to-video and single-image flows)                  |
 | `MiniMax-H3`                 | Video generation | V2 text, first/last-frame, and multimodal reference video (`768P`/`2K`, 4–15s) |
 | `MiniMax-H3-Highspeed`       | Video generation | Faster V2 H3 tier (`480P`/`768P`, 4–15s)                                       |
@@ -161,9 +163,6 @@ MiniMax M3 and M3.1 Flash are preferred [Code Mode](/tools/code-mode) models on 
     }
     ```
 
-    <Warning>
-    MiniMax M2.x can emit `reasoning_content` in OpenAI-style streaming deltas on the Anthropic-compatible path, which can expose reasoning in visible output. OpenClaw sends `thinking: { type: "disabled" }` by default when the payload has no `thinking` field, but [MiniMax documents that M2.x accepts and ignores this setting](https://platform.minimax.io/docs/api-reference/text-anthropic-api#thinking-control). The `off` default does not guarantee that upstream reasoning or reasoning output is suppressed. See [Thinking defaults](/providers/minimax#advanced-configuration) below for model-specific behavior.
-    </Warning>
 
     <Note>
     API-key setups use the `minimax` provider id. Model refs follow the form `minimax/MiniMax-M3`.
@@ -203,7 +202,7 @@ MiniMax M3 and M3.1 Flash are preferred [Code Mode](/tools/code-mode) models on 
 The MiniMax plugin registers `image-01`, `MiniMax-H3-Image` and `MiniMax-H3-Image-Highspeed` for the `image_generate` tool on both `minimax` and `minimax-portal`, reusing the same `MINIMAX_API_KEY` or OAuth auth as the text models.
 
 - `image-01`: `/v1/image_generation`, up to 9 output images, 1 reference image per edit, aspect ratios `1:1`, `16:9`, `4:3`, `3:2`, `2:3`, `3:4`, `9:16`, `21:9`
-- H3 models: `/v1/images/generations` and `/v1/images/edits`, up to 16 reference images, any aspect ratio from `1:3` to `3:1`, and `resolution` `1K`, `2K` or `4K` (default `4K`, sent as MiniMax `area`)
+- H3 models: `/v1/images/generations` and `/v1/images/edits`, up to 10 output images (`maxCount`), up to 16 reference images per edit, `outputFormat` (`png`, `jpeg`, or `webp`, default `jpeg`), and either explicit `size` (`WIDTHxHEIGHT`, 655,360–20,000,000 pixels, aspect ratio `1:3`–`3:1`, mutually exclusive with `aspectRatio`/`resolution`) or any integer `aspectRatio` from `1:3` to `3:1` (or `auto`) with `resolution` `1K`, `2K`, or `4K` (default `4K`, sent as MiniMax `area`). Aggregate `b64_json` output is capped at 20,000,000 pixels for `png` and 80,000,000 pixels for `jpeg`/`webp`
 - H3 requests without a configured timeout wait up to 610 seconds, because a 4K image can take minutes
 
 ```json5
@@ -250,10 +249,14 @@ The bundled MiniMax plugin registers music generation through the shared `music_
 Music and video generation use the origin of the selected provider's `baseUrl`, dropping chat path suffixes such as `/anthropic`. An omitted or blank URL uses `https://api.minimax.io`; an invalid nonempty URL fails before a request is sent instead of silently switching hosts.
 
 - Default music model: `minimax/music-2.6` (OAuth: `minimax-portal/music-2.6`)
-- Also supports `music-2.6-free`, `music-cover`, and `music-cover-free`
+- Also supports `music-2.6-free`, `music-3.0`, `music-3.0-free`, `music-cover`, and `music-cover-free`
 - Prompt controls: `lyrics`, `instrumental`
 - Output format: `mp3`
 - Session-backed runs detach through the shared task/status flow, including `action: "status"`
+
+<Note>
+As of August 20, 2026, MiniMax restricts paid Music API access to existing paying users and has discontinued the free tier (`-free` model ids remain listed for compatibility).
+</Note>
 
 ```json5
 {
@@ -340,9 +343,7 @@ See [MiniMax Search](/tools/minimax-search) for full web search configuration an
   </Accordion>
 
   <Accordion title="Thinking defaults">
-    On `api: "anthropic-messages"` for `minimax` and `minimax-portal`, OpenClaw injects `thinking: { type: "disabled" }` for MiniMax M2.x models when the payload has no `thinking` field. This sets the outbound request only; it does not filter response reasoning. [MiniMax's Thinking Control table](https://platform.minimax.io/docs/api-reference/text-anthropic-api#thinking-control) says M2.x accepts but ignores `disabled` and keeps thinking enabled. The M2.x `off` default is an OpenClaw request-level setting, so upstream reasoning, reasoning tokens, and `reasoning_content` output may still occur.
-
-    MiniMax-M3 is exempt: M3 returns an empty `content` array with `stop_reason: "end_turn"` when thinking is disabled, so OpenClaw removes the implicit disabled default for M3 and, when a thinking level is set, forces `thinking: { type: "adaptive" }` instead.
+    On `api: "anthropic-messages"`, MiniMax-M3 returns an empty `content` array with `stop_reason: "end_turn"` when thinking is disabled, so OpenClaw removes the implicit disabled default for M3 and, when a thinking level is set, forces `thinking: { type: "adaptive" }` instead.
 
     `MiniMax-M3.1-Flash` and the legacy `MiniMax-M3.1-Flash-Preview` id require adaptive thinking. OpenClaw sends the selected level as `output_config.effort`; `/think low` through `/think max` select their five supported efforts. The default is `max`, and `off` is not offered because MiniMax rejects disabled thinking with HTTP 400. See [MiniMax's Anthropic API contract](https://platform.minimax.io/docs/api-reference/text-anthropic-api).
 
@@ -352,12 +353,7 @@ See [MiniMax Search](/tools/minimax-search) for full web search configuration an
     | -------------- | ----------------------------------------- | ---------- |
     | `MiniMax-M3`   | `off`, `adaptive`                        | `adaptive` |
     | `MiniMax-M3.1-Flash` | `low`, `medium`, `high`, `xhigh`, `max` | `max` |
-    | `MiniMax-M2.x` | `off`, `minimal`, `low`, `medium`, `high` | `off`      |
 
-  </Accordion>
-
-  <Accordion title="Fast mode">
-    `/fast on` or `params.fastMode: true` rewrites `MiniMax-M2.7` to `MiniMax-M2.7-highspeed` on the Anthropic-compatible stream path (`api: "anthropic-messages"`, provider `minimax` or `minimax-portal`).
   </Accordion>
 
   <Accordion title="Fallback example">

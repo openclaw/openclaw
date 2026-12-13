@@ -21,7 +21,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// Each test gets one document-owned account module and an isolated browser storage owner.
 async function browser(initial = true) {
   vi.resetModules();
   const entries = new Map<string, string>(initial ? [[ACCOUNT, JSON.stringify(signedIn)]] : []);
@@ -134,7 +133,7 @@ it("another tab's sign-out clears the projection and fences an in-flight popup",
   });
   storage.removeItem(ACCOUNT);
   storage.setItem(EPOCH, "other-tab-signout");
-  expect(account.openClawIdAccount()).toBeNull(); // Frozen tab has not received its event yet.
+  expect(account.openClawIdAccount()).toBeNull();
   documentWindow.dispatchEvent(
     new StorageEvent("storage", { key: EPOCH, newValue: "other-tab-signout" }),
   );
@@ -209,7 +208,6 @@ it.each([false, true])(
           (value) => ({ value }),
           (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
         );
-      // Settle the old, broken browser callback path too: no real ten-minute wait or leaked timer.
       await Promise.resolve();
       await vi.runAllTimersAsync();
       const result = await pending;

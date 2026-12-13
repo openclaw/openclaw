@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
 import fs from "node:fs/promises";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
@@ -1353,8 +1352,6 @@ describe("gateway agent handler", () => {
       storePath: getAgentTestStorePath(),
       entry: { sessionId: "restored-session", updatedAt: 2 },
       canonicalKey: "agent:main:work",
-      // Post-flip the accessor target carries the alias set prepared at request
-      // start; freshest-entry resolution happens inside the patch transaction.
       storeKeys: ["agent:main:work", "agent:main:main"],
     });
     const store = {
@@ -1863,4 +1860,3 @@ describe("gateway agent handler", () => {
     expectSqliteSessionFileMarkerForEntry(capturedEntry);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

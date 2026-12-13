@@ -435,8 +435,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         .update("openclaw.workboard.session-capture.v1\0")
         .update(sessionKey)
         .digest();
-      // RFC 9562 version 8 keeps the documented UUID-shaped card id while the
-      // existing primary key becomes the cross-process session identity.
       digest.writeUInt8((digest.readUInt8(6) & 0x0f) | 0x80, 6);
       digest.writeUInt8((digest.readUInt8(8) & 0x3f) | 0x80, 8);
       const hex = digest.toString("hex", 0, 16);
@@ -897,4 +895,3 @@ export class WorkboardCardConflictError extends Error {
     this.name = "WorkboardCardConflictError";
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

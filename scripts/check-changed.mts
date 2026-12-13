@@ -1,4 +1,3 @@
-// Runs the changed-file check lanes selected by `scripts/changed-lanes.mts`.
 import { execFileSync } from "node:child_process";
 import {
   accessSync,
@@ -16,13 +15,12 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
   LIVE_DOCKER_AUTH_SHELL_TARGETS,
-  detectChangedLanes,
   detectChangedLanesForPaths,
   getChangedCoreTestPaths,
   hasConfigDocInput,
   isConfigDocSchemaSourcePath,
   hasDeadcodeScannedSource,
-  hasLineCapRatchetInput,
+  hasSourcePolicyInput,
   hasProtocolEventCoverageInput,
   listChangedPathsFromGit,
   listStagedChangedPaths,
@@ -38,7 +36,6 @@ import {
 import {
   getChangedPathFacts,
   isTestFileTarget,
-  isTestLineAllocationPath,
   normalizeChangedPath,
 } from "./lib/changed-path-facts.mjs";
 import { printTimingSummary } from "./lib/check-timing-summary.mts";
@@ -48,7 +45,6 @@ import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { resolveLocalCheckEnv } from "./lib/local-check-runtime.mts";
 import { runManagedCommand } from "./lib/managed-child-process.mts";
 import { readNativeTypeScriptConfig } from "./lib/native-typescript-config.mts";
-import { createChangedOxlintEnv, isOxlintCommand } from "./lib/oxlint-changed-scope.mts";
 import { listGeneratedExtensionAssetSources } from "./lib/static-extension-assets.mts";
 import { TSGO_CORE_TEST_SHARDS } from "./lib/tsgo-core-test-shards.mts";
 import { createSparseTsgoSkipEnv } from "./lib/tsgo-sparse-guard.mts";
@@ -133,10 +129,6 @@ const PROMPT_SNAPSHOT_OWNER_TEST_PATH_RE =
   /^(?:scripts\/(?:generate-prompt-snapshots\.ts|prompt-snapshot-files\.ts)|test\/helpers\/agents\/(?:happy-path-prompt-snapshots|prompt-snapshot-paths)\.ts)$/u;
 const RUNTIME_SIDECAR_BASELINE_PATH_RE =
   /^(?:scripts\/generate-runtime-sidecar-paths-baseline\.ts|scripts\/lib\/bundled-runtime-sidecar-paths\.json|src\/plugins\/runtime-sidecar-paths(?:-baseline)?\.ts)$/u;
-// Doctor-contract declaration truth depends on arbitrary plugin source (artifacts
-// re-export from src), so any non-test extension module or plugin manifest change
-// must re-prove the src/plugins-owned declaration and closure-guard tests that the
-// extension lanes would otherwise never select.
 const DOCTOR_CONTRACT_OWNER_TEST_PATH_RE =
   /^extensions\/[^/]+\/(?:openclaw\.plugin\.json$|(?!.*\.test\.).*\.(?:c|m)?[jt]s$)/u;
 const SQLITE_SESSION_SCHEMA_BASELINE_PATH_RE =
@@ -166,9 +158,8 @@ const LINTABLE_CORE_PATH_RE = /^(?:src|ui|packages)\/.+\.[cm]?[jt]sx?$/u;
 const LINTABLE_EXTENSION_PATH_RE = /^extensions\/[^/]+\/.+\.[cm]?[jt]sx?$/u;
 const LINTABLE_SCRIPT_PATH_RE = /^scripts\/.+\.[cm]?[jt]sx?$/u;
 const LINTABLE_UI_STYLE_PATH_RE = /^ui\/(?:src\/.+\.css|public\/themes\/[^/]+\.css)$/u;
-// These baselines are checked by their ratchets, not consumed by Oxlint.
 const LINT_OPTIMIZATION_NEUTRAL_PATH_RE =
-  /^(?:docs\/|README\.md$|.*\.mdx?$|config\/(?:assertion-safety-baseline|env-var-count-budget|max-lines-baseline|test-timeout-race-baseline|test-mock-exports-baseline|update-lines-baseline)\.txt$)/u;
+  /^(?:docs\/|README\.md$|.*\.mdx?$|config\/(?:assertion-safety-baseline|env-var-count-budget|test-timeout-race-baseline|test-mock-exports-baseline)\.txt$)/u;
 const CORE_LINT_OPTIMIZATION_NEUTRAL_PATH_RE =
   /^(?:scripts|test\/scripts)\/|^\.github\/workflows\/ci\.yml$|^ui\/(?:src\/.+|public\/themes\/[^/]+)\.css$/u;
 const TOOLING_LINT_OPTIMIZATION_NEUTRAL_PATH_RE =
@@ -188,15 +179,11 @@ async function ensureChangedCheckRuntimeDependencies(paths: string[]) {
   ({ npmLockPackageDirsForChangedPaths } = await import("./generate-npm-package-lock.mts"));
 }
 
-// Imported consumers expect the synchronous planning API. Direct CLI execution
-// delays package-backed imports until after lane and remote-routing selection.
 if (!isDirectRun()) {
   await ensureChangedCheckRuntimeDependencies(["package.json"]);
 }
 
 function hasMacosAppCiPath(paths: string[]) {
-  // The metadata test has its own command; production edits still need native app proof.
-  // Swift test-target sources do not feed the packaged app; native CI still covers them.
   return paths.some((changedPath) => {
     return (
       changedPath !== SWIFT_BUILD_CACHE_METADATA_TEST_PATH &&
@@ -256,8 +243,6 @@ export function shouldDelegateChangedCheckToCrabbox(
   if (isOpenEndedTruthyValue(env.OPENCLAW_TESTBOX)) {
     return true;
   }
-  // Release metadata plans diff the supplied commits after classification. A missing
-  // ref needs the hydrated remote checkout even when the explicit path itself is cheap.
   if (result.lanes.releaseMetadata && options.diffRefsReady === false) {
     return true;
   }
@@ -294,8 +279,6 @@ export function buildChangedCheckCrabboxArgs(argv: string[] = [], options: { cwd
     "run",
     "--workload",
     "ci-fast",
-    // Keep workload-routed calls provider-neutral. Blacksmith reads its workflow
-    // defaults from .crabbox.yaml; cloud fallbacks must not receive its flags.
     "--idle-timeout",
     "90m",
     "--ttl",
@@ -359,27 +342,22 @@ function shouldRunRuntimeSidecarBaselineCheck(paths: string[]) {
   return paths.some((changedPath) => RUNTIME_SIDECAR_BASELINE_PATH_RE.test(changedPath));
 }
 
-/** Returns whether changed files can drift bundled doctor-contract declarations or closures. */
 function shouldRunDoctorContractOwnerTests(paths: string[]) {
   return paths.some((changedPath) => DOCTOR_CONTRACT_OWNER_TEST_PATH_RE.test(changedPath));
 }
 
-/** Returns whether changed files can affect the sessions/transcripts SQLite schema baseline. */
 function shouldRunSqliteSessionSchemaBaselineCheck(paths: string[]) {
   return paths.some((changedPath) => SQLITE_SESSION_SCHEMA_BASELINE_PATH_RE.test(changedPath));
 }
 
-/** Returns whether changed files can alter Plugin SDK exports or surface budgets. */
 function shouldRunPluginSdkSurfaceChecks(paths: string[]) {
   return paths.some((changedPath) => PLUGIN_SDK_SURFACE_PATH_RE.test(changedPath));
 }
 
-/** Returns whether changed files can alter deprecated API or plugin-boundary results. */
 function shouldRunDeprecationHygieneChecks(paths: string[]) {
   return paths.some((changedPath) => DEPRECATION_HYGIENE_PATH_RE.test(changedPath));
 }
 
-/** Returns whether changed files can alter wrapper-shadowing results. */
 function shouldRunWrapperShadowingCheck(paths: string[]) {
   return paths.some((changedPath) => WRAPPER_SHADOWING_PATH_RE.test(changedPath));
 }
@@ -418,36 +396,16 @@ export function createNpmLockGuardCommand(paths: string[]) {
   };
 }
 
-// Enough of the wrapper tail to hold its run summary; the rest is streamed, not kept.
 const DELEGATION_OUTPUT_TAIL_LIMIT = 64 * 1024;
 
-/**
- * Signatures of a failure that happened before the remote command was dispatched:
- * the broker or its API was unreachable, no lease was ever obtained, or workload
- * routing exhausted its provider chain (every provider doctor failed).
- */
 const BACKEND_UNAVAILABLE_SIGNATURES = [
   /request failed: \w+ "https?:\/\/[^"]*blacksmith[^"]*"/iu,
   /context deadline exceeded/iu,
   /(?:no such host|dial tcp|connection refused|network is unreachable)/iu,
   /failed to (?:acquire|create|warm|start)\b[^\n]*\b(?:lease|testbox)/iu,
-  // crabbox-wrapper prints this and exits before dispatching anything remote.
   /\[crabbox\] no ready provider for workload=/u,
 ];
 
-/**
- * Whether a failed delegation provably never ran our command.
- *
- * Fails closed on purpose. A missing final summary alone cannot prove the remote
- * never started — a wrapper that crashes or loses its output transport after
- * dispatch looks identical — so this requires a positive pre-dispatch signature
- * and treats everything else as a real failure. Getting this backwards is the
- * dangerous direction: some lanes (prompt snapshots) are Linux-only truth, so a
- * local rerun on macOS could turn an unknown or failing gate green.
- *
- * `command-exit` vetoes regardless: it only appears once the command reached the
- * box, so it is proof a verdict exists and must be propagated as-is.
- */
 export function delegationFailedBeforeRunning(output: string) {
   if (/"errorKind"\s*:\s*"command-exit"/u.test(output)) {
     return false;
@@ -470,9 +428,6 @@ async function runChangedCheckViaCrabbox(
       for (const stream of [child.stdout, child.stderr]) {
         stream?.on("data", (chunk: Buffer) => {
           tail = (tail + chunk.toString("utf8")).slice(-DELEGATION_OUTPUT_TAIL_LIMIT);
-          // Inherited stdio used to get OS backpressure for free. Piping means we
-          // have to reapply it, or a verbose delegated run buffers its whole
-          // output in this process when stderr is an async pipe (typical in CI).
           if (!process.stderr.write(chunk)) {
             stream.pause();
             process.stderr.once("drain", () => stream.resume());
@@ -496,9 +451,6 @@ function createRootTestLintCommands(
     (file) => getChangedPathFacts(file).isRootTestLintSource && existsSync(file),
   );
   if (targets.length > 0) {
-    // --tsconfig affects import resolution, not target selection. Expand the
-    // canonical TypeScript roots. JavaScript helpers need explicit targets even
-    // when the TypeScript program only follows their imports.
     const config = readNativeTypeScriptConfig({
       cwd: process.cwd(),
       configFileName: ROOT_TEST_TS_CONFIG,
@@ -528,7 +480,7 @@ export function createChangedCheckPlan(
   const broadAudits = new Set<ChangedCheckCommand>();
   const typechecks = new Map<ChangedCheckCommand, readonly string[]>();
   const lintChecks = new Set<ChangedCheckCommand>();
-  const baseEnv = { ...resolveLocalCheckEnv(options.env ?? process.env) };
+  const baseEnv = resolveLocalCheckEnv(options.env ?? process.env);
   const controllerGuardArgs = [
     "check:control-ui-controllers",
     ...(options.staged ? ["--staged"] : []),
@@ -538,13 +490,7 @@ export function createChangedCheckPlan(
         ? ["--base", options.base]
         : []),
   ];
-  delete baseEnv.OPENCLAW_OXLINT_CHANGED_PATHS;
-  delete baseEnv.OPENCLAW_OXLINT_CHANGED_BASE;
   const cwd = process.cwd();
-  const changedOxlintContext = {
-    base: !options.staged ? baseEnv.CHECKOUT_BASE_SHA || options.base : undefined,
-    cwd,
-  };
   const lanes = result.lanes;
   const runAll =
     lanes.all ||
@@ -554,21 +500,17 @@ export function createChangedCheckPlan(
           file,
         ),
       ));
-  // Dedicated CI rows already own their commands; central discovery is discarded.
   if (options.lintOnly && options.lintSelection && !options.lintSelection.central) {
-    const lintEnv = createChangedOxlintEnv(result.paths, baseEnv, changedOxlintContext);
     const lintCommands = createCiLintCommands(
       options.lintSelection,
       options.lintThreads ?? 1,
-      lintEnv,
+      baseEnv,
     );
-    // Stripe/group rows leave root discovery to the central row. An otherwise
-    // empty selection can own the explicit root-only fallback.
     if (lintCommands.length === 0) {
       lintCommands.push(
         ...createRootTestLintCommands(
           options.lintSelection.rootTestFiles ?? [],
-          lintEnv,
+          baseEnv,
           options.platform ?? process.platform,
         ).map((command) =>
           Object.assign({}, command, {
@@ -632,8 +574,6 @@ export function createChangedCheckPlan(
   const addLintCommand = (name: string, bin: string, args: string[], env?: NodeJS.ProcessEnv) =>
     lintChecks.add(addCommand(name, bin, args, env));
   const finishPlan = (summary: string) => {
-    // Full lint shards exclude test/. Keep changed root sources covered even
-    // when another path selects the all-lane early return, without widening lint.
     for (const command of createRootTestLintCommands(
       options.lintSelection?.rootTestFiles ?? result.paths,
       baseEnv,
@@ -641,15 +581,7 @@ export function createChangedCheckPlan(
     )) {
       addLintCommand(command.name, command.bin, command.args, command.env);
     }
-    for (const command of [...lintChecks].filter(isOxlintCommand)) {
-      command.env = createChangedOxlintEnv(
-        result.paths,
-        command.env ?? baseEnv,
-        changedOxlintContext,
-      );
-    }
     if (options.lintOnly) {
-      const lintEnv = createChangedOxlintEnv(result.paths, baseEnv, changedOxlintContext);
       const lintCommands = commands.filter((command) => lintChecks.has(command));
       const selection = options.lintSelection;
       const selectedCentralCommands = selection?.central
@@ -665,7 +597,6 @@ export function createChangedCheckPlan(
             ) {
               return [command];
             }
-            // Explicit owners replace aggregate Oxlint work, retaining wrapper-owned guards.
             if (["lint:core", "lint:extensions"].includes(command.args[0] ?? "")) {
               return [];
             }
@@ -677,7 +608,6 @@ export function createChangedCheckPlan(
                   bin: command.bin,
                   env: command.env,
                 })),
-                // Full scripts lint owns this scan; selected files must retain it once.
                 ...(selection.fullGroups?.includes("scripts")
                   ? []
                   : [
@@ -737,7 +667,7 @@ export function createChangedCheckPlan(
                       : command,
                   )
                 : []),
-              ...createCiLintCommands(selection, options.lintThreads ?? 1, lintEnv),
+              ...createCiLintCommands(selection, options.lintThreads ?? 1, baseEnv),
             ]
           : lintCommands,
         summary,
@@ -745,11 +675,6 @@ export function createChangedCheckPlan(
     }
     const end = commands.findLastIndex((command) => typechecks.has(command)) + 1;
     const prefix = commands.slice(0, end);
-    // These audits produce diagnostics, not compiler inputs. Defer them without
-    // moving compiler prerequisites or overlapping their resource-heavy processes.
-    // Narrow core tests share their boundary's in-memory inventory. Aggregate
-    // tsgo:all also owns the extension project-reference build, not one CI graph.
-    // Keep both inline rather than silently broadening or dropping their work.
     const delegated = options.delegateCompilers
       ? new Map(
           [...typechecks].filter(
@@ -836,45 +761,14 @@ export function createChangedCheckPlan(
     );
   }
   add("conflict markers", ["check:no-conflict-markers"]);
-  if (hasLineCapRatchetInput(result.paths)) {
-    add("line-cap growth ratchet", [
-      "check:line-cap-ratchet",
+  if (hasSourcePolicyInput(result.paths)) {
+    add("environment variable count ratchet", [
+      "check:env-var-count",
       ...(options.staged ? ["--staged"] : []),
       "--base",
       options.base ?? (options.staged ? "HEAD" : "origin/main"),
     ]);
-  }
-  if (
-    result.paths.some(
-      (file) =>
-        file === SHRINK_RATCHET_OWNER_PATH ||
-        /^(?:src\/update\/|config\/update-lines-baseline\.txt$|scripts\/check-update-lines-ratchet\.mts$|test\/scripts\/check-update-lines-ratchet\.test\.ts$)/u.test(
-          file,
-        ),
-    )
-  ) {
-    add("update-line budget ratchet", [
-      "check:update-lines-ratchet",
-      ...(options.staged ? ["--staged"] : []),
-      "--base",
-      options.base ?? (options.staged ? "HEAD" : "origin/main"),
-    ]);
-  }
-  if (
-    result.paths.some(
-      (filePath) =>
-        filePath === SHRINK_RATCHET_OWNER_PATH ||
-        /^(?:src\/|ui\/src\/|packages\/|extensions\/|\.oxlintrc\.json$|config\/(?:env-var-count-budget|max-lines-baseline)\.txt$|scripts\/check-(?:env-var-count|max-lines-ratchet)\.mts$)/u.test(
-          filePath,
-        ),
-    )
-  ) {
-    add("max-lines suppression ratchet", [
-      "check:max-lines-ratchet",
-      ...(options.staged ? ["--staged"] : []),
-      "--base",
-      options.base ?? (options.staged ? "HEAD" : "origin/main"),
-    ]);
+    add("blanket lint disables", ["check:lint-disables", ...(options.staged ? ["--staged"] : [])]);
   }
   if (
     result.paths.some(
@@ -997,7 +891,6 @@ export function createChangedCheckPlan(
   if (result.lanes.all || result.lanes.bundledChannelConfigMetadata) {
     add("bundled channel config metadata", ["check:bundled-channel-config-metadata"]);
   }
-  // Select before docs-only returns; trace schema entries without expanding config IO/loaders.
   if (
     !options.lintOnly &&
     (result.lanes.all ||
@@ -1023,8 +916,6 @@ export function createChangedCheckPlan(
   }
   if (result.lanes.all || shouldRunDeprecationHygieneChecks(result.paths)) {
     broadAudits.add(add("deprecated API usage", ["check:deprecated-api-usage"]));
-    // After 2026-07-24, lapsed compatibility windows intentionally fail this gate
-    // until their scheduled deletion PRs land.
     add("plugin boundaries", ["plugins:boundary-report:ci"]);
   }
   if (result.lanes.all || shouldRunWrapperShadowingCheck(result.paths)) {
@@ -1072,8 +963,6 @@ export function createChangedCheckPlan(
   addTestTempCreationReport();
 
   const typecheckResult = options.typecheckResult ?? result;
-  // Release metadata is exempt only with its validating guard, selected by the
-  // full diff. Filtering trivia must not grant that exemption to package changes.
   const typeLanes =
     typecheckResult.lanes.releaseMetadata &&
     !lanes.releaseMetadata &&
@@ -1081,8 +970,6 @@ export function createChangedCheckPlan(
       ? lanes
       : typecheckResult.lanes;
 
-  // Typechecking alone accepts extension imports; the graph guard also covers
-  // shared test/tooling dependencies that core tests can pull into their graph.
   const narrowCoreTests = getChangedCoreTestPaths(typecheckResult) !== undefined;
   const liveDockerTypes =
     typeLanes.liveDockerTooling &&
@@ -1114,7 +1001,6 @@ export function createChangedCheckPlan(
         ? ["--staged", ...(options.base ? ["--base", options.base] : [])]
         : ["--base", options.base ?? "origin/main", "--head", options.head ?? "HEAD"]),
     ]);
-    // Metadata selectors bind Git/index bytes; artifact checks inspect the working tree.
     add("release changelog artifacts", ["changelog:check"]);
     add("config schema baseline", ["config:schema:check"]);
     add("root dependency ownership", ["deps:root-ownership:check"]);
@@ -1179,8 +1065,6 @@ export function createChangedCheckPlan(
   }
 
   if (lanes.core || lanes.coreTests || lanes.ui) {
-    // CSS is covered by targeted Stylelint below. Other non-Oxlint core/UI
-    // inputs keep the full lane so changed checks do not silently drop lint.
     const fallbackWithoutTargets = result.paths.some((changedPath) => {
       const surface = getChangedPathFacts(changedPath).surface;
       return (
@@ -1223,8 +1107,6 @@ export function createChangedCheckPlan(
     addLint("lint core", ["lint:core"]);
   }
   if (lanes.extensions || lanes.extensionTests) {
-    // Generated plugin outputs have their own asset-integrity gate and are
-    // intentionally ignored by oxlint; manifests still need full-lane fallback.
     if (
       !result.paths.some((changedPath) => generatedExtensionAssetPaths.has(changedPath)) ||
       result.paths.some(
@@ -1256,8 +1138,6 @@ export function createChangedCheckPlan(
     const appScopes = result.paths
       .filter((changedPath) => getChangedPathFacts(changedPath).surface === "app")
       .map((changedPath) => detectChangedScope([changedPath]));
-    // Shared Apple sources select Android consumer CI, but Gradle ktlint owns
-    // only Android-exclusive app paths. Classify each path so mixed diffs retain both.
     if (
       appScopes.some(
         ({ runAndroid, runMacos, runIosBuild }) => runAndroid && !runMacos && !runIosBuild,
@@ -1451,7 +1331,6 @@ function createCiLintCommands(
   ];
 }
 
-/** Expand changes once; executing rows consume these prepared file facts. */
 export async function resolveChangedOxlintFileScope(
   changedFiles: readonly string[],
   cwd = process.cwd(),
@@ -1465,8 +1344,6 @@ export async function resolveChangedOxlintFileScope(
   if (!changedFiles.every((file) => isOxlintSourcePath(file, cwd) || rootTest(file))) {
     return undefined;
   }
-  // Declarations can affect consumers without import edges. Strip mode preserves
-  // offsets: erased matches stay conservative; comments and runtime strings do not.
   const hasAmbientImpact = (file: string) => {
     if (/\.d\.[cm]?ts$/u.test(file)) {
       return true;
@@ -1493,7 +1370,6 @@ export async function resolveChangedOxlintFileScope(
       hasImportGraphConsumers(changedFiles, cwd, graphOptions))
       ? resolveImportGraphDependents(changedFiles, cwd, graphOptions)
       : [];
-  // An unchanged augmentation can carry a changed type into implicit consumers.
   if (consumers.some(hasAmbientImpact)) {
     return undefined;
   }
@@ -1507,16 +1383,11 @@ export async function resolveChangedOxlintFileScope(
   };
 }
 
-/** PRs keep changed files and all transitive consumers on their existing lint owners. */
 export async function createChangedCiLintPlan(
   result: ChangedLaneResult,
   { runnerProfile }: { runnerProfile: string },
 ) {
-  // Budget records retain their guards and formatting, but cannot affect lint inputs.
-  const lintPaths = result.paths.filter((file) => !isTestLineAllocationPath(file));
-  const lintResult =
-    lintPaths.length === result.paths.length ? result : detectChangedLanes(lintPaths);
-  const commands = createChangedCheckPlan(lintResult, { lintOnly: true }).commands;
+  const commands = createChangedCheckPlan(result, { lintOnly: true }).commands;
   if (
     result.paths.some((file) => path.basename(file) === "package.json") ||
     commands.some(({ args }) => ["lint", "lint:core", "lint:extensions"].includes(args[0] ?? ""))
@@ -1530,10 +1401,9 @@ export async function createChangedCiLintPlan(
   if (!fileScope) {
     return null;
   }
-  // Qualified source consumers are complete. Other lint inputs keep their full owner.
   const fullScripts =
     commands.some(({ args }) => args[0] === "lint:scripts") &&
-    lintPaths.some(
+    result.paths.some(
       (file) => !changedFiles.includes(file) && !LINT_OPTIMIZATION_NEUTRAL_PATH_RE.test(file),
     );
   const shards = createOxlintShards({ splitCore: true, splitExtensions: true, platform: "linux" });
@@ -1624,13 +1494,10 @@ export async function createChangedCiLintPlan(
       central.groups = ["scripts"];
     }
   }
-  // Full scripts lint already owns these consumers; retain independent core and extension rows.
   if (fullScripts) {
     central.groups = central.groups.filter((group) => group !== "scripts");
   }
   central.files = filesFor(central.coreStripes, central.extensionStripes, central.groups);
-  // Both workflow outputs and process arguments are bounded. A very broad
-  // closure keeps full lint instead of truncating consumers or overflowing exec.
   if (
     [
       JSON.stringify(central),
@@ -1667,8 +1534,6 @@ function batchTargetedLintCommand(
 ) {
   const prefix = command.args.slice(0, 3);
   const windows = platform === "win32";
-  // POSIX uses the formatter's conservative argv budget. Keep Windows batches
-  // unchanged until the installed cmd/pnpm shim chain has its own budget.
   const maxBytes = windows ? Infinity : CORE_LINT_ARGV_BYTES;
   const maxPaths = windows ? TARGETED_LINT_PATH_LIMIT : Infinity;
   const argumentBytes = (args: string[]) =>
@@ -1808,7 +1673,6 @@ export async function runChangedCheck(
   for (const command of plan.commands) {
     const status = await runPlanCommand(command, timings, coreTestCheck);
     failure ||= status;
-    // Timeouts and cancellation deliberately stop admitting new work.
     if (status === 124 || status >= 128) {
       failure = status;
       break;
@@ -2081,13 +1945,9 @@ export async function main(argv = process.argv.slice(2)) {
             ? listStagedChangedPaths(undefined, args.base)
             : listChangedPathsFromGit({ base: args.base ?? "origin/main", head: args.head });
     } catch (error) {
-      // A sparse/fresh checkout may not have the requested base ref yet. The remote
-      // workflow fetches it, so preserve explicit/default delegation instead of dying locally.
       if (!shouldDelegateChangedCheckToCrabbox(argv, process.env)) {
         throw error;
       }
-      // No local fallback here: this path exists because the checkout cannot
-      // resolve the diff refs itself, so there is nothing local to run.
       const delegated = await runChangedCheckViaCrabbox(argv, process.env);
       if (delegated.backendUnavailable) {
         throw error;
@@ -2121,8 +1981,6 @@ export async function main(argv = process.argv.slice(2)) {
         }
         process.exitCode = delegated.exitCode;
       } else {
-        // Only the executing branch needs trivia classification; remote children
-        // classify their own source instead of discarding a native compiler run here.
         let typecheckResult: ChangedLaneResult | undefined;
         if (
           !args.staged &&

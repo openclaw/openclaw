@@ -101,7 +101,6 @@ export function CloudWorkersPage() {
     catalogRequest?.abort();
     const appliedHash = key[3];
     const controller = (catalogRequest = new AbortController());
-    // A nested bridge can flush effects while its parent is still rendering.
     queueMicrotask(() => {
       if (controller.signal.aborted) {
         return;
@@ -143,7 +142,6 @@ export function CloudWorkersPage() {
           },
         );
       setCatalogLoad({ promise });
-      // The async memo owns feedback; retired and unobserved tasks still settle safely.
       void promise.catch(() => undefined);
     });
   }
@@ -152,7 +150,6 @@ export function CloudWorkersPage() {
     profileLink.follow();
   }
   onSettled(() => {
-    // Applied-config receipts abort the prior catalog request before refreshing profiles.
     const stop = configProjection.subscribe(refreshPresentation);
     refreshPresentation();
     return () => {
@@ -160,9 +157,8 @@ export function CloudWorkersPage() {
       catalogRequest?.abort();
     };
   });
-  const editableConfig = configSave.config;
 
-  const profiles = createMemo(() => readCloudWorkerProfiles(editableConfig()));
+  const profiles = createMemo(() => readCloudWorkerProfiles(configSave.config()));
 
   function hasManageAccess(): boolean {
     return canCallGatewayMethod(gateway.snapshot, "config.patch", "operator.admin");
@@ -170,7 +166,6 @@ export function CloudWorkersPage() {
 
   function canManage(): boolean {
     const configState = configProjection.read().state;
-    // Controls read saving separately; page eligibility must not join its optimistic lane.
     return Boolean(
       hasManageAccess() &&
       configState.configSnapshot?.hash &&
@@ -220,7 +215,7 @@ export function CloudWorkersPage() {
 
   async function saveProfile(draft: CloudWorkerProfileDraft) {
     const editingId = view.editor?.kind === "edit" ? view.editor.profileId : null;
-    const config = editableConfig();
+    const config = configSave.config();
     if (!view.editor || !config || !canManage()) {
       return;
     }
@@ -439,12 +434,12 @@ export function CloudWorkersPage() {
   function Editor() {
     const editing = () => view.editor?.kind === "edit";
     const advertised = createMemo(() => {
-      const snapshot = configProjection.read().state.configSnapshot;
+      const { configSnapshot: snapshot, configNeedsApply } = configProjection.read().state;
       const configured = profiles().find((profile) => profile.id === view.draft.id);
-      // Match resolved revisions; the raw-file hash is only the config write precondition.
       if (
         !editing() ||
         !configured ||
+        configNeedsApply ||
         !snapshot?.appliedConfigHash ||
         snapshot.configRevisionHash !== snapshot.appliedConfigHash ||
         catalog()?.appliedHash !== snapshot.appliedConfigHash ||
@@ -465,7 +460,6 @@ export function CloudWorkersPage() {
         const advertisedSystems = current.summary?.operatingSystems;
         os = advertisedSystems?.find((system) => system.default)?.id ?? "";
         if (!advertisedSystems?.length) {
-          // The Gateway omits a singleton OS list; use its machine tags only if they agree.
           const single = options.find((machine) => machine.os)?.os;
           if (single && options.every((machine) => !machine.os || machine.os === single)) {
             os = single;
@@ -675,7 +669,7 @@ export function CloudWorkersPage() {
               </Show>
               <SettingsSection
                 title={t("cloudWorkersPage.environments.machines")}
-                count={editableConfig() ? profiles().length : undefined}
+                count={configSave.config() ? profiles().length : undefined}
                 actions={
                   <Show when={!saving() && canManage()}>
                     <button class="btn btn--sm primary" type="button" onClick={() => openEditor()}>
@@ -688,7 +682,7 @@ export function CloudWorkersPage() {
                   each={profiles()}
                   fallback={
                     <Switch>
-                      <Match when={editableConfig()}>
+                      <Match when={configSave.config()}>
                         <SettingsEmpty message={t("cloudWorkersPage.empty")} />
                       </Match>
                       <Match when={configProjection.read().state.configLoading}>
