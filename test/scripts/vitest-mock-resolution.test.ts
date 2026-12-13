@@ -277,8 +277,8 @@ it("isolates a failed mock across installed copies of the same package", async (
       helper,
       `import { vi } from "vitest";
        const id = "example-dep";
-       export const register = () => vi.doMock(id);
-       export const clear = () => vi.doUnmock(id);
+       export const register = () => { vi.doMock(id); };
+       export const clear = () => { vi.doUnmock(id); };
        export const load = () => import(id);`,
     );
     return import(helper);
