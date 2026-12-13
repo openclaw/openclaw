@@ -328,6 +328,7 @@ describe("tool terminal outcome observer", () => {
     id: "openclaw",
     args: {},
   });
+  const emptySearch = makeToolCall("call-search", "tool_search", { query: "nonexistent123xyz" });
   const realTarget = makeToolCall("call-failed", "dispatch_action", {
     id: "sessions_spawn",
     args: {},
@@ -338,12 +339,30 @@ describe("tool terminal outcome observer", () => {
     { name: "recovers a missing dispatch target via exec", first: missingTarget, retry: true },
     { name: "keeps a missing target failure", first: missingTarget, warning: "⚠️ OpenClaw failed" },
     {
+      name: "keeps a missing target failure after an empty search",
+      first: missingTarget,
+      discovery: emptySearch,
+      warning: "⚠️ OpenClaw failed",
+    },
+    {
+      name: "keeps a missing target failure after describing a tool",
+      first: missingTarget,
+      discovery: makeToolCall("call-describe", "tool_describe", { id: "sessions_spawn" }),
+      warning: "⚠️ OpenClaw failed",
+    },
+    {
+      name: "recovers a missing target via exec after an empty search",
+      first: missingTarget,
+      discovery: emptySearch,
+      retry: true,
+    },
+    {
       name: "keeps a real target failure with a lookalike error after exec succeeds",
       first: realTarget,
       retry: true,
       warning: "⚠️ Sub-agent failed",
     },
-  ])("scheduled NO_REPLY run $name", async ({ first, retry, warning }) => {
+  ])("scheduled NO_REPLY run $name", async ({ first, discovery, retry, warning }) => {
     const catalogRef = createToolSearchCatalogRef();
     const spawn = fakeTool("sessions_spawn", "Starts a session.");
     vi.mocked(spawn.execute).mockRejectedValue(new ToolInputError("Unknown tool id: openclaw."));
@@ -355,6 +374,7 @@ describe("tool terminal outcome observer", () => {
     const { emit, subscription } = createSubscribedSessionHarness({ runId: "missing-tool" });
     const turns = [
       [first],
+      ...(discovery ? [[discovery]] : []),
       ...(retry ? [[makeToolCall("call-exec", "exec", { command: "cat state.json" })]] : []),
       [{ type: "text" as const, text: "NO_REPLY" }],
     ];
@@ -378,6 +398,13 @@ describe("tool terminal outcome observer", () => {
     try {
       await agent.prompt("Run the scheduled scan.");
       await subscription.waitForPendingEvents();
+      if (discovery) {
+        const results = agent.state.messages.filter((message) => message.role === "toolResult");
+        expect(results[1]).toMatchObject({ toolName: discovery.name, isError: false });
+        if (discovery === emptySearch) {
+          expect(results[1]?.details).toEqual([]);
+        }
+      }
       expect(spawn.execute).toHaveBeenCalledTimes(first === realTarget ? 1 : 0);
       expect(execute).toHaveBeenCalledTimes(retry ? 1 : 0);
       const payloads = buildPayloads({

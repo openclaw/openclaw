@@ -9,7 +9,11 @@ import {
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
-import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
+import {
+  isToolCallDispatcherName,
+  stripOpenClawMcpToolPrefix,
+  unwrapToolCallForDisplay,
+} from "./tool-display-call.js";
 import {
   buildToolEffectReceipt,
   consumeToolReadReceipt,
@@ -20,8 +24,14 @@ import type { ToolErrorSummary } from "./tool-error-summary.js";
 import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { readToolResultDetails } from "./tool-result-error.js";
+import { TOOL_DESCRIBE_RAW_TOOL_NAME, TOOL_SEARCH_RAW_TOOL_NAME } from "./tool-search-protocol.js";
 
 const knowledgeRememberOwner = buildPluginToolMetadataKey("knowledge", "knowledge_remember");
+
+function isToolDiscovery(toolName: string): boolean {
+  const name = normalizeToolPolicyName(stripOpenClawMcpToolPrefix(toolName));
+  return name === TOOL_SEARCH_RAW_TOOL_NAME || name === TOOL_DESCRIBE_RAW_TOOL_NAME;
+}
 
 function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagnostic"] {
   const details = readToolResultDetails(result);
@@ -157,7 +167,9 @@ export function createToolTerminalObserver(
       !preservesFailure &&
       lastToolError &&
       (lastToolError.unknownTool
-        ? executionStarted
+        ? executionStarted &&
+          (!isToolCallDispatcherName(lastToolError.toolName) ||
+            !isToolDiscovery(observation.toolName))
         : isToolCallDispatcherName(lastToolError.toolName)
           ? isDispatch &&
             (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget)
