@@ -206,6 +206,7 @@ export async function rankShortTermPromotionCandidates(
     }
     if (
       !isConsolidationCandidateEligible(candidate) ||
+      isContaminatedDreamingSnippet(candidate.snippet) ||
       !(await options.isSourceExcluded(candidate))
     ) {
       selected.push(candidate);

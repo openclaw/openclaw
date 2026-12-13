@@ -719,11 +719,13 @@ describe("dreaming sweep diary publication", () => {
     "fallback EIO",
     "quarantined fallback",
     "missing provenance",
+    "raw transcript",
   ];
   it.each(rankCases)("keeps rank and budget (%s)", async (scenario) => {
     const inaccessible = scenario === "denied" || scenario === "fallback EIO";
     const mixed = scenario === "mixed" || inaccessible || scenario === "quarantined fallback";
-    const deepOnly = scenario === "unreadable" || scenario === "missing provenance";
+    const transcript = scenario === "raw transcript";
+    const deepOnly = scenario === "unreadable" || scenario === "missing provenance" || transcript;
     const sweep = await createSweep({
       promote: true,
       empty: true,
@@ -732,20 +734,25 @@ describe("dreaming sweep diary publication", () => {
       bootstrapMaxChars: 1_000,
       maxPromotedSnippetTokens: 2_000,
     });
-    const quarantinedPath = "memory/2026-03-01.md";
-    const recallPath = mixed ? "2026-03-01.md" : quarantinedPath;
+    const blockedPath = transcript
+      ? "memory/.dreams/session-corpus/2026-03-01.txt"
+      : "memory/2026-03-01.md";
+    const recallPath = mixed ? "2026-03-01.md" : blockedPath;
     if (mixed) {
-      await fs.writeFile(path.join(sweep.workspaceDir, recallPath), Buffer.from([0x93, 0x0a]));
+      const badNote = scenario === "mixed" ? `memory/${DAY}.md` : recallPath;
+      await fs.writeFile(path.join(sweep.workspaceDir, badNote), Buffer.from([0x93, 0x0a]));
     }
-    const quarantinedSnippet = "Keep the museum reservation.";
+    const blockedSnippet = transcript ? "User: Keep the ticket." : "Keep the museum reservation.";
     const snippets = [
-      quarantinedSnippet,
+      blockedSnippet,
       FRAGMENT,
       "Retain the detailed operational record. ".repeat(80).trim(),
     ];
     for (const [index, snippet] of snippets.entries()) {
-      const sourcePath = `memory/2026-03-0${index + 1}.md`;
-      await fs.writeFile(path.join(sweep.workspaceDir, sourcePath), `${snippet}\n`);
+      const sourcePath = index === 0 ? blockedPath : `memory/2026-03-0${index + 1}.md`;
+      const file = path.join(sweep.workspaceDir, sourcePath);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, `${snippet}\n`);
       for (let recall = 0; recall < 3 - index; recall += 1) {
         await recordShortTermRecalls({
           workspaceDir: sweep.workspaceDir,
@@ -754,6 +761,7 @@ describe("dreaming sweep diary publication", () => {
           results: [
             {
               path: index === 0 ? recallPath : sourcePath,
+              provenance: { originClass: "agent", sessionKind: "interactive", observedAt: NOW_MS },
               startLine: 1,
               endLine: 1,
               score: 0.9,
@@ -775,18 +783,18 @@ describe("dreaming sweep diary publication", () => {
         }
       }
       await shortTermTestState.writeRawRecallStore(sweep.workspaceDir, store);
-    } else if (!inaccessible) {
+    } else if (!inaccessible && !transcript) {
       vi.mocked(listMemoryArtifactProvenance).mockResolvedValue([
         {
-          relativePath: scenario === "quarantined fallback" ? quarantinedPath : recallPath,
+          relativePath: scenario === "quarantined fallback" ? blockedPath : recallPath,
           provenance: { fileHash: "quarantined", originClass: "untrusted", observedAt: NOW_MS },
         },
       ]);
     }
     const readWorkspaceFile = memoryWorkspaceFiles.readWorkspaceFile;
     vi.spyOn(memoryWorkspaceFiles, "readWorkspaceFile").mockImplementation((workspaceDir, file) => {
-      if (file === path.join(sweep.workspaceDir, quarantinedPath)) {
-        const code = deepOnly || scenario === "fallback EIO" ? "EIO" : "EACCES";
+      if (file === path.join(sweep.workspaceDir, blockedPath)) {
+        const code = scenario === "denied" || scenario === "mixed" ? "EACCES" : "EIO";
         return Promise.reject(Object.assign(new Error("Unavailable recall"), { code }));
       }
       return readWorkspaceFile(workspaceDir, file);
@@ -799,22 +807,22 @@ describe("dreaming sweep diary publication", () => {
     }
     const memory = await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8");
     expect(memory).toContain(FRAGMENT);
-    expect(memory).not.toContain(quarantinedSnippet);
+    expect(memory).not.toContain(blockedSnippet);
     expect(memory).not.toContain("detailed operational record");
     expect(memory.length).toBeLessThanOrEqual(1_000);
     expect(await sweep.readReport("deep")).toContain(
-      inaccessible ? "source rehydration" : "origin",
+      inaccessible ? "source rehydration" : transcript ? "contamination" : "origin",
     );
     if (mixed) {
       for (const phase of ["light", "rem"]) {
         const report = await sweep.readReport(phase);
         expect(report).toContain("memory/2026-03-02.md:1-1");
         expect(report).not.toContain("2026-03-01.md:1-1");
-        expect(report).not.toContain(quarantinedSnippet);
+        expect(report).not.toContain(blockedSnippet);
       }
       const modelInputs = JSON.stringify(sweep.narratives);
       expect(modelInputs).toContain(FRAGMENT);
-      expect(modelInputs).not.toContain(quarantinedSnippet);
+      expect(modelInputs).not.toContain(blockedSnippet);
     }
   });
 

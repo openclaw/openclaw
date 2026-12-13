@@ -52,8 +52,9 @@ has no healthy match, Light and REM skip the recall. Deep skips it before
 counting its nightly promotion limit unless another source could not be checked
 because of a filesystem error.
 Other selection rejections keep the original rank window and all-or-nothing
-memory budget. A malformed note with an inaccessible fallback is rejected without
-stopping other promotions in that window.
+memory budget. During recall selection, an inaccessible fallback after a malformed
+note does not stop other promotions in that window. Independent filesystem errors
+while reading daily notes still fail the phase.
 
 The error reply contains only a summary. Check the affected workspace's `DREAMS.md`,
 phase reports, or failed events for the file path and repair steps. If a skipped

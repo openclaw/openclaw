@@ -78,8 +78,8 @@ export function createDreamingSourceFiles(
       preparedCandidates.clear();
     },
     async isSourceExcluded(candidate, phase) {
-      if (phase === "deep" && (await sourceReader.isQuarantined(candidate.path))) {
-        return false;
+      if (await sourceReader.isQuarantined(candidate.path)) {
+        return phase !== "deep";
       }
       const prepared = preparedCandidates.get(candidate.key);
       if (prepared && promotionSourceCandidateMatches(prepared.candidate, candidate)) {
