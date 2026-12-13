@@ -143,7 +143,7 @@ it("filters to active streaming on-demand text models and maps modalities", asyn
     contextWindow: 200000,
     maxTokens: 4096,
   });
-  expect(destroyMock).toHaveBeenCalledTimes(2);
+  expect(destroyMock).toHaveBeenCalledTimes(1);
 });
 
 it.each([
@@ -287,7 +287,7 @@ it("aborts stalled Bedrock model discovery requests", async () => {
     expect(sendMock).toHaveBeenCalledTimes(2);
     expect(abortSignals).toHaveLength(2);
     expect(abortSignals.every((signal) => signal.aborted)).toBe(true);
-    expect(destroyMock).toHaveBeenCalledTimes(2);
+    expect(destroyMock).toHaveBeenCalledTimes(1);
   } finally {
     vi.useRealTimers();
   }
@@ -330,14 +330,14 @@ it("rejects failed profile-page acquisition and retries the complete catalog", a
     .mockRejectedValueOnce(failure);
   const params = { region: "failed-profile-page", discoveryMode: "strict" as const };
   await expect(discoverBedrockModels(params)).rejects.toMatchObject({ status: 403 });
-  expect(destroyMock).toHaveBeenCalledTimes(3);
+  expect(destroyMock).toHaveBeenCalledTimes(1);
   mockDiscovery([activeFoundation], [novaProfile]);
   const recovered = await discoverBedrockModels(params);
   expect(recovered.map((model) => model.id)).toEqual([
     activeFoundation.modelId,
     novaProfile.inferenceProfileId,
   ]);
-  expect(destroyMock).toHaveBeenCalledTimes(5);
+  expect(destroyMock).toHaveBeenCalledTimes(2);
 });
 
 it("preserves the advisory empty-result contract and caches it", async () => {
@@ -367,7 +367,7 @@ it.each(["foundation", "profiles"])(
     mockDiscovery([activeFoundation], [novaProfile]);
     expect(await discoverBedrockModels(params)).toHaveLength(2);
     expect(sendMock).toHaveBeenCalledTimes(4);
-    expect(destroyMock).toHaveBeenCalledTimes(4);
+    expect(destroyMock).toHaveBeenCalledTimes(2);
   },
 );
 
@@ -396,7 +396,7 @@ it("keeps strict callers out of an advisory in-flight failure", async () => {
     discoverBedrockModels({ ...params, discoveryMode: "strict" }),
   ).resolves.toMatchObject([{ id: activeFoundation.modelId }]);
   expect(sendMock).toHaveBeenCalledTimes(6);
-  expect(destroyMock).toHaveBeenCalledTimes(6);
+  expect(destroyMock).toHaveBeenCalledTimes(3);
 });
 
 it.each([false, undefined])(

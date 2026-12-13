@@ -147,7 +147,7 @@ function supportsOnDemandInference(inferenceTypes: readonly string[] | undefined
 }
 
 async function fetchInferenceProfileSummaries(
-  createClient: (signal: AbortSignal | undefined) => BedrockClient,
+  client: BedrockClient,
   createListInferenceProfilesCommand: BedrockControlPlaneSdk["createListInferenceProfilesCommand"],
 ): Promise<InferenceProfileSummary[]> {
   const profiles: InferenceProfileSummary[] = [];
@@ -156,10 +156,7 @@ async function fetchInferenceProfileSummaries(
     const command = createListInferenceProfilesCommand({ nextToken });
     const response = await runBedrockControlPlaneRequest({
       operation: "Bedrock ListInferenceProfiles",
-      send: (options) => {
-        const client = createClient(options.abortSignal);
-        return client.send(command, options).finally(() => client.destroy());
-      },
+      send: (options) => client.send(command, options),
     });
     for (const summary of response.inferenceProfileSummaries ?? []) {
       profiles.push(summary);
@@ -235,6 +232,8 @@ export async function discoverBedrockModels(params: {
   }
 
   const sdk = await loadBedrockControlPlaneSdk();
+  const operation = new AbortController();
+  const client = sdk.createClient(params.region, operation.signal);
 
   const discoveryPromise = (async () => {
     try {
@@ -242,14 +241,10 @@ export async function discoverBedrockModels(params: {
       const [foundationResponse, profileSummaries] = await Promise.all([
         runBedrockControlPlaneRequest({
           operation: "Bedrock ListFoundationModels",
-          send: (options) => {
-            const client = sdk.createClient(params.region, options.abortSignal);
-            return client.send(foundationCommand, options).finally(() => client.destroy());
-          },
+          send: (options) => client.send(foundationCommand, options),
         }),
-        fetchInferenceProfileSummaries(
-          (signal) => sdk.createClient(params.region, signal),
-          (input) => sdk.createListInferenceProfilesCommand(input),
+        fetchInferenceProfileSummaries(client, (input) =>
+          sdk.createListInferenceProfilesCommand(input),
         ).catch((error: unknown) => {
           if (params.discoveryMode === "strict") {
             throw error;
@@ -362,13 +357,18 @@ export async function discoverBedrockModels(params: {
       }
       throw error;
     }
-  })().catch((error: unknown) => {
-    discoveryCache.delete(cacheKey);
-    if (params.discoveryMode === "strict") {
-      throw error;
-    }
-    return [];
-  });
+  })()
+    .catch((error: unknown) => {
+      discoveryCache.delete(cacheKey);
+      if (params.discoveryMode === "strict") {
+        throw error;
+      }
+      return [];
+    })
+    .finally(() => {
+      operation.abort();
+      client.destroy();
+    });
 
   if (refreshIntervalSeconds > 0) {
     discoveryCache.set(cacheKey, {
