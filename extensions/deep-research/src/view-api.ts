@@ -4,7 +4,7 @@ import { researchRequestSchema } from "./contract.js";
 import { hash, ResearchStartRejectedError } from "./job-state.js";
 import type { ResearchJobs } from "./jobs.js";
 import { parseValue } from "./validation.js";
-import { projectResearchJob } from "./view-projection.js";
+import { projectResearchJob, projectResearchJobSummary } from "./view-projection.js";
 
 const identity = {
   sessionKey: Type.String({ minLength: 1, maxLength: 512 }),
@@ -79,19 +79,7 @@ export function registerResearchViewApi(
               version: 1,
               sessionId: authority.target.sessionId,
               incarnation,
-              jobs: entries.map((job) => {
-                const { jobId, title, state, phase, summary, createdAt, counts } =
-                  projectResearchJob(job);
-                return {
-                  jobId,
-                  title,
-                  state,
-                  phase,
-                  summary,
-                  createdAt,
-                  counts,
-                };
-              }),
+              jobs: entries.map(projectResearchJobSummary),
             });
             return;
           }

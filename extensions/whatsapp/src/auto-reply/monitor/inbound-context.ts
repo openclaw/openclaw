@@ -12,7 +12,11 @@ import {
   identitiesOverlap,
   type WhatsAppReplyContext,
 } from "../../identity.js";
-import type { AdmittedWebInboundMessage, WhatsAppGroupText } from "../../inbound/types.js";
+import type {
+  AdmittedWebInboundMessage,
+  WhatsAppGroupText,
+  groupText,
+} from "../../inbound/types.js";
 
 export type GroupHistoryEntry = WhatsAppGroupText & {
   sender: string;
@@ -69,7 +73,14 @@ export function groupHistoryScope(
         },
         { once: true },
       );
-      return (entry: HistoryEntry) => sources.get(entry)?.body ?? entry.body;
+      return (entry: HistoryEntry) => {
+        const source = sources.get(entry);
+        if (!source) {
+          return entry.body;
+        }
+        entry.structuredContext = source.structuredContext;
+        return source.body;
+      };
     },
   };
 }
@@ -95,8 +106,8 @@ export function editGroupHistory(
   authDir: string | undefined,
   sender: Parameters<typeof identitiesOverlap>[1],
   messageId: string,
-  body: string,
-): boolean {
+  replacement: ReturnType<typeof groupText>,
+) {
   const rows = new Set(histories.get(key)?.filter((row) => !inFlightHistory.has(row)));
   const owner = historyOwners.get(histories);
   for (const pending of owner?.windows.get(JSON.stringify([key, authDir])) ?? []) {
@@ -107,61 +118,61 @@ export function editGroupHistory(
       }
     }
   }
-  let changed = false;
+  let edited: { row: GroupHistoryEntry; messageId: string } | undefined;
   for (const row of rows) {
     if (matchesGroupHistoryEdit(row, messageId, sender, authDir)) {
-      editGroupHistoryEntry(row, messageId, body);
-      changed = true;
+      editGroupHistoryEntry(row, messageId, replacement);
+      edited ??= { row, messageId };
     }
   }
-  return changed;
+  return edited;
 }
 
-function editGroupHistoryEntry(entry: GroupHistoryEntry, messageId: string, body: string): void {
+function joinGroupText(parts: WhatsAppGroupText[]) {
+  return {
+    body: parts.map((part) => part.body).join("\n"),
+    structuredContext: parts.flatMap((part) => part.structuredContext ?? []),
+  };
+}
+
+function editGroupHistoryEntry(
+  entry: GroupHistoryEntry,
+  messageId: string,
+  replacement: ReturnType<typeof groupText>,
+): void {
   if (!entry.batchedMessages) {
-    entry.body = body;
-  } else {
-    for (const part of entry.batchedMessages) {
-      if (part.id === messageId) {
-        part.body = body;
-      }
-    }
-    entry.body = entry.batchedMessages.map((part) => part.body).join("\n");
+    Object.assign(entry, replacement);
+    return;
   }
+  for (const part of entry.batchedMessages) {
+    if (part.id === messageId) {
+      Object.assign(part, replacement);
+    }
+  }
+  Object.assign(entry, joinGroupText(entry.batchedMessages));
 }
 
 export function snapshotGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
   reserve: boolean,
-  edit?: AdmittedWebInboundMessage,
-  authDir?: string,
+  edit?: ReturnType<typeof editGroupHistory>,
 ) {
   const entries = histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry));
   if (!entries?.length) {
     return undefined;
   }
   let contextEntries = entries;
-  if (edit) {
-    const messageId = edit.event.id;
-    if (!reserve || !messageId) {
-      return undefined;
-    }
-    const rowIndex = entries.findIndex((entry) =>
-      matchesGroupHistoryEdit(entry, messageId, edit.platform.sender, authDir),
-    );
-    const row = entries[rowIndex];
-    if (!row) {
-      return undefined;
-    }
-    editGroupHistoryEntry(row, messageId, edit.payload.body);
+  const rowIndex = edit ? entries.indexOf(edit.row) : -1;
+  if (edit && rowIndex >= 0) {
+    const { row, messageId } = edit;
     const siblings = row.batchedMessages?.filter((part) => part.id !== messageId) ?? [];
     const lastSibling = siblings.at(-1);
     contextEntries = lastSibling
       ? entries.with(rowIndex, {
           ...row,
           ...lastSibling,
-          body: siblings.map((part) => part.body).join("\n"),
+          ...joinGroupText(siblings),
           batchedMessages: siblings,
         })
       : entries.toSpliced(rowIndex, 1);

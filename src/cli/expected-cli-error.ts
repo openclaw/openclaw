@@ -26,6 +26,10 @@ export class ExpectedCliError extends Error {
   }
 }
 
+export function expectedCliError(message: string): ExpectedCliError {
+  return new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
+}
+
 export function throwExpectedCliError(message: string): never {
-  throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
+  throw expectedCliError(message);
 }

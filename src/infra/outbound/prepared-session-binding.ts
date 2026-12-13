@@ -41,7 +41,6 @@ type BindingInspectionOwner = {
   ): SessionBindingInspection;
 };
 
-/** Prepared row facts serve synchronous effect grants; committed writes invalidate the selection. */
 export async function prepareSessionBindingSelection(
   refs: readonly ConversationRef[],
   owner: BindingInspectionOwner,
@@ -51,8 +50,6 @@ export async function prepareSessionBindingSelection(
   const pendingOperations = new Set<object>();
   let active = true;
   const unsubscribe = currentConversationBindingPublication.subscribeFacts((change) => {
-    // Native finish drains committed receipts before declaring this operation unchanged.
-    // Clearing its token must not revive a selection invalidated by any other operation.
     if ("kind" in change && change.kind === "settled" && change.outcome === "unchanged") {
       pendingOperations.delete(change.operation);
       return;
@@ -116,7 +113,6 @@ export async function prepareSessionBindingSelection(
           records[index] = snapshot.bindings[position] ?? null;
         });
       } else {
-        // Released third-party adapters retain their owner-held synchronous effect reader.
         checks.push(() => {
           const inspect = adapter.inspectByConversation ?? adapter.resolveByConversation;
           indexes.forEach((index) => {

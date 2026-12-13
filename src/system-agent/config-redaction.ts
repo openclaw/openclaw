@@ -357,7 +357,14 @@ function hasSensitiveSegmentPrefix(
     if (
       (!hintsOnly &&
         (isSensitiveConfigPath(canonicalPath) || isSensitiveUrlConfigPath(canonicalPath))) ||
-      metadata.sensitiveHintPaths.some((hintPath) => matchesHintPath(hintPath, prefixPath))
+      metadata.sensitiveHintPaths.some(
+        (hintPath) =>
+          matchesHintPath(hintPath, prefixPath) &&
+          // A wildcard hint marks record *values* as sensitive, not their key
+          // labels. While screening a dynamic record key, a wildcard only
+          // matters when the key embeds an assignment into that value slot.
+          !(hintsOnly && hintPath[index] === "*" && !segment.includes("=")),
+      )
     ) {
       return true;
     }

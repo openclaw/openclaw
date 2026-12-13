@@ -25,6 +25,46 @@ import {
   resizeObservers,
 } from "./chat-transcript.test-support.ts";
 
+function offsetVirtualizer(element: HTMLDivElement, estimate: number) {
+  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
+    count: 0,
+    getScrollElement: () => element,
+    estimateSize: () => estimate,
+    scrollToFn: () => {},
+    observeElementRect: () => () => {},
+    observeElementOffset: () => () => {},
+  });
+  virtualizer.scrollElement = element;
+  return virtualizer;
+}
+
+type OffsetOwner = Parameters<typeof observeTranscriptOffset>[0];
+
+function offsetOwner(
+  state: TranscriptOffsetState,
+  element: HTMLDivElement,
+  overrides: Partial<OffsetOwner> = {},
+): OffsetOwner {
+  return {
+    state,
+    getScrollElement: () => element,
+    endAnchor: new TranscriptEndAnchor(() => {}),
+    hasPrepend: () => false,
+    readerMoved: () => {},
+    releaseAnchor: () => {},
+    motionSettled: () => {},
+    canFollowEnd: () => false,
+    isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
+    cancelScroll: () => {},
+    onLayoutCorrection: () => {},
+    invalidate: () => {},
+    onOffset: () => {},
+    onReaderScroll: () => {},
+    onComposerLayout: () => {},
+    ...overrides,
+  };
+}
+
 it("waits for measured rows before renewing a growing end destination", () => {
   const element = document.createElement("div");
   Object.defineProperties(element, {
@@ -34,15 +74,7 @@ it("waits for measured rows before renewing a growing end destination", () => {
   const state = new TranscriptOffsetState();
   const command = { target: "end", behavior: "smooth", offset: 1000 } as const;
   state.scrollCommand = command;
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
-    count: 0,
-    getScrollElement: () => element,
-    estimateSize: () => 120,
-    scrollToFn: () => {},
-    observeElementRect: () => () => {},
-    observeElementOffset: () => () => {},
-  });
-  virtualizer.scrollElement = element;
+  const virtualizer = offsetVirtualizer(element, 120);
   const scroll = vi.spyOn(virtualizer, "scrollToEnd").mockImplementation(() => {});
   const prepare = vi.fn<Parameters<typeof scrollTranscriptToEnd>[6]>();
   const cancel = vi.fn();
@@ -74,15 +106,7 @@ it("keeps a shorter end request smooth while the native viewport is still travel
   element.scrollTop = 921;
   const nativeScroll = vi.fn();
   element.scrollTo = nativeScroll;
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
-    count: 0,
-    estimateSize: () => 120,
-    getScrollElement: () => element,
-    scrollToFn: vi.fn(),
-    observeElementRect: vi.fn(),
-    observeElementOffset: vi.fn(),
-  });
-  virtualizer.scrollElement = element;
+  const virtualizer = offsetVirtualizer(element, 120);
   const state = new TranscriptOffsetState();
   state.scrollCommand = { target: "end", behavior: "smooth", offset: 960 };
   // Virtual-core requests an automatic final approach within one viewport.
@@ -105,39 +129,17 @@ function createWheelForecastObserver() {
   });
   element.scrollTop = 1000;
   const state = new TranscriptOffsetState();
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
-    count: 0,
-    getScrollElement: () => element,
-    estimateSize: () => 120,
-    scrollToFn: () => {},
-    observeElementRect: () => () => {},
-    observeElementOffset: () => () => {},
-  });
-  virtualizer.scrollElement = element;
+  const virtualizer = offsetVirtualizer(element, 120);
   virtualizer.scrollOffset = 1000;
   virtualizer.targetWindow = window;
   const onWheel = vi.fn();
   const onOffset = vi.fn();
   onTestFinished(
     observeTranscriptOffset(
-      {
-        state,
-        getScrollElement: () => element,
-        endAnchor: new TranscriptEndAnchor(() => {}),
-        hasPrepend: () => false,
-        readerMoved: () => {},
-        releaseAnchor: () => {},
-        motionSettled: () => {},
-        canFollowEnd: () => false,
-        isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
-        cancelScroll: () => {},
-        onLayoutCorrection: () => {},
-        invalidate: () => {},
+      offsetOwner(state, element, {
         onOffset,
         onWheel,
-        onReaderScroll: () => {},
-        onComposerLayout: () => {},
-      },
+      }),
       virtualizer,
       (offset) => {
         virtualizer.scrollOffset = offset;
@@ -289,38 +291,17 @@ it.each([undefined, 1000])(
     const state = new TranscriptOffsetState();
     const command = { target: "end" as const, behavior: "smooth" as const, offset };
     state.scrollCommand = command;
-    const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
-      count: 0,
-      getScrollElement: () => element,
-      estimateSize: () => 40,
-      scrollToFn: vi.fn(),
-      observeElementRect: vi.fn(),
-      observeElementOffset: vi.fn(),
-    });
-    virtualizer.scrollElement = element;
+    const virtualizer = offsetVirtualizer(element, 40);
     virtualizer.targetWindow = window;
     const cancelScroll = vi.fn(() => {
       state.scrollCommand = null;
     });
     onTestFinished(
       observeTranscriptOffset(
-        {
-          state,
-          getScrollElement: () => element,
-          endAnchor: new TranscriptEndAnchor(() => {}),
-          hasPrepend: () => false,
-          readerMoved: () => {},
-          releaseAnchor: () => {},
-          motionSettled: () => {},
+        offsetOwner(state, element, {
           canFollowEnd: () => true,
-          isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
           cancelScroll,
-          onLayoutCorrection: vi.fn(),
-          invalidate: vi.fn(),
-          onOffset: vi.fn(),
-          onReaderScroll: vi.fn(),
-          onComposerLayout: vi.fn(),
-        },
+        }),
         virtualizer,
         vi.fn(),
       ),
@@ -365,15 +346,7 @@ it.each([
       },
     });
   }
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
-    count: 0,
-    getScrollElement: () => element,
-    estimateSize: () => 40,
-    scrollToFn: vi.fn(),
-    observeElementRect: vi.fn(),
-    observeElementOffset: vi.fn(),
-  });
-  virtualizer.scrollElement = element;
+  const virtualizer = offsetVirtualizer(element, 40);
   virtualizer.targetWindow = window;
   const state = new TranscriptOffsetState();
   const endAnchor = new TranscriptEndAnchor(() => {});
@@ -399,25 +372,15 @@ it.each([
   });
   onTestFinished(
     observeTranscriptOffset(
-      {
-        state,
-        getScrollElement: () => element,
+      offsetOwner(state, element, {
         endAnchor,
-        hasPrepend: () => false,
-        readerMoved: () => {},
-        releaseAnchor: () => {},
-        motionSettled: () => {},
-        canFollowEnd: () => false,
-        isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
         cancelScroll,
-        onLayoutCorrection: vi.fn(),
-        invalidate: vi.fn(),
         onOffset,
         onReaderScroll,
         onRequestEnd,
         onComposerLayout: () => order.push("composer"),
         onNativeScroll,
-      },
+      }),
       virtualizer,
       deliver,
     ),
@@ -547,38 +510,15 @@ it("keeps a scroll key's native input until its own scroll goes idle", () => {
     clientHeight: { value: 200 },
     scrollHeight: { value: 1000 },
   });
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
-    count: 0,
-    getScrollElement: () => element,
-    estimateSize: () => 40,
-    scrollToFn: vi.fn(),
-    observeElementRect: vi.fn(),
-    observeElementOffset: vi.fn(),
-  });
-  virtualizer.scrollElement = element;
+  const virtualizer = offsetVirtualizer(element, 40);
   virtualizer.targetWindow = window;
   const state = new TranscriptOffsetState();
   onTestFinished(
     observeTranscriptOffset(
-      {
-        state,
-        getScrollElement: () => element,
-        endAnchor: new TranscriptEndAnchor(() => {}),
-        hasPrepend: () => false,
-        readerMoved: () => {},
-        releaseAnchor: () => {},
-        motionSettled: () => {},
-        canFollowEnd: () => false,
-        isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
-        cancelScroll: vi.fn(),
-        onLayoutCorrection: vi.fn(),
-        invalidate: vi.fn(),
-        onOffset: vi.fn(),
-        onReaderScroll: vi.fn(),
+      offsetOwner(state, element, {
         onRequestEnd: vi.fn(),
-        onComposerLayout: vi.fn(),
         onNativeScroll: vi.fn(),
-      },
+      }),
       virtualizer,
       vi.fn(),
     ),
@@ -636,23 +576,12 @@ it.each([
     observeElementRect: (_, callback) => callback({ width: 800, height: 200 }),
     observeElementOffset: (instance, callback) =>
       observeTranscriptOffset(
-        {
-          state,
-          getScrollElement: () => element,
+        offsetOwner(state, element, {
           endAnchor,
-          hasPrepend: () => false,
-          readerMoved: () => {},
-          releaseAnchor: () => {},
-          motionSettled: () => {},
           canFollowEnd: () => canAutoFollowChat(policy),
-          isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
-          cancelScroll: vi.fn(),
           onLayoutCorrection: (before, after) => endAnchor.recordLayoutCorrection(before, after),
-          invalidate: vi.fn(),
-          onOffset: vi.fn(),
           onReaderScroll: (towardEnd) => handleChatScrollTakeover(policy, towardEnd),
-          onComposerLayout: vi.fn(),
-        },
+        }),
         instance,
         callback,
       ),
@@ -720,27 +649,7 @@ it.each([
       scrollTranscriptOffset(state, host, 0, offset, options, instance),
     observeElementRect: (_, callback) => callback({ width: 800, height: 100 }),
     observeElementOffset: (instance, callback) =>
-      observeTranscriptOffset(
-        {
-          state,
-          getScrollElement: () => element,
-          endAnchor: new TranscriptEndAnchor(() => {}),
-          hasPrepend: () => false,
-          readerMoved: () => {},
-          releaseAnchor: () => {},
-          motionSettled: () => {},
-          canFollowEnd: () => false,
-          isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
-          cancelScroll: vi.fn(),
-          onLayoutCorrection: vi.fn(),
-          invalidate: vi.fn(),
-          onOffset: vi.fn(),
-          onReaderScroll: vi.fn(),
-          onComposerLayout: vi.fn(),
-        },
-        instance,
-        callback,
-      ),
+      observeTranscriptOffset(offsetOwner(state, element), instance, callback),
     measureElement: (row, entry) => presentation.measureElement(row, entry),
   });
   const presentation = createTranscriptPresentation(

@@ -54,6 +54,24 @@ final class ChatHistoryPageCacheTests: ClientDatabaseTestSuite, @unchecked Senda
         #expect(await store.loadHistoryPage(sessionKey: "chat-49", agentID: nil, cursor: "page-2") == nil)
     }
 
+    @Test func `a page beyond the session budget skips writing and can replace a nearer cursor`() async throws {
+        let messages = (0..<200).map { cacheMessage(role: "assistant", text: "line", timestamp: Double($0)) }
+        for depth in 0..<3 {
+            await store.storeHistoryPage(
+                messages, sessionKey: "chat", agentID: nil, cursor: "page-\(depth)", depth: depth)
+        }
+        let queue = try #require(databases.historyPageQueue)
+        let before = try await queue.read { $0.totalChangesCount }
+        await store.storeHistoryPage(messages, sessionKey: "chat", agentID: nil, cursor: "page-3", depth: 3)
+        let after = try await queue.read { $0.totalChangesCount }
+        #expect(before == after)
+
+        await store.storeHistoryPage(messages, sessionKey: "chat", agentID: nil, cursor: "page-1", depth: 3)
+        #expect(await store.loadHistoryPage(sessionKey: "chat", agentID: nil, cursor: "page-1")?.count == 200)
+        await store.storeHistoryPage(messages, sessionKey: "chat", agentID: nil, cursor: "new", depth: 1)
+        #expect(await store.loadHistoryPage(sessionKey: "chat", agentID: nil, cursor: "page-1") == nil)
+    }
+
     @Test func `deep reads keep the first cached pages reachable`() async {
         let messages = (0..<200).map { cacheMessage(role: "user", text: "message", timestamp: Double($0)) }
         for depth in 0..<4 {

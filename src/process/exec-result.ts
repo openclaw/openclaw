@@ -15,14 +15,12 @@ function isCanonicalCommandProcessCleanupError(candidate: unknown): boolean {
   }
 }
 
-/** An admitted command may still write; callers must retain its artifacts for recovery. */
 export class CommandProcessCleanupError extends Error {
   readonly code = "ERR_COMMAND_PROCESS_CLEANUP_UNCERTAIN";
   readonly cleanup = "uncertain";
 
   constructor(options?: ErrorOptions) {
     let message = commandCleanupMessage;
-    // Preserve the first canonical remedy without exposing unrelated cause text.
     for (const candidate of collectNestedErrorCandidates(options?.cause)) {
       if (!isCanonicalCommandProcessCleanupError(candidate)) {
         continue;
@@ -33,9 +31,7 @@ export class CommandProcessCleanupError extends Error {
           message = detail;
           break;
         }
-      } catch {
-        // Opaque causes must not prevent cleanup classification.
-      }
+      } catch {}
     }
     super(message, options);
     this.name = "CommandProcessCleanupError";
@@ -43,12 +39,10 @@ export class CommandProcessCleanupError extends Error {
   }
 }
 
-/** Preserve canonical cleanup classification across cause chains and module copies. */
 export function hasCommandProcessCleanupError(error: unknown): boolean {
   return collectNestedErrorCandidates(error).some(isCanonicalCommandProcessCleanupError);
 }
 
-/** Best-effort command reads must still propagate uncertain cleanup. */
 export function ignoreNonCleanupCommandError(error: unknown): null {
   if (hasCommandProcessCleanupError(error)) {
     throw error;
@@ -67,9 +61,7 @@ export type SpawnResult = {
   code: number | null;
   signal: NodeJS.Signals | null;
   killed: boolean;
-  /** The runner accepted cancellation and requested termination, independent of the OS signal. */
   killIssuedByAbort?: boolean;
-  /** Completion of this invocation's cleanup; never an escaped-descendant inventory. */
   cleanup?: "normal" | "cooperative" | "forced" | "uncertain";
   termination: "exit" | "timeout" | "no-output-timeout" | "signal";
   noOutputTimedOut?: boolean;
@@ -80,7 +72,6 @@ export type SpawnResult = {
 type CommandProcessCleanup = Promise<NonNullable<SpawnResult["cleanup"]>>;
 const commandProcessCleanup = Symbol.for("openclaw.command-process-cleanup");
 
-/** Carry the existing cleanup owner without putting a Promise in public result payloads. */
 export function recordCommandProcessCleanup<Result extends object>(
   result: Result,
   cleanup: CommandProcessCleanup | undefined,
@@ -100,12 +91,10 @@ export type CommandProcessOutcome = Pick<
   SpawnResult,
   "pid" | "code" | "cleanup" | "termination" | "killIssuedByAbort" | "outputLimitExceeded"
 > & {
-  /** False only while a managed beforeInput callback has withheld every input byte. */
   inputReleased?: boolean;
 };
 const commandFailureOutcome = Symbol.for("openclaw.command-process-outcome");
 
-/** Lifecycle facts stay private; callers retain the original error and its diagnostics. */
 export function recordCommandProcessFailure(error: unknown, outcome: CommandProcessOutcome): Error {
   const failure = toErrorObject(error, "Command failed");
   const target = Object.isExtensible(failure)
@@ -120,7 +109,6 @@ export function recordCommandProcessFailure(error: unknown, outcome: CommandProc
 export function readCommandProcessFailure(error: unknown): CommandProcessOutcome | undefined {
   for (const cause of collectNestedErrorCandidates(error)) {
     try {
-      // Only recordCommandProcessFailure publishes this process-local lifecycle fact.
       const descriptor: TypedPropertyDescriptor<CommandProcessOutcome> | undefined = isRecord(cause)
         ? Object.getOwnPropertyDescriptor(cause, commandFailureOutcome)
         : undefined;

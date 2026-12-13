@@ -50,6 +50,7 @@ export type McpAppFormOrigin = {
   sessionKey: string;
   requesterId?: string;
   assertCurrent: () => void;
+  appToolPolicyNames?: ReadonlyMap<string, string>;
   prepareToolCall?: McpAppPrepareToolCall;
 };
 export type McpAppHostFile = {
@@ -77,6 +78,7 @@ export type McpAppViewLease = {
   allowedAppToolNames?: ReadonlySet<string>;
   /** Requester-scoped, exact server/tool approvals live only as long as this view. */
   toolApprovalGrants?: Map<string | undefined, Set<string>>;
+  appToolPolicyNames?: ReadonlyMap<string, string>;
   prepareToolCall?: McpAppPrepareToolCall;
   uploadResources?: McpFormResourceUpload;
   authorizeAppInteraction?: () => boolean | Promise<boolean>;
@@ -279,6 +281,7 @@ export async function fetchMcpAppView(params: {
   toolInput: unknown;
   toolResult: CallToolResult;
   allowedAppToolNames?: ReadonlySet<string>;
+  appToolPolicyNames?: ReadonlyMap<string, string>;
   prepareToolCall?: McpAppPrepareToolCall;
   uploadResources?: McpFormResourceUpload;
   authorizeAppInteraction?: () => boolean | Promise<boolean>;
@@ -374,6 +377,7 @@ export async function fetchMcpAppView(params: {
       ...(params.allowedAppToolNames
         ? { allowedAppToolNames: new Set(params.allowedAppToolNames) }
         : {}),
+      ...(params.appToolPolicyNames ? { appToolPolicyNames: params.appToolPolicyNames } : {}),
       ...(params.prepareToolCall ? { prepareToolCall: params.prepareToolCall } : {}),
       ...(params.uploadResources ? { uploadResources: params.uploadResources } : {}),
       ...(params.authorizeAppInteraction
