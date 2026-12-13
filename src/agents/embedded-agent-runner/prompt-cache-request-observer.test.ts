@@ -285,7 +285,7 @@ describe("prompt cache request observer", () => {
   it.each([false, true])(
     "derives the same session total across Anthropic counter partitions (inclusive: %s)",
     (inclusive) => {
-      const model = { compat: { inputTokensIncludeCacheRead: inclusive } };
+      const anthropicModel = { compat: { inputTokensIncludeCacheRead: inclusive } };
       const iteration = {
         input_tokens: inclusive ? 6050 : 50,
         cache_read_input_tokens: 6000,
@@ -300,18 +300,18 @@ describe("prompt cache request observer", () => {
         const prompt = applyAnthropicMessageStartUsage(
           usage,
           { output_tokens: 0, ...start },
-          model,
+          anthropicModel,
         );
         applyAnthropicMessageDeltaUsage(
           usage,
           { ...delta, iterations: [iteration] },
           prompt,
-          model,
+          anthropicModel,
         );
         const total = () => deriveSessionTotalTokens({ lastCallUsage: normalizeUsage(usage) });
         expect(total(), `partition ${mask}`).toBe(6058);
         for (const output of [20, 20, 25]) {
-          applyAnthropicMessageDeltaUsage(usage, { output_tokens: output }, prompt, model);
+          applyAnthropicMessageDeltaUsage(usage, { output_tokens: output }, prompt, anthropicModel);
           expect(total(), `partition ${mask}`).toBe(6050 + output);
         }
       }
