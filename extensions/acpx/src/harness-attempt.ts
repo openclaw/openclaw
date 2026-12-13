@@ -229,13 +229,13 @@ function boundReplayContext(
     latest && Buffer.byteLength(latest.summary) > floor
       ? clipSummary(latest, floor)
       : replay.summary;
+  const halfFits = (text: string) =>
+    Buffer.byteLength(text) <= maxBytes / 2 && estimateTextTokens(text) <= maxTokens / 2;
   const newestWhole =
     newest !== undefined &&
     fits(join(HISTORY_OMITTED, newest.text)) &&
-    (Buffer.byteLength(newest.text) <= floor ||
+    ((Buffer.byteLength(newest.text) <= floor && halfFits(join(HISTORY_OMITTED, newest.text))) ||
       fits(join(summaryFloor, HISTORY_OMITTED, newest.text)));
-  const halfFits = (text: string) =>
-    Buffer.byteLength(text) <= maxBytes / 2 && estimateTextTokens(text) <= maxTokens / 2;
   const reserved = newestWhole
     ? newest.text
     : clipTurn(newest, HISTORY_OMITTED, "", floor, halfFits);
