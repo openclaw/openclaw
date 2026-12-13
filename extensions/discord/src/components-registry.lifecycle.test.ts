@@ -29,7 +29,10 @@ import { setDiscordRuntime } from "./runtime.js";
 
 afterEach(clearDiscordComponentEntriesForTest);
 
-const button = (id: string): DiscordComponentEntry => ({ id, kind: "button", label: id });
+const button = (
+  id: string,
+  options: Partial<DiscordComponentEntry> = {},
+): DiscordComponentEntry => ({ id, kind: "button", label: id, ...options });
 const modal = (id: string): DiscordModalEntry => ({ id, title: id, fields: [] });
 const register = (id: string) =>
   registerDiscordComponentEntries({ entries: [button(id)], modals: [modal(id)] });
@@ -240,11 +243,12 @@ it.each([false, true])(
     const a = f.instance();
     const entries = [
       button("single"),
-      ...["confirm", "cancel"].map((id) => ({
-        ...button(id),
-        consumptionGroupId: "choice",
-        consumptionGroupEntryIds: ["confirm", "cancel"],
-      })),
+      ...["confirm", "cancel"].map((id) =>
+        button(id, {
+          consumptionGroupId: "choice",
+          consumptionGroupEntryIds: ["confirm", "cancel"],
+        }),
+      ),
     ];
     await a.run(() => registerDiscordComponentEntries({ entries, modals: [] }));
     if (!inMemory) {
@@ -297,11 +301,12 @@ it("keeps confirmed memory-only registrations usable after a durable write fails
   const ids = ["memory-only", "memory-sibling"];
   await a.run(() =>
     registerDiscordComponentEntries({
-      entries: ids.map((id) => ({
-        ...button(id),
-        consumptionGroupId: "memory-choice",
-        consumptionGroupEntryIds: ids,
-      })),
+      entries: ids.map((id) =>
+        button(id, {
+          consumptionGroupId: "memory-choice",
+          consumptionGroupEntryIds: ids,
+        }),
+      ),
       modals: [modal("memory-only")],
     }),
   );
