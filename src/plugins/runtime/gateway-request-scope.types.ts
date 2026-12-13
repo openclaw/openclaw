@@ -19,6 +19,12 @@ export type GatewayRequestAuthorityV1 = Readonly<{
 }>;
 
 export type PluginRuntimeGatewayRequestScope = {
+  sessionActionModelTarget?: {
+    pluginId: string;
+    agentId: string;
+    sessionKey: string;
+    assertCurrent: () => void;
+  };
   sessionSendCompletionOwner?: {
     pluginId: string;
     requesterSessionKey: unknown;
