@@ -4,6 +4,12 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { hasNodeStartupHooks, parseNodeOptionsEnvVar } from "../../node-runtime-env.mjs";
 import {
+  resolveConfigPathCandidate,
+  resolveLegacyStateDirs,
+  resolveNewStateDir,
+  resolveStateDir,
+} from "../config/paths.js";
+import {
   getCommandPositionalsWithRootOptions,
   getRootOptionAwareCommandPath,
 } from "../infra/cli-root-options.js";
@@ -16,6 +22,7 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { normalizeExecutableToken } from "../infra/exec-wrapper-tokens.js";
 import { classifyOpenClawArgv, readProcessPackageIdentity } from "../infra/gateway-process-argv.js";
 import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
+import { resolveRequiredHomeDir, withUserPathBaseDirectory } from "../infra/home-dir.js";
 import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
@@ -33,6 +40,7 @@ import { resolveGeneratedEnvWrapperLayout } from "./launchd-plist.js";
 import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { resolveServiceCommandProfile, type ServiceCommandProfile } from "./service-env-merge.js";
 import type { GatewayServiceEnv } from "./service-types.js";
+import { expandSystemdSpecifier } from "./systemd-environment-files.js";
 import {
   parseSystemdExecStart,
   parseSystemdInlineEnvironment,
@@ -52,7 +60,11 @@ function hasUnresolvedProfileCarrier(args: string[]): boolean {
     executable === "sudo" ||
     executable === "doas" ||
     args.some(
-      (arg) => isEnvAssignmentToken(arg) && /^(?:OPENCLAW_PROFILE|NODE_OPTIONS)=/.test(arg),
+      (arg) =>
+        isEnvAssignmentToken(arg) &&
+        /^(?:HOME|USERPROFILE|(?:OPENCLAW|CLAWDBOT)_(?:HOME|PROFILE|STATE_DIR|CONFIG_PATH)|NODE_OPTIONS)=/.test(
+          arg,
+        ),
     ) ||
     (executable === "env" && (!environment || environment.usesModifiers))
   );
@@ -136,6 +148,7 @@ export function hasGatewaySubcommandArg(programArguments: string[]): boolean {
 function readSystemdExecutionDefinition(contents: string) {
   const commands: string[][] = [];
   let hasEnvironmentFiles = false;
+  let workingDirectory = "";
   let section = "";
   for (const line of splitSystemdLogicalLines(contents)) {
     const trimmed = line.trim();
@@ -152,7 +165,9 @@ function readSystemdExecutionDefinition(contents: string) {
     }
     const directive = trimmed.slice(0, assignment).trim();
     const value = trimmed.slice(assignment + 1).trim();
-    if (directive === "EnvironmentFile") {
+    if (directive === "WorkingDirectory") {
+      workingDirectory = value.replace(/^-/, "");
+    } else if (directive === "EnvironmentFile") {
       hasEnvironmentFiles = Boolean(value);
     } else if (directive === "ExecStart") {
       if (!value) {
@@ -162,7 +177,7 @@ function readSystemdExecutionDefinition(contents: string) {
       }
     }
   }
-  return { commands, hasEnvironmentFiles };
+  return { commands, hasEnvironmentFiles, workingDirectory };
 }
 
 export function detectMarkerLineWithGateway(contents: string): Marker | null {
@@ -202,13 +217,15 @@ export function hasGatewayServiceMarker(value: unknown): boolean {
   );
 }
 
-export async function detectDefaultSystemdGatewayServiceMarker(
+export async function detectSelectedSystemdGatewayServiceMarker(
   contents: string,
   inheritedEnvironment: GatewayServiceEnv,
+  selectedEnvironment: GatewayServiceEnv,
   options: { allowEnvironmentFiles?: boolean } = {},
 ): Promise<Marker | null> {
   const environment = { ...inheritedEnvironment, ...parseSystemdInlineEnvironment(contents) };
-  const { commands, hasEnvironmentFiles } = readSystemdExecutionDefinition(contents);
+  const { commands, hasEnvironmentFiles, workingDirectory } =
+    readSystemdExecutionDefinition(contents);
   if (hasEnvironmentFiles && !options.allowEnvironmentFiles) {
     return null;
   }
@@ -220,12 +237,107 @@ export async function detectDefaultSystemdGatewayServiceMarker(
   if (!marker) {
     return null;
   }
-  return commands.every((programArguments) => {
-    const profile = resolveGatewayCommandProfile({ programArguments, environment });
-    return profile.kind === "resolved" && profile.profile === "default";
-  })
+  return (
+    await Promise.all(
+      commands.map((programArguments) =>
+        isSelectedLegacyGatewayInstance(
+          {
+            programArguments,
+            environment,
+            workingDirectory: expandSystemdSpecifier(workingDirectory, inheritedEnvironment),
+          },
+          selectedEnvironment,
+        ),
+      ),
+    )
+  ).every(Boolean)
     ? marker
     : null;
+}
+
+function legacyGatewayIdentityEnvironment(environment: GatewayServiceEnv): GatewayServiceEnv {
+  return {
+    ...environment,
+    OPENCLAW_PROFILE: environment.OPENCLAW_PROFILE?.trim() || environment.CLAWDBOT_PROFILE,
+    OPENCLAW_STATE_DIR: environment.OPENCLAW_STATE_DIR?.trim() || environment.CLAWDBOT_STATE_DIR,
+    OPENCLAW_CONFIG_PATH:
+      environment.OPENCLAW_CONFIG_PATH?.trim() || environment.CLAWDBOT_CONFIG_PATH,
+  };
+}
+
+async function canonicalIdentityPath(value: string): Promise<string> {
+  try {
+    return await fs.realpath(value);
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT")) {
+      throw error;
+    }
+    return path.resolve(value);
+  }
+}
+
+export async function isSelectedLegacyGatewayInstance(
+  command: {
+    programArguments: string[];
+    environment?: GatewayServiceEnv;
+    workingDirectory?: string;
+  },
+  selectedEnvironment: GatewayServiceEnv,
+): Promise<boolean> {
+  const environment = legacyGatewayIdentityEnvironment(command.environment ?? {});
+  const profile = resolveGatewayCommandProfile({ ...command, environment });
+  if (profile.kind !== "resolved" || profile.profile !== "default") {
+    return false;
+  }
+  const selectedHome = resolveRequiredHomeDir(selectedEnvironment);
+  const home = () => selectedHome;
+  const cwd = command.workingDirectory || selectedEnvironment.HOME || selectedHome;
+  if (!path.isAbsolute(cwd) || cwd.includes("%")) {
+    return false;
+  }
+  for (const key of ["HOME", "USERPROFILE", "OPENCLAW_HOME"]) {
+    const value = environment[key]?.trim();
+    if (value && !path.isAbsolute(value)) {
+      return false;
+    }
+  }
+  const selectedState = resolveStateDir(selectedEnvironment, home);
+  const selectedConfig = resolveConfigPathCandidate(selectedEnvironment, home);
+  const [actualHome, actualState, actualConfig, expectedHome, expectedState, expectedConfig] =
+    await Promise.all(
+      withUserPathBaseDirectory(cwd, () => [
+        resolveRequiredHomeDir(environment, home),
+        resolveStateDir(environment, home),
+        resolveConfigPathCandidate(environment, home),
+        selectedHome,
+        selectedState,
+        selectedConfig,
+      ]).map(canonicalIdentityPath),
+    );
+  if (actualHome !== expectedHome) {
+    return false;
+  }
+  if (actualState === expectedState && actualConfig === expectedConfig) {
+    return true;
+  }
+  const defaultState = resolveNewStateDir(home);
+  if (
+    expectedState !== (await canonicalIdentityPath(defaultState)) ||
+    expectedConfig !== (await canonicalIdentityPath(path.join(defaultState, "openclaw.json")))
+  ) {
+    return false;
+  }
+  for (const stateDir of [defaultState, ...resolveLegacyStateDirs(home)]) {
+    if (actualState !== (await canonicalIdentityPath(stateDir))) {
+      continue;
+    }
+    for (const name of ["openclaw.json", "clawdbot.json"]) {
+      if (actualConfig === (await canonicalIdentityPath(path.join(stateDir, name)))) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function resolveGatewayCommandProfile(command: {
@@ -234,7 +346,14 @@ export function resolveGatewayCommandProfile(command: {
 }): ServiceCommandProfile {
   const programArguments = resolveGatewayCommandArgv(command.programArguments, true);
   return programArguments
-    ? resolveServiceCommandProfile({ ...command, programArguments }, "linux")
+    ? resolveServiceCommandProfile(
+        {
+          ...command,
+          programArguments,
+          environment: legacyGatewayIdentityEnvironment(command.environment ?? {}),
+        },
+        "linux",
+      )
     : { kind: "unavailable" };
 }
 

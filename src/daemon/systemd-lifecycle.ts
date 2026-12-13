@@ -1,15 +1,20 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { ignoreMissingPath } from "../infra/errno.js";
-import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
+import {
+  readGatewayLockProcessCmdline,
+  readGatewayLockProcessStartTime,
+} from "../infra/gateway-lock-process.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "./constants.js";
 import {
   detectGatewayCommandMarker,
-  detectDefaultSystemdGatewayServiceMarker,
-  resolveGatewayCommandProfile,
+  detectSelectedSystemdGatewayServiceMarker,
+  isSelectedLegacyGatewayInstance,
 } from "./inspect-markers.js";
 import { formatLine } from "./output.js";
+import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
 import { parseKeyValueOutput } from "./runtime-parse.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
 import { hasGatewayServiceLauncherOverride } from "./service-types.js";
@@ -198,7 +203,9 @@ function projectLegacySystemdIdentityEnvironment(assignments: string[]): Gateway
     const key = assignment.slice(0, separator);
     if (
       separator > 0 &&
-      /^(?:HOME|OPENCLAW_(?:HOME|STATE_DIR|CONFIG_PATH|PROFILE)|NODE_OPTIONS)$/.test(key)
+      /^(?:HOME|USERPROFILE|OPENCLAW_HOME|(?:OPENCLAW|CLAWDBOT)_(?:STATE_DIR|CONFIG_PATH|PROFILE)|NODE_OPTIONS)$/.test(
+        key,
+      )
     ) {
       environment[key] = assignment.slice(separator + 1);
     }
@@ -301,6 +308,7 @@ async function assertLegacySystemdRuntimeQuiescent(
 async function assertLegacySystemdProcessOwnership(
   env: GatewayServiceEnv,
   unitName: string,
+  command: GatewayServiceCommandConfig,
 ): Promise<void> {
   const state = await readLegacySystemdUnitState(env, unitName);
   if (isLegacySystemdRuntimeQuiescent(state)) {
@@ -322,12 +330,37 @@ async function assertLegacySystemdProcessOwnership(
     throw legacySystemdOwnershipError(unitName);
   }
   const environment = projectLegacySystemdIdentityEnvironment(rawEnvironment.split("\0"));
-  const profile = resolveGatewayCommandProfile({ programArguments, environment });
+  let inspectedArguments = programArguments;
+  if (
+    programArguments.length === 1 &&
+    /^(?:openclaw|clawdbot)(?:-gateway)?$/.test(programArguments[0]!)
+  ) {
+    const executable = command.programArguments[0] ?? "";
+    const startedAt = readGatewayLockProcessStartTime(pid, "linux", 5000);
+    const processStat = await fs.stat(`/proc/${pid}`).catch(() => null);
+    const actualExecutable = await fs.realpath(`/proc/${pid}/exe`).catch(() => null);
+    const expectedExecutable = path.isAbsolute(executable)
+      ? await fs.realpath(executable).catch(() => null)
+      : null;
+    if (
+      !(isNodeRuntime(executable) || isBunRuntime(executable)) ||
+      startedAt === null ||
+      processStat?.uid !== process.getuid?.() ||
+      !actualExecutable ||
+      actualExecutable !== expectedExecutable ||
+      startedAt !== readGatewayLockProcessStartTime(pid, "linux", 5000)
+    ) {
+      throw legacySystemdOwnershipError(unitName);
+    }
+    inspectedArguments = command.programArguments;
+  }
   const after = await readLegacySystemdUnitState(env, unitName);
   if (
-    profile.kind !== "resolved" ||
-    profile.profile !== "default" ||
-    !(await detectGatewayCommandMarker(programArguments, environment, {
+    !(await isSelectedLegacyGatewayInstance(
+      { ...command, programArguments: inspectedArguments, environment },
+      env,
+    )) ||
+    !(await detectGatewayCommandMarker(inspectedArguments, environment, {
       allowMissingEntrypoint: false,
     })) ||
     after.mainpid !== state.mainpid ||
@@ -366,9 +399,8 @@ export async function uninstallLegacySystemdUnits({
     throw legacySystemdOwnershipError(`${existing.name}.service`);
   }
   const inheritedEnvironment = {
-    ...env,
-    OPENCLAW_PROFILE: undefined,
-    NODE_OPTIONS: undefined,
+    HOME: env.HOME,
+    USERPROFILE: env.USERPROFILE,
     ...(existing ? await readLegacySystemdManagerEnvironment(env, `${existing.name}.service`) : {}),
   };
   const removedUnits: LegacySystemdUnit[] = [];
@@ -378,9 +410,14 @@ export async function uninstallLegacySystemdUnits({
     const owned =
       unit.definition !== undefined &&
       Boolean(
-        await detectDefaultSystemdGatewayServiceMarker(unit.definition, inheritedEnvironment, {
-          allowEnvironmentFiles: !unit.backupOnly,
-        }),
+        await detectSelectedSystemdGatewayServiceMarker(
+          unit.definition,
+          inheritedEnvironment,
+          env,
+          {
+            allowEnvironmentFiles: !unit.backupOnly,
+          },
+        ),
       );
     if (!owned) {
       await assertLegacySystemdRuntimeQuiescent(env, unitName);
@@ -414,14 +451,13 @@ export async function uninstallLegacySystemdUnits({
       command &&
       Boolean(await detectGatewayCommandMarker(command.programArguments, effectiveEnvironment));
 
-    const profile = command
-      ? resolveGatewayCommandProfile({ ...command, environment: effectiveEnvironment })
-      : undefined;
     if (
       !command ||
       !effectiveOwned ||
-      profile?.kind !== "resolved" ||
-      profile.profile !== "default" ||
+      !(await isSelectedLegacyGatewayInstance(
+        { ...command, environment: effectiveEnvironment },
+        env,
+      )) ||
       command.sourcePath !== unit.unitPath ||
       command.reloadPending ||
       hasGatewayServiceLauncherOverride(command)
@@ -432,9 +468,9 @@ export async function uninstallLegacySystemdUnits({
     const backup = await fs.readFile(backupPath, "utf8").catch(ignoreMissingPath);
     const ownedBackup =
       backup !== undefined &&
-      (await detectDefaultSystemdGatewayServiceMarker(backup, inheritedEnvironment));
+      (await detectSelectedSystemdGatewayServiceMarker(backup, inheritedEnvironment, env));
     await assertLegacySystemdDisableScope(unit, command);
-    await assertLegacySystemdProcessOwnership(env, unitName);
+    await assertLegacySystemdProcessOwnership(env, unitName, command);
     await disableAndStopSystemdUserUnitForRemoval(env, unitName);
     await assertLegacySystemdRuntimeQuiescent(env, unitName);
 
