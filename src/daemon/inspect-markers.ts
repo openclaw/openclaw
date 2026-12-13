@@ -24,7 +24,11 @@ import {
 } from "./constants.js";
 import { resolveGeneratedEnvWrapperLayout } from "./launchd-plist.js";
 import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
-import { parseSystemdExecStart, splitSystemdLogicalLines } from "./systemd-unit.js";
+import {
+  parseSystemdExecStart,
+  parseSystemdInlineEnvironment,
+  splitSystemdLogicalLines,
+} from "./systemd-unit.js";
 
 export const EXTRA_MARKERS = ["openclaw", "clawdbot"] as const;
 
@@ -108,6 +112,12 @@ export function hasGatewayServiceMarker(value: unknown): boolean {
     environment?.OPENCLAW_SERVICE_MARKER === GATEWAY_SERVICE_MARKER &&
     environment.OPENCLAW_SERVICE_KIND === GATEWAY_SERVICE_KIND
   );
+}
+
+export function detectSystemdGatewayServiceMarker(contents: string): Marker | null {
+  return hasGatewayServiceMarker(parseSystemdInlineEnvironment(contents))
+    ? "openclaw"
+    : detectMarkerLineWithGateway(contents);
 }
 
 export function detectSystemdGatewayExecutionMarker(

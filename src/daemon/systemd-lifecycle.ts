@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "./constants.js";
+import { detectSystemdGatewayServiceMarker } from "./inspect-markers.js";
 import { formatLine } from "./output.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
 import type {
@@ -149,24 +150,20 @@ export async function restartSystemdService(
 type LegacySystemdUnit = {
   name: string;
   unitPath: string;
+  backupOnly: boolean;
 };
 
 async function findLegacySystemdUnits(env: GatewayServiceEnv): Promise<LegacySystemdUnit[]> {
   const results: LegacySystemdUnit[] = [];
-  const systemctlAvailable = await isSystemctlAvailable(env);
   for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
     const unitPath = resolveSystemdUnitPathForName(env, name);
-    const exists = Boolean(await fs.access(unitPath).then(() => true, ignoreMissingPath));
-    const backupExists = Boolean(
-      await fs.access(`${unitPath}.bak`).then(() => true, ignoreMissingPath),
-    );
-    let enabled = false;
-    if (systemctlAvailable) {
-      const res = await execSystemctlUser(env, ["is-enabled", `${name}.service`]);
-      enabled = res.code === 0;
-    }
-    if (exists || backupExists || enabled) {
-      results.push({ name, unitPath });
+    const contents = await fs.readFile(unitPath, "utf8").catch(ignoreMissingPath);
+    const backupOnly = contents === undefined;
+    const definition = backupOnly
+      ? await fs.readFile(`${unitPath}.bak`, "utf8").catch(ignoreMissingPath)
+      : contents;
+    if (definition !== undefined && detectSystemdGatewayServiceMarker(definition)) {
+      results.push({ name, unitPath, backupOnly });
     }
   }
   return results;
@@ -184,6 +181,21 @@ export async function uninstallLegacySystemdUnits({
   const systemctlAvailable = await isSystemctlAvailable(env);
   let removedAny = false;
   for (const unit of units) {
+    if (unit.backupOnly) {
+      if (systemctlAvailable) {
+        const loaded = await execSystemctlUser(
+          env,
+          ["show", "--property=LoadState", "--value", `${unit.name}.service`],
+          5000,
+        );
+        if (loaded.code !== 0 || loaded.stdout.trim() !== "not-found") {
+          continue;
+        }
+      }
+      await fs.unlink(`${unit.unitPath}.bak`).catch(ignoreMissingPath);
+      stdout.write(`${formatLine("Removed legacy systemd service backup", `${unit.unitPath}.bak`)}\n`);
+      continue;
+    }
     if (systemctlAvailable) {
       await disableSystemdUserUnitForRemoval(env, `${unit.name}.service`);
     } else {
@@ -206,7 +218,7 @@ export async function uninstallLegacySystemdUnits({
     await reloadSystemdUserManager(env);
   }
 
-  return units;
+  return units.filter((unit) => !unit.backupOnly);
 }
 
 type UninstallUserSystemdGatewayUnitResult = {

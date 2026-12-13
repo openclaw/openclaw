@@ -237,7 +237,7 @@ esac`,
   ])("$unitName cleanup", ({ unitName, uninstall }) => {
     it.each(["failure", "success", "missing"])("cleanup %s", async (mode) => {
       const disableFails = mode === "failure";
-      const definition = "[Unit]\nDescription=Gateway cleanup fixture\n";
+      const definition = "[Service]\nExecStart=/usr/bin/clawdbot gateway\n";
       const unitPath = await writeUnit(unitName, definition);
       const backup = "[Unit]\nDescription=Previous Gateway\n";
       await fs.writeFile(`${unitPath}.bak`, backup);
