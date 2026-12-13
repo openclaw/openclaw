@@ -108,10 +108,9 @@ struct ChatInputHistory: Equatable, Sendable {
         return draft
     }
 
-    mutating func draftChanged(to draft: String) {
-        guard let cursor, self.entries.indices.contains(cursor),
-              !self.entries[cursor].utf8.elementsEqual(draft.utf8) else { return }
-        self.resetNavigation()
+    mutating func draftChanged() {
+        // A real edit owns the composer even if it matches a history entry.
+        if self.isRecalling { self.resetNavigation() }
     }
 
     func draftForSessionSwitch(currentDraft: String) -> String {
@@ -306,7 +305,7 @@ extension OpenClawChatViewModel {
         let key = self.visibleComposerKey
         self.composerRevisionsBySession[key, default: 0] &+= 1
         self.clearComposerNotice()
-        self.inputHistoriesBySession[key, default: ChatInputHistory()].draftChanged(to: self.input)
+        self.inputHistoriesBySession[key, default: ChatInputHistory()].draftChanged()
         self.scheduleComposerDraftSave()
     }
 

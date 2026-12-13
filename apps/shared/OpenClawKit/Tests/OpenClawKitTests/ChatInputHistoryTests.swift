@@ -233,7 +233,7 @@ struct ChatInputHistoryTests {
         history.record("sent")
         #expect(history.previous(draft: "draft") == "sent")
 
-        history.draftChanged(to: "edited recalled value")
+        history.draftChanged()
 
         #expect(!history.isRecalling)
         #expect(history.stashedDraft == nil)
