@@ -8,6 +8,7 @@ import {
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
 import { clearCronJobActive, markCronJobActive } from "../cron/active-jobs.js";
+import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import {
   cronTestDeps,
   cronTestInput,
@@ -140,11 +141,11 @@ it("retains the notice until adoption, not preparation, and never replays it aft
   }
 });
 
-it.each(["pending", "first main", "handed off", "batch refused"] as const)(
+it.each(["pending", "first main", "overlap", "handed off", "batch refused"] as const)(
   "retries a queued one-shot webhook after interruption only before handoff (%s)",
   async (handoff) => {
     const due = Date.now();
-    const freshMain = handoff === "first main";
+    const freshMain = handoff === "first main" || handoff === "overlap";
     const job = cronTestJob({
       ...receiver,
       sessionTarget: freshMain ? "main" : receiver.sessionTarget,
@@ -154,10 +155,17 @@ it.each(["pending", "first main", "handed off", "batch refused"] as const)(
     });
     const texts = ["Import finished", "Report ready"];
     const adapter = gateway();
-    for (const text of texts) {
+    const captureMain = () => captureSessionEventTargetForHost("main", "agent:main:main");
+    const waiting = handoff === "overlap" ? await captureMain() : undefined;
+    for (const [index, text] of texts.entries()) {
       if (freshMain) {
-        const target = await captureSessionEventTargetForHost("main", "agent:main:main");
-        await adapter.deferSessionEvent(text, job, target, () => {}, due, undefined, true);
+        const target = index === 1 && waiting ? waiting : await captureMain();
+        const hook = waiting && {
+          revision: resolveCronJobConfigRevision(job),
+          assertCurrent: () => {},
+          onOutcome: () => {},
+        };
+        await adapter.deferSessionEvent(text, job, target, () => {}, due, hook, true);
       } else {
         await adapter.deferSessionEvent(text, job, undefined, () => {}, due);
       }

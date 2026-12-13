@@ -371,6 +371,7 @@ export function createGatewayCronTargetResolver(
       if (storePath !== target.storePath) {
         throw new Error("The conversation location changed. Submit the event again.");
       }
+      const agentHook = capturedHook && !target.capturedEmptyDefaultMain && incoming.coalescing;
       let reserved: Pick<SessionEventTarget, "sessionId" | "lifecycleRevision"> | undefined;
       try {
         const created = await createGatewaySession({
@@ -389,9 +390,27 @@ export function createGatewayCronTargetResolver(
           },
           beforeCreateCommit: async (entry, isNew) => {
             if (isNew) {
+              if (agentHook) {
+                incoming.id = `${incoming.id}:${entry.sessionId}`;
+              }
               await accept(entry);
               reserved = entry;
-            } else if (capturedHook) {
+              return;
+            }
+            if (!capturedHook) {
+              return;
+            }
+            const creator =
+              agentHook && saved.find(({ key: id }) => id.endsWith(`:${entry.sessionId}`));
+            if (
+              !creator ||
+              adopted.get(key)?.has(creator.key) ||
+              creator.value.custody?.kind !== "scheduled" ||
+              !creator.value.custody.pendingHandoff ||
+              creator.value.revision !== incoming.notice.revision ||
+              creator.value.notBeforeRunAtMs !== incoming.notice.notBeforeRunAtMs ||
+              creator.value.conversation !== conversationFor(job, target, entry)
+            ) {
               throw new Error(
                 "The main conversation opened while the webhook was waiting. Send the webhook again.",
               );
@@ -403,6 +422,9 @@ export function createGatewayCronTargetResolver(
         }
         target.sessionId = created.entry.sessionId;
         target.lifecycleRevision = created.entry.lifecycleRevision;
+        if (!reserved && capturedHook) {
+          return accept(created.entry);
+        }
       } catch (error) {
         if (!reserved) {
           throw error;
@@ -453,6 +475,13 @@ export function createGatewayCronTargetResolver(
       try {
         prepared.assertCurrent();
         incoming?.assertCurrent();
+        if (
+          target.sessionId &&
+          (target.sessionId !== generation.sessionId ||
+            target.lifecycleRevision !== generation.lifecycleRevision)
+        ) {
+          throw new Error("The reserved conversation changed. Submit the event again.");
+        }
         const conversation = conversationFor(job, target, generation);
         const queue = (id: string, notice: Notice) => {
           const receiver = incoming?.coalescing;
