@@ -40,8 +40,7 @@ const catalog = {
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
-      recallUnavailable:
-        "Couldn’t load the full prompt. Your draft is unchanged. Press the up arrow to try again.",
+      recallUnavailable: "Couldn’t load the full message. Your draft is unchanged.",
       preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",

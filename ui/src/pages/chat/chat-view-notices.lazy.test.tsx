@@ -56,8 +56,7 @@ it("keeps request guidance visible and loading diagnostics separate during recov
     .mockResolvedValueOnce("Recovered notice");
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", { clipboard: { writeText } });
-  const message =
-    "Couldn’t load the full prompt. Your draft is unchanged. Press the up arrow to try again.";
+  const message = "Couldn’t load the full message. Your draft is unchanged.";
   const view = mountNotices({
     error: `${message} password=synthetic-summary-secret\nHidden request detail`,
     errorDetail: "Request detail with password=synthetic-request-secret",
@@ -73,7 +72,7 @@ it("keeps request guidance visible and loading diagnostics separate during recov
 
   view.getByRole("button", { name: "Retry loading notice" }).click();
   await waitForSolid(() =>
-    expect(view.getByText("Check your connection, then reload.")).not.toBeNull(),
+    expect(view.getByText("Reload the chat when you’re back online.")).not.toBeNull(),
   );
   expect(view.getByRole("button", { name: "Reload" })).not.toBeNull();
   notifyBrowserAuthRestored();

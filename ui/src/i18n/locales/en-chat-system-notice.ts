@@ -16,7 +16,7 @@ const catalog = {
   chat: {
     recovery: {
       noticeLoadFailed: "Couldn’t load this notice.",
-      noticeReload: "Check your connection, then reload.",
+      noticeReload: "Reload the chat when you’re back online.",
       noticeRetry: "Retry loading notice",
       tryAt: "Try at {time}",
       tryingAt: "Trying again at {time}",
