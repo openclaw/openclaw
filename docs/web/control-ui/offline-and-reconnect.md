@@ -34,6 +34,12 @@ sockets keep their normal handshake. Announced startup, restart, suspension, and
 busy-Gateway waits keep their existing retry pacing; hidden tabs do not poll.
 Expected reachability failures do not trigger sign-in recovery notifications.
 
+On reconnect, a Gateway that supports early history requests can receive one
+subscription with a saved chat cursor alongside the connection request. It still
+checks access before reading history. The response timeout starts when the Gateway
+accepts the connection. Older Gateways and subscriptions without a cursor wait for
+the connection to finish as before.
+
 After connecting, requests refused because the Gateway is still starting stay
 pending. The shared client honors the server's retry delay and doubles the wait
 after repeated startup refusals, up to eight seconds (or a longer server hint).

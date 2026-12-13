@@ -522,6 +522,8 @@ or protocol-version change.
   still publish `scheduled` when they advance the schedule without a completion.
 - `cron.inventory.changed`: payload-free notice after a committed cron definition
   change, including add, update, retarget, remove, and enable/disable changes.
+  Creating, redirecting, or canceling a transfer offer also invalidates inventory
+  without changing the job's configuration revision or session bindings.
   It reaches every operator connection admitted to read cron, including readers
   who can no longer see a retargeted job. It contains no job ID, session, or job
   content; clients refresh only their own authorized inventory. Normal runtime

@@ -35,6 +35,21 @@ export async function prepareGatewayRunShutdown(
     warnings: string[];
   },
 ) {
+  const effects = captureGatewaySessionWorkAdmissionInterruption(params.resolveGatewayContext);
+  const inspectDetails = () => ({ effects: effects.describePending() });
+  const prepared = await measureGatewayCloseStep(
+    "restart.close.session-abort",
+    () => settleGatewayRunShutdown(params, effects),
+    undefined,
+    inspectDetails,
+  );
+  return { ...prepared, inspectDetails };
+}
+
+async function settleGatewayRunShutdown(
+  params: GatewayRunShutdownParams & { warnings: string[] },
+  effects: ReturnType<typeof captureGatewaySessionWorkAdmissionInterruption>,
+) {
   const sources = listRpcSourceEntries().filter(([, entry]) =>
     hasGatewayContextOwner(entry.input, params.resolveGatewayContext),
   );
@@ -48,7 +63,6 @@ export async function prepareGatewayRunShutdown(
       hasGatewayContextOwner(operation, params.resolveGatewayContext),
     ),
   };
-  const effects = captureGatewaySessionWorkAdmissionInterruption(params.resolveGatewayContext);
   const persistence = new AbortController();
   const notices: RestartResumeNotice[] = [];
   const budget = getProcessCleanupBudget();

@@ -7,6 +7,7 @@ import {
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
+  isBindableConversationAddress,
   normalizeStoredConversationRef,
   selectUniqueConversationRows,
   type MappedConversationRow,
@@ -125,7 +126,7 @@ export function selectConversationRowsFromDatabase(
       .orderBy("sn.updated_at", "desc"),
   ).rows;
   const mapConversationRow = (row: (typeof rows)[number]): MappedConversationRow | null => {
-    if (row.kind !== "direct" && row.kind !== "group" && row.kind !== "channel") {
+    if (!isBindableConversationAddress(row)) {
       return null;
     }
     const role =

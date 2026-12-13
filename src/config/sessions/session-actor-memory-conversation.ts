@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import {
   conversationIdentityFromSessionEntry,
+  isInheritedGroupAddress,
   type ConversationIdentity,
 } from "./conversation-identity.js";
 import {
@@ -61,6 +62,7 @@ export function syncSessionActorMemoryConversations(
     observedContext === undefined &&
     previousEntry?.sessionId === entry.sessionId &&
     previousEntry.lifecycleRevision === entry.lifecycleRevision &&
+    previousEntry.chatType === entry.chatType &&
     isDeepStrictEqual(
       conversationIdentityFromSessionEntry(entry),
       conversationIdentityFromSessionEntry(previousEntry),
@@ -78,8 +80,8 @@ export function syncSessionActorMemoryConversations(
     throw new Error("Invalid conversation route context");
   }
   let identity = conversationIdentityFromSessionEntry(entry, routeContext);
-  state.primaryConversationRef = undefined;
   if (!identity) {
+    state.primaryConversationRef = undefined;
     return;
   }
   const previousWindow =
@@ -115,7 +117,7 @@ export function syncSessionActorMemoryConversations(
   const now = entry.updatedAt;
   registerIdentities(shared, [identity], now);
   // Incognito dashboard keys are individual contexts, never the shared-main DM root.
-  const role = "primary";
+  const role = isInheritedGroupAddress(entry, identity) ? "related" : "primary";
   const previous = state.conversationLinks.get(identity.conversationRef);
   const inherited = previous ?? previousWindow?.conversationLinks.get(identity.conversationRef);
   const route =
@@ -125,10 +127,15 @@ export function syncSessionActorMemoryConversations(
           routeContextObserved: inherited.routeContextObserved,
         }
       : { routeContext: routeContext ?? undefined, routeContextObserved: true as const };
-  for (const [ref, link] of state.conversationLinks) {
-    if (ref !== identity.conversationRef && link.role === "primary") {
-      state.conversationLinks.set(ref, { ...link, role: "related", lastSeenAt: now });
+  if (role === "primary") {
+    for (const [ref, link] of state.conversationLinks) {
+      if (ref !== identity.conversationRef && link.role === "primary") {
+        state.conversationLinks.set(ref, { ...link, role: "related", lastSeenAt: now });
+      }
     }
+    state.primaryConversationRef = identity.conversationRef;
+  } else if (state.primaryConversationRef === identity.conversationRef) {
+    state.primaryConversationRef = undefined;
   }
   state.conversationLinks.set(identity.conversationRef, {
     role,
@@ -136,7 +143,6 @@ export function syncSessionActorMemoryConversations(
     lastSeenAt: now,
     ...route,
   });
-  state.primaryConversationRef = identity.conversationRef;
 }
 
 function addressRecord(value: SessionActorMemoryConversationAddress): ConversationRecord {

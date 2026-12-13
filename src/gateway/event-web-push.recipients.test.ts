@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BoundWebPushSubscription } from "../infra/push-web.js";
 import { createWebPushNotificationDestination } from "./event-web-push.js";
@@ -13,18 +14,35 @@ const mocks = vi.hoisted(() => ({
 
 // mock-isolation: Select synthetic paired subscriptions, allow the session, capture delivery.
 vi.mock("../infra/push-web.js", () => ({
-  withBoundWebPushSubscriptions: (async (_stateDir, prepare) =>
-    (
-      await prepare(mocks.subscriptions(), () => {})
-    )?.start()) satisfies typeof import("../infra/push-web.js").withBoundWebPushSubscriptions,
-  hasBoundWebPushSubscriptions: async () => true,
+  getWebPushEventBindings: (async (mayNotify) => {
+    const subscriptions: readonly BoundWebPushSubscription[] = await mocks.subscriptions();
+    if (!subscriptions.some(mayNotify)) {
+      return undefined;
+    }
+    return {
+      subscriptions,
+      withCurrent: async (prepare, start) => {
+        if (prepare) {
+          await prepare();
+        }
+        return start(subscriptions);
+      },
+    };
+  }) satisfies typeof import("../infra/push-web.js").getWebPushEventBindings,
   prepareWebPushNotificationSender: async () => mocks.send,
 }));
 vi.mock("../infra/device-pairing-worker.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/device-pairing-worker.js")>()),
-  withCurrentDevicePairingSnapshot: (async (_stateDir, prepare, preparePublication) => {
+  withCurrentDevicePairingSnapshot: (async (
+    _stateDir,
+    prepare,
+    preparePublication,
+    withPublication,
+  ) => {
     await preparePublication?.();
-    return prepare(mocks.paired())?.start();
+    const paired = mocks.paired();
+    const start = () => ({ value: prepare(paired)?.start() });
+    return (withPublication ? await withPublication(start) : start()).value;
   }) satisfies typeof import("../infra/device-pairing-worker.js").withCurrentDevicePairingSnapshot,
 }));
 vi.mock("./session-sharing-preparation.js", async (importOriginal) => ({
@@ -150,6 +168,21 @@ it("uses one summary for detailed browsers and the identified copy for others", 
       },
     ]),
   );
+});
+
+it("checks pairing again after summary generation and sends only to current browsers", async () => {
+  const laptop = browser("laptop", "identified");
+  setBrowsers(laptop, browser("phone", "detailed"));
+  const summary = createDeferred<string>();
+  const summarize = vi.fn(() => summary.promise);
+  const delivery = finish(summarize);
+  await vi.waitFor(() => expect(summarize).toHaveBeenCalledOnce());
+  const paired = mocks.paired();
+  mocks.paired.mockReturnValue(
+    paired.filter(({ deviceId }: { deviceId: string }) => deviceId !== "phone"),
+  );
+  summary.resolve("Private conversation summary.");
+  expect(await delivery).toEqual([{ body: "Finished its response.", devices: ["laptop"] }]);
 });
 
 it("does not summarize without a detailed browser, and falls back when none arrives", async () => {

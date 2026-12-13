@@ -1778,6 +1778,40 @@ struct ChatViewModelOutboxTests {
         #expect(await transport.state.sentThinkingLevels == ["max"])
     }
 
+    @Test(arguments: [false, true])
+    @MainActor
+    func `a previous session list failure cannot disconnect a healthy chat`(switchChats: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let oldList = DeleteGate()
+        let newHistory = OutboxTestGate()
+        await transport.state.update {
+            $0.sessionListGate = oldList
+            $0.sessionListFails = true
+            $0.historyGate = newHistory
+        }
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        vm.applyTransportHealth(true, refreshSessionsOnReconnect: false)
+        let request = Task { await vm.fetchSessions(limit: 50, sessionSnapshot: vm.currentSessionSnapshot()) }
+        await transport.state.sessionListStarted.wait()
+
+        if switchChats {
+            vm.switchSession(to: "agent:main:next")
+            await newHistory.waitUntilStarted()
+        } else {
+            vm.applyTransportHealth(false)
+        }
+        vm.applyTransportHealth(true, refreshSessionsOnReconnect: false)
+        #expect(vm.healthOK && !vm.hasCurrentSessionMetadata)
+        await oldList.open()
+        await request.value
+        #expect(vm.healthOK)
+
+        vm.detachTransport()
+        if switchChats { await newHistory.release() }
+    }
+
     @Test func `reconnect retries metadata after a transient session list failure`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }

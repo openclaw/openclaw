@@ -74,7 +74,6 @@ function compareUsageOverviewSessions(
       (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
-/** Page an already-filtered roster, optionally reading metrics from its packed usage. */
 export function usageOverviewPage(
   roster: SessionUsageEntry[],
   options: UsageOverviewOptions,
