@@ -501,7 +501,6 @@ export function createColdCheckpointRequest(params: {
         : undefined;
     if (overflow && params.overflowBudget) {
       const { fixedTokens, outputReserveTokens, safetyMargin } = params.overflowBudget;
-      // Measure the rejected cold request itself. Live prompt usage can describe pruned history.
       const estimatedInput = messages.reduce(
         (total, message) => total + estimateMessageTokenPressure(message),
         fixedTokens + estimateMessageTokenPressure(request),

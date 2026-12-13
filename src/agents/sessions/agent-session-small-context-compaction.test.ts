@@ -380,7 +380,6 @@ describe("AgentSession small-context compaction", () => {
     streamMocks.streamSimple.mockImplementation(
       (activeModel: Model, context: { messages: unknown[] }) => {
         const payload = JSON.stringify(context);
-        // The fixture charges two bytes per token independently of OpenClaw's history estimate.
         const inputTokens = Math.ceil(Buffer.byteLength(payload) / 2);
         requests.push({ inputTokens, payload });
         if (inputTokens > providerInputLimit) {
