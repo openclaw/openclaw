@@ -724,7 +724,6 @@ describe("worker command lifetime gate", () => {
       const running = runWorkerCommand({ ...harness, managed: mode === "managed" });
       const outcome = expect(running).rejects.toThrow("exceeds the protocol payload limit");
       if (mode === "managed") {
-        // Raw input independently verifies the receiver, including serializer-rejected bytes.
         const bytes = Buffer.from(encoded);
         const split = bytes.indexOf(Buffer.from("漢")) + 1;
         harness.input.write(bytes.subarray(0, split));

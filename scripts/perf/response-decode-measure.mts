@@ -1,12 +1,3 @@
-/**
- * Count UTF-8 decoding and event parsing through fetch -> SSE preparation -> OpenAI SDK.
- * Synthetic Responses API text/tool events only; loopback HTTP, no credentials.
- * node --import ./scripts/tsx.mjs scripts/perf/response-decode-measure.mts \
- *   --source ./src/agents/provider-transport-sse.ts --responses 20 --events 1024
- * Compare frozen base/candidate owners in fresh processes, counterbalancing launch order.
- * Counts and sampled allocation include the entire receiving path. Allocation is a
- * separate inspector pass; never use its CPU/GC timings as a performance gate.
- */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { Session } from "node:inspector/promises";
@@ -91,7 +82,6 @@ const payload = Buffer.from(
     .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n: heartbeat\n\n`)
     .join(""),
 );
-// Prepared chunks keep fixture serialization out of all measured passes.
 const chunks = Array.from({ length: Math.ceil(payload.length / 4093) }, (_, i) =>
   payload.subarray(i * 4093, (i + 1) * 4093),
 );

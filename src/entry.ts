@@ -45,7 +45,6 @@ import {
 } from "./node-host/launcher-client.js";
 import { defaultRuntime, ExitError } from "./runtime.js";
 
-// Recovery must not select executables from workspace/global dotenv values.
 const inheritedRuntimeEnv = { ...process.env };
 
 const ENTRY_WRAPPER_PAIRS = [
@@ -88,7 +87,6 @@ async function prepareCliDiagnosticBlockWriter(): Promise<
       );
     };
   };
-  // Explicit traces flush before spawn; successful untraced parents need no diagnostics.
   return gatewayEntryStartupTrace.enabled
     ? loadWriter()
     : async (message, error) => (await loadWriter())(message, error);
@@ -115,15 +113,10 @@ function shouldForceReadOnlyAuthStore(argv: string[]): boolean {
 
 const gatewayEntryStartupTrace = createGatewayDispatchStartupTrace(process.argv, "entry");
 
-// The bundler may import entry.js as a shared dependency when dist/index.js
-// is the actual entry point; without this guard the top-level code below
-// would call runCli a second time, starting a duplicate gateway that fails
-// on the lock / port and crashes the process.
 const isEntryMain = isMainModule({
   currentFile: fileURLToPath(import.meta.url),
   wrapperEntryPairs: [...ENTRY_WRAPPER_PAIRS],
 });
-// A converted Git checkout's installer wrapper names this file; it runs the selected release.
 if (isEntryMain && !(await forwardToReleaseLauncher(new URL("../", import.meta.url)))) {
   try {
     await runEntryMain();
@@ -176,8 +169,6 @@ async function runEntryMain(): Promise<void> {
       currentFile: entryFile,
       env: startupEnv,
       prepareWriteError: async () => {
-        // The child environment was already snapshotted. Load dotenv only to format
-        // the parent trace; command-specific dotenv ordering remains child-owned.
         const writeError = await prepareCliDiagnosticBlockWriter();
         return (message) => writeError(message);
       },
@@ -211,18 +202,13 @@ async function runEntryMain(): Promise<void> {
         return true;
       }
 
-      // The child environment was already snapshotted. Load dotenv only to format
-      // the parent trace; command-specific dotenv ordering remains child-owned.
       const writeError = await prepareCliDiagnosticBlockWriter();
       await runCliRespawnPlan(plan, writeError);
-      // Parent must not continue running the CLI.
       return true;
     }
 
     if (!(await ensureCliRespawnReady())) {
-      // Only the final child emits the diagnostic warning; parents still enforce admission.
       await assertSupportedRuntime(undefined, undefined, process.argv, true, inheritedRuntimeEnv);
-      // Idle respawn parents retain argv so offline maintenance can identify its launchers.
       if (!shouldPreserveGatewayProcessArgv(process.argv)) {
         process.title = "openclaw";
       }
@@ -236,7 +222,6 @@ async function runEntryMain(): Promise<void> {
       const containerTargetName = resolveCliContainerTarget(process.argv);
       const parsed = parseCliProfileArgs(parsedContainer.argv, containerTargetName);
       if (!parsed.ok) {
-        // Keep it simple; Commander will handle rich help/errors after we strip flags.
         await writeCapturedCliArgumentError(parsed.error);
         process.exitCode = 2;
         return;
@@ -244,7 +229,6 @@ async function runEntryMain(): Promise<void> {
 
       if (parsed.profile) {
         applyCliProfileEnv({ profile: parsed.profile });
-        // Keep Commander and ad-hoc argv checks consistent.
         process.argv = parsed.argv;
       }
       if (containerTargetName && parsed.profile) {
@@ -369,8 +353,6 @@ export async function runMainOrRootHelp(
   argv: string[],
   options: { finalize?: () => Promise<void> } = {},
 ): Promise<void> {
-  // Command-phase errors reach this handler too: runCommandWithRuntime rethrows in JSON
-  // mode so the envelope is written here. Only failures before runCli are startup failures.
   let commandStarted = false;
   let failureHandler: Awaited<ReturnType<typeof prepareCliFailureHandler>> | undefined;
   const { runCliWithExitFinalization, requestExitAfterOneShotOutput } =
@@ -399,13 +381,11 @@ export async function runMainOrRootHelp(
         "run-main-import",
         () => import("./cli/run-main.js"),
       );
-      // Commands can replace their own installation. Retain diagnostics before old chunks vanish.
       failureHandler = await prepareCliFailureHandler(argv, () => commandStarted);
       commandStarted = true;
       await runCli(argv, {
         additionalStartupTrace: gatewayEntryStartupTrace,
         runtimeRecoveryEnv: inheritedRuntimeEnv,
-        // Finalizers and process-exit hooks can still emit diagnostics after runCli settles.
         retainConsoleRoutingUntilProcessExit: true,
       });
     },

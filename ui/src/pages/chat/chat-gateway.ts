@@ -470,8 +470,8 @@ export function handleChatGatewayEvent(
       }
     }
   } else if (payload.state === "final") {
-    const finalMessage = normalizedFinalMessage;
     if (!authoritativeTerminalMatches || hasPrivateDisplay) {
+      const finalMessage = normalizedFinalMessage;
       if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
         publishTerminalStream(finalMessage, materializeVisibleStream());
       } else {
