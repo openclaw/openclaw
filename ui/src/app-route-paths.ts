@@ -379,12 +379,14 @@ export function pathForMemoryTab(tab: MemoryRouteTab, basePath = ""): string {
   return tab === "overview" ? memoryPath : `${memoryPath}/${tab}`;
 }
 
-export function memoryTabFromPath(pathname: string, basePath = ""): MemoryRouteTab | null {
+function memoryTabSegment(pathname: string, basePath: string) {
   const segment = routePathSuffix(pathname, "memory", basePath);
-  if (segment === "") {
-    return "overview";
-  }
-  return segment === "memories" || segment === "settings" ? segment : null;
+  return segment === "" || segment === "memories" || segment === "settings" ? segment : null;
+}
+
+export function memoryTabFromPath(pathname: string, basePath = ""): MemoryRouteTab | null {
+  const segment = memoryTabSegment(pathname, basePath);
+  return segment === "" ? "overview" : segment;
 }
 
 function isLegacyPluginsDiscoveryPath(pathname: string, basePath = ""): boolean {
@@ -610,7 +612,7 @@ const DYNAMIC_ROUTE_MATCHERS = [
   ["agents", agentRouteFromPath],
   ["activity", activityPersonFromPath],
   ["workboard", workboardBoardIdFromPath],
-  ["memory", memoryTabFromPath],
+  ["memory", memoryTabSegment],
   ["plugins", pluginCatalogIdFromPath],
   ["plugins", isLegacyPluginsDiscoveryPath],
   ["plugin-settings", pluginSettingsIdFromPath],
@@ -637,10 +639,7 @@ export function dynamicRouteFromPath(pathname: string, basePath: string) {
     : templateCatalogPackageNameFromPath(pathname, basePath)
       ? "templates"
       : dynamicRouteIdFromPath(pathname, basePath);
-  // The overview is a static route; only its subpages need the pathname bridge.
-  return routeId && !(routeId === "memory" && memoryTabFromPath(pathname, basePath) === "overview")
-    ? ([routeId, DYNAMIC_ROUTE_PATH_PARAMS[routeId], pathname] as const)
-    : null;
+  return routeId ? ([routeId, DYNAMIC_ROUTE_PATH_PARAMS[routeId], pathname] as const) : null;
 }
 
 export function routeIdFromPath(pathname: string, basePath = ""): RouteId | null {

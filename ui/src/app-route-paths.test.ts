@@ -13,6 +13,7 @@ import {
   CONTROL_UI_DOCUMENT_ROUTE_PATHS,
   dynamicRouteFromPath,
   inferBasePathFromPathname,
+  INTERNAL_MEMORY_PATH_PARAM,
   memoryTabFromPath,
   pathForMemoryTab,
   pathForAgentPanel,
@@ -333,8 +334,10 @@ describe("Route path contracts", () => {
     [agentRouteFromPath, "/settings/agents/research/tools/extra", ""],
     [memoryTabFromPath, "/settings/memory//", ""],
     [memoryTabFromPath, "/settings/memory/unknown", ""],
+    [memoryTabFromPath, "/settings/memory/dreams", ""],
     [memoryTabFromPath, "/settings/memory/dreams/extra", ""],
     [routeIdFromPath, "/settings/memory/unknown", ""],
+    [routeIdFromPath, "/settings/memory/dreams", ""],
     [routeIdFromPath, "/settings/memory/dreams/extra", ""],
     [pluginCatalogIdFromPath, "/plugins/openclaw/linear/extra", ""],
     [pluginCatalogIdFromPath, "/plugins/openclaw/%2Flinear", ""],
@@ -390,12 +393,15 @@ describe("Route path contracts", () => {
     expect(history.location().pathname).toBe("/settings/agents/main");
   });
 
-  it.each(["overview", "settings"] as const)(
+  it.each(["overview", "memories", "settings"] as const)(
     "round-trips %s under a configured base path",
     (tab: MemoryRouteTab) => {
       const pathname = pathForMemoryTab(tab, "/ui");
       expect(memoryTabFromPath(pathname, "/ui")).toBe(tab);
       expect(routeIdFromPath(pathname, "/ui")).toBe("memory");
+      expect(dynamicRouteFromPath(pathname, "/ui")).toEqual(
+        tab === "overview" ? null : ["memory", INTERNAL_MEMORY_PATH_PARAM, pathname],
+      );
       expect(inferBasePathFromPathname(pathname)).toBe("/ui");
     },
   );
