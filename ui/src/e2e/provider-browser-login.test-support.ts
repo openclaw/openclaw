@@ -10,7 +10,6 @@ import {
   PROXY_FIXTURE_KEY,
 } from "../../../src/test-helpers/proxy-tls-fixture.ts";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.ts";
-import { VERSION } from "../../../src/version.ts";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
@@ -36,6 +35,7 @@ export type ProviderBrowserLoginOptions = {
   bootstrap?: ProviderBrowserLoginBootstrap;
   /** First run: no chosen model, only an available local one (like a running llama.cpp). */
   firstRun?: boolean;
+  beforeModelListing?: () => Promise<void>;
   agents?: OpenClawConfig["agents"];
 };
 
@@ -121,6 +121,7 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
             return response.writeHead(401).end();
           }
           if (url.pathname === "/models") {
+            await options.beforeModelListing?.();
             json([
               {
                 id: "ready",
@@ -230,16 +231,6 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
       const config: OpenClawConfig = JSON.parse(await fs.readFile(instance.configPath, "utf8"));
       await instance.state.writeConfig({
         ...config,
-        // A fresh install must not preserve a pre-migration implicit model.
-        ...(options.firstRun
-          ? {
-              meta: {
-                ...config.meta,
-                lastTouchedVersion: VERSION,
-                migrations: { ...config.meta?.migrations, utilityModelSeparation: true },
-              },
-            }
-          : {}),
         gateway: {
           ...config.gateway,
           tailscale: { mode: "serve" },

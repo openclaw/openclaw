@@ -165,7 +165,7 @@ describe("resolveSettledTurnFinalizationRequest", () => {
       );
       if (toolError) {
         expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledWith(
-          expect.stringContaining("If a tool failed, say so; never claim completion or success."),
+          expect.stringContaining(TOOL_FAILURE_INSTRUCTION),
         );
       }
       expect(input.retryState.emptyResponseAttempts).toBe(1);
@@ -396,7 +396,7 @@ describe("resolveSettledTurnFinalizationRequest", () => {
       currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
     });
 
-    // #178300: the unrecovered earlier exec failure must reach the summary instruction.
+    // The unrecovered earlier exec failure must reach the summary instruction.
     const withEarlierFailure = `${SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION} ${TOOL_FAILURE_INSTRUCTION}`;
 
     const request = (

@@ -31,6 +31,7 @@ import {
 import { queryBuzzRelaySnapshot } from "./relay-subscription.js";
 import {
   BUZZ_REPLAY_DISPATCH_MAX_PENDING,
+  createBuzzDroppedEventRecovery,
   createBuzzReplayDispatchQueue,
   resolveBuzzRoomHistoryLimit,
 } from "./replay-dispatch.js";
@@ -373,6 +374,10 @@ export async function startBuzzBus(options: {
     return lastEvent.id;
   }
   let membershipTracker: Awaited<ReturnType<typeof createBuzzRoomMembershipTracker>> | undefined;
+  const droppedEvents = createBuzzDroppedEventRecovery({
+    recover: async (channelId, range) => await membershipTracker?.recoverHistory(channelId, range),
+    signal,
+  });
   const threadRoots = new Map<string, { channelId: string; isBotOwned: boolean }>();
   const rememberThreadRoot = (event: Event) => {
     const root = parseBuzzMessageEvent(event);
@@ -566,12 +571,9 @@ export async function startBuzzBus(options: {
                 );
                 return;
               }
-              void dispatchQueue.close();
-              reportFatalError(
-                new Error(
-                  `Buzz inbound replay exceeded the ${BUZZ_REPLAY_DISPATCH_MAX_PENDING}-message pending limit`,
-                ),
-              );
+              // A room member can fill this account-wide queue. Keep admitted turns alive
+              // and re-read excess events through the capacity-reserving history owner.
+              droppedEvents.record(message.channelId, event.created_at);
             },
             onFatalError: reportFatalError,
             onMembershipsChanged: (memberships) => {
@@ -595,6 +597,7 @@ export async function startBuzzBus(options: {
         : undefined;
     directory.replaceMemberships(membershipTracker?.memberships() ?? new Map());
     directoryRelay.replaceProfilePublicKeys(directory.profilePublicKeys());
+    droppedEvents.start();
     void membershipTracker?.catchUpHistory();
     let presenceErrorReported = false;
     presenceScheduler.schedule({

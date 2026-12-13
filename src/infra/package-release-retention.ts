@@ -26,7 +26,7 @@ const releasesDirOf = (prefix: string) => path.join(prefix, PACKAGE_RELEASES_DIR
 
 /**
  * Where a release keeps its package: at the link's path below the prefix, or at npm's
- * `lib/node_modules/<name>`, where Git releases lived before they moved out (#201874).
+ * `lib/node_modules/<name>`, where Git releases lived before they moved out.
  */
 function packageRootsIn(releasePrefix: string, selected: PackageReleaseSlot): string[] {
   return [

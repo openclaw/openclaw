@@ -4,7 +4,7 @@ export const omitWireFields = (value: Record<string, unknown>, fields: string[])
   Object.fromEntries(Object.entries(value).filter(([key]) => !fields.includes(key)));
 
 export type WireApi = "openai-responses" | "openai-completions" | "anthropic-messages";
-type ToolCall = { id: string; name: string; itemId?: string };
+type ToolCall = { id: string; name: string; itemId?: string; args?: Record<string, unknown> };
 type WireRecord = Record<string, unknown>;
 const event = (type: string, fields: WireRecord = {}): WireRecord => ({ type, ...fields });
 type ModelSettings = NonNullable<
@@ -148,7 +148,7 @@ export function providerResponse(params: {
             index,
             id: call.id,
             type: "function",
-            function: { name: call.name, arguments: "{}" },
+            function: { name: call.name, arguments: JSON.stringify(call.args ?? {}) },
           })),
         }
       : { role: "assistant", content: text };

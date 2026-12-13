@@ -1176,4 +1176,3 @@ export function redactSensitiveLines(
     .split("\n")
     .filter((_, index) => selectedLines === undefined || selectedLines[index]);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

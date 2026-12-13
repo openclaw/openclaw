@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { serialize } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { runRetentionNodeScript } from "../../../test/helpers/run-node-script.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { captureSqliteWorkerCommitReceipt } from "../../infra/sqlite-worker-operation-settlement.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
@@ -40,6 +42,21 @@ vi.mock("./session-accessor.sqlite-maintenance-kick.js", () => ({
 }));
 // mock-isolation: The fixture controls archival rather than launching disk-budget maintenance.
 vi.mock("./session-history-eviction.js", () => ({ kickSessionHistoryDiskBudgetMaintenance() {} }));
+
+it("keeps one copy of equal prompt strings per committed SQLite worker checkpoint", async ({
+  signal,
+}) => {
+  const result = await runRetentionNodeScript(
+    {
+      currentModuleUrl: import.meta.url,
+      sourceWorkerName: "session-actor-receipt.retention.test-support",
+      distWorkerPath: "config/sessions/session-actor-receipt.retention.test-support.js",
+    },
+    { cwd: fileURLToPath(new URL("../../../", import.meta.url)), signal },
+  );
+  expect(result.error).toBeUndefined();
+  expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+});
 
 async function append(f: Fixture, eventJson: string, expected?: SessionActorHotState["version"]) {
   const command: Mutation = {
@@ -458,30 +475,31 @@ it("commits an append when deep historical JSON cannot cross the reload transpor
   });
 });
 
-it.each([false, true])("restores only an exact preimage (delta=%s)", (changed) => {
-  const before = hot(1);
-  before.entry = { sessionId: "session", updatedAt: 1, label: "removed", inputTokens: 3 };
-  const entry = changed
-    ? { sessionId: "session", updatedAt: 2, inputTokens: 3, outputTokens: 4 }
-    : before.entry;
-  const outcome = createSessionActorCommittedOutcome({
-    phase: changed ? "patch" : "appendTranscriptEvent",
-    command: { commandId: "append", phaseId: "turn" },
-    before,
-    after: { ...hot(2), entry },
-    applied: { value: { projectionNeedsReconcile: false }, reducers: [] },
-  });
-  const wire = projectSessionActorCommittedOutcome(outcome, before);
-  expect(wire.receipt.postimage.entry).toBeUndefined();
-  for (const reference of [undefined, { ...before, writeToken: "another-revision" }]) {
-    expect(() => restoreSessionActorCommittedOutcome(wire, reference)).toThrow(
+it.each([false, true])(
+  "restores the complete receipt from its admitted preimage (delta=%s)",
+  (changed) => {
+    const before = hot(1);
+    before.entry = { sessionId: "session", updatedAt: 1, label: "removed", inputTokens: 3 };
+    const entry = changed
+      ? { sessionId: "session", updatedAt: 2, inputTokens: 3, outputTokens: 4 }
+      : before.entry;
+    const outcome = createSessionActorCommittedOutcome({
+      phase: changed ? "patch" : "appendTranscriptEvent",
+      command: { commandId: "append", phaseId: "turn" },
+      before,
+      after: { ...hot(2), target: before.target, entry },
+      applied: { value: { projectionNeedsReconcile: false }, reducers: [] },
+    });
+    const wire = structuredClone(projectSessionActorCommittedOutcome(outcome, before));
+    expect(() => restoreSessionActorCommittedOutcome(wire, undefined)).toThrow(
       "Session actor receipt entry reference is unavailable",
     );
-    expect(wire.receipt.postimage.entry).toBeUndefined();
-  }
-  expect(restoreSessionActorCommittedOutcome(wire, before).receipt.postimage.entry).toEqual(entry);
-  expect(before.entry).toMatchObject({ label: "removed", updatedAt: 1 });
-});
+    const restored = restoreSessionActorCommittedOutcome(wire, before);
+    expect(restored).toStrictEqual(outcome);
+    expect(restored.receipt.postimage.target).toBe(before.target);
+    expect(before.entry).toMatchObject({ label: "removed", updatedAt: 1 });
+  },
+);
 
 it.each(["append", "tool", "patch", "adopt"] as const)(
   "bounds receipts against the resident or admitted preimage of a %s command",

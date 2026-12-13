@@ -206,43 +206,30 @@ export class SampleVault extends VaultScanner {
           other.metadata.owner === id,
       )
       .map(summary);
-    const evidence = [],
-      inspector = new EvidenceInspector(this.root);
-    for (const e of (r.metadata.evidence ?? []).slice(
-      evidenceOffset,
-      evidenceOffset + evidenceLimit,
-    )) {
-      let excerpt = "",
-        verified = false,
-        excerptTruncated = false;
+    const inspector = new EvidenceInspector(this.root);
+    const inspect = (citation: Evidence, limit: number) => {
       try {
-        if (!e.path.startsWith("artifacts/")) {
+        if (!citation.path.startsWith("artifacts/")) {
           throw new Error("Unsafe evidence");
         }
-        const inspected = inspector.inspect(e, 20000);
-        excerpt = inspected.excerpt;
-        excerptTruncated = inspected.excerptTruncated;
-        verified = true;
+        return { ...inspector.inspect(citation, limit), verified: true };
       } catch {
-        /* The diagnostic is attached to the record; no raw filesystem error escapes. */
-      }
-      evidence.push({ ...e, excerpt: verified ? excerpt : "", verified, excerptTruncated });
-    }
-    const current = eligible(data, undefined, false);
-    const inspect = (e: Evidence) => {
-      try {
-        if (!e.path.startsWith("artifacts/")) {
-          throw new Error("Unsafe evidence");
-        }
-        const result = inspector.inspect(e, 4000);
-        return { ...e, ...result, verified: true };
-      } catch {
-        return { ...e, excerpt: "", excerptTruncated: false, verified: false };
+        return { excerpt: "", excerptTruncated: false, verified: false };
       }
     };
+    // Inspection may measure a file whose descriptor deliberately omits its size.
+    // Only preview fields supplement a writable citation.
+    const inspectCitation = (citation: Evidence, limit: number) => {
+      const { excerpt, excerptTruncated, verified } = inspect(citation, limit);
+      return { ...citation, excerpt, excerptTruncated, verified };
+    };
+    const evidence = (r.metadata.evidence ?? [])
+      .slice(evidenceOffset, evidenceOffset + evidenceLimit)
+      .map((citation) => inspectCitation(citation, 20000));
+    const current = eligible(data, undefined, false);
     const identityEvidence = (r.metadata.identity?.candidates ?? []).map((candidate) => ({
       id: candidate.id,
-      evidence: candidate.evidence.map(inspect),
+      evidence: candidate.evidence.map((citation) => inspectCitation(citation, 4000)),
     }));
     const files = new Map<string, { evidence: Evidence; citations: Set<string> }>();
     if (r.kind === "page") {
@@ -265,9 +252,10 @@ export class SampleVault extends VaultScanner {
         }
       }
     }
-    const sourceFiles = [...files.values()]
-      .slice(0, 100)
-      .map((file) => ({ evidence: inspect(file.evidence), citations: file.citations.size }));
+    const sourceFiles = [...files.values()].slice(0, 100).map((file) => ({
+      evidence: Object.assign({}, file.evidence, inspect(file.evidence, 4000)),
+      citations: file.citations.size,
+    }));
     const relatedStatements = current
       .flatMap((other) => {
         const outgoing = (r.metadata.continuity ?? [])

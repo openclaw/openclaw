@@ -5,28 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
-import { applyPatch } from "diff";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
 import { afterEach, describe, expect, it } from "vitest";
 import { hasErrnoCode } from "../../../infra/errno.js";
 import { readPersistedFileStat } from "./file-write-verification.js";
-import { WriteToolOutputSchema } from "./tool-schemas.js";
 import { createWriteTool, type WriteToolOptions } from "./write.js";
 
 type WriteOperations = NonNullable<WriteToolOptions["operations"]>;
-
-const WritePatchReceiptSchema = Type.Extract(
-  WriteToolOutputSchema,
-  Type.Object({ patch: Type.String() }),
-);
-
-function expectApplicablePatch(details: unknown, oldContent: string, content: string) {
-  if (!Value.Check(WritePatchReceiptSchema, details)) {
-    throw new Error("Expected a changed-file receipt with a patch");
-  }
-  expect(applyPatch(oldContent, details.patch)).toBe(content);
-}
 
 describe("write tool", () => {
   let tmpDir = "";
@@ -193,19 +177,11 @@ describe("write tool", () => {
     },
   );
 
-  it("reports a created file with its authoritative diff", async () => {
+  it("reports a created file without echoing its content", async () => {
     await createTempPath("created.txt");
-    const content = "first\nsecond\n";
 
-    const result = await write("created.txt", content);
-    expect(result.details).toEqual({
-      changed: true,
-      created: true,
-      diff: "+1 first\n+2 second",
-      patch: expect.stringContaining("--- created.txt\n+++ created.txt\n"),
-      firstChangedLine: 1,
-    });
-    expectApplicablePatch(result.details, "", content);
+    const result = await write("created.txt", "first\nsecond\n");
+    expect(result.details).toEqual({ changed: true, created: true });
   });
 
   it("reports an overwrite with the readable old-content diff", async () => {
@@ -223,10 +199,8 @@ describe("write tool", () => {
       changed: true,
       created: false,
       diff: "-1 old\n+1 new 😀",
-      patch: expect.stringContaining("--- different.txt\n+++ different.txt\n"),
       firstChangedLine: 1,
     });
-    expectApplicablePatch(result.details, oldContent, content);
     await expect(fs.readFile(filePath, "utf-8")).resolves.toBe(content);
   });
 
@@ -242,24 +216,19 @@ describe("write tool", () => {
       "-1 café 🦀\r\n-2 日本語 e\u0301\r\n+1 café 😀\r\n+2 日本語 é\r\n 3 last",
       1,
     ],
-  ])(
-    "preserves both receipt formats changing %j to %j",
-    async (oldContent, content, diff, firstChangedLine) => {
-      const filePath = await createTempPath("receipt.txt", oldContent);
-      const result = await write("receipt.txt", content);
-      expect(result.details).toEqual({
-        changed: true,
-        created: false,
-        diff,
-        firstChangedLine,
-        patch: expect.stringContaining("--- receipt.txt\n+++ receipt.txt\n"),
-      });
-      expectApplicablePatch(result.details, oldContent, content);
-      await expect(fs.readFile(filePath)).resolves.toEqual(Buffer.from(content, "utf8"));
-    },
-  );
+  ])("reports the diff changing %j to %j", async (oldContent, content, diff, firstChangedLine) => {
+    const filePath = await createTempPath("receipt.txt", oldContent);
+    const result = await write("receipt.txt", content);
+    expect(result.details).toEqual({
+      changed: true,
+      created: false,
+      diff,
+      firstChangedLine,
+    });
+    await expect(fs.readFile(filePath)).resolves.toEqual(Buffer.from(content, "utf8"));
+  });
 
-  it.each([7, 8, 9])("preserves patch hunks across %i context lines", async (gap) => {
+  it.each([7, 8, 9])("keeps both hunks across %i context lines", async (gap) => {
     const middle = Array.from({ length: gap }, (_, i) => `context-${i}\n`).join("");
     const oldContent = `before\n${middle}after\n`;
     const content = `BEFORE\n${middle}AFTER\n`;
@@ -270,9 +239,7 @@ describe("write tool", () => {
       created: false,
       diff: expect.stringContaining("- 1 before\n+ 1 BEFORE"),
       firstChangedLine: 1,
-      patch: expect.stringContaining("--- receipt.txt\n+++ receipt.txt\n"),
     });
-    expectApplicablePatch(result.details, oldContent, content);
     await expect(fs.readFile(filePath)).resolves.toEqual(Buffer.from(content, "utf8"));
   });
 
@@ -291,10 +258,8 @@ describe("write tool", () => {
           changed: true,
           created: false,
           diff: expect.stringContaining("    1 anchor\n+   2 added"),
-          patch: expect.any(String),
           firstChangedLine: 2,
         });
-        expectApplicablePatch(result.details, oldContent, content);
       } else {
         expect(result.details).toEqual({ changed: true, created: false });
       }

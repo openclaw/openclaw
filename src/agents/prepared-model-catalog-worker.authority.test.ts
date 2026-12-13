@@ -7,6 +7,10 @@ import { resolveRuntimeWorkerThreadExecArgv } from "../infra/runtime-worker-url.
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import type { WorkerTaskInput } from "../infra/worker-task-pool.types.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import {
+  prepareProviderManifestModelDefaults,
+  restoreProfileDefaultBindings,
+} from "../plugins/provider-manifest-defaults.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
@@ -28,11 +32,27 @@ import type {
   PreparedModelWorkerResult,
 } from "./prepared-model-catalog-worker.types.js";
 import { closePreparedModelRuntimeSnapshots } from "./prepared-model-runtime.lifecycle.js";
+import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
+
+vi.mock("../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/provider-manifest-defaults.generated.js")>()),
+  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
+    {
+      profileId: "fixture/model",
+      pluginId: "fixture",
+      providerCatalogEntry: "catalog.ts",
+      provider: "fixture",
+      model: "model",
+      defaultThinkingLevel: "high",
+    },
+  ],
+}));
 
 const transport = vi.hoisted(() => ({
   run: vi.fn<() => Promise<PreparedModelWorkerResult>>(),
   close: vi.fn(),
   enqueued: vi.fn(),
+  capture: vi.fn<(input: PreparedModelCatalogWorkerTask) => void>(),
 }));
 
 // mock-isolation: only transport is controlled; the host and retained credential owner are real.
@@ -68,7 +88,10 @@ vi.mock("./prepared-model-catalog-worker.pool.js", () => ({
           try {
             const prepared = typeof input === "function" ? input() : input;
             void Promise.resolve(prepared)
-              .then(() => transport.run())
+              .then((value) => {
+                transport.capture(value);
+                return transport.run();
+              })
               .then((result) => finish(undefined, result), finish);
           } catch (error) {
             finish(error);
@@ -104,9 +127,21 @@ afterEach(async () => {
   transport.run.mockReset();
   transport.close.mockReset();
   transport.enqueued.mockReset();
+  transport.capture.mockReset();
 });
 
-function fixture(options: { gatewayOwned?: true; isCurrent?: () => boolean } = {}) {
+function fixture(
+  options: {
+    gatewayOwned?: true;
+    isCurrent?: () => boolean;
+    pluginMetadataSnapshot?: Parameters<
+      typeof createPreparedModelCatalogWorker
+    >[0]["pluginMetadataSnapshot"];
+    configuredRuntimeModels?: NonNullable<
+      Parameters<typeof catalogAgentFacts>[2]
+    >["configuredRuntimeModels"];
+  } = {},
+) {
   const stateDir = dirs.make("catalog-credential-publication-");
   const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
   const database = openOpenClawStateDatabase({ env });
@@ -134,7 +169,8 @@ function fixture(options: { gatewayOwned?: true; isCurrent?: () => boolean } = {
   const authority = capture();
   authority.observe(credential);
   const retirement = new AbortController();
-  const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture();
+  const pluginMetadataSnapshot =
+    options.pluginMetadataSnapshot ?? createPluginMetadataSnapshotFixture();
   const createWorker = () =>
     createPreparedModelCatalogWorker({
       agentFacts: catalogAgentFacts(
@@ -144,6 +180,7 @@ function fixture(options: { gatewayOwned?: true; isCurrent?: () => boolean } = {
           ...(options.gatewayOwned ? { allowGatewaySubagentBinding: true } : { env }),
         },
         env,
+        { configuredRuntimeModels: options.configuredRuntimeModels ?? [] },
       ),
       pluginMetadataSnapshot,
       isCurrent: options.isCurrent ?? (() => true),
@@ -226,6 +263,110 @@ it("keeps credential authority denied when the worker outcome is unknown", async
   const prepared = capture();
   prepared.observe(credential);
   expect(() => prepared.readCurrentCredential()).toThrow();
+});
+
+it("rejects a stale catalog before restoring its transferred profile bindings", async () => {
+  const current = { value: true };
+  const { worker, dispatched, outcome } = fixture({ isCurrent: () => current.value });
+  const target = { defaultThinkingLevel: "high" };
+  const pending = expect(worker.loadCatalog([])).rejects.toThrow("superseded");
+  await dispatched.promise;
+  current.value = false;
+  outcome.resolve({
+    status: "ok",
+    kind: "catalog",
+    authCredentials: [],
+    snapshot: { entries: [], routeVariants: [] },
+    // A restoration attempt would throw for this nonexistent source index.
+    profileDefaultBindings: [{ target, sourceIndex: 9 }],
+    runtimeModels: new Map(),
+    providerExpiries: new Map(),
+    pluginCatalogs: [],
+    configuredRuntimeModels: [],
+    providerAuthLabels: new Map(),
+    oauthRefreshProviders: [],
+    credentials: {},
+    authStore: { version: 1, profiles: {} },
+    authModes: {},
+  });
+  await pending;
+  expect(Object.getOwnPropertySymbols(target)).toEqual([]);
+});
+
+it("keeps configured target bindings through auth refresh and metadata reuse", async () => {
+  const prepared = prepareProviderManifestModelDefaults({
+    pluginId: "fixture",
+    origin: "bundled",
+    providerCatalogEntry: "catalog.ts",
+    providerDiscoverySource: "/plugins/fixture/catalog.ts",
+    modelCatalog: { providers: { fixture: { models: [{ id: "model" }] } } },
+  });
+  const compat = prepared.defaults!.fixture!.models[0]!.compat;
+  const { worker } = fixture({
+    pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "fixture",
+          modelCatalog: prepared.modelCatalog,
+          manifestModelDefaults: prepared.defaults,
+        },
+      ],
+    }),
+    configuredRuntimeModels: [
+      {
+        provider: "fixture",
+        modelId: "model",
+        model: makeProviderModelFixture({
+          provider: "fixture",
+          id: "model",
+          api: "openai-completions",
+          baseUrl: "https://models.example/v1",
+          compat: { ...compat, supportsStore: false },
+        }),
+      },
+    ],
+  });
+  const received: PreparedModelCatalogWorkerTask[] = [];
+  transport.capture.mockImplementation((input) => received.push(structuredClone(input)));
+  const auth = {
+    credentials: {},
+    authStore: { version: 1 as const, profiles: {} },
+    authModes: {},
+    authCredentials: [],
+  };
+  transport.run.mockResolvedValueOnce({ status: "ok", kind: "auth-refresh", ...auth });
+  await worker.loadAuth({ providerIds: [] });
+  const first = received[0]!.value;
+  expect(first).toHaveProperty("pluginMetadataSnapshot");
+  expect(first.catalogFacts.configuredRuntimeModels).toEqual([]);
+  expect(first.configuredProfileDefaultBindings).toEqual([]);
+  const sources = "profileDefaultSources" in first ? first.profileDefaultSources! : [];
+  for (let request = 0; request < 2; request++) {
+    transport.run.mockResolvedValueOnce({
+      status: "ok",
+      kind: "catalog",
+      ...auth,
+      snapshot: { entries: [], routeVariants: [] },
+      runtimeModels: new Map(),
+      providerExpiries: new Map(),
+      pluginCatalogs: [],
+      configuredRuntimeModels: [],
+      providerAuthLabels: new Map(),
+      oauthRefreshProviders: [],
+    });
+    await worker.loadCatalog([]);
+    const value = received[request + 1]!.value;
+    expect(value).not.toHaveProperty("pluginMetadataSnapshot");
+    expect(value).not.toHaveProperty("metadataProfileDefaultBindings");
+    expect(value).not.toHaveProperty("profileDefaultSources");
+    const target = value.catalogFacts.configuredRuntimeModels[0]!.model.compat;
+    expect(value.configuredProfileDefaultBindings?.[0]?.target).toBe(target);
+    restoreProfileDefaultBindings(sources, value.configuredProfileDefaultBindings!);
+    expect(Object.getOwnPropertySymbols(target!)).toHaveLength(1);
+  }
+  expect(received[1]!.value.catalogFacts.configuredRuntimeModels[0]!.model.compat).not.toBe(
+    received[2]!.value.catalogFacts.configuredRuntimeModels[0]!.model.compat,
+  );
 });
 
 it("releases a failed catalog's retired owner while its shared worker stays warm", async () => {

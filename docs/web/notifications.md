@@ -24,6 +24,8 @@ What the Notifications page controls depends on where you opened it:
 
 The macOS app deliberately uses the native permission flow instead of browser push. That is the notification system your Mac already respects.
 
+If a notification action fails, a brief notice appears in the Control UI with a next step when the cause is known. If OpenClaw can’t confirm a change that already started, check the last confirmed settings before trying again.
+
 ## Enable browser notifications
 
 The Control UI asks for notification permission automatically the first time you send a chat message when your current Gateway access permits browser notification setup. That includes sends from **New Session** or **Start in background**. The prompt appears once per browser and origin. **Settings → Notifications** remains the manual path for enabling or repairing notifications, including after you deny the automatic prompt.
@@ -98,7 +100,7 @@ On iPhone and iPad, Web Push is available only after two steps. First, install t
 
 Browser notifications open inside the browser that subscribed. A browser that subscribed through the OpenClaw ID loader opens the page on the claw's OpenClaw ID address without a Gateway handoff. Otherwise it would be switched to `gateway.publicOrigin`, which it may not be able to reach.
 
-The Gateway sends Web Push directly to the browser vendor's push service. This works with a self-hosted Gateway and does not use the OpenClaw-hosted iOS relay.
+The Gateway sends Web Push directly to the browser vendor's push service. This works with a self-hosted Gateway and does not use the OpenClaw-hosted iOS relay. Subscription endpoints must be public HTTPS hosts: the Gateway refuses loopback, private-network and link-local endpoints at registration and again at delivery, including names that resolve to them. The `198.18.0.0/15` range used by fake-IP proxies stays allowed. When the Gateway reaches the internet through an HTTP proxy (`NODE_USE_ENV_PROXY` or its managed proxy), Web Push still goes through that proxy.
 
 ### Receive human mention alerts
 
@@ -106,9 +108,9 @@ After subscribing in a supported browser or installed Control UI PWA, turn on **
 
 Only browsers bound to the mentioned profile receive the alert. Each delivery rechecks the device, current profile and role, read scope, and session visibility. It then applies the category setting, quiet hours, and agent filter. Being online is not required. With **Private** detail, the alert says only that someone mentioned you in a conversation. **Names only** may include the sanitized sender and session labels. **Detailed** adds a short, sanitized excerpt of the message. Selecting it opens the session through the normal authenticated Control UI route.
 
-Your [mentions Inbox](/concepts/multi-user#temporary-mentions-inbox) does not depend on Web Push permission or this setting. Its entries and dismissals survive Gateway restarts within the seven-day retention window. Opening the Inbox, reconnecting, or restarting the Gateway does not resend old entries as browser notifications. The service worker shows browser alerts. The live Inbox update does not create a second OS notification. Human mention alerts are not implemented through the native macOS or iOS/Android push paths.
+The [Mentions tab](/concepts/multi-user#temporary-mentions-inbox) works without Web Push permission or this setting. Its entries and dismissals survive Gateway restarts within the seven-day retention window. Opening **Notifications**, reconnecting, or restarting the Gateway does not resend old entries as browser notifications. The service worker shows browser alerts. Updating the panel does not create a second OS notification. Human mention alerts are not implemented through the native macOS or iOS/Android push paths.
 
-To check targeting, have another eligible signed-in person select you from the chat `@` picker and send a normal message. Check **Inbox → Mentions**, then check the enabled browser alert. **Test all browsers** only checks browser push transport and can reach every registered subscription. It does not prove that a human mention was selected, committed, or addressed to your profile. Delivery is best-effort, not an exactly-once guarantee.
+To check targeting, have another eligible signed-in person select you from the chat `@` picker and send a normal message. Check **Notifications → Mentions**, then check the enabled browser alert. **Test all browsers** only checks browser push transport and can reach every registered subscription. It does not prove that a human mention was selected, committed, or addressed to your profile. Delivery is best-effort, not an exactly-once guarantee.
 
 ### Use more than one Gateway on one phone
 
@@ -169,7 +171,7 @@ Fixed the redirect loop and pushed the branch. Nothing is needed from you.
 https://claw.example/chat/research/login-fix
 ```
 
-Messages go only to direct messages with you. OpenClaw never posts a notification to a group, channel, or shared thread, and never falls back to one. A channel that cannot address you directly is skipped. Some channels can only message people who already have a conversation with the bot: a Telegram user must have started the bot, and Matrix or Google Chat need an existing direct message. Those sends fail once per notification; OpenClaw does not retry them.
+Messages go only to direct messages with you. OpenClaw never posts a notification to a group, channel, or shared thread, and never falls back to one. A channel that cannot address you directly is skipped. Some channels can only message people who already have a conversation with the bot: a Telegram user must have started the bot, a Discord user must share a server with the bot, and Matrix or Google Chat need an existing direct message. Those sends fail once per notification; OpenClaw does not retry them.
 
 When a linked account can't be reached, its row under **Chat apps** says why, for example **Not delivered: Telegram won't let this bot message you until you open it in Telegram and press Start.** The Gateway logs the reason once, when it first appears, and clears it when a later message to that account succeeds. A reason that comes from a refused send is kept in Gateway memory, so after a restart it shows again only once the next send is refused. A link the channel can never reach, such as a Telegram username instead of the numeric user ID, shows its reason right away.
 
@@ -194,9 +196,9 @@ Settings are saved to your profile in the `notifications.channels.v1` preference
 
 ## OpenClaw ID owner alerts
 
-When [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-remote-access) is on, the owner Inbox rows it adds are also sent as notifications, once each, when the row first appears:
+When [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-remote-access) is on, owners see the following alerts in **Notifications**. Each alert is also sent once when it first appears:
 
-| Inbox row                                                                                     | Category               | Opens                                        |
+| In-app alert                                                                                  | Category               | Opens                                        |
 | --------------------------------------------------------------------------------------------- | ---------------------- | -------------------------------------------- |
 | A member's browser asks to sign in                                                            | **Approval requested** | The browser approval dialog                  |
 | A member or node asks to join                                                                 | **Approval requested** | **Access → People**                          |
@@ -205,18 +207,18 @@ When [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-rem
 
 **Account security** is on by default, like **Approval requested**, because these alerts report access changes that need the owner. Turn it off under **Account defaults**, for one browser, or for one chat app account. These alerts are about the claw, not an agent, so an agent filter does not hold them back; quiet hours still do.
 
-They reach the claw's owners, the same people the owner Inbox shows these rows to:
+They reach the claw's owners, the same people who see these alerts in **Notifications**:
 
-- Web Push goes to browsers that are OpenClaw ID owner devices of this claw right now. Members' browsers get none, even with an administrator role. A browser paired directly with this Gateway gets none either: the Inbox shows these rows to it only while it is connected from the claw's own computer, which a notification can't check, so it relies on the Inbox.
+- Web Push goes to browsers that are OpenClaw ID owner devices of this claw right now. Members' browsers get none, even with an administrator role. A browser paired directly with this Gateway gets none either: it sees these alerts in **Notifications** only while it is connected from the claw's own computer, which a push notification can't check, so that browser relies on the in-app panel.
 - Chat apps go to the person linked to the claw's OpenClaw ID owner account (**Settings → Profile → Identity**). Without that link, no chat app alert is sent.
 
 **Private** detail says only "OpenClaw ID needs your approval." or "OpenClaw ID needs your attention." **Names only** and **Detailed** name the requester and browser, for example "Josh (`josh@example.com`) is asking to sign in from Safari on iOS." Approving or denying still happens on an owner device in the Control UI; a notification has no approve button.
 
-A row already in the Inbox when the Gateway starts is not sent again, so a restart does not repeat alerts. A request that is decided, cancelled or expired before its message goes out is not sent. Key alerts are found when remote access starts, so each Gateway start that still refuses its keys sends one again. The in-app toasts and join-request prompt in an open Control UI stay as they are; an alert is sent even while you are viewing the Control UI.
+An alert already in **Notifications** when the Gateway starts is not sent again, so a restart does not repeat alerts. A request that is decided, cancelled or expired before its message goes out is not sent. Key alerts are found when remote access starts, so each Gateway start that still refuses its keys sends one again. The in-app toasts and join-request prompt in an open Control UI stay as they are; an alert is sent even while you are viewing the Control UI.
 
 ## Enable notifications in the macOS app
 
-The macOS app also asks automatically on your first chat send, but only while permission is **Not requested**. It never opens System Settings automatically after a denial. Use **Settings → Notifications** to manage permission manually.
+While permission is **Not requested**, the macOS app also asks automatically after the reply to your first chat message finishes, or right away when you start a session in the background. It never opens System Settings automatically after a denial. Use **Settings → Notifications** to manage permission manually.
 
 1. Open **Settings → Notifications** in the OpenClaw macOS app.
 2. Select **Enable notifications** while the permission shows **Not requested**.
@@ -262,7 +264,7 @@ Run `openclaw doctor --fix` with the Gateway stopped. Web Push refuses to use th
 Check the Gateway's `gateway/web-push` logs. Preparation failures include the
 category, stage (`subscriptions`, `sender`, or `authority`), error class, cause,
 and stack. Push-service failures include the subscription ID, endpoint host,
-HTTP status, response body, and whether the subscription will be pruned or
+HTTP status or the refusal reason, and whether the subscription will be pruned or
 retained. These diagnostics are written raw to local logs; review them before
 sharing.
 
@@ -283,6 +285,14 @@ The reason comes from the chat app. For Telegram:
 
 In a [multi-account Telegram setup](/channels/telegram#multi-agent-account-ownership), each bot is a separate account: starting one bot does not let another message you.
 
+For Discord:
+
+- **Allow direct messages from members of a server you share with the bot, or unblock it**: your Discord privacy settings or a block stop the bot. In the server you share with the bot, open **Privacy settings** and turn on **Direct Messages**, or unblock the bot.
+- **You don't share a server with it**: Discord bots can only message people in a server with them. Join a server the bot is in.
+- **Discord has no user with this ID** or **link the numeric Discord user ID**: the link is wrong or uses a username. Link your numeric Discord user ID instead.
+
+[Set up Discord notifications](/channels/discord/messaging#receive-openclaw-notifications) covers linking.
+
 ### Tests arrive but approval requests do not
 
 Reconnect or reload the Control UI once so an older subscription is bound to the current paired device. The device must still have `operator.approvals` and `operator.read`. When Gateway roles are enabled, the current user profile's role must allow those scopes too. Approval visibility and session-sharing rules can intentionally exclude a request that the same Gateway sends to another operator.
@@ -293,7 +303,7 @@ For a single PWA that switches among Gateways, also check two things. Every Gate
 
 Check that the sender selected your profile from the picker, rather than only typing your name. Check that the original message reached the transcript. Sign in with the same profile and check that you still have access to the session. Incognito, Goal, catalog, suggestion-only, and command-send modes do not support human mentions.
 
-If the entry is in **Inbox → Mentions**, check this browser's subscription and **Someone mentions me**. Also check quiet hours, mute overrides, and the agent filter. An Inbox entry does not imply permission to show a browser notification. If the entry disappeared, it may have been dismissed from another browser using your profile. It may also have expired, been evicted, or become inaccessible after a session access change. Gateway restarts preserve retained entries and dismissals. The retained chat message is independent of the Inbox entry. Entries already lost before durable storage was introduced are not recovered from old messages.
+If the entry is in **Notifications → Mentions**, check this browser's subscription and **Someone mentions me**. Also check quiet hours, mute overrides, and the agent filter. An in-app mention does not imply permission to show a browser notification. If the entry disappeared, it may have been dismissed from another browser using your profile. It may also have expired, been evicted, or become inaccessible after a session access change. Gateway restarts preserve retained entries and dismissals. The retained chat message is independent of the entry in **Mentions**. Entries already lost before durable storage was introduced are not recovered from old messages.
 
 ## Related
 

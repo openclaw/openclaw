@@ -12,6 +12,7 @@ import {
   workspaceCatalogSearch,
   splitWorkspaceFilename,
 } from "./chat-session-workspace-catalog.ts";
+import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 import {
   getSessionWorkspace,
   loadSessionWorkspace,
@@ -22,7 +23,6 @@ import {
 } from "./chat-session-workspace-state.ts";
 import { textFile } from "./chat-session-workspace.test-support.ts";
 import {
-  createSessionWorkspaceProps,
   openSessionWorkspaceFile,
   refreshSessionWorkspace,
   resolveSessionDiffSidebarContent,

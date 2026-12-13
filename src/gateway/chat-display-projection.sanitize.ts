@@ -1,5 +1,8 @@
 import { estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
-import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import {
+  asFiniteNumber,
+  asPositiveFiniteNumber,
+} from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalObjectRecord as readObjectRecord,
   asOptionalRecord as readRecord,
@@ -334,6 +337,10 @@ function sanitizeNumericMetadata(
     }
   }
   if (fields === USAGE_FIELDS) {
+    const generationRate = asPositiveFiniteNumber(record.generationTokensPerSecond);
+    if (generationRate !== undefined) {
+      projected.generationTokensPerSecond = generationRate;
+    }
     // Availability markers: whether usage, and its cache split, were reported at all.
     for (const key of ["usageReport", "cacheTelemetry"] as const) {
       const state = readObjectRecord(record[key])?.state;
@@ -515,8 +522,16 @@ export function sanitizeChatHistoryMessage(
       typeof modelChange?.from === "string" && typeof modelChange.to === "string"
         ? { from: modelChange.from, to: modelChange.to }
         : undefined;
+    const projectName =
+      entry.role === "custom" && entry.customType === "openclaw.project-move"
+        ? readRecord(entry.details)?.projectName
+        : undefined;
     const projectedDetails =
-      conflictDetails ?? toolResultDetails?.details ?? runFailureDetails ?? modelChangeDetails;
+      conflictDetails ??
+      toolResultDetails?.details ??
+      runFailureDetails ??
+      modelChangeDetails ??
+      (typeof projectName === "string" ? { projectName } : undefined);
     if (projectedDetails) {
       entry.details = projectedDetails;
     } else {

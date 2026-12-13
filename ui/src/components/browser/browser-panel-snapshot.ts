@@ -31,6 +31,7 @@ interface BrowserPanelSnapshotHost extends BrowserPanelStateWriter<
   | "loading"
   | "evaluateUnavailable"
   | "screenshotUnavailable"
+  | "selectMenu"
 > {
   readonly host: Pick<
     BrowserPanelHost,
@@ -191,9 +192,12 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
       captureRevision = stream.frameRevision;
       const route = controller.operations.route;
       const host = controller.host;
-      const shot = await captureBrowserScreenshot(client, targetId);
+      const shot = await captureBrowserScreenshot(client, targetId, controller.selectMenu?.id);
       if (!captureCurrent()) {
         return;
+      }
+      if (shot.closedSelectMenuId && shot.closedSelectMenuId === controller.selectMenu?.id) {
+        controller.selectMenu.dismiss();
       }
       // Media transfer and page geometry are independent once the screenshot exists.
       const [dataUrl, observedMetrics] = await Promise.all([

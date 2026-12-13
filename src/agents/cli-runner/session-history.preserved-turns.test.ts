@@ -1,5 +1,6 @@
 import path from "node:path";
 import { expect, it } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -9,12 +10,14 @@ import {
   appendTranscriptMessage,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { saveMediaBuffer } from "../../media/store.js";
 import {
   annotateInterSessionPromptText,
   PROGRESS_CARD_REFRESH_SOURCE_TOOL,
   type InputProvenance,
 } from "../../sessions/input-provenance.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
+import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
@@ -101,7 +104,9 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
           stopReason: "stop",
           usage: buildUsageWithNoCost({}),
         }),
-        ...(stopped && { openclawAbort: { aborted: true, origin: "rpc", runId: "stopped" } }),
+        ...(stopped && {
+          openclawAbort: { aborted: true, origin: "rpc", runId: `stopped-${tick}` },
+        }),
       });
     await gatewayRow(8.25, "partial answer", true);
     await gatewayRow(8.5, "Stopped 1 run started by Carol.", false);
@@ -139,17 +144,101 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
       ...makeUserMessage("Delegate the ORCHID-123 lookup", 31_000),
       idempotencyKey: "channel-message-42",
     });
-    await append(32, makeUserMessage("A queued request for another turn", 32_000));
-    const fork = await preserved({
-      forkRequesterUserEntryId: requester.messageId,
-      cliSessionBinding: {
-        sessionId: "native-session",
-        resumeCheckpointId: "run-4",
-        forkNextResume: true,
-      },
-    });
-    expect(fork).toContain(
-      JSON.stringify([{ role: "user", content: "Delegate the ORCHID-123 lookup" }]),
+    const env = captureEnv(["OPENCLAW_STATE_DIR"]);
+    onTestFinished(() => env.restore());
+    setTestEnvValue("OPENCLAW_STATE_DIR", dir);
+    const paste = async (tick: number, caption: string, png: Buffer) => {
+      const saved = await saveMediaBuffer(png, "image/png");
+      return append(tick, {
+        ...makeUserMessage(caption, tick * 1000),
+        __openclaw: {
+          media: [{ kind: "image", url: `media://inbound/${saved.id}` }],
+          mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+        },
+      });
+    };
+    const png = createSolidPngBuffer(1, 1, { r: 255, g: 0, b: 0 });
+    const imageOnly = await paste(31.5, "", png);
+    await paste(
+      32,
+      "A queued request for another turn",
+      createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 255 }),
     );
+    const forkBinding = {
+      sessionId: "native-session",
+      resumeCheckpointId: "run-4",
+      forkNextResume: true as const,
+    };
+    const forkFrom = (forkRequesterUserEntryId: string) =>
+      load({
+        forkRequesterUserEntryId,
+        cliSessionBinding: forkBinding,
+        forkImageInput: { workspaceDir: dir },
+      });
+    expect((await forkFrom(imageOnly.messageId)).forkImages).toEqual([
+      { type: "image", data: png.toString("base64"), mimeType: "image/png" },
+    ]);
+    const child = await forkFrom(requester.messageId);
+    const rootInput = { role: "user", content: "Delegate the ORCHID-123 lookup" };
+    expect(child.resumeContext).toContain(JSON.stringify([rootInput]));
+    const task = await append(32.125, makeUserMessage("Inspect the notebook", 32_125));
+    for (const sessionId of [forkBinding.sessionId, "native-child"]) {
+      const leaf = await preserved({
+        nativeSessionId: sessionId,
+        forkRequesterUserEntryId: task.messageId,
+        cliSessionBinding: { ...forkBinding, sessionId },
+        liveForkRequester: {
+          runId: "child-run",
+          opening: child.forkReplay && {
+            ...child.forkReplay,
+            sourceSessionId: forkBinding.sessionId,
+            successorSessionId: "native-child",
+          },
+        },
+      });
+      expect(leaf).toContain(
+        JSON.stringify([rootInput, { role: "user", content: "Inspect the notebook" }]),
+      );
+    }
+    await append(32.25, {
+      ...makeUserMessage("Stopped question", 32_250),
+      idempotencyKey: "stopped-32.5:user",
+    });
+    await gatewayRow(32.5, "Stopped partial", true);
+    const opening = await append(33, {
+      ...makeUserMessage("Use the confirmed guidance", 33_000),
+      idempotencyKey: "channel-user:v1:spawning-input",
+    });
+    const steer = (tick: number, text: string, steerTargetRunId: string) =>
+      append(tick, { ...makeUserMessage(text, tick * 1000), __openclaw: { steerTargetRunId } });
+    const forkContext = (runId?: string, userEntryId = opening.messageId) =>
+      preserved({
+        forkRequesterUserEntryId: userEntryId,
+        cliSessionBinding: forkBinding,
+        liveForkRequester: runId ? { runId } : undefined,
+      });
+    for (let i = 1; i <= 6; i++) {
+      await steer(33 + i, `Use notebook ${i}`, "spawning-run");
+    }
+    const bounded = (await forkContext("spawning-run")) ?? "";
+    expect(bounded.includes("Stopped partial")).toBe(bounded.includes("Stopped question"));
+    await steer(40, "Use notebook 7", "spawning-run");
+    await steer(41, "Use notebook 8", "spawning-run");
+    await steer(42, "Unrelated guidance", "other-run");
+    expect(await forkContext()).not.toContain("Use notebook");
+    const fork = await forkContext("spawning-run");
+    expect(fork).toContain(
+      JSON.stringify([
+        { role: "user", content: "Use the confirmed guidance" },
+        ...[2, 3, 4, 5, 6, 7, 8].map((i) => ({ role: "user", content: `Use notebook ${i}` })),
+      ]),
+    );
+    const hidden = await append(43, {
+      ...makeUserMessage("Background maintenance", 43_000),
+      provenance: { kind: "internal_system" },
+    });
+    await steer(44, "Guidance for background maintenance", "background-run");
+    const hiddenFork = await forkContext("background-run", hidden.messageId);
+    expect(hiddenFork ?? "").not.toContain("Guidance for background maintenance");
   }
 });

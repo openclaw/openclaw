@@ -6,8 +6,8 @@ import * as legacyRuntimeDoctor from "./runtime-doctor.js";
 
 describe("legacy runtime-doctor package facade", () => {
   it("is exactly the migration surface plus the published-artifact repair bridge", () => {
-    // Bridge names ship for published pre-split doctor artifacts (#124041
-    // class); delete them here alongside the runtime-doctor.ts bridge.
+    // Bridge names ship for published pre-split doctor artifacts;
+    // delete them here alongside the runtime-doctor.ts bridge.
     const expected = [
       ...new Set([
         ...Object.keys(runtimeDoctorMigrations),

@@ -35,6 +35,7 @@ import {
 import type { GatewayClient, SessionMutationAuthorization } from "./server-methods/types.js";
 import { isSessionCreatorProfile, prepareSessionCreatorProfile } from "./session-creator.js";
 import { resolveSessionMemberAccess } from "./session-member-access.js";
+import { prepareSessionMemberProfile } from "./session-member-profile.js";
 import {
   captureSessionSharingMemoryFacts,
   readSessionSharingMemoryFacts,
@@ -74,7 +75,9 @@ export const admittedSessionSend = Symbol.for("openclaw.gateway.admittedSessionS
 
 export function wasSessionSendAdmitted(
   initiator: AdmittedRunOperatorAuthority,
-  target: SessionSharingTarget,
+  target: Pick<SessionSharingTarget, "agentId" | "canonicalKey"> & {
+    entry: Pick<SessionEntry, "sessionId">;
+  },
 ): boolean {
   const invocation:
     | (object & { [admittedSessionSend]?: SessionMutationAuthorization["admittedTarget"] })
@@ -307,7 +310,9 @@ export function sharingIdentity(
 ) {
   const operator = actor?.kind === "operator" ? { id: actor.profileId } : undefined;
   const profile = client?.authenticatedUserProfile;
-  const identity = profile ? { id: profile.profileId } : operator;
+  // A scheduled system run's sessions are its requester's; the actor still stays system.
+  const id = client?.internal?.scheduledRequesterCeiling?.profileId;
+  const identity = profile ? { id: profile.profileId } : (operator ?? (id ? { id } : undefined));
   // Owner attribution never narrows sharing; solo deployments stay owner-equivalent.
   return identity?.id === GATEWAY_OWNER_PROFILE_ID ? undefined : identity;
 }
@@ -548,8 +553,12 @@ export function authorizePreparedSessionMutation(
   const sharing = { cfg: params.cfg, client: params.client, target };
   const identity = sharingIdentity(params.client, resolveGatewayOperatorRoleActor(params.client));
   const cap = { value: prepared.policy?.sessions.others };
+  const member = prepareSessionMemberProfile(identity?.id, prepared.aliases)(
+    (id) => facts.membership.has(id),
+    (id) => facts.memberAccess?.[id],
+  );
   const role = resolveSessionSharingRole(
-    { ...sharing, isMember: Boolean(identity && facts.membership.has(identity.id)) },
+    { ...sharing, isMember: member.present },
     cap,
     prepareSessionCreatorProfile(identity?.id, prepared.aliases),
   );
@@ -561,10 +570,7 @@ export function authorizePreparedSessionMutation(
       scopes: params.client?.connect.scopes ?? [],
       creator: role === "owner",
       admin: role === "admin",
-      member: {
-        present: Boolean(identity && facts.membership.has(identity.id)),
-        access: identity ? facts.memberAccess?.[identity.id] : undefined,
-      },
+      member,
       visibility: resolveSessionVisibility(target.entry),
       incognito: target.entry.incognito,
     }),
@@ -644,6 +650,7 @@ export function authorizeSessionSharingTarget(
   params: SessionSharingRoleParams & {
     requireOwner?: boolean;
     ownerAction?: string;
+    ownerRefusalMessage?: string;
     participation?: boolean;
   },
   prepared?: {
@@ -666,7 +673,8 @@ export function authorizeSessionSharingTarget(
   if (params.requireOwner && !canManageSessionSharing(role)) {
     return errorShape(
       ErrorCodes.FORBIDDEN,
-      `Only the session creator or an admin can ${params.ownerAction ?? "archive or restore this session"}.`,
+      params.ownerRefusalMessage ??
+        `Only the session creator or an admin can ${params.ownerAction ?? "archive or restore this session"}.`,
     );
   }
   const policy = !prepared && params.cfg && resolveOperatorRolePolicy(params.client, params.cfg);
@@ -710,6 +718,7 @@ export function authorizeSessionMutationTargetPolicy(
     method: string;
     requireOwner?: boolean;
     ownerAction?: string;
+    ownerRefusalMessage?: string;
     policy?: Pick<
       ReturnType<typeof import("./session-sharing-read.js").prepareProjectedSessionSharing>,
       "sessionCap" | "roleForTarget" | "accessForTarget"
@@ -720,7 +729,9 @@ export function authorizeSessionMutationTargetPolicy(
   return authorizeSessionSharingTarget(
     {
       ...params,
-      participation: ["chat.send", "chat.abort", "session.typing"].includes(params.method),
+      participation: ["chat.send", "chat.abort", "chat.videoUpload", "session.typing"].includes(
+        params.method,
+      ),
     },
     policy
       ? {

@@ -1,4 +1,3 @@
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { WorkerConnectionIdentity } from "./worker-environments/connection-identity.js";
 import { createWorkerConnectionIdentity } from "./worker-environments/connection-identity.test-support.js";
 import { createWorkerLiveEventReceiver } from "./worker-environments/live-events.js";
@@ -15,16 +14,12 @@ export async function createWorkerFanoutFixture({
   sessionId: string;
   sessionKey: string;
 }) {
-  const config: OpenClawConfig = {
-    agents: { entries: { main: {} } },
-    session: { mainKey: "main", store: storePath },
-  };
   const ledger: WorkerTranscriptCommitStore = {
     begin: async () => ({ kind: "claimed" }),
     complete: async ({ outcome }) => outcome,
     discardUncommitted: async () => {},
   };
-  const committer = createWorkerTranscriptCommitter({ getConfig: () => config, store: ledger });
+  const committer = createWorkerTranscriptCommitter({ store: ledger });
   const turnClaim: NonNullable<WorkerConnectionIdentity["turnClaim"]> = {
     sessionId,
     claimId: "claim-fanout",

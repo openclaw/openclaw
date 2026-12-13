@@ -6,6 +6,7 @@ import {
   MAX_WORKSPACE_RESULT_GIT_PACK_BYTES,
   NODE_WORKSPACE_GIT_HISTORY_SCRIPT,
 } from "../../worker/node-workspace-transfer-protocol.js";
+import { workerGitInspectionArgv } from "../../worker/workspace-git-policy.js";
 import type { WorkerWorkspaceTunnelHandle } from "./tunnel-contract.js";
 import {
   WorkerWorkspaceGitHistorySchema,
@@ -65,7 +66,7 @@ export function createSshWorkspaceHistoryTransfer(params: {
       }
       const head = await params.runWorkspaceCommand({
         transportRetry: "idempotent",
-        argv: ["git", "-C", params.remoteWorkspaceDir, "rev-parse", "--verify", "HEAD"],
+        argv: workerGitInspectionArgv(params.remoteWorkspaceDir, gitHistory.baseCommit, "head"),
       });
       if (!success(head)) {
         throw workspaceSyncError(head);

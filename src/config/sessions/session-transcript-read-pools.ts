@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os";
 import {
   captureSqliteWorkerClosePolicy,
   ensureSqliteLibrarySelected,
@@ -97,8 +98,10 @@ export function createUsageCostPool(
   return new WorkerTaskPool<UsageCostWorkerInput, UsageCostWorkerReply>({
     workerUrl,
     workerOptions: { resourceLimits: SESSION_TRANSCRIPT_WORKER_LIMITS },
-    // Usage host writes and reader cleanup use one native worker per lane.
-    workerClass: kind === "refresh" ? "writer" : "singleton",
+    // Host writes go through one native refresh worker; read-only reports run side by side.
+    ...(kind === "refresh"
+      ? { workerClass: "writer" as const }
+      : { maxWorkers: Math.min(4, Math.max(1, Math.floor(availableParallelism() / 4))) }),
     // Host writes can wait for a writer-held shared-compute reader; neither usage lane may hold its permit.
     idleTimeoutMs: 0,
     onRotationComplete,

@@ -288,13 +288,6 @@ export function buildQaA2aMessageToolMirrorSessionsSendArgs(
   };
 }
 
-export function catalogToolResult(envelope: Record<string, unknown> | null, id: unknown) {
-  const tool = asOptionalRecord(envelope?.tool);
-  return typeof id === "string" && tool && (tool.name === id || tool.id === id)
-    ? asOptionalRecord(envelope?.result)
-    : undefined;
-}
-
 export function hasToolErrorOutput(toolJson: Record<string, unknown> | null, toolOutput: string) {
   if (typeof toolJson?.error === "string" && toolJson.error.trim()) {
     return true;

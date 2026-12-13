@@ -10,7 +10,7 @@ import {
 afterEach(() => resetComposerFixture());
 
 type Banner = NonNullable<Parameters<typeof renderComposerFixture>[0]>["disabledBanner"];
-function drawBanner(overrides: Partial<NonNullable<Banner>> = {}) {
+function drawBanner(overrides: Partial<NonNullable<Banner>>) {
   const view = renderComposerFixture({
     canSend: false,
     disabledBanner: {
@@ -21,7 +21,7 @@ function drawBanner(overrides: Partial<NonNullable<Banner>> = {}) {
       ...overrides,
     },
   });
-  // A cached archived pane paints the banner in its first frame (#185788).
+  // A cached archived pane paints the banner in its first frame.
   const banner = view.container.querySelector(".agent-chat__disabled-banner")!;
   expect(banner).not.toBeNull();
   const update = (disabledBanner: Banner) =>

@@ -439,7 +439,7 @@ describe("confirmed visible message ownership", () => {
       await expectHistory(home, "shared-main-dm");
 
       // An isolating binding anywhere on IRC rules out the best-effort alias, even if
-      // the current nick happens to route to Home (#101507).
+      // the current nick happens to route to Home.
       const isolated: OpenClawConfig = {
         ...cfg,
         bindings: [

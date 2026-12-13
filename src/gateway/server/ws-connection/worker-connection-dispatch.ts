@@ -1,3 +1,4 @@
+import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import {
   type RequestFrame,
   type WorkerErrorShape,
@@ -33,6 +34,19 @@ import {
   validateWorkerInferenceCancelParams,
   validateWorkerInferenceStartParams,
 } from "../../../../packages/gateway-protocol/src/schema/worker-inference.js";
+import {
+  WORKER_MODEL_OBSERVATION_METHOD,
+  WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE,
+  validateWorkerModelObservation,
+} from "../../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
+import {
+  WORKER_TOOL_ADMISSION_CANCEL_METHOD,
+  validateWorkerToolAdmissionCancelParams,
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+  WORKER_TOOL_ADMISSION_METHOD,
+  WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+  validateWorkerToolAdmissionParams,
+} from "../../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import {
   WORKER_TURN_ADMISSION_METHOD,
   WORKER_TURN_ADMISSION_PROTOCOL_FEATURE,
@@ -72,8 +86,10 @@ export type WorkerConnectionService = Pick<
       | "startInference"
       | "cancelInference"
       | "admitTurn"
+      | "observeModel"
       | "refreshGitHubBinding"
       | "execApproval"
+      | "admitTool"
     >
   >;
 
@@ -95,6 +111,7 @@ export async function dispatchWorkerRequest(params: {
   service: WorkerConnectionService | undefined;
   send: (frame: unknown) => void;
   respond: WorkerRespond;
+  cancelToolAdmission?: (requestId: string) => boolean;
   close(code: number, reason: WorkerProtocolCloseReason): void;
   warn(message: string): void;
   signal?: AbortSignal;
@@ -152,6 +169,49 @@ export async function dispatchWorkerRequest(params: {
     ok: false as const,
     closeReason: "method-not-allowed" as const,
   });
+  if (params.request.method === WORKER_TOOL_ADMISSION_CANCEL_METHOD) {
+    if (
+      !params.identity.protocolFeatures.includes(
+        WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+      ) ||
+      !params.cancelToolAdmission
+    ) {
+      reject("method-not-allowed");
+    } else if (!validateWorkerToolAdmissionCancelParams(params.request.params)) {
+      params.respond(false, undefined, workerProtocolError("invalid-frame"));
+    } else {
+      params.respond(true, {
+        cancelled: params.cancelToolAdmission(params.request.params.requestId),
+      });
+    }
+    return;
+  }
+  if (params.request.method === WORKER_TOOL_ADMISSION_METHOD) {
+    const operation = service.admitTool;
+    try {
+      return await execute(
+        WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+        validateWorkerToolAdmissionParams,
+        operation &&
+          ((request) => operation.call(service, params.identity, request, params.signal)),
+        // Return a structured error rather than closing the socket on malformed LLM tool params.
+        workerProtocolError("invalid-frame"),
+        () => workerProtocolError("gateway-unavailable"),
+      );
+    } catch (error) {
+      params.respond(
+        false,
+        undefined,
+        workerProtocolError("gateway-unavailable", {
+          message: truncateCodePoints(
+            `Worker tool admission failed: ${formatErrorMessage(error)}`,
+            256,
+          ),
+        }),
+      );
+      return;
+    }
+  }
   if (params.request.method === WORKER_EXEC_APPROVAL_METHOD) {
     const operation = service.execApproval;
     try {
@@ -173,6 +233,16 @@ export async function dispatchWorkerRequest(params: {
       );
       return;
     }
+  }
+  if (params.request.method === WORKER_MODEL_OBSERVATION_METHOD) {
+    const operation = service.observeModel;
+    return execute(
+      WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE,
+      validateWorkerModelObservation,
+      operation && ((request) => operation.call(service, params.identity, request)),
+      workerProtocolError("invalid-frame"),
+      () => workerProtocolError("gateway-unavailable"),
+    );
   }
   if (params.request.method === WORKER_TURN_ADMISSION_METHOD) {
     const operation = service.admitTurn;

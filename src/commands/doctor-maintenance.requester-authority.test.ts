@@ -190,7 +190,7 @@ it.each(["configured-owner", "profile"] as const)(
           expect(authorityWorkerLaunches.size).toBe(admissionWorkerLaunches);
           // Lease admission rechecks authority after acquisition inside the held scope.
           expect(admissionWorkerLaunches).toBeLessThanOrEqual(9);
-          // Child custody and post-repair work check outside the scope (#178291);
+          // Child custody and post-repair work check outside the scope;
           // the held owner lends custody to the delegated check.
           expect(policy.assertCurrent).not.toThrow();
           // The Doctor flow leaves runChecks before its post-repair SQLite work.

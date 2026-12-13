@@ -56,6 +56,7 @@ vi.mock("../../../plugins/official-external-plugin-catalog.js", async (importOri
 vi.mock("../../../plugins/capability-consent.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../plugins/capability-consent.js")>()),
   prepareManagedPluginArtifactConsentHandler: async () => ({
+    onPluginArtifactAccept: async () => {},
     onBeforePluginArtifactCommit: async () => {},
     applyAcceptedSurface: (_pluginId: string, record: PluginInstallRecord) => record,
   }),
@@ -67,7 +68,7 @@ vi.mock("../../../plugins/provider-policy-surface.js", async (importOriginal) =>
   ).openaiPolicySurface,
 }));
 
-const { testEnv: isolatedEnv, tempDirs } = setupPluginInstallTestState();
+const { testEnv: isolatedEnv, tempDirs } = await setupPluginInstallTestState();
 const testEnv: NodeJS.ProcessEnv = {
   ...isolatedEnv,
   OPENCLAW_COMPATIBILITY_HOST_VERSION: "2026.9.4",

@@ -97,6 +97,7 @@ export async function verifyLateActiveCallDrainObservation(
     assert(deadlineAtMs);
     await vi.advanceTimersByTimeAsync(deadlineAtMs - Date.now());
     expect(await reloading).toMatchObject({
+      retryAfterDrain: true,
       details: { phase: "drain", committed: false, pluginIds: [first.id, sibling.id] },
       cause: { message: expect.stringContaining("admitted work did not settle within 60s") },
     });

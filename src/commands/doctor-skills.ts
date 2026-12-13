@@ -43,7 +43,7 @@ function describeGhConfigDirHint(skills: SkillStatusEntry[]): string[] {
     return [];
   }
 
-  // Redirected Gateway homes can hide the operator's existing gh login (#78063).
+  // Redirected Gateway homes can hide the operator's existing gh login.
   const homes = new Set<string>();
   if (platform !== "win32") {
     homes.add("/root");

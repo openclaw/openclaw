@@ -19,6 +19,7 @@ const LAUNCH_AGENT_RECOVERY_MESSAGE =
 /** Re-bootstrap an installed but unloaded LaunchAgent after a daemon start/restart command. */
 export async function recoverInstalledLaunchAgent<TResult extends "started" | "restarted">(params: {
   result: TResult;
+  repairMissingNode?: boolean;
   deadline?: GatewayServiceControlArgs["deadline"];
   env?: Record<string, string | undefined>;
 }): Promise<{
@@ -39,9 +40,11 @@ export async function recoverInstalledLaunchAgent<TResult extends "started" | "r
     return null;
   }
   const repaired = await withGatewayServiceOperationLock(env, async () => {
-    const result = await repairLaunchAgentBootstrap({ env, deadline: params.deadline }).catch(
-      () => ({ ok: false as const, status: "bootstrap-failed" as const }),
-    );
+    const result = await repairLaunchAgentBootstrap({
+      env,
+      deadline: params.deadline,
+      repairMissingNode: params.repairMissingNode ?? true,
+    }).catch(() => ({ ok: false as const, status: "bootstrap-failed" as const }));
     if (result.ok) {
       const { clearLaunchAgentOperatorDisable } =
         await import("../../daemon/launchd-operator-disable.js");

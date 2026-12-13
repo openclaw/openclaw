@@ -11,6 +11,7 @@ import {
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
+import { beginPostgresReadOnlyTransaction } from "../../infra/postgres-sync/transaction.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { WorkerTaskChannel } from "../../infra/worker-task-server.js";
@@ -27,6 +28,7 @@ import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sq
 import {
   boundSessionTranscriptSearchSnippet,
   compareSessionTranscriptSearchHits,
+  isTranscriptSearchSubstringTerm,
   SESSION_SEARCH_MATCH_MARKERS,
   SESSION_SEARCH_SNIPPET_MAX_CHARS,
   SESSION_SEARCH_SNIPPET_TOKENS,
@@ -117,8 +119,13 @@ function* readSessionTranscriptSearch(
   const limit = sessionTranscriptSearchLimit(params.limit);
   // Shared databases hold multiple logical agents. Filter before LIMIT;
   // reserved global/unknown sentinels retain their store-wide scope.
-  const db = getNodeSqliteKysely<DB>(database.db);
-  const postgres = isPostgresSqlConnection(database.db);
+  const connection = database.db;
+  const db = getNodeSqliteKysely<DB>(connection);
+  const postgres = isPostgresSqlConnection(connection);
+  using _ =
+    filtered && postgres
+      ? { [Symbol.dispose]: beginPostgresReadOnlyTransaction(connection) }
+      : null;
   type PageQuery<Row> = Compilable<Row> & {
     limit(count: number): PageQuery<Row>;
     offset(count: number): PageQuery<Row>;
@@ -526,7 +533,9 @@ function* readSessionTranscriptSearch(
           .selectFrom("hits")
           .crossJoin("session_transcript_fts")
           .where((eb) => eb(fullText.identity(textIndex), "=", eb.ref("hits.fts_rowid")))
-          .where(match)
+          // FTS5 needs its MATCH cursor to render snippets. PostgreSQL reads the
+          // already-selected row by identity in the same statement snapshot.
+          .$if(!postgres, (builder) => builder.where(match))
           .select([
             "hits.session_key",
             "session_transcript_fts.session_id",
@@ -550,9 +559,7 @@ function* readSessionTranscriptSearch(
     // the persisted tokenizer would rebuild every existing transcript index.
     substringTerms = fullQuery.clauses
       .map((clause) => clause.text)
-      .filter((term) =>
-        /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(term),
-      );
+      .filter(isTranscriptSearchSubstringTerm);
   } while (substringTerms.length > 0);
   return {
     found: true,

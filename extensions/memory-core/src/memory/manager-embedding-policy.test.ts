@@ -508,9 +508,9 @@ describe("memory embedding policy", () => {
       'HTTP 400: {"error":{"message":"<400> InternalError.Algo.InvalidParameter: Value error, batch size is invalid, it should not be larger than 10.: input.contents","type":"InvalidParameter","code":"InvalidParameter"}}',
       // Zhipu embedding-3 caps `input` at 64 items under its generic 1214 code.
       'openai-compatible embeddings failed: HTTP 400: {"error":{"code":"1214","message":"input array max 64"}}',
-      // Zhipu embedding-3 rejects batches over 64 items with a Chinese message (#136261).
+      // Zhipu embedding-3 rejects batches over 64 items with a Chinese message.
       'HTTP 400: {"error":{"code":"1214","message":"input数组最大不得超过64条"}}',
-      // Mistral rejects the aggregate token count of a batch and asks for more batches (#183556).
+      // Mistral rejects the aggregate token count of a batch and asks for more batches.
       'openai-compatible embeddings failed: HTTP 400: {"object":"error","message":"Too many tokens overall, split into more batches.","type":"invalid_request_prompt","code":"3210"}',
     ]) {
       expect(await probeBatchSplits(message)).toBe(true);

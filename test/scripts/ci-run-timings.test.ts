@@ -160,6 +160,8 @@ describe("scripts/ci-run-timings.mjs", () => {
       "gh: HTTP 429: too many requests",
       "Command failed: gh api repos/openclaw/openclaw/actions/runs/1/jobs\nHTTP 502",
       "read ECONNRESET",
+      "stream error: stream ID 1; CANCEL; received from peer",
+      "Command failed: gh\nstream error: stream ID 3; CANCEL; received from peer\n",
       "Command failed: gh\nerror: github returned status 502",
       "error: github returned status 503",
       "error: github returned status 429",
@@ -173,6 +175,10 @@ describe("scripts/ci-run-timings.mjs", () => {
       "error: github returned status 403",
       "error: github returned status 5020",
       "error: string rewrite policy unavailable or invalid (class=transport)",
+      "AbortError: The operation was aborted",
+      "request canceled by caller",
+      "stream error: stream ID 1; CANCEL; sent from peer",
+      "stream error: stream ID 1; CANCEL; received from peer\nerror: github returned status 403",
     ]) {
       expect(isRetryableGhJsonErrorMessage(message)).toBe(false);
     }

@@ -22,7 +22,6 @@ const budgets = {
 
 const compactionSourceBudgets = {
   "config/sessions/session-compaction-prepared.worker.ts": 2750,
-  "config/sessions/session-compaction-render.worker.ts": 2725,
 };
 
 // These host/backend owners are not part of a borrowed read-only compaction task.

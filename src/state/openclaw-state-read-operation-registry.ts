@@ -9,6 +9,10 @@ import {
 } from "./worker-operation-registry.js";
 
 const loaders = {
+  devicePairingJoin: () =>
+    import("../infra/device-pairing-join-code.worker.js").then(
+      (m) => m.devicePairingJoinReadOperations,
+    ),
   durableProcess: () =>
     import("../agents/bash-durable-process-store.js").then((m) => m.durableProcessReadOperations),
   workerEnvironments: () =>
@@ -32,15 +36,18 @@ const loaders = {
   worktrees: async () => {
     const [
       { worktreeReadOperations },
+      { worktreeRunLeaseReadOperations },
       { worktreeTemplateReadOperations },
       { pendingWorktreeReadOperations },
     ] = await Promise.all([
       import("../agents/worktrees/registry-read.kernel.js"),
+      import("../agents/worktrees/run-lease-owner.js"),
       import("../agents/worktrees/template-registry.worker.js"),
       import("../agents/worktrees/pending-slots.worker.js"),
     ]);
     return {
       ...worktreeReadOperations,
+      ...worktreeRunLeaseReadOperations,
       ...worktreeTemplateReadOperations,
       ...pendingWorktreeReadOperations,
     };
@@ -59,6 +66,10 @@ const loaders = {
     import("./user-profile-openclaw-id.read.js").then((m) => m.openClawIdUserProfileReadOperations),
   stateBootstrap: () =>
     import("./state-bootstrap-read.worker.js").then((m) => m.stateBootstrapReadOperations),
+  modelCatalog: () =>
+    import("../model-catalog/remote-store.read.worker.js").then(
+      (m) => m.modelCatalogReadOperations,
+    ),
   machineState: () =>
     import("./config-machine-state.read.worker.js").then((m) => m.machineStateReadOperations),
   projects: () =>

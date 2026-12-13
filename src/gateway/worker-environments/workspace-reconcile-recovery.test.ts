@@ -128,9 +128,9 @@ describe("worker workspace reconciliation recovery", () => {
     const mkfifo = await runCommandWithTimeout(["mkfifo", fifoPath], { timeoutMs: 10_000 });
     expect(mkfifo.code).toBe(0);
 
-    await expect(assertWorkspaceMatchesManifest({ root: local, manifest })).rejects.toThrow(
-      "Gateway workspace changed after cloud dispatch: result.pipe",
-    );
+    await expect(
+      assertWorkspaceMatchesManifest({ root: local, entries: manifest.entries }),
+    ).rejects.toThrow("Gateway workspace changed after cloud dispatch: result.pipe");
   });
 
   it("keeps an oversized local version as a conflict", async () => {
@@ -490,7 +490,7 @@ describe("worker workspace manifest validation and transfer", () => {
   it("bounds individual files and changed payload bytes including UTF-8 symlink targets", () => {
     const oversized = fileEntry("large", "e", MAX_RECONCILIATION_FILE_BYTES + 1);
     expect(() => workerWorkspaceTransferPaths(makeManifest([oversized]), makeManifest([]))).toThrow(
-      /^Cloud workspace result is too large: large$/,
+      /^Cloud workspace result is too large: large\n.*64 MiB.*Move.*outside the workspace.*retry/u,
     );
     const entries = Array.from({ length: 12 }, (_, index) =>
       fileEntry(`file-${index}`, "a", MAX_RECONCILIATION_FILE_BYTES),

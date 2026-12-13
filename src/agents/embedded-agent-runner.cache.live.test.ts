@@ -323,7 +323,6 @@ async function compactLiveCacheSession(params: {
         agentDir: sessionPaths.agentDir,
         apiKey: params.apiKey,
         cacheRetention: params.cacheRetention,
-        compactionModel: "live-compaction",
         model: params.model,
         modelAlias: "live-compaction",
       }),
@@ -1256,4 +1255,3 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

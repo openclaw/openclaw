@@ -180,13 +180,6 @@ export async function reconcileWorkspaceAfterTurn(params: {
     return undefined;
   }
   const transcriptTarget = { ...params.transcriptTarget };
-  const requireCurrentPlacement = () => {
-    const currentPlacement = params.placements.preparedWorkspaceResultPlacement(params.turnClaim);
-    if (currentPlacement?.state !== "active" && currentPlacement?.state !== "draining") {
-      throw new Error("Cloud worker placement changed before workspace reconciliation");
-    }
-    return currentPlacement;
-  };
   const assertResultCurrent = () => {
     if (!params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
       throw new Error("Cloud worker workspace result lost its placement owner");
@@ -197,7 +190,10 @@ export async function reconcileWorkspaceAfterTurn(params: {
   const completed = await withSessionTranscriptHydrationCaller("workspace-result", () =>
     SessionManager.openAsync(transcriptTarget),
   );
-  const currentPlacement = requireCurrentPlacement();
+  const currentPlacement = params.placements.preparedWorkspaceResultPlacement(params.turnClaim);
+  if (currentPlacement?.state !== "active" && currentPlacement?.state !== "draining") {
+    throw new Error("Cloud worker placement changed before workspace reconciliation");
+  }
   assertResultCurrent();
   const priorWorkspaceConflict =
     currentPlacement.workspaceResultConflict ??

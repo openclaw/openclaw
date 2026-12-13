@@ -173,7 +173,7 @@ export function selectSessionActorMemoryConversations(
       (channel && address.identity.channel !== channel) ||
       (query.deliveryAddress &&
         (address.identity.accountId !== query.deliveryAddress.accountId ||
-          address.identity.deliveryTarget !== query.deliveryAddress.target ||
+          !query.deliveryAddress.targets.includes(address.identity.deliveryTarget) ||
           address.identity.threadId !== query.deliveryAddress.threadId)) ||
       (ref && conversationRef !== ref) ||
       (refs && !refs.has(conversationRef))

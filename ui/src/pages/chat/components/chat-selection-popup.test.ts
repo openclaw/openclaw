@@ -157,13 +157,10 @@ describe("chat selection popup", () => {
       "New session",
     ]);
     buttons[1]!.click();
-    expect(onAddToHomeAgent).toHaveBeenCalledWith({
-      text: "send to home",
-      start: 0,
-      end: 12,
-      messageId: "assistant-1",
-      entryId: "entry-1",
-    });
+    expect(onAddToHomeAgent).toHaveBeenCalledWith(
+      { text: "send to home", start: 0, end: 12, messageId: "assistant-1", entryId: "entry-1" },
+      expect.objectContaining({ top: 100, left: 100 }),
+    );
     expect(onAskSideChatSpy).not.toHaveBeenCalled();
     expect(onAddToChat).not.toHaveBeenCalled();
     expect(popup()).toBeNull();
@@ -230,7 +227,7 @@ describe("chat selection popup", () => {
 });
 
 describe("chat annotation editor", () => {
-  function editor(options: Partial<Parameters<typeof showChatAnnotationEditor>[0]> = {}) {
+  function editor(options: Partial<Parameters<typeof showChatAnnotationEditor>[0]>) {
     const callbacks = { onSave: vi.fn(), onCancel: vi.fn() };
     showChatAnnotationEditor({
       paneId: "pane-a",

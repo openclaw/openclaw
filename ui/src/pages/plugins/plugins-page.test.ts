@@ -369,7 +369,7 @@ it("keeps newer notices when an older uninstall completes", async () => {
     "Enable requires attention.",
   );
 });
-it("reports rejected artifacts without another confirmation", async () => {
+it("reports a changed artifact without inferring retry authority or seeking another confirmation", async () => {
   const installRequest: PluginInstallRequest = {
     source: "official",
     pluginId: "calendar-runtime",
@@ -412,8 +412,9 @@ it("reports rejected artifacts without another confirmation", async () => {
   );
   expect(find("[data-plugin-consent]")).toBeNull();
   expect(find(rowAlert)?.textContent).toContain(
-    "Resolve the reported issue, then select Retry install to try again.",
+    "The Gateway did not confirm the installation outcome.",
   );
+  expect(find(".plugin-install-action__button")?.textContent).not.toMatch(/retry/i);
   expect(methodCalls(request, "plugins.install")).toHaveLength(1);
   expect(request.mock.calls.some(([method]) => method === "plugins.inspect")).toBe(false);
 });

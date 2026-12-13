@@ -60,14 +60,7 @@ it("migrates shared source owners without SQL on the host, stale inventories, or
       operatorSource: legacyJob("sandbox").operatorSource,
       streamOperatorSource: undefined,
       streamSandbox: makeCronStreamSandboxTarget({
-        operator: {
-          profileId: memberRoleImport.profileId,
-          openclawIdPrincipal: legacyMemberSnapshot().openclawIdPrincipal,
-          assignedRole: null,
-          githubLogin: null,
-          scopes: ["operator.write"],
-          gatewayAccessGrant: { pluginId: "stream-access", grantId: "original-grant" },
-        },
+        operatorSource: { kind: "gateway", snapshot: legacyMemberSnapshot() },
       }),
     };
     sandbox.operatorSource!.executionRevision = resolveCronOperatorExecutionRevision(sandbox);
@@ -163,7 +156,10 @@ it("migrates shared source owners without SQL on the host, stale inventories, or
         } else if (job.id === "sandbox" || job.id === "sandbox-stale") {
           expect(job.streamSandbox).toEqual({
             ...sandbox.streamSandbox,
-            operator: { ...sandbox.streamSandbox!.operator, assignedRole: "operator" },
+            operatorSource: {
+              kind: "gateway",
+              snapshot: { ...legacyMemberSnapshot(), assignedRole: "operator" },
+            },
           });
           expect(job.streamOperatorSource).toBeUndefined();
           expect(job.operatorSource).toEqual({

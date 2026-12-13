@@ -20,6 +20,7 @@ import type { GatewayRequestOptions } from "./server-methods/types.js";
 export type { GatewayMethodDispatchResponse } from "./server-in-process-dispatch.types.js";
 
 type InProcessGatewayDispatchOptions = {
+  sessionSendCompletionOwner?: PluginRuntimeGatewayRequestScope["sessionSendCompletionOwner"];
   parentHttpRequestAuthority?: PluginRuntimeGatewayRequestScope["parentHttpRequestAuthority"];
   client: GatewayRequestOptions["client"];
   context: GatewayRequestOptions["context"];
@@ -35,6 +36,7 @@ type InProcessGatewayDispatchOptions = {
   assertPreparationCurrent?: () => void;
   questionCallerRead?: PreparedQuestionCallerRead;
   sessionMutationCommitGuard?: () => void;
+  expectedSessionMutationTarget?: GatewayRequestOptions["expectedSessionMutationTarget"];
   assertCreatedInputSourceCurrent?: () => void;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -208,6 +210,7 @@ export async function dispatchGatewayRequestInProcessRaw(
               requestEntry: entry,
               client: options.client,
               parentHttpRequestAuthority: options.parentHttpRequestAuthority,
+              sessionSendCompletionOwner: options.sessionSendCompletionOwner,
               isWebchatConnect: options.isWebchatConnect ?? (() => false),
               respond: (ok, payload, error, meta) => {
                 const response = { ok, payload, error, ...(meta ? { meta } : {}) };
@@ -225,6 +228,7 @@ export async function dispatchGatewayRequestInProcessRaw(
               methodRegistry: options.methodRegistry,
               prepareDispatchCurrent: options.prepareDispatchCurrent,
               sessionMutationCommitGuard: options.sessionMutationCommitGuard,
+              expectedSessionMutationTarget: options.expectedSessionMutationTarget,
               ...(options.hasCurrentClientAuthority
                 ? { hasCurrentClientAuthority: options.hasCurrentClientAuthority }
                 : {}),

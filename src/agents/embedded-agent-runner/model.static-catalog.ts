@@ -1,4 +1,5 @@
 import { normalizeResolvedPricing } from "@openclaw/llm-core";
+import { canonicalModelKey } from "@openclaw/model-catalog-core";
 import type { ModelCatalogRef as BundledStaticCatalogLookup } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { NormalizedModelCatalogRow } from "@openclaw/model-catalog-core/model-catalog-types";
 import {
@@ -14,10 +15,9 @@ import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
 import { normalizePluginsConfig } from "../../plugins/config-state.js";
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
-import { listOpenClawPluginManifestMetadata } from "../../plugins/manifest-metadata-scan.js";
 import { passesManifestOwnerBasePolicy } from "../../plugins/manifest-owner-policy.js";
+import { loadBundledPluginManifestRegistry } from "../../plugins/manifest-registry-build.js";
 import { loadPluginManifestRegistryCore } from "../../plugins/manifest-registry.js";
-import { loadPluginManifest } from "../../plugins/manifest.js";
 import { getPluginCache, getPluginMetadataSnapshotCache } from "../../plugins/plugin-cache.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { isProviderCatalogSourceAllowed } from "../../plugins/provider-config-owner.js";
@@ -117,16 +117,12 @@ function listBundledStaticCatalogPlugins(
   metadataSnapshot?: PluginMetadataSnapshot,
 ): StaticCatalogPlugin[] {
   const normalizedConfig = normalizePluginsConfig(params.cfg?.plugins);
-  const plugins = metadataSnapshot
-    ? metadataSnapshot.plugins.filter((plugin) => plugin.origin === "bundled")
-    : listOpenClawPluginManifestMetadata(params.env).flatMap((record) => {
-        if (record.origin !== "bundled") {
-          return [];
-        }
-        const loaded = loadPluginManifest(record.pluginDir);
-        return loaded.ok ? [loaded.manifest] : [];
-      });
+  // Cold lookups need the same admitted defaults as captured metadata. A same-id
+  // installed plugin must not replace the bundled fallback contract.
+  const plugins =
+    metadataSnapshot?.plugins ?? loadBundledPluginManifestRegistry({ env: params.env }).plugins;
   return plugins
+    .filter((plugin) => plugin.origin === "bundled")
     .map(({ id, providers, modelCatalog, providerEndpoints }) => ({
       id,
       providers,
@@ -664,21 +660,49 @@ export async function resolveBundledProviderStaticCatalogModel(
   return createScopedBundledProviderStaticCatalogModelResolver(params)(params);
 }
 
-/**
- * Lists bundled first-party rows: rows of a provider whose manifest family names the provider
- * itself (the model's vendor). Other routes look up model facts here by canonical model key.
- */
-export function listBundledVendorCatalogRows(): Array<{ provider: string; id: string }> {
+type BundledCatalogCanonicalRows = {
+  vendor: { provider: string; id: string } | null | undefined;
+  reasoning: boolean | null | undefined;
+};
+
+const canonicalRowsByState = new WeakMap<
+  BundledStaticCatalogState,
+  Map<string, BundledCatalogCanonicalRows>
+>();
+
+export function resolveBundledCatalogRowsByCanonicalKey(
+  modelId: string,
+): BundledCatalogCanonicalRows | undefined {
   const params = { env: process.env };
-  const plugins = resolveBundledStaticCatalogState(
+  const state = resolveBundledStaticCatalogState(
     params,
     resolveBundledStaticCatalogMetadataSnapshot(params),
-  ).plugins;
-  return plugins.flatMap((plugin) =>
-    Object.entries(plugin.modelCatalog?.providers ?? {}).flatMap(([provider, catalog]) =>
-      catalog.family && normalizeProviderId(catalog.family) === normalizeProviderId(provider)
-        ? (catalog.models ?? []).map((model) => ({ provider, id: model.id }))
-        : [],
-    ),
   );
+  let rows = canonicalRowsByState.get(state);
+  if (!rows) {
+    rows = new Map<string, BundledCatalogCanonicalRows>();
+    for (const plugin of state.plugins) {
+      for (const [provider, catalog] of Object.entries(plugin.modelCatalog?.providers ?? {})) {
+        const vendor =
+          catalog.family !== undefined &&
+          normalizeProviderId(catalog.family) === normalizeProviderId(provider);
+        for (const model of catalog.models ?? []) {
+          const key = canonicalModelKey(model.id);
+          const entry = rows.get(key) ?? { vendor: undefined, reasoning: undefined };
+          if (vendor) {
+            entry.vendor = entry.vendor === undefined ? { provider, id: model.id } : null;
+          }
+          if (typeof model.reasoning === "boolean") {
+            entry.reasoning =
+              entry.reasoning === undefined || entry.reasoning === model.reasoning
+                ? model.reasoning
+                : null;
+          }
+          rows.set(key, entry);
+        }
+      }
+    }
+    canonicalRowsByState.set(state, rows);
+  }
+  return rows.get(canonicalModelKey(modelId));
 }

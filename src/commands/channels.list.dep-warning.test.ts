@@ -30,7 +30,7 @@ afterEach(() => {
 
 afterAll(cleanupPluginLoaderFixturesForTest);
 
-// Mirrors Matrix (#190243): the legacy sync auth probe goes through a deprecated
+// Mirrors Matrix: the legacy sync auth probe goes through a deprecated
 // SDK path and emits DEP_PLUGIN_SDK; the async probe does not.
 describe("list command deprecation warnings", () => {
   it.each(["channels", "agents"] as const)(

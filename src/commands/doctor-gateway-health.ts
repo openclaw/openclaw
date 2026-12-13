@@ -58,6 +58,7 @@ import {
   formatGatewayClosedDiagnostic,
   formatHealthCheckFailure,
   formatHealthDiagnosticNote,
+  formatTlsRenewalHealthLine,
 } from "./health-format.js";
 import { formatSqliteWalHealthWarning } from "./sqlite-wal-health.js";
 import { formatTelemetryExporterSummary } from "./telemetry-exporter-summary.js";
@@ -254,6 +255,16 @@ export async function collectGatewayHealthFindings(
       findings.push(...gatewayCrashFinding(status.recentCrashes ?? []));
     }
     const sqliteWalWarning = formatSqliteWalHealthWarning(status.sqliteWal);
+    const renewal = formatTlsRenewalHealthLine(status);
+    if (renewal) {
+      findings.push({
+        checkId: "core/doctor/gateway-health",
+        severity: "warning",
+        category: "recommended",
+        path: "gateway.tls",
+        message: renewal,
+      });
+    }
     if (status.modelReasoningWarning) {
       findings.push(
         warning(
@@ -469,6 +480,10 @@ export async function checkGatewayHealth(params: {
         report(sanitizeTerminalText(warning), title);
       }
     };
+    const renewal = formatTlsRenewalHealthLine(status);
+    if (renewal) {
+      params.runtime.log(renewal);
+    }
     noteWarning(status.startupMigrationWarning, "Startup migration warnings");
     const sqliteWalWarning = formatSqliteWalHealthWarning(status.sqliteWal);
     if (sqliteWalWarning) {

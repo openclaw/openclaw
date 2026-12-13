@@ -926,7 +926,7 @@ async function callGatewayWithScopeEscalation<T>(
 export async function callGatewayCli<T = Record<string, unknown>>(
   input: CallGatewayCliOptions,
 ): Promise<T> {
-  assertGatewayCliMessageContext(input.method, input.params);
+  assertGatewayCliMessageContext(input.method);
   // Only finite read calls borrow the command lifetime. Explicit signals and
   // multi-request/stream owners keep their existing cancellation contracts.
   const signal =
@@ -973,4 +973,3 @@ export async function callGateway<T = Record<string, unknown>>(
 export function randomIdempotencyKey() {
   return randomUUID();
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

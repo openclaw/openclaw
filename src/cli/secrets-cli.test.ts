@@ -489,6 +489,23 @@ describe("secrets CLI", () => {
     );
   });
 
+  it.each([
+    { scrubEnv: false },
+    { scrubAuthProfilesForProviderTargets: false },
+    { options: { scrubEnv: "false" } },
+  ])("rejects invalid scrub options before applying (%j)", async (options) => {
+    await withPlanFile(
+      async (planPath) => {
+        await expect(runSecrets(["secrets", "apply", "--from", planPath])).rejects.toThrow(
+          "__exit__:1",
+        );
+        expect(runSecretsApply).not.toHaveBeenCalled();
+        expect(runtimeErrors.join("\n")).toContain("booleans inside plan.options");
+      },
+      JSON.stringify({ ...createManualSecretsPlan(), ...options }),
+    );
+  });
+
   it("rejects oversized secrets plan files before parsing", async () => {
     await withPlanFile(async (planPath) => {
       await fs.truncate(planPath, 16 * 1024 * 1024 + 1);

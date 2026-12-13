@@ -381,6 +381,7 @@ describe("retained input navigation", () => {
     send.click();
     expect(onSend).toHaveBeenCalledOnce();
     earlier.click();
+    await vi.dynamicImportSettled();
     await vi.waitFor(() => expect(getChatPendingInputs(historyState)?.page).toEqual(olderPage));
     expect(historyState.request).toHaveBeenCalledWith(
       "chat.history",
@@ -1845,6 +1846,9 @@ describe("chat slash menu accessibility", () => {
     };
     renderSession("replay-a");
     inputDraft(container, "submitted message");
+    getComposerTextarea(container).dispatchEvent(
+      new InputEvent("beforeinput", { bubbles: true, inputType: "deleteContentForward" }),
+    );
     keydownComposer(container, "Enter");
     expect(getComposerTextarea(container).value).toBe("");
     const submittedTextarea = getComposerTextarea(container);
@@ -2812,7 +2816,7 @@ describe("chat model controls", () => {
       container.querySelectorAll<HTMLButtonElement>("[data-chat-model-provider-toggle]"),
     );
     expect(providerButtons.map((button) => button.getAttribute("aria-label"))).toEqual(
-      expect.arrayContaining(["Google", "OpenRouter"]),
+      expect.arrayContaining(["Google AI Studio", "OpenRouter"]),
     );
     selectModelProvider(container, "google");
     expect(
@@ -3349,6 +3353,15 @@ describe("right-click Reply", () => {
         document.querySelector('.chat-reply-context-menu [aria-label="Reply to message"] svg'),
       ).toBeNull();
 
+      // Another session's message uses the peer bubble but is not this viewer's prompt.
+      group.className = "chat-group user chat-group--peer chat-group--inter-session";
+      dispatchContextMenu(bubble);
+      expect(
+        [...document.querySelectorAll(".chat-reply-context-menu button")].map((button) =>
+          button.textContent?.trim(),
+        ),
+      ).toEqual(["Reply", "Copy as markdown"]);
+
       dispatchContextMenu(bubble);
       getContextMenuAction("Copy as markdown").click();
       expect(onCopy).toHaveBeenCalledOnce();
@@ -3556,6 +3569,7 @@ describe("right-click Reply", () => {
       },
       onClearReply,
     });
+    await vi.dynamicImportSettled();
     const preview = await waitForElement(container, ".chat-reply-preview__text");
     expect(preview.textContent).toBe(`${"x".repeat(119)}...`);
     container.querySelector<HTMLButtonElement>(".chat-reply-preview__dismiss")!.click();
@@ -3741,7 +3755,6 @@ describe("right-click Reply", () => {
     ).toEqual(["Reply", "Copy as markdown"]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("chat transcript rendering cache", () => {
   it.each(["history", "stream", "continuation"] as const)(

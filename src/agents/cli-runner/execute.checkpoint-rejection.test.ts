@@ -9,7 +9,7 @@ import {
 } from "./execute.test-support.js";
 
 // Claude Code 2.1.305 rejects a compacted-away --resume-session-at checkpoint
-// with this terminal result record (openclaw/openclaw#181254).
+// with this terminal result record.
 const CHECKPOINT_UUID = "11111111-2222-3333-4444-555555555555";
 const REJECTION_RECORD =
   JSON.stringify({

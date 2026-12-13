@@ -104,7 +104,12 @@ type ErrorVariant =
   | { type: "state-owner-contention"; databasePath: string }
   | { type: "ownership-metadata"; databasePath: string }
   | { type: "state-admission-pending"; databasePath: string; holderPid: number | undefined }
-  | { type: "state-offline-maintenance"; databasePath: string; holderPid: number | undefined }
+  | {
+      type: "state-offline-maintenance";
+      databasePath: string;
+      holderPid: number | undefined;
+      localHolder?: boolean;
+    }
   | { type: "external-ownership"; databasePath: string; managerId: string }
   | {
       type: "worktree-removal-contention";
@@ -310,6 +315,7 @@ export function identifyError(error: Error): ErrorIdentity {
       type: "state-offline-maintenance",
       databasePath: error.databasePath,
       holderPid: error.holderPid,
+      localHolder: error.localHolder,
     };
   }
   if (error instanceof StateDatabaseMaintenanceScopeError) {
@@ -416,6 +422,7 @@ export function createError(node: ErrorIdentity & { message: string }): Error {
         node.databasePath,
         node.message,
         node.holderPid,
+        node.localHolder,
       );
     case "state-maintenance-scope":
       return new StateDatabaseMaintenanceScopeError("");

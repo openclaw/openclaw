@@ -484,6 +484,8 @@ describe("composer layout", () => {
       expect(container.querySelector('[role="separator"]')).toBeNull();
       const stop = container.querySelector(".chat-send-btn--stop svg")!;
       expect(stop.getBoundingClientRect()).toMatchObject({ width: 18, height: 18 });
+      // DOM bounds alone miss a one-device-pixel shift when the SVG paints separately.
+      expect(getComputedStyle(stop.closest("button")!).contain).toContain("paint");
       edge.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
       expect(f.width()).toBe("1081px");
       f.props.disabledBanner = undefined;

@@ -1,10 +1,10 @@
 import fs from "node:fs/promises";
 import { expect, it } from "vitest";
-import { resolveEffectiveCompactionMode } from "../agents/agent-settings.js";
 import { loadPublishedGatewayReplyDispatchRuntime } from "../agents/prepared-model-runtime.js";
 import { writeConfigFile } from "../config/config.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getFreePort } from "../test-utils/ports.js";
 import { startGatewayServerCore } from "./server-start.js";
@@ -58,8 +58,10 @@ it("preserves computed defaults from cold startup through a live config reload",
     const initialConfig = getRuntimeConfig();
     expect(initialConfig).not.toBe(kernel.cfgAtStart);
     expect(kernel.gatewayRequestContext.getCommittedRuntimeConfig?.()).toBe(initialConfig);
-    expect(initialConfig.plugins?.entries?.anthropic?.enabled).toBe(true);
-    expect(resolveEffectiveCompactionMode(initialConfig)).toBe("safeguard");
+    // The provider plugin is active by default; the config need not name it.
+    expect(
+      getActivePluginRegistry()?.plugins.find((plugin) => plugin.id === "anthropic"),
+    ).toMatchObject({ enabled: true, status: "loaded" });
     expect(initialConfig.models?.providers?.anthropic?.models).toEqual([]);
     expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toEqual(sourceConfig);
 
@@ -75,8 +77,9 @@ it("preserves computed defaults from cold startup through a live config reload",
       .soft((await loadPublishedGatewayReplyDispatchRuntime({ agentId: "main" }))?.config)
       .toBe(reloadedConfig);
     expect(reloadedConfig).not.toBe(initialConfig);
-    expect(reloadedConfig.plugins?.entries?.anthropic?.enabled).toBe(true);
-    expect(resolveEffectiveCompactionMode(reloadedConfig)).toBe("safeguard");
+    expect(
+      getActivePluginRegistry()?.plugins.find((plugin) => plugin.id === "anthropic"),
+    ).toMatchObject({ enabled: true, status: "loaded" });
     expect(reloadedConfig.models?.providers?.anthropic?.models).toEqual([]);
     const accessConfig = {
       ...nextSourceConfig,

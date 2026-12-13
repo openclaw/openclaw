@@ -7,6 +7,7 @@ import type {
   BundledEntryModuleLoadOptions,
 } from "../../plugin-sdk/channel-entry-contract.types.js";
 import {
+  findBundledChannelPluginMetadata,
   listBundledChannelPluginMetadata,
   resolveBundledChannelGeneratedPath,
   type BundledChannelPluginMetadata,
@@ -262,9 +263,10 @@ function resolveBundledChannelMetadata(
   id: ChannelId,
   rootScope: BundledChannelRootScope,
 ): BundledChannelPluginMetadata | undefined {
-  return listBundledChannelMetadata(rootScope).findLast(
-    (metadata) => metadata.manifest.id === id || metadata.manifest.channels?.includes(id),
-  );
+  return findBundledChannelPluginMetadata(id, {
+    rootDir: rootScope.packageRoot,
+    scanDir: rootScope.pluginsDir,
+  });
 }
 
 function rememberBundledChannelArtifact<TKind extends BundledChannelArtifactKind>(
@@ -419,8 +421,11 @@ export function getBundledChannelPlugin(id: ChannelId): ChannelPlugin | undefine
   return getBundledChannelArtifactForRoot("plugin", id, rootScope);
 }
 
-export function getBundledChannelSecrets(id: ChannelId): ChannelPlugin["secrets"] | undefined {
-  const rootScope = resolveBundledChannelRootScope();
+export function getBundledChannelSecrets(
+  id: ChannelId,
+  env: NodeJS.ProcessEnv = process.env,
+): ChannelPlugin["secrets"] | undefined {
+  const rootScope = resolveBundledChannelRootScope(env);
   return getBundledChannelArtifactForRoot("secrets", id, rootScope);
 }
 

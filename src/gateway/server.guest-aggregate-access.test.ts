@@ -68,6 +68,8 @@ it("filters usage, cron and approval responses after invited membership is remov
           {
             agentId: "main",
             range: "all",
+            // A query keeps per-session rows, whose report re-reads visibility before the reply.
+            query: "has:usage",
             projection: "overview",
             offset,
           },

@@ -48,7 +48,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pnpm --silent ci:timings:refit --capture "$RUNNER_TEMP/ci-test-timings-capture.json" > "$RUNNER_TEMP/ci-test-timings-report.md"
+          pnpm --silent ci:timings:refit --capture "$RUNNER_TEMP/ci-test-timings-capture.jsonl" > "$RUNNER_TEMP/ci-test-timings-report.md"
 
       # Collection dominates elapsed time. Replay and admit against fresh source;
       # the publisher still rejects any relevant changes after this checkout.
@@ -71,7 +71,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pnpm --silent ci:timings:refit --replay "$RUNNER_TEMP/ci-test-timings-capture.json" >> "$RUNNER_TEMP/ci-test-timings-report.md"
+          pnpm --silent ci:timings:refit --replay "$RUNNER_TEMP/ci-test-timings-capture.jsonl" >> "$RUNNER_TEMP/ci-test-timings-report.md"
           cp config/ci-test-timings.json "$RUNNER_TEMP/ci-test-timings.json"
           node --input-type=module <<'NODE'
           import { appendFileSync, readFileSync } from "node:fs";

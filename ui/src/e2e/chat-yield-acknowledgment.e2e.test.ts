@@ -115,6 +115,7 @@ function scenarioData(scenario: Scenario, now: number) {
     hasActiveRun: false,
     activeRunIds: [],
     hasActiveSubagentRun: !resumed,
+    yieldWaitReasons: resumed ? undefined : ["children"],
     childSessions: children.map((row) => row.key),
     startedAt: resumed ? now - 1_500 : now - 600_000,
     endedAt: resumed ? now - 500 : yieldedAt,

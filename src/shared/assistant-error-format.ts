@@ -37,15 +37,31 @@ export const MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE =
   "OpenClaw transport error: malformed_streaming_fragment";
 export const POSSIBLE_TOOL_SIDE_EFFECTS_NOTE =
   "Note: some tool actions may have already been executed — please verify before retrying.";
+export function formatRoleOrderingError(raw: string): string | undefined {
+  return /incorrect role information|roles must alternate/i.test(raw)
+    ? "Message ordering conflict - please try again. If this persists, use /new to start a fresh session."
+    : undefined;
+}
+
 export const CONTEXT_OVERFLOW_ERROR_MESSAGE =
   "Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.";
+/** Keep actionable serving-limit guidance beside the generic overflow copy. */
+export function formatContextOverflowLimitGuidance(provider: string, tokens: number): string {
+  return (
+    `The server's context limit is ${tokens.toLocaleString("en-US")} tokens. ` +
+    `Set models.providers.${provider}.models[].contextWindow (or contextTokens) to that limit or lower. ` +
+    "Reduce the prompt or use a larger-context model if it still cannot fit."
+  );
+}
+
 const MALFORMED_STREAMING_FRAGMENT_USER_MESSAGE =
   "LLM streaming response contained a malformed fragment. Please try again.";
 
 type ErrorPayload = Record<string, unknown>;
 
+// One sentence for every surface: the Control UI has Reset chat, channels have /reset.
 const PROVIDER_PRECAUTION_NOTICE =
-  "Chat stopped as a precaution. Review the findings in chat before continuing.";
+  "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).";
 // Older transcripts retain only the error code, so this copy is a live producer too.
 const PROVIDER_LEGACY_MISALIGNMENT_NOTICE =
   "The provider stopped this request as a safety precaution (misalignment).";
@@ -363,6 +379,7 @@ const TRANSPORT_ERRORS = [
 
 export function isKnownTransportErrorCode(value: string): boolean {
   return (
+    value === "UND_ERR_BODY_TIMEOUT" ||
     TRANSPORT_ERRORS.some(({ code }) => code.exec(value)?.[0] === value) ||
     inspectTlsCertificateError({ code: value })?.code === value
   );

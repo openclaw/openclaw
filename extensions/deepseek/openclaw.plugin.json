@@ -7,6 +7,9 @@
   "enabledByDefault": true,
   "providerCatalogEntry": "./provider-discovery.ts",
   "providers": ["deepseek"],
+  "providerNames": {
+    "deepseek": "DeepSeek"
+  },
   "contracts": {
     "usageProviders": ["deepseek"],
     "webSearchProviders": ["deepseek"]
@@ -54,8 +57,7 @@
               "supportsUsageInStreaming": true,
               "supportsReasoningEffort": true,
               "maxTokensField": "max_tokens",
-              "codeMode": "preferred",
-              "defaultThinkingLevel": "high"
+              "codeMode": "preferred"
             }
           },
           {

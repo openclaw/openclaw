@@ -10,15 +10,9 @@ import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { createPluginManifestRecordFixture } from "./plugin-metadata.test-support.js";
 import { writeArtifacts } from "./public-surface.test-support.js";
 import { resolvePluginWebContentExtractors } from "./web-content-extractors.runtime.js";
-import {
-  resolvePluginWebFetchProviders,
-  resolveRuntimeWebFetchProviders,
-} from "./web-fetch-providers.runtime.js";
+import { resolvePluginWebFetchProviders } from "./web-fetch-providers.runtime.js";
 import { resolveBundledWebSearchProvidersFromPublicArtifacts } from "./web-provider-public-artifacts.js";
-import {
-  resolvePluginWebSearchProviders,
-  resolveRuntimeWebSearchProviders,
-} from "./web-search-providers.runtime.js";
+import { resolvePluginWebSearchProviders } from "./web-search-providers.runtime.js";
 
 const dirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -123,8 +117,6 @@ const resolvers: ReadonlyArray<readonly [string, Resolver]> = [
     ([artifact, resolve]) =>
       [artifact, (params: Resolution) => resolve({ ...params, mode: "setup" })] as const,
   ),
-  ["web-search-contract-api.js", resolveRuntimeWebSearchProviders],
-  ["web-fetch-provider.js", resolveRuntimeWebFetchProviders],
   ["document-extractor.js", fromProcess(resolvePluginDocumentExtractors)],
   ["web-content-extractor.js", fromProcess(resolvePluginWebContentExtractors)],
 ];

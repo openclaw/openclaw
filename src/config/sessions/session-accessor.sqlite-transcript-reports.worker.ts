@@ -128,6 +128,7 @@ export function bindSqliteWorkerBackend(
             };
             return ok(prepared.facts);
           },
+          { operationLabel: "session.transcript.report.prepare" },
         );
       }
       return runOpenClawAgentWriteTransaction<

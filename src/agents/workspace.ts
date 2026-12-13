@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { Minimatch } from "minimatch";
 import type { ChatType } from "../channels/chat-type.js";
 import type { OptionalBootstrapFileName } from "../config/types.agent-defaults.js";
@@ -68,7 +67,8 @@ import {
 import type { WorkspaceStateGuard } from "./workspace-state-store.worker-contract.js";
 import {
   fileDiffersFromTemplate,
-  isGeneratedTemplateContent,
+  hashWorkspaceBootstrapEvidence,
+  isGeneratedTemplateHash,
   loadWorkspaceTemplate,
 } from "./workspace-template-load.js";
 export {
@@ -221,10 +221,10 @@ async function workspaceRequiredBootstrapLooksCustomized(
   const generatedHashes = opts?.generatedHashes;
   if (generatedHashes && generatedHashes.size > 0) {
     try {
-      const content = await fs.readFile(path.join(dir, DEFAULT_AGENTS_FILENAME), "utf-8");
+      const hash = await hashWorkspaceBootstrapEvidence(path.join(dir, DEFAULT_AGENTS_FILENAME));
       return (
-        sha256Hex(content) !== generatedHashes.get(DEFAULT_AGENTS_FILENAME) &&
-        !(await isGeneratedTemplateContent(DEFAULT_AGENTS_FILENAME, content))
+        hash !== generatedHashes.get(DEFAULT_AGENTS_FILENAME) &&
+        !(await isGeneratedTemplateHash(DEFAULT_AGENTS_FILENAME, hash))
       );
     } catch {
       // Missing generated files are not customization evidence.
@@ -248,8 +248,7 @@ async function workspaceAttestedGeneratedFilesIntact(
       continue;
     }
     try {
-      const content = await fs.readFile(path.join(dir, fileName), "utf-8");
-      if (sha256Hex(content) !== generatedHash) {
+      if ((await hashWorkspaceBootstrapEvidence(path.join(dir, fileName))) !== generatedHash) {
         return false;
       }
     } catch {
@@ -335,11 +334,10 @@ async function collectGeneratedBootstrapHashes(
   }
   for (const fileName of GENERATED_WORKSPACE_BOOTSTRAP_FILENAMES) {
     try {
-      const content = await fs.readFile(path.join(dir, fileName), "utf-8");
-      const contentHash = sha256Hex(content);
+      const contentHash = await hashWorkspaceBootstrapEvidence(path.join(dir, fileName));
       if (
         contentHash === previousHashes?.get(fileName) ||
-        (await isGeneratedTemplateContent(fileName, content))
+        (await isGeneratedTemplateHash(fileName, contentHash))
       ) {
         hashes.set(fileName, contentHash);
       }
@@ -437,7 +435,7 @@ type EnsureAgentWorkspaceParams = {
    * Workspace provisioning mode. "runtime-managed-implicit" marks a workspace
    * owned by a runtime-managed (ACP) agent without an explicit workspace and
    * with a distinct authoritative cwd: only the directory is provisioned, and
-   * bootstrap files, workspace setup state, and `git init` are skipped (#92015).
+   * bootstrap files, workspace setup state, and `git init` are skipped.
    */
   provisioning?: "standard" | "runtime-managed-implicit";
 };
@@ -555,7 +553,7 @@ async function ensureAgentWorkspaceOwned(
   if (params?.provisioning === "runtime-managed-implicit") {
     // The workspace belongs to a runtime-managed agent with a distinct cwd.
     // Provision the directory (cwd fallback, media staging) without scaffolding
-    // bootstrap files, setup state, or a nested git repository (#92015).
+    // bootstrap files, setup state, or a nested git repository.
     await runWorkspaceFilesystemOperation({ kind: "mkdir", dir }, guard);
     assertHost?.();
     return { dir, bootstrapPending: false };
@@ -1033,5 +1031,3 @@ export async function loadExtraBootstrapFilesWithDiagnostics(
   }
   return { files, diagnostics };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

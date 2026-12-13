@@ -9,6 +9,7 @@ import { acquireTestPortBlock, type TestPortClaim } from "../test-utils/port-cla
 import { hasErrnoCode } from "./errno.js";
 import {
   startOAuthLoopbackCallbackServer,
+  waitForOAuthRedirect,
   type OAuthLoopbackCallbackServer,
 } from "./oauth-loopback-callback.js";
 
@@ -371,5 +372,98 @@ describe("OAuth loopback callback server", () => {
   ])("rejects unsafe loopback configuration: $error", async ({ options, error, prepare }) => {
     prepare?.();
     await expect(openCallback(options)).rejects.toThrow(error);
+  });
+});
+
+describe("waitForOAuthRedirect", () => {
+  function pendingPaste() {
+    const answer = createDeferred<string>();
+    let signal: AbortSignal | undefined;
+    const paste = vi.fn((pasteSignal: AbortSignal) => {
+      signal = pasteSignal;
+      pasteSignal.addEventListener("abort", () => answer.reject(new Error("prompt closed")), {
+        once: true,
+      });
+      return answer.promise;
+    });
+    return { answer, paste, signal: () => signal };
+  }
+
+  it("finishes from a pasted address while the listener never hears from the browser", async () => {
+    const port = await getClaimedPort();
+    const server = await openCallback({ redirectUrl: callbackUrl("127.0.0.1", port) });
+    const pasted = pendingPaste();
+    const result = waitForOAuthRedirect({
+      server,
+      paste: pasted.paste,
+      expectedState: state,
+    });
+
+    expect(pasted.paste).toHaveBeenCalledOnce();
+    pasted.answer.resolve(` "${callbackUrl("127.0.0.1", port, `${validQuery}&iss=issuer`)}" `);
+
+    const answer = await result;
+    expect(answer).toMatchObject({ type: "authorization_code", code: "code", state });
+    expect(answer.type === "authorization_code" && answer.parameters.get("iss")).toBe("issuer");
+  });
+
+  it("closes the open paste prompt when the browser returns to the listener", async () => {
+    const port = await getClaimedPort();
+    const server = await openCallback({ redirectUrl: callbackUrl("127.0.0.1", port) });
+    const pasted = pendingPaste();
+    const result = waitForOAuthRedirect({ server, paste: pasted.paste, expectedState: state });
+
+    const response = await fetch(callbackUrl("127.0.0.1", port, validQuery));
+    await response.text();
+
+    await expect(result).resolves.toMatchObject({ type: "authorization_code", code: "code" });
+    expect(pasted.signal()?.aborted).toBe(true);
+  });
+
+  it("keeps the paste answering after the listener fails, and alone without a listener", async () => {
+    const port = await getClaimedPort();
+    const server = await openCallback({
+      redirectUrl: callbackUrl("127.0.0.1", port),
+      timeoutMs: 1,
+    });
+    const afterTimeout = pendingPaste();
+    const result = waitForOAuthRedirect({
+      server,
+      paste: afterTimeout.paste,
+      expectedState: state,
+    });
+    await expect(server.waitForCallback()).rejects.toThrow("OAuth callback timeout");
+    afterTimeout.answer.resolve(`code-1#${state}`);
+    await expect(result).resolves.toMatchObject({ code: "code-1" });
+
+    const alone = pendingPaste();
+    const pasteOnly = waitForOAuthRedirect({
+      server: undefined,
+      paste: alone.paste,
+      expectedState: state,
+    });
+    alone.answer.resolve("code-2");
+    await expect(pasteOnly).resolves.toMatchObject({ code: "code-2" });
+  });
+
+  it("ends the wait when the person cancels the paste prompt or the owner cancels", async () => {
+    const port = await getClaimedPort();
+    const server = await openCallback({ redirectUrl: callbackUrl("127.0.0.1", port) });
+    const cancelled = pendingPaste();
+    const result = waitForOAuthRedirect({ server, paste: cancelled.paste, expectedState: state });
+    cancelled.answer.reject(new Error("Setup cancelled."));
+    await expect(result).rejects.toThrow("Setup cancelled.");
+
+    const owner = new AbortController();
+    const ownerCancelled = pendingPaste();
+    const ownerResult = waitForOAuthRedirect({
+      server,
+      paste: ownerCancelled.paste,
+      expectedState: state,
+      signal: owner.signal,
+    });
+    owner.abort();
+    await expect(ownerResult).rejects.toThrow();
+    expect(ownerCancelled.signal()?.aborted).toBe(true);
   });
 });

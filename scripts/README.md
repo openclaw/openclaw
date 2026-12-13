@@ -43,6 +43,12 @@ new directory taxonomy.
 | Commits         | `git add <files...>` then `git commit -m "<message>"`                          | Stage only the intended files for each commit.                                                                      |
 | Remote proof    | `node scripts/crabbox-wrapper.mjs ...`                                         | Use when the current host lacks the required isolation, OS, device, or capacity; sync each run and reuse the lease. |
 
+## Test runtime in logs
+
+The Vitest wrappers report the selected test runtime and its version on stderr
+at launch. A Node launcher can still select pinned Bun for the tests. Read the
+runtime header rather than relying on the launcher command or log filename.
+
 ## Runtime script generation and proof builds
 
 `pnpm runtime:scripts:gen` bundles embedded programs and their materializer.
@@ -1213,8 +1219,11 @@ dependency-owned error contract.
 | Model registry, theme, TypeSafe, and computer-use contracts | `pnpm static:validators:gen`                                       |
 | Lobster fixed payload/envelope contracts                    | `pnpm lobster:validators:gen --package-dir <pnpm-patch-directory>` |
 
-Run `pnpm validators:check` after schema changes to verify the committed
-validators are current. CI runs this freshness check alongside the normal build.
+Gateway and Control UI validators are ignored build artifacts. Source install and
+build prepare them automatically; run `pnpm protocol:validators:prepare` to
+refresh them explicitly. Run `pnpm validators:check` to verify the generated
+protocol validators and the other validator outputs. CI runs this check alongside
+the normal build.
 The Lobster generator writes only inside an explicit `pnpm patch` edit directory;
 after regeneration, run `pnpm patch-commit <directory>` to refresh the dependency
 patch. Its check command reads the installed patched schemas without modifying them.

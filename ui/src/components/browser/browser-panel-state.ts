@@ -1,5 +1,5 @@
 import type { AnnotationStroke } from "./browser-annotation.ts";
-import type { BrowserInspectedNode, BrowserPanelTab } from "./browser-client.ts";
+import type { BrowserInspectedNode, BrowserPanelTab, BrowserSelectMenu } from "./browser-client.ts";
 import type { BrowserPanelView } from "./browser-panel-surface.ts";
 
 export type BrowserPanelMode = "interact" | "annotate" | "inspect";
@@ -12,6 +12,7 @@ export type BrowserPanelState = {
   view: BrowserPanelView | null;
   loading: boolean;
   passkeyPending: boolean;
+  selectMenu: (BrowserSelectMenu & { x: number; y: number; dismiss(): void }) | null;
   errorText: string | null;
   errorRetry: (() => Promise<unknown>) | null;
   noticeText: string | null;
@@ -47,6 +48,7 @@ export function initialBrowserPanelState(): BrowserPanelState {
     view: null,
     loading: false,
     passkeyPending: false,
+    selectMenu: null,
     errorText: null,
     errorRetry: null,
     noticeText: null,

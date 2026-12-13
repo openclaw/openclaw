@@ -204,6 +204,19 @@ actor GatewayEndpointStore {
         }
     }
 
+    static func localTokenIsUnreadableSecretRef(
+        root: [String: Any], env: [String: String], launchdSnapshot: LaunchAgentPlistSnapshot?) -> Bool
+    {
+        guard let gateway = root["gateway"] as? [String: Any],
+              let auth = gateway["auth"] as? [String: Any],
+              let ref = auth["token"] as? [String: Any], ref.count == 3,
+              (ref["provider"] as? String)?.nonEmpty != nil, (ref["id"] as? String)?.nonEmpty != nil,
+              let source = ref["source"] as? String, ["file", "exec", "store"].contains(source)
+        else { return false }
+        let service = self.localServiceCredentialSource(launchdSnapshot, environment: env)
+        return self.localAuthSurface(root: root, env: env, launchdSnapshot: service) == "token"
+    }
+
     private static func localServiceCredentialSource(
         _ snapshot: LaunchAgentPlistSnapshot?, environment: [String: String]) -> LaunchAgentPlistSnapshot?
     {

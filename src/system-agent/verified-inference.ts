@@ -795,4 +795,3 @@ export async function resolveSystemAgentVerifiedInferenceRoute(
 ): Promise<SystemAgentVerifiedExecutionRoute | null> {
   return (await resolveSystemAgentVerifiedInferenceState(binding))?.route ?? null;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

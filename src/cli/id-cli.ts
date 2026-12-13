@@ -294,7 +294,7 @@ async function runRebind(opts: RebindOpts) {
       published
         ? "Discovery has the new keys."
         : "Discovery doesn't have the new keys yet; the Gateway keeps publishing them (openclaw id status).",
-      "If you did this because you think a key leaked, also check Your devices and People.",
+      "If you did this because you think a key leaked, also check Signed-in devices and People.",
     ].join("\n"),
   );
 }

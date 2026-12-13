@@ -22,7 +22,12 @@ import {
   type WizardStep,
 } from "../../wizard/session.js";
 import { resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
-import { canAccessWizardSession, noteWizardReader } from "../server-wizard-sessions.js";
+import {
+  canAccessWizardSession,
+  holdWizardTerminalResult,
+  noteWizardReader,
+  takeWizardTerminalResult,
+} from "../server-wizard-sessions.js";
 import { formatForLog } from "../ws-log.js";
 import { startGatewayWizard, whenAdmittedWizardSessionSettled } from "./setup-admission.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
@@ -113,8 +118,17 @@ function wizardSessionHandler<T extends { sessionId: string }>(
   ) => Promise<void>,
 ) {
   return defineValidatedGatewayHandler(method, validate, async (options) => {
-    const session = options.context.wizardSessions.get(options.params.sessionId);
-    if (!session || !canAccessWizardSession(session, options.client)) {
+    const { context, params, client } = options;
+    const session = context.wizardSessions.get(params.sessionId);
+    if (!session || !canAccessWizardSession(session, client)) {
+      const held =
+        method === "wizard.next"
+          ? takeWizardTerminalResult(context.wizardSessions, params.sessionId, client)
+          : undefined;
+      if (held) {
+        options.respond(true, held, undefined);
+        return;
+      }
       options.respond(
         false,
         undefined,
@@ -217,13 +231,14 @@ export const wizardHandlers: GatewayRequestHandlers = {
           return;
         }
       }
-      const result = await session.next();
+      const result = sanitizeWizardResultForClient(await session.next());
       if (result.done) {
         // Keep terminal response ordering identical to wizard.start.
         await whenAdmittedWizardSessionSettled(session);
+        holdWizardTerminalResult(context.wizardSessions, sessionId, session, result);
         context.purgeWizardSession(sessionId);
       }
-      respond(true, sanitizeWizardResultForClient(result), undefined);
+      respond(true, result, undefined);
     },
   ),
   "wizard.cancel": wizardSessionHandler(

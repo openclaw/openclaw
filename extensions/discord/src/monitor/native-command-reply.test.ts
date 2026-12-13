@@ -18,6 +18,7 @@ import { createDiscordLoopbackRest } from "../send.test-harness.js";
 import {
   deliverDiscordInteractionReply,
   hasRenderableReplyPayload,
+  resolveDiscordInteractionReplyOptions,
   settleDiscordInteractionWithoutVisibleReply,
 } from "./native-command-reply.js";
 
@@ -29,6 +30,7 @@ vi.mock("openclaw/plugin-sdk/web-media", async (importOriginal) => ({
 
 function createInteraction() {
   return {
+    rawData: {},
     reply: vi.fn<(payload: MessagePayload) => Promise<unknown>>().mockResolvedValue({ ok: true }),
     followUp: vi
       .fn<(payload: MessagePayload) => Promise<unknown>>()
@@ -79,6 +81,36 @@ beforeEach(() => {
 });
 
 afterEach(() => clearDiscordComponentEntriesForTest());
+
+it.each([
+  ["length", 2500, 2000],
+  ["newline", 2500, 2000],
+  ["length", 1800, 1800],
+] as const)(
+  "sends Discord command replies in %s mode with a configured limit of %i",
+  async (chunkMode, textChunkLimit, expectedLimit) => {
+    const interaction = createInteraction();
+    const text = `${"a".repeat(2100)}!`;
+    const discordConfig = { textChunkLimit, streaming: { chunkMode } };
+    const options = resolveDiscordInteractionReplyOptions({
+      cfg: { channels: { discord: discordConfig } },
+      discordConfig,
+      accountId: "default",
+    });
+
+    await deliverDiscordInteractionReply({
+      ...options,
+      interaction: interaction as never,
+      payload: { text },
+    });
+
+    const chunks = interaction.followUp.mock.calls.map(([payload]) =>
+      typeof payload === "string" ? payload : payload.content,
+    );
+    expect(chunks.map((chunk) => chunk?.length)).toEqual([expectedLimit, 2101 - expectedLimit]);
+    expect(chunks.join("")).toBe(text);
+  },
+);
 
 it.each([
   [false, false],
@@ -279,6 +311,7 @@ it("sends singular WebP media after blank plural URLs across a real multipart re
     kind: "image",
   });
   const interaction = {
+    rawData: {},
     reply: vi.fn(),
     followUp: vi.fn(async (data: unknown) =>
       loopback.rest.post("/webhooks/123/token", { body: data }),

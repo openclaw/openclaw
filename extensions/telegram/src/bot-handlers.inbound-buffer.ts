@@ -266,6 +266,7 @@ export function createTelegramInboundBuffers({
                         : {}),
                       ambientTranscriptBody: formatTelegramAmbientTranscriptBody(messages),
                       bufferedMessages: messages,
+                      preparedCommandSource: textParts?.commandSource,
                     }
                   : {}),
                 receivedAtMs: first.receivedAtMs,

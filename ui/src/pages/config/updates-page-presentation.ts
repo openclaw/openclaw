@@ -23,9 +23,8 @@ export function createConfigUpdatesPresentation(context: ApplicationContext) {
   });
   const [read, setRead] = createSignal<Promise<boolean> | null>(null, { ownedWrite: true });
   function refresh() {
-    const completion = context.overlays.refreshUpdateStatus();
-    void setRead(() => completion);
-    return completion;
+    setRead(null);
+    return context.overlays.refreshUpdateStatus();
   }
   return {
     busy(this: void) {
@@ -51,10 +50,8 @@ export function createConfigUpdatesPresentation(context: ApplicationContext) {
           : null;
       if (next !== client) {
         client = next;
-        setRead(null);
-        if (next) {
-          void refresh();
-        }
+        const completion = next ? context.overlays.refreshUpdateStatus() : null;
+        void setRead(() => completion);
       }
     },
   };

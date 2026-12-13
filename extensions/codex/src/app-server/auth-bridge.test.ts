@@ -34,6 +34,7 @@ import {
   resolveCodexAppServerFallbackApiKeyCacheKey,
   resolveCodexAppServerPreparedApiKeyCacheKey,
 } from "./auth-cache-key.js";
+import { codexPreparedInferenceAuthKind } from "./auth-types.js";
 import {
   ensureCodexAppServerClientRuntime,
   recordCodexAppServerAuthHandoff,
@@ -82,6 +83,7 @@ it("keeps host OAuth secret from native Codex", async () => {
   if (handoff.preparedAuth?.kind !== "profile") {
     throw new Error("expected profile handoff");
   }
+  expect(codexPreparedInferenceAuthKind(handoff.preparedAuth)).toBe("host-oauth");
   expect(handoff.preparedAuth.snapshot).toMatchObject({
     inferenceAuth: "host-oauth",
     loginParams: { type: "apiKey" },
@@ -826,6 +828,7 @@ describe("Codex auth bridge", () => {
       if (handoff.preparedAuth?.kind !== "profile") {
         throw new Error("Expected profile handoff");
       }
+      expect(codexPreparedInferenceAuthKind(handoff.preparedAuth)).toBe("chatgptAuthTokens");
       expect(handoff.preparedAuth.snapshot?.loginParams).toMatchObject({
         type: "chatgptAuthTokens",
         accessToken: token,
@@ -1371,6 +1374,7 @@ describe("Codex auth bridge", () => {
       throw new Error("Expected prepared remote profile");
     }
     expect(handoff.authProfileId).toBe("openai:work");
+    expect(codexPreparedInferenceAuthKind(handoff.preparedAuth)).toBe("apiKey");
     expect(handoff.preparedAuth.snapshot).toEqual({
       loginParams: { type: "apiKey", apiKey: "first-prepared-key" },
       secretFreeCacheKey: `openai:work:${resolveCodexAppServerPreparedApiKeyCacheKey("first-prepared-key")}`,
@@ -1623,4 +1627,3 @@ describe("Codex auth bridge", () => {
     expect(readProfile(childAgentDir)).toMatchObject(staleChildProfile);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

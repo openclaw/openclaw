@@ -1,0 +1,116 @@
+import SwiftUI
+import UIKit
+import XCTest
+@testable import OpenClawChatUI
+
+@MainActor
+final class ChatWorkingLabelRenderingTests: XCTestCase {
+    private struct Transport: OpenClawChatTransport {
+        func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
+            .init(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: nil)
+        }
+
+        func sendMessage(
+            sessionKey _: String,
+            message _: String,
+            thinking _: String,
+            idempotencyKey: String,
+            attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
+        {
+            .init(runId: idempotencyKey, status: "started")
+        }
+
+        func requestHealth(timeoutMs _: Int) async throws -> Bool {
+            true
+        }
+
+        func events() -> AsyncStream<OpenClawChatTransportEvent> {
+            AsyncStream { $0.finish() }
+        }
+    }
+
+    func testWorkingLabelShimmerStopsWhenAnswerClearsLabel() async throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
+        let host = UIHostingController(rootView: OpenClawChatView(
+            viewModel: model, loadsOnAppear: false, showsAssistantAvatars: false, showsComposer: false))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previousKeyWindow = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            model.clearPendingRuns()
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+
+        func send(_ json: String) async throws {
+            let event = try JSONDecoder().decode(OpenClawChatEventPayload.self, from: Data(json.utf8))
+            await model.handleTransportEvent(.chat(event))?.value
+        }
+
+        func checkSweeps(_ expected: Int, name: String) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+            repeat {
+                host.view.layoutIfNeeded()
+                CATransaction.flush()
+                try await Task.sleep(for: .milliseconds(20))
+            } while self.sweepCount(in: window) != expected && ContinuousClock.now < deadline
+            XCTAssertEqual(self.sweepCount(in: window), expected, name)
+        }
+
+        try await checkSweeps(0, name: "Idle chat")
+        try await send(#"{"runId":"r","sessionKey":"main","state":"status","phase":"starting_model","seq":1}"#)
+        try await checkSweeps(1, name: "Visible working label")
+        XCTAssertTrue(model.hasBlockingRunActivity)
+        XCTAssertNotNil(model.runWorkingLabel)
+        try await Task.sleep(for: .milliseconds(700))
+        self.attach(window, name: "Working label")
+
+        try await send(
+            #"""
+            {"runId":"r","sessionKey":"main","state":"delta",
+             "message":{"role":"assistant","content":[{"type":"text","text":"The answer is ready to read."}]}}
+            """#)
+        XCTAssertTrue(model.hasBlockingRunActivity)
+        XCTAssertNotNil(model.liveUsageRunID)
+        XCTAssertNil(model.runWorkingLabel)
+        try await checkSweeps(0, name: "Answer text clears the working label")
+        try await Task.sleep(for: .seconds(1))
+        self.attach(window, name: "Answer without working label")
+
+        try await send(#"{"runId":"r","sessionKey":"main","state":"aborted"}"#)
+        XCTAssertFalse(model.hasBlockingRunActivity)
+        try await checkSweeps(0, name: "Finished run")
+    }
+
+    private func sweepCount(in view: UIView) -> Int {
+        var layers = [view.layer]
+        var views = [view]
+        while let next = views.popLast() {
+            views.append(contentsOf: next.subviews)
+            layers.append(next.layer)
+        }
+        var visited = Set<ObjectIdentifier>()
+        var count = 0
+        while let layer = layers.popLast() {
+            guard visited.insert(ObjectIdentifier(layer)).inserted else { continue }
+            if layer.animation(forKey: "sweep") != nil { count += 1 }
+            layers.append(contentsOf: layer.sublayers ?? [])
+            if let mask = layer.mask { layers.append(mask) }
+        }
+        return count
+    }
+
+    private func attach(_ window: UIWindow, name: String) {
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        self.add(attachment)
+    }
+}

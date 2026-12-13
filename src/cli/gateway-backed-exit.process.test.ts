@@ -5,8 +5,14 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { withRuntimePreload } from "../../test/helpers/runtime-preload.js";
-import { sendMinimalGatewayResponse } from "../gateway/minimal-gateway.test-helpers.js";
+import {
+  buildMinimalGatewayHelloOkPayload,
+  sendMinimalGatewayResponse,
+} from "../gateway/minimal-gateway.test-helpers.js";
+import { storeDeviceAuthToken } from "../infra/device-auth-store.js";
+import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { parseLogLine } from "../logging/parse-log-line.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { cliRecoveryEntrypoints } from "./cli-entrypoint.test-support.js";
 import {
@@ -98,6 +104,91 @@ it("lists nodes with an explicit positive timeout", async () => {
   });
   expect(gateway.calls).toEqual(["node.pair.list", "node.list"]);
 });
+
+it.each([true, false])(
+  "reports the final node status outcome after a stored-device refusal (password accepted: %s)",
+  async (passwordAccepted) => {
+    const root = tempDirs.make("openclaw-node-status-fallback-");
+    const logFile = path.join(root, "cli.log");
+    const verifiedUserRequired = "operator role policies require a verified user identity";
+    const passwordRejected = "unauthorized: gateway password mismatch";
+    const node = { nodeId: "fixture-node", displayName: "Fixture Node" };
+    const password = "fixture-password";
+    const deviceToken = "fixture-device-token";
+    const authAttempts: unknown[] = [];
+    const gateway = await startGateway((socket, frame) => {
+      if (frame.method === "node.list") {
+        sendMinimalGatewayResponse(socket, frame.id, { nodes: [node] });
+      } else if (frame.method === "connect") {
+        authAttempts.push(frame.params?.auth);
+        const storedDeviceAttempt = authAttempts.length === 1;
+        if (storedDeviceAttempt || !passwordAccepted) {
+          const message = storedDeviceAttempt ? verifiedUserRequired : passwordRejected;
+          const code = storedDeviceAttempt
+            ? "AUTH_VERIFIED_USER_REQUIRED"
+            : "AUTH_PASSWORD_MISMATCH";
+          socket.send(
+            JSON.stringify({
+              type: "res",
+              id: frame.id,
+              ok: false,
+              error: { code: "INVALID_REQUEST", message, details: { code } },
+            }),
+            () => socket.close(1008, message),
+          );
+        } else {
+          sendMinimalGatewayResponse(
+            socket,
+            frame.id,
+            buildMinimalGatewayHelloOkPayload({ methods: ["node.list"] }),
+          );
+        }
+      }
+    });
+    const fixture = await prepareGatewayCliFixture(
+      root,
+      { mode: "local", port: gateway.port, auth: { mode: "trusted-proxy", password } },
+      { logging: { file: logFile, level: "debug" } },
+    );
+    const env = { ...process.env, OPENCLAW_HOME: root, OPENCLAW_STATE_DIR: fixture.stateDir };
+    const { deviceId } = loadOrCreateDeviceIdentity({ env });
+    await storeDeviceAuthToken({
+      deviceId,
+      role: "operator",
+      token: deviceToken,
+      scopes: ["operator.admin"],
+      env,
+    });
+
+    const result = await runIsolatedGatewayCli({
+      ...fixture,
+      args: ["nodes", "status", "--json"],
+      env: { OPENCLAW_LOG_LEVEL: undefined },
+    });
+
+    expect(authAttempts).toEqual([{ deviceToken }, { password }]);
+    const logs = (await fs.readFile(logFile, "utf8")).split("\n").map(parseLogLine);
+    if (passwordAccepted) {
+      expect(result.code).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({ nodes: [node] });
+    } else {
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(passwordRejected);
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          level: "error",
+          message: expect.stringContaining(passwordRejected),
+        }),
+      );
+    }
+    expect.soft(result.stderr).not.toContain(verifiedUserRequired);
+    expect(
+      logs
+        .filter((entry) => entry?.message.includes(verifiedUserRequired))
+        .map((entry) => entry?.level),
+    ).toEqual(["debug"]);
+  },
+);
 
 it.skipIf(process.platform === "win32").each([
   { command: ["camera", "list"], method: "node.list" },

@@ -304,7 +304,9 @@ export function prepareChatHistoryResponsePage(
   const { normalized, activity, cost, byteLimited, capped, responseHistoryBytes } =
     selectChatHistoryResponsePage(...args);
   const pagination = historyPage.pagination;
+  const cursors = resolveChatHistoryPageCursors(historyPage.anchor, capped, normalized);
   let candidateNextOffset: number | undefined;
+  let hasMore: boolean | undefined;
   if (pagination !== undefined) {
     let oldestSeq: number | undefined;
     for (const message of capped) {
@@ -318,15 +320,19 @@ export function prepareChatHistoryResponsePage(
       oldestSeq === undefined
         ? pagination.offset + pagination.rawPageMessages
         : Math.max(pagination.offset + 1, pagination.totalMessages - oldestSeq + 1);
+    // Numeric pages may have no encodable IDs. Honor reader exhaustion unless
+    // response budgeting dropped older source rows from this page.
+    hasMore =
+      candidateNextOffset < pagination.totalMessages &&
+      (!historyPage.anchor || historyPage.anchor.hasOlder || byteLimited);
+  } else if (
+    historyPage.anchor?.direction === "older" &&
+    historyPage.anchor.hasOlder &&
+    !cursors.olderCursor
+  ) {
+    // An unencodable older boundary is not the end of a directional read.
+    hasMore = true;
   }
-  const cursors = resolveChatHistoryPageCursors(historyPage.anchor, capped, normalized);
-  // Numeric pages may have no encodable IDs. Honor reader exhaustion unless
-  // response budgeting dropped older source rows from this page.
-  const hasMore =
-    pagination !== undefined && candidateNextOffset !== undefined
-      ? candidateNextOffset < pagination.totalMessages &&
-        (!historyPage.anchor || historyPage.anchor.hasOlder || byteLimited)
-      : undefined;
   const survivors = new Set(capped);
   const omittedCount = normalized.reduce<number>(
     (count, message) => count + (survivors.has(message) ? 0 : 1),
@@ -358,7 +364,7 @@ export function prepareChatHistoryResponsePage(
       : {}),
     responseHistoryBytes,
     ...cursors,
-    ...(hasMore ? { nextOffset: candidateNextOffset } : {}),
+    ...(hasMore && candidateNextOffset !== undefined ? { nextOffset: candidateNextOffset } : {}),
     ...(hasMore !== undefined ? { hasMore } : {}),
     ...(pagination !== undefined ? { totalMessages: pagination.totalMessages } : {}),
   };

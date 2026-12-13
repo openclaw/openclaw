@@ -1,4 +1,3 @@
-/** Prepares secrets runtime snapshots from config, auth stores, plugins, and env. */
 import { isDeepStrictEqual } from "node:util";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
@@ -33,6 +32,8 @@ import { isRecord, resolveUserPath } from "../utils.js";
 import { secretRefKey } from "./ref-contract.js";
 import { listAuthProfileSecretOwnerIds } from "./runtime-auth-profile-owner.js";
 import { loadAdmittedAuthStores } from "./runtime-auth-store-admission.js";
+/** Prepares secrets runtime snapshots from config, auth stores, plugins, and env. */
+import type { ChannelContractInspection } from "./runtime-config-collectors-channels.js";
 import type { DegradedSecretOwner } from "./runtime-degraded-state.js";
 import {
   canUseSecretsRuntimeFastPath,
@@ -115,9 +116,10 @@ function shouldLoadPluginMetadataForSecrets(config: OpenClawConfig): boolean {
   );
 }
 
-/** Prepares a secrets runtime snapshot and records refresh context for later activation. */
-export async function prepareSecretsRuntimeSnapshot(params: {
+type PrepareSecretsRuntimeSnapshotParams = {
   config: OpenClawConfig;
+  /** Restart preflight inspects channel contracts independently of the running plugins. */
+  inspectChannelContracts?: ChannelContractInspection;
   /** Optional assignment projection; resolver/plugin policy still uses the full config. */
   assignmentConfig?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -136,7 +138,24 @@ export async function prepareSecretsRuntimeSnapshot(params: {
   forceColdRefKeys?: ReadonlySet<string>;
   /** Test override for discovered loadable plugins and their origins. */
   loadablePluginOrigins?: ReadonlyMap<string, PluginOrigin>;
-}): Promise<PreparedSecretsRuntimeSnapshot> {
+};
+
+/** Prepares a secrets runtime snapshot and records refresh context for later activation. */
+export async function prepareSecretsRuntimeSnapshot(
+  params: PrepareSecretsRuntimeSnapshotParams,
+): Promise<PreparedSecretsRuntimeSnapshot> {
+  if (!params.inspectChannelContracts) {
+    return prepareSnapshot(params);
+  }
+  // A prospective Gateway owns its inspection modules until their assignments are applied.
+  const { createPluginCache, withPluginCache } = await import("../plugins/plugin-cache.js");
+  await using cache = createPluginCache();
+  return await withPluginCache(cache, () => prepareSnapshot(params));
+}
+
+async function prepareSnapshot(
+  params: PrepareSecretsRuntimeSnapshotParams,
+): Promise<PreparedSecretsRuntimeSnapshot> {
   const runtimeEnv = mergeSecretsRuntimeEnv(params.env);
   await prepareSharedAuthStoreOwnership(runtimeEnv);
   const displaySnapshot =
@@ -239,7 +258,11 @@ export async function prepareSecretsRuntimeSnapshot(params: {
   ) {
     const { resolveConfigWidePluginMetadataSnapshotAsync } = await loadRuntimeManifestHelpers();
     manifestRegistry = (
-      await resolveConfigWidePluginMetadataSnapshotAsync({ config: sourceConfig, env: runtimeEnv })
+      await resolveConfigWidePluginMetadataSnapshotAsync({
+        config: sourceConfig,
+        env: runtimeEnv,
+        ...(params.inspectChannelContracts ? { allowCurrent: false } : {}),
+      })
     ).manifestRegistry;
   }
   const loadablePluginOrigins =
@@ -257,6 +280,7 @@ export async function prepareSecretsRuntimeSnapshot(params: {
     await collectConfigAssignments({
       config: resolvedConfig,
       context,
+      inspectChannelContracts: params.inspectChannelContracts,
       loadablePluginOrigins,
     });
   }

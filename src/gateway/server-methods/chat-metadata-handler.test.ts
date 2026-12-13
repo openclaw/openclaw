@@ -770,27 +770,52 @@ describe("chat metadata dispatch authority", () => {
       ),
   );
 
-  it.each(["config replacement", "abort"] as const)(
-    "rejects a neutral draft after %s during metadata preparation",
-    (change) =>
-      withMetadataFixture(async (fixture, state) => {
-        await publishFixture(fixture, state);
-        const abort = new AbortController();
-        const request = await changeDuringMetadata(
-          fixture,
-          { agentId: "main" },
-          () => {
-            if (change === "config replacement") {
-              const next = structuredClone(fixture.config);
-              next.gateway.roles.definitions.reader.agents = [];
-              fixture.setConfig(next);
-            } else {
-              abort.abort();
-            }
-          },
-          abort.signal,
-        );
-        await expectSuperseded(request);
-      }),
+  it.each([
+    ["a commands-only read", { agentId: "main", includeModels: false }],
+    ["a saved-session read", { sessionKey: "agent:main:prefs-metadata" }],
+  ] as const)("keeps %s across a saved display preference", (_name, params) =>
+    withMetadataFixture(async (fixture, state) => {
+      await publishFixture(fixture, state);
+      await fixture.saveSession("agent:main:prefs-metadata");
+      const { pending, respond } = await changeDuringMetadata(fixture, params, () => {
+        fixture.setConfig({ ...fixture.config, ui: { prefs: { chatShowThinking: false } } });
+      });
+      await pending;
+      expect(respond).toHaveBeenCalledExactlyOnceWith(true, fixture.metadata);
+    }),
   );
+
+  it.each([
+    ["a commands-only read", { agentId: "main", includeModels: false }],
+    ["a full read", { agentId: "main" }],
+  ] as const)("publishes %s after a role change and refuses the next read", (_name, params) =>
+    withMetadataFixture(async (fixture, state) => {
+      await publishFixture(fixture, state);
+      const started = await changeDuringMetadata(fixture, params, () => {
+        const revoked = structuredClone(fixture.config);
+        revoked.gateway.roles.definitions.reader.scopes = [];
+        fixture.setConfig(revoked);
+      });
+      await started.pending;
+      expect(started.respond).toHaveBeenCalledExactlyOnceWith(true, fixture.metadata);
+
+      const next = fixture.dispatch(params);
+      await next.pending;
+      expect(next.respond).toHaveBeenCalledExactlyOnceWith(false, undefined, expect.anything());
+      expect(fixture.readChatMetadata).toHaveBeenCalledOnce();
+    }),
+  );
+
+  it("rejects a neutral draft after abort during metadata preparation", () =>
+    withMetadataFixture(async (fixture, state) => {
+      await publishFixture(fixture, state);
+      const abort = new AbortController();
+      const request = await changeDuringMetadata(
+        fixture,
+        { agentId: "main" },
+        () => abort.abort(),
+        abort.signal,
+      );
+      await expectSuperseded(request);
+    }));
 });

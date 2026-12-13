@@ -2,7 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
-import { isPathStrictlyInside } from "openclaw/plugin-sdk/file-access-runtime";
+import {
+  assertNoSymlinkParents,
+  isPathStrictlyInside,
+} from "openclaw/plugin-sdk/file-access-runtime";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/routing";
 import {
   info,
@@ -254,19 +257,6 @@ async function shouldClearOnLogout(authDir: string, isLegacyAuthDir: boolean): P
   }
 }
 
-async function pathHasSymlinkComponent(baseDir: string, targetPath: string): Promise<boolean> {
-  const relativePath = path.relative(baseDir, targetPath);
-  let currentPath = baseDir;
-  for (const segment of relativePath.split(path.sep)) {
-    currentPath = path.join(currentPath, segment);
-    const stats = await fs.lstat(currentPath).catch(() => null);
-    if (!stats || stats.isSymbolicLink()) {
-      return true;
-    }
-  }
-  return false;
-}
-
 type WebAuthDirOwnership =
   | { kind: "owned"; authDir: string }
   | { kind: "unsafe-owned" }
@@ -299,7 +289,13 @@ async function classifyWebAuthDirOwnership(authDir: string): Promise<WebAuthDirO
   if (!isPathStrictlyInside(baseRealPath, authDirRealPath)) {
     return { kind: "unsafe-owned" };
   }
-  if (await pathHasSymlinkComponent(whatsappAuthBase, resolvedAuthDir)) {
+  try {
+    await assertNoSymlinkParents({
+      rootDir: whatsappAuthBase,
+      targetPath: resolvedAuthDir,
+      allowMissing: false,
+    });
+  } catch {
     return { kind: "unsafe-owned" };
   }
   return { kind: "owned", authDir: resolvedAuthDir };

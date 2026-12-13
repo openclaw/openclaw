@@ -114,6 +114,8 @@ export type AiTransformTransportMessages = (
     normalizeSameModelToolCallIds?: boolean;
     preserveCrossModelToolCallThoughtSignature?: boolean;
     preserveUnframedToolResults?: boolean;
+    /** Raw-argument adapters bound arguments after selecting their saved wire bytes. */
+    toolArgumentReplay?: "normalized" | "raw";
   },
 ) => Context["messages"];
 
@@ -171,6 +173,8 @@ export interface AiTransportHost {
     precedence?: "caller-wins" | "defaults-win";
     model?: object;
   }): ModelRequestHeaders | undefined;
+  /** Whether this resolved route runs a self-hosted model on a local endpoint. */
+  isLocalGenerationModel?(model: Model, responseModel?: string): boolean;
   /** Returns the host-configured request timeout attached to a model. */
   resolveModelRequestTimeoutMs(model: Model): number | undefined;
   /** With scope "fetch", requires guarded fetch dispatch; native WebSockets must also exclude it. */
@@ -260,8 +264,15 @@ const inertAiTransportHost: ActiveAiTransportHost = {
   resolveModelRequestTimeoutMs: () => undefined,
   requiresManagedTransport: () => false,
   inheritManagedTransport: (_source, target) => target,
-  transformTransportMessages: (messages, model, normalizeToolCallId) =>
-    transformMessages(messages, model, normalizeToolCallId),
+  transformTransportMessages: (messages, model, normalizeToolCallId, options) =>
+    transformMessages(
+      messages,
+      model,
+      normalizeToolCallId,
+      undefined,
+      options?.toolArgumentReplay,
+      getAiTransportHost().immutableData,
+    ),
   registerCustomApi: queueCustomApiRegistration,
   isLogEnabled: () => true,
   logDebug: () => {},

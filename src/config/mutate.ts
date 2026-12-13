@@ -2,6 +2,7 @@ import fsNode from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { assertUpdateDoctorConfigInputHash } from "../infra/update-doctor-config-capture.js";
@@ -380,6 +381,26 @@ export function resolveConfigIncludeWriteBoundary(params: {
     })
     ? { boundaryPath: includeWrite.boundaryPath, includePath: includeWrite.includePath }
     : null;
+}
+
+export function configRepairMountRefusal(
+  configPath: string,
+  includeTarget?: string,
+): string | undefined {
+  if (process.platform !== "linux") {
+    return undefined;
+  }
+  const rootTarget = fsNode.realpathSync(configPath);
+  const mounted = fsNode
+    .readFileSync("/proc/self/mountinfo", "utf8")
+    .split("\n")
+    .some((line) => {
+      const target = decodeMountInfoPath(line.split(" ")[4] ?? "");
+      return target === rootTarget || target === includeTarget;
+    });
+  return mounted
+    ? "Changed config is a single-file mount and cannot be safely restored. Run openclaw doctor --fix before retrying the update. Nothing live was changed."
+    : undefined;
 }
 
 function snapshotProvesBrokenInclude(snapshot: ConfigFileSnapshot, includePath: string): boolean {
@@ -1056,4 +1077,3 @@ export async function mutateConfigFileWithRetry<T = void>(
 ): Promise<ConfigMutationResult<T>> {
   return await transformConfigFileWithRetry<T>(configMutationTransform(params));
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

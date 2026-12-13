@@ -468,6 +468,45 @@ describe("auditGatewayServiceConfig systemd", () => {
     expect(systemdCodes(await auditUnit())).toEqual([]);
   });
 
+  it.each([
+    ["no", "memory pids", "cpu memory pids", "cpu, io", true],
+    ["yes", "cpu memory pids", "cpu memory pids", "io", true],
+    ["no", "cpu memory pids", "cpu io memory", "io", false],
+  ] as const)(
+    "distinguishes missing service and user-manager controllers (%s, %s, %s)",
+    async (delegate, service, parent, missing, host) => {
+      await drainingUnit();
+      const user = "/user.slice/user-1234.slice/user@1234.service";
+      const group = `${user}/app.slice/openclaw-audit.service`;
+      manager([
+        "LoadState=loaded",
+        "ActiveState=active",
+        `ControlGroup=${group}`,
+        `Delegate=${delegate}`,
+      ]);
+      const read = fs.readFile.bind(fs);
+      using _ = vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
+        if (args[0] === path.join("/sys/fs/cgroup", group, "cgroup.controllers")) {
+          return service;
+        }
+        if (args[0] === path.join("/sys/fs/cgroup", user, "cgroup.controllers")) {
+          return parent;
+        }
+        return read(...args);
+      });
+      const issue = findIssue(await auditUnit(), codes.systemdExecDelegation);
+      expect(issue?.message).toContain(`missing: ${missing}`);
+      if (host) {
+        expect(issue?.message).toContain("user@1234.service lacks io");
+        expect(issue?.message).not.toContain("doctor --fix");
+        expect(issue?.repair).toBe("host");
+      } else {
+        expect(issue?.message).toContain("Delegate=yes");
+        expect(issue?.repair).toBeUndefined();
+      }
+    },
+  );
+
   it("reports an older manager's missing subgroup support as a host repair", async () => {
     await drainingUnit();
     execSystemctlUserMock.mockResolvedValueOnce(nativeExit("LoadState=loaded\nDelegate=yes\n"));

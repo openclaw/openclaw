@@ -1292,5 +1292,3 @@ describe("sqlite session normalization", () => {
     expect(() => listSessionEntryRows(storeScope())).toThrow("openclaw doctor --fix");
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

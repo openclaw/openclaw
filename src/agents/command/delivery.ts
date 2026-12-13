@@ -1,3 +1,4 @@
+import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import {
   resolveAgentWorkspaceDir,
   resolveDefaultAgentId,
@@ -8,6 +9,7 @@ import {
   type ReplyPayload,
   formatBtwTextForExternalDelivery,
 } from "../../auto-reply/reply-payload.js";
+import { attachMcpConnectChannelAction } from "../../auto-reply/reply/mcp-channel-actions.js";
 import {
   normalizeReplyPayloadOutcome,
   type NormalizeReplyOutcome,
@@ -49,6 +51,7 @@ import {
 } from "../../infra/outbound/payloads.js";
 import type { OutboundSessionContext } from "../../infra/outbound/session-context.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
+import { getResolvedLoggerSettings } from "../../logging/logger.js";
 import { type RuntimeEnv, writeRuntimeJson, writeRuntimeStdout } from "../../runtime.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { normalizeSentMediaUrlsForDelivery } from "../delivery-evidence-values.js";
@@ -100,6 +103,18 @@ type DeliverAgentCommandResultParams = {
 
 const UNRESOLVED_RESPONSE_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
 
+const GATEWAY_LOG_ADVICE =
+  /(?:For details, open|If it continues, open) Settings → Logs in the OpenClaw app or run `openclaw logs --follow`(?: in your terminal)?\.$/u;
+
+/** The `openclaw agent --local --json` document for a turn. */
+export function formatAgentCommandJsonEnvelope(result: AgentCommandDeliveryResult) {
+  return {
+    payloads: [...result.payloads],
+    ...(result.meta ? { meta: result.meta } : {}),
+    ...(result.deliveryStatus ? { deliveryStatus: result.deliveryStatus } : {}),
+  };
+}
+
 export async function deliverAgentCommandResult(
   params: DeliverAgentCommandResultParams,
 ): Promise<AgentCommandDeliveryResult> {
@@ -124,7 +139,14 @@ export async function deliverAgentCommandResult(
     !sourcePayloads?.length;
   // Host-owned diagnostics/media retain their explicit source-suppression grant.
   // A mixed result must not carry ordinary model text along with that grant.
-  const payloads = suppressAutomaticDelivery ? params.payloads : sourcePayloads;
+  const basePayloads = suppressAutomaticDelivery ? params.payloads : sourcePayloads;
+  // The sign-in address reaches the human as the reply's Connect button, never model text.
+  const payloads =
+    basePayloads &&
+    attachMcpConnectChannelAction({
+      payloads: basePayloads,
+      action: result.latestMcpConnectAction,
+    });
   const deliver = deliveryRequested && !suppressAutomaticDelivery;
   const bestEffortDeliver = opts.bestEffortDeliver === true;
   const turnSourceChannel = opts.runContext?.messageChannel ?? opts.messageChannel;
@@ -507,7 +529,7 @@ export async function deliverAgentCommandResult(
     if (workspaceDir) {
       const normalizeMediaPaths = createReplyMediaPathNormalizer({
         cfg,
-        sessionKey: effectiveSessionKey,
+        sessionKey: opts.runtimePolicySessionKey ?? effectiveSessionKey,
         agentId,
         workspaceDir,
         messageProvider: deliveryChannel,
@@ -528,20 +550,32 @@ export async function deliverAgentCommandResult(
   params.assertDeliveryCurrent?.();
   const outboundPayloadPlan = createOutboundPayloadPlan(mediaNormalizedReplyPayloads);
   const normalizedPayloads = projectOutboundPayloadPlanForJson(outboundPayloadPlan);
+  // Only the terminal gets the filesystem path, never a delivered message or transcript.
+  const localErrorText = new Map<string, string>();
+  if (opts.local) {
+    const errors = normalizedPayloads.filter((p) => p.isError && GATEWAY_LOG_ADVICE.test(p.text));
+    if (errors.length) {
+      const { level, file } = await getResolvedLoggerSettings();
+      const hint =
+        level === "silent"
+          ? "File logging is off."
+          : file
+            ? terminalText`For details, open the local log: ${file}`
+            : "The local log file is unavailable.";
+      for (const payload of errors) {
+        const text = payload.text.replace(GATEWAY_LOG_ADVICE, () => hint);
+        localErrorText.set(payload.text, text);
+        payload.text = text;
+      }
+    }
+  }
   const completeDelivery = (
     status?: AgentCommandDeliveryStatus,
     deliverySucceeded?: boolean,
+    strictFailure = false,
   ): AgentCommandDeliveryResult => {
     if (!opts.json && result.meta.requestShaping?.thinkingClamp) {
       runtime.log(result.meta.requestShaping.thinkingClamp);
-    }
-    if (opts.json) {
-      const meta = result.meta;
-      writeRuntimeJson(runtime, {
-        payloads: [...normalizedPayloads],
-        ...(meta ? { meta } : {}),
-        ...(status ? { deliveryStatus: status } : {}),
-      });
     }
     const deliveryResult = buildDeliveryResult({
       payloads: normalizedPayloads,
@@ -550,6 +584,11 @@ export async function deliverAgentCommandResult(
       deliverySucceeded,
       deliveryStatus: status,
     });
+    // A completed delivery's document is the CLI's to write, after the run's outcome is known.
+    // A strict delivery failure throws instead, so its document is written here.
+    if (opts.json && strictFailure) {
+      writeRuntimeJson(runtime, formatAgentCommandJsonEnvelope(deliveryResult));
+    }
     params.onDeliveryResult?.(
       deliveryResult,
       projectOutboundPayloadPlanForDelivery(outboundPayloadPlan),
@@ -557,7 +596,7 @@ export async function deliverAgentCommandResult(
     return deliveryResult;
   };
   if (strictPreDeliveryError) {
-    completeDelivery(deliveryStatus);
+    completeDelivery(deliveryStatus, undefined, true);
     throw toErrorObject(strictPreDeliveryError, "Non-Error thrown");
   }
 
@@ -577,7 +616,8 @@ export async function deliverAgentCommandResult(
     if (opts.json || isNestedAgentLane(opts.lane)) {
       return;
     }
-    const output = formatOutboundPayloadLog(payload);
+    const text = localErrorText.get(payload.text);
+    const output = formatOutboundPayloadLog(text ? { ...payload, text } : payload);
     if (!output) {
       return;
     }
@@ -657,7 +697,7 @@ export async function deliverAgentCommandResult(
       }
       deliveryStatus = deliveryStatusFromDurableSend(send);
       if (!bestEffortDeliver && (send.status === "failed" || send.status === "partial_failed")) {
-        completeDelivery(deliveryStatus, false);
+        completeDelivery(deliveryStatus, false, true);
         throw send.error;
       }
       deliverySucceeded = send.status === "sent" || send.status === "suppressed";

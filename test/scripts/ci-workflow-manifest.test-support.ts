@@ -421,7 +421,8 @@ export function runCiManifestFixture(options: CiManifestFixtureOptions, compiler
         ? (macosNodeParts === 2 ? [1, 2] : [1, 2, 3]).map((part) => `test:macos:ci:${part}`)
         : []),
       "check:assertion-safety",
-      "check:max-lines-ratchet",
+      "check:env-var-count",
+      "check:lint-disables",
       "check:test-timeout-race-ratchet",
       "check:test-mock-exports",
     ];

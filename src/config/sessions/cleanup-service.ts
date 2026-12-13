@@ -599,7 +599,7 @@ export async function runSessionsCleanup(params: {
   return { mode, previewResults, appliedSummaries };
 }
 
-/** Purge session store entries for a deleted agent (#65524). Best-effort. */
+/** Purge session store entries for a deleted agent. Best-effort. */
 export async function purgeAgentSessionStoreEntries(
   cfg: OpenClawConfig,
   agentId: string,

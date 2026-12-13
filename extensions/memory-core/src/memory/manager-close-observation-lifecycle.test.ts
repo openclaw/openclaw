@@ -57,8 +57,10 @@ vi.mock("./embeddings.js", async (importOriginal) => ({
 type CloseFields = {
   closed: boolean;
   closing: boolean;
+  dirty: boolean;
   markMemoryWatchDirty(): void;
   syncBackground: (params: { reason: string; force: boolean }) => Promise<void>;
+  syncPublishedIndexInBackground: (params: { reason: string }) => Promise<void>;
   fileWatcher: MemoryFileWatcher;
   publishedDatabase: MemoryIndexDatabase;
   sessionUnsubscribe: (() => void) | null;
@@ -333,6 +335,76 @@ describe("MemoryIndexManager observation close lifecycle", () => {
       embeddingGate.resolve();
       await Promise.allSettled([syncing]);
       await outcomes;
+    }
+  });
+
+  it("cancels detached automatic maintenance embeddings on close and restores retryable dirty state", async () => {
+    const { manager, fields, entry, release } = await open(() => {});
+    entry.close.mockResolvedValue(undefined);
+    await manager.sync({ reason: "initial", force: true });
+    const note = path.join(state.workspaceDir, "memory", "note.md");
+    const entered = createDeferred<AbortSignal>();
+    const finish = createDeferred<void>();
+    embedding.embedBatch.mockImplementation(async (inputs, { signal }) => {
+      if (!signal) {
+        throw new Error("Expected embedding watchdog signal");
+      }
+      entered.resolve(signal);
+      await finish.promise;
+      signal.throwIfAborted();
+      return inputs.map(() => [1, 0]);
+    });
+    let maintenance: Promise<void> | undefined;
+    try {
+      await fs.writeFile(note, "Updated note for detached automatic maintenance.");
+      fields.dirty = true;
+      maintenance = fields.syncPublishedIndexInBackground({ reason: "reconcile" });
+      const signal = await Promise.race([
+        entered.promise,
+        maintenance.then(() => {
+          throw new Error("Expected detached maintenance embedding");
+        }),
+      ]);
+      const closing = manager.close();
+      await vi.waitFor(() => expect(fields.closing).toBe(true));
+      expect(signal.aborted).toBe(true);
+      expect(release).not.toHaveBeenCalled();
+      finish.resolve();
+      const [maintenanceResult, closeResult] = await Promise.allSettled([maintenance, closing]);
+      expect(maintenanceResult.status).toBe("rejected");
+      expect(closeResult.status).toBe("fulfilled");
+      expect(fields.dirty).toBe(true);
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      finish.resolve();
+      await Promise.allSettled([maintenance]);
+      await manager.close().catch(() => undefined);
+      await fs.writeFile(note, "Alpha memory.");
+    }
+  });
+
+  it("completes detached automatic maintenance normally when not closing and skips when already closing", async () => {
+    const { manager, fields, entry } = await open(() => {});
+    entry.close.mockResolvedValue(undefined);
+    await manager.sync({ reason: "initial", force: true });
+    const note = path.join(state.workspaceDir, "memory", "note.md");
+    try {
+      await fs.writeFile(note, "Normal detached maintenance update.");
+      fields.dirty = true;
+      await fields.syncPublishedIndexInBackground({ reason: "reconcile" });
+      expect(fields.dirty).toBe(false);
+
+      // Boundary: once closing starts, detached maintenance must not start new embedding work.
+      embedding.embedBatch.mockClear();
+      fields.dirty = true;
+      fields.closing = true;
+      await fields.syncPublishedIndexInBackground({ reason: "reconcile" });
+      expect(embedding.embedBatch).not.toHaveBeenCalled();
+      expect(fields.dirty).toBe(true);
+    } finally {
+      fields.closing = false;
+      await manager.close().catch(() => undefined);
+      await fs.writeFile(note, "Alpha memory.");
     }
   });
 });

@@ -1269,4 +1269,3 @@ describe("dispatchReplyFromConfig", () => {
     expect(dispatchHarness.isSessionRunActiveForKey(sessionKey)).toBe(false);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

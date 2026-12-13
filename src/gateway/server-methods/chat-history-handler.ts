@@ -21,6 +21,10 @@ import {
   getSubagentSessionListReadSnapshotIdentity,
   prepareOptionalSubagentSessionListReadCache,
 } from "../../agents/subagents/registry/subagent-registry-state.js";
+import {
+  captureSessionEntryView,
+  pendingSessionFailure,
+} from "../../config/sessions/session-entry-view.js";
 import type { TranscriptPreambleSource } from "../../config/sessions/transcript-tool-preamble.js";
 import { isTerminalSessionStatus } from "../../config/sessions/types.js";
 import {
@@ -47,9 +51,10 @@ import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
 import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
 import { usesLegacySessionPins } from "../session-pin-compatibility.js";
 import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-agent.js";
-import { withReadySessionRows, type SessionRowReadView } from "../session-row-prepared-read.js";
+import type { SessionRowReadView } from "../session-row-prepared-read.js";
 import { prepareProjectedSessionPresentation } from "../session-row-presentation.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
+import { captureRuntimeSessionTarget } from "../session-runtime-scope.js";
 import { resolveGatewayModelThinkingProfile } from "../session-utils-model.js";
 import { getSessionDefaults, resolveSessionModelRef } from "../session-utils.js";
 import { withPreparedSessionResolve } from "../sessions-resolve.js";
@@ -60,6 +65,7 @@ import {
   respondChatHistoryReadError,
   captureHistoryRunCut,
   applyHistoryActiveRun,
+  resumeHistoryToolEvents,
   type ChatHistoryMethod,
 } from "./chat-history-recovery.js";
 import {
@@ -111,7 +117,7 @@ export async function handleChatHistoryRequest({
     inputRunIds,
   } = params;
   const pageCursor = decodeChatHistoryPageCursor(cursor);
-  const includePluginSteering = isControlUiClient(client?.connect.client);
+  const controlUi = isControlUiClient(client?.connect.client);
   const messageId = pageCursor?.messageId ?? wireMessageId;
   const deltaCursor = pageCursor ? undefined : cursor;
   const retainedSessionId = retainedTranscript?.sessionId;
@@ -135,20 +141,16 @@ export async function handleChatHistoryRequest({
     sessionKey,
     agentIdOverride: normalizeOptionalString(params.agentId),
     requestedSessionId,
+    controlUiMessageAnchor:
+      controlUi && method === "chat.history" && Boolean(wireSessionId) && !retainedTranscript,
     retainedSessionId,
   });
   if (!selection) {
     return;
   }
   const readSelectedHistory = async () => {
-    const {
-      selectedSession,
-      entry,
-      queries,
-      readCurrentSharing,
-      readTranscriptOwner,
-      rowProjection,
-    } = selection;
+    const { selectedSession, entry, readCurrentSharing, readTranscriptOwner, rowProjection } =
+      selection;
     const { cfg, agentId: sessionAgentId, storePath, canonicalKey } = selectedSession;
     const readStartupProjection = () =>
       measureDiagnosticsTimelineSpan(
@@ -181,6 +183,15 @@ export async function handleChatHistoryRequest({
     };
     const isCurrentSession = sessionId === entry?.sessionId;
     const historyEntry = isCurrentSession ? entry : undefined;
+    const currentFailure = () =>
+      pendingSessionFailure(selection.currentRecord?.facts?.pendingFailure(), sessionId);
+    const pendingFailure = currentFailure();
+    const failureView = captureSessionEntryView(selection.currentRecord?.entry, [
+      "lastRunId",
+      "lastRunError",
+    ]);
+    const failureChanged = () =>
+      currentFailure() !== pendingFailure || !failureView.matches(selection.currentRecord?.entry);
     const resolvedSessionModel = resolveSessionModelRef(cfg, entry, sessionAgentId, {
       allowPluginNormalization: false,
     });
@@ -200,9 +211,9 @@ export async function handleChatHistoryRequest({
     const readPage = (responseHistoryBytes: number) =>
       readChatHistoryRequestPage(
         {
-          encodeResponse,
+          encodeResponse: encodeResponse && !pendingFailure,
           deflateResponse,
-          includePluginSteering,
+          includePluginSteering: controlUi,
           includeCommentaryLineRanges: hasGatewayClientCap(
             client?.connect.caps,
             GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,
@@ -222,7 +233,7 @@ export async function handleChatHistoryRequest({
           messageId,
           ...(pageCursor ? { pageCursor } : {}),
         },
-        { cfg, method, respond, signal, deltaCursor, projectMentions },
+        { cfg, method, respond, signal, deltaCursor, projectMentions, pendingFailure },
       );
     const compatibilityOwnerAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
     const readInFlightRun = captureHistoryRunCut({
@@ -321,6 +332,9 @@ export async function handleChatHistoryRequest({
       const currentSharing = readCurrentSharing(read);
       if (!currentSharing) {
         return undefined;
+      }
+      if (failureChanged()) {
+        return "run-changed" as const;
       }
       const sessionInfo = measureDiagnosticsTimelineSpanSync(
         `gateway.${method}.session_info`,
@@ -422,9 +436,15 @@ export async function handleChatHistoryRequest({
       if (sessionInfo) {
         sessionInfo.verboseLevel = verboseLevel;
       }
+      const supportsDelta =
+        sessionInfo &&
+        sessionId &&
+        storePath &&
+        !pendingFailure &&
+        !resolveClaudeCliHistoryBinding(entry);
       if (deltaCursor !== undefined) {
         return async () => {
-          if (!sessionInfo || !sessionId || !storePath || resolveClaudeCliHistoryBinding(entry)) {
+          if (!supportsDelta) {
             respond(true, { kind: "reset" });
             return undefined;
           }
@@ -447,7 +467,7 @@ export async function handleChatHistoryRequest({
               {
                 maxChars: effectiveMaxChars,
                 toolResultMaxChars,
-                includePluginSteering,
+                includePluginSteering: controlUi,
                 agentId: sessionAgentId,
                 cursor: deltaCursor,
                 maxBytes: maxResponseBytes,
@@ -463,7 +483,7 @@ export async function handleChatHistoryRequest({
             respondChatHistoryReadError(method, respond, error);
             return undefined;
           }
-          return withReadySessionRows(rowProjection, queries, (publicationRead) => {
+          return selection.readRows((publicationRead) => {
             const publicationSharing = readCurrentSharing(publicationRead);
             if (!publicationSharing) {
               return undefined;
@@ -485,7 +505,7 @@ export async function handleChatHistoryRequest({
               return undefined;
             }
             const inFlightRun = readInFlightRun(publicationRead.physicalPaths);
-            if (inFlightRun === "run-changed") {
+            if (inFlightRun === "run-changed" || failureChanged()) {
               return "run-changed" as const;
             }
             if (
@@ -571,7 +591,9 @@ export async function handleChatHistoryRequest({
         ...responseFields,
         pendingInputs,
         ...(inputReceipts ? { inputReceipts, inputConsumptions } : {}),
-        ...(historyPage.deltaCursor ? { deltaCursor: historyPage.deltaCursor } : {}),
+        ...(supportsDelta && historyPage.deltaCursor
+          ? { deltaCursor: historyPage.deltaCursor }
+          : {}),
         ...(historyPage.windowReset ? { windowReset: true } : {}),
         ...(historyPage.responseOffset !== undefined ? { offset: historyPage.responseOffset } : {}),
         defaults,
@@ -598,12 +620,34 @@ export async function handleChatHistoryRequest({
             publish: () => respond(true, presentHistory(payload)),
           });
       }
+      // Hand the authorized live snapshot directly to the replacement socket's event stream.
+      if (
+        method === "chat.history" &&
+        isCurrentSession &&
+        sessionId &&
+        boundedInFlightRun &&
+        inFlightRun &&
+        params.resumeToolEventsForRun
+      ) {
+        const target = captureRuntimeSessionTarget(
+          { storePath, physicalPaths: read.physicalPaths },
+          { sessionKey: canonicalKey, aliases: [sessionKey], agentId: sessionAgentId },
+        );
+        resumeHistoryToolEvents(
+          context,
+          client,
+          params.resumeToolEventsForRun,
+          inFlightRun.runId,
+          sessionId,
+          target,
+        );
+      }
       respond(true, presentHistory(payload));
       return undefined;
     };
     const presentPage = (page: PreparedPage) =>
       measureDiagnosticsTimelineSpan(`gateway.${method}.projection_final`, () =>
-        withReadySessionRows(rowProjection, queries, (read) => presentRead(read, page)),
+        selection.readRows((read) => presentRead(read, page)),
       );
     let publish = await presentPage(initialPage);
     if (preambleReserve) {

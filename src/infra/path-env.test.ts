@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { prepareBinaryAvailability } from "../shared/config-eval.js";
 import { ensureOpenClawCliOnPath } from "./path-env.js";
 
 const state = vi.hoisted(() => ({
@@ -14,6 +16,7 @@ const abs = (p: string) => path.resolve(p);
 const setDir = (p: string) => state.dirs.add(abs(p));
 const setExe = (p: string) => state.executables.add(abs(p));
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const actualAccessSync = fs.accessSync;
 const actualStatSync = fs.statSync;
 
@@ -109,6 +112,30 @@ describe("ensureOpenClawCliOnPath", () => {
     delete process.env.XDG_DATA_HOME;
     delete process.env.LOCALAPPDATA;
   }
+
+  it("discovers npm skill tools installed after startup and after restart", async () => {
+    const homeDir = tempDirs.make("openclaw-npm-path-");
+    const execPath = process.execPath;
+    const binDir = path.join(homeDir, ".openclaw", "tools", "node", "npm", "bin");
+    const bin = "openclaw-npm-path-probe";
+    if (process.getuid) {
+      vi.spyOn(process, "getuid").mockReturnValue(501);
+    }
+    const boot = () => {
+      resetBootstrapEnv();
+      return bootstrapPath({ execPath, cwd: homeDir, homeDir, platform: "linux" });
+    };
+
+    const parts = boot();
+    expect((await prepareBinaryAvailability([bin])).hasBinary(bin)).toBe(false);
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(path.join(binDir, bin), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+
+    expect((await prepareBinaryAvailability([bin])).hasBinary(bin)).toBe(true);
+    expectPathsAfter(parts, "/usr/bin", [binDir]);
+    boot();
+    expect((await prepareBinaryAvailability([bin])).hasBinary(bin)).toBe(true);
+  });
 
   function expectPathsAfter(parts: string[], anchor: string, expectedPaths: string[]) {
     const anchorIndex = parts.indexOf(anchor);
@@ -485,10 +512,13 @@ describe("ensureOpenClawCliOnPath", () => {
     setExe(appCli);
     resetBootstrapEnv("/usr/bin:/bin");
     process.env.PNPM_HOME = "/tmp/workspace-link/missing-pnpm-home";
+    if (process.getuid) {
+      vi.spyOn(process, "getuid").mockReturnValue(501);
+    }
 
     const realpathNative = vi.spyOn(fs.realpathSync, "native").mockImplementation((candidate) => {
       const value = String(candidate);
-      if (value === "/tmp/workspace-link") {
+      if (value === "/tmp/workspace-link" || value === path.join(homeDir, ".openclaw")) {
         return cwd;
       }
       if (value === cwd || value === homeDir) {
@@ -507,6 +537,7 @@ describe("ensureOpenClawCliOnPath", () => {
 
       expect(updated).not.toContain(process.env.PNPM_HOME);
       expect(updated).not.toContain(path.join(process.env.PNPM_HOME, "bin"));
+      expect(updated).not.toContain(path.join(homeDir, ".openclaw", "tools", "node", "npm", "bin"));
     } finally {
       realpathNative.mockRestore();
     }

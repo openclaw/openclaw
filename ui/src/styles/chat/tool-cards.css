@@ -565,8 +565,6 @@
   overflow: auto;
   max-height: min(520px, 60vh);
   border: 1px solid color-mix(in srgb, var(--text) 22%, transparent);
-  border-radius: calc(14px * var(--openclaw-corner-radius-scale));
-  corner-shape: superellipse(1.5);
   background: transparent;
 }
 
@@ -1045,6 +1043,8 @@
 /* Expanded operations stay compact inside their own rail. The transcript owns
    list scrolling; individual output blocks retain their existing bounds. */
 .chat-activity-group__body {
+  --chat-run-block-gap: var(--space-2);
+  --chat-prose-inset: initial;
   display: flex;
   flex-direction: column;
   gap: var(--chat-activity-row-gap, 4px);
@@ -1064,19 +1064,33 @@
 
 .chat-tool-msg-collapse--lifecycle {
   gap: 4px;
+}
 
-  /* Only names yield space; keep the localized separators and remaining count intact. */
-  > .chat-tool-row .chat-tool-row__subagent-name {
-    display: flex;
-    align-items: baseline;
-    white-space: pre;
+/* Names share one line and truncate together; the localized separators and
+   remaining count stay whole. */
+.chat-tool-msg-collapse--lifecycle > .chat-tool-row .chat-tool-row__subagent-name,
+.chat-tool-msg-collapse--completion > .chat-tool-row .chat-tool-row__subagent-name {
+  display: flex;
+  align-items: baseline;
+  white-space: pre;
 
-    > :is(button, span) {
-      flex: 1 1 0;
-      max-width: max-content;
-      text-align: start;
-      outline-offset: -2px;
-    }
+  > :is(button, span) {
+    flex: 1 1 0;
+    max-width: max-content;
+    text-align: start;
+    outline-offset: -2px;
+  }
+}
+
+/* The wait time stays whole beside the names; narrow transcripts give its room
+   to the names instead of clipping it. */
+.chat-tool-msg-collapse--completion .chat-tool-row__detail {
+  flex: none;
+}
+
+@container chat-transcript (max-width: 560px) {
+  .chat-tool-msg-collapse--completion .chat-tool-row__detail {
+    display: none;
   }
 }
 

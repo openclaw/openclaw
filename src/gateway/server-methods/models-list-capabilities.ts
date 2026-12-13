@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { listAvailableManifestContractPlugins } from "../../plugins/manifest-contract-eligibility.js";
 import type { DecisionProviderCapabilities } from "../../plugins/manifest-types.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
+import type { PluginRegistry } from "../../plugins/registry-types.js";
 
 export class UnknownModelCatalogProviderError extends Error {}
 
@@ -116,6 +117,7 @@ export function createModelsListProviderFilter(params: {
   config: OpenClawConfig;
   metadataSnapshot: PluginMetadataSnapshot;
   catalog: readonly { provider: string }[];
+  pluginRegistry?: Pick<PluginRegistry, "agentHarnesses"> | null;
   provider?: string;
 }) {
   const { config, metadataSnapshot, catalog } = params;
@@ -136,7 +138,16 @@ export function createModelsListProviderFilter(params: {
         ...catalog.map((entry) => entry.provider),
       ].map(normalizeProvider),
     );
-    if (!knownProviders.has(providerFilter)) {
+    // Registry declarations establish identity, not authentication or availability.
+    if (
+      !knownProviders.has(providerFilter) &&
+      !(
+        config.plugins?.enabled !== false &&
+        params.pluginRegistry?.agentHarnesses.some(({ harness }) =>
+          harness.modelCatalogProviderIds?.some((id) => normalizeProvider(id) === providerFilter),
+        )
+      )
+    ) {
       throw new UnknownModelCatalogProviderError(
         `Unknown model catalog provider ${JSON.stringify(params.provider)}. Run openclaw models list --all to list models and their provider IDs.`,
       );

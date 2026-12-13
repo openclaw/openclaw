@@ -178,10 +178,10 @@ it.each([
       const multipleRetired = cleanup === "retired-siblings" || cleanup === "retired-mixed";
       if (multipleRetired) {
         await expect(tunnels.stop(environmentId, attached.ownerEpoch)).rejects.toThrow(
-          "not connected",
+          "The device supervisor is unavailable",
         );
         await expect(startTunnel(environmentId, attached.ownerEpoch)).rejects.toThrow(
-          "not connected",
+          "The device supervisor is unavailable",
         );
         // Join the failed replacement's own retirement before testing another stop.
         await expect(tunnels.stop(environmentId, attached.ownerEpoch)).rejects.toThrow();

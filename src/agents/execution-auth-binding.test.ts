@@ -145,7 +145,7 @@ describe("execution auth binding fingerprints", () => {
   });
 
   it("fingerprints the same resolved credential identically across resolution sources", () => {
-    // Regression #138584: capture and revalidation may use different resolution sources.
+    // Capture and revalidation may use different resolution sources.
     const material = "shared-credential-material";
     const fromEnv = resolved(material, { source: "env: OPENAI_API_KEY" });
     const fromProfile = resolved(material, { profileId: "openai:bound" });

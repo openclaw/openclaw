@@ -452,7 +452,7 @@ describe("completed-turn rollup", () => {
       timestamp,
       run,
     );
-  function expectOneRollup(messages: unknown[], ordered: string[] = []) {
+  function expectOneRollup(messages: unknown[], ordered: string[]) {
     for (const history of [messages, structuredClone(messages)]) {
       const items = projected(history);
       expect(items.map((item) => item.kind)).toEqual(["group", "work-group", "group"]);

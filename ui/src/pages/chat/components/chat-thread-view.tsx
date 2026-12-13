@@ -48,11 +48,13 @@ import { splitChatConstruction, yieldChatTask } from "../yield-chat-task.ts";
 import { ChatConversationLoading } from "./chat-conversation-loading.tsx";
 import { ChatConversationMobile } from "./chat-conversation-presentation.ts";
 import { CHAT_HISTORY_BOUNDARY_HEIGHT_PX, ChatHistoryBoundary } from "./chat-history-boundary.tsx";
+import { handoffRetiringChatHistoryAction } from "./chat-history-focus.ts";
 import { ChatPositionRail } from "./chat-position-rail-solid.tsx";
 import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import {
   getTranscriptState,
   handleTranscriptContextMenu,
+  handleTranscriptCopy,
   handleTranscriptSelectionMouseDown,
   handleTranscriptPointerUp,
   registerTranscriptElement,
@@ -261,27 +263,7 @@ function ChatThreadContent(
           widget,
         );
       });
-    const searchState = getTranscriptState(paneId()).search;
-    let query = searchState.snapshot.query.trim();
-    const stopSearch = searchState.subscribe(() => {
-      const nextQuery = searchState.snapshot.query.trim();
-      if (nextQuery && nextQuery !== query) {
-        void searchState.resumeEarlierHistory?.();
-        // A live reply can sit below the matches. Only ask for the first result
-        // after this query has rendered rows to receive that scroll command.
-        onSettled(() => {
-          if (
-            searchState.snapshot.query.trim() === nextQuery &&
-            input.transcript.scrollElement === element
-          ) {
-            input.transcript.scrollToOffset(0);
-          }
-        });
-      }
-      query = nextQuery;
-    });
     return () => {
-      stopSearch();
       unregister?.();
       stopWidgetComments?.();
     };
@@ -361,7 +343,7 @@ function ChatThreadContent(
   const showLoadingSkeleton = createMemo(() => current().projection.showLoadingSkeleton);
   const isLoading = createMemo(() => current().projection.isLoading);
   const isEmpty = createMemo(() => current().projection.isEmpty);
-  const noSearchMatches = createMemo(() => current().projection.noSearchMatches);
+  const noSearchMatches = createMemo(() => current().projection.noSearchMatches());
   const routeLoading = createMemo(() => input.props.routeLoadingSkeleton && showLoadingSkeleton());
   const commentPins = () =>
     input.props.commentAttachments?.some((attachment) => attachment.selectionAnnotation);
@@ -379,7 +361,12 @@ function ChatThreadContent(
   // so its controls never stack under the history boundary.
   const headerContent = (
     <Show when={input.props.historyPagination} fallback={input.historySupplement?.content}>
-      {(pagination) => <ChatHistoryBoundary {...pagination()} />}
+      {(pagination) => (
+        <ChatHistoryBoundary
+          {...pagination()}
+          bindAction={(button) => handoffRetiringChatHistoryAction(button, root)}
+        />
+      )}
     </Show>
   );
   const historyHeader = (): TranscriptHeader | null => {
@@ -566,6 +553,7 @@ function ChatThreadContent(
             event.target.setPointerCapture(event.pointerId);
           }
         }}
+        onCopy={handleTranscriptCopy}
         onContextMenu={(event) =>
           handleTranscriptContextMenu(
             event,

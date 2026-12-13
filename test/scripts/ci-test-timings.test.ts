@@ -14,6 +14,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { encodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-codec.mts";
+import {
+  readTimingCapture,
+  writeTimingCapture,
+} from "../../scripts/lib/ci-test-timings-capture.mts";
 import { refitTestTimings, type CiTimingRun } from "../../scripts/lib/ci-test-timings-refit.mts";
 import {
   CI_TIMING_PROFILES,
@@ -342,6 +346,8 @@ if (args[1] === "--help") {
     contents: () => readFileSync(output, "utf8"),
     replaceBaseline: (contents: string) => writeFileSync(output, contents),
     captureContents: () => readFileSync(capturePath, "utf8"),
+    capturePath,
+    readCapture: () => readTimingCapture(capturePath),
     replaceCapture: (contents: string) => writeFileSync(capturePath, contents),
     hasCapture: () => fs.existsSync(capturePath),
     requestUrls: () =>
@@ -514,10 +520,13 @@ describe("CI timing sampler provenance", () => {
     expect(new URL(url, "https://api.github.com").searchParams.get("created")).toBe(
       `2026-08-21T12:00:00.000Z..${sampleNow}`,
     );
-  it("retries an upstream 502 and retains the complete timing inventory", () => {
+  it.each([
+    "error: github returned status 502",
+    "stream error: stream ID 1; CANCEL; received from peer",
+  ])("retries %s and retains the complete timing inventory", (message) => {
     const endpoint = "repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=1";
     const fixture = makeFixture({
-      failedRequest: { endpoint, message: "error: github returned status 502", attempts: 1 },
+      failedRequest: { endpoint, message, attempts: 1 },
     });
     invoke(fixture);
     expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(2);
@@ -569,6 +578,7 @@ describe("CI timing sampler provenance", () => {
     { message: "gh: Forbidden (HTTP 403)", attempts: 1 },
     { message: "gh: Too Many Requests (HTTP 429)", attempts: 4 },
     { message: "read ETIMEDOUT", attempts: 4 },
+    { message: "stream error: stream ID 1; CANCEL; received from peer", attempts: 4 },
     {
       message: "error: github returned status 502\nerror: github returned status 403",
       attempts: 4,
@@ -1135,11 +1145,19 @@ describe("CI timing sampler provenance", () => {
     },
   );
 
-  it("replays complete captures byte-for-byte without GitHub and rejects invalid cohorts", () => {
-    const fixture = makeFixture({});
+  it("replays complete captures byte-for-byte without GitHub and rejects invalid cohorts", async () => {
+    const jobs = pair().jobs;
+    for (const job of jobs) {
+      job.log += "\n\u001b[31mUnicode 雪 🦊\u2028line\u2029paragraph\u001b[0m\r\n".repeat(2_048);
+    }
+    const fixture = makeFixture({ jobs });
     invoke(fixture, false, 2, [], "capture");
     expect(fixture.contents()).toBe(fixture.original);
-    const captured = fixture.captureContents();
+    const streamed = fixture.captureContents();
+    const captured = await fixture.readCapture();
+    expect(captured.runs.map((run) => run.logs.map((log) => log.text))).toEqual(
+      jobs.map((job) => [`${job.log}\n`]),
+    );
     const requests = fixture.requestUrls();
     invoke(fixture);
     const expected = fixture.contents();
@@ -1149,18 +1167,22 @@ describe("CI timing sampler provenance", () => {
     invoke(fixture, false, 2, [], "replay");
     expect(fixture.contents()).toBe(expected);
     expect(fixture.requestUrls()).toEqual(afterCollection);
+    // A collector started before an upgrade can hand its v1 JSON to newer replay code.
+    fixture.replaceCapture(JSON.stringify(captured, null, 2));
+    fixture.replaceBaseline(fixture.original);
+    invoke(fixture, false, 2, [], "replay");
+    expect(fixture.contents()).toBe(expected);
+    expect(fixture.requestUrls()).toEqual(afterCollection);
     for (const patch of [
       { complete: false },
       { repository: "other/repo" },
       { version: 2 },
-      { runs: JSON.parse(captured).runs.slice(0, 1) },
+      { runs: captured.runs.slice(0, 1) },
       {
-        runs: JSON.parse(captured).runs.map((run: { logs: unknown[] }) =>
-          Object.assign(run, { logs: [] }),
-        ),
+        runs: captured.runs.map((run) => ({ ...run, logs: [] })),
       },
     ]) {
-      fixture.replaceCapture(JSON.stringify({ ...JSON.parse(captured), ...patch }));
+      fixture.replaceCapture(JSON.stringify({ ...captured, ...patch }));
       fixture.replaceBaseline(fixture.original);
       const result = fixture.invoke(false, 2, [], "replay");
       expect(result.status).toBe(1);
@@ -1168,6 +1190,41 @@ describe("CI timing sampler provenance", () => {
       expect(fixture.contents()).toBe(fixture.original);
       expect(fixture.requestUrls()).toEqual(afterCollection);
     }
+    const records = streamed.trimEnd().split("\n");
+    for (const invalid of [
+      records.slice(0, -1).join("\n"),
+      [...records.slice(0, -1), JSON.stringify({ ...JSON.parse(records.at(-1)!), logs: 999 })].join(
+        "\n",
+      ),
+      `${streamed}${records[0]}\n`,
+      records.slice(1).join("\n"),
+    ]) {
+      fixture.replaceCapture(invalid);
+      fixture.replaceBaseline(fixture.original);
+      expect(fixture.invoke(false, 2, [], "replay").status).toBe(1);
+      expect(fixture.contents()).toBe(fixture.original);
+      expect(fixture.requestUrls()).toEqual(afterCollection);
+    }
+  });
+
+  it("preserves a completed capture when replacement fails", async () => {
+    const fixture = makeFixture({});
+    invoke(fixture, false, 2, [], "capture");
+    const original = fixture.captureContents();
+    const captured = await fixture.readCapture();
+    const rename = vi.spyOn(fs, "renameSync").mockImplementation(() => {
+      throw new Error("injected capture rename failure");
+    });
+    syncBuiltinESMExports();
+    try {
+      expect(() => writeTimingCapture(fixture.capturePath, captured)).toThrow(
+        "injected capture rename failure",
+      );
+    } finally {
+      rename.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(fixture.captureContents()).toBe(original);
   });
 
   it("does not write a capture when collection lacks independent main evidence", () => {
@@ -1359,7 +1416,7 @@ describe("CI timing sampler provenance", () => {
     },
   );
 
-  it("samples exact split extension job names across retry attempts", () => {
+  it("samples exact split extension job names across retry attempts", async () => {
     const log = (runtime: string) =>
       [
         "2026-08-27T23:00:00Z OPENCLAW_CI_TEST_RUNTIME_POLICY: dual-all",
@@ -1385,7 +1442,18 @@ describe("CI timing sampler provenance", () => {
       ]),
       baseline: compactBaseline({ "dual-all:split-extension": 100 }),
     });
-    invoke(fixture);
+    const collected = invoke(fixture, false, 2, [], "capture");
+    const rows = collected.stdout.split("\n").filter((line) => line.startsWith("| main |"));
+    expect(rows).toEqual(
+      [1, 2].map(
+        (id) =>
+          `| main | ${id} | 1-2 | ${"a".repeat(40)} | 2026-08-27T22:00:00Z | success | blacksmith | 2 |`,
+      ),
+    );
+    expect(
+      (await fixture.readCapture()).runs.map((run) => run.logs.map(({ text }) => text)),
+    ).toEqual([1, 2].map(() => [`${log("node")}\n`, `${log("bun")}\n`]));
+    invoke(fixture, false, 2, [], "replay");
     expect(readTimings(fixture).compactGroupSeconds.blacksmith).toEqual({
       "dual-all:split-extension": 100,
       "split-extension": 40,
@@ -1450,7 +1518,7 @@ describe("CI timing sampler provenance", () => {
     reject(fixture, "pagination incomplete", false);
   });
 
-  it("finishes the original release sample when successful-run totals increase", () => {
+  it("finishes the original release sample when successful-run totals increase", async () => {
     const releases = samplerRuns([3, 4], { event: "workflow_dispatch" });
     const fixture = makeFixture({
       releaseRuns: releases,
@@ -1470,9 +1538,7 @@ describe("CI timing sampler provenance", () => {
     });
     invoke(fixture, false, 2, [], "capture");
     expect(fixture.contents()).toBe(fixture.original);
-    expect(JSON.parse(fixture.captureContents()).runs.map((run: { id: number }) => run.id)).toEqual(
-      [1, 2],
-    );
+    expect((await fixture.readCapture()).runs.map((run) => run.id)).toEqual([1, 2]);
     const requests = fixture.requestUrls();
     const pages = requests
       .filter((url) => url.includes("/openclaw-release-checks.yml/runs?"))

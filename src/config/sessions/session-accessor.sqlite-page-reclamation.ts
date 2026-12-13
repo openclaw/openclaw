@@ -206,12 +206,16 @@ export async function withSqliteSessionPageReclamation<T>(
               },
               assertNativeCurrent,
             ),
-          readRetentionCandidates: async (offset = 0) =>
+          readRetentionCandidates: async ({ offset, createdBefore }) =>
             withSqliteSessionDatabase(
               databaseOptions,
               (database) =>
-                readSessionArchivePruningInDatabase(database, ARCHIVE_RETENTION_BATCH_SIZE, offset)
-                  .archives,
+                readSessionArchivePruningInDatabase(
+                  database,
+                  ARCHIVE_RETENTION_BATCH_SIZE,
+                  offset,
+                  createdBefore,
+                ).archives,
               assertNativeCurrent,
             ),
           pruneRetention: async (retention) =>
@@ -366,13 +370,14 @@ export async function withSqliteSessionPageReclamation<T>(
                 assertPruningCurrent();
                 return result.archives[0] ?? null;
               },
-              readRetentionCandidates: async (offset = 0) => {
+              readRetentionCandidates: async ({ offset, createdBefore }) => {
                 assertPruningCurrent();
                 const result = await reader.readArchivePruning({
                   env: databaseOptions.env,
                   expectedIdentity,
                   limit: ARCHIVE_RETENTION_BATCH_SIZE,
                   offset,
+                  createdBefore,
                 });
                 assertPruningCurrent();
                 return result.archives;

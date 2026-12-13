@@ -118,6 +118,17 @@ describe("tool image sanitizing", () => {
       },
     );
 
+    it("keeps encoder error details out of prompt image omission reasons", async () => {
+      const onOmission = vi.fn();
+      resizeToJpegMock.mockRejectedValueOnce(new Error("fixture/private-source.png"));
+      const result = await sanitizeImageBlocks([solidImage(7, 13)], "prompt:images", {
+        verifyDecodability: true,
+        onOmission,
+      });
+      expect(result).toEqual({ images: [], dropped: 1 });
+      expect(onOmission.mock.calls).toEqual([["image processing failed"]]);
+    });
+
     it("evicts older replacements when retained bytes exceed the budget", async () => {
       const blocks = Array.from({ length: 8 }, (_, index) => solidImage(2001, 16 + index));
       const replacement = Buffer.alloc(3 * 1024 * 1024);

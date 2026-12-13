@@ -259,6 +259,23 @@ describe("cross-OS release checks workflow", () => {
     expectBefore(consumer, restore.name!, "Run cross-OS release checks", save.name!);
   });
 
+  it("publishes reusable npm downloads only from main", () => {
+    const save = step(consumer, "Save npm downloads");
+    for (const ref of [
+      "refs/heads/main",
+      "refs/heads/release-ci/candidate",
+      "refs/heads/feature",
+    ]) {
+      expect(
+        runInNewContext(save.if!.replace("outputs.cache-hit", 'outputs["cache-hit"]'), {
+          github: { repository: "openclaw/openclaw", event_name: "workflow_dispatch", ref },
+          steps: { npm_downloads: { outputs: { "cache-hit": "false" } } },
+        }),
+        ref,
+      ).toBe(ref === "refs/heads/main");
+    }
+  });
+
   it("fails the Windows lane on its first interrupted dashboard probe", () => {
     const run = step(consumer, "Run cross-OS release checks");
     const root = tempDirs.make("cross-os-first-failure-");

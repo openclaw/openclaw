@@ -90,12 +90,13 @@ function writeSessions(
   }, options);
 }
 
-function reset(runtime: Parameters<typeof resetCommand>[0], dryRun = false) {
+function reset(runtime: Parameters<typeof resetCommand>[0], dryRun = false, allowPartial = false) {
   return resetCommand(runtime, {
     scope: "config+creds+sessions",
     yes: true,
     nonInteractive: true,
     dryRun,
+    allowPartial,
   });
 }
 
@@ -358,6 +359,36 @@ describe("reset canonical sessions", () => {
         expect(log.mock.calls.flat().join("\n")).not.toMatch(/^Next:/m);
         await fs.access(paths[failedRemoval]);
         await expectMissing(removed);
+      }),
+  );
+
+  it.each(["state", "agent"] as const)(
+    "keeps the newer %s database and requires consent before removing other data",
+    (kind) =>
+      withOpenClawTestState({ layout: "split", scenario: "minimal" }, async (state) => {
+        const credentials = await state.writeText("credentials/fixture", "keep credentials");
+        const config = await fs.readFile(state.configPath, "utf8");
+        const databasePath =
+          kind === "state"
+            ? state.statePath("state", "openclaw.sqlite")
+            : sessionScope(state).storePath;
+        await fs.mkdir(path.dirname(databasePath), { recursive: true });
+        {
+          using db = new DatabaseSync(databasePath);
+          db.exec("PRAGMA user_version = 9999");
+        }
+        const { runtime, error } = silentRuntime();
+
+        await expect(reset(runtime)).rejects.toMatchObject({ name: "ExitError", code: 1 });
+
+        expect(error).toHaveBeenCalledWith(expect.stringContaining("--allow-partial"));
+        await expectFileText(state.configPath, config);
+        await expectFileText(credentials, "keep credentials");
+
+        const before = await fs.readFile(databasePath);
+        await reset(runtime, false, true);
+        await expectMissing(state.configPath, credentials);
+        expect(await fs.readFile(databasePath)).toEqual(before);
       }),
   );
 

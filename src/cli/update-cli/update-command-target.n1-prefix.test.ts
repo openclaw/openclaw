@@ -52,7 +52,8 @@ vi.mock("../../infra/disk-space.js", async (original) => ({
   ...(await original<typeof import("../../infra/disk-space.js")>()),
   describePackageStagingShortfall: () => null,
 }));
-vi.mock("./update-command-package-destination.js", () => ({
+vi.mock("./update-command-package-destination.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./update-command-package-destination.js")>()),
   inspectNpmGlobalDestination: async () => ({ kind: "empty" }),
 }));
 vi.mock("../../infra/update-check.js", async (original) => ({

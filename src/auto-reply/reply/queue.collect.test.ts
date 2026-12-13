@@ -2263,4 +2263,3 @@ describe("followup authorization delivery context", () => {
     expect(keyFor("device-a")).not.toBe(keyFor("device-b"));
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -112,6 +112,16 @@ suite.define(() => {
               return pane?.state.chatMessages.length === count;
             }, fixture.live.length);
             if (anchor === "end" && appendedPairs === 1) {
+              // The prior end still looks settled until the completed run's resize is measured.
+              await page.waitForFunction(() => {
+                const run = document.querySelector<HTMLElement>(
+                  '.chat-thread .chat-virtual-row[data-virtual-row-key^="agent-run:"]:not([data-prepared-row])',
+                );
+                return (
+                  run?.textContent.includes("The synthetic inspection is complete.") &&
+                  Math.abs(run.getBoundingClientRect().height - Number(run.dataset.rowSize)) <= 0.5
+                );
+              });
               await page.waitForFunction(refreshedTranscriptIsAtEnd);
             }
             await page.evaluate(afterTwoFrames);

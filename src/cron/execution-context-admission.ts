@@ -12,6 +12,7 @@ import type { TelegramPostingRestriction } from "../channels/telegram-posting-re
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import {
   acquireTranscriptLease,
@@ -23,6 +24,7 @@ import { admitScheduledRequesterGrant } from "../gateway/operator-admission.js";
 import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
+import { resolveCronCreatorActor } from "./creator-actor.js";
 import { bindScheduledExecutionContext } from "./execution-context-registry.js";
 import {
   buildScheduledExecutionContext,
@@ -33,7 +35,7 @@ import {
   type ScheduledExecutionContextResult,
   type ScheduledRequesterRef,
 } from "./execution-context.js";
-import { cronExecutionActor, hasTransferredCronOwner } from "./human-owner.js";
+import { cronExecutionActor } from "./human-owner.js";
 import { readCronOperatorSnapshot } from "./operator-source-snapshot.js";
 import { type ParentResetWatch, watchParentReset } from "./parent-reset-watch.js";
 import {
@@ -43,6 +45,7 @@ import {
   unadmittedScheduledOccurrence,
 } from "./scheduled-occurrence.js";
 import { resolveCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
+import { assertCronScriptToolScopes } from "./script-activation.js";
 import { resolveCronSessionTargetSessionKey } from "./session-target.js";
 import type { CronParentUnavailable, CronStoredJob } from "./types.js";
 
@@ -62,25 +65,16 @@ function ingressFor(boundary: string | undefined): ScheduledAdmissionFacts["ingr
   return boundary === "gateway.hooks.agent" ? "webhook" : "channel-join";
 }
 
-/**
- * The stored parent key the builder's principal names: an exact link or a key-only one.
- * Shared with the development replay.
- */
-export function scheduledParentKeyOf(job: CronStoredJob): string | undefined {
-  // The parent's key does not depend on the agent the run resolves to.
-  const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId: "" });
-  if ("error" in principal) {
-    return undefined;
-  }
-  if (principal.kind === "parent") {
-    return principal.parent.sessionKey;
-  }
-  return principal.kind === "unbound-parent" ? principal.parentSessionKey : undefined;
+/** The same parent address occurrence admission uses, for Doctor and the development replay. */
+export function scheduledParentOf(job: CronStoredJob, agentId: string) {
+  const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId });
+  return "parent" in principal ? principal.parent : undefined;
 }
 
-async function readParent(parentSessionKey: string, storePath: string) {
+async function readParent(cfg: OpenClawConfig, parent: { agentId: string; sessionKey: string }) {
+  const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId: parent.agentId });
   const entry = await readSessionEntryInWorker({
-    sessionKey: parentSessionKey,
+    sessionKey: parent.sessionKey,
     storePath,
     readConsistency: "latest",
     projection: "list",
@@ -92,7 +86,11 @@ async function readParent(parentSessionKey: string, storePath: string) {
         () => false,
       )
     : false;
-  return { entry, row: parentRowFactsFromEntry(entry, worktreeExists) };
+  return {
+    entry,
+    ref: chatRef({ ...parent, storePath }),
+    row: parentRowFactsFromEntry(entry, worktreeExists),
+  };
 }
 
 type ParentEntry = Pick<
@@ -146,6 +144,7 @@ export function assembleScheduledAdmissionFacts(
     toolsAllow?: readonly string[];
     /** The creator role's sandbox, when the caller read it without the resident profile catalog. */
     creatorRoleSandbox?: "required" | "none";
+    creatorActor?: SessionCreatedActor;
   },
   parentRow: ScheduledAdmissionFacts["parentRow"],
   owner: boolean | undefined,
@@ -170,7 +169,7 @@ export function assembleScheduledAdmissionFacts(
     agentSandboxMode: resolveSandboxConfigForAgent(params.cfg, params.agentId).mode,
     ...((params.creatorRoleSandbox ??
       resolveCreatorSandbox(params.cfg, {
-        actor: cronExecutionActor(params.job),
+        actor: "creatorActor" in params ? params.creatorActor : cronExecutionActor(params.job),
         openclawIdPrincipal: operatorSnapshot?.openclawIdPrincipal,
       })) === "required"
       ? { creatorRoleSandbox: "required" as const }
@@ -202,28 +201,23 @@ export async function admitScheduledOccurrence(
   let childParent: ScheduledOccurrence["childParent"];
   let parentWatch: ParentResetWatch | undefined;
   try {
-    if (params.trigger === "cron" && hasTransferredCronOwner(job) && !job.operatorSource) {
+    // Every source-less requester is admitted at mint, even where its check decides nothing.
+    if (params.trigger === "cron" && !job.operatorSource) {
       requester = resolveScheduledRequester(job);
     }
     // Child and detached runs; `main` and `session:<key>` run inside their session.
     const ownRunSession =
       job.sessionTarget !== "main" && !resolveCronSessionTargetSessionKey(job.sessionTarget);
-    const storePath = resolveSessionStorePathCore(params.cfg.session?.store, {
-      agentId: params.agentId,
-    });
     if (!("error" in principal) && principal.kind === "unbound-parent" && ownRunSession) {
       // A key-only link reads its conversation's current row for memory only. A failed
       // read keeps the run's own memory and never fails or pauses the occurrence.
-      parentRow = await readParent(principal.parentSessionKey, storePath).then(
+      parentRow = await readParent(params.cfg, principal.parent).then(
         (parent) => parent.row,
         () => undefined,
       );
-      if (parentRow) {
-        requester ??= resolveScheduledRequester(job);
-      }
     }
     if (!("error" in principal) && principal.kind === "parent") {
-      const parent = await readParent(principal.parent.sessionKey, storePath);
+      const parent = await readParent(params.cfg, principal.parent);
       parentRow = parent.row;
       requester ??= principal.requester;
       const live = classifyScheduledParent(parentRow);
@@ -255,7 +249,7 @@ export async function admitScheduledOccurrence(
       if (typeof live !== "string") {
         // The link is key-only; this occurrence holds the incarnation it was admitted in.
         generation = await acquireTranscriptLease(
-          chatRef({ agentId: params.agentId, storePath, sessionKey: parentSessionKey }),
+          parent.ref,
           { sessionId: live.sessionId, lifecycleRevision: live.lifecycleRevision },
           { exact: "lifecycle" },
         );
@@ -283,11 +277,13 @@ export async function admitScheduledOccurrence(
     async mint(run) {
       let result: ScheduledExecutionContextResult;
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
+      let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
       try {
         // Stored operator sources carry the owner from their run admission's grant.
         // Other requesters are admitted now: run settings can predate a slot wait.
-        const requesterGrant =
+        const requesterAdmission =
           !operatorSourceRequester &&
+          !run.operatorAuthority &&
           (requester?.kind === "channel" || requester?.kind === "profile")
             ? await admitScheduledRequesterGrant(
                 await captureRuntimeConfigAsyncReader()(),
@@ -295,6 +291,12 @@ export async function admitScheduledOccurrence(
                 requester,
               )
             : undefined;
+        if (
+          requesterAdmission?.ceiling &&
+          (job.payload.kind === "script" || job.trigger !== undefined)
+        ) {
+          assertCronScriptToolScopes(requesterAdmission.ceiling, run.toolsAllow);
+        }
         const facts = assembleScheduledAdmissionFacts(
           {
             cfg: run.cfg,
@@ -305,13 +307,18 @@ export async function admitScheduledOccurrence(
             agentId: run.agentId,
             runSessionKey: run.runSessionKey,
             toolsAllow: run.toolsAllow,
+            creatorActor: await resolveCronCreatorActor(run.cfg, job, cronExecutionActor(job)),
           },
           parentRow,
           operatorSourceRequester
             ? run.operatorAuthority?.grant.owner === true
-            : requesterGrant?.owner,
+            : requesterAdmission?.grant.owner,
         );
-        result = buildScheduledExecutionContext(job, facts);
+        requesterCeiling = requesterAdmission?.ceiling;
+        result = buildScheduledExecutionContext(
+          job,
+          run.operatorAuthority ? { ...facts, operatorGrant: run.operatorAuthority.grant } : facts,
+        );
         if (
           result.status === "ready" &&
           (params.trigger === "cron" ||
@@ -351,6 +358,7 @@ export async function admitScheduledOccurrence(
           context = {
             ...result.facts,
             telegramPostingRestrictions,
+            ...(requesterCeiling ? { requesterCeiling } : {}),
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),
           };

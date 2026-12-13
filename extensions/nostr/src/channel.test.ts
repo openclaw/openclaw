@@ -1,7 +1,7 @@
 import { nip19 } from "nostr-tools";
 import {
   createPluginSetupWizardConfigure,
-  createTestWizardPrompter,
+  createQueuedWizardPrompter,
   runSetupWizardConfigure,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { withEnv } from "openclaw/plugin-sdk/test-env";
@@ -163,17 +163,8 @@ describe("nostr setup", () => {
     const result = await runSetupWizardConfigure({
       configure: createPluginSetupWizardConfigure(nostrPlugin),
       cfg: {},
-      prompter: createTestWizardPrompter({
-        text: async ({ message }) => {
-          if (message === "Nostr private key (nsec... or hex)") {
-            return TEST_HEX_PRIVATE_KEY;
-          }
-          if (message === "Relay URLs (comma-separated, optional)") {
-            return relayUrls;
-          }
-          throw new Error(`Unexpected prompt: ${message}`);
-        },
-      }),
+      prompter: createQueuedWizardPrompter({ textValues: [TEST_HEX_PRIVATE_KEY, relayUrls] })
+        .prompter,
       options: {},
       accountOverrides: accountId === "default" ? undefined : { nostr: accountId },
     });

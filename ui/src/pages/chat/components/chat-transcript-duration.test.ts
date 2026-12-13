@@ -317,7 +317,7 @@ it("keeps progress after accepted steers and before queued input", async () => {
   expect(progress.textContent).toContain("5.6k output tokens");
   expect(progress.querySelector("openclaw-elapsed-time")?.textContent).toBe("30s");
   // Active activity retains its disclosure even with a later input queued.
-  // Let the presentation gate settle, then inspect the recorded operation.
+  await vi.waitFor(() => expect(container.querySelector(".chat-activity-group")).not.toBeNull());
   vi.mocked(Date.now).mockReturnValue(31_250);
   await vi.waitFor(() => {
     const activity = container.querySelector<HTMLElement>(".chat-activity-group")!;

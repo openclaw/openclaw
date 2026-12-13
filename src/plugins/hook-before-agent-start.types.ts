@@ -56,8 +56,8 @@ export type PluginHookBeforePromptBuildResult = {
   prependContext?: string;
   appendContext?: string;
   /**
-   * Narrows the tools submitted to the model for this turn.
-   * An empty array disables optional tools; omitted leaves the existing tool policy unchanged.
+   * On supported runtimes, limits which optional tools can run this turn. An empty array allows none; omission adds no restriction.
+   * The embedded runner keeps advertised tool definitions visible but refuses denied calls.
    */
   toolsAllow?: string[];
   /**

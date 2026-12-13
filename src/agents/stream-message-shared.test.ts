@@ -37,7 +37,7 @@ describe("buildUsageWithNoCost", () => {
   it("synthesizes a cache-inclusive total when no upstream aggregate is present", () => {
     // Claude CLI transcripts carry input/output/cache buckets without a total_tokens
     // aggregate. The persisted total must cover cacheRead/cacheWrite so context
-    // accounting sees the real context instead of input + output (issue #117470).
+    // accounting sees the real context instead of input + output.
     const usage = buildUsageWithNoCost({
       input: 2,
       output: 1,

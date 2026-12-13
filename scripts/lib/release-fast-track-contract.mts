@@ -2,10 +2,12 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { validateNpmPublishBoundary } from "../openclaw-npm-extended-stable-release.mjs";
+import { assertCompleteReleaseRange } from "./release-git-history.mjs";
 import { classifyReleaseTrain, parseReleaseVersion } from "./release-version.mjs";
 
 const FAST_TRACK_POLICY = "approved-fast-track-v1";
 const FAST_TRACK_ACTION = "Approve skipping release validation";
+const MAX_FAST_TRACK_COMMITS = 20;
 // Excluded from LOC only. Commits, blob integrity and unmeasurable-change checks still apply.
 const packageFiles = new Set([
   "package.json",
@@ -252,22 +254,40 @@ export function collectFastTrackEligibility(input: {
     execFileSync("git", ["--no-replace-objects", "-C", input.repositoryRoot, ...args], {
       encoding: "utf8",
       maxBuffer: 8 * 1024 * 1024,
-      env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0" },
+      timeout: 120_000,
+      env: {
+        ...process.env,
+        GIT_NO_REPLACE_OBJECTS: "1",
+        GIT_OPTIONAL_LOCKS: "0",
+        ...(args[0] === "merge-base" || args[0] === "rev-list" || args[1] === "-t"
+          ? { GIT_NO_LAZY_FETCH: "1" }
+          : {}),
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
-  if (git("rev-parse", "--is-shallow-repository").trim() !== "false") {
-    throw new Error("Fast-track eligibility requires complete Git history.");
+  if (git("rev-parse", "--is-shallow-repository").trim() === "true") {
+    // A valid range reaches the reference itself after at most twenty new commits.
+    git(
+      "fetch",
+      "--no-tags",
+      "--no-recurse-submodules",
+      "--no-filter",
+      "--depth=" + (MAX_FAST_TRACK_COMMITS + 1),
+      "origin",
+      request.candidateSha,
+    );
   }
-  for (const commit of [reference.targetSha, request.candidateSha]) {
-    if (git("cat-file", "-t", commit).trim() !== "commit") {
-      throw new Error("Fast-track source identity must be a commit.");
-    }
+  if (git("cat-file", "-t", request.candidateSha).trim() !== "commit") {
+    throw new Error("Fast-track source identity must be a commit.");
   }
   try {
     git("merge-base", "--is-ancestor", reference.targetSha, request.candidateSha);
   } catch {
-    throw new Error("Published reference release must be an ancestor of the candidate.");
+    throw new Error(
+      "Published reference release must be an ancestor of the candidate within the fetched history.",
+    );
   }
+  assertCompleteReleaseRange(git, reference.targetSha + ".." + request.candidateSha);
   const commits = Number(
     git("rev-list", "--count", `${reference.targetSha}..${request.candidateSha}`).trim(),
   );
@@ -320,7 +340,7 @@ export function collectFastTrackEligibility(input: {
   if (
     !Number.isSafeInteger(commits) ||
     !Number.isSafeInteger(added + deleted) ||
-    commits > 20 ||
+    commits > MAX_FAST_TRACK_COMMITS ||
     added + deleted > 15000
   ) {
     throw new Error(

@@ -1837,5 +1837,3 @@ export function collectOpenAICodexAuthProfileStoreIdMap(params: {
   }
   return profileIdMap;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

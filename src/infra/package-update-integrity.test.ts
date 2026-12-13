@@ -140,13 +140,15 @@ describe.runIf(process.platform !== "win32")("metadata-only drift during a packa
     {
       shape: "removed entry",
       act: (file: string) => fs.rm(file),
-      refusal: /ENOENT/u,
+      // Unlink changes the parent too; make its earlier sweep refusal deterministic.
+      sweepEntry: "dist",
+      refusal: /Package rollback tree changed during verification; entry="dist";/u,
     },
-  ])("refuses $shape at the final sweep", async ({ act, refusal }) => {
+  ])("refuses $shape at the final sweep", async ({ act, refusal, sweepEntry }) => {
     await withTestDir({ prefix: "package-integrity-drift-refused-" }, async (root) => {
       await writeDriftPackage(root);
       const target = path.join(root, "dist", "entry.js");
-      atFinalSweep(target, () => act(target));
+      atFinalSweep(sweepEntry ? path.join(root, sweepEntry) : target, () => act(target));
       await expect(scan(root)).rejects.toThrow(refusal);
     });
   });

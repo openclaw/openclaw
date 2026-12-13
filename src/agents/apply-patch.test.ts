@@ -3,10 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import {
-  createRebindableDirectoryAlias,
-  withRealpathSymlinkRebindRace,
-} from "../test-utils/symlink-rebind-race.js";
+import { createRebindableDirectoryAlias } from "../test-utils/symlink-rebind-race.js";
 import { createApplyPatchTool } from "./apply-patch.js";
 import { applyPatch, createMemoryPatchSandbox } from "./apply-patch.test-support.js";
 import { isHostRootEscapeError } from "./sandbox-paths.js";
@@ -451,25 +448,23 @@ describe("applyPatch", () => {
         operation === "remove"
           ? buildDeletePatch("slot/target.txt")
           : buildAddFilePatch("slot/nested/deep/file.txt", "safe");
-      const checkedPath =
-        operation === "remove" ? ["slot"] : ["slot", "nested", "deep", "file.txt"];
-      await withRealpathSymlinkRebindRace({
-        realpathApi: operation === "remove" ? "native-sync" : undefined,
-        shouldFlip: (input) => input.endsWith(path.join(...checkedPath)),
-        symlinkPath: slot,
-        symlinkTarget: outside,
-        timing: "before-realpath",
-        run: async () => {
-          const pending = applyPatch(patch, { cwd: dir, workspaceOnly: true });
-          if (operation === "remove") {
-            await expect(pending).rejects.toSatisfy(isHostRootEscapeError);
-          } else {
-            await expect(pending).rejects.toMatchObject({ name: "FsSafeError", code: "symlink" });
-          }
-        },
-      });
+      await expect(
+        applyPatch(patch, {
+          cwd: dir,
+          workspaceOnly: true,
+          // Rebind after queue admission and before the guarded worker effect.
+          prepareHostFileMutation: async () => {
+            await createRebindableDirectoryAlias({ aliasPath: slot, targetPath: outside });
+            return { assertCurrent: () => {} };
+          },
+        }),
+      ).rejects.toSatisfy(isHostRootEscapeError);
+      await expect(fs.readlink(slot)).resolves.toBe(outside);
       if (operation === "remove") {
         await expect(fs.readFile(outsideTarget, "utf8")).resolves.toBe("outside\n");
+        await expect(fs.readFile(path.join(inside, "target.txt"), "utf8")).resolves.toBe(
+          "inside\n",
+        );
       } else {
         await expectMissingPath(fs.stat(path.join(outside, "nested")));
       }

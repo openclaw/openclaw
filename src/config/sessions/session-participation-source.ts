@@ -33,6 +33,7 @@ export const boundSessionParticipationSchema = z
     profileId: boundedString,
     sessionKey: boundedString,
     tools: z.array(boundedString).max(256),
+    personalAutomationEdits: z.literal(true).optional(),
     toolConstraints: z.array(z.array(boundedString).max(256)).max(32).optional(),
     permission: permissionSchema,
     execPolicy: execPolicySchema.optional(),
@@ -48,6 +49,7 @@ export const publicationSessionParticipationSchema = z.strictObject({
   profileId: nonEmptyString.max(128),
   sessionKey: nonEmptyString,
   tools: z.array(nonEmptyString).optional(),
+  personalAutomationEdits: z.literal(true).optional(),
   toolConstraints: z.array(z.array(nonEmptyString)).optional(),
   permission: permissionSchema.optional(),
   execPolicy: execPolicySchema.optional(),
@@ -114,6 +116,39 @@ export function intersectSessionParticipationSources(
   }
   const source = retained ?? current;
   return source && Object.freeze({ ...source });
+}
+
+/**
+ * An unbound conversation moves once into a managed checkout (session_project, which
+ * participants may call) and records where it came from. Retained work for the same
+ * invitation follows that recorded move; every other root change still ends it.
+ */
+export function followSessionParticipationMove(
+  invitation: { sessionKey: string; source: SessionParticipationSource },
+  target: EntryTarget & {
+    entry: { priorWorkspace?: { sessionId: string; workspaceDir: string } };
+  },
+  workspaceDir: string,
+): SessionParticipationSource {
+  const { source } = invitation;
+  const prior = target.entry.priorWorkspace;
+  const root = resolveUserPath(
+    target.entry.sessionRoot ?? target.entry.spawnedWorkspaceDir ?? workspaceDir,
+  );
+  if (
+    root === source.root ||
+    !prior ||
+    prior.sessionId !== source.sessionId ||
+    resolveUserPath(prior.workspaceDir) !== source.root ||
+    !matchesSessionParticipationSource(
+      { sessionKey: invitation.sessionKey, source: { ...source, root } },
+      target,
+      workspaceDir,
+    )
+  ) {
+    return source;
+  }
+  return Object.freeze({ ...source, root });
 }
 
 /** Current sharing facts must still name the original invitation, including creator and root. */

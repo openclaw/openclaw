@@ -63,7 +63,7 @@ afterEach(async () => {
   envSnapshot.restore();
 });
 
-// openclaw#150204 family: the live call keeps transcribing while the consult runs.
+// The live call keeps transcribing while the consult runs.
 it("keeps the voice transcript from failing an in-flight agent consult", async () => {
   const { appendConsultReply, scope, sessionKey, storePath } =
     await prepareConsultTurn("voice-consult-relay");
@@ -101,7 +101,7 @@ it.each([
       now: 3,
     });
 
-    expect(() => appendConsultReply()).toThrow("SQLite transcript changed while preparing rewrite");
+    expect(() => appendConsultReply()).toThrow("Transcript changed while preparing rewrite");
     expect(readMessageTexts(scope)).not.toContain(CONSULT_REPLY);
   },
 );

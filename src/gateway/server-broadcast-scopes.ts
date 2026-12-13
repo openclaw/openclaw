@@ -48,7 +48,8 @@ const EVENT_SCOPE_GUARDS: Record<string, string[]> = {
   "exec.approval.resolved": [APPROVALS_SCOPE],
   "question.requested": [QUESTIONS_SCOPE],
   "question.resolved": [QUESTIONS_SCOPE],
-  heartbeat: [],
+  // Carries a proactive check's reply preview and delivery target; same scope as last-heartbeat.
+  heartbeat: [READ_SCOPE],
   "plugin.approval.requested": [APPROVALS_SCOPE],
   "plugin.approval.resolved": [APPROVALS_SCOPE],
   "openclaw.approval.requested": [APPROVALS_SCOPE],
@@ -93,7 +94,7 @@ const EVENT_SCOPE_GUARDS: Record<string, string[]> = {
   "sessions.changed": [SESSION_READ_SCOPE],
   "sessions.processes.changed": [SESSION_READ_SCOPE],
   "controlUi.sessionPullRequests.changed": [SESSION_READ_SCOPE],
-  "plugins.controlUi.changed": [READ_SCOPE],
+  "plugins.controlUi.changed": [SESSION_READ_SCOPE],
   "mcp.app.resourceUpdated": [READ_SCOPE],
   "mcp.app.hostContextChanged": [READ_SCOPE],
   "session.approval": [APPROVALS_SCOPE],
@@ -220,7 +221,11 @@ export function metadataInvalidationFragment(
   event: string,
   payload: unknown,
 ): string | null | undefined {
-  if (event !== "chat.metadata.changed" && event !== GATEWAY_EVENT_CATALOG_ROUTES_CHANGED) {
+  if (
+    event !== "chat.metadata.changed" &&
+    event !== GATEWAY_EVENT_CATALOG_ROUTES_CHANGED &&
+    event !== "plugins.controlUi.changed"
+  ) {
     return undefined;
   }
   if (!isPlainEventPayload(payload)) {
@@ -229,6 +234,16 @@ export function metadataInvalidationFragment(
   const keys = Reflect.ownKeys(payload);
   if (keys.length === 0) {
     return ',"payload":{}';
+  }
+  if (event === "plugins.controlUi.changed") {
+    const field = Object.getOwnPropertyDescriptor(payload, "revision");
+    return keys.length === 1 &&
+      field?.enumerable &&
+      "value" in field &&
+      typeof field.value === "string" &&
+      /^[a-f0-9]{64}$/u.test(field.value)
+      ? `,"payload":{"revision":"${field.value}"}`
+      : null;
   }
   if (event === GATEWAY_EVENT_CATALOG_ROUTES_CHANGED) {
     const field = Object.getOwnPropertyDescriptor(payload, "generation");

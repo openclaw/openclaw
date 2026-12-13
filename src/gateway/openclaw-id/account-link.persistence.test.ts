@@ -1,14 +1,17 @@
 // A device-code approval (RFC 8628) does not show who approved it, so a device sign-in creates a
 // profile's first OpenClaw ID link only for a verified email equal to the connection's own login
 // email; otherwise it only recognizes an existing link. Real profile state.
-import { afterAll, beforeAll, expect, vi } from "vitest";
+import { afterAll, beforeAll, expect, onTestFinished, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
 import { bytesToBase64url } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
   readOpenClawIdLinkedProfile,
   readOpenClawIdLinksOfProfile,
 } from "../../state/user-profile-openclaw-id.js";
 import { ensureCanonicalUserProfileForEmail } from "../../state/user-profile-writes.js";
+import { preparePersonalProfileAction } from "../server-methods/personal-profile-authorization.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
@@ -16,7 +19,8 @@ import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-
 const ISSUER = "https://issuer.example.test/api/auth";
 const PROFILE_EMAIL = "person@example.test";
 
-// The personal-profile authority owner has its own tests; here it admits the caller's profile.
+// The personal-profile authority owner has its own tests; here it admits the caller's profile,
+// except in the tunnel test, which runs the real authority.
 vi.mock("../server-methods/personal-profile-authorization.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../server-methods/personal-profile-authorization.js")>()),
   preparePersonalProfileAction: vi.fn(
@@ -255,4 +259,56 @@ it("applies the same rule to a held sign-in, then recognizes the link and refuse
     expect(await readOpenClawIdLinksOfProfile(profile.id)).toHaveLength(rows);
   }
   expect(await readOpenClawIdLinkedProfile("ocid-other")).toBeNull();
+});
+
+// Over the tunnel a linked person reads their saved link through the real personal-profile
+// authority, but cannot start a sign-in or change the link; the shared owner reads nothing.
+it("shows a linked profile's account over the tunnel without allowing link changes", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const actual = await vi.importActual<
+    typeof import("../server-methods/personal-profile-authorization.js")
+  >("../server-methods/personal-profile-authorization.js");
+  const profile = await ensureCanonicalUserProfileForEmail(PROFILE_EMAIL);
+  const { polled } = await signIn(personal(profile.id, ME), "ocid-person", true, verified());
+  expect(polled).toMatchObject({ payload: { link: "linked" } });
+  // Profile admission installs the resident catalog the personal-profile authority reads.
+  const catalog = await prepareUserProfileCatalog();
+  const mocked = vi.mocked(preparePersonalProfileAction);
+  const stand = mocked.getMockImplementation();
+  mocked.mockImplementation(actual.preparePersonalProfileAction);
+  onTestFinished(() => {
+    mocked.mockImplementation(stand!);
+    catalog.release();
+  });
+  const peerKey = `iroh:${"ab".repeat(32)}`;
+  const tunnel = (profileId: string) => ({
+    connId: "conn-tunnel",
+    connect: { role: "operator", scopes: ["operator.read"] },
+    internal: {
+      authenticatedOperator: true,
+      openclawIdPeerKey: peerKey,
+      openclawIdPrincipal: { kind: "member", peerKey, accountId: "ocid-person", role: "operator" },
+    },
+    authenticatedUserProfile: { profileId },
+  });
+  expect(await call(tunnel(profile.id), { action: "link_status" })).toEqual({
+    ok: true,
+    payload: { linked: [{ email: PROFILE_EMAIL, owner: false }] },
+    code: undefined,
+  });
+  for (const action of ["device_begin", "device_poll", "link_held", "unlink"]) {
+    expect(await call(tunnel(profile.id), { action })).toMatchObject({
+      ok: false,
+      code: "not_personal_connection",
+    });
+  }
+  expect(await call(tunnel(GATEWAY_OWNER_PROFILE_ID), { action: "link_status" })).toMatchObject({
+    ok: false,
+    code: "not_personal_connection",
+  });
+  expect(await readOpenClawIdLinksOfProfile(profile.id)).toEqual([
+    { accountId: "ocid-person", email: PROFILE_EMAIL },
+  ]);
 });

@@ -48,7 +48,8 @@ export function createPluginRemoval(options: {
       async (result, refreshError, client, isLatest) => {
         // Unlike row messages, a finished install receipt can outlive its admitting page.
         if (removed?.catalogId) {
-          pluginInstallOperations(context.gateway).retireFinishedForPlugin(
+          pluginInstallOperations(context.gateway).reconcilePluginInventory(
+            "removed",
             removed.catalogId,
             pluginId,
           );

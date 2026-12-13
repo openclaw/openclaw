@@ -131,7 +131,7 @@ describe("settled-turn finalization after an earlier tool failure", () => {
         skipPreparedUserTurnMessage: true,
         suppressNextUserMessagePersistence: true,
       });
-      // #178300: the unrecovered earlier failure must reach the summary's instruction.
+      // The unrecovered earlier failure must reach the summary's instruction.
       expect(preparedAttempt.prompt).toContain(TOOL_FAILURE_INSTRUCTION);
       expect(settledAttempt).toBe(attempt);
       expect(result.finalizationOutcome).toBe(outcome);

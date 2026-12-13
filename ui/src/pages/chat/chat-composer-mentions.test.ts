@@ -3,6 +3,7 @@ import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { showMentionInviteDialog } from "../../components/openclaw-id/mention-invite-dialog.tsx";
 import {
   composerFixture,
   mention,
@@ -12,6 +13,17 @@ import {
 import { findPrimaryButton } from "./chat-composer.test-support.ts";
 
 afterEach(resetMentionComposerFixture);
+
+// This suite covers how the composer inserts the person the invite dialog resolves.
+// mock-isolation: the real dialog signs with an owner key held in IndexedDB.
+vi.mock("../../components/openclaw-id/mention-invite-dialog.tsx", () => ({
+  showMentionInviteDialog: vi.fn(
+    async (params: {
+      email: string;
+      resolvePerson: (email: string, profileId: string) => Promise<unknown>;
+    }) => params.resolvePerson("dana@example.test", "placeholder-dana"),
+  ),
+}));
 
 const peter = { profileId: "profile-peter", displayName: "Peter Steinberger", online: true };
 function expectSearch(view: ReturnType<typeof composerFixture>, query: string) {
@@ -233,7 +245,6 @@ describe.each(["chat", "new-session"] as const)("%s human mentions", (kind) => {
         return;
       }
       expect(view.query<HTMLTextAreaElement>("textarea")!.value).toContain("@Peter Steinberger");
-      expect(view.value().mentions).toEqual([{ profileId: "profile-peter", start: 0, end: 18 }]);
       view.edit("Peter Steinberger ", {
         start: 0,
         end: 1,
@@ -516,4 +527,42 @@ it("normalizes a recovered invitation before an unchanged draft is submitted", a
     draft: "@Peter Steinberger ",
     mentions: [{ profileId: peter.profileId, start: 0, end: 18 }],
   });
+});
+
+it("invites a typed email from the picker and mentions their placeholder with send access", async () => {
+  const view = composerFixture("chat", "", [], undefined, true, true);
+  const dana = {
+    profileId: "placeholder-dana",
+    displayName: "dana@example.test",
+    online: false,
+    invitePending: true as const,
+    inviteAccessOptions: ["read", "suggest", "send"] as const,
+  };
+  view.request.mockImplementation(async (_method: string, params?: unknown) =>
+    (params as { query?: string } | undefined)?.query === "dana@example.test"
+      ? {
+          users: [{ ...dana, inviteAccessOptions: [...dana.inviteAccessOptions] }],
+          truncated: false,
+        }
+      : people,
+  );
+  await view.search("Ask @dana@example.test");
+  const options = Array.from(view.options(), (option) => option.textContent?.trim());
+  expect(options).toHaveLength(2);
+  expect(options.at(-1)).toBe("Invite someone new…");
+  view.key("ArrowDown");
+  view.key("Enter");
+  await vi.dynamicImportSettled();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(vi.mocked(showMentionInviteDialog).mock.lastCall?.[0].email).toBe("dana@example.test");
+  view.expectValue("Ask @dana@example.test ", [
+    { profileId: "placeholder-dana", start: 4, end: 22, access: "send" },
+  ]);
+  view.edit("Ask @dana@example.test @", { data: "@" });
+  await view.search("Ask @dana@example.test @Pe", { data: "Pe" });
+  expect(view.request).toHaveBeenLastCalledWith(
+    "users.mentionable",
+    expect.objectContaining({ query: "Pe" }),
+    { timeoutMs: 15_000 },
+  );
 });

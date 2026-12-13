@@ -1,6 +1,13 @@
+import fs from "node:fs/promises";
 import { isUpdateDoctorInspectionReportMode } from "../../commands/doctor/shared/update-phase.js";
+import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
+import { resolveGatewayInstallEntrypoint } from "../../daemon/gateway-entrypoint.js";
+import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
+import { resolveGatewayService } from "../../daemon/service.js";
+import { ignoreMissingPath } from "../../infra/errno.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { sameFsObject } from "../../infra/path-case.js";
 import { buildControlPlaneUpdateRestartHealthPendingResult } from "../../infra/update-control-plane-sentinel.js";
 import { unsafeUpdateRecovery } from "../../infra/update-recovery.js";
 import { recordUpdateRunStep } from "../../infra/update-run-ledger.js";
@@ -8,8 +15,11 @@ import { isUpdateGatewayReadinessPending } from "../../infra/update-run-step.js"
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
+import { createNullWriter } from "../../shared/null-writer.js";
 import { classifyUpdateOutcome } from "../../shared/update-outcome-classification.js";
 import { isVerifiedUpdateRollback } from "../../shared/update-outcome.js";
+import { waitForGatewayHealthyListener } from "../daemon-cli/restart-health-external.js";
+import { DEFAULT_RESTART_HEALTH_DELAY_MS } from "../daemon-cli/restart-health.constants.js";
 import { commitVerifiedUpdatePluginCohort } from "./update-command-cohort.js";
 import { convergeUpdatePlugins } from "./update-command-convergence.js";
 import { verifyUpdateFailureRecovery } from "./update-command-failure-recovery.js";
@@ -62,11 +72,20 @@ import {
 } from "./update-command-terminal.js";
 import { releaseLaunchedState } from "./update-command-verification.js";
 
+async function sameInstalledFile(left: string | undefined, right: string | undefined) {
+  if (!left || !right) {
+    return false;
+  }
+  const stat = (file: string) => fs.stat(file, { bigint: true }).catch(ignoreMissingPath);
+  const [a, b] = await Promise.all([stat(left), stat(right)]);
+  return Boolean(a?.isFile() && b?.isFile() && a.ino !== 0n && sameFsObject(a, b));
+}
+
 export async function finishUpdate(
   params: FinishUpdateParams,
   { beforeFinalization, ...options }: FinishUpdateOptions = {},
 ): Promise<UpdateRunResult> {
-  const captured = terminal.captureUpdateFinalization(params);
+  const captured = terminal.captureUpdateFinalization(params, options);
   return await terminal.withUpdateProgressSettlement(
     params,
     beforeFinalization,
@@ -528,6 +547,58 @@ async function finishSettledUpdate(
           reason: "service-revalidation-failed",
         });
         throw createFailure(reported, message, { cause: error });
+      }
+      const startup = restartContext.stoppedStartupCommand;
+      if (
+        startup &&
+        !deferPluginConvergence &&
+        // CLI admission also sets the run ID; only a managed handoff has a handoff ID.
+        !params.controlPlaneUpdateSentinelMeta?.handoffId &&
+        process.env.OPENCLAW_UPDATE_RUN_HANDOFF !== "1" &&
+        !currentServiceStop()?.windowsTaskAutoStartRecovery &&
+        (await sameInstalledFile(
+          startup.programArguments[0],
+          params.packageUpdateNodeRunner ?? process.execPath,
+        )) &&
+        (await sameInstalledFile(
+          resolveServiceEntrypoint(startup),
+          await resolveGatewayInstallEntrypoint(postUpdateRoot),
+        ))
+      ) {
+        try {
+          await withUpdateStateReleasedAcrossRestart(params.opts.run, async () => {
+            onGatewayStartAttempted();
+            await resolveGatewayService().start({
+              env: restartContext.gatewayServiceEnv,
+              stdout: createNullWriter(),
+              assertCurrent,
+            });
+            const health = await waitForGatewayHealthyListener({
+              port: restartContext.gatewayPort,
+              env: restartContext.gatewayServiceEnv,
+              attempts: Math.ceil(
+                resolveGatewayStartupTiming().deadlineMs / DEFAULT_RESTART_HEALTH_DELAY_MS,
+              ),
+              signal: params.opts.run?.deadline?.signal,
+            });
+            if (!health.healthy) {
+              throw new Error(`no healthy Gateway on port ${restartContext.gatewayPort}`);
+            }
+          });
+          if (params.opts.run) {
+            recordUpdateRunStep(
+              params.opts.run.runId,
+              { step: "service-start", status: "completed", endedAtMs: Date.now() },
+              params.opts.run,
+            );
+          }
+        } catch (error) {
+          defaultRuntime.error(`Gateway start failed: ${formatErrorMessage(error)}`);
+          resultWithPostUpdate.reason = "manual-gateway-start";
+          resultWithPostUpdate.verification = { serviceRunning: false };
+        }
+        await completeMaintenance();
+        return resultWithPostUpdate;
       }
       const notifyRestart = () =>
         writeRestartSentinel(

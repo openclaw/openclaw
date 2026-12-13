@@ -42,7 +42,11 @@ import { isOpenRouterDecisionModel } from "./decision-codec.js";
 import { buildOpenRouterDecisionProvider } from "./decision-provider.js";
 import { buildOpenRouterImageGenerationProvider } from "./image-generation-provider.js";
 import { openrouterMediaUnderstandingProvider } from "./media-understanding-provider.js";
-import { isOpenRouterMistralModelId, normalizeOpenRouterApiModelId } from "./models.js";
+import {
+  isOpenRouterMistralModelId,
+  normalizeOpenRouterApiModelId,
+  stripOpenRouterRoutingSuffixes,
+} from "./models.js";
 import { buildOpenRouterMusicGenerationProvider } from "./music-generation-provider.js";
 import { createOpenRouterOAuthAuthMethod } from "./oauth.js";
 import { applyOpenrouterConfig, OPENROUTER_DEFAULT_MODEL_REF } from "./onboard.js";
@@ -67,6 +71,7 @@ import {
   buildOpenRouterVideoGenerationProvider,
   listOpenRouterVideoModelCatalog,
 } from "./video-generation-provider.js";
+import { listOpenRouterImageModelCatalog } from "./video-model-catalog.js";
 
 const openAiTools = buildProviderToolCompatFamilyHooks("openai");
 const schemaTypes = new Set(["null", "boolean", "object", "array", "number", "integer", "string"]);
@@ -230,6 +235,14 @@ function isOpenRouterCatalogRoute(route: {
   );
 }
 
+function getLoadedCatalogCapabilities(modelId: string) {
+  const apiModelId = normalizeOpenRouterApiModelId(modelId) ?? modelId;
+  return (
+    getLoadedOpenRouterModelCapabilities(apiModelId) ??
+    getLoadedOpenRouterModelCapabilities(stripOpenRouterRoutingSuffixes(apiModelId))
+  );
+}
+
 function withOpenRouterCatalogThinking(
   ctx: ProviderDefaultThinkingPolicyContext,
 ): ProviderDefaultThinkingPolicyContext {
@@ -243,9 +256,7 @@ function withOpenRouterCatalogThinking(
   }
   // Thinking profiles run on synchronous session reads, so they only consume
   // catalog capabilities already loaded in memory.
-  const capabilities = getLoadedOpenRouterModelCapabilities(
-    normalizeOpenRouterApiModelId(ctx.modelId) ?? ctx.modelId,
-  );
+  const capabilities = getLoadedCatalogCapabilities(ctx.modelId);
   if (!capabilities?.compat && !capabilities?.thinkingLevelMap) {
     return ctx;
   }
@@ -352,7 +363,7 @@ export default defineSingleProviderPluginEntry({
       ctx: ProviderResolveDynamicModelContext,
     ): ProviderRuntimeModel {
       const apiModelId = normalizeOpenRouterApiModelId(ctx.modelId) ?? ctx.modelId;
-      const capabilities = getLoadedOpenRouterModelCapabilities(apiModelId);
+      const capabilities = getLoadedCatalogCapabilities(apiModelId);
       return {
         id: ctx.modelId,
         name: capabilities?.name ?? ctx.modelId,
@@ -453,7 +464,7 @@ export default defineSingleProviderPluginEntry({
           return;
         }
         await loadOpenRouterModelCapabilities(
-          normalizeOpenRouterApiModelId(ctx.modelId) ?? ctx.modelId,
+          stripOpenRouterRoutingSuffixes(normalizeOpenRouterApiModelId(ctx.modelId) ?? ctx.modelId),
         );
       },
       normalizeConfig: ({ providerConfig }) => normalizeRouterBaseUrl(providerConfig),
@@ -494,7 +505,7 @@ export default defineSingleProviderPluginEntry({
       },
       buildReplayPolicy: ({ modelId }) => ({
         ...buildPassthroughGeminiSanitizingReplayPolicy(modelId),
-        // Mistral requires 9-character base62 tool-call ids even through OpenRouter (#58012).
+        // Mistral requires 9-character base62 tool-call ids even through OpenRouter.
         ...(isOpenRouterMistralModelId(modelId)
           ? { sanitizeToolCallIds: true, toolCallIdMode: "strict9" as const }
           : {}),
@@ -662,6 +673,11 @@ export default defineSingleProviderPluginEntry({
     api.registerImageGenerationProvider(buildOpenRouterImageGenerationProvider());
     api.registerMusicGenerationProvider(buildOpenRouterMusicGenerationProvider());
     api.registerVideoGenerationProvider(buildOpenRouterVideoGenerationProvider());
+    api.registerModelCatalogProvider({
+      provider: PROVIDER_ID,
+      kinds: ["image_generation"],
+      liveCatalog: listOpenRouterImageModelCatalog,
+    });
     api.registerModelCatalogProvider({
       provider: PROVIDER_ID,
       kinds: ["video_generation"],

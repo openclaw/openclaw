@@ -437,6 +437,22 @@ describe.skipIf(process.platform === "win32")("persistent Crabbox source capsule
     }
   });
 
+  it("stays warm after native sync writes the transport index tree", () => {
+    const f = fixture();
+    const first = f.prepare();
+    // Crabbox's SSH sync records the checkout's index tree before rsync.
+    f.git(first.directory, "write-tree");
+    first.cleanup();
+    writeFileSync(join(f.repository, "change.txt"), "edited bytes\n");
+    const second = f.prepare();
+    try {
+      expect(second.directory).toBe(first.directory);
+      expect(readFileSync(join(second.directory, "change.txt"), "utf8")).toBe("edited bytes\n");
+    } finally {
+      second.cleanup();
+    }
+  });
+
   it.each(["commit", "ref", "Git directory"] as const)(
     "updates the retained source %s with the required mirror identity",
     (identity) => {
@@ -485,35 +501,32 @@ describe.skipIf(process.platform === "win32")("persistent Crabbox source capsule
     },
   );
 
-  it.skipIf(process.platform === "win32")(
-    "preserves symlink bytes, executable mode, and missing sparse entries across reuse",
-    () => {
-      const f = fixture({ "sparse.txt": "sparse source bytes\n" });
-      symlinkSync("stable.txt", join(f.repository, "link"));
-      f.git(f.repository, "add", "link");
-      const first = f.prepare();
-      first.cleanup();
-      rmSync(join(f.repository, "link"));
-      symlinkSync("change.txt", join(f.repository, "link"));
-      chmodSync(join(f.repository, "change.txt"), 0o755);
-      f.git(f.repository, "update-index", "--skip-worktree", "sparse.txt");
-      rmSync(join(f.repository, "sparse.txt"));
-      const warm = f.prepare();
-      try {
-        expect(warm.directory).toBe(first.directory);
-        expect(readlinkSync(join(warm.directory, "link"))).toBe("change.txt");
-        expect(lstatSync(join(warm.directory, "change.txt")).mode & 0o111).toBe(0o111);
-        expect(readFileSync(join(warm.directory, "sparse.txt"), "utf8")).toBe(
-          "sparse source bytes\n",
-        );
-        expect(f.git(warm.directory, "ls-tree", warm.tree, "link")).toMatch(/^120000 blob /u);
-        expect(f.git(warm.directory, "ls-tree", warm.tree, "change.txt")).toMatch(/^100755 blob /u);
-        f.expectColdEquivalent(warm);
-      } finally {
-        warm.cleanup();
-      }
-    },
-  );
+  it("preserves symlink bytes, executable mode, and missing sparse entries across reuse", () => {
+    const f = fixture({ "sparse.txt": "sparse source bytes\n" });
+    symlinkSync("stable.txt", join(f.repository, "link"));
+    f.git(f.repository, "add", "link");
+    const first = f.prepare();
+    first.cleanup();
+    rmSync(join(f.repository, "link"));
+    symlinkSync("change.txt", join(f.repository, "link"));
+    chmodSync(join(f.repository, "change.txt"), 0o755);
+    f.git(f.repository, "update-index", "--skip-worktree", "sparse.txt");
+    rmSync(join(f.repository, "sparse.txt"));
+    const warm = f.prepare();
+    try {
+      expect(warm.directory).toBe(first.directory);
+      expect(readlinkSync(join(warm.directory, "link"))).toBe("change.txt");
+      expect(lstatSync(join(warm.directory, "change.txt")).mode & 0o111).toBe(0o111);
+      expect(readFileSync(join(warm.directory, "sparse.txt"), "utf8")).toBe(
+        "sparse source bytes\n",
+      );
+      expect(f.git(warm.directory, "ls-tree", warm.tree, "link")).toMatch(/^120000 blob /u);
+      expect(f.git(warm.directory, "ls-tree", warm.tree, "change.txt")).toMatch(/^100755 blob /u);
+      f.expectColdEquivalent(warm);
+    } finally {
+      warm.cleanup();
+    }
+  });
 
   it.each(["ignored file", "file", "symlink"] as const)(
     "restores deleted source as a %s while retaining its original tracking",
@@ -700,52 +713,49 @@ describe.skipIf(process.platform === "win32")("persistent Crabbox source capsule
     }
   });
 
-  it.skipIf(process.platform === "win32")(
-    "suppresses configured Git callbacks while preserving a reusable mirror",
-    () => {
-      const f = fixture();
-      const hooks = join(f.root, "hooks");
-      mkdirSync(hooks);
-      const hookMarker = join(f.root, "hook-marker");
-      const globalMarker = join(f.root, "global-fsmonitor-marker");
-      const sourceMarker = join(f.root, "source-fsmonitor-marker");
-      const writeCallback = (path: string, marker: string, output = "") => {
-        const quoted = `'${marker.replaceAll("'", "'\\''")}'`;
-        writeFileSync(path, `#!/bin/sh\nprintf callback >> ${quoted}\n${output}`, { mode: 0o755 });
-      };
-      writeCallback(join(hooks, "reference-transaction"), hookMarker);
-      const globalMonitor = join(f.root, "global-fsmonitor");
-      const sourceMonitor = join(f.root, "source-fsmonitor");
-      const monitorOutput = "printf 'token\\000/\\000'\n";
-      writeCallback(globalMonitor, globalMarker, monitorOutput);
-      writeCallback(sourceMonitor, sourceMarker, monitorOutput);
-      const globalConfig = join(f.home, ".gitconfig");
-      f.env.GIT_CONFIG_GLOBAL = globalConfig;
-      vi.stubEnv("GIT_CONFIG_GLOBAL", globalConfig);
-      f.git(f.repository, "config", "--global", "core.hooksPath", hooks);
-      f.git(f.repository, "config", "--global", "core.fsmonitor", globalMonitor);
-      f.git(f.repository, "config", "core.fsmonitor", sourceMonitor);
+  it("suppresses configured Git callbacks while preserving a reusable mirror", () => {
+    const f = fixture();
+    const hooks = join(f.root, "hooks");
+    mkdirSync(hooks);
+    const hookMarker = join(f.root, "hook-marker");
+    const globalMarker = join(f.root, "global-fsmonitor-marker");
+    const sourceMarker = join(f.root, "source-fsmonitor-marker");
+    const writeCallback = (path: string, marker: string, output = "") => {
+      const quoted = `'${marker.replaceAll("'", "'\\''")}'`;
+      writeFileSync(path, `#!/bin/sh\nprintf callback >> ${quoted}\n${output}`, { mode: 0o755 });
+    };
+    writeCallback(join(hooks, "reference-transaction"), hookMarker);
+    const globalMonitor = join(f.root, "global-fsmonitor");
+    const sourceMonitor = join(f.root, "source-fsmonitor");
+    const monitorOutput = "printf 'token\\000/\\000'\n";
+    writeCallback(globalMonitor, globalMarker, monitorOutput);
+    writeCallback(sourceMonitor, sourceMarker, monitorOutput);
+    const globalConfig = join(f.home, ".gitconfig");
+    f.env.GIT_CONFIG_GLOBAL = globalConfig;
+    vi.stubEnv("GIT_CONFIG_GLOBAL", globalConfig);
+    f.git(f.repository, "config", "--global", "core.hooksPath", hooks);
+    f.git(f.repository, "config", "--global", "core.fsmonitor", globalMonitor);
+    f.git(f.repository, "config", "core.fsmonitor", sourceMonitor);
 
-      const first = f.prepare();
-      first.cleanup();
-      const warm = f.prepare();
-      try {
-        expect(warm.directory).toBe(first.directory);
-        expect(warm.tree).toBe(first.tree);
-        for (const marker of [hookMarker, globalMarker, sourceMarker]) {
-          expect(existsSync(marker), marker).toBe(false);
-        }
-      } finally {
-        warm.cleanup();
-      }
-      // These controls prove Git dispatches each fixture callback when its
-      // ordinary configuration is used outside the mirror's protected boundary.
-      f.git(f.repository, "update-ref", "refs/heads/hook-control", "HEAD");
-      f.git(f.repository, "status", "--porcelain");
-      f.git(f.repository, "-c", `core.fsmonitor=${globalMonitor}`, "status", "--porcelain");
+    const first = f.prepare();
+    first.cleanup();
+    const warm = f.prepare();
+    try {
+      expect(warm.directory).toBe(first.directory);
+      expect(warm.tree).toBe(first.tree);
       for (const marker of [hookMarker, globalMarker, sourceMarker]) {
-        expect(readFileSync(marker, "utf8"), marker).toContain("callback");
+        expect(existsSync(marker), marker).toBe(false);
       }
-    },
-  );
+    } finally {
+      warm.cleanup();
+    }
+    // These controls prove Git dispatches each fixture callback when its
+    // ordinary configuration is used outside the mirror's protected boundary.
+    f.git(f.repository, "update-ref", "refs/heads/hook-control", "HEAD");
+    f.git(f.repository, "status", "--porcelain");
+    f.git(f.repository, "-c", `core.fsmonitor=${globalMonitor}`, "status", "--porcelain");
+    for (const marker of [hookMarker, globalMarker, sourceMarker]) {
+      expect(readFileSync(marker, "utf8"), marker).toContain("callback");
+    }
+  });
 });

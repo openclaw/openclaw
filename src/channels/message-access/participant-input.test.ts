@@ -100,7 +100,8 @@ it.each([
     const target = { agentId: "main", sessionKey: key, storePath: "/unused" };
     recordAcceptedSessionParticipantInput({ ...context }, target);
     recordAcceptedSessionParticipantInput(context, target);
-    if (scenario === "qualified" || scenario === "mixed") {
+    // A plugin route that differs from the admitted one is built in the admitted session.
+    if (scenario === "qualified" || scenario === "mixed" || scenario === "retargeted") {
       expect(recordParticipant.mock.calls).toEqual(
         identities
           .slice(0, sources.length)

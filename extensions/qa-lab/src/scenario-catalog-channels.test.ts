@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { parseQaTarget } from "openclaw/plugin-sdk/qa-channel-protocol";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { extractToolPayload } from "openclaw/plugin-sdk/tool-payload";
@@ -133,13 +134,19 @@ describe("qa scenario catalog channel contracts", () => {
           providerMode: "live-frontier",
           cfg: {},
           gateway: {
-            call: () => {
-              sent = true;
+            call: (_method: string, { to }: { to: string }) => {
+              sent = to === "group";
               return { messageId: 42 };
             },
           },
         },
-        transport: { id: "telegram", reset() {}, buildAgentDelivery: () => ({ to: "group" }) },
+        transport: {
+          id: "telegram",
+          reset() {},
+          buildAgentDelivery: ({ target }: { target: string }) => ({
+            to: parseQaTarget(target).chatType,
+          }),
+        },
         readTelegramMessages: () =>
           sent && ++reads >= 3
             ? [{ botApiMessageId: 9001, contentType: "messagePhoto", text: "", entities: [] }]
