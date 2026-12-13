@@ -4,6 +4,8 @@ import { mockApnsRelayFetch } from "../infra/push-apns.relay.test-support.js";
 import { createIosCompletionDestination } from "./ios-completion-push.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
 import { captureIosCompletion, captureNotificationRunFacts } from "./notification-run-facts.js";
+import { resolveGlobalAwareNodeChatDeliveryKeys } from "./server-methods/chat-broadcast.js";
+import { fixedStoreOwnershipConfig } from "./server-methods/sessions-fixed-store.test-support.js";
 import type { GatewayClient } from "./server-methods/types.js";
 
 const state = vi.hoisted(() => ({
@@ -25,10 +27,16 @@ vi.mock("../infra/device-pairing-worker.js", async (original) => ({
 }));
 vi.mock("./session-sharing-preparation.js", async (original) => ({
   ...(await original<typeof import("./session-sharing-preparation.js")>()),
-  prepareSessionMutationFacts: async () => ({
+  prepareSessionMutationFacts: async ({
+    agentId,
+    sessionKey,
+  }: {
+    agentId: string;
+    sessionKey: string;
+  }) => ({
     prepareRead: () => undefined,
     readCurrent: () => ({
-      target: { entry: { sessionId: state.sessionId } },
+      target: { agentId, canonicalKey: sessionKey, entry: { sessionId: state.sessionId } },
       membership: new Set<string>(),
     }),
     release: () => {},
@@ -51,7 +59,7 @@ const client: GatewayClient = {
   },
 };
 const key = "agent:main:private-session-name";
-function setup() {
+function setup(sessionKey = key, agentId = "main", cfg = {}) {
   const send = mockApnsRelayFetch({ ok: true, status: 200 });
   state.registration.mockResolvedValue({
     nodeId: deviceId,
@@ -70,20 +78,25 @@ function setup() {
     })),
   );
   const versions = new Map([[deviceId, 7]]);
-  const viewed = vi.fn(() => false);
-  const delivery = createNotificationDelivery([createIosCompletionDestination(() => ({}), viewed)]);
+  const viewed = vi.fn<(deviceId: string, sessionKey: string) => boolean>(() => false);
+  const delivery = createNotificationDelivery([createIosCompletionDestination(() => cfg, viewed)]);
   const iosCompletion = captureIosCompletion(client, versions);
-  registerAgentRunContext("run", { sessionId: state.sessionId, sessionKey: key, iosCompletion });
-  const finish = (sessionKeys: string[] = [key]) =>
+  registerAgentRunContext("run", {
+    sessionId: state.sessionId,
+    sessionKey,
+    agentId,
+    iosCompletion,
+  });
+  const finish = (sessionKeys: string[] = [sessionKey]) =>
     delivery.handleEvent(
       "chat",
       {
         state: "final",
-        sessionKey: key,
+        sessionKey,
         runId: "run",
         message: { role: "assistant", content: "private reply" },
       },
-      { sessionKeys, notificationRun: captureNotificationRunFacts("run") },
+      { sessionKeys, agentId, notificationRun: captureNotificationRunFacts("run") },
     );
   return { send, finish, versions, viewed };
 }
@@ -148,6 +161,31 @@ it("does not route an ambiguous or unscoped completion", () => {
   const { finish } = setup();
   finish([]);
   finish([key, "agent:main:elsewhere"]);
+  expect(state.registration).not.toHaveBeenCalled();
+});
+
+it("delivers one authorized alert for both global aliases in a fixed store", async () => {
+  const cfg = fixedStoreOwnershipConfig("/stores/shared.sqlite");
+  const keys = resolveGlobalAwareNodeChatDeliveryKeys({
+    cfg,
+    agentId: "ops",
+    sessionKey: "global",
+  });
+  expect(keys).toEqual(["agent:ops:global", "global"]);
+  const { finish, send } = setup("global", "ops", cfg);
+  finish(keys);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(state.allowed).toHaveBeenCalledWith(expect.objectContaining({ sessionKeys: keys }));
+});
+
+it.each(["global", "agent:ops:global"])("suppresses a global viewed as %s", (viewedKey) => {
+  const { finish, viewed } = setup(
+    "global",
+    "ops",
+    fixedStoreOwnershipConfig("/stores/shared.sqlite"),
+  );
+  viewed.mockImplementation((_, sessionKey) => sessionKey === viewedKey);
+  finish(["agent:ops:global", "global"]);
   expect(state.registration).not.toHaveBeenCalled();
 });
 

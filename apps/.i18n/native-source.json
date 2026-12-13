@@ -1678,6 +1678,7 @@
     {"path":"apps/ios/Sources/Settings/DeviceSettings/NativeNotificationSettingsRow.swift","kind":"ui-call","surface":"apple","id":"native.apple.da093dd7e5343d45","source":"Agent finished"},
     {"path":"apps/ios/Sources/Settings/DeviceSettings/NativeNotificationSettingsRow.swift","kind":"ui-call","surface":"apple","id":"native.apple.ff208aea1dba0314","source":"Allow Notifications"},
     {"path":"apps/ios/Sources/Settings/DeviceSettings/NativeNotificationSettingsRow.swift","kind":"ui-call","surface":"apple","id":"native.apple.0c82be78a751608c","source":"Try Again"},
+    {"path":"apps/ios/Sources/Settings/DeviceSettings/NativeNotificationSettingsRow.swift","kind":"ui-call","surface":"apple","id":"native.apple.a68aa94457409947","source":"Update your Gateway to get these alerts."},
     {"path":"apps/ios/Sources/Settings/DeviceSettings/NativeNotificationSettingsRow.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.61f337bc3f66990f","source":"Couldn’t open iOS Settings."},
     {"path":"apps/ios/Sources/Settings/DeviceSettings/NativeNotificationSettingsRow.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.b4f3bc6fe500677b","source":"Not ready"},
     {"path":"apps/ios/Sources/Settings/DeviceSettings/NativeNotificationSettingsRow.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ec1394b01feca8dc","source":"Waiting for Apple"},

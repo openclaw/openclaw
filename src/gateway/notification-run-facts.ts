@@ -43,8 +43,15 @@ export function captureNotificationRunFacts(runId: string): NotificationRunFacts
     automation:
       !readReplyOperationAcceptedUserReply(findSessionControllerOperationByRunId(runId)) &&
       (Boolean(run.cronRunsByJobId?.size) || isCronSessionKey(run.sessionKey)),
-    ...(run.iosCompletion && run.sessionId
-      ? { iosCompletion: { ...run.iosCompletion, sessionId: run.sessionId } }
+    ...(run.iosCompletion && run.sessionId && run.sessionKey
+      ? {
+          iosCompletion: {
+            ...run.iosCompletion,
+            sessionId: run.sessionId,
+            sessionKey: run.sessionKey,
+            agentId: run.agentId,
+          },
+        }
       : {}),
     ...(run.replyOrigin ? { replyOrigin: run.replyOrigin } : {}),
   };

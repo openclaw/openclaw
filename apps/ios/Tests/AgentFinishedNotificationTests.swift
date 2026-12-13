@@ -1,8 +1,23 @@
 import Foundation
 import Testing
 @testable import OpenClaw
+@testable import OpenClawChatUI
 
 struct AgentFinishedNotificationTests {
+    @Test @MainActor func `retained chat stops suppressing alerts when its presentation closes`() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "agent:main:release",
+            transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        model.sessionId = "release"
+        model.healthOK = true
+        model.setComposerPresentationActive(true)
+        #expect(model.viewedSessionID == "release")
+        model.setComposerPresentationActive(false)
+        #expect(model.sessionId == "release")
+        #expect(model.viewedSessionID == nil)
+    }
+
     @Test func `registration carries explicit preference`() async throws {
         let manager = PushRegistrationManager(buildConfig: PushBuildConfig(infoDictionary: [:]))
         for enabled in [false, true] {

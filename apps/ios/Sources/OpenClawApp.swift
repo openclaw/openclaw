@@ -422,7 +422,7 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
     {
         let userInfo = notification.request.content.userInfo
         if let completion = AgentFinishedNotification(userInfo: userInfo) {
-            let visible = self.resolvedAppModel()?.chatPresentation.viewModel?.sessionId
+            let visible = self.resolvedAppModel()?.chatPresentation.viewModel?.viewedSessionID
             completionHandler(AgentFinishedNotification.enabled && visible != completion.sessionID
                 ? [.banner, .list, .sound] : [])
             return

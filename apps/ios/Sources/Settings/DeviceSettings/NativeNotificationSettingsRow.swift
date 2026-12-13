@@ -101,18 +101,35 @@ struct NativeNotificationSettingsRow: View {
             .accessibilityIdentifier("NativeSettings.Notifications.Retry")
         }
 
-        Toggle(isOn: self.$agentFinished) {
-            Label {
-                Text("Agent finished").font(SettingsType.label)
-            } icon: {
-                NativeSettingsRowIcon(systemName: "checkmark.bubble")
+        if self.appModel.connection.operator.connectedInfo?.supportsAgentFinished == false {
+            self.completionLabel(unsupported: true)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("NativeSettings.AgentFinished.Unsupported")
+        } else {
+            Toggle(isOn: self.$agentFinished) {
+                self.completionLabel(unsupported: false)
+            }
+            .tint(OpenClawBrand.switchOn)
+            .disabled(!self.agentFinished && !self.canEnableCompletion)
+            .accessibilityIdentifier("NativeSettings.AgentFinished")
+            .onChange(of: self.agentFinished) { _, _ in
+                Task { await self.appModel.retryNotificationRegistration(shouldContinue: { true }) }
             }
         }
-        .tint(OpenClawBrand.switchOn)
-        .disabled(!self.agentFinished && !self.canEnableCompletion)
-        .accessibilityIdentifier("NativeSettings.AgentFinished")
-        .onChange(of: self.agentFinished) { _, _ in
-            Task { await self.appModel.retryNotificationRegistration(shouldContinue: { true }) }
+    }
+
+    private func completionLabel(unsupported: Bool) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Agent finished").font(SettingsType.label)
+                if unsupported {
+                    Text("Update your Gateway to get these alerts.")
+                        .font(SettingsType.description)
+                        .foregroundStyle(SettingsInk.secondary)
+                }
+            }
+        } icon: {
+            NativeSettingsRowIcon(systemName: "checkmark.bubble")
         }
     }
 

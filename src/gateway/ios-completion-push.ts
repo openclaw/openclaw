@@ -17,7 +17,9 @@ import type { NotificationDestination } from "./notification-delivery.js";
 import { renderNotificationCopy, type NotificationIntent } from "./notification-intent.js";
 import { prepareDeviceTokenBindingLookup } from "./openclaw-id/device-token-binding.js";
 import { prepareOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-principal.js";
+import { resolveGlobalAwareNodeChatDeliveryKeys } from "./server-methods/chat-broadcast.js";
 import { resolveNodePushTransport } from "./server-methods/node-push-transport.js";
+import { resolveSessionStoreIdentity } from "./session-store-key.js";
 import { currentPushDevice, pushDeviceClient } from "./web-push-authority.js";
 
 const log = createSubsystemLogger("gateway/ios-push");
@@ -28,7 +30,29 @@ export function createIosCompletionDestination(
   getRuntimeConfig: () => OpenClawConfig,
   isViewed: (deviceId: string, sessionKey: string) => boolean,
 ): NotificationDestination {
-  async function send(intent: NotificationIntent, requester: Requester, sessionKey: string) {
+  function isViewedOnPhone(deviceId: string, sessionKeys: readonly string[]) {
+    return sessionKeys.some((key) => isViewed(deviceId, key));
+  }
+  async function send(intent: NotificationIntent, requester: Requester) {
+    const { sessionKeys } = intent;
+    const agentId = requester.agentId ?? intent.agentId;
+    const routingConfig = getRuntimeConfig();
+    const run = resolveSessionStoreIdentity({
+      cfg: routingConfig,
+      sessionKey: requester.sessionKey,
+      agentId,
+    });
+    const matchesRun = (cfg: OpenClawConfig) => {
+      const aliases = resolveGlobalAwareNodeChatDeliveryKeys({
+        cfg,
+        sessionKey: run.canonicalKey,
+        agentId: run.agentId,
+      });
+      return sessionKeys.every((key) => aliases.includes(key));
+    };
+    if (!matchesRun(routingConfig)) {
+      return;
+    }
     const { deviceId: nodeId, profileId, sessionId } = requester;
     const registration = await loadApnsRegistration(nodeId);
     if (!registration || registration.updatedAtMs !== requester.currentVersion()) {
@@ -48,7 +72,7 @@ export function createIosCompletionDestination(
       const profile = profileId ? await prepareUserProfileCatalog() : undefined;
       try {
         return await withNotificationSessionFacts(
-          { getRuntimeConfig, sessionKeys: [sessionKey], agentId: intent.agentId },
+          { getRuntimeConfig, sessionKeys: [run.canonicalKey], agentId: run.agentId },
           async (facts) =>
             (await withCurrentDevicePairingSnapshot(
               undefined,
@@ -69,16 +93,24 @@ export function createIosCompletionDestination(
                   ) {
                     return false;
                   }
-                  const sessions = facts.read(cfg);
+                  const current = facts.read(cfg).get(run.canonicalKey);
+                  if (
+                    !matchesRun(cfg) ||
+                    current?.target?.entry.sessionId !== sessionId ||
+                    current.target.agentId !== run.agentId ||
+                    current.target.canonicalKey !== run.canonicalKey
+                  ) {
+                    return false;
+                  }
+                  const sessions = new Map(sessionKeys.map((key) => [key, current]));
                   return (
-                    sessions.get(sessionKey)?.target?.entry.sessionId === sessionId &&
                     canNotificationRecipientReceive(
                       intent,
                       { cfg, sessions },
                       pushDeviceClient(target, nodeId, "ios"),
                     ) &&
                     requester.currentVersion() === registration.updatedAtMs &&
-                    !isViewed(nodeId, sessionKey)
+                    !isViewedOnPhone(nodeId, sessionKeys)
                   );
                 },
               }),
@@ -107,21 +139,18 @@ export function createIosCompletionDestination(
   return {
     deliver(intent) {
       const { iosCompletion, sessionKeys } = intent;
-      const sessionKey = sessionKeys.length === 1 ? sessionKeys[0] : undefined;
       if (
         intent.category !== "agent-finished" ||
         !iosCompletion ||
-        !sessionKey ||
+        !sessionKeys.length ||
         !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(iosCompletion.sessionId) ||
         !iosCompletion.claim() ||
         !iosCompletion.currentVersion() ||
-        isViewed(iosCompletion.deviceId, sessionKey)
+        isViewedOnPhone(iosCompletion.deviceId, sessionKeys)
       ) {
         return;
       }
-      void send(intent, iosCompletion, sessionKey).catch(() =>
-        log.warn("Agent finished: push not sent"),
-      );
+      void send(intent, iosCompletion).catch(() => log.warn("Agent finished: push not sent"));
     },
   };
 }

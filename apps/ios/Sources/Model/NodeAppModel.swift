@@ -76,6 +76,7 @@ enum GatewaySessionRole {
 struct GatewaySessionInfo: Equatable {
     var serverName: String?
     var remoteAddress: String?
+    var supportsAgentFinished = false
     var hasAdminScope = false
     var roleAllowsAdmin: Bool?
     var profileID: String?
@@ -4669,6 +4670,8 @@ extension NodeAppModel {
         else { return }
         guard let route = await self.operatorGateway.currentRoute() else { return }
         let access = await self.operatorGateway.currentReactionAccess(ifCurrentRoute: route)
+        let supportsAgentFinished = await self.operatorGateway.supportsServerCapability(
+            .iosAgentFinished, ifCurrentRoute: route) == true
         // Control UI pages build their URL when they appear after connect; admit the mount first.
         await self.refreshControlUiBasePath(stableID: stableID, routeGeneration: routeGeneration)
         guard await self.operatorGateway.currentRoute() == route,
@@ -4686,6 +4689,7 @@ extension NodeAppModel {
         }
         self.apply(
             .connected(GatewaySessionInfo(
+                supportsAgentFinished: supportsAgentFinished,
                 hasAdminScope: access?.scopes?.contains("operator.admin") == true,
                 roleAllowsAdmin: access?.roleAllowsAdmin,
                 profileID: access?.userID)),
