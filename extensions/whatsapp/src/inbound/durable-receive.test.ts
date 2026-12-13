@@ -38,6 +38,7 @@ const monitors: ReturnType<typeof createWhatsAppIngressMonitor>[] = [];
 function createQueue() {
   return createChannelIngressQueueForTests<Payload, WhatsAppDurableInboundMetadata>({
     channelId: "whatsapp",
+    clearMetadataOnTerminalFailure: true,
     accountId: "acct",
     stateDir,
     now: () => currentTime ?? Date.now(),
@@ -79,6 +80,81 @@ afterEach(async () => {
 });
 
 describe("WhatsApp durable receive", () => {
+  it("saves one copy of batch text without contact cards or media locations", async () => {
+    const contact = { label: "contact", type: "contact", payload: { name: "Fixture" } };
+    const note = {
+      id: "b",
+      sender: "Participant",
+      senderJid: JID,
+      body: "Thursday\nNorth",
+      batchedMessages: [
+        { id: "a", body: "Thursday", structuredContext: [contact] },
+        { id: "b", body: "North" },
+      ],
+      structuredContext: [contact],
+      media: [
+        { kind: "image" as const, path: "/fixture/file.jpg", url: "https://example.org/file" },
+      ],
+    };
+    await enqueue("question");
+    const writer = monitor(async (_msg, lifecycle) => {
+      await lifecycle.saveGroupHistory?.([note]);
+      return { kind: "deferred" };
+    });
+    await writer.waitForIdle();
+    const [claim] = await queue.listClaims();
+    expect(claim?.metadata?.admittedGroupHistory).toEqual([
+      {
+        id: "b",
+        sender: note.sender,
+        senderJid: JID,
+        batchedMessages: [
+          { id: "a", body: "Thursday" },
+          { id: "b", body: "North" },
+        ],
+        media: [{ kind: "image" }],
+      },
+    ]);
+    expect(note.batchedMessages[0]?.structuredContext).toEqual([contact]);
+    await writer.stop();
+    const seen: unknown[] = [];
+    await monitor(async (_msg, lifecycle) => {
+      seen.push(lifecycle.admittedGroupHistory);
+      return { kind: "completed" };
+    }).waitForIdle();
+    expect(seen).toMatchObject([
+      [{ body: note.body, batchedMessages: [{ id: "a" }, { id: "b" }] }],
+    ]);
+  });
+
+  it("bounds saved history by encoded bytes and keeps the newest whole rows", async () => {
+    await enqueue("question");
+    const recent = { sender: "B", body: "Thursday" };
+    await monitor(async (_msg, lifecycle) => {
+      await lifecycle.saveGroupHistory?.([{ sender: "A", body: "界".repeat(22_000) }, recent]);
+      return { kind: "deferred" };
+    }).waitForIdle();
+    const [claim] = await queue.listClaims();
+    expect(Buffer.byteLength(JSON.stringify(claim?.metadata))).toBeLessThanOrEqual(64 * 1024);
+    expect(claim?.metadata?.admittedGroupHistory).toEqual([recent]);
+  });
+
+  it("expires history on reclaim without losing a matched edit or dropping the question", async () => {
+    const rows = [{ sender: "A", body: "Thursday" }];
+    await queue.enqueue(eventId("question"), payload("question"), {
+      receivedAt: Date.now() - 8 * 86_400_000,
+      metadata: { admittedGroupHistory: rows },
+    });
+    const seen: unknown[] = [];
+    await monitor(async (msg, lifecycle) => {
+      seen.push([transportId(msg), lifecycle.admittedGroupHistory]);
+      await lifecycle.saveGroupHistory?.(rows);
+      return { kind: "deferred" };
+    }).waitForIdle();
+    expect(seen).toEqual([["question", []]]);
+    expect((await queue.listClaims())[0]?.metadata?.admittedGroupHistory).toEqual([]);
+  });
+
   it("rejects missing native IDs permanently", async () => {
     const active = monitor(async () => ({ kind: "completed" }));
     const missing = { ...message("unused"), key: { remoteJid: JID, fromMe: false } };

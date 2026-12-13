@@ -347,7 +347,6 @@ describe("WhatsApp queued followup group context across restart", () => {
   it.each([
     { note: "Delivery Thursday", draft: "draft", buffered: false },
     { note: undefined, draft: "draft", buffered: false },
-    // At equal intake times, the edit ID sorts first for draft-1 and last for draft-2.
     { note: "Delivery Thursday", draft: "draft-1", buffered: true },
     { note: undefined, draft: "draft-2", buffered: true },
   ])(

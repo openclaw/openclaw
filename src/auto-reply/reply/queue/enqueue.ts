@@ -361,8 +361,6 @@ function applyFollowupQueueOverflow(
           carryPendingGroupHistory(item, [...survivors.filter((s) => !queue.inFlight.has(s)), run]);
         }
       }
-      // Make inherited rows visible to the existing drop lifecycle, including when
-      // the recipient is the newly admitted run. Retention is idempotent.
       if (run.pendingGroupHistory?.carried.length) {
         retainQueuedHistory(run);
       }

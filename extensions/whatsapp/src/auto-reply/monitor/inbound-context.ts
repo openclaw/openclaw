@@ -26,8 +26,6 @@ import type {
 export type GroupHistoryEntry = WhatsAppGroupHistoryEntry;
 
 const inFlightHistory = new WeakSet<GroupHistoryEntry>();
-// Releasing a blocked turn ends eviction priority, but not the replay order
-// used to break ties between WhatsApp timestamps from the same second.
 const restoredHistory = new WeakMap<GroupHistoryEntry, "pending" | "released">();
 type PendingWindow = () => readonly HistoryEntry[];
 type RefreshTransfer = (source: Set<GroupHistoryEntry>) => Promise<boolean> | undefined;
@@ -57,8 +55,6 @@ function ensureGroupHistoryOwner(histories: Map<string, GroupHistoryEntry[]>): G
   return owner;
 }
 
-// An overlapping turn still owns its reserved rows. They become eligible
-// for the unread limit again only when that turn releases them unconsumed.
 function limitUnreadHistory(rows: GroupHistoryEntry[], limit: number, replay = false) {
   if (rows.length <= limit) {
     return rows;
@@ -68,8 +64,6 @@ function limitUnreadHistory(rows: GroupHistoryEntry[], limit: number, replay = f
   if (excess <= 0) {
     return rows;
   }
-  // A quiet sibling can replay before the question that admitted these rows.
-  // Live messages resume normal eviction even if the question no longer qualifies.
   if (replay) {
     const priority = (row: GroupHistoryEntry) => Number(restoredHistory.get(row) === "pending");
     unread.sort((a, b) => priority(a) - priority(b));
@@ -88,7 +82,6 @@ export function recordGroupHistory(
   if (limit <= 0) {
     return;
   }
-  // Include the incoming row in eviction so it cannot displace a full checkpoint.
   const rows = createChannelHistoryWindow({ historyMap: histories }).record({
     historyKey: key,
     entry,
@@ -111,7 +104,6 @@ export function restoreGroupHistory(
   const rows = new Map(
     [...incoming, ...(histories.get(key) ?? [])].map((row) => [row.id ?? row, row]),
   );
-  // At equal WhatsApp timestamps, earlier replays precede this batch, then live rows.
   const ordered = [...rows.values()].toSorted(
     (a, b) =>
       (a.timestamp ?? 0) - (b.timestamp ?? 0) ||
@@ -203,7 +195,6 @@ export function groupHistoryScope(
       const active = windows.get(scope) ?? new Map<PendingWindow, RefreshTransfer>();
       windows.set(scope, active);
       active.set(pending, (source) => {
-        // The host has already selected the recipient and bounded its visible history.
         const carried = pending().flatMap((entry) =>
           senders.has(entry) ? [] : (sources.get(entry) ?? []),
         );
@@ -333,7 +324,6 @@ export function snapshotGroupHistory(
   limit = Infinity,
   edit?: ReturnType<typeof editGroupHistory>,
 ) {
-  // An empty snapshot is still fixed for every route in this turn.
   const entries =
     histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry)) ?? [];
   let contextEntries =

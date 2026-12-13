@@ -13,9 +13,11 @@ import {
   WhatsAppIngressPermanentError,
   type SerializedWhatsAppDurableInboundMessage,
 } from "./durable-payload.js";
-import type { WhatsAppGroupHistoryEntry } from "./types.js";
+import type { WhatsAppGroupHistoryEntry, WhatsAppGroupText } from "./types.js";
 
 const WHATSAPP_DURABLE_INBOUND_PAYLOAD_VERSION = 1;
+const RECEIPT_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
+const MAX_HISTORY_BYTES = 64 * 1024;
 
 export type WhatsAppReadReceiptTarget = {
   remoteJid: string;
@@ -32,21 +34,74 @@ type WhatsAppDurableInboundPayload = {
   receiveOrder?: number;
 };
 
-export type WhatsAppDurableInboundMetadata = {
-  admittedGroupHistory?: WhatsAppGroupHistoryEntry[];
+type SavedGroupHistoryEntry = Pick<
+  WhatsAppGroupHistoryEntry,
+  "sender" | "senderJid" | "senderE164" | "id" | "timestamp"
+> & {
+  body?: string;
+  batchedMessages?: Pick<WhatsAppGroupText, "id" | "timestamp" | "body">[];
+  media?: Pick<NonNullable<WhatsAppGroupHistoryEntry["media"]>[number], "kind">[];
 };
+
+export type WhatsAppDurableInboundMetadata = {
+  admittedGroupHistory?: SavedGroupHistoryEntry[];
+};
+
+function batchBody(parts: SavedGroupHistoryEntry["batchedMessages"]) {
+  return parts
+    ?.map((part) => part.body)
+    .filter(Boolean)
+    .join("\n");
+}
+
+function saveHistory(rows: readonly SavedGroupHistoryEntry[], receivedAt: number) {
+  const admittedGroupHistory: SavedGroupHistoryEntry[] = [];
+  const metadata = { admittedGroupHistory };
+  if (Date.now() - receivedAt >= RECEIPT_TTL_MS) {
+    return metadata;
+  }
+  let bytes = Buffer.byteLength(JSON.stringify(metadata));
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (!row) {
+      continue;
+    }
+    const batchedMessages = row.batchedMessages?.map(({ id, timestamp, body }) => ({
+      id,
+      timestamp,
+      body,
+    }));
+    const entry: SavedGroupHistoryEntry = {
+      sender: row.sender,
+      senderJid: row.senderJid,
+      senderE164: row.senderE164,
+      id: row.id,
+      timestamp: row.timestamp,
+      body: row.body === batchBody(batchedMessages) ? undefined : row.body,
+      batchedMessages,
+      media: row.media?.map(({ kind }) => ({ kind })),
+    };
+    bytes += Buffer.byteLength(JSON.stringify(entry)) + (admittedGroupHistory.length ? 1 : 0);
+    if (bytes > MAX_HISTORY_BYTES) {
+      break;
+    }
+    admittedGroupHistory.push(entry);
+  }
+  admittedGroupHistory.reverse();
+  return metadata;
+}
 
 export type WhatsAppIngressAdmission = Omit<WhatsAppDurableInboundPayload, "message"> & {
   message: WAMessage;
 };
 
-export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission"> &
-  WhatsAppDurableInboundMetadata & {
-    replayOrder?: { receivedAt: number; id: string };
-    isReplay?: boolean;
-    hasBufferedMentionEdit?: boolean;
-    saveGroupHistory?: (rows: WhatsAppGroupHistoryEntry[] | undefined) => Promise<boolean>;
-  };
+export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission"> & {
+  admittedGroupHistory?: WhatsAppGroupHistoryEntry[];
+  replayOrder?: { receivedAt: number; id: string };
+  isReplay?: boolean;
+  hasBufferedMentionEdit?: boolean;
+  saveGroupHistory?: (rows: WhatsAppGroupHistoryEntry[] | undefined) => Promise<boolean>;
+};
 
 type WhatsAppIngressDispatchResult = ChannelIngressMonitorDeliveryResult;
 
@@ -140,25 +195,32 @@ export function createWhatsAppIngressMonitor(params: {
             : "WhatsApp ingress row identity does not match its transport message key",
         ),
     },
-    deliver: (admission, lifecycle, { id, receivedAt, claim, metadata }) =>
-      params.dispatch(admission, {
+    deliver: async (admission, lifecycle, { id, receivedAt, claim, metadata }) => {
+      const saveGroupHistory: WhatsAppIngressLifecycle["saveGroupHistory"] = updateMetadata
+        ? async (rows) =>
+            !lifecycle.abortSignal.aborted &&
+            updateMetadata(
+              { id, claim },
+              { metadata: rows ? saveHistory(rows, receivedAt) : undefined },
+            )
+        : undefined;
+      const saved = metadata?.admittedGroupHistory;
+      const bounded = saved && saveHistory(saved, receivedAt).admittedGroupHistory;
+      if (saveGroupHistory && saved?.length && !bounded?.length && !(await saveGroupHistory([]))) {
+        return { kind: "pending" };
+      }
+      return params.dispatch(admission, {
         ...lifecycle,
         replayOrder: { receivedAt, id },
-        admittedGroupHistory: metadata?.admittedGroupHistory,
-        saveGroupHistory: updateMetadata
-          ? async (rows) =>
-              !lifecycle.abortSignal.aborted &&
-              updateMetadata(
-                { id, claim },
-                {
-                  metadata: rows ? { admittedGroupHistory: rows } : undefined,
-                },
-              )
-          : undefined,
-      }),
+        admittedGroupHistory: bounded?.map((entry) =>
+          Object.assign(entry, { body: entry.body ?? batchBody(entry.batchedMessages) ?? "" }),
+        ),
+        saveGroupHistory,
+      });
+    },
     pollIntervalMs: params.pollIntervalMs,
     retention: {
-      completedTtlMs: 7 * 24 * 60 * 60 * 1_000,
+      completedTtlMs: RECEIPT_TTL_MS,
       completedMaxEntries: 5_000,
       failedMaxEntries: 450,
     },

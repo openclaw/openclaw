@@ -410,7 +410,11 @@ A liveness check sent to your own number can therefore become agent input with `
     If someone shares a contact card, mention the assistant and ask for the name and phone numbers, or quote the card in your question. In pending history, the name and numbers appear as untrusted JSON beside the contact placeholder on the same line. The same sender visibility rules apply as for other messages.
 
     Unprocessed group messages are included as context when the bot is mentioned. A mention queued during a reply gets newly arrived messages, not a second copy of the history already included in that reply.
-    When a group question waits in the follow-up queue, WhatsApp saves the history already visible to that question with the pending message. This copy can include text, contact details, and media references. After a restart, current sender visibility and history limits still apply. WhatsApp clears the copy when the reply starts or the question permanently fails. Let queued questions finish before downgrading to a version that cannot read or clear this history.
+    While a question waits in the follow-up queue, WhatsApp saves a limited copy of its visible history with the pending message. It keeps text, sender labels and identifiers, message IDs, times, and media kinds. This copy omits structured contact cards, attachment paths, and media URLs. Text itself may contain personal details.
+
+    The copy holds up to 64 KiB of the newest complete history entries, subject to your history limit. A batch counts as one entry. If the newest entry alone exceeds the budget, the question can replay without history. WhatsApp checks the age of the pending message when saving or reclaiming it. After seven days, it skips the saved history and clears that content on the next claim. Offline databases can keep it longer.
+
+    Adoption or permanent failure clears the copy. SQLite logs and backups may retain data. Before downgrading, stop intake and let all pending and claimed messages finish. Older versions ignore saved history and can leave it on failed messages.
     If `drop: old` evicts a queued mention, its unread group history can move to the next queued mention in the same group and agent session, even if a different member sent it. The surviving mention’s visibility rules and history limit still apply; the evicted mention and its quote are not carried over.
 
     If a mention is refused because another member’s turn is still running, or is blocked by a `before_agent_run` hook, unread group messages remain available for the next mention.

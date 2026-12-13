@@ -190,7 +190,6 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
     claim: ChannelIngressQueueClaimRef,
     options?: { refreshedAt?: number },
   ): Promise<boolean>;
-  /** Replace or clear metadata for the current claim without renewing its lease. */
   updateMetadata?(
     claim: ChannelIngressQueueClaimRef,
     options: { metadata: TMetadata | undefined },
@@ -247,7 +246,6 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
 
 export type CreateChannelIngressQueueOptions = {
   channelId: string;
-  /** Clear transient recovery metadata on terminal failure, including malformed claims. */
   clearMetadataOnTerminalFailure?: boolean;
   accountId?: string;
   stateDir?: string;

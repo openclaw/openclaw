@@ -58,8 +58,6 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     if (entries.length === 1) {
       return entries[0]?.turnAdoptionLifecycle?.saveGroupHistory;
     }
-    // A matched native edit carries the actual question. Its immutable draft
-    // may replay after it, so choose the owner among the surviving receipts.
     const mentions = new Set(replacements.values());
     let owner: WhatsAppQueuedInboundMessage | undefined;
     for (const entry of entries) {
@@ -103,7 +101,6 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         return false;
       }
       for (const [draft, edit] of replacements) {
-        // Additional mentions need only their match, never another history copy.
         if (edit !== owner && !(await edit.turnAdoptionLifecycle?.saveGroupHistory?.([]))) {
           return false;
         }
@@ -144,7 +141,6 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           replacements.delete(original);
         }
         original.payload = entry.payload;
-        // An edit changes the content source while the original keeps its claim.
         original.replayedPayload = entry.replayedPayload;
         original.quote = entry.quote;
         original.group = {
@@ -204,8 +200,6 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         lifecycle,
         dispatch: async (admissionLifecycle) => {
           try {
-            // Only a standalone edit can own a saved match. Keep a fresh receipt
-            // distinct from one admitted with an empty context.
             const admittedGroupHistory =
               deliveries.length === 1
                 ? deliveries[0]?.turnAdoptionLifecycle?.admittedGroupHistory
@@ -293,7 +287,6 @@ export function createWhatsAppInboundMessageDebouncer(options: {
               attachWhatsAppIngressLifecycle(message, {
                 ...admissionLifecycle,
                 admittedGroupHistory,
-                // A mixed row contains live text and must participate in normal eviction.
                 isReplay: orderedEntries.every((entry) => entry.replayedPayload),
                 hasBufferedMentionEdit: replacements.size > 0,
                 saveGroupHistory: batchHistoryWriter(entries, replacements),

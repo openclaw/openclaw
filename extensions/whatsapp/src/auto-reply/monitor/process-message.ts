@@ -396,8 +396,6 @@ export async function processMessage(params: {
       return false;
     }
     const rows = checkpointRows();
-    // An empty snapshot on a deferred mention edit records that its draft
-    // matched, without retaining a second copy of the draft or sender.
     const admittedGroupHistory = rows.length || params.msg.event.isEdit ? rows : undefined;
     if (!admittedGroupHistory && !hasRestoredHistory && !ingressLifecycle.hasBufferedMentionEdit) {
       return false;
@@ -407,8 +405,6 @@ export async function processMessage(params: {
     try {
       updated = await ingressLifecycle.saveGroupHistory(admittedGroupHistory);
     } catch (error) {
-      // Deferral has already handed off the claim. Retry this idempotent mutation
-      // once while live. A false result means lost ownership and is never retried.
       if (checkpointClosed || ingressLifecycle.abortSignal.aborted) {
         throw error;
       }
@@ -638,7 +634,6 @@ export async function processMessage(params: {
     return false;
   }
   if (turnDeferred && historyAdmitted) {
-    // Enqueue can already have saved the admitted rows during an overflow transfer.
     await (checkpointWrite ?? checkpointGroupHistory());
   }
   if (turnResult.admission.kind === "dispatch" && conversationKind === "direct") {

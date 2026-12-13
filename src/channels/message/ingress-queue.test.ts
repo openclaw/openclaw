@@ -88,6 +88,7 @@ describe("channel ingress queue", () => {
         const reopened = createTestIngressQueue<{ text: string }>(stateDir, {
           clearMetadataOnTerminalFailure: clear,
         });
+        expect(typeof reopened.updateMetadata === "function").toBe(clear);
         const next = expectDefined(await reopened.claim("question"), "new claim");
         const options = { reason: "queue-cap-old" };
         expect(await reopened.fail(first, options)).toBe(false);
@@ -1038,7 +1039,9 @@ describe("ingress listing access", () => {
           accountId: "default",
           stateDir,
           access: "read-only",
+          clearMetadataOnTerminalFailure: true,
         });
+        expect(typeof reader.updateMetadata).toBe("undefined");
         expect(
           await listChannelIngressQueueAccountIdsReadOnly({ channelId: "line", stateDir }),
         ).toEqual([]);
