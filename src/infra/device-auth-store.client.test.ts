@@ -100,7 +100,6 @@ it.each([
         origin ? tokens.loadOriginDeviceToken(originLookup) : tokens.loadDeviceAuthToken(lookup);
       const storeSpy = vi.spyOn(tokens, origin ? "storeOriginDeviceToken" : "storeDeviceAuthToken");
       const store = origin ? tokens.storeOriginDeviceToken : tokens.storeDeviceAuthToken;
-      // An unscoped facade must ignore the reusable lookup's surplus origin.
       await store({ ...originLookup, token: "synthetic-initial" });
       storeSpy.mockClear();
       await closeOpenClawStateDatabaseAsync();
@@ -206,7 +205,6 @@ it.each([
 ])("does not create token storage for $name", async ({ name, ...overrides }) => {
   await withOpenClawTestState({ label: "client-token-skipped-connection" }, async (state) => {
     if (name !== "read-only missing state") {
-      // A skipped storage path must not even consult the legacy migration guard.
       await state.writeJson("identity/device-auth.json", { synthetic: true });
     }
     const onConnectError = vi.fn();
