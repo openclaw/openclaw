@@ -98,6 +98,7 @@ export function createDispatchFixture(
     witnessMissingReads?: number;
     witnessDuplicate?: boolean;
     ghRoute?: "path";
+    aggregatePreview?: string;
     tokenPresent?: boolean;
     artifactMetadata?: Record<string, unknown>;
     exactArtifactMetadata?: Record<string, unknown>;
@@ -449,7 +450,8 @@ const runMetadata = (id, state = parentRunStates[0]) => {
     ...${JSON.stringify(options.runIdentityOverrides ?? {})},
   };
 };
-if (args[0] === "api" && method === "GET" && !hasNoCache) {
+if (args[0] === "api" && method === "GET" && !hasNoCache &&
+    !(publicationParents.length && /actions[/](runs|jobs)[/][0-9]+/.test(endpoint))) {
   fail("authoritative reads require Cache-Control: max-age=0", 18);
 }
 const admissionEndpoint = endpoint.includes("/actions/workflows/openclaw-release-prepare.yml") ||
@@ -459,7 +461,28 @@ const admissionEndpoint = endpoint.includes("/actions/workflows/openclaw-release
   endpoint.includes("/git/ref/") ||
   (endpoint.startsWith("repos/openclaw/openclaw/collaborators/") &&
     endpoint.endsWith("/permission"));
-if (args[0] === "api" && args.includes("-F") && args.includes("status=success")) {
+const publicationJobs = ["Prepare release npm artifacts", "Prepare release Docker artifacts", "Prepare exact plugin npm artifacts"];
+const publicationParentJobs = endpoint.match(/actions[/]runs[/]([0-9]+)[/]attempts[/]1[/]jobs[?]/);
+const publicationChild = endpoint.match(/actions[/](?:runs|jobs)[/]([0-9]+)(?:$|[/]logs$|[/]artifacts[?])/);
+const publicationRun = Number(publicationChild?.[1]);
+const publicationStage = publicationRun % 10;
+const publicationParent = publicationParents.find(({id}) => id === Math.floor((publicationRun - 1000) / 10));
+if (publicationParents.some(({id}) => id === Number(publicationParentJobs?.[1]))) {
+  console.log(JSON.stringify({total_count: publicationJobs.length, jobs: publicationJobs.map((name, stage) => ({
+    name, id: 1000 + Number(publicationParentJobs[1]) * 10 + stage,
+  }))}));
+} else if (publicationParent && endpoint.endsWith("/logs")) {
+  const workflow = publicationStage === 2 ? "plugin-npm-release.yml" : "full-release-artifacts.yml";
+  console.log("Dispatched " + workflow + ": https://github.com/openclaw/openclaw/actions/runs/" + publicationRun + " (attempt 1)");
+} else if (publicationParent && endpoint.includes("/artifacts?")) {
+  const name = publicationStage === 2 ? "plugin-npm-prepared-" + ${JSON.stringify(targetSha)} + "-" + publicationRun + "-1"
+    : "full-release-artifact-receipt-" + publicationRun + "-1";
+  console.log(JSON.stringify({total_count: 1, artifacts: [{id: publicationRun, name,
+    expired: publicationParent.id === 56, expires_at: "2099-01-01T00:00:00Z",
+  }]}));
+} else if (publicationParent) {
+  console.log(JSON.stringify({id: publicationRun, run_attempt: 1}));
+} else if (args[0] === "api" && args.includes("-F") && args.includes("status=success")) {
   console.log("[]");
 } else if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
   const signature = ${JSON.stringify(options.candidateSignature ?? "valid")};
@@ -726,6 +749,19 @@ if (args[0] === "api" && args.includes("-F") && args.includes("status=success"))
     writeFileSync(ghPath, readFileSync(selectedGhPath));
   }
 
+  if (options.aggregatePreview) {
+    writeFileSync(
+      join(binDir, "bash"),
+      `#!/bin/bash
+if [[ "$1" == */find-reusable-release-validation.sh && "$2" == --preview ]]; then
+  echo "$MOCK_AGGREGATE_PREVIEW"
+  exit 0
+fi
+exec /bin/bash "$@"
+`,
+      { mode: 0o755 },
+    );
+  }
   const run = (extraArgs: string[] = [], recoveryOnly = false) => {
     const trustedRefIndex = extraArgs.indexOf("--trusted-workflow-ref");
     const trustedWorkflowRef =
@@ -767,6 +803,7 @@ if (args[0] === "api" && args.includes("-F") && args.includes("status=success"))
         ...githubEnv,
         NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import", preloadPath].filter(Boolean).join(" "),
         MOCK_GH_CALLS: ghCallsPath,
+        MOCK_AGGREGATE_PREVIEW: options.aggregatePreview,
         MOCK_GIT_CALLS: gitCallsPath,
         MOCK_ORIGIN: origin,
         MOCK_PATH_GH_CALLS: pathGhCallsPath,

@@ -30,13 +30,21 @@ function dispatches(fixture: ReturnType<typeof createDispatchFixture>) {
 }
 
 describe("candidate-owned full release dispatch entry point", () => {
-  it.each([false, true])("pins matching sealed publication artifacts (dry-run: %s)", (dryRun) => {
+  it.each([
+    { dryRun: false, aggregate: false },
+    { dryRun: true, aggregate: false },
+    { dryRun: false, aggregate: true },
+  ])("selects the intended route ($dryRun, aggregate: $aggregate)", ({ dryRun, aggregate }) => {
     const publicationSelection = publicationSelectionFixture();
     const priorQ = "b".repeat(40);
     const f = createDispatchFixture({
       candidateOwned: true,
+      ghRoute: "path",
+      aggregatePreview: aggregate
+        ? "Evidence reuse preview: reuse run 123 (exact-target-full-validation-v1), pending authenticated admission"
+        : undefined,
       publicationParents: (targetSha) =>
-        [59, 58, 57, 52].map((id) => ({
+        [59, 58, 57, 56, 52].map((id) => ({
           id,
           run_attempt: 3,
           head_sha: priorQ,
@@ -83,11 +91,18 @@ describe("candidate-owned full release dispatch entry point", () => {
       "qualification_baselines_json=" + JSON.stringify(frozenBaselines),
     ]);
     expect(result.status, result.stderr).toBe(0);
+    if (aggregate) {
+      expect(result.stdout).not.toContain("Pinned publication artifacts");
+      expect(dispatches(f)).toEqual([P, Q]);
+      const envelope = JSON.parse(f.record().admission.request.inputs.trusted_workflow_json);
+      expect(envelope.laneInputs).not.toHaveProperty("publication_artifact_source_json");
+      return;
+    }
     expect(result.stdout, result.stderr).toContain("actions/runs/52 (attempt 3)");
     expect(result.stderr).not.toContain("Pinned recovery unavailable");
     if (dryRun) {
       expect(result.stdout).toContain("publication artifacts were automatically selected");
-      expect(f.calls().some((args) => args.includes("status=success"))).toBe(false);
+      expect(f.calls().some((args) => args.includes("status=success"))).toBe(true);
       expect(dispatches(f)).toEqual([]);
       return;
     }

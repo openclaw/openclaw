@@ -61,12 +61,12 @@ Retry selection for `rerun --child` and continuation:
 ## Reuse publication artifacts on a fresh dispatch
 
 For a full candidate-admitted publish dispatch with evidence reuse enabled,
-the SHA-pinned helper automatically selects an eligible original artifact producer
-from the last 20 completed parents. It prints the
-run and attempt, including in dry-run. No match or unsupported frozen tooling
-leaves the normal build path intact. GitHub still verifies the selected bytes and
-receipts. An explicit `publication_artifact_source_json` takes precedence; an empty
-value opts out without disabling ordinary evidence reuse.
+the SHA-pinned helper can select an original artifact producer from the last 20
+completed parents. It only pins a source with available producer receipts when
+the whole-run reuse preview finds no match. The helper prints the selected run
+and attempt, including in dry-run. GitHub still authenticates the selected bytes
+and receipts. An explicit `publication_artifact_source_json` takes precedence;
+an empty value opts out without disabling ordinary evidence reuse.
 
 ## Pinned aggregate recovery
 

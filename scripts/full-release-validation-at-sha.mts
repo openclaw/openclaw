@@ -1292,6 +1292,7 @@ async function findPublicationArtifactSource(
   publicationSelection: PublicationSelection,
 ) {
   const { createReleaseEvidenceClient } = await import("./release-ci-summary.mjs");
+  const { witnessedRun } = await import("./lib/full-release-publication-artifacts.mjs");
   const client = createReleaseEvidenceClient(REPOSITORY);
   const route = `repos/${REPOSITORY}/actions/workflows/${WORKFLOW}/runs`;
   const inventory: unknown = JSON.parse(
@@ -1348,7 +1349,7 @@ async function findPublicationArtifactSource(
       "Qualify release npm artifacts",
       "Prepare exact plugin npm artifacts",
       "Prepare release Docker artifacts",
-    ];
+    ] as const;
     if (
       !artifactJobs.every((name) =>
         plan.gates?.some(
@@ -1359,9 +1360,50 @@ async function findPublicationArtifactSource(
       continue;
     }
     const candidate = validateFullReleaseCandidateBinding(plan.candidate);
-    // Match the same complete request as the hosted selector; Q may differ.
-    if (isDeepStrictEqual({ ...candidate.request, toolingSha: request.toolingSha }, request)) {
-      return { runId, runAttempt: Number(parent.run_attempt) };
+    // Match the hosted selector's complete request; Q may differ.
+    if (!isDeepStrictEqual({ ...candidate.request, toolingSha: request.toolingSha }, request)) {
+      continue;
+    }
+    // Gate success can outlive the child receipts. Check the original dispatches
+    // before freezing a pin; hosted verification still authenticates the bytes.
+    try {
+      const jobs = await client.getRunAttemptJobs(runId, 1, { requireComplete: true });
+      const producers = [
+        [artifactJobs[0], "full-release-artifacts.yml"],
+        [artifactJobs[3], "full-release-artifacts.yml"],
+        [artifactJobs[2], "plugin-npm-release.yml"],
+      ] as const;
+      const available = await Promise.allSettled(
+        producers.map(async ([job, workflow]) => {
+          const { run: producer } = await witnessedRun(client, jobs, job, workflow);
+          const name =
+            workflow === "plugin-npm-release.yml"
+              ? "plugin-npm-prepared-" +
+                request.targetSha +
+                "-" +
+                producer.id +
+                "-" +
+                producer.run_attempt
+              : "full-release-artifact-receipt-" + producer.id + "-" + producer.run_attempt;
+          const artifacts = client.getRunArtifacts(String(producer.id));
+          const matches = artifacts.filter((artifact) => artifact.name === name);
+          return (
+            matches.length === 1 &&
+            matches[0].expired === false &&
+            Date.parse(matches[0].expires_at) > Date.now()
+          );
+        }),
+      );
+      if (available.every((result) => result.status === "fulfilled" && result.value)) {
+        return { runId, runAttempt: Number(parent.run_attempt) };
+      }
+    } catch (error) {
+      console.warn(
+        "Skipping unavailable publication artifact source " +
+          runId +
+          ": " +
+          commandFailureMessage(error),
+      );
     }
   }
   return undefined;
@@ -2308,6 +2350,7 @@ function previewEvidenceReuse({
   selection,
   verifierSha,
   verifierRef,
+  quiet = false,
 }: {
   targetSha: string;
   targetVersion: string;
@@ -2317,7 +2360,8 @@ function previewEvidenceReuse({
   selection: ReturnType<typeof resolveDispatchSelection>;
   verifierSha: string;
   verifierRef: string;
-}) {
+  quiet?: boolean;
+}): string | undefined {
   const root = mkdtempSync(join(tmpdir(), "openclaw-release-reuse-preview-"));
   try {
     const { laneInputs, ...intent } = dispatchEnvelopeFromInputs(selection.inputs);
@@ -2383,17 +2427,25 @@ function previewEvidenceReuse({
         "--repo-dir",
         root,
       ],
-      { env, stdio: ["ignore", "inherit", "inherit"], timeout: 120_000 },
+      {
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", quiet ? "pipe" : "inherit"],
+        timeout: 120_000,
+      },
     );
     if (lookup.status !== 0) {
       console.warn(
         `Evidence reuse preview unavailable: ${lookup.error?.message ?? `lookup exited ${lookup.status ?? lookup.signal}`}`,
       );
+      return undefined;
     }
+    return lookup.stdout.trim();
   } catch (error) {
     console.warn(
       `Evidence reuse preview unavailable: ${error instanceof Error ? error.message : String(error)}`,
     );
+    return undefined;
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -2589,7 +2641,10 @@ async function main() {
         !supportsPublicationArtifactSource(workflowSha))
     ) {
       const reason = `Tooling SHA ${workflowSha} does not support publication_artifact_source_json`;
-      requireDispatch(!explicitSource, reason);
+      requireDispatch(
+        !explicitSource,
+        reason + "; remove the explicit pin or select compatible frozen tooling.",
+      );
       console.warn(reason + "; skipping automatic artifact pinning.");
       discoverPublicationArtifacts = false;
     }
@@ -2706,6 +2761,20 @@ async function main() {
     ...args.inputs,
   };
   let selection = resolveDispatchSelection(workflowSha, dispatchInputs);
+  let aggregatePreview: string | null | undefined;
+  const preview = (quiet?: boolean) =>
+    admissionWorkflowSha &&
+    previewEvidenceReuse({
+      targetSha,
+      targetVersion,
+      targetContextRef,
+      workflowSha,
+      branch,
+      selection,
+      verifierSha: admissionWorkflowSha,
+      verifierRef: args.admissionWorkflowRef,
+      quiet,
+    });
   const frozenBaselines = args.inputs.qualification_baselines_json;
   if (discoverPublicationArtifacts && publicationIntent.publicationSelection && frozenBaselines) {
     try {
@@ -2730,6 +2799,16 @@ async function main() {
         publicationIntent.publicationSelection,
       );
       if (source) {
+        aggregatePreview = preview(!args.dryRun) ?? null;
+      }
+      // Preserve the workflow's ordinary reuse route unless the existing
+      // read-only preview gave a definitive miss, not a transport failure.
+      if (
+        source &&
+        /^Evidence reuse preview: start fresh — (?:no prior successful validation runs|no prior validation run covers [a-f0-9]{40})$/u.test(
+          aggregatePreview ?? "",
+        )
+      ) {
         const pinned = JSON.stringify(source);
         selection = resolveDispatchSelection(workflowSha, {
           ...dispatchInputs,
@@ -2856,16 +2935,10 @@ async function main() {
           " selected",
       );
     } else {
-      previewEvidenceReuse({
-        targetSha,
-        targetVersion,
-        targetContextRef,
-        workflowSha,
-        branch,
-        selection,
-        verifierSha: admissionWorkflowSha,
-        verifierRef: args.admissionWorkflowRef,
-      });
+      const result = aggregatePreview === undefined ? preview() : aggregatePreview;
+      if (result) {
+        console.log(result);
+      }
     }
   }
 
