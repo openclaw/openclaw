@@ -168,6 +168,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     });
     type ArchiveAttempt = { failures: number; revision?: string };
     const attempts = new Map<string, ArchiveAttempt>();
+    const exhausted = new Map<string, ArchiveAttempt>();
     const pendingFiles = new Set<string>();
     let recoveryAt = this.sessionRecoveryAt;
     let flushing = false;
@@ -210,6 +211,11 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
             if (!failure) {
               attempts.delete(file);
             } else if (++attempt.failures === MAX_ARCHIVE_LIST_ATTEMPTS) {
+              attempts.delete(file);
+              if (exhausted.size >= MAX_PENDING_ARCHIVES) {
+                exhausted.delete(exhausted.keys().next().value!);
+              }
+              exhausted.set(file, attempt);
               reportFailure(failure.error);
             } else {
               pendingFiles.add(file);
@@ -258,20 +264,19 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         }
         if (recoveryAt !== this.sessionRecoveryAt) {
           recoveryAt = this.sessionRecoveryAt;
-          for (const [file, attempt] of attempts) {
-            if (attempt.failures === MAX_ARCHIVE_LIST_ATTEMPTS) {
-              attempts.delete(file);
-            }
-          }
+          exhausted.clear();
         }
         const file = path.resolve(update.sessionFile);
-        const prior = attempts.get(file);
+        const active = attempts.get(file);
+        const prior = active ?? exhausted.get(file);
         const revision = update.lifecycleRevision;
         if (
-          prior ? !revision || revision === prior.revision : attempts.size >= MAX_PENDING_ARCHIVES
+          (!active && attempts.size >= MAX_PENDING_ARCHIVES) ||
+          (prior && (!revision || revision === prior.revision))
         ) {
           return undefined;
         }
+        exhausted.delete(file);
         attempts.set(file, { failures: 0, revision });
         pendingFiles.add(file);
         return !flushing && !retryTimer ? startFlush() : undefined;
@@ -282,6 +287,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       clearTimeout(retryTimer);
       pendingFiles.clear();
       attempts.clear();
+      exhausted.clear();
       unsubscribeActivity();
       unsubscribeTranscripts();
     };
@@ -294,7 +300,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     });
     const missing = new Set(archiveFiles);
     for (const corpus of [entries, this.reindexProgress?.corpusEntries ?? []]) {
-      for (const entry of corpus) {
+      for (const entry of missing.size > 0 ? corpus : []) {
         if (entry.transcriptSource !== "sqlite") {
           missing.delete(path.resolve(entry.sessionFile));
         }

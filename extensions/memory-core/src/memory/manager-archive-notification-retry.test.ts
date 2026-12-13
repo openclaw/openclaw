@@ -95,6 +95,38 @@ describe("archive notification retry", () => {
     expect(harness.getPendingArchiveFiles()).toContain(file);
   });
 
+  it("admits healthy archives after 1024 paths exhaust retries and evicts only the oldest tombstone", async () => {
+    const files = Array.from({ length: 1024 }, (_, i) =>
+      path.join(state.stateDir, `outage-${i}.jsonl`),
+    );
+    const lookup = list.getMockImplementation()!;
+    const outage = new Error("archive worker unavailable");
+    list.mockRejectedValue(outage);
+    for (const sessionFile of files) {
+      notify({ sessionFile });
+    }
+    await advance();
+    expect(list).toHaveBeenCalledTimes(8);
+    expect(warnings).toHaveBeenCalledTimes(files.length);
+
+    list.mockClear().mockImplementation(lookup);
+    const healthy = path.join(state.stateDir, "healthy.jsonl");
+    notify({ sessionFile: files[0]! });
+    notify({ sessionFile: healthy });
+    await harness.waitForSessionSync();
+    expect(list.mock.calls.map(([targets]) => targets?.archiveFiles)).toEqual([[healthy]]);
+    expect(harness.getPendingArchiveFiles()).toContain(healthy);
+
+    list.mockRejectedValueOnce(outage).mockRejectedValueOnce(outage);
+    notify({ sessionFile: path.join(state.stateDir, "one-more-failure.jsonl") });
+    await advance();
+    list.mockClear();
+    notify({ sessionFile: files[1]! });
+    notify({ sessionFile: files[0]! });
+    await harness.waitForSessionSync();
+    expect(list.mock.calls.map(([targets]) => targets?.archiveFiles)).toEqual([[files[0]]]);
+  });
+
   it("gives a write-once archive arriving during a failed listing its own retry", async () => {
     const held = Promise.withResolvers<SessionTranscriptCorpusEntry[]>();
     const first = path.join(state.stateDir, "first.jsonl");
