@@ -25,6 +25,7 @@ let voiceWakeTriggerChimeKey = "openclaw.voiceWakeTriggerChime"
 let voiceWakeSendChimeKey = "openclaw.voiceWakeSendChime"
 let showDockIconKey = "openclaw.showDockIcon"
 let nativeExperienceEnabledKey = "openclaw.nativeExperienceEnabled"
+let keepFullScreenOnEscapeKey = "openclaw.keepFullScreenOnEscape"
 let appIconStyleKey = "openclaw.appIconStyle"
 let defaultVoiceWakeTriggers = ["openclaw"]
 let voiceWakeMaxWords = 32
