@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { StatementSync } from "node:sqlite";
+import { DEFAULT_WORKER_PENDING_TASKS } from "@openclaw/worker-runtime";
 import { expect, it, vi } from "vitest";
 import { LEGACY_MISSING_TOOL_RESULT_TEXT } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
@@ -74,47 +75,45 @@ it("reports context queue overload without losing context and completes every ad
     await waitForSessionTranscriptProjection(scope);
     const expected = source.buildSessionContext();
     const release = createDeferredCore();
-    const completed: number[] = [];
-    const spy = vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementationOnce(function (
+    const { signal } = new AbortController();
+    // oxlint-disable-next-line typescript-eslint/unbound-method -- The spy calls the saved method with the real pool as its receiver.
+    const run = WorkerTaskPool.prototype.run;
+    const spy = vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(function (
       this: WorkerTaskPool<unknown, unknown>,
       input,
       options,
     ) {
-      spy.mockRestore();
-      // Hold this caller's first preparation while real pool admission fills the queue.
-      return this.run(async () => {
-        await release.promise;
-        return typeof input === "function" ? await input() : input;
-      }, options);
+      return run.call(
+        this,
+        options.signal === signal
+          ? async () => {
+              await release.promise;
+              return typeof input === "function" ? await input() : input;
+            }
+          : input,
+        options,
+      );
     });
-    const accepted = Array.from({ length: 128 }, (_, index) =>
-      SessionManager.openModelContextAsync(scope).then((context) => {
-        completed.push(index);
-        return context.buildSessionContext();
-      }),
+    const reads = Array.from({ length: DEFAULT_WORKER_PENDING_TASKS + 1 }, () =>
+      readModelAsync(scope, { signal }),
     );
-    let reported: unknown;
-    const excess = SessionManager.openModelContextAsync(scope).catch((error: unknown) => {
-      reported = error;
-    });
+    const settled = Promise.allSettled(reads);
     try {
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
+      await expect(Promise.race(reads)).rejects.toMatchObject({
+        name: "WorkerTaskError",
+        code: "overloaded",
       });
-      expect(reported).toMatchObject({ name: "WorkerTaskError", code: "overloaded" });
-      expect(completed).toEqual([]);
       expect(source.buildSessionContext()).toEqual(expected);
       release.resolve();
-      expect(await Promise.all(accepted)).toEqual(Array.from({ length: 128 }, () => expected));
-      // Foreground reads run on a worker pool, so completion order is not FIFO.
-      expect(completed.toSorted((a, b) => a - b)).toEqual(
-        Array.from({ length: 128 }, (_, index) => index),
+      const completed = (await settled).filter((read) => read.status === "fulfilled");
+      expect(completed.map((read) => read.value)).toEqual(
+        Array.from({ length: DEFAULT_WORKER_PENDING_TASKS }, () => expected),
       );
       expect(await readModelAsync(scope)).toEqual(expected);
     } finally {
       release.resolve();
       spy.mockRestore();
-      await Promise.allSettled([...accepted, excess]);
+      await settled;
     }
   });
 });
