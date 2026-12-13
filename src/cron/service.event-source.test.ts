@@ -234,9 +234,20 @@ describe("event automation durable admission", () => {
     };
     const saved = await f.cron.update(f.job.id, { schedule });
     expect(saved.schedule).toEqual(schedule);
-    await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
-      f.cron.update(saved.id, { name: "Paused webhook", enabled: false }),
-    );
+    f.cron.stop();
+    await f.cron.waitForIdle();
+    const restarted = new CronService(f.state.deps);
+    services.push(restarted);
+    await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), async () => {
+      await restarted.start();
+      expect(await restarted.list()).toMatchObject([{ id: saved.id, enabled: true, schedule }]);
+      await expect(
+        restarted.update(saved.id, {
+          schedule: { ...schedule, options: { ...schedule.options, name: "changed" } },
+        }),
+      ).rejects.toThrow('Unknown cron event source "mcp-events"');
+      await restarted.update(saved.id, { name: "Paused webhook", enabled: false });
+    });
     expect((await loadCronStore(f.storePath)).jobs).toMatchObject([
       { id: saved.id, name: "Paused webhook", enabled: false, schedule },
     ]);
@@ -252,10 +263,10 @@ describe("event automation durable admission", () => {
     const added = { kind: "event" as const, source: "custom-events", options: { topic: "orders" } };
     const edited = { kind: "event" as const, source: "custom-events", options: { topic: "paid" } };
     const created = await withPluginRuntimeRegistryScope(customRegistry, () =>
-      f.cron.add({ ...f.input, name: "custom event", schedule: added }),
+      restarted.add({ ...f.input, name: "custom event", schedule: added }),
     );
     const updated = await withPluginRuntimeRegistryScope(customRegistry, () =>
-      f.cron.update(created.id, { schedule: edited }),
+      restarted.update(created.id, { schedule: edited }),
     );
     expect(updated.schedule).toEqual(edited);
     expect((await loadCronStore(f.storePath)).jobs).toEqual(
