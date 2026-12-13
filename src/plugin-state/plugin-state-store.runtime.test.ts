@@ -74,6 +74,25 @@ vi.mock("../infra/sqlite-worker-operation-admission.js", async (importOriginal) 
   };
 });
 
+vi.mock("../infra/sqlite-worker-store.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../infra/sqlite-worker-store.js")>();
+  return {
+    ...actual,
+    createSqliteWorkerWriteAdmission: (
+      assertCurrent: Parameters<typeof actual.createSqliteWorkerWriteAdmission>[0],
+      ...args: [
+        nativeLocations: Parameters<typeof actual.createSqliteWorkerWriteAdmission>[1],
+        attachment?: Parameters<typeof actual.createSqliteWorkerWriteAdmission>[2],
+        prepare?: Parameters<typeof actual.createSqliteWorkerWriteAdmission>[3],
+      ]
+    ) =>
+      actual.createSqliteWorkerWriteAdmission((request) => {
+        replacementAdmission.observe?.(request.stage);
+        assertCurrent(request);
+      }, ...args),
+  };
+});
+
 const it = stateTest("plugin-state-store.runtime");
 function workerCommand(message: unknown) {
   const request = asOptionalRecord(message);
