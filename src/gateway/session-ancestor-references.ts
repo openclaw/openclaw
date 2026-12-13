@@ -35,7 +35,6 @@ const fixedFullRowBytes = new WeakMap<SessionRow, number>();
 function fullRowByteLength(
   row: SessionRow,
   header: { key: string; agentId: string | undefined; version: number },
-  serialize: (row: SessionRow) => string,
   publication: PublicationRows | undefined,
 ): number {
   let bytes = fixedFullRowBytes.get(row);

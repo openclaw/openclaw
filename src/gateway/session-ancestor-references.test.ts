@@ -1,11 +1,35 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { prepareSessionAncestor, ConnectionSessionRows } from "./session-ancestor-references.js";
+import {
+  createSessionRowDeltaDiffer,
+  prepareSessionRowDeltaFields,
+} from "./session-row-delta-fields.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
 
 const child: GatewaySessionRow = { key: "agent:main:child", kind: "direct", updatedAt: 1 };
 const parent = { ...child, key: "agent:main:parent", sessionId: "parent" };
 const prepare = (owner: ConnectionSessionRows, row: GatewaySessionRow) =>
   owner.prepareDelivery(child, [prepareSessionAncestor(row)]);
+
+it("uses the publication serializer to size a full snapshot against its delta", () => {
+  const references = new ConnectionSessionRows();
+  const first = Object.freeze({ ...child, label: "a".repeat(128), snapshotAt: 10 });
+  const next = Object.freeze({ ...first, snapshotAt: 20 });
+  const diff = createSessionRowDeltaDiffer();
+  const serialize = vi.fn((row: GatewaySessionRow) => JSON.stringify(row));
+  const publication = {
+    fields: (row: GatewaySessionRow) => prepareSessionRowDeltaFields(row),
+    serialize,
+  };
+  references.deliver(references.prepareDelivery(first, undefined, undefined, diff));
+
+  const plan = references.prepareDelivery(next, undefined, undefined, diff, true, publication);
+
+  expect(serialize).toHaveBeenCalledExactlyOnceWith(next);
+  expect(plan.rows?.wire).toEqual([
+    { key: next.key, version: 2, base: 1, set: { snapshotAt: 20 }, remove: [] },
+  ]);
+});
 
 it("shares certified ancestor rows across histories only within their publication revision", () => {
   const row = Object.freeze({ ...parent, snapshotAt: 10 });
