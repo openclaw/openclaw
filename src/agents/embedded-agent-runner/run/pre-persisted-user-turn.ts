@@ -77,7 +77,6 @@ function isInterruptedTurnEntry(entry: SessionEntry, runId: string): boolean {
   if (message.role === "custom") {
     return readOwnNestedToolActivity(message)?.details.runId === runId;
   }
-  // Context-free command exchanges are visible in history without advancing the foreground turn.
   if (
     (message.role === "user" || message.role === "assistant") &&
     Reflect.get(message, "excludeFromContext") === true &&
@@ -88,7 +87,6 @@ function isInterruptedTurnEntry(entry: SessionEntry, runId: string): boolean {
   const delivery = isOpenClawDeliveryMirrorAssistantMessage(message)
     ? asOptionalRecord(Reflect.get(message, "openclawDeliveryMirror"))
     : undefined;
-  // Operational notices do not complete the foreground user turn.
   if (
     isPendingBackgroundResultMessage(message) ||
     delivery?.kind === PLUGIN_NOTICE_KIND ||
@@ -103,8 +101,6 @@ function isInterruptedTurnEntry(entry: SessionEntry, runId: string): boolean {
     return message.role === "toolResult";
   }
   if (isOpenClawDeliveryMirrorAssistantMessage(message)) {
-    // Only explicit same-run progress can cross this boundary; final or unmarked
-    // mirrors still close the turn, even if more tool activity followed them.
     return delivery?.kind === "message-tool-source-reply" && delivery.final === false;
   }
   return (
@@ -145,7 +141,6 @@ function selectCurrentUserTurnFromCohort(params: {
     isInterruptedTurnEntry(entry, params.runId),
   );
   const entry = entryId ? sessionManager.getEntry(entryId) : undefined;
-  // The hint selects an anchor, never the current turn. Omitted ancestry keeps its fresh fallback.
   if (entryId && !entry) {
     return undefined;
   }
@@ -170,7 +165,6 @@ function selectCurrentUserTurnFromCohort(params: {
   };
 }
 
-/** The receipt selects a hint; initial replay still consumes freshly hydrated persisted bytes. */
 export function prepareInitialPersistedUserTurnCohort(params: {
   target: SessionTranscriptRuntimeTarget;
   message: PersistedUserTurnMessage | undefined;
@@ -232,7 +226,6 @@ export function prepareInitialPersistedUserTurnCohort(params: {
   };
 }
 
-/** Re-adopt the current turn without reopening arbitrary historical keyed users. */
 export async function preparePersistedCurrentUserTurn(params: {
   sessionManager: SessionManager;
   message: PersistedUserTurnMessage | undefined;
@@ -327,7 +320,6 @@ export async function preparePersistedCurrentUserTurn(params: {
         if (prepared && !facts.contextValidated) {
           throw new SessionReplayAdmissionConflictError();
         }
-        // Consume under the reader's writer FIFO and native mutation witness.
         const anchor = facts.anchors[0];
         consume(prepared && anchor ? { ...prepared, anchor } : undefined);
         accepted = true;
@@ -449,8 +441,6 @@ export async function preparePersistedCurrentUserTurn(params: {
       isInterruptedTurnEntry(entry, runId),
     );
     const current = currentId ? sessionManager.getEntry(currentId) : undefined;
-    // A retry can retain the keyed current user with a newer prompt projection.
-    // The fallback owner may continue its timed-out or output-limited request, not a historical retry.
     if (
       current?.type === "message" &&
       ((current.message.role === "user" &&
@@ -463,7 +453,6 @@ export async function preparePersistedCurrentUserTurn(params: {
     ) {
       return undefined;
     }
-    // Fresh staged input has no prior commit to acknowledge.
     if (
       recorder.getPendingInputMessage?.() &&
       !recorder.validateCommittedReplay &&
@@ -481,14 +470,11 @@ export async function preparePersistedCurrentUserTurn(params: {
       return result;
     });
     params.signal?.throwIfAborted();
-    // Active-path sequence excludes reset/replaced branches. Matching all persisted
-    // input fields preserves content and requester identity, not merely the key.
     return submitted?.messageSeq !== undefined &&
       messagesMatchForIdempotentReplay(submitted.message, message)
       ? "already-delivered"
       : undefined;
   }
-  // Hooks and compaction can intervene before the core consumes this turn once.
   let pending = true;
   return async (signal = params.signal) => {
     if (!pending) {
@@ -535,8 +521,6 @@ export function reconcilePrePersistedCurrentUserTurn(params: {
   if (typeof idempotencyKey !== "string" || idempotencyKey.length === 0) {
     return false;
   }
-  // Recorder state is process-local; after restart the durable keyed leaf is the
-  // authoritative proof that this exact admitted turn was already persisted.
   const durableTurnMatches = params.durableUserTurnMessage?.idempotencyKey === idempotencyKey;
   if (!params.userTurnAlreadyPersisted && !durableTurnMatches) {
     return false;
@@ -546,11 +530,8 @@ export function reconcilePrePersistedCurrentUserTurn(params: {
   const activeTailMatches =
     tail?.role === "user" && "idempotencyKey" in tail && tail.idempotencyKey === idempotencyKey;
   if (activeTailMatches) {
-    // BTW snapshots represent prior conversation; keep the current user separate
-    // until prompt submission reinjects it with the resolved runtime context.
     params.activeSession.agent.state.messages = messages.slice(0, -1);
   }
-  // Excluded turns deliberately lack a model-context copy; writes still validate admission.
   return (
     activeTailMatches ||
     durableTurnMatches ||
@@ -576,7 +557,6 @@ function readUserIdempotencyKey(message: AgentMessage): string | undefined {
     : undefined;
 }
 
-/** Resolve physical ownership before append admission, then sample live custody at preparation. */
 export async function prepareForeignPendingUserTurns(
   sessionManager: { getSessionTarget: () => SessionManagerPersistenceTarget | undefined },
   signal?: AbortSignal,
@@ -609,7 +589,6 @@ export async function prepareForeignPendingUserTurns(
     assertPrepared();
     const liveEntries = await readEntries();
     assertPrepared();
-    // Preserve the first sample through transcript reload even if a source finishes meanwhile.
     for (const [id, key] of liveEntries) {
       entries.set(id, key);
     }
@@ -618,8 +597,6 @@ export async function prepareForeignPendingUserTurns(
     }
     if (!observing) {
       observing = true;
-      // Steering can accept a sampled input after preparation. Once this attempt
-      // commits it, the input is its own and later model calls must keep it.
       activeSession.subscribe((event) => {
         const key =
           event.type === "message_end" ? readUserIdempotencyKey(event.message) : undefined;

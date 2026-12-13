@@ -41,7 +41,6 @@ import { createModelOwnershipFixture } from "./model-setup.ownership.test-suppor
 import { prepareEmbeddedRunRuntime } from "./runtime.js";
 import type { NativeAwareEmbeddedRunAttemptParams } from "./types.js";
 
-// Keep route planning/auth commit real; isolate credential acquisition and native installation.
 vi.mock("../../model-auth.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../model-auth.js")>()),
   getApiKeyForModelCore: async ({ profileId }: { profileId: string }) =>
@@ -215,8 +214,6 @@ describe("selected route thinking metadata at runtime preparation", () => {
           throw new Error("unexpected network request");
         }),
       );
-      // Catalog projection is covered by model-resolution-consistency.test.ts;
-      // this boundary proves that runtime auth selection owns disablement.
       const modelThinkingCapability =
         capability === "absent"
           ? undefined
