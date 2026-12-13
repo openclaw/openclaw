@@ -7,14 +7,9 @@ import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { expect, it, onTestFinished, vi } from "vitest";
 
 const STARTUP_TIMEOUT_MS = 60_000;
-// The disconnect must stop the download well inside this bound.
 const DISCONNECT_BOUND_MS = 5_000;
 const PULL_ID = "pull-disconnect-e2e";
 
-// A pull stays open until its server finishes, and an admitted plugin method outlives its
-// WebSocket. This proves the plugin still closes its request when the requester drops (Ollama)
-// or presses stop (llmman, whose server may keep downloading, so the outcome is "detached").
-// A dropped requester cannot read its own outcome, so llmman covers the cancel path.
 const CASES = [
   { provider: "ollama", stop: "drop", model: "gemma4:e4b" },
   { provider: "llmman", stop: "cancel", model: "qwen3.8" },
@@ -45,7 +40,6 @@ it.each(CASES)(
           response.end();
           return;
         }
-        // Slow progress that never finishes: only a client disconnect ends it.
         let completed = 0;
         line({ status: "pulling aaaa", total: 1_000_000, completed });
         const timer = setInterval(() => {
@@ -160,7 +154,6 @@ it.each(CASES)(
               clearTimeout(timer);
             }
           }
-          // An authenticated hello proves readiness more strongly than /healthz.
           const requester = await vi.waitFor(
             () =>
               connect((event) => {
@@ -170,7 +163,6 @@ it.each(CASES)(
               }),
             { timeout: STARTUP_TIMEOUT_MS, interval: 250 },
           );
-          // The handshake can finish before plugin methods register; cancel is a harmless probe.
           await vi.waitFor(
             () => requester.request("ollama.pull.cancel", { pullId: "readiness-probe" }),
             { timeout: STARTUP_TIMEOUT_MS, interval: 250 },
@@ -183,7 +175,6 @@ it.each(CASES)(
           expect(pulls).toBe(1);
 
           if (stop === "drop") {
-            // Drop the requester's WebSocket while the download is still streaming.
             await requester.stopAndWait({ timeoutMs: 1_000 });
             await started;
           } else {
@@ -200,7 +191,6 @@ it.each(CASES)(
           ]);
           expect(stopped, "fake server saw its /api/pull connection close").toBe("closed");
 
-          // The pull is no longer active: its id can start again from a new connection.
           finishNext = true;
           const next = await connect();
           const outcome = await vi.waitFor(

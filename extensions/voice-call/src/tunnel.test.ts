@@ -3,8 +3,6 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 class FakeChildProcess extends EventEmitter {
-  // PassThrough honors setEncoding("utf8") like real child pipes, so split
-  // multibyte writes exercise the same decoder path as production ngrok.
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
   killedWith: NodeJS.Signals | null = null;
@@ -105,8 +103,6 @@ describe("voice-call tunnels", () => {
     const { proc, result } = nextProcess("/hook");
     const firstChunk = "🤖xERR_NG";
 
-    // A raw marker-length tail starts on the low surrogate. Production must
-    // discard that dangling half while retaining the split marker prefix.
     proc.stderr.write(firstChunk);
     proc.stderr.write("ROK_108: invalid tunnel config");
 

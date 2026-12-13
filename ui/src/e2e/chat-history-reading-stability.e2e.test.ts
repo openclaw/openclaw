@@ -24,13 +24,11 @@ const suite = createControlUiE2eSuite({
   },
 });
 
-// Virtual-core holds scroll corrections for iOS touch and momentum scrolling by user agent.
 const IPHONE_UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1";
 const LOADED = 190;
 const MAX_READING_SHIFT_PX = 2;
 
-// Real answers range from one line to several screens; uniform rows hide estimate errors.
 function answer(seq: number): string {
   const parts = [`Answer ${seq}.`];
   for (let index = 0; index < 1 + ((seq * 7) % 9); index++) {
@@ -110,7 +108,6 @@ suite.define(() => {
                 return;
               }
               inputQueued = true;
-              // Queue input as soon as the newly opened history starts mounting rows.
               const { port1, port2 } = new MessageChannel();
               port1.addEventListener(
                 "message",
@@ -140,7 +137,6 @@ suite.define(() => {
       );
       expect(result).not.toBeNull();
       expect(result?.value).toBe(draft);
-      // A single fast placement can finish before input; repeated row mounts must give it a turn.
       expect(result!.placements).toBeLessThanOrEqual(4);
       await page.getByText("Main message 72", { exact: true }).waitFor();
       expect(
@@ -181,7 +177,6 @@ suite.define(() => {
       await page.mouse.dblclick(gap.x, gap.y);
       expect(await page.evaluate(() => document.getSelection()?.isCollapsed)).toBe(true);
 
-      // A real text drag may cross this same gap without tinting it.
       const from = (await prompt.boundingBox())!;
       const to = (await reply.boundingBox())!;
       await page.mouse.move(from.x + 2, from.y + from.height / 2);
@@ -195,7 +190,6 @@ suite.define(() => {
       await page.mouse.click(gap.x, gap.y);
       expect(await page.evaluate(() => document.getSelection()?.isCollapsed)).toBe(true);
 
-      // A drag can also start in the blank margin and extend back into text.
       expect(
         await page.evaluate(
           ({ x, y }) => document.elementFromPoint(x, y)?.matches(".chat-virtual-row, .chat-group"),
@@ -234,8 +228,6 @@ suite.define(() => {
       await page.mouse.click(x, first.y + first.height / 2);
       await page.keyboard.press("Escape");
 
-      // Include the edges of both line boxes: WebKit can paint thin full-width
-      // stripes there even when the middle of the margin stays transparent.
       const clip = {
         x: Math.floor(first.x + first.width - 8),
         y: Math.floor(first.y + first.height - 2),
@@ -297,7 +289,6 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}chat`);
         const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
         await thread.getByText(/^Answer 190\./).waitFor();
-        // A mounted last row does not prove that the initial end placement has landed.
         await expect
           .poll(() =>
             thread.evaluate((element) => {
@@ -312,8 +303,6 @@ suite.define(() => {
             }),
           )
           .toBe(true);
-        // Native input retires end-follow ownership. WebKit uses the explicit
-        // edge action rather than relying on a wheel animation through measured rows.
         if (engine === "webkit") {
           await thread.press("Home");
         } else {
@@ -326,8 +315,6 @@ suite.define(() => {
               const pane = element.closest(".chat-pane-cache__pane--active") as HTMLElement & {
                 state: { chatMessages: unknown[] };
               };
-              // State can contain the prefix while active scrolling still holds the old
-              // rendered window. Wait for retained rows to acquire their prepended indexes.
               const prefixCommitted = [
                 ...element.querySelectorAll<HTMLElement>(".chat-bubble[data-message-id]"),
               ].some((bubble) => {
@@ -347,7 +334,6 @@ suite.define(() => {
             }),
           )
           .toEqual({ messageCount: LOADED, prefixCommitted: true, readingRunwayReady: true });
-        // Programmatic steps now sample reading through the loaded history.
         const frames = await thread.evaluate(async (element, maxShift) => {
           const pane = element.closest(".chat-pane-cache__pane--active") as HTMLElement & {
             state: { chatMessages: unknown[] };
@@ -372,9 +358,7 @@ suite.define(() => {
                 style.transform === "none" ? "" : style.transform,
               );
               translation = { x: matrix.m41, y: matrix.m42 };
-            } catch {
-              // A missing transform remains unobserved.
-            }
+            } catch {}
             return {
               height: node.getBoundingClientRect().height,
               inlineMarginTop: numeric(node.style.marginTop),
@@ -430,7 +414,6 @@ suite.define(() => {
               const rect = bubble.getBoundingClientRect();
               const row = bubble.closest<HTMLElement>(".chat-virtual-row")!;
               const box = row.getBoundingClientRect();
-              // A forecast row can paint while inert, but only inside its measured slot.
               const rowBottom = row.style.clip.startsWith("rect")
                 ? Math.min(box.bottom, box.top + Number(row.dataset.rowSize))
                 : box.bottom;
@@ -457,7 +440,6 @@ suite.define(() => {
             element.scrollTop -= 24;
             const immediate = element.scrollTop;
             const readerDelta = before - element.scrollTop;
-            // Resize delivery corrects layout after animation callbacks; read the painted frame.
             await nextFrame();
             await wait(0);
             const current = sampleBubbles();
@@ -473,7 +455,6 @@ suite.define(() => {
               if (next && next.paintedFrom !== null) {
                 sharedPaint = true;
               } else if (prior.paintedFrom + readerDelta < current.bottom - maxShift) {
-                // An upward reader step moves text down. It cannot explain this disappearance.
                 unexpectedlyLost.add(id);
               }
               if (next) {

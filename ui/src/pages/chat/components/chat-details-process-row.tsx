@@ -8,7 +8,6 @@ import { RestoreProcessDetailsFocus } from "./chat-details-process-return.tsx";
 import "./chat-details-processes.css";
 import type { createProcessesPresentation } from "./chat-processes-presentation.ts";
 
-/** Shared compact row; callers retain navigation and presentation policy. */
 export function ChatDetailsProcessRow(props: {
   row: SessionProcessSummary;
   elementRef?: (instanceId: string) => (element: HTMLDivElement) => void;

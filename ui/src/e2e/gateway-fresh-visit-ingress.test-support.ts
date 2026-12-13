@@ -6,7 +6,6 @@ import { classifyControlUiRequest } from "../../../src/gateway/control-ui-routin
 import { createNodeProxyAgent } from "../../../src/infra/net/node-proxy-agent.ts";
 import { registerManagedProxyGatewayLoopbackBypass } from "../../../src/infra/net/proxy/proxy-lifecycle.ts";
 
-/** Disposable reverse-proxy example only; never installed or used by the operator Gateway. */
 export async function startDisposableGatewayIngress(port: number) {
   const sockets = new Set<Duplex>();
   const track = (socket: Duplex) => {
@@ -19,7 +18,6 @@ export async function startDisposableGatewayIngress(port: number) {
   const directAgent = new Agent({ keepAlive: false });
   const createUpstream = (req: IncomingMessage) => {
     const targetUrl = "http://127.0.0.1:" + port + (req.url ?? "/");
-    // Use the same owner as local Gateway probes; never drop required proxy credentials.
     registerManagedProxyGatewayLoopbackBypass(targetUrl);
     const proxyAgent = createNodeProxyAgent({
       mode: "env",

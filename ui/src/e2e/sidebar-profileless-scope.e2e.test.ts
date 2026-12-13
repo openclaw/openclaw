@@ -27,9 +27,7 @@ async function checkIdentityScope({ page }: { page: Page }, scenario: Scenario) 
     { key: mine, label: "Weekly planning", owner: { actor: owners[0]! } },
     { key: other, label: "Research notes", owner: { actor: owners[1]! } },
   ];
-  // A returning browser saved My sessions for Alex; it applies only once Alex is identified.
   await seedSidebarOwnerFilter(page, suite.server.baseUrl, "alex", "owner:alex");
-  // Record every row each page load renders, including frames between polls.
   await page.addInitScript(() => {
     const seen = new Set<string>();
     Object.assign(window, { sidebarRowsSeen: seen });
@@ -71,7 +69,6 @@ async function checkIdentityScope({ page }: { page: Page }, scenario: Scenario) 
     await expect.poll(async () => (await ownerFilter.textContent())?.trim()).toBe(label);
     await expect.poll(() => rows.count()).toBe(count);
   };
-  // An unresolved, never-remembered profile shows only its own sessions: none are known yet.
   await expect
     .poll(() => sidebar.locator(".sidebar-session-content").getAttribute("aria-busy"))
     .toBe("true");
@@ -103,10 +100,8 @@ async function checkIdentityScope({ page }: { page: Page }, scenario: Scenario) 
   } else {
     await gateway.resolveDeferred("users.self");
     await expectScope("My sessions", 1);
-    // The next visit remembers Alex for this credential while users.self is still pending.
     await page.reload();
     await gateway.waitForRequest("users.self");
-    // The live list, not the cached boot sidebar, must apply the remembered profile.
     await expect
       .poll(() => sidebar.locator("aside.sidebar").getAttribute("data-snapshot-state"))
       .toBe("live");
@@ -117,7 +112,6 @@ async function checkIdentityScope({ page }: { page: Page }, scenario: Scenario) 
   await expectScope("My sessions", 1);
   expect(await rows.first().getAttribute("data-session-key")).toBe(mine);
   if (scenario !== "profileless") {
-    // Another owner's session never rendered, not even for one frame.
     expect(await rowsSeen()).toEqual([mine]);
   }
   expect(await gateway.getRequests("users.prefs.set")).toEqual([]);

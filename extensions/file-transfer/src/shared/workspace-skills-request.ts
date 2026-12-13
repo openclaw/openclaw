@@ -3,7 +3,6 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { containsParentRefSegment } from "./policy.js";
 import { skillSourceArchive } from "./workspace-skill-source.js";
 
-/** Admission paths for the existing native Skills operations. */
 export function readWorkspaceSkillsRequest(input: unknown) {
   const params = asOptionalRecord(input);
   if (
@@ -37,8 +36,6 @@ export function readWorkspaceSkillsRequest(input: unknown) {
     if (typeof value !== "string") {
       throw new Error("Skill operation requires a target");
     }
-    // Native owners validate registry reference syntax. Its final component is
-    // the only possible installed directory, including @owner/slug references.
     const slug = path.posix.basename(value.trim());
     if (!slug || slug === "." || slug === ".." || slug.includes("\\") || slug.includes("\0")) {
       throw new Error("Invalid Skill target");
@@ -97,7 +94,6 @@ export function readWorkspaceSkillsRequest(input: unknown) {
       break;
     case "resolveResource": {
       const selectionPath = readPath(request.path);
-      // The native explicit loader selects SKILL.md, regardless of the supplied basename.
       add(path.posix.join(path.posix.dirname(selectionPath), "SKILL.md"));
       break;
     }
@@ -165,8 +161,6 @@ export function readWorkspaceSkillsRequest(input: unknown) {
       break;
     }
     case "installDependencies":
-      // The command grant admits execution of Gateway-approved native recipes.
-      // A file read grant alone cannot enable this command.
       add(path.posix.join(workspaceDir, "skills"), "write");
       break;
     default:

@@ -68,10 +68,6 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     });
   };
 
-  /**
-   * Processes belong to a session row. A pane learns the row from the roster, its cached
-   * transcript or its history read; a main conversation has none until its first turn.
-   */
   protected processesOpener(state: ChatPageHost, session: GatewaySessionRow | undefined) {
     return session || state.currentSessionId ? this.showDetailsProcess : undefined;
   }
@@ -137,7 +133,6 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
         openDetailsPage({ kind: "pull-request", id: chatPullRequestId(request) }, request.title),
       publication: chatProps.githubPublication
         ? {
-            // One PR keeps one pill: once its PR is listed, the PR pill continues the lifecycle.
             eligible: Boolean(
               ((!chatProps.pullRequestsBranchDismissed && chatProps.pullRequestsBranch) ||
                 retainedPublication(chatProps.githubPublication)) &&
@@ -445,7 +440,6 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           contentPending:
             this.deferredSessionHydration !== null ||
             chatHistoryRequests(state).initialSnapshotHydration?.titlePending === true,
-          // Details reserves header-owned geometry during retained navigation previews.
           presentation:
             this.sessionPresentation === "desktop" ? headerPresentation : panePresentation,
           conversationVisible,

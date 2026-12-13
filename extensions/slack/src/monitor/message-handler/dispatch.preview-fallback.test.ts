@@ -411,8 +411,6 @@ vi.mock("openclaw/plugin-sdk/channel-outbound", async (importOriginal) => {
     ) =>
       actual.createChannelProgressDraftCompositor({
         ...params,
-        // Gate timing lives in the compositor suite; dispatch tests exercise
-        // Slack rendering and delivery after work admits the draft.
         setTimeoutFn: ((handler: () => void) => {
           handler();
           return 0 as never;
@@ -1297,7 +1295,6 @@ it("posts and seals a failure card for a quiet failed turn without a reply", asy
     expect.objectContaining({ text: "Failed", blocks, messageId: "normal-final" }),
   );
   expect(draftStream?.messageId()).toBe("normal-final");
-  // Sealed cards ignore late updates and survive dispatch cleanup.
   draftStream?.update("late tool activity");
   await draftStream?.flush();
   expect(sendMessageSlackMock).toHaveBeenCalledTimes(1);
@@ -1924,8 +1921,6 @@ it("keeps complete preambles visible between streamed updates", async () => {
   mockedReplyOptionEvents = [
     preamble("I", "p1", "update"),
     checkpoint(async () => {
-      // Even a timer/flush must not post the first token: Slack freezes
-      // its push notification at creation, then edits do not re-notify.
       await draftStream.flush();
       await observe().run();
     }),
@@ -1940,8 +1935,6 @@ it("keeps complete preambles visible between streamed updates", async () => {
 
   await dispatchProgress({ label: false, commentary: true, toolProgress: false, maxLines: 1 });
 
-  // Assert the intermediate observations ran; the final text alone cannot
-  // prove that Slack never received a first-token notification.
   expect(checkpoints).toHaveBeenCalledTimes(4);
   expectLastDraftUpdateText(draftStream, "_The result is ready._");
   expect(draftStream.update.mock.calls.at(-1)?.[0]).toMatchObject({ allowNewMessage: true });
@@ -2317,8 +2310,6 @@ it.each(["update", "completion"])(
 
     await dispatch();
     if (phase === "update") {
-      // Slack ended the stream mid-turn: it is never stopped, and the card
-      // continues on a new stream that carries the final.
       expect(startSlackStreamMock).toHaveBeenCalledTimes(2);
       expect(stopSlackStreamMock).toHaveBeenCalledOnce();
       expect(stopSlackStreamMock.mock.calls[0]?.[0]).not.toHaveProperty("session", session);
@@ -2489,7 +2480,6 @@ it("caps the card fallback text at the draft limit while keeping the long blocks
   await dispatchProgress({ style: "card" });
   const update = requireRecord(draftStream.update.mock.calls.at(-1)?.[0], "long card update");
   const blocks = update.blocks as unknown[];
-  // Precondition: the full card text exceeds the 4,000-character draft limit.
   expect(buildSlackCompleteBlocksFallbackText(blocks).length).toBeGreaterThan(4000);
   expect((update.text as string).length).toBeLessThanOrEqual(4000);
   expect(JSON.stringify(blocks)).toContain("Approval required:");
@@ -2497,7 +2487,6 @@ it("caps the card fallback text at the draft limit while keeping the long blocks
 
 it.each([
   { firstSend: "delivered", messageId: "171234.567" },
-  // The first Slack post is still queued or in flight, so no message id exists yet.
   { firstSend: "pending", messageId: undefined },
 ])(
   "deletes a working card once a resolved approval was its last visible row (first send $firstSend)",
@@ -2505,7 +2494,6 @@ it.each([
     const draftStream = useDraftStream();
     draftStream.messageId = () => messageId;
     mockedReplyOptionEvents = [
-      // The default card hides the plan, but the compositor still holds it.
       planEvent("Inspect"),
       approval("run checks"),
       { kind: "approval", phase: "resolved", approvalId: "approval-1" },

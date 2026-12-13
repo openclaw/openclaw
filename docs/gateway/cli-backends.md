@@ -415,6 +415,15 @@ conversation continuity when the Gateway or subprocess restarts.
 Per-turn owner-only and completion requester restrictions gate bridged tool calls
 without removing their definitions from the session's MCP catalog.
 
+Before starting another warm CLI process, OpenClaw checks for at least 1024 MiB
+of available host memory. Below that threshold, it closes idle processes one at a
+time and checks again. If memory is still low, even the first session can fail.
+
+On a small VPS, set `agents.defaults.cliLiveSessionMinFreeMiB` to a lower whole
+number such as `512` if you know the process fits. Set it to `0` to skip the
+memory check. Lower values increase the risk of running out of memory. The
+16-session limit still applies, and reusing a warm session needs no memory check.
+
 For local plugin-managed turns, prompt-build hook context stays private: Claude
 receives it as a native hook attachment, while OpenClaw history preserves the original user message. The
 native session retains the context for resume. Imported visible history and
@@ -839,7 +848,7 @@ Add the atomic `manualCompaction` capability only when its command compacts the 
 CLI backends do not receive OpenClaw tool calls directly, but a backend can opt into a generated MCP config overlay with `bundleMcp: true`. Current bundled behavior:
 
 - `claude-cli`: generated strict MCP config file.
-- `google-gemini-cli`: generated Gemini system settings file.
+- `google-gemini-cli`: generated Gemini system settings file. Gemini CLI 0.60.0 and later ignore a system settings file that is not owned by root. So when a non-root run on macOS or Linux uses a Gemini home that OpenClaw staged for a saved profile, each attempt also gets its own home whose user settings carry the OpenClaw MCP servers and the search setting. Other administrator settings are not copied. The attempt home links every other entry to the staged home, so sessions and resume are shared, and it is removed when the attempt ends. Runs with an exact tool list, Windows, root, older Gemini CLI versions and a Gemini home you configure yourself keep the system settings file only.
 
 If Claude Code reports the `openclaw` MCP server as not connected during startup,
 OpenClaw fails the current CLI turn and retires that process. A later turn starts

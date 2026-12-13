@@ -3,6 +3,7 @@ import { getAiTransportHost } from "../host.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
+import { resolveOpenAIResponsesRequestServiceTier } from "./openai-responses-payload-policy.js";
 import {
   createAzureOpenAIResponsesTransportStreamFn,
   createOpenAIResponsesTransportStreamFn,
@@ -51,23 +52,47 @@ function createProviderOwnedGoogleTransportStreamFn(
     : undefined;
 }
 
-const TRANSPORT_STREAM_FACTORIES = new Map<
-  Api,
-  (model: Model, ctx?: ProviderTransportStreamContext) => StreamFn | undefined
->([
-  ["openai-responses", createOpenAIResponsesTransportStreamFn],
-  ["openai-chatgpt-responses", createOpenAIResponsesTransportStreamFn],
-  ["openai-completions", createOpenAICompletionsTransportStreamFn],
-  ["azure-openai-responses", createAzureOpenAIResponsesTransportStreamFn],
-  ["anthropic-messages", createAnthropicMessagesTransportStreamFn],
-  ["google-generative-ai", createProviderOwnedGoogleTransportStreamFn],
+type TransportDispatch = {
+  create: (model: Model, ctx?: ProviderTransportStreamContext) => StreamFn | undefined;
+  cachePrewarm?: true;
+};
+
+const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
+  ["openai-responses", { create: createOpenAIResponsesTransportStreamFn, cachePrewarm: true }],
+  [
+    "openai-chatgpt-responses",
+    { create: createOpenAIResponsesTransportStreamFn, cachePrewarm: true },
+  ],
+  ["openai-completions", { create: createOpenAICompletionsTransportStreamFn }],
+  [
+    "azure-openai-responses",
+    { create: createAzureOpenAIResponsesTransportStreamFn, cachePrewarm: true },
+  ],
+  ["anthropic-messages", { create: createAnthropicMessagesTransportStreamFn, cachePrewarm: true }],
+  ["google-generative-ai", { create: createProviderOwnedGoogleTransportStreamFn }],
 ]);
 
 function createSupportedTransportStreamFn(
   model: Model,
   ctx?: ProviderTransportStreamContext,
 ): StreamFn | undefined {
-  return TRANSPORT_STREAM_FACTORIES.get(model.api)?.(model, ctx);
+  return TRANSPORT_STREAM_FACTORIES.get(model.api)?.create(model, ctx);
+}
+
+export function resolvePromptCachePrewarmRefusal(
+  model: Pick<Model, "api" | "baseUrl" | "id" | "provider">,
+  requestParams?: Record<string, unknown>,
+): string | undefined {
+  if (
+    requestParams?.cacheRetention === "none" ||
+    !TRANSPORT_STREAM_FACTORIES.get(model.api)?.cachePrewarm
+  ) {
+    return "no known warmable lifetime";
+  }
+  // OpenAI rejects `prompt_cache_options.prewarm` on the ultrafast tier (400 unsupported_value).
+  return resolveOpenAIResponsesRequestServiceTier(model, requestParams) === "ultrafast"
+    ? "prewarm unsupported on the ultrafast tier"
+    : undefined;
 }
 
 export function resolveTransportAwareSimpleApi(api: Api): Api | undefined {
@@ -85,7 +110,7 @@ export function createTransportAwareStreamFnForModel(
   if (!getAiTransportHost().requiresManagedTransport(model)) {
     return undefined;
   }
-  const createStream = TRANSPORT_STREAM_FACTORIES.get(model.api);
+  const createStream = TRANSPORT_STREAM_FACTORIES.get(model.api)?.create;
   if (!createStream) {
     throw new Error(
       `Model-provider request.proxy/request.tls/localService is not yet supported for api "${model.api}"`,

@@ -18,7 +18,6 @@ import * as gatewayTransport from "./tools/gateway.js";
 import * as scopedGateway from "./tools/in-process-gateway.js";
 import { prepareSessionPortalToolTarget } from "./tools/session-portal-target.js";
 
-// The real outer factory and gateway executor run; only Gateway I/O is fixed.
 const request = vi
   .spyOn(gatewayTransport, "callGatewayTool")
   .mockResolvedValue({ marker: "protected-config-read" });

@@ -61,7 +61,6 @@ if (mode === "seed") {
     assert.equal(row.socket_path, null);
     assert.equal(row.has_socket_token, 0);
     if (mode === "conflict") {
-      // No matching receipt: these bytes differ from the 154-entry seed imported by Doctor.
       fs.writeFileSync(legacyPath, legacyBytes, { mode: 0o600 });
     } else {
       assert.equal(mode, "assert");
