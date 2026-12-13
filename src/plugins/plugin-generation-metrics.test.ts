@@ -55,8 +55,6 @@ it.each(["host", "worker"] as const)(
             expect(fs.readFileSync(artifact.resolve(path.join(root, "index.cjs")), "utf8")).toBe(
               "exports.value = 42;",
             );
-            // Worker preparation captures once, copies custody for transfer, then
-            // reconstructs and admits the same bytes in the host without another copy.
             const capturePasses = location === "worker" ? 2 : 1;
             expect(metrics).toMatchObject({
               captures: capturePasses,
@@ -64,12 +62,25 @@ it.each(["host", "worker"] as const)(
               packageFiles: 2 * capturePasses,
               dependencyFiles: 3 * capturePasses,
               originalBytes: bytes,
-              copiedBytes: bytes * capturePasses,
+              copiedBytes: bytes,
               receiptPasses: capturePasses,
               receiptFileReads: files.length * capturePasses,
               receiptReadBytes: bytes * capturePasses,
               hashReadBytes: bytes * (capturePasses + 1),
             });
+            const capturedEntry = artifact.resolve(path.join(root, "index.cjs"));
+            fs.writeFileSync(path.join(dependency, "data.txt"), "edited installed bytes");
+            expect(
+              fs.readFileSync(
+                path.join(
+                  path.dirname(capturedEntry),
+                  "node_modules",
+                  "fixture-dependency",
+                  "data.txt",
+                ),
+                "utf8",
+              ),
+            ).toBe("retained fixture bytes");
             if (location === "worker") {
               expect(metrics.workerMs).toBeGreaterThan(0);
               expect(metrics.hostMs).toBeGreaterThan(0);

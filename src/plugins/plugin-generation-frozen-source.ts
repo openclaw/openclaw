@@ -180,6 +180,10 @@ export function* createPluginFrozenGenerationSteps(
       const custody = artifact.retainSourceCustody();
       return { ...custody, source: freezeCapturedRecovery(custody.source) };
     }),
+    takeSourceCustody: markPluginSourceCaptureOperation(() => {
+      const custody = artifact.takeSourceCustody();
+      return { ...custody, source: freezeCapturedRecovery(custody.source) };
+    }),
     hasSource: (source) => snapshot.sourcePaths.has(inputFor(sourceInputFor(source))),
     resolve: (source, rejectHardlinks) => {
       const input = inputFor(sourceInputFor(source));
