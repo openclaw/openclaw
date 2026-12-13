@@ -9501,6 +9501,34 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(await appModel.canPublishAPNsRegistration() == false)
     }
 
+    @Test @MainActor func `apple token arriving after a retry moves notification setup past waiting for Apple`() async {
+        let key = "push.apns.deviceTokenHex"
+        let saved = UserDefaults.standard.object(forKey: key)
+        UserDefaults.standard.removeObject(forKey: key)
+        defer {
+            if let saved {
+                UserDefaults.standard.set(saved, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+        let (_, appModel) = makeNotificationModel(status: .authorized)
+        func state() -> NotificationDeliveryState {
+            NotificationDeliveryState.resolve(
+                choiceOn: true,
+                inputs: NotificationDeliveryInputs(
+                    gatewayConnected: true,
+                    hasDeviceToken: appModel.hasAPNsDeviceToken,
+                    registrationSubmitted: false))
+        }
+        #expect(state() == .waitingForApple)
+        await appModel.retryNotificationRegistration(shouldContinue: { true })
+        #expect(state() == .waitingForApple)
+        appModel.updateAPNsDeviceToken(Data(repeating: 0xAB, count: 32))
+        #expect(appModel.hasAPNsDeviceToken)
+        #expect(state() == .notReady)
+    }
+
     @Test @MainActor func `chat push without speech returns unavailable when notifications off`() async throws {
         let (center, appModel) = makeNotificationModel(status: .notDetermined)
         let req = try makeInvokeRequest(
