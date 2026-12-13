@@ -38,8 +38,6 @@ export default function SessionPagination(params: {
     if (!scroller) {
       return;
     }
-    // The viewport must scroll down across the list's end. A layout change
-    // (like Collapse) can move the end into view without crossing it by scroll.
     const viewportTop = scroller.getBoundingClientRect().top;
     const viewportBottom = viewportTop + scroller.clientHeight;
     const bounds = end.getBoundingClientRect();

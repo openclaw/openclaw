@@ -749,6 +749,50 @@ class RoomChatTranscriptCacheTest {
     }
 
   @Test
+  fun transcriptProjectionStopsAfterNewestPersistableMessages() =
+    runTest {
+      val retained =
+        (0 until MAX_CACHED_MESSAGES_PER_SESSION)
+          .map { index ->
+            message("retained-$index", idempotencyKey = "retained-$index")
+          }.toMutableList()
+      retained[0] = retained[0].copy(role = "assistant", content = emptyList())
+      val marker = ChatTranscriptMarker(kind = "compaction", id = "checkpoint")
+      retained[1] = retained[1].copy(role = "system", content = emptyList(), transcriptMarker = marker)
+      val redacted = listOf(ChatMessageContent(type = "text", text = "[private reply]"))
+      retained[2] = retained[2].copy(privateCommandRedactedContent = redacted)
+      val messages =
+        (0 until 1800).map { message("discarded-$it") } +
+          retained.flatMapIndexed { index, retainedMessage ->
+            listOf(
+              retainedMessage,
+              if (index % 2 == 0) message("ignored", role = "internal") else message(""),
+            )
+          }
+      var visited = 0
+      val counted =
+        object : AbstractList<ChatMessage>() {
+          override val size: Int get() = messages.size
+
+          override fun get(index: Int): ChatMessage {
+            visited++
+            return messages[index]
+          }
+        }
+
+      saveTranscript(counted)
+      val loaded = loadTranscript()
+
+      assertEquals(retained.map { it.idempotencyKey }, loaded.map { it.idempotencyKey })
+      assertEquals(retained.map { it.role }, loaded.map { it.role })
+      assertTrue(loaded[0].content.isEmpty())
+      assertEquals(marker, loaded[1].transcriptMarker)
+      assertEquals(redacted, loaded[2].content)
+      assertEquals(retained.drop(3).map { it.content }, loaded.drop(3).map { it.content })
+      assertEquals(MAX_CACHED_MESSAGES_PER_SESSION * 2, visited)
+    }
+
+  @Test
   fun sessionWriteEvictsBeyondBoundAndDropsOrphanedTranscripts() =
     runTest {
       saveTranscript(sessionKey = "session-10", messages = listOf(message("kept")))

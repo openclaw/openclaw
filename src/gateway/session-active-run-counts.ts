@@ -11,7 +11,6 @@ import type { SessionRuntimeScope } from "./session-runtime-scope.js";
 
 type Counts = { running: number; queued: number };
 
-/** Count visible physical winners once, then replace only the affected logical keys. */
 export function createVisibleActiveSessionRunCounts(
   resolveGatewayContext: SessionRuntimeScope["resolveGatewayContext"],
 ) {
@@ -122,7 +121,6 @@ export function createVisibleActiveSessionRunCounts(
       if (rebuild) {
         clearCounts();
       } else if (previous !== prepared) {
-        // The run index also carries visibility through session ID aliases.
         for (const identity of previous!.identities) {
           if (!identities.has(identity)) {
             changedRows.add(identity);
@@ -133,7 +131,6 @@ export function createVisibleActiveSessionRunCounts(
             changedRows.add(identity);
           }
         }
-        // A run can supply liveness or capacity to a different controller or child key.
         for (const runId of changedRuns) {
           const source = getRpcSourceForGateway(runId, resolveGatewayContext);
           for (const alias of source?.input.mailbox.owner.aliases ?? []) {
@@ -155,8 +152,6 @@ export function createVisibleActiveSessionRunCounts(
         { candidateSessionIdsOrKeys: query, sortBy: null },
         true,
       );
-      // An ID match selects the whole logical key. Federation and archive filtering
-      // must see all its physical competitors before we consult live activity.
       const activeKeys = new Set<string>();
       for (const row of candidates) {
         if (!rebuild) {

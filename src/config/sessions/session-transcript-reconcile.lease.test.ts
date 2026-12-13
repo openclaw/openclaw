@@ -78,8 +78,6 @@ it.each(["startup", "claim-before", "claim-after", "planner-ack"] as const)(
             return { filename, options: workerOptions };
           }
           if (fault === "startup") {
-            // Bun follow-up (oven-sh/bun#43222): Restore a missing entry once Bun closes ports
-            // transferred before worker entry resolution fails.
             return {
               filename: "throw new Error('planner startup fixture')",
               options: { ...workerOptions, eval: true },
@@ -126,7 +124,6 @@ it.each(["startup", "claim-before", "claim-after", "planner-ack"] as const)(
               },
             };
           }
-          // Native exit after the canonical DELETE commits, immediately before its ACK.
           return {
             filename: `const {MessagePort}=require('node:worker_threads');
                const post=MessagePort.prototype.postMessage;
@@ -172,8 +169,6 @@ it.each(["startup", "claim-before", "claim-after", "planner-ack"] as const)(
         }
         expect(String(failure)).not.toContain("cleanup incomplete");
         expect(readLeases()).toEqual(writerLeases);
-        // The planner only reads, so cleaning up after its native fault must not cost the
-        // Gateway's own clean close its restart seal.
         await closeOpenClawAgentDatabaseByPathAsync(database.path);
         expect(readSqliteDatabaseCleanClose(database.path)).toBe(true);
       } finally {
@@ -214,7 +209,6 @@ it("revokes the restart seal when the planner itself fails before its read-only 
         if (creations++ !== 0) {
           return { filename, options: workerOptions };
         }
-        // The planner claims its lease, then its read-only open throws inside the task.
         return {
           filename: `const sqlite=require('node:sqlite');
              const {syncBuiltinESMExports}=require('node:module');
@@ -237,9 +231,8 @@ it("revokes the restart seal when the planner itself fails before its read-only 
         (error: unknown) => error,
       );
       expect(String(failure)).toContain("planner open fixture");
-      // The planner released its own lease without a confirmed close; no fallback ran.
       expect(modes).toEqual(["disk"]);
-      expect(plannerLeaseId).toMatch(/^[a-f0-9-]+$/u);
+      expect(plannerLeaseId).toMatch(/^transcript-planner:[a-f0-9-]+$/u);
       expect(
         rows(
           state.db,

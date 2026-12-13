@@ -2,8 +2,6 @@ import type { SystemAgentPluginReference } from "@openclaw/gateway-protocol/syst
 import type { ApplicationContext } from "../../app/context.ts";
 import { CustodianSessionOwner } from "./custodian-session-owner.ts";
 
-// The dock observes shared state at startup; plugin request preparation stays
-// in the lazy plugin page so opening ordinary chat does not load that work.
 export type PluginHelpContext = Pick<ApplicationContext, "gateway" | "router">;
 
 export type Publication = {
@@ -36,12 +34,10 @@ export function pluginHelpState(context: PluginHelpContext): HelpState {
     };
     states.set(context, state);
     const owned = state;
-    // Gateway receipts retire scoped publications and drafts before pending help requests can complete.
     context.gateway.subscribe(() => {
       synchronize(context, owned);
       notifyPluginHelp(owned);
     });
-    // Navigation immediately retires the publication epoch used by pending help requests.
     context.router.subscribe(() => {
       if (owned.publication && owned.publication.pathname !== pluginHelpPathname(context)) {
         owned.publication = undefined;

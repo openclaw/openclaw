@@ -118,7 +118,6 @@ function catalogFor(env: NodeJS.ProcessEnv): Catalog {
   return catalog;
 }
 
-/** Cold admission resolves aliases once; viewers keep borrowing the shared owner directly. */
 function bindCatalog(admission: OpenClawStateDatabaseReadAdmission): Catalog {
   const current = catalogs.get(admission.databasePath);
   const shared = [...catalogs.values()].find(
@@ -148,7 +147,6 @@ function install(catalog: Catalog, snapshot: SessionGroupCatalogSnapshot, absent
   catalog.absent = absent;
 }
 
-/** The lifecycle owner refreshes once; synchronous viewers only borrow committed facts. */
 export async function ensureSessionGroupCatalog(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
@@ -206,14 +204,12 @@ export function mutateSessionGroupCatalog(
   const write = async (): Promise<SessionGroupCatalogMutationResult> => {
     context.admission.assertCurrent();
     assertCurrent?.();
-    // Join preceding mutations before consuming the owner's committed catalog.
     if (
       mutation.kind === "register" &&
       catalog.snapshot?.groups.some(({ name }) => name === mutation.name)
     ) {
       return { changed: false, snapshot: catalog.snapshot };
     }
-    // A concurrent initial read must not reinstall facts from before this commit.
     catalog.revision += 1;
     try {
       const result = await runOpenClawStateWorkerOperation(
@@ -251,9 +247,7 @@ export function mutateSessionGroupCatalog(
       try {
         context.admission.assertCurrent();
         await ensureSessionGroupCatalog(context.environment);
-      } catch {
-        // The next request must prepare again when the original database cannot be reconciled.
-      }
+      } catch {}
       throw error;
     }
   };

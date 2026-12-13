@@ -36,7 +36,6 @@ async function withWorker(check: Check) {
   }
 }
 
-// The validation-cache suite proves receipt validity; this suite proves transport policy.
 it.each(["storage", "malformed schema receipt"])(
   "fails a worker turn after one deterministic %s failure without reconnecting",
   async (kind) => {
@@ -92,7 +91,6 @@ it.each(["storage", "malformed schema receipt"])(
 );
 
 it("replays transient transcript failures and completes the run without duplicate messages", async () => {
-  // Exercise each replayable failure in one turn within the admission budget.
   const createConnection = workerConnection.createWorkerConnection;
   const connection = vi
     .spyOn(workerConnection, "createWorkerConnection")

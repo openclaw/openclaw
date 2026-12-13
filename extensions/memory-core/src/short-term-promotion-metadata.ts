@@ -28,7 +28,6 @@ export function groupPromotionCandidatesByProjectKey<
     const projectKey = resolvePromotionProjectKey(candidate) ?? "";
     groups.set(projectKey, [...(groups.get(projectKey) ?? []), candidate]);
   }
-  // Stable group order keeps both prompts and append fallback bytes cache-friendly.
   return [...groups.entries()]
     .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
     .map(([projectKey, groupedCandidates]) =>

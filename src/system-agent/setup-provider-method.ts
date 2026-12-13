@@ -20,7 +20,6 @@ export type SetupProviderAuthMethod = {
   method: ProviderAuthMethod;
 };
 
-/** Import under the mutation lease; keep provider callbacks owned through their materialization. */
 export async function withSetupProviderAuthMethod<T>(
   params: {
     cfg: OpenClawConfig;

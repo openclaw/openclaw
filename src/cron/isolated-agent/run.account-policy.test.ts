@@ -148,7 +148,6 @@ it.each<AccountCase>([
         expect(ack).toMatchObject({ ok: true, enqueued: true });
         assert("runId" in ack, "Expected an accepted manual run");
         const settled = expectDefined(state.queuedManualRuns.get(ack.runId), "queued run");
-        // The initiating invocation has closed, but the stored account policy must still apply.
         continuePayload.resolve();
         await settled;
       } else {

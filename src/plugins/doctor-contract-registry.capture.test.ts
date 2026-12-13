@@ -105,6 +105,50 @@ it("retains direct dependency resource reads for dedicated Doctor callbacks", as
   });
 });
 
+it.skipIf(Boolean(process.versions.bun))(
+  "captures package files without declared dependencies the contract never imports",
+  async () => {
+    const rootDir = fs.realpathSync(dirs.make("doctor-declared-dependency-"));
+    writeTree(rootDir, {
+      "package.json": { type: "module", dependencies: { "unused-runtime": "1.0.0" } },
+      "node_modules/unused-runtime/package.json": { name: "unused-runtime", main: "index.mjs" },
+      "node_modules/unused-runtime/index.mjs": "export const runtime = true;",
+      "runtime.mjs": "import 'unused-runtime';",
+      "asset.txt": "packaged",
+      "doctor-contract-api.mjs": `import { readFileSync } from 'node:fs';
+    export const stateMigrations = [{
+      id: 'asset-state', label: 'Package asset',
+      detectLegacyState() {
+        return { preview: [readFileSync(new URL('./asset.txt', import.meta.url), 'utf8')] };
+      },
+      migrateLegacyState() { return { changes: [], warnings: [] }; },
+    }];`,
+    });
+    const record = createPluginManifestRecordFixture({
+      id: "declared-dependency-fixture",
+      rootDir,
+      source: path.join(rootDir, "doctor-contract-api.mjs"),
+      origin: "config",
+      doctorContract: { stateMigrations: [{ id: "asset-state" }] },
+    });
+    const metrics = createPluginGenerationMetrics();
+    await using cache = createPluginCache();
+    const entries = await withPluginGenerationMetrics(metrics, () =>
+      withPluginCache(cache, () =>
+        readPluginDoctorContracts({
+          surface: "stateMigrations",
+          manifestRegistry: { plugins: [record], diagnostics: [] },
+        }),
+      ),
+    );
+    const entry = expectDefined(entries[0], "Doctor migration");
+    expect(await entry.migration.detectLegacyState(migrationInput(rootDir))).toEqual({
+      preview: ["packaged"],
+    });
+    expect(metrics.dependencyFiles).toBe(0);
+  },
+);
+
 it("keeps other plugin migrations available after a dependency link cannot be created", async () => {
   const roots = [dirs.make("doctor-link-failure-"), dirs.make("doctor-link-healthy-")];
   const dependency = dirs.make("doctor-link-dependency-");

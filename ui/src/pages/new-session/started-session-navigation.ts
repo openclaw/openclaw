@@ -20,7 +20,6 @@ type StartedSession = {
   talkPlayback?: GatewaySpeechPlayback;
 };
 
-/** Capture display identity without retaining a draft or navigation callback. */
 function captureSessionDisplayOwner(gateway: ApplicationContext["gateway"]) {
   const owner = gatewayPresentationScope(gateway);
   const gatewayUrl = gateway.connection.gatewayUrl;
@@ -43,7 +42,6 @@ function captureSessionDisplayOwner(gateway: ApplicationContext["gateway"]) {
   };
 }
 
-/** A committed create is retried as navigation, never as a second create. */
 export class StartedSessionNavigation {
   current: StartedSession | null = null;
   private submitted: {
@@ -160,8 +158,6 @@ export class StartedSessionNavigation {
     await navigateWithRouteTransition({
       document,
       getOutlet: () => context.routeOutlet,
-      // The instant-thread handoff already shows Chat; animating it again on
-      // create acceptance would bump the visible transcript.
       from: context.router.getState().matches[0]?.routeId,
       to: "chat",
       router: context.router,
@@ -172,22 +168,17 @@ export class StartedSessionNavigation {
         if (this.current !== current || !this.isCurrent(context, started.agentId)) {
           throw new DOMException("Session navigation interrupted", "AbortError");
         }
-        // Release a transient start only at the synchronous committed-navigation
-        // boundary, after the create owner validates pending-route readiness.
         if (commitRoute && !commitRoute()) {
           throw new DOMException("Session navigation superseded", "AbortError");
         }
         context.chatSubmissions.acceptCreate({
           creation: { sessionKey: started.key, admitted: true },
-          // An accepted key is not a title. Keep the placeholder until the named row arrives.
           displayName:
             normalizeOptionalString(started.entry?.label) ??
             normalizeOptionalString(started.entry?.displayName),
           category: normalizeOptionalString(started.entry?.category),
           canDisplay: captureSessionDisplayOwner(context.gateway),
         });
-        // Carry the confirmed key through the same connection's short route;
-        // neither the background roster nor another lookup needs to finish.
         prepareSessionNavigationHandoff(context.gateway, options.pathname, started.key);
         return context.navigateAndWait("chat", options);
       },
@@ -195,8 +186,6 @@ export class StartedSessionNavigation {
     if (this.current === current) {
       this.current = null;
     }
-    // Committing Chat disposes the New Session draft. Only the committed
-    // destination and original Gateway connection can accept this gesture.
     const route = context.router.getState();
     const snapshot = context.gateway.snapshot;
     if (

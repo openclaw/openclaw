@@ -85,7 +85,6 @@ vi.mock("./lifecycle-audit.js", () => ({
   },
 }));
 
-// The runtime mock consumes the initialized lifecycle harness, not an early static import.
 const { ExitError } = await import("../../runtime.js");
 const { runServiceRestart, runServiceStart, runServiceStop, runServiceUninstall } =
   await import("./lifecycle-core.js");
@@ -453,7 +452,8 @@ it("reports startup recovery instead of install hints when restart cannot verify
   const payload = readJsonLog();
   expect(payload.hints).toEqual([
     "openclaw gateway status --deep",
-    "Fix the reported startup failure, then run `openclaw gateway start` to wait for readiness without restarting the process.",
+    "If the Gateway is reachable, run `openclaw gateway restart --safe` to have it restart itself after active work drains.",
+    "Otherwise, fix the reported startup failure, then run `openclaw gateway start` to wait for readiness without restarting the process.",
   ]);
   expect(service.restart).not.toHaveBeenCalled();
 });

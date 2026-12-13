@@ -11,7 +11,6 @@ import {
 } from "./session-sqlite-target.js";
 import type { SessionStoreReadCandidate } from "./session-store-read-candidates.js";
 
-/** One session store path paired with its owning agent id. */
 export type SessionStoreTarget = {
   agentId: string;
   storePath: string;
@@ -64,8 +63,6 @@ export function dedupeSessionStoreTargetsBySqliteTarget(
       unsuffixedOwnerAgentId?: string;
     }>
   >();
-  // Alias targets can change between calls. Reuse prepared identities only for this
-  // synchronous dedupe invocation so collision ownership never relies on stale paths.
   const isSameDatabasePath = createOpenClawAgentDatabasePathMatcher();
   const physicalGroupKey = isSameDatabasePath.createIndex();
   const logicalGroupKey = isSameDatabasePath.createIndex();
@@ -74,7 +71,6 @@ export function dedupeSessionStoreTargetsBySqliteTarget(
     key: (pathname: string) => string,
     pathname: string,
   ) => {
-    // A singleton group needs no additional physical inspection.
     if (groups.size === 0) {
       return path.resolve(pathname);
     }
@@ -102,7 +98,6 @@ export function dedupeSessionStoreTargetsBySqliteTarget(
       ...(resolved.agentId ? { databaseOwnerAgentId: resolved.agentId } : {}),
     });
     grouped.set(sqlitePath, group);
-    // Exact shared locators do not allocate legacy per-agent suffixes.
     if (resolved.shared) {
       continue;
     }
@@ -151,8 +146,6 @@ export function dedupeSessionStoreTargetsBySqliteTarget(
       group.map(({ target }) => [normalizeAgentId(target.agentId), target] as const),
     );
     const pathOwners = [...new Set(group.flatMap((entry) => entry.databaseOwnerAgentId ?? []))];
-    // Canonical paths already name their owner. Only ambiguous ownership needs
-    // registry admission; fixed/shared locators also require it in the resolver above.
     const registeredOwners =
       pathOwners.length === 1
         ? []
@@ -186,8 +179,6 @@ export function dedupeSessionStoreTargetsBySqliteTarget(
         (collision ? options.defaultAgentId : group[0]!.target.agentId),
     );
     const ownerTarget = byAgentId.get(ownerAgentId);
-    // An exact shared database can outlive its schema owner's roster entry. Keep one
-    // configured claimant so the accessor can reopen the path under its durable owner.
     const selected =
       ownerTarget ??
       (group.some((entry) => entry.shared)
@@ -197,8 +188,6 @@ export function dedupeSessionStoreTargetsBySqliteTarget(
       deduped.push(selected);
       options.onResolvedTarget?.(selected, { agentId: ownerAgentId, storePath: sqlitePath });
       if (options.onSharedTarget) {
-        // A shared alias can select a per-agent registry spelling. Preserve its
-        // original shared claims so consumers need no second ownership scan.
         const sharedStorePaths = new Set(
           group.filter((entry) => entry.shared).map((entry) => entry.target.storePath),
         );

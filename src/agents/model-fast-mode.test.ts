@@ -253,7 +253,6 @@ describe("speed policy context preparation", () => {
     });
     expect(extra).toHaveBeenCalledTimes(1);
     expect(capabilities).toHaveBeenCalledTimes(1);
-    // Interleaved runtime/auth/route variants retain their own prepared policy facts.
     const read = (authMode: string, runtimeId: string, baseUrl = selectedRoute.baseUrl) =>
       resolve(
         entry,

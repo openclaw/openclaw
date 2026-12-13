@@ -22,8 +22,6 @@ async function resolveForwardedMethod<Runtime, Fn>(
     if (method) {
       return method;
     }
-    // Fail at call time instead of registration time so optional runtime methods
-    // can stay absent until the caller actually invokes that capability.
     throw new Error(params.unavailableMessage ?? "Runtime method is unavailable");
   } catch (error) {
     if (!params.notDispatched || error instanceof PlatformMessageNotDispatchedError) {
@@ -41,13 +39,9 @@ async function resolveForwardedMethod<Runtime, Fn>(
 function createRuntimeForwarder<Runtime, Context, Result>(
   params: RuntimeForwarderParams<Runtime, (ctx: Context) => MaybePromise<Result>>,
 ) {
-  // Sender failures stay outside resolution: dispatch may already have begun.
   return async (ctx: Context) => await (await resolveForwardedMethod(params))(ctx);
 }
 
-/**
- * Creates a directory adapter whose methods forward to a lazily resolved runtime.
- */
 export function createRuntimeDirectoryLiveAdapter<Runtime>(
   params: { getRuntime: () => MaybePromise<Runtime> } & {
     [Method in DirectoryMethod]?: (
@@ -80,9 +74,6 @@ export function createRuntimeDirectoryLiveAdapter<Runtime>(
   return adapter;
 }
 
-/**
- * Creates outbound delegates whose methods forward to a lazily resolved runtime.
- */
 export function createRuntimeOutboundDelegates<Runtime>(
   params: { getRuntime: () => MaybePromise<Runtime> } & {
     [Method in OutboundMethod]?: {

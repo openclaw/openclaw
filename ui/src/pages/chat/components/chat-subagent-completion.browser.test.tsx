@@ -12,11 +12,9 @@ const LABELS = [
 ];
 
 describe.runIf("__vitest_browser__" in globalThis)("subagent completion names", () => {
-  // Each name keeps a readable share of one line, at desktop and phone widths.
   it.each([640, 320].flatMap((width) => [2, 3].map((count) => ({ width, count }))))(
     "truncates $count long names on one line at $width px",
     ({ width, count }) => {
-      // The transcript is the size container that decides whether the wait time fits.
       const container = document.body.appendChild(document.createElement("div"));
       container.className = "chat-thread";
       container.style.cssText = `width: ${width}px; height: 200px`;

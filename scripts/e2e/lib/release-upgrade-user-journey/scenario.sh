@@ -133,8 +133,8 @@ openclaw release-upgrade ping >"$PLUGIN_CLI_BEFORE_LOG" 2>&1
 node scripts/e2e/lib/release-scenarios/assertions.mjs assert-file-contains "$PLUGIN_CLI_BEFORE_LOG" "release-upgrade-plugin:pong"
 record_baseline_setup plugin
 
-# Serve the old installation and create a real retained conversation before its
-# owner stops it for the explicit external package-manager transition.
+
+
 entry="$baseline_entry"
 if [ "$baseline_version" = "2026.9.2" ]; then
   node scripts/e2e/lib/release-scenarios/assertions.mjs configure-mock-openai "$MOCK_PORT"
@@ -157,7 +157,7 @@ entry="$(openclaw_e2e_package_entrypoint "$package_root")"
 openclaw_e2e_enable_openclaw_cli_timeout
 node scripts/e2e/lib/release-scenarios/assertions.mjs assert-package-version "$package_root" "$candidate_version" candidate
 
-# Apply the candidate fixture model after its migrations finish.
+
 node scripts/e2e/lib/release-scenarios/assertions.mjs configure-mock-openai "$MOCK_PORT"
 
 openclaw agent --local \

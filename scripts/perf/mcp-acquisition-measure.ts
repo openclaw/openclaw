@@ -1,11 +1,3 @@
-// Run: node --import ./scripts/tsx.mjs scripts/perf/mcp-acquisition-measure.ts
-// Add --allocation for a separate sampled-allocation pass. --base-dir <dir>
-// loads saved base-manager.ts and base-install.ts through the same import graph.
-// Measures 2,000 warm acquisitions after 100 warmups with 45 enabled native
-// plugins declaring one MCP server each. Real manager/runtime admission runs;
-// catalog discovery and tool execution do not (no child processes or network).
-// Acceptance: fewer configuration preparations, lower main-thread CPU/allocation, unchanged admission
-// and reload behavior. This owner probe does not measure end-to-end chat latency.
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { registerHooks } from "node:module";

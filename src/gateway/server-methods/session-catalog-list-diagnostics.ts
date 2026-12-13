@@ -32,9 +32,7 @@ export function startSessionCatalogRequestDiagnostics() {
     if (measureCpu) {
       try {
         cpu = process.threadCpuUsage();
-      } catch {
-        // An unavailable CPU counter does not suppress elapsed measurements.
-      }
+      } catch {}
     }
     return () => {
       const endedAt = Date.now();
@@ -44,9 +42,7 @@ export function startSessionCatalogRequestDiagnostics() {
         try {
           const used = process.threadCpuUsage(cpu);
           threadCpuMs = (used.user + used.system) / 1_000;
-        } catch {
-          // Leave this CPU observation absent rather than publishing a false zero.
-        }
+        } catch {}
       }
       try {
         emit({
@@ -56,9 +52,7 @@ export function startSessionCatalogRequestDiagnostics() {
           durationMs,
           ...(threadCpuMs === undefined ? {} : { details: { threadCpuMs } }),
         });
-      } catch {
-        // Telemetry cannot replace a result or its original failure.
-      }
+      } catch {}
     };
   };
   return {
@@ -102,9 +96,7 @@ export function startSessionCatalogListDiagnostics(
         providerIdHash: sha256Hex(providerId),
       });
       mappedProviders.add(provider);
-    } catch {
-      // A diagnostic sink cannot prevent provider enumeration.
-    }
+    } catch {}
   }
   const trace = getActiveDiagnosticTraceContext();
   const startedAt = performance.now();
@@ -122,7 +114,6 @@ export function startSessionCatalogListDiagnostics(
         return;
       }
       try {
-        // Count returned hosts only; later waitUntil publications have their own lifetime.
         const hostCounts = hosts === undefined ? undefined : countReturnedHosts(hosts);
         runWithDiagnosticTraceContext(trace, () =>
           catalogLog.warn("slow session catalog provider list", {
@@ -152,9 +143,7 @@ export function startSessionCatalogListDiagnostics(
             ...hostCounts,
           }),
         );
-      } catch {
-        // Diagnostic sinks and plugin-owned result inspection cannot replace the result or error.
-      }
+      } catch {}
     },
   };
 }

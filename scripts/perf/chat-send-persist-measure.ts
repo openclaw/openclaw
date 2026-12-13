@@ -1,17 +1,3 @@
-/**
- * Pending-input owner contention benchmark (not a Gateway/WebSocket load test).
- * node --import ./scripts/tsx.mjs scripts/perf/chat-send-persist-measure.ts \
- *   --state-dir .local/persist-base --iterations 2000 --sessions 10000 --mode timing
- * Repeat unchanged on both revisions in AB/BA order, then --mode allocation.
- * Real actors, pending custody, sharing readers and commit receipts; synthetic
- * authority validates identity only, so policy/revocation proof belongs to tests.
- * Four unrelated metadata/append writers compete per staged input. CPU/allocation
- * cover the fixed foreground+background workload including input settlement;
- * latency and phase samples cover stage only. No cron/audit scheduler is started.
- * Outside measurement, live and cleaned-up owners each quiesce for three seconds;
- * checkpoints force main-isolate GC and report fresh direct-worker sample coverage.
- * Worker heaps are sampled, not forcibly collected; raw endpoints remain intact.
- */
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -85,7 +71,6 @@ const scope = (index: number) => ({
   sessionKey: `agent:main:persist-${index}`,
   sessionId: `persist-${index}`,
 });
-// Bootstrap before any actors/readers exist; each row still uses the native entry owner.
 runOpenClawAgentWriteTransaction(
   (db) => {
     for (let index = 0; index < sessions; index++) {
@@ -146,7 +131,6 @@ const memoryCheckpoints: Awaited<ReturnType<typeof memoryCheckpoint>>[] = [];
 const pauses: Array<{ kind: number; duration: number }> = [];
 const observer = new PerformanceObserver((list) => {
   for (const entry of list.getEntries()) {
-    // The observer subscribes only to Node's GC entries.
     const { kind } = (entry as typeof entry & { detail: { kind: number } }).detail;
     pauses.push({ kind, duration: entry.duration });
   }

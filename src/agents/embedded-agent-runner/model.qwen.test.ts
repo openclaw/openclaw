@@ -90,6 +90,17 @@ describe("Qwen static fallback routing", () => {
   });
 
   it.each([
+    "https://coding.dashscope.aliyuncs.com/v1",
+    "https://dashscope.aliyuncs.com/compatible-mode/v1",
+  ])("resolves catalog models after connection-only setup on %s", async (baseUrl) => {
+    const resolved = await resolveQwen("qwen3.6-plus", {
+      models: { providers: { qwen: { baseUrl, api: "openai-completions", models: [] } } },
+    });
+    expect(resolved.error).toBeUndefined();
+    expect(resolved.model).toMatchObject({ api: "openai-completions", baseUrl });
+  });
+
+  it.each([
     { baseUrl: undefined, supported: false },
     { baseUrl: "https://coding.dashscope.aliyuncs.com/v1", supported: false },
     { baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", supported: true },
