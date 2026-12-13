@@ -10,7 +10,7 @@ import {
   createWorkerTurnSteering,
   type WorkerTurnSteering,
 } from "../../gateway/worker-environments/worker-turn-steering.js";
-import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import { createSteeringTestRecorder } from "../../gateway/worker-environments/worker-turn-steering.test-support.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { stageSessionPendingInput } from "./session-accessor.pending-inputs.js";
 import {
@@ -518,18 +518,16 @@ describe("memory transcript reports and edits", () => {
     const steering = createWorkerTurnSteering({ runId: "run", runEpoch: 7, isOpen: () => true });
     steeringOwner.current = steering;
     steering.attach(() => true, false);
-    const recorder = {
-      resolveMessage: vi.fn(async () => pendingInput.message),
+    const recorder = createSteeringTestRecorder({
+      prepared: pendingInput.message,
       withPendingInput: <T>(run: () => T) => pendingInput.run(run),
-      markRuntimePersisted: vi.fn(),
-      markBlocked: vi.fn(),
-    };
+    });
     const settled = steering.messageInjection.queueMessage(
       "Steer the running turn",
       {
         queueIdentity: "steer-1",
         waitForTranscriptCommit: true,
-        userTurnTranscriptRecorder: recorder as unknown as UserTurnTranscriptRecorder,
+        userTurnTranscriptRecorder: recorder,
       },
       () => {},
     );

@@ -44,10 +44,12 @@ type PendingSteer = {
   result: Deferred<SteerResult>;
   /** Admission-only callers return here: on the worker's queue receipt, or the final outcome. */
   admitted: Deferred<SteerResult>;
+  /** Its frame left the Gateway; before this, nothing could have reached the worker. */
+  sent?: true;
   /** The worker reports this input's queue state and answers withdrawal. */
   receipts?: true;
   acceptance?: boolean;
-  withdrawRequested?: true;
+  withdrawRequested?: "source_cancelled" | "transcript_commit_timeout";
   releaseAbort?: () => void;
   /** Its row entered a commit whose outcome this owner may not observe. */
   committing?: true;
@@ -153,6 +155,7 @@ export function createWorkerTurnSteering(params: {
         if (pending.get(steerIdentity) !== entry || !canSteer() || !send?.(frame)) {
           throw new MessageInjectionClosedError();
         }
+        entry.sent = true;
         if (sendReceipts) {
           entry.receipts = true;
         }
@@ -174,13 +177,24 @@ export function createWorkerTurnSteering(params: {
     if (entry.receipts) {
       // Only the worker can withdraw a delivered input; its answer decides the outcome.
       const signal = options?.abortSignal;
-      if (signal) {
-        const onAbort = () => withdraw(steerIdentity, entry);
-        signal.addEventListener("abort", onAbort, { once: true });
-        entry.releaseAbort = () => signal.removeEventListener("abort", onAbort);
-        if (signal.aborted) {
-          onAbort();
-        }
+      const onAbort = () => withdraw(steerIdentity, entry, "source_cancelled");
+      // An explicit delivery deadline withdraws the same exact input; only removal falls back.
+      const deadlineMs = options?.waitForTranscriptCommit ? options.deliveryTimeoutMs : undefined;
+      const deadline =
+        deadlineMs === undefined
+          ? undefined
+          : setTimeout(
+              () => withdraw(steerIdentity, entry, "transcript_commit_timeout"),
+              Math.max(1, deadlineMs),
+            );
+      deadline?.unref();
+      signal?.addEventListener("abort", onAbort, { once: true });
+      entry.releaseAbort = () => {
+        clearTimeout(deadline);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      if (signal?.aborted) {
+        onAbort();
       }
     } else {
       // An older worker sends no receipt: delivery is admission, and the frame cannot be recalled.
@@ -201,11 +215,15 @@ export function createWorkerTurnSteering(params: {
     }
   };
 
-  const withdraw = (steerIdentity: string, entry: PendingSteer) => {
+  const withdraw = (
+    steerIdentity: string,
+    entry: PendingSteer,
+    reason: NonNullable<PendingSteer["withdrawRequested"]>,
+  ) => {
     if (pending.get(steerIdentity) !== entry || entry.withdrawRequested || runEpoch === undefined) {
       return;
     }
-    entry.withdrawRequested = true;
+    entry.withdrawRequested = reason;
     // A lost withdraw leaves the input to its commit or the run's terminal.
     send?.({
       type: "event",
@@ -283,18 +301,7 @@ export function createWorkerTurnSteering(params: {
           break;
         case "withdrawn":
           pending.delete(receipt.steerIdentity);
-          settle(
-            entry,
-            entry.withdrawRequested
-              ? new MessageInjectionWithdrawnError(
-                  "queued steering message was cancelled before delivery",
-                  "source_cancelled",
-                )
-              : new MessageInjectionWithdrawnError(
-                  "cloud worker turn ended before using steering input",
-                  "session_ended",
-                ),
-          );
+          settle(entry, withdrawnError(entry.withdrawRequested));
       }
     },
 
@@ -378,7 +385,7 @@ export function createWorkerTurnSteering(params: {
       settle(entry, result);
     },
 
-    /** Known-unused input falls back once; an unproven outcome is never replayed. */
+    /** Unsent or known-unused input falls back once; an unproven outcome is never replayed. */
     close(): void {
       send = undefined;
       const clean = finished === "clean";
@@ -389,6 +396,10 @@ export function createWorkerTurnSteering(params: {
         try {
           if (!clean && entry.committing) {
             entry.options?.userTurnTranscriptRecorder?.markBlocked();
+          }
+          if (!entry.sent) {
+            settle(entry, new MessageInjectionClosedError());
+            continue;
           }
           settle(
             entry,
@@ -408,6 +419,25 @@ export function createWorkerTurnSteering(params: {
       }
     },
   };
+}
+
+function withdrawnError(requested: PendingSteer["withdrawRequested"]) {
+  if (requested === "source_cancelled") {
+    return new MessageInjectionWithdrawnError(
+      "queued steering message was cancelled before delivery",
+      requested,
+    );
+  }
+  if (requested === "transcript_commit_timeout") {
+    return new MessageInjectionWithdrawnError(
+      "queued steering message was not committed to the transcript before timeout",
+      requested,
+    );
+  }
+  return new MessageInjectionWithdrawnError(
+    "cloud worker turn ended before using steering input",
+    "session_ended",
+  );
 }
 
 function mergeSteer(

@@ -41,7 +41,6 @@ import {
   onSessionTranscriptUpdate,
   type InternalSessionTranscriptUpdate,
 } from "../../sessions/transcript-events.js";
-import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   runOpenClawAgentWriteTransaction,
@@ -73,6 +72,7 @@ import {
 } from "./transcript-commit.test-support.js";
 import type { TranscriptCommitInput } from "./transcript-commit.types.js";
 import { createWorkerTurnSteering, type WorkerTurnSteering } from "./worker-turn-steering.js";
+import { createSteeringTestRecorder } from "./worker-turn-steering.test-support.js";
 
 const steeringOwner = vi.hoisted(() => ({ current: undefined as WorkerTurnSteering | undefined }));
 vi.mock("./worker-turn-run-owner.js", async (importOriginal) => ({
@@ -1024,31 +1024,28 @@ describe("worker transcript commit application", () => {
       steeringOwner.current = steering;
       const frames: unknown[] = [];
       steering.attach((frame) => frames.push(frame) > 0, false);
-      const recorder = {
-        resolveMessage: vi.fn(async () => ({
-          role: "user" as const,
-          content: "Prepared channel turn",
-          timestamp: 1,
-          idempotencyKey: "prepared-channel-turn",
-        })),
-        markRuntimePersisted: vi.fn(),
-        markBlocked: vi.fn(),
-        ...(pendingInput
+      const recorder = createSteeringTestRecorder(
+        pendingInput
           ? {
+              prepared: pendingInput.message,
               withPendingInput: <T>(run: () => T) => pendingInput.run(run),
               withPendingInputCurrent: async <T>(run: () => T) =>
                 await expectDefined(pendingInput.runAsync, "Expected async custody")(run),
               getPendingInputMessage: () => pendingInput.message,
             }
-          : {}),
-      };
-      if (pendingInput) {
-        recorder.resolveMessage.mockResolvedValue(pendingInput.message as never);
-      }
+          : {
+              prepared: {
+                role: "user",
+                content: "Prepared channel turn",
+                timestamp: 1,
+                idempotencyKey: "prepared-channel-turn",
+              },
+            },
+      );
       const options = {
         queueIdentity: "steer-1",
         waitForTranscriptCommit: true,
-        userTurnTranscriptRecorder: recorder as unknown as UserTurnTranscriptRecorder,
+        userTurnTranscriptRecorder: recorder,
         onQueueSettled: vi.fn(),
       };
       const result = steering.messageInjection.queueMessageAsync(STEER_TEXT, options, {

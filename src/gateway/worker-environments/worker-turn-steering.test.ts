@@ -13,9 +13,9 @@ import {
   MessageInjectionWithdrawnError,
 } from "../../auto-reply/reply/message-injection-authority.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
-import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { CommittedAgentMessage } from "./transcript-commit.types.js";
 import { createWorkerTurnSteering } from "./worker-turn-steering.js";
+import { createSteeringTestRecorder } from "./worker-turn-steering.test-support.js";
 
 const anchor = { entryId: "entry-1" } as TranscriptEntryAnchor;
 const unconfirmed = {
@@ -30,20 +30,17 @@ const row: CommittedAgentMessage = {
   idempotencyKey: "worker-commit-1",
 };
 
-function setup(waitForTranscriptCommit = true, receipts = false) {
+function setup(waitForTranscriptCommit = true, receipts = false, deliveryTimeoutMs?: number) {
   const frames: (WorkerTurnSteerFrame | WorkerTurnSteerWithdrawFrame)[] = [];
   const abort = new AbortController();
   const steering = createWorkerTurnSteering({ runId: "run-1", runEpoch: 3, isOpen: () => true });
-  const recorder = {
-    resolveMessage: vi.fn(async () => undefined),
-    markRuntimePersisted: vi.fn(),
-    markBlocked: vi.fn(),
-  };
+  const recorder = createSteeringTestRecorder();
   const options = {
     queueIdentity: "input-1",
     waitForTranscriptCommit,
-    userTurnTranscriptRecorder: recorder as unknown as UserTurnTranscriptRecorder,
+    userTurnTranscriptRecorder: recorder,
     abortSignal: abort.signal,
+    ...(deliveryTimeoutMs === undefined ? {} : { deliveryTimeoutMs }),
     onQueueAccepted: vi.fn(),
     onQueueSettled: vi.fn(),
   };
@@ -89,6 +86,26 @@ describe("worker turn steering", () => {
     // The worker owns the frame, so its later commit still settles this input once.
     await steering.settleCommitted("input-1", row, async () => anchor);
     expect(recorder.markRuntimePersisted).toHaveBeenCalledWith(row, anchor, { appended: true });
+  });
+
+  it("lets input the turn closed on before sending it fall back once", async () => {
+    const { steering, frames, options, recorder, send } = setup();
+    steering.attach((frame) => frames.push(frame) > 0, true);
+    const preparing = createDeferred<undefined>();
+    recorder.resolveMessage.mockReturnValueOnce(preparing.promise);
+    const first = send();
+    first.catch(() => undefined);
+    const second = send();
+    second.catch(() => undefined);
+    await vi.waitFor(() => expect(recorder.resolveMessage).toHaveBeenCalledOnce());
+    steering.close();
+    preparing.resolve(undefined);
+    await expect(first).rejects.toBeInstanceOf(MessageInjectionClosedError);
+    await expect(second).rejects.toBeInstanceOf(MessageInjectionClosedError);
+    expect(frames).toHaveLength(0);
+    expect(options.onQueueAccepted).toHaveBeenCalledOnce();
+    expect(options.onQueueAccepted).toHaveBeenCalledWith(false);
+    expect(recorder.markBlocked).not.toHaveBeenCalled();
   });
 
   it("keeps input queued for an older worker, a failed send, or attachments", async () => {
@@ -260,6 +277,44 @@ describe("worker turn steering", () => {
       expect(await settled(committed)).toBe(false);
       await taken.steering.settleCommitted("input-1", row, async () => anchor);
       await expect(committed).resolves.toBeUndefined();
+    });
+
+    it("withdraws an input still queued at its delivery deadline so it falls back once", async () => {
+      const { result, frames, receive, options } = await (async () => {
+        const context = setup(true, true, 5);
+        return { ...context, ...(await context.sent()) };
+      })();
+      receive("queued");
+      await vi.waitFor(() =>
+        expect(frames.map((frame) => frame.event)).toEqual([
+          "worker.turn.steer",
+          "worker.turn.steer.withdraw",
+        ]),
+      );
+      receive("withdrawn");
+      await expect(result).rejects.toMatchObject({ runtimeReason: "transcript_commit_timeout" });
+      await expect(result).rejects.toBeInstanceOf(MessageInjectionWithdrawnError);
+      expect(options.onQueueSettled).toHaveBeenCalledOnce();
+    });
+
+    it("keeps an input committed before or despite its delivery deadline", async () => {
+      const taken = setup(true, true, 5);
+      const { result: late } = await taken.sent();
+      taken.receive("queued");
+      await vi.waitFor(() => expect(taken.frames).toHaveLength(2));
+      taken.receive("not_withdrawn");
+      await taken.steering.settleCommitted("input-1", row, async () => anchor);
+      await expect(late).resolves.toBeUndefined();
+
+      const committed = setup(true, true, 20);
+      const { result: early } = await committed.sent();
+      committed.receive("queued");
+      await committed.steering.settleCommitted("input-1", row, async () => anchor);
+      await expect(early).resolves.toBeUndefined();
+      await new Promise((resolve) => {
+        setTimeout(resolve, 40);
+      });
+      expect(committed.frames).toHaveLength(1);
     });
 
     it("falls back once for an input a stopped run reports unused, never for the rest", async () => {
