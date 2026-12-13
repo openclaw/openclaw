@@ -84,9 +84,11 @@ replaceOnce(
   "      if (!planningConsumed) {",
   "      await globalThis.maintenanceMeasureDelivered(result);\n      if (!planningConsumed) {",
 );
+const delayDeclaration =
+  "  const delayMs = Math.max(1, Math.min(SESSION_ENTRY_MAINTENANCE_INTERVAL_MS, nextAt - Date.now()));";
 replaceOnce(
-  "  // Bound relative delays: Node clamps overflowed timeouts to 1 ms.",
-  "  globalThis.maintenanceMeasureScheduled(nextAt);\n  // Bound relative delays: Node clamps overflowed timeouts to 1 ms.",
+  delayDeclaration,
+  `  globalThis.maintenanceMeasureScheduled(nextAt);\n${delayDeclaration}`,
 );
 registerHooks({
   load(url, context, nextLoad) {
@@ -110,6 +112,8 @@ globalThis.maintenanceMeasureDelivered = async (result) => {
 };
 globalThis.maintenanceMeasureScheduled = (at) => scheduled?.(at);
 const agent = await import("../../src/state/openclaw-agent-db.ts");
+const { readOpenClawAgentDatabaseIdentity } =
+  await import("../../src/state/openclaw-agent-db-identity.ts");
 const state = await import("../../src/state/openclaw-state-db.ts");
 const { writeSessionEntry } =
   await import("../../src/config/sessions/session-accessor.sqlite-entry-store.ts");
@@ -126,6 +130,7 @@ const scope = {
 };
 console.error("maintenance measure: opening fixture");
 const database = agent.openOpenClawAgentDatabase(scope);
+const identity = readOpenClawAgentDatabaseIdentity(database);
 const initialTime = Date.now();
 const liveRows = 100;
 const sessionKey = "agent:main:maintenance-0";
@@ -149,6 +154,12 @@ const request = {
   archiveDirectory: path.join(output, "archives"),
   maintenanceConfig: { ...policy, archiveDashboardAfterMs: null, preserveRecentMs: null },
   scope,
+  source: {
+    kind: "file",
+    physicalIdentity: identity.identity,
+    birthtime: identity.birthtime,
+    nativeLocation: identity.canonicalPath,
+  },
   storePath: scope.path,
 };
 let ordinal = 0;

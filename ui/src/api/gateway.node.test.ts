@@ -188,8 +188,6 @@ type RequestTimingPayload = Parameters<
   NonNullable<GatewayBrowserClientOptions["onRequestTiming"]>
 >[0];
 function stubInsecureCrypto() {
-  // Real insecure contexts keep randomUUID/getRandomValues; only crypto.subtle
-  // is gated to secure contexts.
   vi.stubGlobal("crypto", {
     randomUUID: () => "req-insecure",
     getRandomValues: (array: Uint8Array) => array.fill(7),

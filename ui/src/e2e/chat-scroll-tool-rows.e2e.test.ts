@@ -1,7 +1,10 @@
 import { webkit, type Browser, type BrowserContext } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { waitForTranscriptScrollIdle } from "./chat-flow.test-support.ts";
+import {
+  chatThreadDistanceFromBottom,
+  waitForTranscriptScrollIdle,
+} from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 let webkitBrowser: Browser;
@@ -210,7 +213,11 @@ suite.define(() => {
         await page.goto(suite.server.baseUrl + "chat");
         await page.getByText("Answer 280:", { exact: false }).waitFor();
         const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
-        await page.waitForTimeout(1500);
+        await thread.hover({ position: { x: engine === "webkit" ? 200 : 400, y: 250 } });
+        await expect.poll(() => chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(2);
+        await waitForTranscriptScrollIdle(thread);
+        const start = await thread.evaluate((element) => element.scrollTop);
+        expect(start).toBeGreaterThan(5000);
         await thread.evaluate((element) => {
           const ids = new WeakMap<Element, string>();
           const state = { active: true, samples: [] as Sample[] };
@@ -252,7 +259,6 @@ suite.define(() => {
           channel.port1.start();
           requestAnimationFrame(() => channel.port2.postMessage(0));
         });
-        await thread.hover({ position: { x: engine === "webkit" ? 200 : 400, y: 250 } });
         if (engine === "webkit") {
           await thread.evaluate(async (element) => {
             const frame = () => new Promise(requestAnimationFrame);
@@ -300,12 +306,18 @@ suite.define(() => {
           }
           return {
             against,
+            first: state.samples[0]?.top,
             frames: state.samples.length,
+            last: state.samples.at(-1)?.top,
             lowest: Math.min(...state.samples.map((sample) => sample.top)),
           };
         });
         expect(result.frames).toBeGreaterThan(60);
-        expect(result.lowest).toBeGreaterThan(0);
+        expect(
+          result.lowest,
+          `Scroll offsets before sampling, at the first frame, and at the last frame: ${start}, ${result.first}, ${result.last}`,
+        ).toBeGreaterThan(0);
+        expect(result.lowest).toBeLessThan(start - 5000);
         expect(result.against).toBeLessThan(2);
       } finally {
         await (engine === "chromium" ? suite.closeBrowserContext(context) : context.close());

@@ -9,6 +9,7 @@ import { fileURLToPath, URL, URLSearchParams } from "node:url";
 import { types } from "node:util";
 import workerThreads from "node:worker_threads";
 import { gzipSync } from "node:zlib";
+import { DAEMON_RUNTIME_PROBE_SOURCE } from "../../../../src/infra/daemon-runtime-probe.generated.mjs";
 import {
   fileIdentity,
   installedRecoveryEvidenceMode,
@@ -39,7 +40,6 @@ const closedEntryPaths = {
   "sqlite-session": "dist/infra/sqlite-readonly-location.worker.js",
   "finalizer-check": "dist/infra/update-migrated-finalize.worker.js",
 };
-const currentProbeSha256 = "ec75b38f7f6d85651f548d5f4cd271ccb558ad91a6d7ce4e9f3b9367bb31a7fc";
 // Fixed 2026.10.9/SRI fixture: runtime-paths-CNOx8gw6 + node-sqlite-C2ThNhQ8
 // emit this exact Node -e script. Its no-op selector and memory probe join locally.
 const publishedProbeSha256 = "954fe0502bbd8beb9de99ca78dced72c87b9a8ebd6110dd62fc25ee19eeb61ce";
@@ -61,6 +61,7 @@ const publishedProgressSha256 = "3f74e8b47c704a23722b1d6d444bfc189b15b36c88314a7
 const reviewedRevision = "7ef902d3b4126b2f1f5d58aaad3d1340b1e0315d";
 const publishedRevision = "8b18b5578f66eab1501cba4cef2310d88bfb9a41";
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const currentProbeSha256 = digest(DAEMON_RUNTIME_PROBE_SOURCE);
 const workerUrlDescriptors = Object.getOwnPropertyDescriptors(URL.prototype);
 const workerSearchParamsDescriptors = Object.getOwnPropertyDescriptors(URLSearchParams.prototype);
 const nativeArraySpecies = Object.getOwnPropertyDescriptor(Array, Symbol.species);
