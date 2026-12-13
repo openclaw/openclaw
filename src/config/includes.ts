@@ -1,15 +1,3 @@
-/**
- * Config includes: $include directive for modular configs
- *
- * @example
- * ```json5
- * {
- *   "$include": "./base.json5",           // single file
- *   "$include": ["./a.json5", "./b.json5"] // merge multiple
- * }
- * ```
- */
-
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";

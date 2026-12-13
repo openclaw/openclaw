@@ -5,7 +5,6 @@ export function normalizeCloudRepo(originUrl: string): string | undefined {
   if (!value) {
     return undefined;
   }
-  // ports, and `.git`/traversal rules. A local regex mis-parses `ssh://git@host:22/o/r`
   const source = parseGitUrl(`git:${value}`);
   if (!source) {
     return undefined;
