@@ -108,7 +108,7 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
           "fixture",
           marker,
         ],
-        exactEnv: !relay,
+        exactEnv: relay ? undefined : true,
         env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
         input: "x".repeat(1024 * 1024),
         prepareInput: partial
