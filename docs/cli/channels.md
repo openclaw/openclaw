@@ -60,7 +60,8 @@ default account. A blank value is rejected instead of falling back to the defaul
 the dead-letter commands, so an unset shell variable cannot silently select an account you
 did not name. `add`, `logout`, and `remove` also reject a value that has no usable account
 ID, such as a name written only in non-Latin characters or punctuation, instead of acting on
-the default account.
+the default account. `logout` still accepts such a value when it exactly matches an account key
+in your config.
 
 With `--json`, every channel entry includes `label` alongside its accounts, install state, and origin. Entries also include `docsPath` when verified official channel metadata provides a validated root-relative docs path. Automation can join this path with `https://docs.openclaw.ai` without trusting plugin-supplied URLs. Untracked or inconsistent installed-plugin provenance omits `docsPath`; repair verified legacy provenance with `openclaw doctor --fix` or reinstall the official package.
 

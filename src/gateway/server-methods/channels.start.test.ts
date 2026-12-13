@@ -351,6 +351,24 @@ describe("channelsHandlers channels.logout", () => {
     },
   );
 
+  it("logs out an exact configured account ID that does not normalize", async () => {
+    const logoutAccount = vi.fn(async () => ({ cleared: true, loggedOut: true }));
+    const stopChannel = vi.fn();
+    mocks.getChannelPlugin.mockReturnValue({
+      ...pluginBase,
+      config: { ...accountConfig, listAccountIds: () => [selection.accountId, "工作"] },
+      gateway: { logoutAccount },
+    });
+    const options = createOptions(
+      { channel: "whatsapp", accountId: "工作" },
+      { stopChannel, isConfigReloadSettled: () => true },
+    );
+    await invoke("logout", options);
+
+    expect(stopChannel).toHaveBeenCalledWith("whatsapp", "工作");
+    expect(logoutAccount).toHaveBeenCalledWith(expect.objectContaining({ accountId: "工作" }));
+  });
+
   it("does not clear channel auth when runtime teardown fails", async () => {
     const stopChannel = vi.fn(async () => {
       throw new Error("stop failed");

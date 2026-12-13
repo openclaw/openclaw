@@ -260,17 +260,21 @@ export async function runChannelLogout(
   opts: ChannelAuthOptions,
   runtime: RuntimeEnv = defaultRuntime,
 ) {
-  const explicitAccount = parseAccountSelector(opts.account);
-  if (explicitAccount !== undefined && !normalizeOptionalAccountId(explicitAccount)) {
-    throwExpectedCliError(
-      `Invalid --account. Use an account ID from ${formatCliCommand("openclaw channels list --json")}.`,
-    );
-  }
   const resolvedChannel = await resolveChannelPluginForMode(opts, "logout", runtime);
   if (!resolvedChannel) {
     return;
   }
   const { cfg, channelInput, plugin } = resolvedChannel;
+  const explicitAccount = parseAccountSelector(opts.account)?.trim();
+  if (
+    explicitAccount &&
+    !normalizeOptionalAccountId(explicitAccount) &&
+    !plugin.config.listAccountIds(cfg).includes(explicitAccount)
+  ) {
+    throwExpectedCliError(
+      `Invalid --account. Use an account ID from ${formatCliCommand("openclaw channels list --json")}.`,
+    );
+  }
   const logoutAccount = plugin.gateway?.logoutAccount;
   if (!logoutAccount) {
     throw unsupportedChannelAuth(channelInput, "logout");

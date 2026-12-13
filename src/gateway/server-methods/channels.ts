@@ -598,10 +598,6 @@ export const channelsHandlers: GatewayRequestHandlers = {
     }
     const { params: parsedParams, channelId, plugin } = resolved;
     const accountId = parsedParams.accountId;
-    if (accountId?.trim() && !normalizeOptionalAccountId(accountId)) {
-      respondError(respond, ErrorCodes.INVALID_REQUEST, "invalid channels.logout accountId");
-      return;
-    }
     const methodRegistry = context.getGatewayMethodRegistry?.();
     const requestAuthority = readGatewayRequestMutationAuthority(invocation);
     const snapshot = await readConfigFileSnapshot();
@@ -613,13 +609,23 @@ export const channelsHandlers: GatewayRequestHandlers = {
       );
       return;
     }
+    const cfg = context.getRuntimeConfig();
+    const explicitAccount = accountId?.trim();
+    if (
+      explicitAccount &&
+      !normalizeOptionalAccountId(explicitAccount) &&
+      !plugin.config.listAccountIds(cfg).includes(explicitAccount)
+    ) {
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "invalid channels.logout accountId");
+      return;
+    }
     await respondUnavailableOnThrow(respond, async () => {
       respond(
         true,
         await logoutChannelAccount({
           channelId,
           accountId,
-          cfg: context.getRuntimeConfig(),
+          cfg,
           context,
           plugin,
           methodRegistry,
