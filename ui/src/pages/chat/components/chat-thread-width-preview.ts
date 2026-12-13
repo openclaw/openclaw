@@ -24,16 +24,11 @@ export { setPreview as previewChatThreadWidth };
 export function chatThreadWidthReader(
   property: "--chat-thread-max-width" | "max-width" = "--chat-thread-max-width",
 ) {
-  let node: HTMLElement | undefined;
-  const ref = inlineStyles(() => {
+  return inlineStyles((node) => {
     const current = preview();
     // Other `.chat` panes, such as board siblings, keep their own width.
     return current && node?.closest(ROOTS) === current.root
       ? { [property]: `${current.width}px` }
       : undefined;
   });
-  return (element: HTMLElement) => {
-    node = element;
-    ref(element);
-  };
 }
