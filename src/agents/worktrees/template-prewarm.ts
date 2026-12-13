@@ -96,6 +96,7 @@ export async function prewarmRecentManagedTemplates(params: {
         observe(repoRoot, base.commit);
       }
       observed.set(repoRoot, recipe.targetCommit);
+      let skipped = false;
       while (recipe.targetCommit !== recipe.preparedCommit) {
         if (await params.shouldDefer?.()) {
           return observed;
@@ -109,13 +110,17 @@ export async function prewarmRecentManagedTemplates(params: {
           ),
         );
         if (!prepared) {
-          observed.delete(repoRoot);
+          skipped = true;
           break;
         }
         recipe.preparedCommit = targetCommit;
         log.info(
           `managed template background refresh targetCommit=${targetCommit} durationMs=${Math.round(performance.now() - started)}`,
         );
+      }
+      if (skipped) {
+        observed.delete(repoRoot);
+        continue;
       }
       observed.set(repoRoot, recipe.targetCommit);
     } catch (error) {

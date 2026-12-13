@@ -204,7 +204,9 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   const readerScratchRoot = tempDirs.make("worktree-sandbox-ro-root-");
   const readerScratch = await initRepo(readerScratchRoot);
   const isolatedRoot = tempDirs.make("worktree-sandbox-none-root-");
-  const isolated = await initRepo(isolatedRoot);
+  const isolated = await initRepo(path.join(isolatedRoot, `workspace-${"a".repeat(32)}`));
+  const isolatedSibling = await initRepo(path.join(isolatedRoot, "project"));
+  const protectedSkill = await initRepo(path.join(writableRoot, "skills", "tool"));
   const remoteRoot = tempDirs.make("worktree-sandbox-ssh-");
   const remote = await initRepo(remoteRoot);
   const config = {
@@ -260,6 +262,8 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
     remote,
     readerScratch,
     isolated,
+    isolatedSibling,
+    protectedSkill,
   };
   for (const [name, repo] of Object.entries(repos)) {
     await insertRegistryWorktree(env, makeWorktreeRecord(repo, name));
@@ -300,6 +304,8 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   expect(await packs(remote)).toBeLessThan(before.remote);
   expect(await packs(readerScratch)).toBeLessThan(before.readerScratch);
   expect(await packs(isolated)).toBe(before.isolated);
+  expect(await packs(isolatedSibling)).toBeLessThan(before.isolatedSibling);
+  expect(await packs(protectedSkill)).toBeLessThan(before.protectedSkill);
 
   const requested = new WorktreeGcProgress();
   await createWorktreeGitMaintenance(env, () => config)({ progress: requested });
