@@ -144,11 +144,19 @@ describe("agents bind/unbind commands", () => {
 
   it("binds a mixed batch using one manifest inventory per invocation", async () => {
     await update("bind", {
-      bind: ["telegram", "whatsapp", "signal", "external-chat:work", "external-chat:home"],
+      bind: [
+        "telegram",
+        "telegram:*",
+        "whatsapp",
+        "signal",
+        "external-chat:work",
+        "external-chat:home",
+      ],
     });
     expect(writeConfigFileMock).toHaveBeenCalledExactlyOnceWith({
       bindings: [
         route("telegram"),
+        route("telegram", "*"),
         route("whatsapp", "*"),
         route("signal", "main"),
         route("external-chat", "work"),
@@ -176,6 +184,11 @@ describe("agents bind/unbind commands", () => {
         'Invalid binding "telegram:work:extra". Account id cannot contain ":". Use <channel>:<account>, for example telegram:default.',
         'Unknown channel "definitely-not-a-channel". Run `openclaw channels list --all` to see configured and installable channels.',
       ].join("\n"),
+    ],
+    [
+      "bind",
+      { bind: ["telegram:✨"] },
+      'Invalid binding "telegram:✨". Use a valid account ID, for example telegram:work.',
     ],
     ["unbind", { all: true, bind: ["telegram"] }, "Use either --all or --bind, not both."],
   ])("rejects %s %j before mutation", async (command, input, message) => {
