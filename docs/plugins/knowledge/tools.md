@@ -471,7 +471,13 @@ task scheduling.
 
 ## Attachments
 
-`knowledge_attach` retains original source bytes. Send sequential base64 chunks
+When an approved Scribe reads a skill file and receives a `readRef`, call
+`knowledge_attach` with just that reference and `attribution` to retain the
+bytes from that read. Pass its returned `evidence` as an item in the claim's
+`evidence` array. Reading alone saves nothing. If the reference expires, read
+the file again and review the current contents before attaching it.
+
+`knowledge_attach` also accepts original source bytes. Send sequential base64 chunks
 of at most 48 KiB decoded, with a stable request UUID, filename, media type,
 attribution, byte offset, and `final` flag. The chunk size bounds each call, not
 the file. Retry identical chunks after an interruption. The completed receipt

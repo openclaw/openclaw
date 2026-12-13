@@ -1,5 +1,8 @@
+import { randomBytes } from "node:crypto";
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
+import { LruCache } from "../../infra/lru-cache.js";
 import {
   bindAgentToolAvailability,
   getAgentToolAvailabilityBinding,
@@ -74,18 +77,49 @@ export function formatSkillInstructionsForModel(
   return { text: render(low), whole: false };
 }
 
+export function createScribeReads(assertCurrent?: () => void) {
+  const files = new LruCache<{ filename: string; content: string }>(16);
+  return {
+    remember(relativePath: string, content: string) {
+      assertCurrent?.();
+      const ref = randomBytes(12).toString("hex");
+      files.set(ref, { filename: path.basename(relativePath), content });
+      return ref;
+    },
+    resolve(ref: string) {
+      assertCurrent?.();
+      return files.get(ref);
+    },
+    clear() {
+      files.clear();
+    },
+  };
+}
+
 export function createInstalledSkillTools(
   skills: readonly InstalledSkill[],
-  options?: { modelContextWindowTokens?: number; scribeReaders?: unknown },
+  options?: {
+    modelContextWindowTokens?: number;
+    scribeReaders?: unknown;
+    reads?: ReturnType<typeof createScribeReads>;
+  },
 ): AnyAgentTool[] {
   if (skills.length === 0) {
     return [];
   }
   const budget = resolveToolResultBudget(options?.modelContextWindowTokens);
   let readCallable = false;
+  let reads: ReturnType<typeof createScribeReads> | undefined;
   const readerBinding: AgentToolAvailabilityBinding = {
     prepare(_tool, callableTools) {
       readCallable = callableTools.has("read");
+      reads =
+        callableTools.has("skills_read") && callableTools.has("knowledge_attach")
+          ? options?.reads
+          : undefined;
+      if (!reads) {
+        options?.reads?.clear();
+      }
     },
   };
   let readAuthority: object | undefined;
@@ -164,6 +198,7 @@ export function createInstalledSkillTools(
               throw new Error("This skill is no longer provided by the approved plugin.");
             }
           }
+          const activeReads = reads;
           const instructions = await readInstalledSkill(skills, name, signal, relativePath);
           const { text, whole } = formatSkillInstructionsForModel(
             instructions,
@@ -175,6 +210,11 @@ export function createInstalledSkillTools(
             content: [{ type: "text" as const, text }],
             details: instructions,
           };
+          if (relativePath && readers && activeReads && activeReads === reads) {
+            signal?.throwIfAborted();
+            const readRef = activeReads.remember(relativePath, instructions.content);
+            result.content.push({ type: "text", text: JSON.stringify({ readRef }) });
+          }
           if (
             relativePath === undefined &&
             whole &&

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -188,6 +188,35 @@ it("keeps scribe progress in the private store's database, not the vault", async
   await expect(
     tool("knowledge_scribe_checkpoint", { operation: "read", scribe: "slack" }),
   ).rejects.toThrow(/private store/);
+});
+
+it("attaches a completed read through the existing upload and cites its receipt", async () => {
+  const { context, call, tool, f } = await registered();
+  const content = "line one\n".repeat(6000);
+  context.toolBindings = {
+    knowledge_attach: (ref: string) =>
+      ref === "selected" ? { filename: "notes.txt", content } : undefined,
+  };
+  const input = { readRef: "selected", attribution: "Notes" };
+  const upload = () => call("knowledge_attach", input, "upload");
+  const { value } = await upload();
+  expect(value.state).toBe("complete");
+  expect((await upload()).value).toEqual(value);
+  const claim = await tool("knowledge_create_claim", {
+    ...sourcedEvent,
+    expectedOntologyFingerprint: (await tool("knowledge_ontology")).fingerprint,
+    title: "Notes",
+    body: "line one",
+    attribution: input.attribution,
+    evidence: [value.evidence],
+  });
+  expect(
+    await tool("knowledge_verify", { records: [{ id: claim.id, owner: null }] }),
+  ).toMatchObject({ passed: 1 });
+  expect(readFileSync(path.join(f.root, "private", value.evidence.path), "utf8")).toBe(content);
+  await expect(tool("knowledge_attach", { ...input, readRef: "missing" })).rejects.toThrow(
+    /read.*again/i,
+  );
 });
 
 it("replays one claim call and gives an independent save its own receipt", async () => {

@@ -7,9 +7,11 @@ import type {
 } from "openclaw/plugin-sdk/feature-plugin";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
 import { attachmentWorkspace, featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
+import { ATTACHMENT_CHUNK_BYTES } from "./attachment-contract.js";
 import { chronicle, chronicleDay, chronicleSince, chronicleLastSeen } from "./chronicle.js";
 import { contract, type FullOutputContract } from "./contract.js";
 import { knowledgeLearnContribution } from "./learn-guidance.js";
@@ -298,7 +300,47 @@ export function createKnowledgeService(
       chronicle_since: call("chronicleSince", false, chronicleSince),
       chronicle_last_seen: call("chronicleLastSeen", false, chronicleLastSeen),
       recent: call("recent", false, () => ({ items: [], upperSequence: 0, nextBefore: null })),
-      attach: call("attach", true),
+      attach: (input, context) => {
+        if (!("readRef" in input)) {
+          return call("attach", true)(input, context);
+        }
+        if (context.source !== "tool") {
+          throw chatOnly();
+        }
+        const lookup = context.tool.toolBindings?.knowledge_attach;
+        const read: unknown = typeof lookup === "function" ? lookup(input.readRef) : undefined;
+        if (
+          !isRecord(read) ||
+          typeof read.filename !== "string" ||
+          typeof read.content !== "string"
+        ) {
+          throw new Error("This read is unavailable. Read the source again.");
+        }
+        const metadata = {
+          requestId: publicationRequestId(
+            JSON.stringify(["read", input.readRef, input.attribution]),
+          ),
+          filename: read.filename,
+          attribution: input.attribution,
+        };
+        const bytes = Buffer.from(read.content);
+        return use(context, "write", async (runtime, access) => {
+          for (let offset = 0; ; offset += ATTACHMENT_CHUNK_BYTES) {
+            access.assertCurrent();
+            context.signal?.throwIfAborted();
+            const chunk = bytes.subarray(offset, offset + ATTACHMENT_CHUNK_BYTES);
+            const receipt = await runtime.client.call("attach", access, {
+              ...metadata,
+              offset,
+              data: chunk.toString("base64"),
+              final: offset + chunk.length === bytes.length,
+            });
+            if (receipt.state === "complete") {
+              return receipt;
+            }
+          }
+        });
+      },
       attach_file: (input, context) =>
         use(context, "write", async (runtime, access) => {
           const { attachWorkspaceFile } = await import("./attachment-file.js");

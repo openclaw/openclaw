@@ -329,8 +329,17 @@ export const contract = defineFeatureContract({
     attach: {
       kind: "action",
       description:
-        "Programmatic byte upload: prefer knowledge_attach_file for host-workspace originals. Otherwise chain authorized file-reading/encoding results directly into knowledge_attach; never regenerate, print or copy base64 through a model or child agent. This is upload, not knowledge_attachment (read). Retain an original source file in the authorized vault scope. Generate a distinct lowercase UUID requestId per file, never a filename/source ID and never shared by different files. Send base64 chunks of up to 48 KiB decoded, sequential byte offsets, the same requestId/filename/attribution for all chunks, and final=true on the last chunk. Retry identical chunks after interruption. No total file-size or evidence-count cap. A complete receipt returns evidence to append via save_page.attachments. Uploading alone does not create a page. No local filesystem path is accepted.",
-      input: AttachInput,
+        "When a read returns readRef, pass only readRef and attribution to retain that original in this run. Use the returned evidence in knowledge_create_claim. For programmatic byte uploads, prefer knowledge_attach_file for host-workspace originals. Otherwise chain authorized file-reading/encoding results directly into knowledge_attach; never regenerate, print or copy base64 through a model or child agent. This is upload, not knowledge_attachment (read). Retain an original source file in the authorized vault scope. Generate a distinct lowercase UUID requestId per file, never a filename/source ID and never shared by different files. Send base64 chunks of up to 48 KiB decoded, sequential byte offsets, the same requestId/filename/attribution for all chunks, and final=true on the last chunk. Retry identical chunks after interruption. No total file-size or evidence-count cap. A complete receipt returns evidence to append via save_page.attachments. Uploading alone does not create a page. No local filesystem path is accepted.",
+      input: Type.Union([
+        Type.Object(
+          {
+            readRef: Type.String({ minLength: 1, maxLength: 96 }),
+            attribution: AttachInput.properties.attribution,
+          },
+          { additionalProperties: false },
+        ),
+        AttachInput,
+      ]),
       output: AttachOutput,
       tool: { name: "knowledge_attach", label: "Attach knowledge source file" },
     },

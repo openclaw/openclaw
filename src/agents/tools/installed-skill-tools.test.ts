@@ -14,7 +14,7 @@ import {
   registerHeadlessToolSearchCatalog,
   TOOL_CALL_RAW_TOOL_NAME,
 } from "../tool-search.js";
-import { createInstalledSkillTools } from "./installed-skill-tools.js";
+import { createInstalledSkillTools, createScribeReads } from "./installed-skill-tools.js";
 
 const guideMetadata = {
   name: "guide",
@@ -40,6 +40,34 @@ function skillTools(skills: InstalledSkill[]) {
     load: (id: string, name = "guide") => read.execute(id, { name }),
   };
 }
+it("keeps completed companion reads within the current authorized Scribe run", async () => {
+  const reads = createScribeReads();
+  let content = "original\n";
+  const tools = createInstalledSkillTools(
+    [
+      skill({
+        pluginId: "notes",
+        resourceRoot: Promise.resolve({ read: async () => ({ buffer: Buffer.from(content) }) }),
+      }),
+    ],
+    { scribeReaders: { pluginId: "notes", skills: ["guide"] }, reads },
+  );
+  finalizeAgentToolAvailability([...tools, fakeTool("knowledge_attach", "attach")]);
+  const read = expectDefined(tools[1], "read");
+  const result = await read.execute("read", { name: "guide", relativePath: "file.txt" });
+  const ref = JSON.parse(
+    expectDefined(
+      result.content[1]?.type === "text" ? result.content[1].text : undefined,
+      "reference",
+    ),
+  ).readRef;
+  content = "changed";
+  expect(reads.resolve(ref)).toEqual({ filename: "file.txt", content: "original\n" });
+  expect(createScribeReads().resolve(ref)).toBeUndefined();
+  finalizeAgentToolAvailability(tools);
+  expect(reads.resolve(ref)).toBeUndefined();
+});
+
 it("requires the effective native read tool for body I/O and cached body matches", async () => {
   const reader = vi.fn(async () => "Private canary deployment instructions");
   const { tools, search, read, find } = skillTools([skill({ readSearchContent: reader })]);
