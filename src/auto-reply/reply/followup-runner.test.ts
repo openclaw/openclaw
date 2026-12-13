@@ -14,6 +14,7 @@ import {
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { createAccounting, createSettledExecution } from "./followup-delivery.test-helpers.js";
 import type { FollowupExecutionResult } from "./followup-turn-execution.js";
 import type { FollowupRun } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
@@ -37,7 +38,10 @@ const state = vi.hoisted(() => ({
   route: vi.fn(),
 }));
 
-vi.mock("../../agents/embedded-agent-runner/delivery-evidence.js", () => ({
+vi.mock("../../agents/embedded-agent-runner/delivery-evidence.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../agents/embedded-agent-runner/delivery-evidence.js")
+  >()),
   hasCompletedSourceReplyDeliveryEvidence: () => state.completedSourceDelivery,
 }));
 
@@ -183,6 +187,37 @@ beforeEach(() => {
 });
 
 describe("createFollowupRunner", () => {
+  it.each(["required", "optional"] as const)(
+    "settles queued empty output according to %s",
+    async (expectation) => {
+      const { resolveFollowupDeliveryDecision } =
+        await vi.importActual<typeof import("./followup-delivery.js")>("./followup-delivery.js");
+      turn.queued.run.terminalReplyExpectation = expectation;
+      turn.queued.originatingChannel = turn.queued.run.messageProvider = "slack";
+      turn.operation.fail.mockImplementation(() => {
+        Object.assign(turn.operation, { result: { kind: "failed", code: "run_failed" } });
+        return 0;
+      });
+      state.execute.mockResolvedValueOnce({
+        ...createExecution(),
+        execution: createSettledExecution(),
+      });
+      state.account.mockResolvedValueOnce(createAccounting());
+      state.resolveDecision.mockImplementationOnce(resolveFollowupDeliveryDecision);
+      const onQueuedFollowupSettled = vi.fn();
+      await createRunner({ opts: { onQueuedFollowupSettled } })(turn.queued);
+      const required = expectation === "required";
+      expect(turn.operation.fail).toHaveBeenCalledTimes(required ? 1 : 0);
+      expect(state.deliver.mock.calls[0]?.[0].decision).toMatchObject(
+        required ? { kind: "deliver", payloads: [{ isError: true }] } : { kind: "suppress" },
+      );
+      expect(onQueuedFollowupSettled).toHaveBeenCalledExactlyOnceWith(
+        required ? "failed" : "completed",
+        false,
+      );
+    },
+  );
+
   it.each([false, true])(
     "counts a notice as visible but not terminal (answer: %s)",
     async (answer) => {

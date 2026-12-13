@@ -641,7 +641,9 @@ export function createFollowupRunner(
         if (admittedTurn) {
           await settleQueuedFollowupPresentation(
             defaults.opts?.onQueuedFollowupSettled,
-            completion.kind,
+            completion.kind === "completed" && operation?.result?.kind === "failed"
+              ? "failed"
+              : completion.kind,
             terminalReplySent,
           );
         }

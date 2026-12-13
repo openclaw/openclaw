@@ -15,6 +15,7 @@ import {
   settle,
   startSlackStreamMock,
   stopSlackStreamMock,
+  TestSlackStreamMessageTooLongError,
   TestSlackStreamNotDeliveredError,
   THREAD_TS,
 } from "./dispatch.native-stream.test-support.js";
@@ -314,12 +315,66 @@ it.each([
       ...(phase === "stop" ? [] : ["Acknowledged"]),
     ];
     expect(
-      deliverRepliesMock.mock.calls
-        .flatMap(([input]) => input.replies.map((reply) => reply.text))
-        .toSorted(),
-    ).toEqual(expected.toSorted());
+      deliverRepliesMock.mock.calls.flatMap(([input]) => input.replies.map((reply) => reply.text)),
+    ).toEqual(expected);
   },
 );
+
+it.each(["accepted", "rejected", "ambiguous", "stopped"])(
+  "preserves oversized narration once when the title retry is %s",
+  async (retry) => {
+    vi.useFakeTimers();
+    const sessions = trackStreamSessions();
+    stopSlackStreamMock.mockImplementationOnce(async () => {
+      const session = sessions[0]!.session;
+      session.pendingText = "Buffered narration";
+      if (retry === "stopped") {
+        Object.assign(session, { stoppedBySlack: true });
+      }
+      throw new TestSlackStreamMessageTooLongError(session.pendingText);
+    });
+    if (retry === "rejected") {
+      stopSlackStreamMock.mockRejectedValueOnce(new TestSlackStreamMessageTooLongError(""));
+    }
+    if (retry === "ambiguous") {
+      stopSlackStreamMock.mockRejectedValueOnce(new Error("response lost"));
+    }
+    await dispatchNativeProgressScenario({
+      progress: QUIET_PROGRESS,
+      events: [sleepStart, settle],
+    });
+    expect(
+      deliverRepliesMock.mock.calls.flatMap(([input]) => input.replies.map((reply) => reply.text)),
+    ).toEqual(
+      retry === "stopped"
+        ? []
+        : retry === "rejected"
+          ? ["Buffered narration", "No final reply"]
+          : ["Buffered narration"],
+    );
+    if (retry !== "stopped") {
+      expect(stopSlackStreamMock.mock.calls[1]?.[0]).toMatchObject({
+        chunks: [{ type: "plan_update", title: "No final reply" }],
+      });
+    }
+  },
+);
+
+it("does not replay oversized narration when its fallback loses the receipt", async () => {
+  vi.useFakeTimers();
+  const sessions = trackStreamSessions();
+  stopSlackStreamMock.mockImplementationOnce(async () => {
+    sessions[0]!.session.pendingText = "Buffered narration";
+    throw new TestSlackStreamMessageTooLongError("Buffered narration");
+  });
+  deliverRepliesMock.mockRejectedValueOnce(new Error("response lost"));
+  await dispatchNativeProgressScenario({ progress: QUIET_PROGRESS, events: [sleepStart, settle] });
+  expect(stopSlackStreamMock).toHaveBeenCalledTimes(1);
+  expect(sessions[0]!.session.pendingText).toBe("Buffered narration");
+  expect(
+    deliverRepliesMock.mock.calls.flatMap(([input]) => input.replies.map((reply) => reply.text)),
+  ).toEqual(["Buffered narration", "No final reply"]);
+});
 
 it("ends a quiet card Stopped, not Completed or Failed, when the user stops the run mid-tool", async () => {
   vi.useFakeTimers();
