@@ -1,11 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { hasErrnoCode } from "../infra/errno.js";
+import { throwCollectedErrors, throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { getPluginCache } from "./plugin-cache.js";
 import type { PluginCache } from "./plugin-cache.types.js";
 import {
   acquirePluginNativeAdmissionConsumer,
+  disposeNativeRoots,
+  disposeNativeRootsAsync,
   hasAdmissionRootDirectory,
   nativeAdmissionStateFor,
   queuePluginNativeAdmissionPublication,
@@ -189,16 +192,27 @@ function createNativeRecovery(
       }
     },
     dispose() {
+      const errors: unknown[] = [];
       for (const consumer of takeRetainedConsumers()) {
-        consumer.release();
+        try {
+          consumer.release();
+        } catch (error) {
+          errors.push(error);
+        }
       }
-      for (const root of release()) {
-        root.dispose();
+      try {
+        disposeNativeRoots(release());
+      } catch (error) {
+        errors.push(error);
       }
+      throwCollectedErrors(errors, "Plugin native recovery cleanup failed");
     },
     async disposeAsync() {
-      await Promise.all(takeRetainedConsumers().map((consumer) => consumer.releaseAsync()));
-      await Promise.all(release().map((root) => root.disposeAsync()));
+      const consumers = await Promise.allSettled(
+        takeRetainedConsumers().map((consumer) => consumer.releaseAsync()),
+      );
+      const cleanup = await Promise.allSettled([disposeNativeRootsAsync(release())]);
+      throwIfSettledRejected([...consumers, ...cleanup], "Plugin native recovery cleanup failed");
     },
   };
   recoverySnapshots.set(recovery, () => {

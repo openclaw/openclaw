@@ -17,6 +17,7 @@ import {
   withPluginCache,
 } from "./plugin-cache.js";
 import { createFixture, nativeSize } from "./plugin-generation-artifact.admission.test-support.js";
+import { capturePluginGenerationArtifact } from "./plugin-generation-artifact.js";
 import {
   captureResources,
   createSdkHost,
@@ -922,12 +923,22 @@ it.each(["dispose", "disposeAsync"] as const)(
     await withOpenClawTestState({ label: "native-admission-eviction" }, async (state) => {
       await using resources = captureResources();
       const cache = resources.cache();
-      const capture = (name: string) =>
-        resources.capture(cache, createFixture(state.path(name), false).root);
-      await capture("old").disposeAsync();
+      const old = createFixture(state.path("old"), false);
+      const dependency = createFixture(state.path("dependency"), false);
+      const previous = resources.keep(
+        withPluginCache(cache, () =>
+          capturePluginGenerationArtifact(old.root, undefined, (run) => run()),
+        ),
+      );
+      expectBytes(previous.captureResolvedModule(dependency.filename)!, dependency.bytes);
+      await previous.disposeAsync();
       const view = nativeAdmissionStateFor(cache);
-      const root = [...view.roots][0]!;
-      const current = capture("current");
+      const [root, sibling] = [...view.roots];
+      if (!root || !sibling) {
+        throw new Error("Expected native captures for both packages");
+      }
+      expect(fs.existsSync(sibling.directory)).toBe(true);
+      const current = resources.capture(cache, createFixture(state.path("current"), false).root);
       invalidatePluginCacheMetadata(cache);
 
       const failure = new Error("eviction failed");
@@ -939,6 +950,7 @@ it.each(["dispose", "disposeAsync"] as const)(
       root.disposeAsync = async () => root.dispose();
 
       await expect(async () => current[release]()).rejects.toBe(failure);
+      expect(fs.existsSync(sibling.directory)).toBe(false);
       await settlePluginNativeAdmissions(cache);
       expect(view.borrowers.size).toBe(0);
       expect(view.roots.size).toBe(0);

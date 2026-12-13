@@ -1,6 +1,6 @@
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
+import { throwCollectedErrors, throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
@@ -165,7 +165,7 @@ export function acquirePluginNativeAdmissionConsumer(
         return;
       }
       try {
-        disposeRoots(detachAndPrune());
+        disposeNativeRoots(detachAndPrune());
       } finally {
         void retireInvalidatedScopesIfIdle(state);
       }
@@ -175,7 +175,7 @@ export function acquirePluginNativeAdmissionConsumer(
         return;
       }
       try {
-        await disposeRootsAsync(detachAndPrune());
+        await disposeNativeRootsAsync(detachAndPrune());
       } finally {
         await retireInvalidatedScopesIfIdle(state);
       }
@@ -218,7 +218,9 @@ export function adoptPluginNativeAdmissions(
       consumer?.trackPath(contentPath);
     }
     if (replaced) {
-      disposeRoots(pruneObsoleteAdmissionState(state, collectReceiptCandidates([replaced]), false));
+      disposeNativeRoots(
+        pruneObsoleteAdmissionState(state, collectReceiptCandidates([replaced]), false),
+      );
     }
   }
   if (publish) {
@@ -226,7 +228,7 @@ export function adoptPluginNativeAdmissions(
       queuePluginNativeAdmissionPublication(state, publication, publish);
     }
   }
-  disposeRoots(evictIdleUnindexedReceipts(state));
+  disposeNativeRoots(evictIdleUnindexedReceipts(state));
 }
 
 export function updatePluginNativeAdmissionReceipt(
@@ -248,7 +250,7 @@ export function updatePluginNativeAdmissionReceipt(
   }
   state.receipts.delete(key);
   state.receipts.set(key, next);
-  disposeRoots([
+  disposeNativeRoots([
     ...(replaced
       ? pruneObsoleteAdmissionState(state, collectReceiptCandidates([replaced]), false)
       : []),
@@ -283,14 +285,23 @@ function collectReceiptCandidates(
   return { files, namespaces, paths };
 }
 
-function disposeRoots(roots: NativeSnapshot[]): void {
+export function disposeNativeRoots(roots: NativeSnapshot[]): void {
+  const errors: unknown[] = [];
   for (const root of roots) {
-    root.dispose();
+    try {
+      root.dispose();
+    } catch (error) {
+      errors.push(error);
+    }
   }
+  throwCollectedErrors(errors, "Plugin native roots failed to retire");
 }
 
-async function disposeRootsAsync(roots: NativeSnapshot[]): Promise<void> {
-  await Promise.all(roots.map((root) => root.disposeAsync()));
+export async function disposeNativeRootsAsync(roots: NativeSnapshot[]): Promise<void> {
+  throwIfSettledRejected(
+    await Promise.allSettled(roots.map(async (root) => root.disposeAsync())),
+    "Plugin native roots failed to retire",
+  );
 }
 
 function detachRootFromState(state: AdmissionState, root: NativeSnapshot): boolean {
@@ -536,13 +547,12 @@ function disposeAdmissionState(state: AdmissionState): Promise<void> {
       }
       state.pins.clear();
       const released = [...state.roots].filter((root) => detachRootFromState(state, root));
-      await Promise.all(released.map((root) => root.disposeAsync()));
-      state.roots.clear();
       state.receipts.clear();
       state.files.clear();
       state.namespaces.clear();
       state.owners.clear();
       state.managedRoots.clear();
+      await disposeNativeRootsAsync(released);
     }
   })());
 }
@@ -666,7 +676,7 @@ export function queuePluginNativeAdmissionPublication(
         process.emitWarning(`Plugin source receipt was not recorded: ${String(error)}`);
       } finally {
         state.inFlightPublications.delete(data.receipt);
-        await disposeRootsAsync([
+        await disposeNativeRootsAsync([
           ...pruneObsoleteAdmissionState(state, collectReceiptCandidates([data.receipt]), true),
           ...evictIdleUnindexedReceipts(state),
         ]);
@@ -676,7 +686,7 @@ export function queuePluginNativeAdmissionPublication(
   const replaced = state.publications.get(data.key);
   state.publications.set(data.key, publication);
   if (replaced) {
-    disposeRoots(
+    disposeNativeRoots(
       pruneObsoleteAdmissionState(state, collectReceiptCandidates([replaced.data.receipt]), false),
     );
   }
