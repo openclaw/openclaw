@@ -236,35 +236,32 @@ export async function prepareCliSessionHistoryInput(
   let freshForkImageContext: string | undefined;
   if (retryCaptions?.length) {
     const captions = retryCaptions.map(({ caption }) => caption);
-    let firstReference = 0;
+    let firstCaptionStart = 0;
     let oversized: { index: number; fromEnd: number } | undefined;
     for (let i = captions.length - 1; i >= 0; i--) {
       const caption = captions[i]!;
       const message = retryCaptions[i]!.message;
       const end = message && positions?.get(message);
-      if (!end || !caption.reference) {
+      if (!end || !caption.reference || caption.content === IMAGE_ATTACHMENT_MARKER) {
         continue;
       }
       const at = end - caption.reference.length;
       const limit = oversized ? Math.floor(tailBudget / 2) : tailBudget;
-      if (oversized && tailRaw.length - at > limit) {
-        continue;
-      }
-      firstReference = at;
-      if (caption.content === IMAGE_ATTACHMENT_MARKER) {
-        continue;
-      }
       const size = tailRaw.length + caption.content.length + 1;
       if (size > limit && size - at + truncationMarker.length + 1 > limit) {
-        oversized ??= { index: i, fromEnd: tailRaw.length - at };
-        continue;
+        if (oversized) {
+          continue;
+        }
+        oversized = { index: i, fromEnd: tailRaw.length - at };
+      } else {
+        tailRaw = tailRaw.slice(0, at) + caption.content + "\n" + tailRaw.slice(at);
+        captions[i] = { ...caption, content: "" };
       }
-      tailRaw = tailRaw.slice(0, at) + caption.content + "\n" + tailRaw.slice(at);
-      captions[i] = { ...caption, content: "" };
+      firstCaptionStart = at;
     }
     const olderHistory = Math.max(
       0,
-      firstReference - MAX_CONTEXT_JSON_STRING_CHARS - truncationMarker.length - 1,
+      firstCaptionStart - MAX_CONTEXT_JSON_STRING_CHARS - truncationMarker.length - 1,
     );
     const remaining = tailBudget - tailRaw.length + olderHistory - "…\n".length;
     if (oversized && remaining > 0) {

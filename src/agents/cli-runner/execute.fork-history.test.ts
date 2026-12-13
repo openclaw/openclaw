@@ -287,13 +287,17 @@ it.for([1, 2])(
   },
 );
 
-it.for(["long opener", "compaction", "tool output"])(
-  "keeps the latest correction on retry after %s",
-  async (scenario) => {
-    const compacted = scenario === "compaction";
-    const tail = "Use row 42.".padEnd(compacted ? 5_800 : 15_000, "y");
+it.for([
+  { opener: 61_000, tool: 0, fromEnd: 15_000 },
+  { opener: 7_000, tool: 0, fromEnd: 5_800, compacted: true },
+  { opener: 8, tool: 60_000, fromEnd: 15_000 },
+  { opener: 3_000, tool: 30_000, fromEnd: 40_000 },
+])(
+  "keeps the latest correction on retry with $opener opener and $tool tool characters",
+  async ({ opener, tool, fromEnd, compacted }) => {
+    const tail = "Use row 42.".padEnd(fromEnd, "y");
     const retryCaptions = [
-      scenario === "tool output" ? "Original" : "Original".padEnd(compacted ? 7_000 : 61_000, "a"),
+      "Original".padEnd(opener, "a"),
       tail.padStart(compacted ? 13_000 : 80_000, "b"),
     ].map((content, index) => {
       const reference = `[Image message ${index + 1}]`;
@@ -306,9 +310,7 @@ it.for(["long opener", "compaction", "tool output"])(
       messages: [
         ...(compacted ? [{ role: "compactionSummary" as const, summary: "s".repeat(13_000) }] : []),
         retryCaptions[0]!.message,
-        ...(scenario === "tool output"
-          ? [{ role: "toolResult" as const, content: "t".repeat(60_000) }]
-          : []),
+        ...(tool ? [{ role: "toolResult" as const, content: "t".repeat(tool) }] : []),
         retryCaptions[1]!.message,
       ],
       retryCaptions,
