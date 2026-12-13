@@ -6,4 +6,5 @@ export {
   type OpenAIServiceTier,
   resolveOpenAIResponsesPayloadPolicy,
   resolveOpenAIResponsesRequestContextTokens,
+  resolveOpenAIResponsesRequestServiceTier,
 } from "../transports/openai-responses-payload-policy.js";

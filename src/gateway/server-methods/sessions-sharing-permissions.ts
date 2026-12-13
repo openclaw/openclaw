@@ -49,7 +49,6 @@ function currentMemberRole(identityId: string, cfg: OpenClawConfig) {
     : undefined;
 }
 
-/** Admission explains why the run could send; the committed policy decides whether it still can. */
 export async function stopWorkLosingSessionWrite(
   context: GatewayRequestContext,
   target: SessionSharingTarget,
@@ -109,7 +108,6 @@ export async function stopWorkLosingSessionWrite(
       });
       return access.canRead && (access.level === "send" || access.access === "send");
     };
-    // The original send admission survives replacement of its membership row.
     if (
       !admittedSend &&
       !canSend(
@@ -142,7 +140,6 @@ export async function stopWorkLosingSessionWrite(
   });
 }
 
-/** Role ceilings govern people; non-human members retain unspecified access. */
 export function resolveSessionMemberInvitationAccess(
   identityId: string,
   access: SessionMemberPermissionLevel | undefined,
@@ -151,7 +148,6 @@ export function resolveSessionMemberInvitationAccess(
   return resolveSessionInvitationAccess(currentMemberRole(identityId, cfg)?.policy, access);
 }
 
-/** Classify explicit invitations once at session admission, not on a later send or retry. */
 export function hasInvitedSessionWriter(
   cfg: OpenClawConfig,
   { target, membership, memberAccess }: PreparedSessionMutationFacts,
@@ -186,7 +182,6 @@ export function hasInvitedSessionWriter(
   return false;
 }
 
-/** Synchronous profile-policy projection, not a login or transport admission. */
 export function projectSessionMemberPermissions(params: {
   cfg: OpenClawConfig;
   client: GatewayClient | null;
@@ -211,7 +206,6 @@ export function projectSessionMemberPermissions(params: {
       aliases: Set<string>;
     }
   >();
-  // Resolve aliases once for the roster; per-profile identity reads would each scan the catalog.
   for (const display of params.profiles) {
     const current = readResidentUserProfileRevision(display.id, pathname);
     if (!current || current.id === GATEWAY_OWNER_PROFILE_ID) {
@@ -259,7 +253,6 @@ export function projectSessionMemberPermissions(params: {
         creator: false,
         admin: false,
         member: { present: Boolean(member), access: member?.access },
-        // Draft visibility suspends access; its sharing editor still shows the saved bounded grant.
         visibility: visibility === "draft" ? "read-only" : visibility,
       });
       permissions.push({
@@ -273,7 +266,6 @@ export function projectSessionMemberPermissions(params: {
     if (visibility === "shared" || visibility === "draft") {
       continue;
     }
-    // With no named policy, the profile has no configured scope ceiling. A device can still be narrower.
     const scopes = policy?.scopes ?? ["operator.read", "operator.write"];
     const client: GatewayClient = {
       connect: { ...params.client.connect, scopes },

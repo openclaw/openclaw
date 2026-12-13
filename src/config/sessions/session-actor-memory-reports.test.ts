@@ -122,6 +122,9 @@ describe("memory transcript reports and edits", () => {
       ok: true,
       value: { content: "after second" },
     });
+    expect(
+      await readLatestSessionTranscriptReport({ ...reportScope, sessionId: undefined }, ["status"]),
+    ).toMatchObject({ ok: true, value: { content: "after second" } });
     const selected = await readMemory(storage, "session.report.prepare", {
       scope: reportScope,
       selection: { kind: "custom", customTypes: ["status"] },

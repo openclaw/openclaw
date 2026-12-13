@@ -1,21 +1,25 @@
 import path from "node:path";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
+import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { resolveSessionArtifactDirectory } from "./paths.js";
-import { planSessionStateDeleteIfUnreferenced } from "./session-accessor.sqlite-delete-snapshot.js";
+import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.js";
 import { readExactSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
 import {
   readReferencedSessionIds,
   readSessionGenerationIdsForKeys,
 } from "./session-accessor.sqlite-references.js";
-import type { SessionDetachmentCandidate } from "./session-cold-storage-selection.js";
+import {
+  sessionDetachmentHasAdmission,
+  type SessionDetachmentCandidate,
+} from "./session-cold-storage-selection.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
-import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
 
 export function prepareArchivedSessionDetachment(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   storePath: string,
   candidate: SessionDetachmentCandidate,
-  admissionIdentities: readonly string[],
+  admissionIdentities: readonly string[] = [],
+  checkReferences = true,
 ) {
   const sessionKey = candidate.session_key;
   const selected = readExactSessionEntryRow(database, sessionKey);
@@ -48,62 +52,56 @@ export function prepareArchivedSessionDetachment(
   const sessionIds = readSessionGenerationIdsForKeys(database, keys, {
     exactStoredKeys: true,
   }).toSorted();
-  const protectedIds = collectSessionAdmissionReferences({
-    database,
-    admissionIdentities: [...admissionIdentities],
-  });
-  const referencedIds = readReferencedSessionIds(database, keys, sessionIds);
   if (
     !sessionIds.includes(entry.sessionId) ||
-    sessionIds.some((id) => protectedIds.has(id) || referencedIds.has(id))
+    sessionIds.length !== candidate.sessionIds.length ||
+    sessionIds.some((id, index) => id !== candidate.sessionIds[index]) ||
+    sessionDetachmentHasAdmission(candidate, admissionIdentities)
+  ) {
+    return undefined;
+  }
+  if (
+    typeof readOpenClawAgentDatabaseIdentity(database).identity !== "string" ||
+    (checkReferences && readReferencedSessionIds(database, keys, sessionIds).size > 0)
   ) {
     return undefined;
   }
   const artifactDirectory = resolveSessionArtifactDirectory(storePath);
   const archiveDirectory = path.join(artifactDirectory, "cold");
-  const plans = [];
+  const snapshots = [];
   const windows = [];
   for (const sessionId of sessionIds) {
     const archive = readSessionColdTranscript(database.db, sessionId);
     if (archive?.storage !== "file" || archive.archived_at > candidate.cutoff) {
       return undefined;
     }
-    const plan = planSessionStateDeleteIfUnreferenced({
-      database,
-      sessionId,
-      archiveDirectory,
-      referencedSessionIds: referencedIds,
-      archiveTranscript: false,
-      reclaimCold: true,
-    });
+    const snapshot = readSessionStateDeleteSnapshot(database.db, sessionId, archive);
     if (
-      !plan ||
-      plan.snapshot.generation !== archive.generation ||
-      (plan.snapshot.lastSeq ?? 0) > archive.last_seq ||
-      plan.snapshot.trajectoryLastSeq !== null ||
-      plan.snapshot.acpParentStreamEventCount > 0
+      snapshot.generation !== archive.generation ||
+      (snapshot.lastSeq ?? 0) > archive.last_seq ||
+      snapshot.trajectoryLastSeq !== null ||
+      snapshot.acpParentStreamEventCount > 0
     ) {
       return undefined;
     }
     lastActivityAt = Math.max(
       lastActivityAt,
-      plan.snapshot.sessionUpdatedAt ?? 0,
-      plan.snapshot.transcriptUpdatedAt ?? 0,
+      snapshot.sessionUpdatedAt ?? 0,
+      snapshot.transcriptUpdatedAt ?? 0,
     );
     if (lastActivityAt > candidate.cutoff) {
       return undefined;
     }
-    plans.push({ ...plan, archive: null, archivedTranscript: null });
+    snapshots.push(snapshot);
     windows.push(archive);
   }
   return {
     entry,
+    row: selected.row,
     sessionKey,
     lastActivityAt,
     windows,
     archiveDirectory,
-    plans,
-    protectedIds,
-    keys,
+    snapshots,
   };
 }

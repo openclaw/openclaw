@@ -26,7 +26,6 @@ import {
 } from "./service-update-authority.js";
 import { readGatewayServiceState, resolveGatewayService } from "./service.js";
 
-/** Update repair shares the ordinary installer, retaining only facts needed for recovery. */
 export async function reconcileGatewayServiceDefinition(params: {
   env: GatewayServiceEnv;
   root: string | undefined;
@@ -39,7 +38,6 @@ export async function reconcileGatewayServiceDefinition(params: {
     let warningIndex = 0;
     const warn = (message: string) => {
       params.warn(message);
-      // Published updaters discard installer stdout; their existing ledger owns warnings too.
       const runId = process.env[UPDATE_RUN_ID_ENV];
       if (runId && !isUpdateOwnedGatewayServiceCommand()) {
         try {
@@ -88,7 +86,6 @@ export async function reconcileGatewayServiceDefinition(params: {
         let matchesInstallation = ownership.includes(true);
         const entrypoint = resolveServiceEntrypoint(command);
         if (!matchesInstallation && params.root && entrypoint) {
-          // pnpm can delete the generation named by an older service definition.
           const { isRetiredPnpmGenerationOfInstall } =
             await import("../infra/update-global-pnpm-retired.js");
           matchesInstallation = await isRetiredPnpmGenerationOfInstall({
@@ -135,7 +132,6 @@ export async function reconcileGatewayServiceDefinition(params: {
           audit.definitionDrift?.filter(
             (fact) =>
               fact.kind === "unknown-edit" &&
-              // Drop-ins are guarded inputs, never installer publication targets.
               !(
                 process.platform === "linux" &&
                 command.sourcePath &&
@@ -187,7 +183,6 @@ export async function reconcileGatewayServiceDefinition(params: {
             await params.install({ ...transaction.hooks, preservePolicy });
             assertCurrent();
             const receipt = await transaction.finish();
-            // Staging a Scheduled Task rewrites only its scripts; the task's own settings stay.
             const kept =
               taskPolicy !== undefined && receipt.task?.afterPolicySha256 === taskPolicy
                 ? keys.filter((key) =>

@@ -25,7 +25,6 @@ import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
 import { AUTH_TOKEN, createTestGatewayServer } from "./server-http.test-harness.js";
 
-// The command and session owners are real; only model/provider execution is replaced.
 vi.mock("../agents/agent-runtime-config.js", () => ({
   resolveAgentRuntimeConfig: async () => getRuntimeConfig(),
 }));

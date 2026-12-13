@@ -10,12 +10,10 @@ let nextServe = announcementOwner();
 
 function announcementOwner() {
   const owner = new AbortController();
-  // Every hello bound to this route state subscribes until it closes; a Gateway may have many peers.
   setMaxListeners(0, owner.signal);
   return owner;
 }
 
-/** Publish only a live managed route; its owner withdraws the origin on exit or shutdown. */
 export function prepareTailscalePublishedOrigin(snapshot: TailscalePublishedOrigin): () => void {
   const url = new URL(snapshot.origin);
   if (
@@ -30,7 +28,6 @@ export function prepareTailscalePublishedOrigin(snapshot: TailscalePublishedOrig
   }
   const owner = announcementOwner();
   const previous = publishedOrigin?.owner;
-  // Publish the replacement before retiring clients that may immediately reconnect.
   publishedOrigin = { origin: url.origin, mode: snapshot.mode, owner };
   previous?.abort();
   if (snapshot.mode === "serve") {
@@ -58,7 +55,6 @@ export function getTailscalePublishedOrigin():
     : undefined;
 }
 
-/** Aborts when the next Serve origin is published, retiring answers given while none was live. */
 export function getNextTailscaleServeSignal(): AbortSignal {
   return nextServe.signal;
 }

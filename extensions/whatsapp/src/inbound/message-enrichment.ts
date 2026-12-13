@@ -41,7 +41,6 @@ function logMediaMaterializationFailure(params: {
     ...(params.mediaKind ? [`kind=${params.mediaKind}`] : []),
     ...(typeof statusCode === "number" ? [`status=${statusCode}`] : []),
   ].join(" ");
-  // One subsystem event keeps the Gateway console and structured file log in sync.
   inboundMediaLogger.warn("WhatsApp inbound media materialization failed", {
     channel: "whatsapp",
     messageId: params.messageId ?? undefined,
@@ -96,8 +95,6 @@ export async function enrichWhatsAppInboundMessage(params: {
     savedContentType = inboundMedia.saved.contentType;
   };
   try {
-    // Entry zero is exactly the Baileys normalization that downloadInboundMedia performed here
-    // previously; later projection entries are extraction-only future-proof payloads.
     saveInboundMedia(
       await downloadInboundMedia(
         msg as proto.IWebMessageInfo,

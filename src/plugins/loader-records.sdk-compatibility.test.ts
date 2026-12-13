@@ -12,7 +12,6 @@ import { createOwnershipRecord } from "./registry-ownership.test-support.js";
 
 const tempDirs = createTempDirTracker();
 afterEach(() => tempDirs.cleanup());
-// Native Node avoids the host test process's SDK aliases.
 const importProbe =
   'try { await import(process.argv[1]); console.log("null"); } catch (error) { console.log(JSON.stringify({name:error.name,message:error.message,code:error.code})); }';
 

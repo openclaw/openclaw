@@ -40,6 +40,7 @@ import {
   buildCommandPaletteSessionItems,
   listCommandPaletteSessions,
   SESSION_SEARCH_SCOPE,
+  type PaletteSessionListSource,
 } from "./command-palette-session-search.ts";
 import type { OpenClawModalDialog } from "./modal-dialog.tsx";
 
@@ -152,6 +153,13 @@ export class CommandPaletteState {
 
   private sessionSearchTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   private sessionSearchId = 0;
+  private readonly sessionSearchInFlight = new Map<
+    PaletteSessionListSource,
+    {
+      client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
+      done: ReturnType<ApplicationContext["sessions"]["list"]>;
+    }
+  >();
   private catalogLoad?: CatalogLoad;
   private modelItems: readonly CommandPaletteItem[] = [];
   private modelSearchRead: { promise: Promise<unknown> } | undefined;
@@ -603,6 +611,27 @@ export class CommandPaletteState {
       this.open &&
       gateway.snapshot.client === client &&
       gateway.snapshot.phase === "connected";
+    const readSessionList = async (
+      source: PaletteSessionListSource,
+      options: Parameters<ApplicationContext["sessions"]["list"]>[0],
+    ) => {
+      const previous = this.sessionSearchInFlight.get(source);
+      if (previous?.client === client) {
+        await previous.done.catch(() => undefined);
+      }
+      if (!isCurrent()) {
+        return null;
+      }
+      const current = { client, done: sessions.list(options) };
+      this.sessionSearchInFlight.set(source, current);
+      try {
+        return await current.done;
+      } finally {
+        if (this.sessionSearchInFlight.get(source) === current) {
+          this.sessionSearchInFlight.delete(source);
+        }
+      }
+    };
     const transcriptSearch = searchVisibleSessionTranscripts({
       client,
       query: search,
@@ -612,7 +641,7 @@ export class CommandPaletteState {
       .then((result) => ({ error: false as const, result }))
       .catch(() => ({ error: true as const, result: null }));
     try {
-      const reads = listCommandPaletteSessions(sessions, search);
+      const reads = listCommandPaletteSessions(readSessionList, search);
       const result = await reads.live;
       if (!isCurrent() || !result) {
         return;

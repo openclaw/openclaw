@@ -443,7 +443,7 @@ suite.define(() => {
     },
   );
 
-  it("stops a recovered embedded run by its exact run ID", async () => {
+  it("stops the session after recovering an embedded run", async () => {
     const { page, gateway } = await openActiveTurn();
     const runId = "run-embedded-reload";
     await installRecoverySnapshot(
@@ -457,9 +457,9 @@ suite.define(() => {
     await page.reload();
     await stopButton(page).click();
 
-    const abortRequest = await gateway.waitForRequest("chat.abort");
-    expect(abortRequest.params).toMatchObject({ sessionKey: "agent:main:main", runId });
-    expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
+    const abortRequest = await gateway.waitForRequest("sessions.abort");
+    expect(abortRequest.params).toEqual({ key: "agent:main:main", userInitiated: true });
+    expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
   });
 
   it("preserves accepted steer order through a full reload", async () => {

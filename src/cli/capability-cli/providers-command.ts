@@ -13,7 +13,6 @@ export function runCapabilityCommand<T>(
     const signal = getAsyncWorkSignal();
     try {
       const result = await run();
-      // The root command signal owner records the exit status after cleanup.
       signal?.throwIfAborted();
       if (json) {
         writeRuntimeJson(defaultRuntime, result);
@@ -21,8 +20,6 @@ export function runCapabilityCommand<T>(
       }
       defaultRuntime.log((format ?? ((value) => JSON.stringify(value, null, 2)))(result));
     } catch (error) {
-      // An accepted interrupt owns the exit status: publish no failure for work the
-      // signal stopped.
       if (signal?.aborted) {
         return;
       }

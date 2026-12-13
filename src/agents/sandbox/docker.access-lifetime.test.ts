@@ -486,7 +486,6 @@ it("preserves management removal intent across failed setup and queued reuse", a
   expect(entry).toBeDefined();
   const queued = ensure();
   void queued.catch(() => {});
-  // Management publishes its removal fence before it waits for this owner queue.
   fixture.registry.set(container.name, { ...entry, runtimeState: "removing-pending" });
   const removing = removeSandboxContainerRuntime(DOCKER_SANDBOX_ENGINE, container.name);
   setup.release();

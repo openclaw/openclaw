@@ -1,6 +1,5 @@
 import type { FeishuToolsConfig } from "./types.js";
 
-// Permission tools default off because they perform sensitive operations.
 const DEFAULT_TOOLS_CONFIG: Required<FeishuToolsConfig> = {
   doc: true,
   chat: true,

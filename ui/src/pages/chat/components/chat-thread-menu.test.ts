@@ -22,6 +22,20 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+function openMessageMenu(props: Parameters<typeof handleTranscriptContextMenu>[1]) {
+  const bubble = document.body.appendChild(document.createElement("div"));
+  bubble.className = "chat-bubble";
+  Object.assign(bubble, { messageActions: { copyMarkdown: "Synthetic message" } });
+  bubble.addEventListener("contextmenu", (event) => handleTranscriptContextMenu(event, props));
+  bubble.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  const button = expectDefined(
+    document.querySelector<HTMLButtonElement>('.chat-reply-context-menu [role="menuitem"]'),
+    "message action",
+  );
+  expect(document.activeElement).toBe(button);
+  return button;
+}
+
 it("closes the message menu on Escape after a previous hover tooltip finishes loading", async () => {
   vi.useFakeTimers();
   const frames: FrameRequestCallback[] = [];
@@ -36,18 +50,7 @@ it("closes the message menu on Escape after a previous hover tooltip finishes lo
   vi.advanceTimersByTime(150);
   dispatchMousePointer(trigger, "pointerleave");
 
-  const bubble = document.body.appendChild(document.createElement("div"));
-  bubble.className = "chat-bubble";
-  Object.assign(bubble, { messageActions: { copyMarkdown: "Synthetic message" } });
-  bubble.addEventListener("contextmenu", (event) =>
-    handleTranscriptContextMenu(event, { paneId: "hover-escape-menu" }),
-  );
-  bubble.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-  const button = expectDefined(
-    document.querySelector<HTMLButtonElement>('.chat-reply-context-menu [role="menuitem"]'),
-    "message action",
-  );
-  expect(document.activeElement).toBe(button);
+  const button = openMessageMenu({ paneId: "hover-escape-menu" });
   // The old hover's renderer resolves after the menu has taken focus.
   await settleTooltip(tooltip);
   for (const callback of frames.splice(0)) {
@@ -62,18 +65,7 @@ it("closes the message menu on Escape after a previous hover tooltip finishes lo
 it("lets Escape close the message menu before the first animation frame", () => {
   vi.stubGlobal("requestAnimationFrame", () => 0);
   const onFocusComposer = vi.fn();
-  const bubble = document.body.appendChild(document.createElement("div"));
-  bubble.className = "chat-bubble";
-  Object.assign(bubble, { messageActions: { copyMarkdown: "Synthetic message" } });
-  bubble.addEventListener("contextmenu", (event) =>
-    handleTranscriptContextMenu(event, { paneId: "escape-menu", onFocusComposer }),
-  );
-  bubble.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-  const button = expectDefined(
-    document.querySelector<HTMLButtonElement>('.chat-reply-context-menu [role="menuitem"]'),
-    "message action",
-  );
-  expect(document.activeElement).toBe(button);
+  const button = openMessageMenu({ paneId: "escape-menu", onFocusComposer });
   const escape = new KeyboardEvent("keydown", {
     key: "Escape",
     bubbles: true,

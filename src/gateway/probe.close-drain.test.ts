@@ -1,5 +1,3 @@
-// Probe close-drain tests ensure probeGateway waits for the WebSocket socket to
-// close before resolving, preventing leaked handles in callers and test runs.
 import { type AddressInfo, Socket } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
@@ -16,8 +14,6 @@ import { probeGateway } from "./probe.js";
 const tempDirs = createSuiteTempRootTracker({ prefix: "openclaw-probe-close-drain-" });
 
 function activeClientSocketsToPort(port: number): Socket[] {
-  // Node has no public active-handle API; this regression must prove the probe
-  // promise does not resolve while the client-side socket handle is still live.
   const getActiveHandles = Reflect.get(process, "_getActiveHandles") as
     | (() => unknown[])
     | undefined;

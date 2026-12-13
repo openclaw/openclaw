@@ -29,14 +29,12 @@ function refreshErrorText(error: Error, field: "name" | "message" | "stack", fal
   }
 }
 
-/** Keep recovery identity without retaining the rejected error's generation or cause graph. */
 export function capturePreparedModelRuntimeRefreshError(value: unknown): Error {
   const error = toStringifiedError(value);
   const existing = refreshErrorSnapshots.get(error);
   if (existing) {
     return existing;
   }
-  // Never copy a plugin-defined prototype or capture another lazy stack of this build.
   const kind = [
     PreparedModelRuntimePublicationSupersededError,
     PreparedModelRuntimeOwnerNotPublishedError,
@@ -58,9 +56,7 @@ export function capturePreparedModelRuntimeRefreshError(value: unknown): Error {
     if (typeof code === "string" || typeof code === "number") {
       Object.assign(snapshot, { code });
     }
-  } catch {
-    // An opaque diagnostic property must not block publication settlement.
-  }
+  } catch {}
   refreshErrorSnapshots.set(error, snapshot);
   refreshErrorSnapshots.set(snapshot, snapshot);
   return snapshot;

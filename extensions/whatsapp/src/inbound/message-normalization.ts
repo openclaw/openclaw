@@ -32,8 +32,6 @@ export function createWhatsAppInboundMessageNormalizer(options: {
   const { socketSession, groupMetadata } = options;
   const denialLogs = createDedupeCache({ ttlMs: 60_000, maxSize: 32 });
   const logAccessDenial = (reasonCode: string) => {
-    // Key only by bounded policy reasons; repeated denials must not refresh the
-    // window indefinitely or retain sender identifiers and message content.
     if (denialLogs.peek(reasonCode)) {
       return;
     }
@@ -67,20 +65,15 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     }
 
     const group = isJidGroup(remoteJid) === true;
-    // Gateway-originated echoes must never become new inbound work, including
-    // self-chat replies that return on the same upsert stream.
     if (shouldSkipRecentOutboundEcho(msg)) {
       return null;
     }
-    // Receipts, presence, and protocol messages share the upsert stream. Gate
-    // access control on actual user content to avoid unsolicited pairing replies.
     let revision: { id: string; message: proto.IMessage | null } | undefined;
     if (!hasInboundUserContent(msg.message ?? undefined)) {
       const protocol = normalizeMessageContent(msg.message ?? undefined)?.protocolMessage;
       if (!protocol?.key?.id) {
         return null;
       }
-      // Baileys writes enum names to the durable queue but delivers numbers on the socket.
       const type = proto.Message.ProtocolMessage.fromObject({ type: protocol.type }).type;
       if (type === proto.Message.ProtocolMessage.Type.REVOKE) {
         revision = { id: protocol.key.id, message: null };
@@ -99,7 +92,6 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     const from = group ? remoteJid : await socketSession.resolveInboundJid(remoteJid);
     if (!from) {
       if (remoteJid.endsWith("@lid") || remoteJid.endsWith("@hosted.lid")) {
-        // Missing LID mappings must retry instead of completing the durable claim.
         throw new Error("WhatsApp inbound LID identity unavailable");
       }
       return null;
@@ -147,8 +139,6 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     const resolveChannelIngress = async (
       contextBinding?: import("openclaw/plugin-sdk/channel-ingress-runtime").ChannelIngressContextBinding,
     ) => {
-      // A queued message keeps its authenticated receive identity. Its final
-      // context-bound decision admits a new turn under the current policy.
       const admissionCfg = contextBinding ? (options.loadConfig?.() ?? options.cfg) : cfg;
       const admissionPolicy = contextBinding
         ? resolveWhatsAppInboundPolicy({

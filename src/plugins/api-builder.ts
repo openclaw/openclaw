@@ -115,8 +115,6 @@ export function createUnavailableRuntime(
 
 export function buildPluginApi(params: BuildPluginApiParams): OpenClawPluginApi {
   const handlers = params.handlers ?? {};
-  // Iterate the declared surface so inherited handlers and nullish defaults keep
-  // the same behavior without maintaining a second list of every API method.
   const registrations = Object.fromEntries(
     noopEntries.map(([key, fallback]) => [
       key,

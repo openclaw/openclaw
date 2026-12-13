@@ -148,17 +148,22 @@ it("renders video playback, footer actions and live labels", async () => {
   expect(modal.querySelector("openclaw-modal-dialog")?.label).toBe("Video preview: Renamed video");
 });
 
+async function renderPendingVideo(gallery: boolean) {
+  const original = createDeferred<Blob>();
+  fetchImage.mockResolvedValue({ ok: true, blob: () => original.promise });
+  const { modal } = await renderLightbox({
+    mediaKind: "video",
+    src: "https://example.com/demo.mp4",
+    originalSrc: "data:image/png;base64,cG5n",
+    gallery: gallery ? { index: 0, items: [async () => null, async () => null] } : undefined,
+  });
+  return { original, modal };
+}
+
 it.each([false, true])(
   "keeps video usable while its original link loads (gallery: %s)",
   async (gallery) => {
-    const original = createDeferred<Blob>();
-    fetchImage.mockResolvedValue({ ok: true, blob: () => original.promise });
-    const { modal } = await renderLightbox({
-      mediaKind: "video",
-      src: "https://example.com/demo.mp4",
-      originalSrc: "data:image/png;base64,cG5n",
-      gallery: gallery ? { index: 0, items: [async () => null, async () => null] } : undefined,
-    });
+    const { original, modal } = await renderPendingVideo(gallery);
     const video = modal.querySelector("video")!;
     const pendingLink = modal.querySelector<HTMLAnchorElement>(".open-original");
     if (gallery) {
@@ -192,14 +197,7 @@ it.each([false, true])(
 it.each(["failed", "replaced", "closed"] as const)(
   "retires original-link work without hiding video: %s",
   async (outcome) => {
-    const original = createDeferred<Blob>();
-    fetchImage.mockResolvedValue({ ok: true, blob: () => original.promise });
-    const { modal } = await renderLightbox({
-      mediaKind: "video",
-      src: "https://example.com/demo.mp4",
-      originalSrc: "data:image/png;base64,cG5n",
-      gallery: { index: 0, items: [async () => null, async () => null] },
-    });
+    const { original, modal } = await renderPendingVideo(true);
     expect(modal.querySelector(".open-original")?.getAttribute("aria-disabled")).toBe("true");
     const replacement = "https://example.com/replacement.mp4";
     if (outcome === "closed") {

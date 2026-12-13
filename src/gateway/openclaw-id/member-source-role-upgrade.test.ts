@@ -59,7 +59,6 @@ it("imports null-assigned saved member work and admits it under current policy",
     } satisfies OpenClawIdTunnelPrincipal;
     setOpenClawIdMemberAccountLookup((accountId) => accountId === principal.accountId);
     setOpenClawIdTunnelPrincipalLookup(() => principal);
-    // Shipped membership authority recorded a null profile assignment alongside this policy.
     const snapshot: OperatorRunRecoverySnapshot = {
       profileId: profile.id,
       assignedRole: null,

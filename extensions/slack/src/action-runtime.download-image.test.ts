@@ -37,7 +37,9 @@ describe("Slack downloaded image results", () => {
     });
     vi.spyOn(slackActionRuntime, "downloadSlackFile").mockResolvedValue({
       path: imagePath,
+      size: 1,
       contentType: "image/png",
+      fileName: "diagram.png",
       placeholder: "synthetic Slack image",
     });
 
@@ -58,7 +60,42 @@ describe("Slack downloaded image results", () => {
     expect(result.details).toMatchObject({
       fileId: "F123",
       path: imagePath,
+      fileName: "diagram.png",
       media: { outbound: false },
     });
   }, 20_000);
+
+  it("returns an image too large to inline as a file instead of loading it", async () => {
+    const largePath = path.join(directory, "large.png");
+    await writeFile(largePath, createSolidPngBuffer(16, 16, { r: 1, g: 2, b: 3 }));
+    vi.spyOn(slackActionRuntime, "resolveSlackConversationInfo").mockResolvedValue({
+      type: "channel",
+    });
+    vi.spyOn(slackActionRuntime, "downloadSlackFile").mockResolvedValue({
+      path: largePath,
+      size: 20 * 1024 * 1024 + 1,
+      contentType: "image/png",
+      fileName: "large.png",
+      placeholder: "synthetic large Slack image",
+    });
+
+    const result = await handleAction({
+      action: "download-file",
+      channel: "slack",
+      accountId: "default",
+      cfg: {
+        channels: { slack: { botToken: "test-token", channels: { C123: { enabled: true } } } },
+      },
+      params: { fileId: "F124", channelId: "C123" },
+    });
+    expect(result.content.some((block) => block.type === "image")).toBe(false);
+    expect(result.details).toMatchObject({
+      ok: true,
+      fileId: "F124",
+      path: largePath,
+      contentType: "image/png",
+      fileName: "large.png",
+      media: { mediaUrl: largePath, outbound: false },
+    });
+  });
 });
