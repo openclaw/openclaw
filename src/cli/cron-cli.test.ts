@@ -536,6 +536,13 @@ async function addDeclared(
   return { stdout: stdoutText(), stderr: defaultRuntime.error.mock.calls.flat().join("\n") };
 }
 
+function expectReadableWithoutValues(stderr: string, values: string[]) {
+  expect(redactSensitiveText(stderr)).toBe(stderr);
+  for (const value of values) {
+    expect(stderr).not.toContain(value);
+  }
+}
+
 it("warns when a keyed add leaves explicit options on the existing job unapplied", async () => {
   const result = { created: false, updated: true, job: declaredJob };
   const { stdout, stderr } = await addDeclared(
@@ -552,19 +559,11 @@ it("warns when a keyed add leaves explicit options on the existing job unapplied
     "next-heartbeat",
   );
   expect(JSON.parse(stdout)).toEqual(result);
-  expect(stderr).toContain("--declaration-key matched existing job job-1");
-  for (const kept of [
-    '--name (kept "first")',
-    '--description (kept "old text")',
-    '--session (kept "isolated")',
-    '--session-key (kept "agent:main:one")',
-    '--wake (kept "now")',
-  ]) {
-    expect(stderr).toContain(kept);
-  }
-  expect(stderr).toContain(
-    "openclaw automations edit job-1 --name second --description 'new text' --session session:other --session-key agent:main:two --wake next-heartbeat",
+  expect(stderr).toBe(
+    "--declaration-key matched existing job job-1 and kept its stored --name, --description, --session, --session-key, --wake. " +
+      "To apply them, run openclaw automations edit job-1 with those options and the values you passed to this add.",
   );
+  expectReadableWithoutValues(stderr, ["second", "new text", "session:other", "agent:main:two"]);
 });
 
 it.each([
@@ -576,7 +575,7 @@ it.each([
 });
 
 it.each([
-  { args: ["--session-key", "agent:main:one"], kept: '--session (kept "isolated")' },
+  { args: ["--session-key", "agent:main:one"], kept: "kept its stored --session." },
   { args: [], kept: undefined },
 ])("compares keyed --session current as the Gateway resolves it (%j)", async ({ args, kept }) => {
   const { stderr } = await addDeclared(
@@ -595,7 +594,7 @@ it.each([
 });
 
 it.each([
-  { job: declaredJob, warning: '--description (kept "old text")' },
+  { job: declaredJob, warning: "kept its stored --description." },
   { job: { ...declaredJob, description: undefined }, warning: undefined },
 ])(
   "compares an explicitly blank keyed --description with the stored one (%j)",
@@ -609,14 +608,14 @@ it.each([
     );
     if (warning) {
       expect(stderr).toContain(warning);
-      expect(stderr).toContain("openclaw automations edit job-1 --description=`");
+      expect(stderr).toContain("Use --description= to clear the description.");
     } else {
       expect(stderr).not.toContain("--declaration-key matched");
     }
   },
 );
 
-it("names the resolved session target in the edit command for keyless --session current", async () => {
+it("names the resolved session target for keyless --session current", async () => {
   const { stderr } = await addDeclared(
     { created: false, updated: true, job: { ...declaredJob, sessionTarget: "current" } },
     "--name",
@@ -624,23 +623,20 @@ it("names the resolved session target in the edit command for keyless --session 
     "--session",
     "current",
   );
-  expect(stderr).toContain('--session (kept "current")');
-  expect(stderr).toContain("openclaw automations edit job-1 --session isolated`");
+  expect(stderr).toContain("kept its stored --session.");
+  expect(stderr).toContain("Use --session isolated, the target this add resolved.");
 });
 
-it("quotes shell-expanded and dash-prefixed values and keeps the profile hint in the edit command", async () => {
+it("keeps the profile hint on the edit command", async () => {
   vi.stubEnv("OPENCLAW_PROFILE", "work");
   try {
     const { stderr } = await addDeclared(
       { created: false, updated: true, job: declaredJob },
       "--name",
-      "=release",
-      "--description",
-      "test --dev mode",
-      "--session-key=--dev",
+      "second",
     );
     expect(stderr).toContain(
-      "openclaw --profile work automations edit job-1 --name '=release' --description 'test --dev mode' --session-key=--dev`",
+      "run openclaw --profile work automations edit job-1 with those options",
     );
   } finally {
     vi.unstubAllEnvs();
@@ -650,8 +646,8 @@ it("quotes shell-expanded and dash-prefixed values and keeps the profile hint in
 it.each([
   {
     args: ["--port", "19100", "--token", "fixture-secret-token"],
-    command: "openclaw automations edit job-1 --name second --port 19100`",
-    repeat: ", adding the same options you passed to this add: --token.",
+    values: ["19100", "fixture-secret-token"],
+    repeat: "Also pass the same Gateway options you passed to this add: --port, --token.",
   },
   {
     args: [
@@ -660,23 +656,20 @@ it.each([
       "--password",
       "fixture-secret-password",
     ],
-    command: "openclaw automations edit job-1 --name second`",
-    repeat: ", adding the same options you passed to this add: --url, --password.",
+    values: ["gateway.invalid", "fixture-secret-token", "fixture-secret-password"],
+    repeat: "Also pass the same Gateway options you passed to this add: --url, --password.",
   },
 ])(
-  "keeps the edit command on the Gateway that handled the keyed add without echoing credentials (%j)",
-  async ({ args, command, repeat }) => {
+  "points the edit at the Gateway that handled the keyed add without echoing its options (%j)",
+  async ({ args, values, repeat }) => {
     const { stderr } = await addDeclared(
       { created: false, updated: true, job: declaredJob },
       "--name",
       "second",
       ...args,
     );
-    expect(stderr).toContain(command + repeat);
-    expect(redactSensitiveText(stderr)).toBe(stderr);
-    expect(stderr).not.toContain("fixture-secret-token");
-    expect(stderr).not.toContain("fixture-secret-password");
-    expect(stderr).not.toContain("gateway.invalid");
+    expect(stderr.endsWith(repeat)).toBe(true);
+    expectReadableWithoutValues(stderr, values);
   },
 );
 

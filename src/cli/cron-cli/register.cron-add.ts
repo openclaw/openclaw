@@ -9,7 +9,6 @@ import { resolveCronCurrentSessionTarget } from "../../cron/session-target.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
 import { sanitizeAgentId } from "../../routing/session-key.js";
 import { defaultRuntime } from "../../runtime.js";
-import { shellEscape } from "../../shared/shell-quote.js";
 import { formatCliCommand } from "../command-format.js";
 import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { addGatewayClientOptions, callGatewayFromCli } from "../gateway-rpc.js";
@@ -51,17 +50,6 @@ const DECLARATION_UNRECONCILED_FIELDS = {
   "--wake": "wakeMode",
 } as const;
 
-function formatEditArg(value: string): string {
-  return /^[\w@%+:,./-]+$/.test(value) ? value : shellEscape(value);
-}
-
-function formatEditOption(flag: string, value: string): string {
-  if (value === "") {
-    return `${flag}=`;
-  }
-  return `${flag}${value.startsWith("-") ? "=" : " "}${formatEditArg(value)}`;
-}
-
 function warnUnappliedDeclarationOptions(
   res: unknown,
   requested: ReadonlyArray<
@@ -77,31 +65,36 @@ function warnUnappliedDeclarationOptions(
     if (value === undefined) {
       return [];
     }
-    const stored = job[DECLARATION_UNRECONCILED_FIELDS[flag]];
-    return (stored ?? "") === value ? [] : [{ flag, value, stored }];
+    return (job[DECLARATION_UNRECONCILED_FIELDS[flag]] ?? "") === value ? [] : [{ flag, value }];
   });
   if (unapplied.length === 0) {
     return;
   }
   const jobId = typeof job.id === "string" ? job.id : "<jobId>";
-  const kept = unapplied.map(
-    ({ flag, stored }) => `${flag} (kept ${JSON.stringify(stored ?? null)})`,
-  );
-  const editArgs = unapplied.map(({ flag, value }) => formatEditOption(flag, value));
-  if (gateway.port !== undefined) {
-    editArgs.push(formatEditOption("--port", String(gateway.port)));
-  }
-  const repeatFlags = (["url", "token", "password"] as const)
+  const hints = unapplied.flatMap(({ flag, value }) => {
+    if (flag === "--description" && value === "") {
+      return ["Use --description= to clear the description."];
+    }
+    if (flag === "--session" && (value === "main" || value === "isolated" || value === "current")) {
+      return [`Use --session ${value}, the target this add resolved.`];
+    }
+    return [];
+  });
+  const gatewayFlags = (["url", "port", "token", "password"] as const)
     .filter((key) => gateway[key] !== undefined)
     .map((key) => `--${key}`);
-  const repeatHint =
-    repeatFlags.length > 0
-      ? `, adding the same options you passed to this add: ${repeatFlags.join(", ")}`
-      : "";
+  if (gatewayFlags.length > 0) {
+    hints.push(
+      `Also pass the same Gateway options you passed to this add: ${gatewayFlags.join(", ")}.`,
+    );
+  }
   defaultRuntime.error(
     theme.warn(
-      `--declaration-key matched existing job ${jobId}; these options were not applied: ${kept.join(", ")}. ` +
-        `To apply them, run \`${formatCliCommand("openclaw automations edit")} ${formatEditArg(jobId)} ${editArgs.join(" ")}\`${repeatHint}.`,
+      [
+        `--declaration-key matched existing job ${jobId} and kept its stored ${unapplied.map(({ flag }) => flag).join(", ")}.`,
+        `To apply them, run ${formatCliCommand("openclaw automations edit")} ${jobId} with those options and the values you passed to this add.`,
+        ...hints,
+      ].join(" "),
     ),
   );
 }
