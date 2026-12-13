@@ -53,7 +53,7 @@ async function runStateStoreGuard(commandPath: string[]): Promise<void> {
     return;
   }
   if (outcome.kind === "warn") {
-    defaultRuntime.error(outcome.message);
+    console.warn(outcome.message);
   } else if (outcome.kind === "refuse") {
     throwExpectedCliError(outcome.message);
   }

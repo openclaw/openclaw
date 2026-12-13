@@ -29,12 +29,15 @@ const program = new Command().name("openclaw");
 program.command("configure").action(mocks.action);
 registerPreActionHooks(program, "test");
 let originalArgv: string[];
+let warnSpy: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   originalArgv = [...process.argv];
   vi.clearAllMocks();
+  warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
   process.argv = ["node", "openclaw", "configure"];
 });
 afterEach(() => {
+  warnSpy.mockRestore();
   process.argv = originalArgv;
 });
 
@@ -69,6 +72,7 @@ describe("state-store preAction guard", () => {
       kind === "unavailable" ? [["state-store guard unavailable: inspection failed"]] : [],
     );
     expect(mocks.log.mock.calls).not.toContainEqual([message]);
-    expect(mocks.error.mock.calls).toEqual(kind === "warn" ? [[message]] : []);
+    expect(mocks.error.mock.calls).toEqual([]);
+    expect(warnSpy.mock.calls).toEqual(kind === "warn" ? [[message]] : []);
   });
 });
