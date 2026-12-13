@@ -6126,4 +6126,193 @@ describe("fold payment across the state and agent databases", () => {
       subagentRuns.delete(c.runId);
     }
   });
+
+  it("isolates per-member accounting failure in cold-restart refusal settlement so debt-free ordinary siblings are still discarded (R21)", async () => {
+    const custodyStore = await import("./custody/custody-store.js");
+    const { continuationFoldEventCohortId, continuationFoldRequesterCohortId } =
+      await import("./delegate-fold-payment.js");
+    const { createSubagentRegistrationRecord } =
+      await import("../../agents/subagents/registry/subagent-registry-run-launch-record.js");
+    const { subagentRuns } =
+      await import("../../agents/subagents/registry/subagent-registry-memory.js");
+    const { saveSubagentRegistryToSqlite, loadSubagentRegistryFromSqlite } =
+      await import("../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js");
+    const { prepareRestartCompletionCustody } =
+      await import("../../gateway/session-restart-resume-custody.js");
+    const r21StorePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+    const sharedReqKey = "agent:main:r21-shared-req";
+    const otherReqKey = "agent:main:r21-other-req";
+    const foldChildKey = "agent:main:subagent:r21-fold-child";
+    const siblingOrdinaryKey = "agent:main:subagent:r21-sibling-ordinary";
+    const otherOrdinaryKey = "agent:main:subagent:r21-other-ordinary";
+
+    const seedReq = async (key: string, id: string) => {
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: key, storePath: r21StorePath },
+        {
+          sessionId: id,
+          continuationChainId: `chain-${id}`,
+          lifecycleRevision: `rev-${id}-1`,
+          updatedAt: Date.now(),
+          continuationChainTokens: BASE_TOKENS,
+          continuationChainCount: 1,
+          continuationChainStartedAt: Date.now() - 10_000,
+        },
+      );
+      return { sessionKey: key, entry: { sessionId: id, lifecycleRevision: `rev-${id}-1` } };
+    };
+
+    const restartEntries = [
+      await seedReq(sharedReqKey, "sess-r21-shared-req"),
+      await seedReq(otherReqKey, "sess-r21-other-req"),
+    ];
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: foldChildKey, storePath: r21StorePath },
+      {
+        sessionId: "sess-r21-fold-child",
+        continuationChainId: "chain-r21-fold-child",
+        lifecycleRevision: "rev-r21-fold-child-1",
+        updatedAt: Date.now(),
+        continuationChainTokens: BASE_TOKENS,
+        continuationChainCount: 1,
+        continuationChainStartedAt: Date.now() - 10_000,
+      },
+    );
+
+    const makeRun = (opts: {
+      runId: string;
+      childKey: string;
+      reqKey: string;
+      task: string;
+      usageAbsentAtTerminal?: boolean;
+    }) => {
+      const rec = createSubagentRegistrationRecord(
+        {
+          runId: opts.runId,
+          childSessionKey: opts.childKey,
+          childAgentId: "main",
+          requesterSessionKey: opts.reqKey,
+          requesterDisplayKey: opts.reqKey,
+          task: opts.task,
+          cleanup: "keep",
+        },
+        {
+          now: Date.now() - 5_000,
+          generation: 1,
+          lifecycleGeneration: "gen-r21-1",
+          childAgentId: "main",
+          requesterAgentId: "main",
+        },
+      );
+      rec.requesterOperatorSource = undefined;
+      rec.childSessionIdentity = {
+        sessionId: `sess-${opts.runId}`,
+        continuationChainId: `chain-${opts.runId}`,
+        lifecycleRevision: `rev-${opts.runId}-1`,
+      };
+      if (opts.childKey === foldChildKey) {
+        rec.childSessionIdentity = {
+          sessionId: "sess-r21-fold-child",
+          continuationChainId: "chain-r21-fold-child",
+          lifecycleRevision: "rev-r21-fold-child-1",
+        };
+      }
+      rec.execution.status = "terminal";
+      rec.execution.endedAt = Date.now() - 1_000;
+      rec.completion = {
+        ...rec.completion,
+        required: rec.completion?.required ?? true,
+        resultText: "done",
+        capturedAt: Date.now() - 1_000,
+        ...(opts.usageAbsentAtTerminal ? { usageAbsentAtTerminal: true } : {}),
+      };
+      rec.delivery = { ...rec.delivery, status: "pending" };
+      rec.cleanupHandled = false;
+      return rec;
+    };
+
+    const foldRunId = "run-r21-failing-fold";
+    const siblingRunId = "run-r21-ordinary-sibling";
+    const otherRunId = "run-r21-ordinary-other";
+    const allRuns = [
+      makeRun({
+        runId: foldRunId,
+        childKey: foldChildKey,
+        reqKey: sharedReqKey,
+        task: "[continuation:chain-hop:2] failing fold with ordinary sibling",
+        usageAbsentAtTerminal: true,
+      }),
+      makeRun({
+        runId: siblingRunId,
+        childKey: siblingOrdinaryKey,
+        reqKey: sharedReqKey,
+        task: "ordinary debt-free sibling on same requester",
+      }),
+      makeRun({
+        runId: otherRunId,
+        childKey: otherOrdinaryKey,
+        reqKey: otherReqKey,
+        task: "ordinary debt-free run on separate requester",
+      }),
+    ];
+    const records = new Map(allRuns.map((r) => [r.runId, r]));
+    for (const r of allRuns) {
+      subagentRuns.set(r.runId, r);
+      subagentRuns.retireCompletionAuthority(r);
+    }
+    saveSubagentRegistryToSqlite(records);
+
+    const runColdRestart = () =>
+      prepareRestartCompletionCustody(
+        {
+          context: {} as Parameters<typeof prepareRestartCompletionCustody>[0]["context"],
+          signal: new AbortController().signal,
+          log: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+        } as Parameters<typeof prepareRestartCompletionCustody>[0],
+        {
+          target: { agentId: "main", physicalAgentId: "main", storePath: r21StorePath },
+          entries: restartEntries as Parameters<
+            typeof prepareRestartCompletionCustody
+          >[1]["entries"],
+        },
+      );
+
+    // 1. Hold write fails: BOTH debt-free ordinary runs (same-requester sibling AND separate requester)
+    //    must be discarded immediately; ONLY the failing fold stays pending.
+    const holdFailSpy = vi
+      .spyOn(custodyStore, "annotateContinuationFoldCohort")
+      .mockRejectedValue(new Error("r21-injected-hold-failure"));
+    try {
+      await runColdRestart();
+    } finally {
+      holdFailSpy.mockRestore();
+    }
+    const afterFault = loadSubagentRegistryFromSqlite();
+    expect(afterFault.get(siblingRunId)?.delivery?.status).toBe("discarded");
+    expect(afterFault.get(otherRunId)?.delivery?.status).toBe("discarded");
+    expect(afterFault.get(foldRunId)?.delivery?.status).toBe("pending");
+
+    // 2. Fault clears: next cold restart settles the failing fold alone and commits only its 2/2 holds.
+    await runColdRestart();
+    const afterClear = loadSubagentRegistryFromSqlite();
+    expect(afterClear.get(foldRunId)?.delivery?.status).toBe("discarded");
+    const held = await listContinuationFoldCohorts({ states: ["held"] });
+    const byId = new Map(held.map((row) => [row.cohortId, row]));
+    expect(byId.get(continuationFoldEventCohortId(foldChildKey, foldRunId))).toMatchObject({
+      state: "held",
+      amountUnknown: true,
+    });
+    expect(byId.get(continuationFoldRequesterCohortId(foldChildKey, foldRunId))).toMatchObject({
+      state: "held",
+      amountUnknown: true,
+    });
+    expect(byId.has(continuationFoldEventCohortId(siblingOrdinaryKey, siblingRunId))).toBe(false);
+    expect(byId.has(continuationFoldEventCohortId(otherOrdinaryKey, otherRunId))).toBe(false);
+    expect(entry(foldChildKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(sharedReqKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+    for (const r of allRuns) {
+      subagentRuns.delete(r.runId);
+    }
+  });
 });

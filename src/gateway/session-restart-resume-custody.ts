@@ -319,6 +319,7 @@ async function recoverRequesterCompletionCustody(params: {
         refused: group.rows,
         notice: group.notice,
         assertCurrent,
+        log,
       });
     } catch (error) {
       // Recovered siblings keep their custody; the refused rows stay pending for the next restart.
@@ -357,38 +358,51 @@ async function settleRefusedRestartCompletions(params: {
   refused: readonly SubagentRunRecord[];
   notice: string;
   assertCurrent: () => void;
+  log: RestartResumeParams["log"];
 }): Promise<number> {
-  const { chat, refused, notice, assertCurrent } = params;
-  // Decouple continuation fold accounting from delivery refusal: a refused delivery
-  // may be discarded, but its pending fold debt must reach durable custody first.
+  const { chat, refused, notice, assertCurrent, log } = params;
+  // Decouple continuation fold accounting from delivery refusal per member:
+  // one failing fold stays pending alone without blocking debt-free siblings.
   const cfg = loadConfig();
+  const settleable: SubagentRunRecord[] = [];
   for (const child of refused) {
     assertCurrent();
-    const recordedUsage = child.completion?.usage ?? child.collectorCompletion?.usage;
-    await prepareSubagentContinuationAccounting({
-      enabled: true,
-      childSessionKey: child.childSessionKey,
-      childRunId: child.runId,
-      ...(child.childSessionIdentity ? { childSessionIdentity: child.childSessionIdentity } : {}),
-      ...(child.completion?.usageAbsentAtTerminal
-        ? { childUsageAbsentAtTerminal: true }
-        : recordedUsage
-          ? { childUsageTokens: recordedUsage.inputTokens + recordedUsage.outputTokens }
-          : {}),
-      requesterSessionKey: child.requesterSessionKey,
-      task: child.task,
-      queueCutoff: {},
-      cfg,
-      loadEntry: (key) =>
-        loadSessionEntryByKey(
-          key,
-          key === child.childSessionKey ? child.childAgentId : child.requesterAgentId,
-        ),
-      invalidateSessionEntry: () => {},
-    });
+    try {
+      const recordedUsage = child.completion?.usage ?? child.collectorCompletion?.usage;
+      await prepareSubagentContinuationAccounting({
+        enabled: true,
+        childSessionKey: child.childSessionKey,
+        childRunId: child.runId,
+        ...(child.childSessionIdentity ? { childSessionIdentity: child.childSessionIdentity } : {}),
+        ...(child.completion?.usageAbsentAtTerminal
+          ? { childUsageAbsentAtTerminal: true }
+          : recordedUsage
+            ? { childUsageTokens: recordedUsage.inputTokens + recordedUsage.outputTokens }
+            : {}),
+        requesterSessionKey: child.requesterSessionKey,
+        task: child.task,
+        queueCutoff: {},
+        cfg,
+        loadEntry: (key) =>
+          loadSessionEntryByKey(
+            key,
+            key === child.childSessionKey ? child.childAgentId : child.requesterAgentId,
+          ),
+        invalidateSessionEntry: () => {},
+      });
+      settleable.push(child);
+    } catch (error) {
+      assertCurrent();
+      log.warn(
+        `Restart completion continuation accounting failed for ${child.runId} in ${chat.sessionKey}; keeping run pending: ${String(error)}`,
+      );
+    }
+  }
+  if (!settleable.length) {
+    return 0;
   }
   const now = Date.now();
-  const recent = refused.filter(
+  const recent = settleable.filter(
     (child) => now - latestRecordedTime(child) <= REFUSED_NOTICE_MAX_AGE_MS,
   );
   if (recent.length) {
@@ -425,10 +439,10 @@ async function settleRefusedRestartCompletions(params: {
     }
   }
   await mutateSubagentRuns(
-    refused.map((child) => child.runId),
+    settleable.map((child) => child.runId),
     (rows) => {
       const postimages = new Map<string, SubagentRunRecord>();
-      for (const child of refused) {
+      for (const child of settleable) {
         const current = rows.get(child.runId);
         if (!current || !isSameSubagentRunOwner(current, child)) {
           continue;
@@ -452,5 +466,5 @@ async function settleRefusedRestartCompletions(params: {
     },
     { assertCurrent },
   );
-  return refused.length - recent.length;
+  return settleable.length - recent.length;
 }
