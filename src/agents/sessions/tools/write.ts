@@ -181,7 +181,7 @@ export function createWriteTool(
             contentBytes < beforeStat.size / 2
           ) {
             throw new Error(
-              `Refusing sharp shrink of ${path} (${beforeStat.size} -> ${contentBytes} bytes). Pass allowShrink: "intentional" if this is deliberate.`,
+              `Refusing sharp shrink of ${path} (${beforeStat.size} -> ${contentBytes} bytes). If you read a partial file, follow continuation and assemble all pages first. Pass allowShrink: "intentional" only for a deliberate replacement.`,
             );
           }
           let details: WriteToolDetails;

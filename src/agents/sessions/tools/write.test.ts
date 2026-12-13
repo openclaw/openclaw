@@ -201,6 +201,13 @@ describe("write tool", () => {
     await expect(fs.readFile(filePath, "utf-8")).resolves.toBe(content);
   });
 
+  it.each([0, 25_599])("preserves a 50 KiB file on a refused %i-byte replacement", async (size) => {
+    const original = "x".repeat(50 * 1024);
+    const filePath = await createTempPath("sized.txt", original);
+    await expect(write(filePath, "y".repeat(size))).rejects.toThrow(`51200 -> ${size} bytes`);
+    await expect(fs.readFile(filePath, "utf8")).resolves.toBe(original);
+  });
+
   it.each<[string, number, string]>([
     ["a sharp shrink of a file smaller than 50 KiB", 50 * 1024 - 1, "small\n"],
     ["an overwrite to exactly half the size in UTF-8 bytes", 50 * 1024, "é".repeat(12_800)],
