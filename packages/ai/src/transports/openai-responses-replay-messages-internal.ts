@@ -37,11 +37,7 @@ import {
   type ReplayableResponseReasoningItem,
 } from "./openai-responses-contracts.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
-import {
-  type CompactedDeadlineEvidence,
-  createResponsesInputReplay,
-  recordCompactedDeadlineEvidence,
-} from "./openai-responses-input-replay.js";
+import { createResponsesInputReplay } from "./openai-responses-input-replay.js";
 import {
   readOpenAIResponsesItemRecoveryAnchor,
   resolveOpenAIResponsesItemRecovery,
@@ -225,7 +221,7 @@ export type ConvertResponsesMessagesOptions = {
   sessionId?: string;
   replayMode?: OpenAIResponsesReplayMode;
   mutableInput?: boolean;
-  missingCompactedDeadline?: CompactedDeadlineEvidence;
+  completedReplies?: Map<ResponseInputItem, string>;
   onItemRecovery?: () => void;
 };
 
@@ -364,9 +360,7 @@ function convertResponsesMessagesWithStyle(
   const replayCallId = (id: string) =>
     recoveryAnchor ? `call_${shortHash(`${recoveryAnchor}:${id}`)}` : id;
   const appendAssistant = createResponsesInputReplay(replayContext);
-  const completed = options?.missingCompactedDeadline
-    ? new Set<ResponseInput[number]>()
-    : undefined;
+  const completed = options?.completedReplies;
   const convertMessage = (
     msg: Context["messages"][number],
     messageIndex: number,
@@ -638,9 +632,16 @@ function convertResponsesMessagesWithStyle(
     }
     if (msg.role === "assistant") {
       if (completed && msg.stopReason === "stop") {
+        const source = JSON.stringify([
+          msg.provider,
+          msg.api,
+          msg.model,
+          msg.turnId,
+          msg.responseId,
+        ]);
         for (const item of output) {
           if ("role" in item && item.role === "assistant") {
-            completed.add(item);
+            completed.set(item, source);
           }
         }
       }
@@ -651,9 +652,6 @@ function convertResponsesMessagesWithStyle(
     if (output.length > 0 || !providerStyle) {
       msgIndex += 1;
     }
-  }
-  if (completed && options?.missingCompactedDeadline) {
-    recordCompactedDeadlineEvidence(options.missingCompactedDeadline, messages, completed);
   }
   return messages;
 }

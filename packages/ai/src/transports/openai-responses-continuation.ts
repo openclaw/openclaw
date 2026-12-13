@@ -777,17 +777,18 @@ export class PersistentResponsesTurn {
       model,
       sessionId,
       readHistory,
-      (evidence) => {
-        const prepared = prepareCompactedInput(model, context, {
-          ...options,
-          sessionId,
-          missingCompactedDeadline: evidence,
-        });
-        if (!this.#discardsTiming(prepared.input, evidence)) {
+      (timingIds) => {
+        const prepared = prepareCompactedInput(
+          model,
+          context,
+          { ...options, sessionId },
+          timingIds,
+        );
+        if (!this.#discardsTiming(prepared.input, prepared.evidence)) {
           return false;
         }
         takeCompactedInput = prepared.take;
-        missingDeadline = evidence;
+        missingDeadline = prepared.evidence;
         return true;
       },
     );

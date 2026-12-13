@@ -103,11 +103,15 @@ function deadlineOf(items: unknown[]) {
   );
 }
 
-type DialogueIdentity = { key: string; shape: string; completed?: boolean };
+type DialogueIdentity = {
+  readonly key: string;
+  readonly shape: string;
+  readonly completed?: string;
+};
 
 export type CompactedDeadlineEvidence = {
-  timingIds: Set<string>;
-  dialogue: DialogueIdentity[];
+  readonly timingIds: ReadonlySet<string>;
+  readonly dialogue: readonly DialogueIdentity[];
 };
 
 export function restoreCompactedResponsesDeadline(
@@ -115,7 +119,7 @@ export function restoreCompactedResponsesDeadline(
   model: Model,
   sessionId: string,
   readHistory: (responseId: string) => readonly AssistantHistoryMessage[] | undefined,
-  discardsTiming?: (evidence: CompactedDeadlineEvidence) => boolean,
+  discardsTiming?: (timingIds: ReadonlySet<string>) => boolean,
 ): Context {
   const first = context.messages.find((message) => message.role === "assistant");
   if (!first?.responseId) {
@@ -172,14 +176,13 @@ export function restoreCompactedResponsesDeadline(
     return { ...context, messages };
   }
   if (
-    discardsTiming?.({
-      timingIds: new Set(
+    discardsTiming?.(
+      new Set(
         items.flatMap((entry) =>
           isRecord(entry) && isTimingItem(entry.item) ? [entry.item.id] : [],
         ),
       ),
-      dialogue: [],
-    })
+    )
   ) {
     return context;
   }
@@ -313,13 +316,13 @@ export function preserveCompactedWireTransition(request: unknown): (payload: unk
   };
 }
 
-function historicalDialogue(input: readonly unknown[], completed?: ReadonlySet<unknown>) {
+function historicalDialogue(input: readonly unknown[], completed?: ReadonlyMap<unknown, string>) {
   const lastUser = input.findLastIndex((item) => isRecord(item) && item.role === "user");
   const dialogue: Array<DialogueIdentity & { index: number }> = [];
   for (let index = 0; index <= lastUser; index++) {
     const item = input[index];
     if (isRecord(item) && (item.role === "user" || item.role === "assistant")) {
-      dialogue.push({ ...messageIdentity(item), index, completed: completed?.has(item) });
+      dialogue.push({ ...messageIdentity(item), index, completed: completed?.get(item) });
     }
   }
   return dialogue;
@@ -341,12 +344,12 @@ export function matchCompletedReplies(
   return matches;
 }
 
-export function recordCompactedDeadlineEvidence(
-  evidence: CompactedDeadlineEvidence,
+export function captureCompactedDeadlineEvidence(
   input: ResponseInput,
-  completed: ReadonlySet<ResponseInput[number]>,
-) {
-  evidence.dialogue = historicalDialogue(input, completed);
+  completed: ReadonlyMap<ResponseInput[number], string>,
+  retainedIds?: ReadonlySet<string>,
+): CompactedDeadlineEvidence {
+  const timingIds = new Set(retainedIds);
   for (const item of input) {
     const timing: unknown = item;
     if (!isTimingItem(timing)) {
@@ -355,7 +358,23 @@ export function recordCompactedDeadlineEvidence(
     if (timing.type === "reasoning_deadline") {
       break;
     }
-    evidence.timingIds.add(timing.id);
+    timingIds.add(timing.id);
+  }
+  return { timingIds, dialogue: historicalDialogue(input, completed) };
+}
+
+export function assertCompactedDeadlineRebuild(
+  admitted: CompactedDeadlineEvidence,
+  rebuilt: CompactedDeadlineEvidence,
+) {
+  if (
+    !preservesDialogue(admitted.dialogue, rebuilt.dialogue) ||
+    admitted.dialogue.some((item, i) => item.completed !== rebuilt.dialogue[i]?.completed) ||
+    Array.from(rebuilt.timingIds).some((id) => !admitted.timingIds.has(id))
+  ) {
+    throw new Error(
+      "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+    );
   }
 }
 

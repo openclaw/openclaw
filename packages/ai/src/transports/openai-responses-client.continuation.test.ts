@@ -380,6 +380,10 @@ describe("native OpenAI Responses SSE continuation", () => {
     "fixed reply with second reminder moved",
     "fixed reply replaced in place",
     "fixed reply removed by adapter",
+    "fixed reply rebuilt unchanged",
+    "fixed reply edited by adapter",
+    "fixed reply with different response identity",
+    "fixed reply with changed timing identity",
     "fixed reply truncated by adapter",
     "fixed reply reordered after user",
     "other turn",
@@ -607,7 +611,9 @@ describe("native OpenAI Responses SSE continuation", () => {
           {
             type: "text",
             text: "Fixed-effort reply.",
-            ...(redactsAmbiguous ? { textSignature: "msg_fixed" } : {}),
+            ...(redactsAmbiguous || scenario === "fixed reply with different response identity"
+              ? { textSignature: "msg_fixed" }
+              : {}),
           },
         ],
       });
@@ -676,11 +682,46 @@ describe("native OpenAI Responses SSE continuation", () => {
           (message) => message.role !== "assistant" || message.responseId !== "fixed",
         );
       }
-      if (scenario === "fixed reply truncated by adapter") {
-        for (const message of context.messages) {
-          if (message.role === "assistant" && message.responseId === "fixed") {
-            message.stopReason = "length";
-          }
+      if (scenario === "fixed reply with changed timing identity") {
+        context.messages = context.messages.map((item) =>
+          item.role === "assistant" && item.responseId === "two"
+            ? {
+                ...last,
+                openclawResponsesInputReplay: {
+                  ...last.openclawResponsesInputReplay,
+                  timing: {
+                    ...last.openclawResponsesInputReplay.timing,
+                    items: [
+                      {
+                        index: 0,
+                        item: {
+                          type: "current_time_reminder",
+                          id: "ctr_rebuilt",
+                          current_time: "2026-12-07T14:01:00Z",
+                        },
+                      },
+                    ],
+                  },
+                },
+              }
+            : item,
+        );
+      }
+      const fixed = context.messages.findLast(
+        (item) => item.role === "assistant" && item.responseId === "fixed",
+      );
+      if (fixed?.role === "assistant") {
+        if (scenario === "fixed reply truncated by adapter") {
+          fixed.stopReason = "length";
+        }
+        if (scenario === "fixed reply rebuilt unchanged") {
+          fixed.timestamp++;
+        }
+        if (scenario === "fixed reply edited by adapter") {
+          fixed.content = [{ type: "text", text: "Edited answer." }];
+        }
+        if (scenario === "fixed reply with different response identity") {
+          fixed.responseId = "another-response";
         }
       }
       return native(targetModel, context, options);
@@ -914,6 +955,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       "already retained",
       "yield and failed wakes",
       "fixed reply before return",
+      "fixed reply rebuilt unchanged",
       "fixed reply with final policy redacting user",
       "fixed reply with final policy redacting assistant",
       "fixed reply with final policy redacting image",
@@ -938,6 +980,9 @@ describe("native OpenAI Responses SSE continuation", () => {
         scenario === "fixed reply with second reminder moved" ||
         scenario === "fixed reply removed from request" ||
         scenario === "fixed reply removed by adapter" ||
+        scenario === "fixed reply edited by adapter" ||
+        scenario === "fixed reply with different response identity" ||
+        scenario === "fixed reply with changed timing identity" ||
         scenario === "fixed reply truncated by adapter"
       ) {
         const rejected = await send();
@@ -958,7 +1003,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     if (!Array.isArray(input)) {
       throw new Error("Expected full history");
     }
-    expect(convert).toHaveBeenCalledTimes(1);
+    expect(convert).toHaveBeenCalledTimes(scenario === "fixed reply rebuilt unchanged" ? 2 : 1);
     if (scenario === "fixed reply with earlier assistant text redacted") {
       expect(input.at(-4)).toMatchObject({
         role: "assistant",

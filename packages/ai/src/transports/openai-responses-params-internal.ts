@@ -30,6 +30,10 @@ import {
   type OpenAIResponsesOptions,
   type OpenAIResponsesRequestParams,
 } from "./openai-responses-contracts.js";
+import {
+  assertCompactedDeadlineRebuild,
+  captureCompactedDeadlineEvidence,
+} from "./openai-responses-input-replay.js";
 import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
 import { projectedJsonEqual } from "./openai-responses-json-projection.js";
 import {
@@ -137,7 +141,6 @@ function responsesInputOptions(
     replayResponsesItemIds,
     authProfileId: options?.authProfileId,
     mutableInput: hasMutableModelPayloadHook(options?.onPayload),
-    missingCompactedDeadline: options?.missingCompactedDeadline,
     sessionId: options?.sessionId,
   };
 }
@@ -153,6 +156,7 @@ export function prepareCompactedInput(
   model: Model,
   context: Context,
   options: OpenAIResponsesOptions,
+  timingIds: ReadonlySet<string>,
 ) {
   const conversion = responsesInputOptions(model, options);
   const host = getAiTransportHost();
@@ -164,8 +168,10 @@ export function prepareCompactedInput(
   const prompt = context.systemPrompt;
   const prepared = context.preparedSystemPrompt;
   let recovered = false;
+  const completedReplies = new Map<ResponseInputItem, string>();
   const input = convertResponsesMessages(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
     ...conversion,
+    completedReplies,
     onItemRecovery: () => {
       recovered = true;
     },
@@ -193,7 +199,11 @@ export function prepareCompactedInput(
     }
     return input;
   };
-  return { input, take };
+  return {
+    input,
+    take,
+    evidence: captureCompactedDeadlineEvidence(input, completedReplies, timingIds),
+  };
 }
 
 export function buildOpenAIResponsesParams(
@@ -208,15 +218,25 @@ export function buildOpenAIResponsesParams(
     storeMode: "transport-default",
   });
   const conversion = responsesInputOptions(model, options, payloadPolicy);
+  const prepared = replayMode
+    ? undefined
+    : options?.takeCompactedInput?.(model, context, conversion, onItemRecovery);
+  const admitted = options?.missingCompactedDeadline;
+  const completedReplies = !prepared && admitted ? new Map<ResponseInputItem, string>() : undefined;
   const messages =
-    (replayMode
-      ? undefined
-      : options?.takeCompactedInput?.(model, context, conversion, onItemRecovery)) ??
+    prepared ??
     convertResponsesMessages(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
       ...conversion,
       replayMode,
       onItemRecovery,
+      completedReplies,
     });
+  if (admitted && completedReplies) {
+    assertCompactedDeadlineRebuild(
+      admitted,
+      captureCompactedDeadlineEvidence(messages, completedReplies),
+    );
+  }
   if (messages.length === 0 && context.systemPrompt) {
     const text = buildOpenAIResponsesInstructionsText(context);
     if (!text) {
