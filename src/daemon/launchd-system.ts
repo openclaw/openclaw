@@ -229,8 +229,7 @@ export async function inspectSystemLaunchDaemonOwnership(
       if (contents === null) {
         continue;
       }
-      options.checkDeadline?.();
-      const plist = await decodeLaunchdPlistMetadata(contents);
+      const plist = await decodeLaunchdPlistMetadata(contents, undefined, options.checkDeadline);
       if (plist?.Label === label) {
         return { status: "installed", serviceTarget, plistPath };
       }

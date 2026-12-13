@@ -235,6 +235,7 @@ async function readGatewayServiceStateWithBinding(
     const scheduledTask = service.readCommand === readScheduledTaskCommand;
     const readOptions = {
       timeoutMs: remainingTimeoutMs("effective service command"),
+      ...(args.checkDeadline ? { checkDeadline: args.checkDeadline } : {}),
       onEffectiveExecutable: (executable: string) => {
         effectiveExecutable = executable;
       },
