@@ -378,6 +378,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     "fixed reply duplicated by hook",
     "fixed reply with copied payload",
     "fixed reply with second reminder moved",
+    "fixed reply with unrelated reminder",
     "fixed reply replaced in place",
     "fixed reply removed by adapter",
     "fixed reply rebuilt unchanged",
@@ -865,6 +866,24 @@ describe("native OpenAI Responses SSE continuation", () => {
             return JSON.parse(serialized);
           };
         }
+        if (scenario === "fixed reply with unrelated reminder") {
+          return (payload: unknown) => {
+            if (!isRecord(payload) || !Array.isArray(payload.input)) {
+              throw new Error("Expected Responses input");
+            }
+            return {
+              ...payload,
+              input: [
+                ...payload.input,
+                {
+                  type: "current_time_reminder",
+                  id: "ctr_unrelated",
+                  current_time: deadline.deadline,
+                },
+              ],
+            };
+          };
+        }
         if (
           scenario === "fixed reply with second reminder moved" ||
           scenario === "fixed reply duplicated by hook" ||
@@ -978,6 +997,7 @@ describe("native OpenAI Responses SSE continuation", () => {
         scenario === "fixed reply replaced in place" ||
         scenario === "fixed reply duplicated by hook" ||
         scenario === "fixed reply with second reminder moved" ||
+        scenario === "fixed reply with unrelated reminder" ||
         scenario === "fixed reply removed from request" ||
         scenario === "fixed reply removed by adapter" ||
         scenario === "fixed reply edited by adapter" ||

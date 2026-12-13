@@ -202,6 +202,10 @@ function createResponsesTransportExecutor(config: {
           !responsesOptions?.openclawCodeModeToolSurface;
         const prepareRequest = async (request: ReturnType<typeof config.buildRequest>) => {
           let params = request;
+          const validatePayload =
+            persistent && responsesOptions?.missingCompactedDeadline && options?.onPayload
+              ? preserveCompactedWireTransition(params)
+              : undefined;
           const nextParams = await awaitProviderLifecycleCallback(
             options?.onPayload ? () => options.onPayload?.(params, model) : undefined,
             options?.signal,
@@ -209,6 +213,7 @@ function createResponsesTransportExecutor(config: {
           if (nextParams !== undefined) {
             params = nextParams as typeof params;
           }
+          validatePayload?.(params);
           params = sanitizeOpenAICodexResponsesParams(
             model,
             params as Record<string, unknown>,
