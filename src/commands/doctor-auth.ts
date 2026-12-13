@@ -25,7 +25,7 @@ import {
 import { shouldUseMainOwnerForLocalOAuthCredential } from "../agents/auth-profiles/ownership.js";
 import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import { resolveSharedAuthStorePath } from "../agents/auth-profiles/path-resolve.js";
-import { resolveAuthStorePathForDisplay } from "../agents/auth-profiles/paths.js";
+import { resolveAuthStorePathForDisplayAsync } from "../agents/auth-profiles/paths.js";
 import { withAuthProfileReaderCleanup } from "../agents/auth-profiles/reader-cleanup.js";
 import { prepareAgentAuthProfileRowsRead } from "../agents/auth-profiles/sqlite-read.js";
 import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
@@ -54,7 +54,6 @@ const DOCTOR_REAUTH_PROVIDER_ALIASES: Readonly<Record<string, string>> = {
   [LEGACY_CODEX_PROVIDER_ID]: OPENAI_PROVIDER_ID,
 };
 
-/** Whether the retired ambient-token notice is still unclaimed for this state directory. */
 async function isCopilotAmbientTokenNoticePending(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -84,7 +83,6 @@ async function isCopilotAmbientTokenNoticePending(
   return true;
 }
 
-/** Explain the retired ambient-token activation once per state directory. */
 export async function collectCopilotAmbientTokenFindings(
   cfg: OpenClawConfig,
   env = process.env,
@@ -117,7 +115,6 @@ export async function collectCopilotAmbientTokenFindings(
   return [];
 }
 
-/** Surface the one-time relocation while the legacy shared owner is still active. */
 export async function collectSharedAuthStoreFindings(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<readonly HealthFinding[]> {
@@ -341,7 +338,6 @@ async function collectAuthProfileCooldowns(store: AuthProfileStore) {
           hint: buildAuthProfileUnusableHint({
             kind,
             reason,
-            // Local cooldowns can refer to shared credentials, whose expiry is checked separately.
             provider:
               provider ??
               (await findPersistedAuthProfileCredentialAsync({ profileId }))?.provider ??
@@ -370,8 +366,6 @@ async function loadAuthProfileHealth(params: {
   allowKeychainPrompt: boolean;
   readOnly?: boolean;
 }) {
-  // Same-store inheritance keeps local cooldowns and CLI overlays. Credential health follows
-  // canonical OAuth ownership, so stale local copies cannot refresh shared credentials twice.
   const store = await loadAuthProfileStoreForRuntimeAsync(params.target.agentDir, {
     inheritedAuthDir: params.target.agentDir,
     allowKeychainPrompt: params.allowKeychainPrompt,
@@ -415,7 +409,7 @@ async function collectAuthProfileTargetFindings(params: {
 }): Promise<HealthFinding[]> {
   const findings: HealthFinding[] = [];
   const owner = params.labelStores ? `${params.target.label} auth profile` : "Auth profile";
-  const path = resolveAuthStorePathForDisplay(params.target.agentDir);
+  const path = await resolveAuthStorePathForDisplayAsync(params.target.agentDir);
   const orderedProfiles = new Map(
     Object.entries(params.store.order ?? {}).flatMap(([provider, profileIds]) =>
       profileIds.map((profileId) => [profileId, provider] as const),
@@ -482,7 +476,6 @@ async function collectAuthProfileTargetFindings(params: {
   return findings;
 }
 
-/** Collects read-only structured findings for auth profile health. */
 export async function collectAuthProfileHealthFindings(params: {
   cfg: OpenClawConfig;
   allowKeychainPrompt?: boolean;
@@ -508,7 +501,6 @@ export async function collectAuthProfileHealthFindings(params: {
   return [...findings, ...(await collectLegacyCodexProviderOverrideFindings(params.cfg))];
 }
 
-/** OAuth profiles {@link inspectAuthProfileHealth} offers to refresh. */
 function listAuthProfileRefreshTargets(
   summary: Awaited<ReturnType<typeof loadAuthProfileHealth>>["summary"],
 ) {
@@ -517,22 +509,13 @@ function listAuthProfileRefreshTargets(
     .filter((issue) => issue.type === "oauth");
 }
 
-/**
- * Read-only: whether the auth-profile diagnostics would write: the ambient-token notice
- * claim, or (with `inspectProfiles`) an OAuth refresh in {@link inspectAuthProfileHealth},
- * a network call that rewrites the auth store. It reads each store as the lint check does
- * and never refreshes.
- */
 export async function checkAuthProfileRefreshPending(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   inspectProfiles: boolean;
 }): Promise<DoctorMaintenancePending> {
   const env = params.env ?? process.env;
-  // The notice reads Doctor's env; the profile inspection, like the repair, reads the
-  // process env. Each decides only while every store it may read is held.
   const notice = await decideFromHeldAuthStores(params.cfg, env, async () =>
-    // The once-per-state ambient-token notice records that it was shown.
     (await isCopilotAmbientTokenNoticePending(params.cfg, env)) ? "work" : "none",
   );
   if (notice !== "none" || !params.inspectProfiles) {
@@ -554,7 +537,6 @@ export async function checkAuthProfileRefreshPending(params: {
   });
 }
 
-/** The state database, every agent's auth store, then the shared auth store, all held. */
 async function decideFromHeldAuthStores(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -567,13 +549,11 @@ async function decideFromHeldAuthStores(
     ),
   ];
   return decideDoctorPendingFromLiveStores(stores, async () => {
-    // The shared store's location is known only after its ownership is read.
     await prepareSharedAuthStoreOwnership(env);
     return decideDoctorPendingFromLiveStores([resolveSharedAuthStorePath(env)], decide);
   });
 }
 
-/** Aggregate normal Doctor output; lint retains each store's location and finding. */
 export async function inspectAuthProfileHealth(params: {
   cfg: OpenClawConfig;
   prompter: DoctorPrompter;

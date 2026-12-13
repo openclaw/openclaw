@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
-# Guards the multi-node-install update fix.
-#
-# Sets up two independent Node installations inside a Docker container, installs
-# OpenClaw under node-A, registers the gateway service pointing at node-A, then
-# switches PATH so node-B comes first and runs `openclaw update`. Verifies that:
-#
-# 1. The update stays on node-A's package root and service runtime.
-# 2. The gateway restarts from the preserved entrypoint and becomes healthy.
-# 3. JSON and unattended TTY updates both complete without creating a shell profile.
-#
-# Usage:
-#   ./scripts/e2e/multi-node-update-docker.sh
-#
-# Requires: Docker, a built openclaw-current.tgz (or will build one).
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

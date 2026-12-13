@@ -1,4 +1,3 @@
-// Preserve prepared-runtime module setup before its consumers.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "../agents/prepared-model-runtime.test-harness.js";
 import { expectDefined } from "@openclaw/normalization-core";

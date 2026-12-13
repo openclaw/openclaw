@@ -110,7 +110,6 @@ function describeEnvironmentValue(key: string, value: string | undefined): strin
   if (value === undefined) {
     return "<absent>";
   }
-  // Arbitrary operator environment values may be credentials, regardless of key name.
   if (
     key !== "PATH" &&
     !(key === "OPENCLAW_TELEGRAM_SPOOLED_HANDLER_TIMEOUT_MS" && /^\d+$/u.test(value))
@@ -121,7 +120,6 @@ function describeEnvironmentValue(key: string, value: string | undefined): strin
   return display.length > 240 ? `${truncateUtf16Safe(display, 240)}…` : display;
 }
 
-/** Compare prepared installer output; reporting-only audit never constructs a rewrite plan. */
 export function auditGatewayInstallPreservation(
   command: GatewayServiceCommand,
   expected: GatewayServiceExpectedCommand,
@@ -187,7 +185,6 @@ export function auditGatewayInstallPreservation(
       resolveNodeStartupTlsEnvironment({ env: current.environment, platform })
         .NODE_EXTRA_CA_CERTS === undefined
     ) {
-      // Startup TLS policy retires the historical bundle; distinct operator CA paths survive.
       findings.push({
         kind: "outdated",
         key: `Environment.${key}`,
@@ -214,7 +211,6 @@ export function auditGatewayInstallPreservation(
         previousPaths[0] === path.posix.dirname(previousNode) &&
         nextPaths[0] === path.posix.dirname(nextNode)
       ) {
-        // The installer owns the leading runtime bin; all other entries must survive in order.
         previousPaths[0] = nextPaths[0]!;
       }
       if (retains(previousPaths, nextPaths)) {

@@ -12,7 +12,6 @@ import { resolveTaskScriptPath } from "../schtasks-layout.js";
 
 export const schtasksResponses: Array<{ code: number; stdout: string; stderr: string }> = [];
 export const schtasksCalls: string[][] = [];
-// Opt-in native registration state: repeated XML reads do not consume mutation results.
 export const schtasksRegistration: {
   response?: (typeof schtasksResponses)[number];
   onCommand?: (argv: string[], response: (typeof schtasksResponses)[number]) => void;

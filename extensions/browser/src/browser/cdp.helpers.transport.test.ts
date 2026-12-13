@@ -19,7 +19,6 @@ async function startServer(status = 200, streaming = true) {
       "content-type": "application/json",
       ...(status === 429 ? { "Retry-After": "8" } : {}),
     });
-    // Streaming bodies stay open until the actual CDP client cancels them.
     if (streaming) {
       response.write('{"Browser":');
     } else {

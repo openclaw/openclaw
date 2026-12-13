@@ -1,4 +1,3 @@
-// Detects configured channel candidates without provider or setup runtime imports.
 import {
   listPotentialConfiguredChannelPresenceSignals,
   type AmbientEnvTriggerPolicy,
@@ -47,9 +46,6 @@ function collectPluginIdsForConfiguredChannel(
   for (const claim of claims) {
     for (const preferredOverId of claim.channelConfigs?.[normalizedChannelId]?.preferOver ?? []) {
       if (claimIds.has(preferredOverId)) {
-        // Keep both sides as candidates. The preferOver filter later disables
-        // the lower-priority plugin unless the preferred plugin is explicitly
-        // disabled/denied, preserving fallback to bundled channel support.
         preferredIds.add(claim.id);
         preferredIds.add(preferredOverId);
       }

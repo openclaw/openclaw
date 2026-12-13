@@ -77,7 +77,6 @@ it("forks a sender-attributed turn through a database alias using exact submitte
   });
   await recorder.persistApproved();
   params.userTurnTranscriptRecorder = recorder;
-  // The admission owner canonicalizes its locator; the harness may retain an alias.
   const alias = path.join(tempDir, "database-alias");
   await symlink(tempDir, alias, process.platform === "win32" ? "junction" : "dir");
   params.sessionTarget = { ...target, storePath: path.join(alias, "agent.sqlite") };
@@ -144,7 +143,6 @@ it("forks a sender-attributed turn through a database alias using exact submitte
       editorText: params.prompt,
     });
   } finally {
-    // The shared harness closes the host after this attempt settles, including admission failure.
     abortController.abort();
     await run.catch(() => {});
   }

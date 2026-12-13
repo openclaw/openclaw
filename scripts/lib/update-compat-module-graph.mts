@@ -32,7 +32,6 @@ function namedBinding(node: ts.BindingName): string[] {
   );
 }
 
-/** Only real top-level comments can establish bundled declaration provenance. */
 export function moduleSourceRegions(sourceFile: ts.SourceFile) {
   const regions: Array<{ index: number; owner: string | undefined }> = [];
   for (const statement of sourceFile.statements) {
@@ -197,8 +196,6 @@ export class ModuleGraph {
       ) {
         const targetFile = path.join(path.dirname(file), delegatedTarget);
         const targetSource = fs.readFileSync(targetFile, "utf8");
-        // Only the complete generated read contract proves delegation. Unknown wrappers
-        // must still fail provenance tracing; never execute a release to discover exports.
         if (
           isUpdateConfigRuntimeAlias(
             source,
@@ -284,7 +281,6 @@ export class ModuleGraph {
     const matches = new Map<string, ModuleBinding>();
     for (const star of info.stars) {
       for (const resolved of this.resolveExport(star, symbol, next)) {
-        // ESM compares declaration bindings, not their source-map annotations.
         matches.set(moduleBindingKey(resolved), resolved);
       }
     }

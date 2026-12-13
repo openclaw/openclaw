@@ -44,7 +44,6 @@ it.each(["settled", "failed"] as const)(
     const f = await pluginTreeFixture(directories.make("update-copy-scheduling-"), 1024);
     const { source, destination } = f;
     await fs.symlink("0.txt", path.join(source, "payload-link"), "file");
-    // Inventory has its own read-only pool; this test gates the later copy owner.
     transport.run.mockImplementation(async (input) => {
       const request = input as UpdateCandidatePluginHashRequest;
       expect(request.type).toBe("snapshot-hash");

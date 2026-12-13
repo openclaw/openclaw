@@ -7,7 +7,6 @@ import {
   emitTrustedMessageAuditEvent,
   hasTrustedMessageAuditListeners,
 } from "../../audit/message-audit-events.js";
-// Projects one metadata-only audit terminal per logical outbound payload.
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import {
   normalizeSessionPeerId,
@@ -55,8 +54,6 @@ function outboundQueueAuditSourceId(
 function projectRecordedOutboundAuditTerminal(
   history: readonly OutboundPayloadDeliveryOutcome[],
 ): OutboundAuditTerminal | undefined {
-  // A missing adapter identity leaves the whole payload history uncertain,
-  // even if a later retry reports another terminal outcome.
   if (
     history.some(
       (outcome) =>
@@ -106,8 +103,6 @@ export function completedOutboundAuditTerminals(
   params: OutboundAuditBatch,
 ): IndexedOutboundAuditTerminal[] {
   return projectOutboundAuditTerminals(params, () => {
-    // Core delivery reports every original payload, including normalization
-    // suppressions. The single-payload fallback supports legacy recovery senders.
     if (params.payloadCount === 1 && params.results.length > 0) {
       return { outcome: "sent", results: params.results };
     }
@@ -145,10 +140,6 @@ export function uniformOutboundAuditTerminals(
   return Array.from({ length: payloadCount }, (_, payloadIndex) => ({ payloadIndex, terminal }));
 }
 
-// Canonical target-kind prefixes (see channel-target-prefix.ts) mapped to the
-// session-route kinds they may prove. An explicit target kind is a destination
-// fact: "group:123" must never validate a direct:123 route, or direct mode
-// over-collects. Provider/channel prefixes carry no kind information.
 const TARGET_KIND_TO_ROUTE_KINDS: Record<
   string,
   readonly ("channel" | "direct" | "dm" | "group")[]
@@ -178,8 +169,6 @@ function resolveOutboundTargetFacts(context: OutboundAuditDeliveryContext): {
       : [context.channel];
   const withoutProvider = stripTargetProviderPrefix(context.to, ...providerPrefixes);
   const kindPrefix = TARGET_PREFIX_RE.exec(withoutProvider)?.[1]?.toLowerCase();
-  // kindPrefix is destination-controlled. An inherited key such as "constructor"
-  // must not read through to Object.prototype (Function), or .includes throws.
   const allowedRouteKinds =
     kindPrefix && Object.hasOwn(TARGET_KIND_TO_ROUTE_KINDS, kindPrefix)
       ? TARGET_KIND_TO_ROUTE_KINDS[kindPrefix]
@@ -191,7 +180,6 @@ function resolveOutboundTargetFacts(context: OutboundAuditDeliveryContext): {
   return { conversationId, withoutProvider, allowedRouteKinds };
 }
 
-/** True when a parsed session route provably names this delivery's destination. */
 function routeNamesDestination(
   route: ReturnType<typeof parseSessionDeliveryRoute>,
   context: OutboundAuditDeliveryContext,
@@ -199,8 +187,6 @@ function routeNamesDestination(
   if (!route || route.channel !== context.channel.toLowerCase()) {
     return false;
   }
-  // Provider aliases and kind prefixes are routing syntax, not platform ids.
-  // Keep this shared with audit correlation so both decisions peel the same layers.
   const { conversationId, withoutProvider, allowedRouteKinds } =
     resolveOutboundTargetFacts(context);
   if (allowedRouteKinds && !allowedRouteKinds.includes(route.peerKind)) {
@@ -217,15 +203,10 @@ function routeNamesDestination(
   });
 }
 
-// Privacy gate: a false "direct" over-collects under audit.messages="direct",
-// so "direct" requires destination proof (caller-declared kind or a session
-// route that names this exact channel+peer). Weaker origin/policy signals may
-// only classify away from collection ("group"), never toward "direct".
 function resolveConversationKind(
   context: OutboundAuditDeliveryContext,
 ): AuditMessageConversationKind {
   if (context.session?.conversationKind) {
-    // Declared destination facts only; see OutboundSessionContext.conversationKind.
     return context.session.conversationKind;
   }
   const routeCandidates = [context.session?.policyKey, context.session?.key];
@@ -244,9 +225,6 @@ function resolveConversationKind(
 function firstIdentifier(...values: Array<string | undefined>): string | undefined {
   for (const value of values) {
     const normalized = value?.trim();
-    // "unknown"/"suppressed" are adapter sentinel messageIds, not platform
-    // identifiers; treating them as real ids would pseudonymize a constant
-    // and corrupt correlation refs.
     if (normalized && normalized !== "unknown" && normalized !== "suppressed") {
       return normalized;
     }
@@ -298,10 +276,6 @@ function outboundAuditContext(context: OutboundAuditDeliveryContext, includeRepl
   };
 }
 
-/**
- * Emits only after the owning lifecycle has made the delivery terminal.
- * Queue retries share one source id, so recovery cannot duplicate the final row.
- */
 function emitOutboundAuditTerminal(params: {
   context: OutboundAuditDeliveryContext;
   terminal: OutboundAuditTerminal;
@@ -355,12 +329,9 @@ function emitOutboundAuditTerminal(params: {
       resultCount: countPhysicalOutboundSends(results),
       ...identifiers,
     });
-  } catch {
-    // Audit observers cannot alter delivery or queue semantics.
-  }
+  } catch {}
 }
 
-/** Emits a replay-safe owner-native receipt after the queue transition commits. */
 export function emitOutboundAuditLifecycle(params: {
   context: OutboundAuditDeliveryContext;
   outcome: "queued" | "platform_started";
@@ -394,12 +365,9 @@ export function emitOutboundAuditLifecycle(params: {
             }),
       });
     }
-  } catch {
-    // Audit observers cannot alter delivery or queue semantics.
-  }
+  } catch {}
 }
 
-/** Emits only after the owning lifecycle has made each logical payload terminal. */
 export function emitOutboundAuditTerminals(params: {
   context: OutboundAuditDeliveryContext;
   terminals:

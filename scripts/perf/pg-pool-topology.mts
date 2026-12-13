@@ -1,7 +1,3 @@
-// Run from the source checkout under test; this file may be copied outside that checkout.
-// Node: node --import ./scripts/tsx.mjs /path/to/pg-pool-topology.mts --cell same-service
-// Bun: bun /path/to/pg-pool-topology.mts --cell all-saturated
-// PGFOOTPRINT_DSN must point at an owned, synthetic, loopback PostgreSQL server.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -148,8 +144,6 @@ if (!isMainThread) {
         const cpuStart = process.threadCpuUsage();
         while (performance.now() < deadline) {
           const started = performance.now();
-          // Decode the full normal result in the SQL-owning worker. No rows cross the
-          // workload-control channel, which is not part of the production SQL transport.
           statement.all();
           latencies.push(performance.now() - started);
         }
@@ -183,7 +177,6 @@ if (!isMainThread) {
         }
       }
     } catch {
-      // Never copy PostgreSQL errors, DSNs, bound values, or result rows to reports.
       parentPort!.postMessage({ id: request.id, failed: true }, []);
     }
   });
@@ -312,8 +305,6 @@ if (!isMainThread) {
       } satisfies (typeof endpoints)[number];
       endpoints.push(endpoint);
       await ready;
-      // Sequential connection admission fixes placement: same-service primaries
-      // occupy ordinals 0,4,8,12 with the real, unmodified round-robin allocator.
       const opened = (await endpoint.request("open")) as { counters: Counter[] };
       for (const counter of opened.counters) {
         counters.set(counter.threadId, counter.count);

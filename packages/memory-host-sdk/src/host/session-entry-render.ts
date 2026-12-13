@@ -62,7 +62,6 @@ type SessionEntrySource = SessionFileState &
       }
   );
 
-/** A rendered page; worker pages also carry the observed messages for host observers. */
 export type SessionEntryRenderedPage = SessionEntryPage & {
   entryIds: Array<string | null>;
   messages?: { message: unknown; observedAt: number }[];
@@ -146,7 +145,6 @@ function isCronRunGeneratedRecord(record: unknown): boolean {
   );
 }
 
-/** Returns the logical memory path for a live SQLite-backed session transcript. */
 export function sessionPathForSessionIdentity(agentId: string, sessionId: string): string {
   return path.join("sessions", normalizeAgentId(agentId), `${sessionId}.jsonl`).replace(/\\/g, "/");
 }
@@ -158,7 +156,6 @@ function normalizeSessionText(value: string): string {
 const GENERATED_SYSTEM_MESSAGE_RE = /^System(?: \(untrusted\))?: \[[^\]]+\]\s*/;
 
 function sanitizeSessionText(text: string, role: "user" | "assistant"): string | null {
-  // Metadata envelopes require their original newlines; strip them before whitespace normalization.
   const strippedInbound = role === "user" ? stripInboundMetadata(text) : text;
   const strippedInternal = stripInternalRuntimeContext(strippedInbound);
   const normalized = normalizeSessionText(strippedInternal);
@@ -173,10 +170,6 @@ function sanitizeSessionText(text: string, role: "user" | "assistant"): string |
   ) {
     return null;
   }
-  // Assistant-side machinery acks: HEARTBEAT_OK is the canonical "all clear,
-  // nothing to do" reply to a heartbeat tick. Drop on the assistant side
-  // directly so we do not have to rely on cross-message coupling with the
-  // preceding user message (which a real user could spoof).
   if (role === "assistant" && normalized === HEARTBEAT_TOKEN) {
     return null;
   }
@@ -193,8 +186,6 @@ function projectVoiceNoteLines(
   keepReceiptBoundaries: boolean,
 ): string[] {
   const source = normalizeSessionText(text);
-  // For ingestion, keep each decoded character on its original receipt line. A checkpoint
-  // can stop halfway through one long message, before either the label or an escape ends.
   const aligned = keepReceiptBoundaries && receiptLines.length > 1 ? source.split("") : undefined;
   let cursor = 0;
   const speech = text.split("\n").map((line) => {
@@ -267,13 +258,11 @@ async function yieldSessionEntryParseIfNeeded(
   }
 }
 
-/** Recognize historical exec notices when exporting conversation text for memory. */
 function isExecCompletionEvent(event: string): boolean {
   const trimmed = event.trim();
   if (/^exec finished(?::|\s*\()/i.test(trimmed)) {
     return true;
   }
-  // Current notices add a duration and carry the output tail after ":"; historical ones used " :: ".
   const match =
     /^exec (?:completed|failed) \([a-z0-9_-]{1,64}, (?:code -?\d+|signal [^),]+)(?:, [0-9a-z]+)?\)(?: :: [\s\S]*|(?:, last \d+ of \d+ output chars \([^)]*\))?: [\s\S]*| with no output\.(?: ([\s\S]+))?|\n\n([\s\S]+))?$/i.exec(
       trimmed,
@@ -286,22 +275,16 @@ function isExecCompletionEvent(event: string): boolean {
   );
 }
 
-/** Pages are bounded by rendered UTF-16 code units, about 1 MiB each. */
 const SESSION_ENTRY_PAGE_CHARS = 512 * 1024;
 const SESSION_ENTRY_PAGE_LINE_OVERHEAD_CHARS = 32;
 
 export type SessionEntryRenderSink = {
-  /** Also hash the first N lines, for checkpoints that compare an earlier export. */
   prefixLineCount?: number;
-  /** Receives bounded pages of rendered lines in source order. */
   page?: (page: SessionEntryRenderedPage) => void | Promise<void>;
-  /** Discards every page delivered so far; the next page starts at line 0 again. */
   reset?: () => void | Promise<void>;
-  /** Carry observed messages in pages instead of invoking the caller's observer. */
   pageMessages?: boolean;
 };
 
-/** Render the worker's admitted snapshot without entering host discovery or restoration. */
 export function renderSessionEntrySnapshot(
   absPath: string,
   opts: BuildSessionEntryOptions & { agentId: string; sessionId: string; storePath: string },
@@ -321,10 +304,6 @@ export function renderSessionEntrySnapshot(
   );
 }
 
-/**
- * Streams one transcript's memory export. Rendered text leaves in bounded pages; only per-message
- * line facts and event identities are retained, so the persisted hash needs no full content.
- */
 export async function renderSessionEntry(
   absPath: string,
   opts: BuildSessionEntryOptions,
@@ -384,13 +363,9 @@ export async function renderSessionEntry(
     false;
   const sessionKind = opts.sessionKind ?? "unknown";
   const allowArchiveRecordCronClassification = isUsageCountedSessionArchiveTranscriptPath(absPath);
-  // A heartbeat owns every generated response until the next user turn. The
-  // persisted runtime provenance makes this coupling safe from text spoofing.
   let insideHeartbeatTurn = false;
   let insideRecalledMemoryTurn = false;
   let turnOrigin: MemoryOriginClass = "untrusted";
-  // SQLite records arrive from an admitted snapshot or its fenced slices. Archives
-  // retain raw line ordinals, including blank and malformed JSONL entries.
   const records = sqliteSource ? sqliteSource.records[Symbol.iterator]() : undefined;
   for (let jsonlIdx = 0, lineStart = 0; ; jsonlIdx++) {
     await yieldSessionEntryParseIfNeeded(jsonlIdx, parseYieldEveryLines);
@@ -428,7 +403,6 @@ export async function renderSessionEntry(
     if (identifiesDreamingNarrative || identifiesCronRun) {
       generatedByDreamingNarrative ||= identifiesDreamingNarrative;
       generatedByCronRun ||= identifiesCronRun;
-      // Generated transcripts export nothing; earlier lines no longer belong to this entry.
       hasher.reset();
       originClasses.clear();
       nextLine = 0;
@@ -476,11 +450,9 @@ export async function renderSessionEntry(
       await flushPage(false);
       continue;
     }
-    // Observers and turn provenance still see excluded messages; text export does not.
     if (
       insideHeartbeatTurn ||
       insideRecalledMemoryTurn ||
-      // Exec wake tails may contain secrets; assistant-authored replies remain eligible.
       (message.role === "user" &&
         inputProvenance?.kind === "internal_system" &&
         inputProvenance.sourceTool === "exec") ||
@@ -495,8 +467,6 @@ export async function renderSessionEntry(
       message,
       collectRawSessionText(message.content) ?? undefined,
     );
-    // User text is not trusted archive-wide provenance. Per-message sanitization
-    // drops cron prompts without clearing unrelated content from the archive.
     const text = rawText === undefined ? null : sanitizeSessionText(rawText, message.role);
     if (!text) {
       await flushPage(false);
@@ -508,7 +478,6 @@ export async function renderSessionEntry(
       message.role === "user" && text.includes("[Audio")
         ? projectVoiceNoteLines(text, receiptLines, Boolean(opts.forIngestion))
         : receiptLines;
-    // Ingestion checkpoints and both released receipt formats use the original wrapped lines.
     const renderedLines = opts.forIngestion ? receiptLines : memoryLines;
     const facts = {
       sourceLine: jsonlIdx + 1,

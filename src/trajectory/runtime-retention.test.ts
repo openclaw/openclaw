@@ -140,7 +140,8 @@ function createRequest(directory: string) {
   return {
     identity,
     options: { agentId: "main", path: pathname, env: { OPENCLAW_STATE_DIR: directory } },
-    input: { sessionId: "current" },
+    sessionId: "current",
+    readRetentionPolicy: () => ({}),
     assertCurrent() {},
   };
 }
@@ -152,7 +153,6 @@ it("retains failed cleanup custody and exposes the original failure to lifecycle
   const agent = fixture.agents[0];
   const root = fixture.roots[0];
   assert(agent && root);
-  // Revocation cancels the owned immediate before it can admit native work.
   const closing = agent.close();
   const outcomes = await Promise.allSettled([pending, closing]);
   const original = outcomes[0];
@@ -252,4 +252,53 @@ it("bounds backlog work and resumes on an append at the next hourly interval", a
   } finally {
     clock.mockRestore();
   }
+});
+
+it("resumes archive backfill after an interrupted retry without scanning retention", async () => {
+  const request = {
+    ...createRequest(tempDirs.make("trajectory-backfill-retry-")),
+    readRetentionPolicy: () => ({ trajectoryArchiveGuard: true }),
+  };
+  const now = Date.parse("2026-07-26T00:00:00Z");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  fixture.releaseReader.mockImplementation(() => {});
+  fixture.releaseExecution.mockResolvedValue(undefined);
+  fixture.read.mockResolvedValue({
+    runs: [],
+    sessionId: "current",
+    cutoff: 0,
+    maxBytes: 1,
+    archiveAcknowledgedThrough: 0,
+  });
+  const progress = { more: true, backfillComplete: false };
+  for (let batch = 0; batch < 128; batch++) {
+    fixture.write.mockResolvedValueOnce(progress);
+  }
+  fixture.write.mockResolvedValueOnce("sweep").mockResolvedValueOnce({
+    complete: true,
+    deleted: 0,
+    deletedBytes: 0,
+  });
+  await scheduleSqliteTrajectoryRuntimeRetention(request);
+  expect(fixture.read).toHaveBeenCalledOnce();
+
+  vi.setSystemTime(now + 60_000);
+  fixture.write
+    .mockResolvedValueOnce(progress)
+    .mockRejectedValueOnce(new Error("synthetic archive interruption"));
+  const interrupted = scheduleSqliteTrajectoryRuntimeRetention(request);
+  assert(interrupted);
+  await interrupted;
+  expect(fixture.read).toHaveBeenCalledOnce();
+
+  vi.setSystemTime(now + 120_000 - 1);
+  expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBeUndefined();
+  vi.setSystemTime(now + 120_000);
+  fixture.write.mockResolvedValueOnce({ more: false, backfillComplete: true });
+  const resumed = scheduleSqliteTrajectoryRuntimeRetention(request);
+  assert(resumed);
+  await resumed;
+  expect(fixture.read).toHaveBeenCalledOnce();
+  expect(fixture.write).toHaveBeenCalledTimes(133);
 });

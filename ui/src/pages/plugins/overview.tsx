@@ -49,8 +49,7 @@ function renderPluginSecurityAudit(status: string, auditUrl: string | null | und
         <h2 class="settings-section__heading oc-settings-section-title">
           {t("pluginsPage.detailSecurity")}
         </h2>
-        {/* Outside the audit link, whose page preview replaces any hint nested in it,
-            and outside the heading, whose uppercase type the hint would inherit. */}
+        {}
         <openclaw-tooltip
           prop:content={t("pluginsPage.detailSecurityInfo")}
           prop:describe={false}
@@ -316,7 +315,6 @@ function renderPackageRail(
   );
 }
 
-/** The detail rail shared by plugin and Template pages: audit, release facts, then categories. */
 export function renderPackageMetadata(options: {
   loading?: boolean;
   security?: { verdict?: string; auditUrl?: string };
@@ -326,7 +324,6 @@ export function renderPackageMetadata(options: {
   createdAt?: number;
   downloads?: number;
   categories?: readonly string[];
-  /** Plugin pages: every fact is a label above its value in one list, links included. */
   rail?: { links: JSX.Element };
 }): JSX.Element {
   const date = (value: number | undefined) =>
@@ -562,7 +559,6 @@ function renderPluginMcpServers(
   );
 }
 
-// Ordered, route-local artwork describes user capabilities, not runtime plumbing.
 const pluginCapabilityPaths = {
   speechProviders: "M3 5h8M7 5v10m-3 0h6m3-5h3l4-4v14l-4-4h-3Zm9 0v6",
   realtimeTranscriptionProviders:

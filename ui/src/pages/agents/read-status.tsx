@@ -6,7 +6,6 @@ import { formatUiError } from "../../lib/format-error.ts";
 type AgentRead = Promise<AgentReadOutcome<unknown> | null> | null;
 
 export function createAgentReadPending(source: () => AgentRead) {
-  // Undefined is first paint; the owner settles retired requests with null.
   const outcome = createMemo(() => source() ?? undefined, { loadingValue: undefined });
   return createMemo(
     () => source() !== null && (isPending(outcome) || latest(outcome) === undefined),

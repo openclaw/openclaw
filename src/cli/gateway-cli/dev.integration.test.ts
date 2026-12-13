@@ -117,7 +117,6 @@ describe("ensureDevGatewayConfig integration", () => {
           if (!notify) {
             throw new Error("Bootstrap publication must retain its live authority callback");
           }
-          // Keep the actual publication/cleanup owner in the isolate with the injected I/O failure.
           return withWorkerFsSafeNativeMode(command.nativeMode, () =>
             executeWorkspaceFilesystemOperation(
               command,

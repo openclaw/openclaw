@@ -392,7 +392,6 @@ describe("cron failure alert outcome write-back", () => {
       sendCronFailureAlert,
     });
 
-    // The run itself is durable; from here on every write to this row fails.
     const database = openOpenClawStateDatabase().db;
     database.exec(`
       CREATE TRIGGER reject_outcome_write
@@ -410,7 +409,6 @@ describe("cron failure alert outcome write-back", () => {
       await Promise.resolve();
       await state.op;
 
-      // The live gateway must not report an outcome SQLite refused to commit.
       const live = state.store?.jobs[0]?.state;
       expect(live?.lastFailureNotificationDeliveryStatus).toBe("unknown");
       expect(live?.lastFailureNotificationDelivered).toBeUndefined();
@@ -475,7 +473,6 @@ describe("cron failure incident startup recovery", () => {
     clock.now += 1_000;
     pendingJob.state.runningAtMs = clock.now;
     await saveCronStore(store.storePath, { version: 1, jobs: [pendingJob] });
-    // Released schedulers could persist terminal history before the separate job update.
     await finishCronRun(state, {
       job: pendingJob,
       event: {

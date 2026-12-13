@@ -83,7 +83,6 @@ export type AuthorizedGatewayHttpRequest = AuthenticatedHttpUserProfile & {
   user?: string;
   trustDeclaredOperatorScopes: boolean;
   deviceOperatorScopes?: string[];
-  /** Accepted paired-device token identity when `authMethod` is `device-token`. */
   operatorDeviceTokenIdentity?: HttpOperatorDeviceToken["identity"];
   hasCurrentClientAuthority?: () => boolean;
   controlUiPluginGrants?: ControlUiPluginTabAuthGrant[];
@@ -116,7 +115,6 @@ export type AuthorizedControlUiReadRequest = AuthenticatedHttpUserProfile & {
 type ControlUiReadAuthParams = Omit<GatewayHttpRequestAuthParams, "auth"> & {
   auth?: ResolvedGatewayAuth;
   allowQueryToken?: boolean;
-  /** A public app shell can omit protected bootstrap data without rejecting navigation. */
   replyOnFailure?: boolean;
   requiredOperatorMethod?: string;
   onPluginFrameGrants?: (grants: readonly ControlUiPluginFrameGrantAck[]) => void;
@@ -222,8 +220,6 @@ async function checkHttpOperatorCredentials(
       : undefined;
   const limiter = params.rateLimiter;
   const recordCredentialFailure = async (scope: string) => {
-    // URL attempts have a hard lockout. Keep IP history without imposing a
-    // different response delay on a correct and an incorrect URL credential.
     if (queryKey) {
       limiter?.recordFailure(clientIp, scope);
     } else {
@@ -368,8 +364,6 @@ async function checkHttpOperatorCredentials(
         result.authResult.reason === "password_mismatch"
       ) {
         queryLimiter.recordFailure(queryKey, scope);
-        // Trusted-proxy local password authentication has no device fallback
-        // to finish the deferred shared-secret accounting.
         if (!canUseDeviceTokenFallback) {
           queryLimiter.recordFailure(clientIp, AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET);
         }
@@ -392,7 +386,6 @@ function acknowledgeGatewayHttpAuthorization(
   }
 }
 
-/** Authorize a read-only same-origin Control UI request, including paired devices. */
 export async function authorizeControlUiReadRequestOrReply(
   params: ControlUiReadAuthParams,
 ): Promise<AuthorizedControlUiReadRequest | null> {
@@ -496,7 +489,6 @@ export async function authorizeControlUiReadRequestOrReply(
   return requestAuth;
 }
 
-/** Decides whether a session-byte route may serve bytes for one resolved session entry. */
 type ControlUiSessionReadFilter = (
   sessionKey: string | undefined,
   entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito">,
@@ -506,14 +498,6 @@ type AuthorizedControlUiSessionOwnerReadRequest = AuthorizedControlUiReadRequest
   canReadSession: ControlUiSessionReadFilter;
 };
 
-/**
- * Session byte routes serve one session's bytes after the route resolves its
- * entry, so they apply the same per-profile visibility rule as session reads:
- * the creating profile sees its own sessions and other profiles see shared ones
- * within their role's session cap. Admin scope and locally approved ingress
- * owner grants keep the unfiltered view. A request without an authenticated
- * profile has no visibility to evaluate and stays refused.
- */
 export async function authorizeControlUiSessionOwnerReadRequestOrReply(
   params: Omit<ControlUiReadAuthParams, "allowQueryToken" | "requiredOperatorMethod">,
 ): Promise<AuthorizedControlUiSessionOwnerReadRequest | null> {
@@ -539,7 +523,6 @@ export async function authorizeControlUiSessionOwnerReadRequestOrReply(
     });
     return null;
   }
-  // Aliases were prepared with the profile; the filter never reads resident state later.
   const canReadSession = createProfileSessionEntryFilter(
     { profileId: profile.profileId, sessionCap: requestAuth.operatorRolePolicy?.sessions.others },
     prepareSessionCreatorProfile(profile.profileId, profile.aliases),
@@ -574,7 +557,6 @@ export function setControlUiPluginAuthCookieForRequest(
   pairedDeviceAccess?: import("./person-device-token.js").PairedDeviceAccess,
 ): ControlUiPluginTabAuthGrant[] {
   if (hasGatewayDelegationClaim(req, cfg.gateway?.auth?.trustedProxy?.userHeader)) {
-    // OCE must authorize every request; do not export an ambient native grant.
     return [];
   }
   const grants = listControlUiPluginTabAuthGrants(authenticatedScopes);
@@ -684,10 +666,6 @@ export async function checkGatewayHttpRequestAuth(
         hasCurrentGatewayOperatorAccess(authenticatedProfile.operatorAccessAuthority),
       authMethod: authResult.method,
       ...(authResult.user ? { user: authResult.user } : {}),
-      // Shared-secret bearer auth proves possession of the gateway secret, but it
-      // does not prove a narrower per-request operator identity. HTTP endpoints
-      // must opt in explicitly if they want to treat that shared-secret path as a
-      // full trusted-operator surface.
       trustDeclaredOperatorScopes:
         authResult.method !== "device-token" && !usesSharedSecretGatewayMethod(authResult.method),
       ...(deviceToken
@@ -702,7 +680,6 @@ export async function checkGatewayHttpRequestAuth(
               : {}),
           }
         : {}),
-      // Shared-secret authority belongs to authentication, independently of profile attribution.
       ...(usesSharedSecretGatewayMethod(authResult.method)
         ? { operatorRoleActor: { kind: "system" as const } }
         : {}),
@@ -763,13 +740,10 @@ export function resolveTrustedHttpOperatorScopes(
         );
   }
   if (!requestAuth.trustDeclaredOperatorScopes) {
-    // Gateway bearer auth only proves possession of the shared secret. Do not
-    // let HTTP clients self-assert operator scopes through request headers.
     return [];
   }
 
   const headerValue = getHeader(req, "x-openclaw-scopes");
-  // Missing headers preserve trusted-client defaults; present empty headers grant nothing.
   const scopes =
     headerValue === undefined
       ? [...CLI_DEFAULT_OPERATOR_SCOPES]
@@ -785,10 +759,6 @@ export function resolveSharedSecretHttpOperatorScopes(
   requestAuth: AuthorizedGatewayHttpRequest,
 ): string[] {
   if (usesSharedSecretGatewayMethod(requestAuth.authMethod)) {
-    // Shared-secret HTTP bearer auth is a documented trusted-operator surface
-    // for direct HTTP surfaces that opt into it. This is designed-as-is:
-    // token/password auth proves possession of the gateway operator secret, not
-    // a narrower per-request scope identity, so restore the normal defaults.
     return [...CLI_DEFAULT_OPERATOR_SCOPES];
   }
   return resolveTrustedHttpOperatorScopes(req, requestAuth);

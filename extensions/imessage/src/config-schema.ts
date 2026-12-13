@@ -119,8 +119,6 @@ const IMessageAccountSchemaBase = z
 
 export const IMessageConfigSchema = IMessageAccountSchemaBase.extend({
   ...rootPolicyShape,
-  // Account-level schemas skip allowFrom validation because accounts inherit
-  // allowFrom from the parent channel config at runtime.
   accounts: z.record(z.string(), IMessageAccountSchemaBase.optional()).optional(),
   defaultAccount: z.string().optional(),
 }).superRefine((value, ctx) => {

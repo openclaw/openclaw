@@ -12,6 +12,39 @@ type SandboxSecurityConfig = Parameters<typeof validateSandboxSecurity>[0];
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+it("names the matching default and per-agent override in create-args refusals", () => {
+  const [workspace, data] = directories("workspace", "workspace/data");
+  const outside = "/srv/shared/reference:/reference:ro";
+  const reserved = `${data}:/workspace/data:ro`;
+  for (const [bind, setting] of [
+    [outside, "dangerouslyAllowExternalBindSources"],
+    [reserved, "dangerouslyAllowReservedContainerTargets"],
+  ] as const) {
+    const sandbox = { docker: { binds: [bind] } };
+    for (const [source, agents] of [
+      ["defaults", { defaults: { sandbox } }],
+      ["entries.builder", { entries: { builder: { sandbox } } }],
+      [
+        "entries.builder",
+        {
+          defaults: { sandbox: { docker: { binds: sandbox.docker.binds, [setting]: true } } },
+          entries: { builder: { sandbox: { docker: { [setting]: false } } } },
+        },
+      ],
+    ] as const) {
+      const cfg = resolveSandboxConfigForAgent({ agents }, "builder");
+      expect(() =>
+        buildSandboxCreateArgs({
+          name: "sandbox-test",
+          cfg: cfg.docker,
+          scopeKey: "builder",
+          bindSourceRoots: [workspace],
+        }),
+      ).toThrow(`agents.${source}.sandbox.docker.${setting}`);
+    }
+  }
+});
+
 function validateBindMounts(
   binds: string[] | undefined,
   options?: Omit<SandboxSecurityConfig, "binds">,
@@ -270,9 +303,13 @@ describe("validateBindMounts", () => {
     [
       "outside-root override",
       "ROOT/../external:/data:ro",
-      { allowSourcesOutsideAllowedRoots: true },
+      { dangerouslyAllowExternalBindSources: true },
     ],
-    ["reserved-target override", "ROOT:/workspace:rw", { allowReservedContainerTargets: true }],
+    [
+      "reserved-target override",
+      "ROOT:/workspace:rw",
+      { dangerouslyAllowReservedContainerTargets: true },
+    ],
   ] as const)("accepts %s", (name, binds, options) => {
     const [root] = directories("allowed", "external");
     const allowedSourceRoots =

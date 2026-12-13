@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { importChatGptConversations } from "./chatgpt-import.js";
@@ -11,11 +10,10 @@ async function importConversation(
   assistant: string,
   name = "conversations.json",
 ): Promise<string> {
-  const { rootDir, config, read } = await createVault({ initialize: true });
+  const { rootDir, config, read, write } = await createVault({ initialize: true });
+  const file = name === "export.json" ? `${name}/conversations.json` : name;
+  await write(file, JSON.stringify([createChatGptConversation(user, assistant)]));
   const exportPath = path.join(rootDir, name);
-  const file = name === "export.json" ? path.join(exportPath, "conversations.json") : exportPath;
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, JSON.stringify([createChatGptConversation(user, assistant)]));
   const result = await importChatGptConversations({ config, exportPath });
   return read(result.actions[0]!.pagePath);
 }
