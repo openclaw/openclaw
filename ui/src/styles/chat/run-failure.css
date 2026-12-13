@@ -54,6 +54,10 @@
   overflow-wrap: anywhere;
 }
 
+.chat-run-failure__repeat {
+  flex: none;
+}
+
 .chat-run-failure__description {
   margin: 7px 0 0;
   overflow-wrap: anywhere;

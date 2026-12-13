@@ -312,15 +312,16 @@ it("shows only the structured title when no recovery can run", () => {
   expect(part("actions")?.textContent).toBe("Try again");
 });
 
-it("does not offer another retry or show a count for a failure streak", () => {
+it("shows the grouped failure count without offering another retry", () => {
   const item = failure("Rate-limit recovery stopped");
   const onRetryRun = vi.fn();
   const recovery = { failureActionsRunId: "run-a", onRetryRun };
   drawNotice({ ...item, repeatCount: 3 }, recovery);
   expect(part("retry")).toBeNull();
   expect(query(".chat-run-failure--card")).toBeNull();
-  expect(container.textContent).not.toContain("3 times");
+  expect(part("repeat")?.textContent).toBe("· 3 times");
   drawNotice(item, recovery);
+  expect(part("repeat")).toBeNull();
   expect(part("retry")?.textContent).toBe("Try again");
 });
 

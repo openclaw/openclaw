@@ -240,6 +240,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
           feedback={feedback()}
           title={title()}
           description={description()}
+          repeatCount={props.item.repeatCount}
           actions={actions()}
           waiting={waiting()}
           onFocusComposer={props.recovery?.onFocusComposer}

@@ -30,6 +30,7 @@ export function ChatRunFailureNotice(props: {
   feedback?: ControlUiSurfaceProps["run-failure-feedback"];
   title: string;
   description?: string;
+  repeatCount?: number;
   actions: readonly ChatRunFailureAction[];
   waiting?: { resetAt: number; time: string; title: string; cancel: () => void };
   onFocusComposer?: () => void;
@@ -56,6 +57,11 @@ export function ChatRunFailureNotice(props: {
                 )}
               </Show>
             </bdi>
+            <Show when={(props.repeatCount ?? 1) > 1}>
+              <span class="chat-run-failure__repeat">
+                · {t("chat.recovery.failedRepeatCount", { count: String(props.repeatCount) })}
+              </span>
+            </Show>
           </div>
           <Show when={props.description}>
             <p class="chat-run-failure__description" dir="auto">
