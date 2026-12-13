@@ -24,11 +24,9 @@ import type { SessionMutationAuthorizationParams } from "./session-sharing-autho
 import { hiddenSessionNotFound, type SessionSharingTarget } from "./session-sharing-policy.js";
 import type { createSessionSharingConsumption } from "./session-sharing-read.js";
 
-/** The exact target owns the invitation alternative, fixed when the request is admitted. */
 export function createSessionParticipationAuthorization(
   params: SessionMutationAuthorizationParams,
 ) {
-  // Later run assertions can execute inside a tool-caller context; keep the admitted person.
   const personalProfileId = resolveAuthenticatedPersonalGatewayProfileId(params.client);
   const personalAutomationAccess =
     personalProfileId && readGatewayRequestAdmission(params.client).grant.automations !== "none";
@@ -71,7 +69,6 @@ export function createSessionParticipationAuthorization(
         return undefined;
       }
       if (error) {
-        // Refused participation reports a missing session, so the run error cannot reveal one.
         return {
           error:
             access?.invitedAccessCeiling && permitsMethod
@@ -122,8 +119,6 @@ export function createSessionParticipationAuthorization(
           target.entry.permissionMode ?? "full",
         ),
       };
-      // An invitation need not lend automation access: a verified speaker can edit their own
-      // jobs. An explicit invited tool policy still controls the whole surface.
       if (
         personalAutomationAccess &&
         policy?.usesDefaultInvitedTools &&
@@ -136,7 +131,6 @@ export function createSessionParticipationAuthorization(
   };
 }
 
-/** Bind after input preparation follows any legitimate initial incarnation transition. */
 export function bindSessionParticipationSource(
   ceiling: ParticipationCeiling | undefined,
   readTarget: () => SessionSharingTarget | null | undefined,

@@ -1,4 +1,3 @@
-// Install synthetic GitHub I/O before loading the registered action owners.
 // oxfmt-ignore
 import { bindFixtureRuntime, fixture, mocks } from "./github-pr-workspace-preparation.test-support.js";
 import fs from "node:fs/promises";
@@ -31,7 +30,6 @@ describe("PR source acquisition", () => {
       await f.advanceHead({ "pr.txt": "obsolete PR contents\n" });
       const historicalBlob = await upstream("rev-parse", "HEAD:pr.txt");
       const head = await f.advanceHead({ "pr.txt": "current PR contents\n" });
-      // Advance the base after the selected project's local snapshot.
       await upstream("checkout", "main");
       for (const contents of ["obsolete base contents\n", "current base contents\n"]) {
         await fs.writeFile(path.join(f.upstream, "base-only.txt"), contents);
@@ -40,7 +38,6 @@ describe("PR source acquisition", () => {
       }
       const historicalBaseBlob = await upstream("rev-parse", "HEAD^:base-only.txt");
       f.pr.base.sha = await upstream("rev-parse", "HEAD");
-      // Git stores filter defaults per URL; a fork must not share its base's URL.
       const baseUrl = `${pathToFileURL(f.upstream).href}/.`;
       const transport = mocks.runCommand.getMockImplementation()!;
       mocks.runCommand.mockImplementation(
@@ -126,7 +123,6 @@ describe("PR source acquisition", () => {
       if (argv.includes("fetch") && !edited) {
         expect(runtime.isPaused()).toBe(false);
         edited = true;
-        // Simulate an already-running guest writer, independent of new-command admission.
         await fs.writeFile(path.join(f.projection, "notes.txt"), "guest staged work\n");
         expect((await guestShell({ script: "git add -- notes.txt" })).code).toBe(0);
         await fs.rm(path.join(f.projection, "notes.txt"));

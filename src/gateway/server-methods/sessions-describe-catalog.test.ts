@@ -156,7 +156,6 @@ it("projects configured-locator admissions through preparation and queuing witho
     const foreignInput = expectDefined(foreign.entry, "foreign source").input;
     const assertActivity = activityReader(context, client, runId);
     try {
-      // Identical logical identity in another physical store cannot activate this row.
       await assertActivity("done", false, true);
       const io = { emitAcceptance: vi.fn(), emitFinal: vi.fn() };
       const preflight = expectDefined(
@@ -187,7 +186,6 @@ it("projects configured-locator admissions through preparation and queuing witho
       const projection = expectDefined(getSessionRowProjection(context), "row projection");
       const row = expectDefined(projection.capture({ key, agentId: "main" }), "physical row");
       expect(entry.input.target?.storeScope).not.toBe(row.storeTarget.storePath);
-      // Reads occur outside the admission's ambient scope and must use their declared Gateway.
       await assertActivity("running", true, true);
 
       const queued = createQueueTestRun({ prompt: "Continue the task" });
@@ -202,7 +200,6 @@ it("projects configured-locator admissions through preparation and queuing witho
       retireSessionControllerInput(entry.input);
       sourceWork.resolve();
       await withinTest(entry.input.settlement.promise, signal);
-      // The foreign source remains registered after the visible source settles.
       expect(foreignInput.phase).toBe("preparing");
       await assertActivity("done", false, true);
     } finally {

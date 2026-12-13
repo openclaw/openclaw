@@ -1,19 +1,3 @@
-/**
- * Reproduce cold shared-state readiness after a real clean close, without production data.
- * nice -n 19 node --import ./scripts/tsx.mjs scripts/perf/startup-state-readiness-measure.ts
- *   --state-dir /absolute/fresh-directory --baseline-source /absolute/prior-state-schema-preflight.ts
- * Defaults: 1 and 14 GiB state fixtures, five counterbalanced pairs and A/A controls.
- * The 14 GiB fixture also has a 35 GiB agent and 3,000 sessions (--agent-gib changes size).
- * Every sample is a fresh process; filesystem caches are not reset. SQL timing and sampled V8
- * allocation come from the actual inspection child. Native allocations are not measured.
- * This measures database-readiness, not whole Gateway/model readiness or cold btrfs I/O.
- * Acceptance: valid seals cause zero full/FK scans; lower median owner wall/CPU, with no
- * material allocation regression. A/A controls expose host noise. Unsealed safety is tested
- * separately by the owning regression suite. Existing directories are never overwritten.
- * --prior-schema-source seeds and seals with an earlier canonical state SQL definition.
- * Both arms must then scan once; after a real current-runtime open/close, A/A controls
- * must reuse the new seal. --baseline-checks 0 compares diagnostic-only changes on hits.
- */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -63,7 +47,6 @@ if (values.mode === "run") {
     fallback: 1,
   });
   const preload = path.join(root, "observe.cjs");
-  // Observe only the selected owner, so imports and unrelated worker allocations stay separate.
   writeFileSync(
     preload,
     `

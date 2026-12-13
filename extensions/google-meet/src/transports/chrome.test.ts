@@ -344,6 +344,20 @@ it("keeps /new launchable but excludes it from reusable meeting identity", () =>
   expect(isSameMeetUrlForReuse(newUrl, newUrl)).toBe(false);
 });
 
+it("treats the admitted /meet/<code> tab as the same meeting", () => {
+  const rewritten = "https://meet.google.com/meet/abc-defg-hij?hl=en";
+  expect(isSameMeetUrlForReuse(MEET_URL, rewritten)).toBe(true);
+  expect(isSameMeetUrlForReuse(MEET_URL, "https://meet.google.com/lookup/abc-defg-hij")).toBe(
+    false,
+  );
+  const leave = runInNewContext(`(${meetLeaveScript(MEET_URL)})()`, {
+    URL,
+    location: { href: rewritten },
+    document: { querySelectorAll: () => [] },
+  }) as string;
+  expect(JSON.parse(leave)).toEqual({ departed: false, urlMatched: true });
+});
+
 it("requires the resolved canonical room before leaving a /new tab", () => {
   const context = {
     URL,

@@ -21,7 +21,6 @@ type IMessageIngressPayload = {
   version: number;
   receivedAt: number;
   raw: unknown;
-  /** Operator-requested legacy catchup rows skip the live Push-flush age fence. */
   catchup?: boolean;
 };
 
@@ -60,7 +59,6 @@ function rawRowid(raw: unknown): number | null {
   return asSafeIntegerInRange(rawMessageRecord(raw)?.id, { min: 0 }) ?? null;
 }
 
-/** Read only stable transport metadata; payload normalization waits for dispatch. */
 function inspectIMessageIngress(raw: unknown) {
   const message = rawMessageRecord(raw);
   const guid = typeof message?.guid === "string" ? message.guid.trim() : "";
@@ -198,8 +196,6 @@ export function createIMessageDurableIngress(options: {
       if (lifecycle.abortSignal.aborted) {
         throw lifecycle.abortSignal.reason;
       }
-      // Only a priority handler that proves ownership may bypass the chat lane.
-      // Unrelated polls and reactions fall through and retain ordinary ordering.
       const priorityResult = await priorityDispatchQueue.enqueue(
         record.laneKey ?? record.id,
         async () =>
@@ -223,7 +219,6 @@ export function createIMessageDurableIngress(options: {
       });
     },
     pollIntervalMs: IMESSAGE_INGRESS_DRAIN_INTERVAL_MS,
-    // Match or exceed the retired GUID guard's 4h / 10k persistent window.
     retention: {
       completedTtlMs: 4 * 60 * 60 * 1_000,
       completedMaxEntries: 10_000,
@@ -237,10 +232,6 @@ export function createIMessageDurableIngress(options: {
       await options.onDurableEnqueueFailure?.(rawRowid(event.raw), error);
     },
     drain: {
-      // Rows retain their per-chat lane in durable state. Claims use a unique
-      // core lane so a deferred debounce entry cannot block the later rows it
-      // must merge with; this short queue preserves chat order until debounce
-      // takes ownership of each claim.
       deriveLaneKey: (record) => `${record.laneKey ?? "event"}:${record.id}`,
       resolveNonRetryableFailure: resolveIMessageIngressNonRetryableFailure,
       onLog: (message) => options.runtime.log?.(`imessage ${message}`),
@@ -257,8 +248,6 @@ export function createIMessageDurableIngress(options: {
     start: monitor.start,
     stop: () => {
       stopTask ??= (async () => {
-        // iMessage debounce must own every accepted claim before disposal so a
-        // restart replays only rows that were never handed to a flush.
         await monitor.waitForIdle();
         await monitor.stop();
       })();

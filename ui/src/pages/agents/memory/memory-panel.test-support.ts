@@ -105,7 +105,6 @@ export async function createPage(
     return AgentMemoryView({ state });
   });
   await waitForSolid(() => {
-    // Initial config loading can yield before the first resource is admitted.
     if (agentId && hasOperatorReadAccess(hello.auth)) {
       expect(request).toHaveBeenCalledWith(STATUS, { agentId });
       expect(request).toHaveBeenCalledWith(DIARY, { agentId });

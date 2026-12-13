@@ -96,7 +96,6 @@ printf 's "252.39"\\n'
   afterEach(() => vi.restoreAllMocks());
   async function commandFixture(command: "systemctl" | "busctl", script: string) {
     await fs.writeFile(path.join(dir, `${command}.sh`), script, { mode: 0o600 });
-    // Execute an immutable launcher so a newly written script inode cannot be text-busy.
     await fs.symlink(
       fileURLToPath(new URL("../../test/fixtures/service-manager-command.sh", import.meta.url)),
       path.join(dir, command),
@@ -194,7 +193,6 @@ esac`,
             },
           }),
         );
-      // Advance after stdout, including the extra timer turn used by deadline decisions.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const result = run();
       try {

@@ -41,8 +41,6 @@ export function executeUpdateRunCommand(
     if (!(cause instanceof SqliteWorkerAdmissionTimeoutError)) {
       throw cause;
     }
-    // Expired admission certifies rollback. Progress is advisory even while
-    // recovery exclusion is required; no mutation was accepted by these attempts.
     if (command.type === "updateRuns.recordStep" && !isRequiredUpdateRunStep(command.input.step)) {
       return { kind: "bookkeeping-skipped" };
     }

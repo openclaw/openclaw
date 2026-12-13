@@ -82,7 +82,6 @@ vi.mock("@openclaw/fs-safe/durability", async (importOriginal) => {
 import { createLocalSqliteSnapshotProvider } from "./local-repository.js";
 
 const success = ({ manifest }: SnapshotResult) => ({ ok: true, manifest });
-// Restore filesystem spies before the fixture tracker removes their directories.
 afterEach(() => vi.restoreAllMocks());
 const {
   createTempDir,
@@ -1090,7 +1089,6 @@ it.each([
     });
 
     const provider = createLocalSqliteSnapshotProvider({ repositoryPath: path.join(root, "repo") });
-    // Capture historical bytes without asking this build's current-schema creation validator.
     const snapshot = await createSnapshot(provider, source, role);
     const artifactPath = path.join(snapshot.ref.path, SNAPSHOT_SQLITE_FILENAME);
     let manifest: SnapshotManifest = {

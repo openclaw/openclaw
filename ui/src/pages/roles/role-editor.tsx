@@ -37,7 +37,6 @@ const OTHERS: readonly SessionsOthers[] = ["none", "invited", "view", "suggest",
 const ACCESS: readonly InvitedAccess[] = ["read", "suggest", "send"];
 const PERMISSIONS: readonly InvitedPermission[] = ["read-only", "guarded", "workspace", "full"];
 
-/** Scope IDs in display order, with their copy key. */
 const ROLE_SCOPES = [
   ["operator.sessions.read", "sessionsRead"],
   ["operator.sessions.write", "sessionsWrite"],
@@ -89,8 +88,6 @@ export function RoleEditor(props: {
     const agent = agentRows().find((row) => row.id === id);
     return agent?.identity?.name ?? agent?.name ?? id;
   };
-  // Untouched, the editor shows the Gateway's definition. The first edit copies it as the base
-  // that Save checks the Gateway still holds.
   const draft = () => settingsDraftFor(props.roles.drafts.edits, props.name);
   const base = () => settingsDraftFor(props.roles.drafts.bases, props.name);
   const view = () => draft() ?? props.definition;
@@ -450,7 +447,6 @@ export function RoleEditor(props: {
                       onChange={(value) =>
                         edit((role) => {
                           if (value === "custom") {
-                            // The explicit list replaces defaults plus additions; both can't be set.
                             role.sessions.invitedTools = [...participantTools(role)];
                             delete role.sessions.invitedAlsoAllow;
                           } else {

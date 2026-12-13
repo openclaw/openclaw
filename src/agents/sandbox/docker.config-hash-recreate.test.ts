@@ -240,7 +240,6 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       expect(resumedEntry).toMatchObject({ workspaceDir });
       expect(resumedEntry.idleStoppedAtLastUsedMs).toBeUndefined();
 
-      // Replacing an immutable generation cannot reuse its configured mount snapshot.
       spawnState.inspectRunning = false;
       cfg.docker.image = "fixture:replacement";
       const inspections = calls("inspect").length;
@@ -249,7 +248,6 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       expect(calls("create")).toHaveLength(2);
       expect(calls("inspect")).toHaveLength(inspections + 2);
 
-      // An override of a built-in ID still relies on the generic publisher.
       using overrides = new DisposableStack();
       overrides.defer(registerSandboxBackend(backendId, async () => first));
       await createSandboxBackend(params);
@@ -749,7 +747,6 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
         lastUsedAtMs: Date.now() - 2_000,
         configHash: spawnState.labelHash,
       });
-      // The old release omitted absent roots; the upgrade prepares them before admission.
       await ensureReadOnlyWorkspaceSkillMountSources({
         ...params,
         workdir: cfg.docker.workdir,

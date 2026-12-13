@@ -91,15 +91,9 @@ export function resolveEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
   return { streamFn: wrapApiKey(streamFn), strategy };
 }
 
-/**
- * Selects the embedded stream and returns its run-credential wrapper separately.
- * Callers that compose provider wrappers apply wrapApiKey outside them, because
- * those wrappers classify auth from options.apiKey.
- */
 export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
   streamFn: StreamFn;
   strategy: string;
-  /** Attaches the run credential when the selected transport sends it. */
   wrapApiKey: (streamFn: StreamFn) => StreamFn;
 } {
   configureAiTransportRuntimeHost();
@@ -131,10 +125,8 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
     strategy,
     wrapApiKey: wrapRunApiKey,
   });
-  // Vertex and session-owned streams resolve their own auth.
   const keepStreamAuth = (streamFn: StreamFn) => streamFn;
   if (params.providerStreamFn) {
-    // Provider stream creation owns the plugin's cache-boundary capability.
     return wrapCredentialedStream(params.providerStreamFn, wrapOptions, "provider");
   }
 
@@ -154,8 +146,6 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
     };
   }
 
-  // Lifecycle-owned session streams retain their native transport through the
-  // runtime binding even when auth/retry wrappers change function identity.
   if (
     params.model.provider === "openai" &&
     params.model.api === "openai-chatgpt-responses" &&
@@ -182,8 +172,6 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
     isDefault ||
     hasResolvedRuntimeApiKey(params.resolvedApiKey) ||
     params.transportAuthAvailable ||
-    // Proxied Anthropic streams need the managed transport's commentary tagging
-    // even without a resolved key; direct Anthropic keeps its existing replay path.
     (params.model.api === "anthropic-messages" && params.model.provider !== "anthropic")
   ) {
     const boundaryAwareStreamFn = createBoundaryAwareStreamFnForModel(params.model);
@@ -211,11 +199,8 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
   };
 }
 
-/** Preserve request activity across cancellation composition without retaining completed turns. */
 function composeRunSignal(callerSignal: AbortSignal, runSignal: AbortSignal): AbortSignal {
   const composedSignal = AbortSignal.any([callerSignal, runSignal]);
-  // The activity registry owns this bridge weakly; an abort listener on either
-  // reusable source would retain its composite after a successful request.
   onLlmRequestActivity(composedSignal, (...activity) => {
     if (!composedSignal.aborted) {
       notifyLlmRequestActivity(callerSignal, ...activity);
@@ -269,7 +254,6 @@ function wrapEmbeddedAgentStreamFn(
   };
 }
 
-/** Resolve the run credential for each request and pass it to every inner wrapper. */
 function wrapEmbeddedAgentStreamApiKey(
   inner: StreamFn,
   params: {

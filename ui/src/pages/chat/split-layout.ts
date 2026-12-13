@@ -140,7 +140,6 @@ export function closePane(
     column.paneWeights = normalizeSplitLayoutWeights(column.paneWeights);
   }
   const remaining = panesOf(next);
-  // An ownerless saved alias cannot fall back to the page's last confirmed route.
   if (remaining.length <= 1 && !keepSinglePaneIds?.has(remaining[0]?.id ?? "")) {
     return undefined;
   }

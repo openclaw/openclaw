@@ -65,7 +65,6 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
   githubPublicationRuntime?: PublicationRecovery;
   publishSidecars: GatewaySidecarStopOwner["publish"];
 }): Promise<void> {
-  // Kernel preparation precedes HTTP/internal dispatch. Incognito has no restart inventory.
   params.publishSidecars(
     startIncognitoSessionLifetime({
       scheduler: params.scheduler,

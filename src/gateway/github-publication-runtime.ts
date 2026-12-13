@@ -73,7 +73,6 @@ export function createGitHubPublicationRuntime(params: {
     loadingUpdates = updates;
     pendingKnown = true;
     try {
-      // Read serially so startup can reuse the same state-reader worker.
       const shared = await listSharedGitHubPublicationsAsync({ pending: true });
       const repository = await listRepositoryGitHubPublicationsAsync({
         ownerProfileId: null,
@@ -86,11 +85,9 @@ export function createGitHubPublicationRuntime(params: {
       for (const row of repository) {
         pendingRequests.add(JSON.stringify(["repository", row.request_id]));
       }
-      // Receipts committed while the startup snapshot loaded take precedence over that snapshot.
       for (const [key, pending] of updates) {
         updatePending(key, pending);
       }
-      // This invocation can skip empty recovery only until a receipt changes the loaded facts.
       return (kind: "shared" | "repository") =>
         (kind === "shared" ? shared : repository).length === 0 &&
         updates.size === 0 &&
@@ -109,7 +106,6 @@ export function createGitHubPublicationRuntime(params: {
     params.placements.workspaceResultInstanceId(),
     scope.assertCurrent,
   );
-  // Startup and every runtime operation join the same failure; avoid an unhandled early rejection.
   void ready.catch(() => {});
   const reportDeferred = async (
     publication: Parameters<typeof reportGitHubPublicationTranscript>[2],
@@ -134,9 +130,6 @@ export function createGitHubPublicationRuntime(params: {
   };
   const publishAcceptedWorkspace = async (claim: WorkerSessionTurnClaim) => {
     await ready;
-    // The accepted snapshot is durable before this handoff. Release its claim binding
-    // through the existing writer; the lifecycle sweep publishes after workspace
-    // settlement, including after a restart, without holding settlement on network I/O.
     await coordinator.deferClaimPreparationAsync(claim);
     reconcileNeeded = true;
   };

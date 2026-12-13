@@ -151,7 +151,6 @@ export async function resolveMattermostMonitorInboundAccess(params: {
   });
 }
 
-/** Live and recovered history share the same trigger-versus-visibility policy. */
 export function shouldRetainMattermostSenderHistory(params: {
   cfg: OpenClawConfig;
   accountId: string;
@@ -204,7 +203,6 @@ function resolveMattermostCommandDenyReason(params: {
   return "unauthorized";
 }
 
-/** The turn a command starts; its decision carries the sender into that turn. */
 export type MattermostCommandTurn = {
   agentId: string;
   sessionKey: string;
