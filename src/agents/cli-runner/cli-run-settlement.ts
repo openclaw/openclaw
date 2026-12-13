@@ -1,4 +1,5 @@
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import type { CliSessionBinding } from "../../config/sessions.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -495,6 +496,16 @@ export function buildCliDeliveredFailure(params: {
   };
 }
 
+function hasDeliveryDirectives(text: string): boolean {
+  const parsed = parseReplyDirectives(text);
+  return Boolean(
+    parsed.mediaUrls?.length ||
+    parsed.mediaFailures?.length ||
+    parsed.audioAsVoice ||
+    parsed.replyToTag,
+  );
+}
+
 export function buildCliRunResult(params: {
   context: PreparedCliRunContext;
   output: CliOutput;
@@ -546,7 +557,8 @@ export function buildCliRunResult(params: {
     runParams.preferFinalResult &&
     output.preservedToolSplit &&
     !output.toolMediaUrls?.length &&
-    preparedReply.finalMessageText
+    preparedReply.finalMessageText &&
+    !hasDeliveryDirectives(parts.at(-1) ?? "")
       ? appendCliResultPart(parts.slice(0, -1), preparedReply.finalMessageText).textParts
       : parts;
   const payloads =

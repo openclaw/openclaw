@@ -291,6 +291,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   requesterOrigin: undefined,
   runtimePolicySessionKey: undefined,
   privateCompletion: undefined,
+  preferFinalResult: undefined,
   extraSystemPromptTurnContext: undefined,
   replyExpectation: undefined,
   skillLibraryAuthoring: undefined,
