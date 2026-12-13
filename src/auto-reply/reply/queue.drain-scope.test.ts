@@ -33,7 +33,7 @@ it.each(["static", "editable", "restored"])("hands off bounded rows (%s)", async
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");
   const changes = new Map<string, string>();
-  let captured: GroupHistorySnapshot | undefined;
+  let capturedHistory: GroupHistorySnapshot | undefined;
   let notifyEdit: (() => void) | undefined;
   const makeRequest = (
     senderId: string,
@@ -60,7 +60,7 @@ it.each(["static", "editable", "restored"])("hands off bounded rows (%s)", async
         restored: restoredHistory,
         includesSender: (ids) => senderId === "Alice" || !ids.includes("hidden"),
         capture: async (history) => {
-          captured = history;
+          capturedHistory = history;
         },
         ...((senderId === "Alice" || editable) && {
           retainQueuedRows: (_pending, _until, onEdit?: () => void) => {
@@ -140,12 +140,14 @@ it.each(["static", "editable", "restored"])("hands off bounded rows (%s)", async
         ? /messages omitted[\s\S]*Room: changed A[\s\S]*Room: changed B/
         : /messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/,
     );
-    expect(captured?.entries.map(({ line }) => line).join("\n")).toMatch(
+    expect(capturedHistory?.entries.map(({ line }) => line).join("\n")).toMatch(
       editable ? /Room: changed A[\s\S]*Room: changed B/ : /Room: quiet[\s\S]*Room: newest/,
     );
-    expect(JSON.stringify(captured)).not.toMatch(/too-old|hidden|quote-|ask-|preceding turn/);
-    expect(captured?.entries).toHaveLength(2);
-    expect(captured?.truncated).toBe(true);
+    expect(JSON.stringify(capturedHistory)).not.toMatch(
+      /too-old|hidden|quote-|ask-|preceding turn/,
+    );
+    expect(capturedHistory?.entries).toHaveLength(2);
+    expect(capturedHistory?.truncated).toBe(true);
     expect(context.text).toContain("preceding turn already delivered");
     expect(context.text).toContain("quote-Bob");
     expect(context.text).not.toMatch(/too-old|hidden|quote-Alice|ask-Alice/);
