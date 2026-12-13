@@ -16,6 +16,7 @@ import {
   normalizeMediaReferenceForComparison,
   saveMediaBuffer,
 } from "openclaw/plugin-sdk/media-store";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { isRecord, readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexThreadItem, JsonObject } from "./protocol.js";
 
@@ -43,7 +44,7 @@ export class CodexGeneratedMediaProjection {
   private generatedMediaObserved = false;
   private readonly mediaByItemId = new Map<
     string,
-    { mediaUrl?: string; savedPath?: string; generated?: boolean }
+    { mediaUrl?: string; savedPath?: string; generated?: boolean; digest?: string }
   >();
   private readonly gatewayMaterializedItemIds = new Set<string>();
   private readonly pendingMaterializationsByItemId = new Map<string, Promise<void>>();
@@ -393,6 +394,7 @@ export class CodexGeneratedMediaProjection {
       this.mediaByItemId.set(params.itemId, {
         ...this.mediaByItemId.get(params.itemId),
         mediaUrl: saved.path,
+        digest: sha256Hex(asset.buffer),
         generated: params.source !== "tool-output",
       });
     } catch (error) {
@@ -418,13 +420,13 @@ export class CodexGeneratedMediaProjection {
       AgentHarnessToolResultTelemetry["confirmedMediaDeliveries"]
     >;
   }) {
-    const pendingMedia = new Map<string, boolean>();
+    const pendingMedia = new Map<string, { generated?: boolean; digest?: string }>();
     const projectedUrlBySource = new Map<string, string>();
-    for (const { mediaUrl, savedPath, generated } of this.mediaByItemId.values()) {
+    for (const { mediaUrl, savedPath, generated, digest } of this.mediaByItemId.values()) {
       if (!mediaUrl) {
         continue;
       }
-      pendingMedia.set(mediaUrl, generated === true);
+      pendingMedia.set(mediaUrl, { generated, digest });
       projectedUrlBySource.set(normalizeMediaReferenceForComparison(mediaUrl), mediaUrl);
       if (savedPath) {
         projectedUrlBySource.set(normalizeMediaReferenceForComparison(savedPath), mediaUrl);
@@ -453,8 +455,20 @@ export class CodexGeneratedMediaProjection {
     const mediaUrls = new Set(params.toolMediaUrls?.map((url) => url.trim()).filter(Boolean) ?? []);
     const generatedUrls: string[] = [];
     const inspectedUrls: string[] = [];
-    for (const [mediaUrl, generated] of pendingMedia) {
-      if (!generated && (params.finalSourceReplyDelivered || params.silentReply)) {
+    // Compare only pending images so delivery receipts and their source aliases stay intact.
+    const generatedDigests = new Set<string>();
+    for (const { generated, digest } of pendingMedia.values()) {
+      if (generated && digest) {
+        generatedDigests.add(digest);
+      }
+    }
+    for (const [mediaUrl, { generated, digest }] of pendingMedia) {
+      if (
+        !generated &&
+        (params.finalSourceReplyDelivered ||
+          params.silentReply ||
+          (digest && generatedDigests.has(digest)))
+      ) {
         continue;
       }
       if (!generated && !mediaUrls.has(mediaUrl)) {

@@ -1087,7 +1087,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
           assertManagedMediaByteLimit(originalBuffer.byteLength, "image", label, limits.maxBytes);
           if (item.imageOrigin === "explicit") {
             explicitDigest = sha256Hex(originalBuffer);
-          } else if (item.imageOrigin === "inspection" && explicitImages?.size) {
+          } else if (item.imageOrigin === "automatic" && explicitImages?.size) {
             const original = explicitImages.get(sha256Hex(originalBuffer));
             if (original) {
               await unlinkIfExists(savedOriginal.path);

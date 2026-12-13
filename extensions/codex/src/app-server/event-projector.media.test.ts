@@ -176,6 +176,39 @@ afterEach(async () => {
 });
 
 describe("CodexAppServerEventProjector media projection", () => {
+  it.each([true, false])(
+    "keeps one generated copy when inspected (generated first: %s)",
+    async (generatedFirst) => {
+      const { events } = await createProjection(await createParams());
+      if (generatedFirst) {
+        await events.completed(codexImage("created"));
+      }
+      for (const [id, data] of [
+        ["view", tinyPngBase64],
+        ["distinct", SECOND_PNG_BASE64],
+      ] as const) {
+        await events.completed({ type: "imageView", id, path: `/workspace/${id}.png` });
+        await events.raw({
+          type: "function_call_output",
+          id,
+          call_id: id,
+          output: [{ type: "input_image", image_url: `data:image/png;base64,${data}` }],
+        });
+      }
+      if (!generatedFirst) {
+        await events.completed(codexImage("created"));
+      }
+      const result = events.result();
+      expect(result.toolMediaUrls).toHaveLength(2);
+      expect((await readImages(result.hostOwnedToolMediaUrls)).map(({ base64 }) => base64)).toEqual(
+        [tinyPngBase64],
+      );
+      expect((await readImages(result.inspectedImageUrls)).map(({ base64 }) => base64)).toEqual([
+        SECOND_PNG_BASE64,
+      ]);
+    },
+  );
+
   it("fences direct tool-result callbacks after blocked media when projection closes", async () => {
     const media = createDeferred<Buffer>();
     const readRemoteWorkspaceFile = vi.fn<RemoteWorkspaceFileReader>(() => media.promise);

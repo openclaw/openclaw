@@ -142,17 +142,19 @@ function mergeSelectedToolMedia(
       audioAsVoice: payload.audioAsVoice || params.toolAudioAsVoice || undefined,
       trustedLocalMedia: payload.trustedLocalMedia || params.toolTrustedLocalMedia || undefined,
     });
-    if (params.inspectedImageUrls?.length) {
+    if (params.inspectedImageUrls?.length || hostOwnedMediaUrls.length) {
       const explicit = new Set([
         ...(payload.mediaUrls ?? []),
         ...(payload.mediaUrl ? [payload.mediaUrl] : []),
       ]);
-      const inspected = mergeableMediaUrls.filter(
-        (url) => params.inspectedImageUrls?.includes(url) && !explicit.has(url),
+      const automatic = mergeableMediaUrls.filter(
+        (url) =>
+          (params.inspectedImageUrls?.includes(url) || hostOwnedMediaUrlSet.has(url)) &&
+          !explicit.has(url),
       );
-      if (explicit.size && inspected.length) {
+      if (explicit.size && automatic.length) {
         setReplyPayloadMetadata(payloads[payloadIndex], {
-          imageComparison: { explicit, inspected: new Set(inspected) },
+          imageComparison: { explicit, automatic: new Set(automatic) },
         });
       }
     }

@@ -414,6 +414,35 @@ describe("createManagedOutgoingImageBlocks", () => {
     });
   }
 
+  it("prefers an explicit image over identical generated and inspected copies", async () => {
+    const root = path.join(stateDir, "workspace");
+    const explicit = path.join(root, "explicit.png");
+    const generated = path.join(root, "generated.png");
+    const inspected = path.join(root, "inspection.png");
+    const distinct = path.join(root, "distinct.png");
+    const files = [explicit, generated, inspected, distinct];
+    for (const file of files) {
+      await writeSource(
+        file,
+        createSolidPngBuffer(2, 2, { r: file === distinct ? 1 : 2, g: 3, b: 4 }),
+      );
+    }
+    const reply = mergeAttemptToolMediaPayloads({
+      payloads: [{ mediaUrls: [explicit] }],
+      toolMediaUrls: files.slice(1),
+      hostOwnedToolMediaUrls: [generated, distinct],
+      inspectedImageUrls: [inspected],
+    })?.[0];
+    expect.assert(reply);
+    const blocks = await createManagedOutgoingImageBlocksActual({
+      sessionKey: "agent:main:main",
+      stateDir,
+      localRoots: [root],
+      items: prepareOutgoingMediaFromReplyPayload(reply),
+    });
+    expect(blocks.map((block) => block.alt)).toEqual(["explicit.png", "distinct.png"]);
+  });
+
   it("keeps explicit images and drops only their identical automatic inspection copies", async () => {
     const root = path.join(stateDir, "workspace");
     const names = ["card.png", "second-explicit.png", "inspection.png", "other.png"] as const;

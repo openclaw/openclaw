@@ -17,7 +17,7 @@ export type PreparedOutgoingMedia = {
   filename?: string;
   mimeType?: string;
   trustedLocal: boolean;
-  imageOrigin?: "explicit" | "inspection";
+  imageOrigin?: "explicit" | "automatic";
   durationMs?: number;
   width?: number;
   height?: number;
@@ -66,8 +66,8 @@ export function prepareOutgoingMediaFromReplyPayload(
       const sources = [key, ...(entry.sourceUrls ?? [])];
       imageOrigin = sources.some((url) => comparison.explicit.has(url))
         ? "explicit"
-        : sources.some((url) => comparison.inspected.has(url))
-          ? "inspection"
+        : sources.some((url) => comparison.automatic.has(url))
+          ? "automatic"
           : undefined;
     }
     return [
