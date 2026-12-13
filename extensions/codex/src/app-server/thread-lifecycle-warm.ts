@@ -654,6 +654,7 @@ export async function tryReuseCodexLiveThread(
       modelProvider,
       nativeHookRelayGeneration,
       environmentSelectionFingerprint,
+      webSearchThreadConfigFingerprint: options.webSearchThreadConfigFingerprint,
     };
     const committed =
       incognito ||

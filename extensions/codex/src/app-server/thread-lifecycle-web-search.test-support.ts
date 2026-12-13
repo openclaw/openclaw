@@ -10,7 +10,10 @@ import {
 } from "./host-capability.test-support.js";
 import { prepareTestNativeExecutionPolicy } from "./native-execution-policy.test-support.js";
 import { threadStartResult } from "./run-attempt-test-harness.js";
-import { readCodexAppServerBinding } from "./session-binding.test-helpers.js";
+import {
+  readCodexAppServerBinding,
+  writeCodexAppServerBinding,
+} from "./session-binding.test-helpers.js";
 import { createCodexTestModel } from "./test-support.js";
 import type {
   createLeasedCodexLifecycleHarness,
@@ -273,6 +276,138 @@ export function registerThreadWebSearchBindingTests({
         "features.standalone_web_search": false,
         web_search: "cached",
       },
+    });
+  });
+
+  const createTokenSharingParams = (sessionFile: string, workspaceDir: string) => {
+    const params = createParams(sessionFile, workspaceDir);
+    params.model = createCodexTestModel("codex");
+    params.config = { tools: { web: { search: { openaiCodex: { mode: "live" } } } } };
+    params.preparedWebSearchPolicy = { allowed: true, persistentAllowed: true };
+    params.runtimePlan = {
+      ...params.runtimePlan,
+      auth: {
+        providerForAuth: "openai",
+        authProfileProviderForAuth: "openai",
+        selectedAuthMode: "oauth",
+        selectedAuthFlow: "chatgpt-token-sharing",
+      },
+      prompt: { resolveSystemPromptContribution: () => undefined },
+    } as unknown as typeof params.runtimePlan;
+    setCodexTestToolFactory(params, () => []);
+    return params;
+  };
+
+  it("resumes legacy ChatGPT token-sharing threads that already had hosted search", async () => {
+    const disabledFingerprint = '{"features.standalone_web_search":false,"web_search":"disabled"}';
+    const liveFingerprint = '{"features.standalone_web_search":false,"web_search":"live"}';
+    const { sessionFile, workspaceDir } = createPaths();
+    const params = createTokenSharingParams(sessionFile, workspaceDir);
+    const fixture = await createSequentialLifecycleHarness((requestParams) =>
+      threadStartResult((requestParams as { threadId: string }).threadId),
+    );
+    const { client, request } = fixture;
+    const first = await startOrResumeThread({
+      client,
+      params,
+      nativeCodeModeEnabled: false,
+      hostedWebSearchSurfaceEnabled: true,
+      nativeProviderWebSearchSupport: "supported",
+      persistentWebSearchAllowed: true,
+      webSearchAllowed: true,
+    });
+    await fixture.endTurn(first.threadId);
+    const stored = await readCodexAppServerBinding(sessionFile);
+    expect(stored?.restrictedThreadConfigFingerprint).toBeTruthy();
+    await writeCodexAppServerBinding(sessionFile, {
+      ...stored!,
+      clientId: "previous-client",
+      webSearchThreadConfigFingerprint: disabledFingerprint,
+    });
+
+    const upgraded = await startOrResumeThread({
+      client,
+      params,
+      nativeCodeModeEnabled: false,
+      hostedWebSearchSurfaceEnabled: true,
+      nativeProviderWebSearchSupport: "supported",
+      persistentWebSearchAllowed: true,
+      webSearchAllowed: true,
+    });
+
+    expect(upgraded.threadId).toBe("thread-1");
+    const lifecycle = request.mock.calls.filter(
+      ([method]) => method === "thread/start" || method === "thread/resume",
+    );
+    expect(lifecycle.map(([method]) => method)).toEqual(["thread/start", "thread/resume"]);
+    expect(lifecycle[1]?.[1]).toMatchObject({
+      threadId: "thread-1",
+      config: { web_search: "live", "features.standalone_web_search": false },
+    });
+    expect((await readCodexAppServerBinding(sessionFile))?.webSearchThreadConfigFingerprint).toBe(
+      liveFingerprint,
+    );
+  });
+
+  it("rotates legacy ChatGPT token-sharing threads whose native search was genuinely disabled", async () => {
+    const { sessionFile, workspaceDir } = createPaths();
+    const params = createTokenSharingParams(sessionFile, workspaceDir);
+    const fixture = await createSequentialLifecycleHarness((requestParams) =>
+      threadStartResult((requestParams as { threadId: string }).threadId),
+    );
+    const { client, request } = fixture;
+    const legacy = await startOrResumeThread({
+      client,
+      params,
+      nativeCodeModeEnabled: false,
+      hostedWebSearchSurfaceEnabled: false,
+      nativeProviderWebSearchSupport: "supported",
+      persistentWebSearchAllowed: false,
+      webSearchAllowed: false,
+    });
+    await fixture.endTurn(legacy.threadId);
+    const stored = await readCodexAppServerBinding(sessionFile);
+    await writeCodexAppServerBinding(sessionFile, {
+      ...stored!,
+      clientId: "previous-client",
+    });
+
+    const upgraded = await startOrResumeThread({
+      client,
+      params,
+      nativeCodeModeEnabled: false,
+      hostedWebSearchSurfaceEnabled: true,
+      nativeProviderWebSearchSupport: "supported",
+      persistentWebSearchAllowed: true,
+      webSearchAllowed: true,
+    });
+    await fixture.endTurn(upgraded.threadId);
+    const resumed = await startOrResumeThread({
+      client,
+      params,
+      nativeCodeModeEnabled: false,
+      hostedWebSearchSurfaceEnabled: true,
+      nativeProviderWebSearchSupport: "supported",
+      persistentWebSearchAllowed: true,
+      webSearchAllowed: true,
+    });
+
+    expect(legacy.threadId).toBe("thread-1");
+    expect(upgraded.threadId).toBe("thread-2");
+    expect(resumed.threadId).toBe("thread-2");
+    const lifecycle = request.mock.calls.filter(
+      ([method]) => method === "thread/start" || method === "thread/resume",
+    );
+    expect(lifecycle.map(([method]) => method)).toEqual([
+      "thread/start",
+      "thread/start",
+      "thread/resume",
+    ]);
+    expect(lifecycle[0]?.[1]).toMatchObject({ config: { web_search: "disabled" } });
+    expect(lifecycle[1]?.[1]).toMatchObject({ config: { web_search: "live" } });
+    expect(lifecycle[2]?.[1]).toMatchObject({
+      threadId: "thread-2",
+      config: { web_search: "live" },
     });
   });
 }
