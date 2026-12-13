@@ -1,10 +1,32 @@
 import { recordResolvedSessionTurn } from "../logging/session-turn-health.js";
+import { CommandLane, SUBAGENT_LANE_PREFIX } from "../process/lanes.js";
+import { isInternalNonDeliveryChannel } from "../utils/message-channel-constants.js";
+import type { AgentRunExecutionContext } from "./command/execution-context.types.js";
 import {
   hasCompletedSourceReplyDeliveryEvidence,
   hasVisibleAgentPayload,
 } from "./embedded-agent-runner/delivery-evidence.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
-import { isInteractiveReplyRun } from "./run-trigger.js";
+import type { EmbeddedRunTrigger } from "./run-trigger.js";
+
+function isInteractiveReplyRun(
+  run: AgentRunExecutionContext & { trigger?: EmbeddedRunTrigger; isolatedCompletion?: true },
+): boolean {
+  return (
+    !run.jobId &&
+    !run.privateCompletion &&
+    !run.isolatedCompletion &&
+    run.lane !== CommandLane.Subagent &&
+    !run.lane?.startsWith(SUBAGENT_LANE_PREFIX) &&
+    run.currentInboundEventKind !== "room_event" &&
+    !isInternalNonDeliveryChannel(run.messageChannel ?? run.messageProvider ?? "") &&
+    (run.inputProvenance ? run.inputProvenance.kind === "external_user" : !run.spawnedBy) &&
+    (run.trigger
+      ? run.trigger === "user" || run.trigger === "manual"
+      : run.currentInboundEventKind === "user_request" ||
+        run.inputProvenance?.kind === "external_user")
+  );
+}
 
 export function recordAgentReplyHealth(
   run: Parameters<typeof isInteractiveReplyRun>[0],

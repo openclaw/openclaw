@@ -5,6 +5,7 @@ import type {
   PluginStateActionAuthority,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { isReplyPayloadNonTerminalToolErrorWarning } from "openclaw/plugin-sdk/reply-payload";
 import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { resetInboundDedupe, type GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import {
@@ -463,9 +464,14 @@ async function threadReply(ts: string, threadTs: string, text = "ordinary follow
 function mockReplySequence(...payloads: Array<{ text: string; isError?: boolean }>): void {
   let runIndex = 0;
   slackTestState.replyMock.mockImplementation(async (...args: unknown[]) => {
-    const options = args[1] as { onAgentRunStart?: (runId: string) => void } | undefined;
-    options?.onAgentRunStart?.(`slack-failure-notice-test-${runIndex}`);
-    return payloads[Math.min(runIndex++, payloads.length - 1)];
+    const options = args[1] as GetReplyOptions | undefined;
+    const payload = payloads[Math.min(runIndex++, payloads.length - 1)];
+    options?.onAgentRunTerminalOutcome?.(
+      payload?.isError && !isReplyPayloadNonTerminalToolErrorWarning(payload)
+        ? "failed"
+        : "completed",
+    );
+    return payload;
   });
 }
 
