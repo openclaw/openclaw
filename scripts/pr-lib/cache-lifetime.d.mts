@@ -12,6 +12,7 @@ export type CacheLock = {
   owner: string;
 };
 export declare const ANCHOR_PREFIX: string;
+export declare const operationCacheRoot: () => string;
 export declare const dependencyCacheRoot: () => string;
 export declare function claimCreatedAnchor(path: string, creatorPid: number): AnchorIdentity;
 export declare function withDependencyCacheLock<T>(

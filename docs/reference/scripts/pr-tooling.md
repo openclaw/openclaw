@@ -587,6 +587,25 @@ numbers, inodes, owners, and modes. A device-number change can make ordinary
 commands refuse the ledger. Matching inodes or a recent reboot do not prove that
 the same volume remains mounted. Ordinary commands never repair this mismatch.
 
+A new materialized operation can still start when only the recorded device of
+both the cache directory and its database differs. The invoking wrapper must
+support isolation, and the selected workflow and authenticated bootstrap must
+use the same lifetime helper. An older pinned workflow keeps its binding; a
+mismatch never authorizes a workflow upgrade or a retry of a retained operation.
+
+Under the metadata lock, the helper checks the ledger schema and integrity and
+rejects a new anchor path already named by a hold, operation, pending lease or
+transition. It reports the retained `v3` path and registers the new operation in
+its sibling `v3-isolated`. FD 7 binds that operation to its own ledger, locks,
+installation holds and collection. The two generations cannot supply each other’s
+packages. The first frozen installation may need extra time and disk space.
+A journal, mismatched inode, unsafe path or invalid second owner stops admission;
+there is no third generation.
+
+Recovery and explicit hold release still target `v3`. After verified recovery,
+new operations use `v3` again. Existing isolated leases keep their own generation;
+recovery does not drain or delete it. Never remove either directory manually.
+
 After independently inspecting the complete cache and accepting its current
 identity, an operator can adopt only its device numbers:
 

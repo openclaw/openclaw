@@ -2294,6 +2294,40 @@ if (process.env.PR_TEST_INSTALL_GATE) {
     expect(collected.stderr).not.toContain("Warning:");
   }
 
+  itPosix(
+    "isolates a new frozen installation and reuses only that generation after restart",
+    () => {
+      const f = makeFrozenDependencyFixture();
+      const cache = join(realpathSync(f.env.HOME), ".cache/openclaw/pr-dependencies/v3");
+      const run = () => {
+        const result = f.run();
+        expect(result.status, result.stderr).toBe(2);
+        expect(result.stderr).toContain("running wrapper code materialized from");
+        return result.stderr;
+      };
+      run();
+      const key = prCacheEntries(cache)[0]!;
+      const path = join(cache, "lifetime.sqlite");
+      const db = new DatabaseSync(path);
+      try {
+        db.exec(`UPDATE owner SET cache_dev = cache_dev + 1, db_dev = db_dev + 1;
+               UPDATE installations SET dev = dev + 1;
+               UPDATE holds SET anchor_dev = anchor_dev + 1;
+               UPDATE operation_lifetimes SET dev = dev + 1, anchor_dev = anchor_dev + 1`);
+      } finally {
+        db.close();
+      }
+      const before = readFileSync(path);
+      const entry = join(cache + "-isolated", key);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(run()).toContain(`Using frozen scripts/pr dependency installation: ${entry}`);
+        expect(readPrCacheState(entry).anchors).toHaveLength(1);
+        expect(readFileSync(path).equals(before)).toBe(true);
+      }
+      expect(jsonLines(f.calls)).toHaveLength(2);
+    },
+  );
+
   itPosix.each(["install", "hold", "settle"])(
     "recovers the next scripts/pr invocation after SIGKILL during %s",
     (phase) => {

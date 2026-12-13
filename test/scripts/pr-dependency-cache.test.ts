@@ -600,6 +600,49 @@ describePosix("PR cache identity recovery", () => {
     },
   );
 
+  it("retains holds, stages and pending leases and refuses a second ambiguous owner", () => {
+    const f = recoveryFixture(false, "stage");
+    const before = readFileSync(f.database);
+    const create = (path: string) =>
+      runWithPrAnchor(
+        path,
+        [
+          resolve("scripts/pr-lib/cache-lifetime.mjs"),
+          "create-lifetime",
+          path,
+          String(f.creatorPid),
+          "isolate-device",
+        ],
+        { env: { ...process.env, HOME: f.home } },
+      );
+    for (const path of [f.anchor, f.anchor + ".pending"]) {
+      expect(create(path).stderr).toContain("ledger owner differs");
+    }
+    const fresh = f.anchor + ".new";
+    mkdirSync(fresh, { mode: 0o700 });
+    const journal = f.database + "-journal";
+    writeFileSync(journal, "unresolved", { mode: 0o600 });
+    expect(create(fresh).stderr).toContain("journal-free");
+    expect(readFileSync(journal, "utf8")).toBe("unresolved");
+    rmSync(journal);
+    const result = create(fresh);
+    expect(result.status, result.stderr).toBe(0);
+    const isolated = f.cache + "-isolated";
+    expect(result.stdout.startsWith(join(isolated, "lifetime-"))).toBe(true);
+    const db = new DatabaseSync(join(isolated, "lifetime.sqlite"));
+    try {
+      expect(db.prepare("SELECT anchor_path FROM pending_lifetimes").get()?.anchor_path).toBe(
+        fresh,
+      );
+      db.exec("UPDATE owner SET db_ino = db_ino + 1");
+    } finally {
+      db.close();
+    }
+    expect(create(fresh).stderr).toContain("ledger owner differs");
+    expect(readFileSync(f.database).equals(before)).toBe(true);
+    expect(f.recover().status).toBe(0);
+  });
+
   it("adopts the sealed device identities, reconciles a lost reply, and retains historical holds", () => {
     const f = recoveryFixture(true);
     expect(f.plan.before.holds).toHaveLength(12);
