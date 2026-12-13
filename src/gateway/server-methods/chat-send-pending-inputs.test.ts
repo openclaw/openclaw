@@ -157,8 +157,6 @@ describe("ordinary chat input admission", () => {
     };
     let receipt: SessionPendingInputReceipt | undefined;
     const stage = pendingInputs.stageSessionPendingInput;
-    // Keep production admission, its source authority, and SQLite real. Only fail
-    // the next authority check after staging has returned its committed receipt.
     using staging = vi.spyOn(pendingInputs, "stageSessionPendingInput");
     staging.mockImplementationOnce(async (...args) => {
       receipt = await stage(...args);
@@ -340,7 +338,6 @@ describe("ordinary chat input admission", () => {
         const committed = await recorder.persistApproved();
         expect(committed?.message["__openclaw"]).toMatchObject({ ...provenance, modelSelection });
         expect(loadSessionEntry(scope)?.lastSubmittedModel).toEqual(selected);
-        // Initial resolution detaches the store; custody needs only the current target binding.
         expect(
           clone.mock.calls.filter(
             ([entry]) => isRecord(entry) && entry.sessionId === "unrelated-browser-session",
@@ -369,7 +366,6 @@ describe("ordinary chat input admission", () => {
         modelOverrideRouteResolution: "resolved",
       },
     );
-    // No selection of its own: the session's turns run on the parent's pick.
     await patchSessionEntryCore(fixture.scope, () => ({ parentSessionKey: parentKey }));
     fixture.params.queueMode = "followup";
 
@@ -679,8 +675,6 @@ describe("ordinary chat input admission", () => {
         if (!active) {
           throw new Error("Expected the browser admission to own its cancellation controller");
         }
-        // Approval runs after asynchronous source preparation. Its cancellation
-        // must hit the already reserved physical input, not an ACK-time facade.
         expect(active.input.mailbox.owner.target).toMatchObject({
           storeScope: fixture.scope.storePath,
           sessionKey: fixture.scope.sessionKey,

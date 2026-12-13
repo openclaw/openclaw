@@ -34,7 +34,6 @@ function spawnCall(response: ServerResponse) {
     type: "function_call",
     id: `fc_${id}`,
     call_id: `call_${id}`,
-    // sessions_spawn is deferred on this profile; the model reaches it through dispatch.
     name: "dispatch_action",
     arguments: JSON.stringify({
       id: "sessions_spawn",
@@ -105,15 +104,12 @@ it(
             body.input.filter((entry) => asRecord(entry).type === "function_call_output"),
           );
         }
-        // The completion arrives as a later parent turn that carries the child's reply.
         continuationSawChildResult ||= input.includes(childResult);
         reply("parent complete");
       },
     });
-    // The completion wake reopens session MCP clients; the one-shot process must still exit.
     const mcp = await startMcpHttpFixture(async (request, response) => {
       if (request.method === "GET") {
-        // Like a real streamable-HTTP server: hold the notification stream open.
         response.writeHead(200, { "content-type": "text/event-stream" });
         response.flushHeaders();
         return;

@@ -27,7 +27,6 @@ function roomKey(source: InternalFollowupRun): string {
   ]);
 }
 
-/** A group can share its quiet history across speakers, never their turns or authority. */
 export function carryPendingGroupHistory(
   source: InternalFollowupRun,
   candidates: InternalFollowupRun[],
@@ -68,7 +67,6 @@ export function carryPendingGroupHistory(
     }
     target.carried = target.spare ? combined.slice(-target.spare) : [];
   } catch {
-    // A channel's optional filter cannot block the queue's terminal overflow settlement.
     diagnosticLogger.warn("followup queue could not carry pending group history");
   }
 }
@@ -217,7 +215,6 @@ export function consumePendingGroupHistory(run: InternalFollowupRun): void {
   };
 }
 
-/** Prepend only the missing older rows; the recipient's own history and later queue notes stay intact. */
 export function attachPendingGroupHistory(run: InternalFollowupRun): void {
   const history = run.pendingGroupHistory;
   const current = run.currentInboundContext;
@@ -245,7 +242,6 @@ export function preview(text: string, limit: number): string {
   return cleaned.length <= limit ? cleaned : `${truncateUtf16Safe(cleaned, limit - 1)}…`;
 }
 
-/** Context belongs to an existing turn, never to a second runnable backlog. */
 export function preserveAmbientOverflowContext(
   source: InternalFollowupRun,
   candidates: InternalFollowupRun[],
@@ -270,8 +266,6 @@ export function preserveAmbientOverflowContext(
     return false;
   }
   const approved = source.userTurnTranscriptRecorder?.getPendingInputMessage?.();
-  // Unstaged sources still owe their write hook. Never bypass it by copying raw
-  // text into another turn's context, or restore text the hook already redacted.
   const text = approved
     ? (extractTextFromChatContent(approved.content, { joinWith: "\n" }) ?? "")
     : source.userTurnTranscriptRecorder

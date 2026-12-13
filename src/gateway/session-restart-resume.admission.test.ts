@@ -537,7 +537,6 @@ it("records the missing-requester refusal after deferred crash recovery becomes 
       });
     };
     try {
-      // No completion for the first boot represents SIGKILL, with no shutdown markers.
       const failed = await beginGatewayBootLifecycle(process.env, 200);
       expect(failed.id).toBeDefined();
       expect(failed.restartResumeWindow).toEqual({ startedAt: 100, endedAt: 200 });
@@ -584,8 +583,6 @@ it("records the missing-requester refusal after deferred crash recovery becomes 
     }
   }));
 
-// The harness supplies a fixed tool-policy fingerprint; requester and channel authorization,
-// durable shutdown markers, restoration, and event-target admission are production owners.
 it.each([
   "shared-main",
   "different-owner",
@@ -626,7 +623,6 @@ it.each([
               },
             }),
       });
-      // Another accepted participant must not replace the interrupted turn owner.
       const otherTurn = await context(other.identity.senderId);
       const otherAuthority = expectDefined(
         prepareInternalGetReplyOptions(undefined, otherTurn)?.operatorAuthority,

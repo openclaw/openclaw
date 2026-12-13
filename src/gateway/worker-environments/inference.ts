@@ -54,8 +54,6 @@ export const executeWorkerInference: WorkerInferenceExecutor = async (params) =>
     params.signal.aborted || !params.isCurrent() ? "cancelled" : "session-not-attached",
   );
 
-// One active turn plus one provider that ignored abort. This prevents repeated
-// cancel/restart from creating unbounded provider work without wedging the session forever.
 const MAX_PROVIDER_OPERATIONS_PER_SESSION = 2;
 
 function inferenceTurnKey(input: InferenceTurnIdentity): string {
@@ -105,7 +103,6 @@ export function createWorkerInferenceManager(options: WorkerInferenceManagerOpti
     }
   };
   const recovered = store.recoverPending(terminalError("provider-error"));
-  // Startup and every admitted operation join the original recovery result.
   void recovered.catch(() => undefined);
 
   const track = <T>(operation: Promise<T>, input: InferenceTurnIdentity): Promise<T> => {
@@ -212,8 +209,6 @@ export function createWorkerInferenceManager(options: WorkerInferenceManagerOpti
     if (entry.settled) {
       return Promise.resolve();
     }
-    // The first terminal operation owns this identity through native settlement.
-    // Cancellation can abort a provider immediately, but never submits a second write.
     entry.terminal = track(
       (async () => {
         try {
@@ -248,9 +243,6 @@ export function createWorkerInferenceManager(options: WorkerInferenceManagerOpti
             ) {
               throw error;
             }
-            // A refused live-authority grant rolls back the first transaction. The
-            // captured registration still owns its cancellation receipt, never a retry
-            // of an uncertain write or a provider success under retired authority.
             storedOutcome = await store.complete(
               { ...entry.storeInput, outcome: terminalError(error.reason, outcome) },
               () => assertEntry(entry),
@@ -360,7 +352,6 @@ export function createWorkerInferenceManager(options: WorkerInferenceManagerOpti
       );
       if (hasSqliteWorkerOutcomeUnknown(error)) {
         retainFailure(entry, error);
-        // Native uncertainty is a local settlement failure, never another terminal mutation.
         if (entry.terminal) {
           await joinInferenceOperations([entry.terminal], [error]);
         }
@@ -382,7 +373,6 @@ export function createWorkerInferenceManager(options: WorkerInferenceManagerOpti
       return;
     }
     entry.request = undefined;
-    // Register the raw operation before executor callbacks can reserve a drain.
     const operation = track(
       runWithGatewayIndependentRootWorkContinuation(
         () => Promise.resolve().then(() => executeEntry(entry, request)),
@@ -410,8 +400,6 @@ export function createWorkerInferenceManager(options: WorkerInferenceManagerOpti
     ok: true,
     result: { status: "accepted" },
     launch() {
-      // Each connection acknowledges its own admission before it can receive
-      // buffered events. An earlier coalesced caller cannot launch its successor sink.
       if (entry.sink !== sink) {
         return;
       }
@@ -457,7 +445,6 @@ export function createWorkerInferenceManager(options: WorkerInferenceManagerOpti
       },
     };
   };
-  // Consumes the validated, freshly decoded worker request.
   const start = async (params: {
     identity: WorkerConnectionIdentity;
     request: WorkerInferenceStartParams;
@@ -477,16 +464,11 @@ export function createWorkerInferenceManager(options: WorkerInferenceManagerOpti
     if (identityError) {
       return { ok: false, reason: identityError };
     }
-    // No inference work is admitted yet; return the original authority failure to
-    // this caller without giving a later session drain custody of the attempt.
     assertSourceCurrent?.();
     const revalidationError = params.revalidate?.() ?? null;
     if (revalidationError) {
       return { ok: false, reason: revalidationError };
     }
-    // An unresolved executor has no separate proof that it lost write capability.
-    // Only uncertain predecessors require this join; ordinary canceled providers
-    // retain the existing bounded overlap allowance.
     if (
       [...operations.values()].some(
         (owner) =>
@@ -495,16 +477,12 @@ export function createWorkerInferenceManager(options: WorkerInferenceManagerOpti
     ) {
       return { ok: false, reason: "provider-error" };
     }
-    // For decoded, finite JSON, ordering keys changes the hash bytes but never the size.
     const serialized = stableStringify(params.request);
     if (Buffer.byteLength(serialized) > requestMaxBytes) {
       return { ok: false, reason: "invalid-context" };
     }
     const claimKey = serializeWorkerSessionTurnClaim(params.identity.turnClaim!);
     const hash = createHash("sha256").update(`${claimKey}\0`).update(serialized).digest("hex");
-    // An explicit retry reconciles a known failure through durable begin/replay.
-    // A new identity may replace an uncertain predecessor only after its raw work
-    // settles; the predecessor's own key remains fenced above.
     for (const previous of active.values()) {
       if (previous.storeInput.sessionId === params.request.sessionId && previous.failure) {
         forget(previous);
@@ -567,7 +545,6 @@ export function createWorkerInferenceManager(options: WorkerInferenceManagerOpti
       streamedBytes: 0,
       settled: false,
     };
-    // Register before recovery or BEGIN can yield, so Stop and drains own pending admissions.
     active.set(claimKey, entry);
     entry.begun = track(
       (async () => {
@@ -610,7 +587,6 @@ export function createWorkerInferenceManager(options: WorkerInferenceManagerOpti
           return replayResult(entry, entry.terminalOutcome!, params.sink);
         }
         const fence = durableFence(entry);
-        // An accepted drain owns cancellation; its pending acknowledgment stays inert.
         if (fence || (controls.isStopping() && !controls.isDraining(entry.storeInput.sessionId))) {
           await settleAbort(entry, fence ?? "cancelled");
           return acceptedResult(entry, params.sink);
@@ -703,8 +679,6 @@ export function createWorkerInferenceManager(options: WorkerInferenceManagerOpti
     }
     const closing = controls.getClosing(params.request.sessionId);
     if (closing) {
-      // A later RPC joins accepted cancellation without starting native work
-      // before its deferred start or outside the original drain's custody.
       return closing.then(
         () => ({ ok: true, result: { status: "cancelled" } }),
         () => ({ ok: false, reason: "provider-error" }),

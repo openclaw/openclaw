@@ -44,8 +44,6 @@ import {
   readDatabaseFileIdentity,
 } from "./sqlite-worker-identity.js";
 
-// Artifact-preserving sync requests must not open SQLite on the source. Live
-// async backups pin committed pages with a read transaction and may update SHM.
 export async function inspectSqliteReadOnlyLocation(
   args: string[],
   stagingTokens: Map<string, SqliteStagingToken>,
@@ -193,8 +191,6 @@ export async function inspectSqliteReadOnlyLocation(
           "SQLite consolidation requires its caller-owned private snapshot directory",
         );
       }
-      // The backup owner admits a child staging token before reading the private
-      // WAL family. Parent loss cannot let reclamation race its native backup.
       prepared = await createOnlineReadOnlyBackup(pathname, stagingRoot);
     } else if (mode === "metadata") {
       if (!expectedSourceIdentity) {
@@ -231,8 +227,6 @@ export async function inspectSqliteReadOnlyLocation(
           : await prepareSqliteReadOnlyLocationInProcess(pathname, destination);
     }
     const directory = prepared.cleanupRoot ?? path.dirname(prepared.location);
-    // Delivery can precede its callback: the caller must be able to retire immediately.
-    // Keep cleanup custody, but release the producer's native lock before publication.
     releaseSnapshotTempDirectory(directory);
     registerSnapshotTempDirectory(directory);
     retainPrepared(prepared);
@@ -246,8 +240,6 @@ export async function inspectSqliteReadOnlyLocation(
       (isSqliteSnapshotCapacityError(error) ? SQLITE_SNAPSHOT_CAPACITY_PREFIX : "") +
       (contention ? SQLITE_INSPECTION_CONTENTION_PREFIX : "") +
       (allocationRefused ? SQLITE_SNAPSHOT_ALLOCATION_REFUSED_PREFIX : "");
-    // Engine probes moved native reads into this child; callers still classify corruption.
-    // Released snapshot modes retain their exact { ok, message } response shape.
     const errcode =
       mode === "backup-engine" ||
       mode === "backup-engine-preserving" ||
@@ -268,7 +260,6 @@ export async function runSqliteReadOnlyInspection(args: string[]): Promise<void>
   let prepared: PreparedSqliteReadOnlyLocation | undefined;
   let delivered = false;
   try {
-    // The independent token child must not retire a surviving copy's destination.
     const release = directory ? acquireSqliteSnapshotReadToken(directory) : undefined;
     let result: SqliteReadOnlyWorkerResult;
     try {

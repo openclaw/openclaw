@@ -1,4 +1,3 @@
-// Bound ACP events must persist a coherent source or target session owner.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockSubsystemLogger } from "../../../test/helpers/mock-subsystem-logger.js";
 import { emitAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";

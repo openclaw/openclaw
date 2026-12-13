@@ -317,7 +317,6 @@ describe("mcp-grant-store", () => {
     expect(activateCapture(grantParams(stable.token, "stale-capture"))).toBeTruthy();
     const first = resolveClient(grantParams(stable.token, "stale-capture"));
     expect(first?.isCurrent()).toBe(true);
-    // A warm child's exact revoked bearer must be restorable for the next turn.
     firstController.abort();
     expect(revokeClient(stable.token)).toBe(true);
     expect(first?.isCurrent()).toBe(false);
@@ -419,7 +418,6 @@ describe("mcp-grant-store", () => {
     expect(revokeMinted(third)).toBe(false);
     expect(activateCapture(params)).toBe(false);
     expect(thirdRow?.isCurrent()).toBe(false);
-    // Siblings remain present even after every predecessor cleanup has run.
     expect(revokeClient(sibling.token)).toBe(true);
     expect(revokeClient(otherRuntime.token)).toBe(true);
   });

@@ -37,7 +37,6 @@ import {
 import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
 import type { PromptSubmissionCall } from "./attempt-prompt-phase.test-support.js";
 
-// Register the shared module mocks before importing any runtime dependency.
 const { createFixture, mocks } = await vi.hoisted(
   async () => await import("./attempt-prompt-phase.test-support.js"),
 );
@@ -170,7 +169,6 @@ describe("runEmbeddedAttemptPromptPhase", () => {
         if (event.images?.length && block) {
           return { outcome: "block", reason: "Image policy", message: "Image blocked." };
         }
-        // Approval binds prepared bytes, even if the source disappears or a hook edits its copy.
         await fs.unlink(imagePath);
         if (event.images?.[0]) {
           Object.assign(event.images[0], { data: "modified by hook" });

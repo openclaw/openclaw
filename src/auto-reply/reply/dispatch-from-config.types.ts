@@ -50,7 +50,6 @@ export type InboundMessageAuditTerminalRecorder = {
 
 export type DispatchFromConfigParams = {
   ctx: FinalizedMsgContext;
-  /** Full runtime config captured by the channel; reply resolution refreshes it per turn. */
   cfg: OpenClawConfig;
   dispatcher: ReplyDispatcher;
   replyOptions?: Omit<InternalGetReplyOptions, "onBlockReply" | "onPreparedBlockReply">;
@@ -58,9 +57,7 @@ export type DispatchFromConfigParams = {
   onSessionMetadataChanges?: (changes: CommandSessionMetadataChange[]) => void;
   fastAbortResolver?: FastAbortResolver;
   formatAbortReplyTextResolver?: FormatAbortReplyText;
-  /** Optional patch applied to the current runtime config before reply resolution. */
   configOverride?: OpenClawConfig;
-  /** Gateway-owned worker services for archive recovery outside a request scope. */
   sessionWorkerPlacementContext?: SessionWorkerPlacementContext;
   /** @deprecated Omit this option; published model runtime is always enabled in the Gateway. */
   usePublishedModelRuntime?: boolean;

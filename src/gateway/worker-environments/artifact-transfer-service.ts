@@ -76,9 +76,7 @@ export function createArtifactTransferService() {
       ) {
         return true;
       }
-    } catch {
-      // A lost or throwing owner closes the capability; bearer possession cannot revive it.
-    }
+    } catch {}
     revokeCapability(
       capability,
       capability.expiresAtMs <= Date.now() ? "expired" : "authorization lost",
@@ -175,7 +173,6 @@ export function createArtifactTransferService() {
         return null;
       }
       const { capability } = authorization;
-      // Keep the descriptor from validation through streaming; never reopen a swapped path.
       const { handle, stat } = await openLocalFileSafely({
         filePath: capability.artifact.tarballPath,
       });

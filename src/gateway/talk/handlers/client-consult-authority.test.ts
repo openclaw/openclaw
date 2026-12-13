@@ -591,7 +591,6 @@ describe("voice consult registration authority", () => {
         const record = clientVoiceSessionTesting.readRecord(scope.agentId, voiceSessionId);
         expect(record).toBeDefined();
         if (revoked === "worker-current" || revoked === "session" || revoked === "chat") {
-          // Same-store authority must consume the mutation's supplied row facts.
           expect(workerGrantReads.filter(isSessionEntryDataSql)).toEqual([]);
         }
         if (revoked === "current" || revoked === "worker-current") {

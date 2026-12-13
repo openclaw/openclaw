@@ -1,4 +1,3 @@
-/** Covers the injection-start admission fence and steer finalize audit honesty. */
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
@@ -81,7 +80,7 @@ vi.mock(
   },
 );
 // mock-isolation: a prepared same-requester join needs a full continuation
-// owner; the test supplies its result and keeps the real admission comparison.
+
 vi.mock(import("../../sessions/session-controller.message-join.js"), async (importOriginal) => {
   const actual = await importOriginal();
   return {
@@ -155,7 +154,6 @@ function makeStarterParams(params?: { entry?: unknown; sessionKey?: string; stor
   const sessionKey = params?.sessionKey ?? "agent:main:dashboard:s";
   return {
     sourceRef: reserveTestSource(sessionKey, "session-1", params?.storePath),
-    // These terminal/custody fixtures exercise the legacy path without prepared authority.
     target: {
       runId: "run-1",
       [replyMessageInjectionTargetOwner]: {

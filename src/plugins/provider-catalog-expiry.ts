@@ -24,7 +24,6 @@ const capture = resolveGlobalSingleton(
   () => new AsyncLocalStorage<CatalogExpiryCapture>(),
 );
 
-/** Carry the existing acquisition budget without adding provider configuration. */
 export async function withProviderCatalogDiscoveryBudget<T>(
   timeoutMs: number | null,
   load: () => Promise<T>,
@@ -55,12 +54,10 @@ export async function withProviderCatalogDiscoveryBudget<T>(
   return value;
 }
 
-/** Stable budget identity is separate from the time remaining on this acquisition. */
 export function getProviderCatalogDiscoveryBudget() {
   return capture.getStore()?.discoveryBudget;
 }
 
-/** Operator settings replace transport defaults; the admitted deadline still bounds acquisition. */
 export function resolveProviderCatalogDiscoveryTimeoutMs(providerId: string, timeoutMs?: number) {
   if (timeoutMs === 0) {
     return 0;
@@ -128,18 +125,15 @@ export async function withProviderCatalogExpiry<T>(
   return value;
 }
 
-/** Bypass each selected response once, even when sibling hooks share its cache key. */
 export function consumeLiveCatalogRefresh(key: string): boolean {
   const keys = capture.getStore()?.refresh?.seen;
   if (!keys || keys.has(key)) {
     return false;
   }
-  // Joining a pending load also satisfies this acquisition's refresh intent.
   keys.add(key);
   return true;
 }
 
-/** Discovery publishes with its accepted catalog; request observations live only in this process. */
 export function recordLiveServingContextLimit(
   limit: ModelServingContextLimit,
   provider?: string,
@@ -151,7 +145,6 @@ export function recordLiveServingContextLimit(
   recordModelServingContextLimit(limit, provider);
 }
 
-/** Carry the cache's original deadline; a cache hit must not extend inventory freshness. */
 export function recordLiveCatalogExpiry(expiresAt: number, key?: string): void {
   const current = capture.getStore();
   if (current) {

@@ -23,7 +23,6 @@ type Ports = Parameters<ReturnType<typeof createPluginReloadLifecycle>["run"]>[0
 function fixture() {
   const order: string[] = [];
   const lifecycle = createPluginReloadLifecycle("original");
-  // Ports expose a read-only view; cases that need no unavailable plugins clear this owner.
   const unavailablePluginIds = new Set(["missing"]);
   const ports: Ports = {
     previousReloadStatus: undefined,

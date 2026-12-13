@@ -12,7 +12,6 @@ export function createProcessFixtures(cleanupError: string, cleanupTimeoutMs?: n
         child.kill("SIGKILL");
       }
     }
-    // Close, not exit, joins both output streams before fixture directories disappear.
     const results = await Promise.allSettled(children.values());
     const errors = results.flatMap((result) =>
       result.status === "rejected" ? [result.reason] : [],

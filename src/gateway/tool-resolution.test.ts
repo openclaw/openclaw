@@ -80,7 +80,6 @@ it.each([
   });
   const askUser = result.tools.find((tool) => tool.name === "ask_user");
   if (expected === "absent") {
-    // Config policy still removes it; only per-turn facts keep a session's listing.
     expect(askUser).toBeUndefined();
     return;
   }
@@ -178,7 +177,6 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
       } else {
         throw new Error(`Unexpected Gateway method: ${method}`);
       }
-      // The fixture implements the generic Gateway wire response boundary.
       return response as T;
     });
   const expectOrdinaryActions = (parameters: unknown) => {
@@ -459,7 +457,6 @@ it("keeps mediated filesystem tools on the prepared sandbox bridge", async () =>
   await expect(fs.stat(path.join(host, "created.txt"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-// The Gateway runs a CLI chat's OpenClaw tools, so the session's mode bounds an owner's turn too.
 it("bounds an owner's loopback file tools to the session root of a mode-set session", async () => {
   const root = tempDirs.make("openclaw-mode-root-");
   const outside = path.join(tempDirs.make("openclaw-mode-out-"), "x.txt");

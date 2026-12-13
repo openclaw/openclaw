@@ -33,7 +33,6 @@ const gatewaySuite = installGatewayServerChatTestSuite(
   (started) => {
     ws = started.ws;
   },
-  // Synthetic events lack a request scope; join their producer before draining writers.
   () => lifecycleWrites.drain(),
 );
 

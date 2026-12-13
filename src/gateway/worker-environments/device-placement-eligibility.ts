@@ -27,7 +27,6 @@ export type WorkerNodePlacementAuthority = (
   executionMode: "worker-turn" | "remote-exec",
 ) => boolean;
 
-/** Revalidates the admitted connection and execution mode immediately before a placement write. */
 export function createDevicePlacementAuthority(
   getTransport: () => NodeWorkerSupervisorTransport | undefined,
 ): WorkerNodePlacementAuthority {
@@ -53,7 +52,6 @@ export function createDevicePlacementAuthority(
   };
 }
 
-/** Raised only before a dispatch begins workspace preparation. */
 export class DevicePlacementUnavailableError extends Error {
   constructor(
     readonly deviceId: string,

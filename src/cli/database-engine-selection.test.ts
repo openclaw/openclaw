@@ -227,7 +227,6 @@ describe("one-shot CLI engine selection", () => {
       } finally {
         process.exitCode = undefined;
       }
-      // Notes wrap inside box borders; compare the words a person reads.
       const output = writes
         .join("")
         .replaceAll(/[│◇├└┌╮╯─]/gu, " ")
@@ -273,7 +272,6 @@ describe("one-shot CLI engine selection", () => {
       const sqliteOpen = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
       const postgresOpen = vi.spyOn(databaseEngineAdapters.postgres, "openConnection");
       expect(
-        // Handoff lock journals are temp-scoped; do not borrow another test's ledger.
         await withEnvAsync({ TMPDIR: state.root, TMP: state.root, TEMP: state.root }, () =>
           prepare("doctor", "--fix", "--non-interactive"),
         ),
