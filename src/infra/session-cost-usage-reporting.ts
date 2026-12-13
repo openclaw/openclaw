@@ -85,7 +85,6 @@ async function withSessionUsageDiagnosticSource<
       authorize() {},
     });
   const result = await read(params, source.sessionFile, memory || undefined);
-  // Recheck the live caller at disclosure, after awaited pricing and transcript work.
   memory?.owner?.assertCurrent();
   memory?.authority.assertCurrent();
   return result;
@@ -107,7 +106,6 @@ export async function discoverAllSessions(params: {
   const discovered = new Map<string, DiscoveredSession>();
 
   for (const file of result.files) {
-    // Do not exclude by endMs: a session can have activity in range even if it continued later.
     const { sourcePath: sessionFile, sessionId } = file;
     if (!sessionId) {
       continue;
@@ -302,8 +300,6 @@ export async function loadSessionLogs(
       if (!preview) {
         continue;
       }
-      // Logs share pricing and timestamp interpretation with summaries and charts.
-      // Recomputing here can turn unknown prices into zero or ignore tiered rates.
       const entry = await parseUsageCostTranscriptEntryAsync(parsed, prepareCost);
       const usage = preview.role === "assistant" ? entry?.usage : undefined;
 
@@ -313,8 +309,6 @@ export async function loadSessionLogs(
         tokens: usage ? computeUsageTokenTotals(usage).totalTokens : undefined,
         cost: usage ? entry?.costTotal : undefined,
       });
-      // Timestamps can arrive out of order, so keep a bounded sorted window instead
-      // of relying on transcript append order or retaining the whole file.
       if (logs.length > retentionLimit) {
         logs.sort((a, b) => a.timestamp - b.timestamp);
         logs.splice(0, logs.length - limit);
@@ -420,7 +414,6 @@ export async function resolveUsageSessionSource(input: {
         if (!read.ok) {
           throw read.error;
         }
-        // A retained transcript can outlive its metadata row, but never its successor.
         if (read.value && read.value.sessionId !== targetSessionId) {
           return undefined;
         }

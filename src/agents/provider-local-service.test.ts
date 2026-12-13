@@ -118,7 +118,6 @@ async function verifyOneShotExit(
     });
     pid = await readPidFile(pidPath);
     if (signal) {
-      // One-shot exit handlers cannot join their service's extinction.
       while (isPidAlive(pid)) {
         await waitForProcessTick(10, undefined, { signal });
       }
@@ -172,8 +171,6 @@ async function withSpawnReadyHealthProbe<T>(run: () => Promise<T>): Promise<T> {
         throw initialError;
       }
 
-      // Production probes before and after spawn. Once diagnostics prove the
-      // fixture child exists, wait for its real socket instead of its 250ms retry.
       const deadline = Date.now() + 1_000;
       let latestError = initialError;
       while (Date.now() < deadline) {
@@ -407,7 +404,6 @@ describe("provider local service", () => {
     const sockets = new Set<net.Socket>();
     const server = net.createServer((socket) => {
       sockets.add(socket);
-      // Consume the request so graceful close is observable; keep the response unfinished.
       socket.resume();
       socket.on("error", () => undefined);
       socket.on("close", () => {
@@ -601,14 +597,12 @@ describe("provider local service", () => {
 
       const secondLease = await ensureModelProviderLocalService(model);
       expect((await fetch(healthUrl)).ok).toBe(true);
-      // Replacement acquisition joins the retired process tree before spawning anew.
       expect(isPidAlive(firstForkedPid)).toBe(false);
       expectDefined(secondLease, "Expected restarted local service lease").release();
 
       const starts = (await fs.readFile(startsPath, "utf8")).trim().split("\n");
       expect(starts).toHaveLength(2);
 
-      // Pending acquisitions must share recovery, not count as responses using the server.
       await fs.writeFile(statusPath, "down", "utf8");
       const concurrentLeases = await Promise.all([
         ensureModelProviderLocalService(model),
@@ -764,8 +758,6 @@ describe("provider local service", () => {
       args: ["-e", serviceScript],
       readyTimeoutMs: failedServiceReadyTimeoutMs,
     });
-    // Advance only the nested host's readiness clock after the service PID exists.
-    // This preserves live-child failure cleanup without spending the deadline in wall time.
     const script = [
       `const realNow = performance.now.bind(performance);`,
       `const realSetTimeout = globalThis.setTimeout.bind(globalThis);`,
@@ -917,7 +909,6 @@ describe("provider local service", () => {
       {
         name: "a configured SDK header name and a bearer credential",
         modelHeaders: configuredHeaders,
-        // The SDK applies configured headers after its metadata defaults.
         probeHeaders: { ...sdkHeaders, ...authHeaders, ...configuredHeaders },
         stderr: `echoed OS: ${configuredOs}\nechoed bearer: ${bearer}`,
         expected: "echoed OS: [redacted]\nechoed bearer: [redacted]",
@@ -1020,7 +1011,6 @@ describe("provider local service", () => {
       );
       onTestFinished(first.release);
 
-      // Only the reused lease receives this value, which is too short for the registry.
       const lease = expectDefined(
         await ensureModelProviderLocalService(
           { ...model, headers: modelHeaders },
