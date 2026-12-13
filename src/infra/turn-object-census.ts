@@ -35,7 +35,7 @@ type Scope = {
 
 const settledAgeMs = 10 * 60_000;
 
-export function createTurnObjectCensus(now = () => performance.now()) {
+function createTurnObjectCensus() {
   const rows = new Map<string, Row>();
   const pendingAge = new Set<Scope>();
   const registrations = new Map<string, { scope: Scope; kind: CensusKind }>();
@@ -158,7 +158,7 @@ export function createTurnObjectCensus(now = () => performance.now()) {
       return;
     }
     classify(scope, scope.harness, scope.trigger, outcome);
-    scope.settledAt = now();
+    scope.settledAt = performance.now();
     if (scope.live > 0) {
       pendingAge.add(scope);
     } else {
@@ -167,7 +167,7 @@ export function createTurnObjectCensus(now = () => performance.now()) {
   }
 
   function snapshot() {
-    ageSettled(now() - settledAgeMs);
+    ageSettled(performance.now() - settledAgeMs);
     return Array.from(rows.values(), (counts) => ({
       ...counts,
       live: counts.created - counts.finalized,

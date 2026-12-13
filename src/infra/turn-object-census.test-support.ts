@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate } from "node:timers/promises";
 import {
-  createTurnObjectCensus,
   enableTurnObjectCensus,
   readTurnObjectCensus,
+  registerTurnObject,
   runWithTurnObjectCensus,
 } from "./turn-object-census.js";
 
@@ -12,27 +13,16 @@ assert.ok(gc);
 
 const age = 10 * 60_000;
 let now = 0;
-const control = createTurnObjectCensus();
-const measured = createTurnObjectCensus(() => now);
-measured.enable();
-const controlScope = control.createScope("codex", "announce");
-const scope = measured.createScope("codex", "announce");
+Object.defineProperty(performance, "now", { value: () => now });
 
 function makeTargets() {
-  const ids = ["attempt_context", "host_capability_snapshot", "session_patch_entry"] as const;
-  return ids.map((kind) => {
-    const withCensus = { linked: [new Uint8Array(1024)] };
-    const withoutCensus = { linked: [new Uint8Array(1024)] };
-    measured.register(scope, kind, withCensus);
-    control.register(controlScope, kind, withoutCensus);
-    return [new WeakRef(withCensus), new WeakRef(withoutCensus)];
+  const kinds = ["attempt_context", "host_capability_snapshot", "session_patch_entry"] as const;
+  return kinds.map((kind) => {
+    const target = { linked: [new Uint8Array(1024)] };
+    registerTurnObject(kind, target);
+    return new WeakRef(target);
   });
 }
-
-const witnesses = makeTargets();
-let retained: { linked: Uint8Array[] } | undefined = { linked: [new Uint8Array(1024)] };
-measured.register(scope, "attempt_context", retained);
-assert.equal(measured.snapshot().find((row) => row.kind === "attempt_context")?.live, 2);
 
 async function collect(until: () => boolean) {
   for (let attempt = 0; attempt < 80; attempt++) {
@@ -46,18 +36,44 @@ async function collect(until: () => boolean) {
   assert.fail("Expected weak targets and finalization callbacks to clear");
 }
 
+const control = await runWithTurnObjectCensus(
+  "codex",
+  "announce",
+  undefined,
+  async () => makeTargets(),
+  () => "ok",
+);
+assert.deepEqual(readTurnObjectCensus(), []);
+enableTurnObjectCensus();
+
+const heldTargets = [{ linked: [new Uint8Array(1024)] }];
+const measured = Promise.withResolvers<WeakRef<{ linked: Uint8Array[] }>[]>();
+const finish = Promise.withResolvers<void>();
+const run = runWithTurnObjectCensus(
+  "codex",
+  "announce",
+  undefined,
+  async () => {
+    measured.resolve(makeTargets());
+    registerTurnObject("attempt_context", heldTargets[0]);
+    await finish.promise;
+  },
+  () => "error",
+);
+const witnesses = [...control, ...(await measured.promise)];
+assert.equal(readTurnObjectCensus().find((row) => row.kind === "attempt_context")?.live, 2);
 await collect(
   () =>
-    witnesses.every((pair) => pair.every((ref) => ref.deref() === undefined)) &&
-    measured.snapshot().reduce((sum, row) => sum + row.finalized, 0) === 3,
+    witnesses.every((ref) => ref.deref() === undefined) &&
+    readTurnObjectCensus().reduce((sum, row) => sum + row.finalized, 0) === 3,
 );
-assert.deepEqual(control.snapshot(), []);
-measured.settle(scope, "error");
+finish.resolve();
+await run;
 now = age;
-assert.equal(measured.snapshot().find((row) => row.outcome === "error")?.liveSettled, 0);
+assert.equal(readTurnObjectCensus().find((row) => row.outcome === "error")?.liveSettled, 0);
 now++;
 assert.deepEqual(
-  measured.snapshot().filter((row) => row.liveSettled > 0),
+  readTurnObjectCensus().filter((row) => row.liveSettled > 0),
   [
     {
       kind: "attempt_context",
@@ -71,34 +87,36 @@ assert.deepEqual(
     },
   ],
 );
-assert.equal(retained.linked[0]?.length, 1024);
-const agedWitness = new WeakRef(retained);
-retained = undefined;
+assert.equal(heldTargets[0]?.linked[0]?.length, 1024);
+const agedWitness = new WeakRef(heldTargets[0]!);
+heldTargets.length = 0;
 await collect(
   () =>
-    retained === undefined &&
     agedWitness.deref() === undefined &&
-    measured.snapshot().every((row) => row.live === 0 && row.liveSettled === 0),
+    readTurnObjectCensus().every((row) => row.live === 0 && row.liveSettled === 0),
 );
 
-const emptyScope = measured.createScope("embedded", "heartbeat");
-function registerEphemeral() {
-  measured.register(emptyScope, "session_patch_entry", {});
-}
-registerEphemeral();
-measured.settle(emptyScope, "ok");
-await collect(() => measured.snapshot().every((row) => row.live === 0));
+const runWithSettledScope = await runWithTurnObjectCensus(
+  "embedded",
+  "heartbeat",
+  undefined,
+  async () => {
+    registerTurnObject("session_patch_entry", {});
+    return AsyncLocalStorage.snapshot();
+  },
+  () => "ok",
+);
+await collect(() => readTurnObjectCensus().every((row) => row.live === 0));
 now += age + 1;
 const latePatch = {};
-measured.register(emptyScope, "session_patch_entry", latePatch);
+runWithSettledScope(() => registerTurnObject("session_patch_entry", latePatch));
 assert.equal(
-  measured.snapshot().find((row) => row.harness === "embedded" && row.outcome === "ok")
+  readTurnObjectCensus().find((row) => row.harness === "embedded" && row.outcome === "ok")
     ?.liveSettled,
   1,
 );
 assert.equal(Object.keys(latePatch).length, 0);
 
-enableTurnObjectCensus();
 await runWithTurnObjectCensus(
   undefined,
   "chat",
@@ -115,7 +133,12 @@ await runWithTurnObjectCensus(
 );
 assert.deepEqual(
   readTurnObjectCensus()
-    .filter((row) => row.created > 0)
+    .filter(
+      (row) =>
+        row.kind === "attempt_context" &&
+        (row.trigger === "chat" || row.trigger === "subagent") &&
+        row.created > 0,
+    )
     .map(({ harness, trigger, outcome }) => ({ harness, trigger, outcome })),
   [
     { harness: "codex", trigger: "subagent", outcome: "ok" },
