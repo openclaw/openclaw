@@ -37,7 +37,7 @@ extension OpenClawChatViewModel {
             guard let self else { return false }
             var prepended = false
             for _ in 0..<Self.olderHistoryPagesPerLoad {
-                guard let pageCursor = self.historyOlderCursor else { break }
+                guard !Task.isCancelled, let pageCursor = self.historyOlderCursor else { break }
                 let page = await self.loadOlderHistoryPage(cursor: pageCursor, session: session)
                 if case .empty = page { continue }
                 prepended = page == .prepended
@@ -115,11 +115,16 @@ extension OpenClawChatViewModel {
                 self.replaceProvisionalOlderHistory(with: older, finishing: next == nil)
             }
             if next == nil { self.olderHistorySourceCounts = nil }
+            let acceptedPageWrite = pageCache.map { cache in
+                Task {
+                    await cache.storeHistoryPage(
+                        older, sessionKey: session.key, agentID: agentID, cursor: cursor, depth: depth)
+                }
+            }
             await self.confirmOutboxCommandsNow(
                 in: older,
                 cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys))
-            await pageCache?.storeHistoryPage(
-                older, sessionKey: session.key, agentID: agentID, cursor: cursor, depth: depth)
+            await acceptedPageWrite?.value
             return prepended ? .prepended : (next == nil ? .stopped : .empty)
         } catch {
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
