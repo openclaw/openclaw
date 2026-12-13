@@ -108,7 +108,6 @@ it.for(["127.0.0.1", "127.0.0.2"])(
   },
 );
 
-// On IPv6-disabled Linux, `::` binds but `::1` confirmation times out or reports EADDRNOTAVAIL.
 it.for([
   { host: "::", answer: "timeout", ipv6Loopback: "missing", expected: "free" },
   { host: "::", answer: "timeout", ipv6Loopback: "present", expected: "unknown" },
