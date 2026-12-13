@@ -10,10 +10,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { ensureAuthProfileStore } from "./auth-profiles/store-runtime.js";
 import { FailoverError } from "./failover-error.js";
 import { AgentHarnessPreflightError } from "./harness/errors.js";
-import {
-  isFallbackSummaryError,
-  type ModelFallbackRunFn,
-} from "./model-fallback-attempt.js";
+import { isFallbackSummaryError, type ModelFallbackRunFn } from "./model-fallback-attempt.js";
 import {
   markProbeAttempt,
   releaseProbeAttempt,

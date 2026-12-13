@@ -7,10 +7,8 @@ import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
-import { WORKER_PROVIDER_REPLAY_MAX_DATA_BYTES } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
-import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { disposeAllSessionMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-api.js";
 import { providerResponse } from "../../agents/embedded-agent-runner.wire.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../../agents/prepared-model-runtime.test-support.js";
@@ -18,8 +16,6 @@ import {
   installSessionPlacementAdmissionProvider,
   type SessionPlacementAdmissionProvider,
 } from "../../agents/session-placement-admission.js";
-import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
-import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND } from "../../infra/node-commands.js";
@@ -31,7 +27,6 @@ import { createReplyOperation, type ReplyOperation } from "../../sessions/sessio
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { captureEnv } from "../../test-utils/env.js";
 import { reserveTestPortListener } from "../../test-utils/port-claims.js";
-import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "../../worker/transcript-message.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { resetGatewayTestState } from "../gateway.test-support.js";
 import { createNodeRegistryRuntime, updateNodeRunnerInventory } from "../node-registry-private.js";
@@ -51,7 +46,6 @@ import { journalOwner } from "./placement-suite.test-support.js";
 import {
   createProbeProofConfig,
   probeProofAgentDir,
-  PROBE_PROOF_MODEL,
   writeProbeProofCooldown,
 } from "./repro-cooldown-probe-support.js";
 import {
@@ -875,7 +869,6 @@ describe("worker turn launcher failure recovery", () => {
           void response.text().then((body) => reply.end(body));
         }),
     });
-    const model = PROBE_PROOF_MODEL;
     const endpoint = `http://127.0.0.1:${server.claim.port}/v1`;
     const agentDirFor = (agentId: string) => probeProofAgentDir(fx.root, agentId);
     const configFor = (agentId: string, agentDir: string, profileId: string) =>
