@@ -1988,7 +1988,7 @@ describe("talk.session unified handlers", () => {
 
     expectRespondError(await create("Outbound call."), {
       code: ErrorCodes.INVALID_REQUEST,
-      message: "This realtime model does not accept session context",
+      message: "This realtime model does not accept session context; omit sessionContext and retry to use this model",
     });
     expect(mocks.createTalkRealtimeRelaySession).not.toHaveBeenCalled();
 

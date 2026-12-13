@@ -362,7 +362,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
         if (params.sessionContext !== undefined && capabilities?.supportsAgentConsult === false) {
           return respondInvalidRequest(
             respond,
-            "This realtime model does not accept session context",
+            "This realtime model does not accept session context; omit sessionContext and retry to use this model",
           );
         }
         const providerInstructions = await resolveTalkRealtimeProviderInstructions({
