@@ -414,6 +414,7 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
     const owner = owners.find(
       (id) =>
         allowed.has(id) &&
+        (!input.allowSet || input.allowSet.has(normalizePluginId(id))) &&
         (registered.some((entry) => entry.pluginId === id && declares([entry.provider.id])) ||
           eligible(id)),
     );

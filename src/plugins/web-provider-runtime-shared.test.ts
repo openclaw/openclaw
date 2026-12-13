@@ -380,6 +380,42 @@ describe("web-provider-runtime-shared", () => {
     },
   );
 
+  it("applies the caller allowlist to prepared owners of a requested provider", () => {
+    const generationRegistry = createEmptyPluginRegistry();
+    generationRegistry.plugins.push(pluginRecord("prepared-search", "loaded"));
+    generationRegistry.webSearchProviders.push(searchEntry("prepared-search", "shared-search"));
+    commitGeneration(
+      generationRegistry,
+      { "prepared-search": true, "lazy-search": true },
+      { "prepared-search": ["shared-search"], "lazy-search": ["shared-search"] },
+    );
+    loadSearchPlugins(() => "shared-search");
+    const allowLazy = { plugins: { allow: ["lazy-search"] } };
+    const deps = resolution({
+      resolveBundledResolutionConfig: ({ manifestRecords }) => ({
+        config: allowLazy,
+        activationSourceConfig: allowLazy,
+        autoEnabledReasons: {},
+        manifestRecords,
+      }),
+      resolveCandidatePluginIds: ({ onlyPluginIds }) =>
+        onlyPluginIds ? [...onlyPluginIds] : ["prepared-search", "lazy-search"],
+      mapRegistryProviders: listEntries,
+    });
+
+    withPluginRuntimeGenerationRegistryScope(generationRegistry, () => {
+      expect(
+        resolvePluginWebProviders({ config: allowLazy, includeUnloadedCandidates: true }, deps),
+      ).toEqual(["lazy-search:shared-search"]);
+      expect(
+        resolvePluginWebProviders(
+          { config: allowLazy, onlyPluginIds: ["prepared-search"], providerId: "shared-search" },
+          deps,
+        ),
+      ).toEqual(["lazy-search:shared-search"]);
+    });
+  });
+
   it("registers supplements with the committed load context and honors restrictive callers", () => {
     const generationRegistry = createEmptyPluginRegistry();
     generationRegistry.plugins.push(pluginRecord("pinned-broker", "loaded"));
