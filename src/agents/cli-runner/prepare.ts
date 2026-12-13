@@ -24,6 +24,7 @@ import {
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
 import { buildMcpToolSchema } from "../../gateway/mcp-http.schema.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { buildSystemAgentToolsMcpServerConfig } from "../../mcp/openclaw-tools-serve-config.js";
 import { CliBackendAuthProfilePreparationError } from "../../plugins/cli-backend-errors.js";
 import type {
@@ -31,6 +32,7 @@ import type {
   CliBackendPromptContext,
 } from "../../plugins/cli-backend.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
 import {
   LEGACY_IMPLICIT_AGENT_ID,
   isSubagentSessionKey,
@@ -660,6 +662,7 @@ async function prepareCliRunContextWithinReadFence(
     },
   );
   const promptBuildHookRunner = skipsTurnPreparation ? undefined : getGlobalHookRunner();
+  const projectMemoryBudget = projectMemoryBudgetForRun(getAgentRunContext(params.runId));
   let promptBuildHookResult: ResolvedPromptBuildHookResult | undefined;
   if (!skipsTurnPreparation) {
     try {
@@ -669,6 +672,7 @@ async function prepareCliRunContextWithinReadFence(
         messages: (openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params)),
         hookCtx: promptBuildHookContext,
         hookRunner: promptBuildHookRunner,
+        projectMemoryBudget,
       });
     } catch (error) {
       cliBackendLog.warn(`cli prompt-build hook preparation failed: ${String(error)}`);
@@ -1567,6 +1571,7 @@ async function prepareCliRunContextWithinReadFence(
       admitted: historyParams,
       toolAuthorityFingerprint,
       hookCtx: promptBuildHookContext,
+      projectMemoryBudget,
       messages: async () =>
         (openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params)),
       activeToolNames: promptTools.map((tool) => tool.name),
