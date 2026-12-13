@@ -29,7 +29,7 @@ const PROBE_MARGIN_MS = 2 * 60 * 1000;
 const PROBE_SCOPE_DELIMITER = "::";
 const MAX_PROBE_KEYS = 256;
 
-export function resolveProbeThrottleKey(provider: string, agentDir?: string): string {
+function resolveProbeThrottleKey(provider: string, agentDir?: string): string {
   const scope = normalizeOptionalString(agentDir) ?? "";
   return scope ? `${scope}${PROBE_SCOPE_DELIMITER}${provider}` : provider;
 }
@@ -39,7 +39,7 @@ function isProbeThrottleOpen(now: number, throttleKey: string): boolean {
   return now - lastProbe >= MIN_PROBE_INTERVAL_MS;
 }
 
-export function markProbeAttempt(now: number, throttleKey: string): ProbeAttemptReservation {
+function markProbeAttempt(now: number, throttleKey: string): ProbeAttemptReservation {
   const token = Symbol("probe-attempt");
   lastProbeAttempt.delete(throttleKey);
   lastProbeAttempt.set(throttleKey, { at: now, token });
@@ -210,7 +210,7 @@ type CooldownDecision =
   | { type: "attempt"; reason: FailoverReason; markProbe: boolean }
   | { type: "suspend_session"; reason: FailoverReason };
 
-export function resolveCooldownDecision(params: {
+function resolveCooldownDecision(params: {
   candidate: ModelCandidate;
   isPrimary: boolean;
   requestedModel: boolean;
