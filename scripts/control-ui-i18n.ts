@@ -858,7 +858,7 @@ async function syncLocale(
   );
   const changed = currentMeta !== expectedMeta || memoryWrite.changed;
 
-  if ((changed || memoryWrite.converts) && !options.checkOnly && options.write) {
+  if (changed && !options.checkOnly && options.write) {
     await mkdir(assetsDir, { recursive: true });
     await writeFile(metaPath(entry, assetsDir), expectedMeta, "utf8");
     memoryWrite.write();

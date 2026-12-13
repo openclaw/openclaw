@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import * as values from "../../scripts/lib/control-ui-i18n-catalog-values.ts";
 import * as sync from "../../scripts/lib/control-ui-i18n-sync-plan.ts";
@@ -193,27 +192,11 @@ it("matches each key to its own source hash in source order", () => {
   expect(materialize({ "group.first": "abc" }, new Map())).toEqual({});
 });
 
-it("stores every locale in one file and converts per-locale memory on write", () => {
+it("stores every locale in one file and replaces only the written column", () => {
   const assets = tempDirs.make("control-ui-tm-");
-  const legacy = {
-    segment_id: "a",
-    segment_ids: ["b"],
-    text_hash: hashText("Shared"),
-    translated: "Partagé",
-    cache_key: "old",
-    updated_at: date,
-  };
-  fs.writeFileSync(path.join(assets, "fr.tm.jsonl"), JSON.stringify(legacy) + "\n");
-  const fr = values.loadControlUiTranslationMemory(assets, "fr")!;
-  expect([...fr.values()]).toEqual([
-    entry("a", "Shared", "Partagé"),
-    entry("b", "Shared", "Partagé"),
-  ]);
-  expect(values.loadControlUiTranslationMemory(assets, "de")).toBeUndefined();
-
-  const frWrite = values.prepareControlUiTranslationMemoryWrite(assets, "fr", fr.values());
-  expect(frWrite).toMatchObject({ changed: false, converts: true });
-  frWrite.write();
+  const fr = [entry("a", "Shared", "Partagé"), entry("b", "Shared", "Partagé")];
+  expect(values.loadControlUiTranslationMemory(assets, "fr")).toBeUndefined();
+  values.prepareControlUiTranslationMemoryWrite(assets, "fr", fr).write();
   values
     .prepareControlUiTranslationMemoryWrite(assets, "de", [entry("b", "Shared", "Geteilt")])
     .write();
@@ -227,10 +210,8 @@ it("stores every locale in one file and converts per-locale memory on write", ()
       .map((row) => JSON.stringify(row) + "\n")
       .join(""),
   );
-  expect(values.loadControlUiTranslationMemory(assets, "fr")).toEqual(fr);
-  expect(values.prepareControlUiTranslationMemoryWrite(assets, "fr", fr.values()).changed).toBe(
-    false,
-  );
+  expect([...values.loadControlUiTranslationMemory(assets, "fr")!.values()]).toEqual(fr);
+  expect(values.prepareControlUiTranslationMemoryWrite(assets, "fr", fr).changed).toBe(false);
 
   values.prepareControlUiTranslationMemoryWrite(assets, "fr", []).write();
   expect(values.loadControlUiTranslationMemory(assets, "fr")).toBeUndefined();

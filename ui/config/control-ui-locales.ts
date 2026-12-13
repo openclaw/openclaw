@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runnerImport, type Alias, type Plugin } from "vite";
 import {
-  controlUiTranslationMemoryFiles,
+  controlUiTranslationMemoryPath,
   loadControlUiTranslationMemory,
   materializeControlUiLocaleCatalog,
   setControlUiCatalogValue,
@@ -255,7 +256,8 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
           }
           // Vite turns watched files into imports during dev transforms. A source-only
           // locale has no memory file yet, so importing that path would fail.
-          for (const memoryPath of controlUiTranslationMemoryFiles(i18nAssetsDir, request.locale)) {
+          const memoryPath = controlUiTranslationMemoryPath(i18nAssetsDir);
+          if (existsSync(memoryPath)) {
             this.addWatchFile(memoryPath);
             buildInputs?.add(memoryPath);
           }

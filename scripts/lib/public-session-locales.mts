@@ -1,9 +1,9 @@
+import fs from "node:fs";
 import path from "node:path";
 import type { TsdownPlugin } from "tsdown";
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "../../src/shared/control-ui-locale.ts";
 import { PUBLIC_SESSION_COPY } from "../../src/shared/public-session-copy.ts";
 import {
-  controlUiTranslationMemoryFiles,
   controlUiTranslationMemoryPath,
   loadControlUiTranslationMemory,
   materializePreparedControlUiLocaleCatalog,
@@ -30,8 +30,9 @@ export function loadPublicSessionLocales(
       continue;
     }
     const assetsDir = path.join(rootDir, "ui/src/i18n/.i18n");
-    for (const file of controlUiTranslationMemoryFiles(assetsDir, locale)) {
-      recordInput?.(file);
+    const memoryPath = controlUiTranslationMemoryPath(assetsDir);
+    if (fs.existsSync(memoryPath)) {
+      recordInput?.(memoryPath);
     }
     const memory = loadControlUiTranslationMemory(assetsDir, locale);
     if (memory?.size === 0) {

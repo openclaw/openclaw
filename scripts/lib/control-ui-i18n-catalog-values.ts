@@ -42,12 +42,6 @@ export function controlUiTranslationMemoryPath(assetsDir: string): string {
   return path.join(assetsDir, CONTROL_UI_TRANSLATION_MEMORY_FILE);
 }
 
-// Transitional: per-locale files written before the shared file. Remove this
-// reader once every assets directory has been converted.
-function legacyTranslationMemoryPath(assetsDir: string, locale: string): string {
-  return path.join(assetsDir, `${locale}.tm.jsonl`);
-}
-
 // Locale projections re-read the shared file; reparse only when its text changes.
 const rowCache = new Map<string, { text: string; rows: TranslationMemoryRow[] }>();
 
@@ -93,40 +87,6 @@ function localeEntries(
   return entries;
 }
 
-function readLegacyEntries(filePath: string): Map<string, TranslationMemoryEntry> {
-  const entries = new Map<string, TranslationMemoryEntry>();
-  for (const line of readFileSync(filePath, "utf8").split("\n")) {
-    if (!line.trim()) {
-      continue;
-    }
-    const legacy = JSON.parse(line) as {
-      segment_id: string;
-      segment_ids?: string[];
-      text_hash: string;
-      translated: string;
-    };
-    if (!legacy.translated.trim()) {
-      continue;
-    }
-    for (const key of [legacy.segment_id, ...(legacy.segment_ids ?? [])]) {
-      entries.set(translationMemoryKey(key, legacy.text_hash), {
-        segment_id: key,
-        text_hash: legacy.text_hash,
-        translated: legacy.translated,
-      });
-    }
-  }
-  return entries;
-}
-
-/** Files that hold this locale's memory, for build input tracking. */
-export function controlUiTranslationMemoryFiles(assetsDir: string, locale: string): string[] {
-  return [
-    controlUiTranslationMemoryPath(assetsDir),
-    legacyTranslationMemoryPath(assetsDir, locale),
-  ].filter((file) => existsSync(file));
-}
-
 /**
  * Returns undefined when the locale has no memory yet: a source-only locale
  * bootstraps through English until its refresh worker records translations.
@@ -141,15 +101,8 @@ export function loadControlUiTranslationMemory(
     // An existing empty file is an empty memory, which callers keep fatal.
     return new Map();
   }
-  const entries = rows ? localeEntries(rows, locale) : new Map<string, TranslationMemoryEntry>();
-  if (entries.size > 0) {
-    return entries;
-  }
-  const legacy = legacyTranslationMemoryPath(assetsDir, locale);
-  if (existsSync(legacy)) {
-    return readLegacyEntries(legacy);
-  }
-  return undefined;
+  const entries = rows ? localeEntries(rows, locale) : undefined;
+  return entries?.size ? entries : undefined;
 }
 
 export function renderControlUiTranslationMemory(
@@ -193,54 +146,30 @@ function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-/**
- * Replaces one locale's column and retires that locale's legacy file. While the
- * legacy file exists, `changed` compares translations rather than file layout so
- * `check` stays green until the next write converts it.
- */
+/** Replaces one locale's column of the shared memory file. */
 export function prepareControlUiTranslationMemoryWrite(
   assetsDir: string,
   locale: string,
   entries: Iterable<TranslationMemoryEntry>,
-): { changed: boolean; converts: boolean; write: () => void } {
+): { changed: boolean; write: () => void } {
   const filePath = controlUiTranslationMemoryPath(assetsDir);
   const current = existsSync(filePath) ? readFileSync(filePath, "utf8") : "";
-  const nextEntries = [...entries];
   const next = renderControlUiTranslationMemory(
     parseControlUiTranslationMemoryRows(current),
     locale,
-    nextEntries,
+    entries,
   );
-  const legacy = legacyTranslationMemoryPath(assetsDir, locale);
-  const converts = existsSync(legacy);
   return {
-    changed: converts ? !sameEntries(readLegacyEntries(legacy), nextEntries) : next !== current,
-    converts,
+    changed: next !== current,
     write: () => {
       if (next) {
         writeFileSync(filePath, next, "utf8");
       } else if (current) {
         rmSync(filePath);
       }
-      if (converts) {
-        rmSync(legacy);
-      }
       rowCache.delete(filePath);
     },
   };
-}
-
-function sameEntries(
-  current: ReadonlyMap<string, TranslationMemoryEntry>,
-  next: readonly TranslationMemoryEntry[],
-): boolean {
-  const keyed = new Map(
-    next.map((entry) => [translationMemoryKey(entry.segment_id, entry.text_hash), entry]),
-  );
-  return (
-    keyed.size === current.size &&
-    [...keyed].every(([key, entry]) => current.get(key)?.translated === entry.translated)
-  );
 }
 
 export function setControlUiCatalogValue(

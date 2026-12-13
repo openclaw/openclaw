@@ -10,7 +10,7 @@ import { JSDOM } from "jsdom";
 import { build, createServer, type Alias } from "vite";
 import { expect, it, onTestFinished, vi } from "vitest";
 import {
-  controlUiTranslationMemoryFiles,
+  controlUiTranslationMemoryPath,
   hashControlUiTranslationText,
   loadControlUiTranslationMemory,
 } from "../../../scripts/lib/control-ui-i18n-catalog-values.ts";
@@ -808,9 +808,7 @@ it("defers page and config-hint translations until their namespace loads", async
   expect(catalog.nativeDeviceEditError).toBeUndefined();
   await loadNamespace("configHints");
   expect(catalog.configHints).toBeTypeOf("object");
-  for (const memoryPath of controlUiTranslationMemoryFiles(assetsDir, "fr")) {
-    expect(addWatchFile).toHaveBeenCalledWith(memoryPath);
-  }
+  expect(addWatchFile).toHaveBeenCalledWith(controlUiTranslationMemoryPath(assetsDir));
   const watchedFiles = watchedPaths(addWatchFile);
   for (const source of [
     "scripts/lib/control-ui-i18n-catalog.ts",
