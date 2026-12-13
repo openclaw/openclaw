@@ -612,7 +612,7 @@ it("re-arms the pre-execution watchdog when a fallback runner returns to setup (
   await advance(60_100);
   await timer;
   const diagnostic =
-    "cron: agent run stalled before execution start (last phase: runtime-plugins) — run openclaw logs --follow to inspect the last reported phase.";
+    "cron: agent run stalled before execution start (last phase: runtime-plugins) — check this automation's run history for a later attempt before retrying.";
   const result = requireJob(state, job.id);
   expect(signal?.aborted).toBe(true);
   expect(result.state.lastStatus).toBe("error");
