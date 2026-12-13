@@ -18,10 +18,6 @@ const PATH_VALUE_RE = /^~(?=$|[\\/])/;
 const PATH_KEY_RE = /(dir|path|paths|file|root|workspace)$/i;
 const PATH_LIST_KEYS = new Set(["paths", "pathPrepend"]);
 
-// Snapshot and load must materialize identically: prepared-runtime exact-config
-// resolution compares the startup-published (snapshot) config against the reply-path
-// (load) config, and any divergence permanently fails that resolve for affected configs.
-
 export function asResolvedSourceConfig(config: OpenClawConfig): ResolvedSourceConfig {
   return config as ResolvedSourceConfig;
 }
@@ -49,10 +45,7 @@ export function materializeRuntimeConfig(
     loadManifestRegistry: options.loadManifestRegistry,
   });
   next = normalizeTalkConfig(next);
-  // Unmarked configs keep the built-in Workshop outcome until Doctor records the migration.
   next = projectSkillWorkshopPluginPolicy(next).config;
-  // Status can read a daemon's config from a different home. Capture that
-  // resolution context once so nested paths cannot fall back to the CLI home.
   function normalizeAny(key: string | undefined, value: unknown): unknown {
     if (typeof value === "string") {
       return key &&
@@ -63,7 +56,6 @@ export function materializeRuntimeConfig(
     }
     if (Array.isArray(value)) {
       const normalizeChildren = Boolean(key && PATH_LIST_KEYS.has(key));
-      // Only direct string children of path lists inherit the field's path semantics.
       return value.map((entry) =>
         normalizeAny(typeof entry === "string" && normalizeChildren ? key : undefined, entry),
       );

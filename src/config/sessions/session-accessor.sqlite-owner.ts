@@ -39,7 +39,6 @@ function metadataAuthorityEntry(entry: SessionMetadataExpectedEntry): SessionMet
   };
 }
 
-/** Compare authoritative transaction-held fields without treating presentation updates as revocation. */
 export function sessionMetadataExpectedEntryMatches(
   database: OpenClawAgentDatabase,
   sessionKey: string,
@@ -108,8 +107,6 @@ export function replaceSessionOwnerInTransaction(
   }
   publishSessionEntryCacheInvalidation(
     database,
-    // Publish the committed assignment, without revoking unrelated creator/admin
-    // access or rereading session JSON on the Gateway thread.
     {
       sessionKey,
       facts: {

@@ -57,7 +57,6 @@ function completedResponseEvents() {
 it.each(
   (["provider", "transport"] as const).flatMap((entrypoint) =>
     [
-      // An undeclared custom endpoint sends tools exactly as before: no strict field.
       { endpointClass: "custom", supportsStrictMode: undefined, strict: undefined },
       { endpointClass: "custom", supportsStrictMode: false, strict: undefined },
       { endpointClass: "custom", supportsStrictMode: true, strict: false },

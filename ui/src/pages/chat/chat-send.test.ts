@@ -2616,20 +2616,20 @@ describe("handleSendChat", () => {
   });
 
   it.each([
-    { caller: "wrong queue", reason: "missing" },
-    { caller: "wrong source tab", reason: "missing" },
-    { caller: "wrong reference recovery scope", reason: "missing" },
-    { caller: "Incognito", reason: "unavailable" },
-    { caller: "unobserved owner", reason: "unavailable" },
-    { caller: "incomplete attachment metadata", reason: "missing" },
-    { caller: "wrong attachment MIME type", reason: "missing" },
-    { caller: "wrong attachment filename", reason: "missing" },
-    { caller: "wrong attachment size", reason: "missing" },
-    { caller: "matching owner", reason: null },
-    { caller: "remembered offline owner", reason: null },
+    ["wrong queue", "missing", { id: "other-queue" }],
+    ["wrong source tab", "missing", { tabId: "other-source-tab" }],
+    ["wrong reference recovery scope", "missing", { recoveryScope: "other-reference-owner" }],
+    ["Incognito", "unavailable", { incognito: true }],
+    ["unobserved owner", "unavailable", { offline: "new" }],
+    ["incomplete attachment metadata", "missing", { count: 1 }],
+    ["wrong attachment MIME type", "missing", { metadata: { mimeType: "text/plain" } }],
+    ["wrong attachment filename", "missing", { metadata: { fileName: "other-file.png" } }],
+    ["wrong attachment size", "missing", { metadata: { sizeBytes: 1 } }],
+    ["matching owner", null, {}],
+    ["remembered offline owner", null, { offline: "remembered" }],
   ] as const)(
-    "validates a concurrent payload caller independently ($caller)",
-    async ({ caller, reason }) => {
+    "validates a concurrent payload caller independently (%s)",
+    async (_caller, reason, change) => {
       const { attachments, dataUrls } = createDeliveryAttachmentBatch();
       const request = makeRequestMock();
       const client = clientWithRequest(request);
@@ -2648,51 +2648,21 @@ describe("handleSendChat", () => {
       const reference = expectDefined(original.attachmentPayload, "shared input reference");
       const [payloadOwner] = expectDefined(write.mock.calls[0], "actual shared payload owner");
       const other = makeChatHost({ client, connected: false });
-      const candidate: ChatQueueItem = {
-        ...original,
-        attachmentPayload: { ...reference },
-        attachments: original.attachments?.map((attachment) => ({ ...attachment })),
-      };
-      switch (caller) {
-        case "wrong queue":
-          candidate.id = `${original.id}-other`;
-          break;
-        case "wrong source tab":
-          candidate.attachmentPayload = { ...reference, tabId: "other-source-tab" };
-          break;
-        case "wrong reference recovery scope":
-          candidate.attachmentPayload = { ...reference, recoveryScope: "other-reference-owner" };
-          break;
-        case "Incognito":
-          other.selectedChatSessionIncognito = true;
-          break;
-        case "unobserved owner":
-          other.client = clientWithRequest(request);
-          vi.spyOn(other.client, "recoveryScopeReady", "get").mockReturnValue(false);
-          break;
-        case "incomplete attachment metadata":
-          candidate.attachments = candidate.attachments?.slice(0, 1);
-          break;
-        case "wrong attachment MIME type":
-          Object.assign(expectDefined(candidate.attachments?.[0], "first attachment metadata"), {
-            mimeType: "text/plain",
-          });
-          break;
-        case "wrong attachment filename":
-          Object.assign(expectDefined(candidate.attachments?.[0], "first attachment metadata"), {
-            fileName: "other-file.png",
-          });
-          break;
-        case "wrong attachment size":
-          Object.assign(expectDefined(candidate.attachments?.[0], "first attachment metadata"), {
-            sizeBytes: 1,
-          });
-          break;
-        case "remembered offline owner":
-          vi.spyOn(client, "recoveryScopeReady", "get").mockReturnValue(false);
-          break;
-        case "matching owner":
-          break;
+      const candidate = structuredClone(original);
+      if ("id" in change) {
+        candidate.id = change.id;
+      } else if ("tabId" in change || "recoveryScope" in change) {
+        candidate.attachmentPayload = { ...reference, ...change };
+      } else if ("count" in change) {
+        candidate.attachments = candidate.attachments?.slice(0, change.count);
+      } else if ("metadata" in change) {
+        const first = expectDefined(candidate.attachments?.[0], "first attachment metadata");
+        Object.assign(first, change.metadata);
+      } else if ("incognito" in change) {
+        other.selectedChatSessionIncognito = change.incognito;
+      } else if ("offline" in change) {
+        other.client = change.offline === "new" ? clientWithRequest(request) : client;
+        vi.spyOn(other.client, "recoveryScopeReady", "get").mockReturnValue(false);
       }
       const expected = reason ? { status: "failed", reason } : { status: "ready" };
       expect(await prepareOutboxPayload(other, candidate)).toMatchObject(expected);

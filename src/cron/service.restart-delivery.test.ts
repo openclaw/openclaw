@@ -120,7 +120,6 @@ it.for([
       if (interrupted === "before-delivery" && executionCount === 1) {
         reachedInterruption.resolve();
         await acknowledgment.promise;
-        // The retired invocation exits only for fixture cleanup; it never sends.
         return { status: "skipped" };
       }
       if (mode === "announce") {
@@ -221,7 +220,6 @@ it.for([
       expect(receipt).toBeDefined();
       expect((await first.cron.readJob(job.id))?.state.runningReceiptId).toBe(receipt?.receiptId);
       if (interrupted === "legacy-unknown") {
-        // Schema-19 migration preserves uncertainty for already-running receipts.
         openOpenClawStateDatabase()
           .db.prepare(
             "UPDATE cron_run_receipts SET delivery_attempt_state = 'unknown' WHERE receipt_id = ?",

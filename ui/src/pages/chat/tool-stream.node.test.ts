@@ -63,21 +63,17 @@ it.each(["live", "history"] as const)(
   (source) => {
     useToolStreamFakeTimers();
     const host = createHost({ chatRunId: "run-1", settings: { chatInlineCommands: false } });
-    emitEvent(host, "run-1", 1, "tool", { toolCallId: "call", name: "exec", phase: "start" });
+    const call = { toolCallId: "call", name: "exec" };
+    const emit = toolEvents(host, "run-1", call);
+    emit(1, { phase: "start" });
     const progress = agentEvent("run-1", 3, "tool", {
-      toolCallId: "call",
-      name: "exec",
+      ...call,
       phase: "update",
       outputOnly: true,
       partialResult: "Optional stdout",
     });
     expect(handleAgentEvent(host, progress, source)).toBe(false);
-    emitEvent(host, "run-1", 2, "tool", {
-      toolCallId: "call",
-      name: "exec",
-      phase: "update",
-      partialResult: "Legacy progress",
-    });
+    emit(2, { phase: "update", partialResult: "Legacy progress" });
     const entry = host.toolStreamById.get(buildToolStreamIdentity("run-1", "call"));
     expect(entry?.output).toBe("Legacy progress");
     host.settings = { chatInlineCommands: true };
@@ -97,13 +93,7 @@ it.each(["live", "history"] as const)(
     expect(publication).not.toHaveBeenCalled();
     stop();
     host.settings = { chatInlineCommands: false };
-    emitEvent(host, "run-1", 4, "tool", {
-      toolCallId: "call",
-      name: "exec",
-      phase: "result",
-      outputOnly: true,
-      result: "Final receipt",
-    });
+    emit(4, { phase: "result", outputOnly: true, result: "Final receipt" });
     expect(entry?.output).toBe("Final receipt");
     resetToolStream(host);
   },
@@ -153,18 +143,9 @@ it("keeps every operation in a long live run until that run is reconciled", () =
   const host = createHost({ chatRunId: "run-1" });
   const callIds = Array.from({ length: 60 }, (_, index) => `call-${index}`);
   for (const [index, toolCallId] of callIds.entries()) {
-    emitEvent(host, "run-1", index * 2 + 1, "tool", {
-      phase: "start",
-      name: "read",
-      toolCallId,
-      args: { path: `file-${index}.ts` },
-    });
-    emitEvent(host, "run-1", index * 2 + 2, "tool", {
-      phase: "result",
-      name: "read",
-      toolCallId,
-      result: `Contents of file ${index}`,
-    });
+    const emit = toolEvents(host, "run-1", { name: "read", toolCallId });
+    emit(index * 2 + 1, { phase: "start", args: { path: `file-${index}.ts` } });
+    emit(index * 2 + 2, { phase: "result", result: `Contents of file ${index}` });
   }
   expect(
     host.chatToolMessages.flatMap((message) =>
@@ -478,72 +459,50 @@ describe("app-tool-stream approval lifecycle", () => {
     ]);
   });
 
-  it("carries browser tab details through the completed live result, including empty text", () => {
-    const host = createHost();
-    const emit = toolEvents(host, "browser-run", { name: "browser", toolCallId: "browser-call" });
-    emit(1, { phase: "start", args: { action: "open" } });
-    emit(2, {
-      phase: "result",
-      result: {
-        content: [],
-        details: {
-          browserTab: {
-            profile: "managed",
-            target: "host",
-            targetId: "tab-1",
-            url: "https://example.com",
-            title: "Example",
-          },
-        },
+  it.each([
+    {
+      label: "host tab with empty content",
+      content: [],
+      browserTab: {
+        profile: "managed",
+        target: "host",
+        targetId: "tab-1",
+        url: "https://example.com",
+        title: "Example",
       },
-    });
-    const entry = [...host.toolStreamById.values()][0];
-    const [card] = extractToolCardsCached(entry?.message);
-    expect(card).toMatchObject({
-      completed: true,
-      live: true,
-      browserTab: { profile: "managed", target: "host", targetId: "tab-1" },
-      preview: undefined,
-    });
-    resetToolStream(host);
-  });
-
-  it("keeps text output next to node browser tab details in a completed live result", () => {
-    const host = createHost();
-    const emit = toolEvents(host, "browser-text-run", {
-      name: "browser",
-      toolCallId: "browser-text-call",
-    });
-    emit(1, {
-      phase: "start",
-      args: { action: "open" },
-    });
-    emit(2, {
-      phase: "result",
-      result: {
-        content: [{ type: "text", text: "CLI result" }],
-        details: {
-          browserTab: {
-            profile: "shared",
-            target: "node",
-            node: "node-1",
-            targetId: "tab-shared",
-            url: "https://example.org/",
-            title: "Shared tab",
-          },
-        },
+      expected: {
+        live: true,
+        browserTab: { profile: "managed", target: "host", targetId: "tab-1" },
       },
-    });
-    const entry = [...host.toolStreamById.values()][0];
-    const [card] = extractToolCardsCached(entry?.message);
-    expect(card).toMatchObject({
-      completed: true,
-      outputText: "CLI result",
-      browserTab: { profile: "shared", target: "node", node: "node-1", targetId: "tab-shared" },
-      preview: undefined,
-    });
-    resetToolStream(host);
-  });
+    },
+    {
+      label: "node tab with text",
+      content: [{ type: "text", text: "CLI result" }],
+      browserTab: {
+        profile: "shared",
+        target: "node",
+        node: "node-1",
+        targetId: "tab-shared",
+        url: "https://example.org/",
+        title: "Shared tab",
+      },
+      expected: {
+        outputText: "CLI result",
+        browserTab: { profile: "shared", target: "node", node: "node-1", targetId: "tab-shared" },
+      },
+    },
+  ])(
+    "carries browser details through a completed live result: $label",
+    ({ content, browserTab, expected }) => {
+      const host = createHost();
+      const emit = toolEvents(host, "browser-run", { name: "browser", toolCallId: "browser-call" });
+      emit(1, { phase: "start", args: { action: "open" } });
+      emit(2, { phase: "result", result: { content, details: { browserTab } } });
+      const [card] = extractToolCardsCached(host.chatToolMessages[0]);
+      expect(card).toMatchObject({ completed: true, preview: undefined, ...expected });
+      resetToolStream(host);
+    },
+  );
 
   const approval = (runId: string | undefined, sessionKey = "main") => ({
     id: "approval-1",

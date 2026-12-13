@@ -78,7 +78,6 @@ function recordInterruptedRun(params: {
   return interrupted;
 }
 
-/** Startup owns abandoned rows; there is no live foreign Cron owner to negotiate with. */
 export function recoverCronJobInDatabase(
   params: {
     state: CronJobPolicyContext;
@@ -182,7 +181,6 @@ export function recoverCronJobInDatabase(
     receiptId: job.state.runningReceiptId ?? receipt?.receiptId,
   });
   const receiptId = job.state.runningReceiptId ?? receipt?.receiptId ?? task.receiptId;
-  // Only the matching manual receipt can borrow a separate scheduled occurrence.
   const preservedOccurrenceAtMs =
     receipt?.receiptId === pendingReceiptId &&
     receipt?.startedAtMs === runningAtMs &&

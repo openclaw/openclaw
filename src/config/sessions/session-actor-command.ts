@@ -4,7 +4,6 @@ import type {
   SessionActorOperations,
 } from "./session-actor-contract.js";
 
-/** True refers to this command's exact first admission preimage. */
 export function projectSessionActorAuthority(
   state: SessionActorAuthorityFacts,
   reference: SessionActorAuthorityFacts,

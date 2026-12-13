@@ -113,6 +113,12 @@ export async function stopWorkStartedBy(
   );
   // The owners above are now fixed; never select replacement work after this check.
   params.sessionLifecycleFence?.assertCurrent();
+  context.sessionActivitySummaries?.stopMatching(
+    (target, initiator) =>
+      startedBy(target, initiator) &&
+      (!params.sessionLifecycleFence ||
+        target.lifecycleRevision === params.sessionLifecycleFence.lifecycleRevision),
+  );
   commands.cancel();
   const settlementFailures: unknown[] = [];
   const stopped = await Promise.all(

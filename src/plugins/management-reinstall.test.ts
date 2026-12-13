@@ -4,7 +4,10 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { installManagedPlugin } from "./management-mutations.js";
 import { uninstallManagedPlugin } from "./management-uninstall.js";
 
-it("enables a plugin when the operator installs it again after uninstalling", async () => {
+it.each([
+  { name: "installs", forced: false },
+  { name: "force-installs", forced: true },
+])("enables a plugin when the operator $name it again after uninstalling", async ({ forced }) => {
   await withOpenClawTestState(
     { label: "explicit-reinstall", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
     async (state) => {
@@ -32,7 +35,15 @@ it("enables a plugin when the operator installs it again after uninstalling", as
       expect((await readConfigFileSnapshot()).config.plugins?.entries?.[id]).toEqual({
         enabled: false,
       });
-      expect((await install()).plugin).toMatchObject({ id, installed: true, enabled: true });
+      const reinstall = forced
+        ? await installManagedPlugin({
+            request: { source: "local", path: state.statePath("source"), mode: "update" },
+            env: state.env,
+            onCapabilityConsent: async (review) => ({ reviewToken: review.reviewToken }),
+            runtime: { log() {} },
+          })
+        : await install();
+      expect(reinstall.plugin).toMatchObject({ id, installed: true, enabled: true });
       expect((await readConfigFileSnapshot()).config.plugins?.entries?.[id]?.enabled).toBe(true);
     },
   );

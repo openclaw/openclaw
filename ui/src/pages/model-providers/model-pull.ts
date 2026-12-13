@@ -8,7 +8,7 @@ import { observeState } from "../../lib/reactive/observe-state.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 
 export const MODEL_PULL_START_METHOD = "ollama.pull.start";
-export const MODEL_PULL_CANCEL_METHOD = "ollama.pull.cancel";
+const MODEL_PULL_CANCEL_METHOD = "ollama.pull.cancel";
 const MODEL_PULL_PROGRESS_EVENT = "plugin.ollama.pull.progress";
 
 /** llmman first, Ollama second. */
@@ -45,7 +45,7 @@ export type ModelPullRun = {
   message: string;
 };
 
-export type ModelPullState = {
+type ModelPullState = {
   /** The person's pick; null follows the configured default. */
   provider: ModelPullProvider | null;
   model: string;

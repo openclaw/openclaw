@@ -1,5 +1,4 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-/** Validation helpers for cron schedules, targets, payloads, and delivery. */
 import { Value } from "typebox/value";
 import { CyberAccessProgramSchema } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { parseCodeModeScriptSyntax } from "../../agents/code-mode-script-syntax.js";
@@ -76,8 +75,6 @@ export async function resolveConfiguredChannelsForValidation(
   try {
     return await state.deps.listConfiguredChannels?.();
   } catch {
-    // Channel discovery is advisory at mutation time. Runtime delivery remains
-    // authoritative, so discovery failures must not create false rejections.
     state.deps.log.debug({}, "cron: configured channel validation skipped");
     return undefined;
   }
@@ -86,7 +83,6 @@ export async function resolveConfiguredChannelsForValidation(
 function assertCronScriptSyntax(
   script: string,
   subject: "script payload" | "trigger script",
-  // Authored scripts also refuse defects that fail every run; declarations keep their old check.
   lint?: { toolsAllow?: readonly string[] },
 ) {
   if (!script.trim()) {
@@ -109,7 +105,6 @@ function assertCronScriptSyntax(
   }
 }
 
-/** Validates that session target and payload kind form a supported cron job shape. */
 export function assertSupportedJobSpec(
   job: Pick<CronJob, "sessionTarget"> & { payload: Pick<CronJob["payload"], "kind"> },
 ) {
@@ -181,8 +176,6 @@ export function assertScriptPayloadSupport(
     throw new Error("cron script payload must not be empty");
   }
   if (job.trigger) {
-    // Both script kinds expose trigger.state, so composing them would give one
-    // persisted state slot two owners and make the next trigger run ambiguous.
     throw new Error("cron script payloads cannot be combined with a condition trigger");
   }
   if (opts?.requireEnabled && opts.cronConfig?.triggers?.enabled === false) {
@@ -314,11 +307,9 @@ export function assertDeliverySupport(
   if (!job.delivery) {
     return;
   }
-  // No primary delivery and no completion webhook -- nothing to validate.
   if (job.delivery.mode === "none" && !job.delivery.completionDestination) {
     return;
   }
-  // Webhook delivery is allowed for any session target
   if (job.delivery.mode === "webhook") {
     const target = normalizeHttpWebhookUrl(job.delivery.to);
     if (!target) {
@@ -344,7 +335,6 @@ export function assertDeliverySupport(
     return;
   }
   if (job.delivery.mode === "webhook") {
-    // Webhook delivery is standalone and does not need an isolated chat target.
     return;
   }
   const isIsolatedLike =
@@ -356,8 +346,6 @@ export function assertDeliverySupport(
   }
 }
 
-// Provider-prefix recognition is plugin-backed and may not be loaded at this
-// seam. A prefixed target can still select its channel at runtime, so accept.
 function routeMaySelectChannel(channel: string | undefined, to: string | undefined): boolean {
   const normalized = normalizeMessageChannel(channel);
   return (
@@ -391,9 +379,6 @@ export function assertAnnounceDeliveryChannelSupport(
   ) {
     return;
   }
-  // A configured default destination (creator, agent, or Gateway) replaces this
-  // job's route at run time. Demanding --channel here would make callers name a
-  // route, which opts the job out of that default.
   const fallback = cronDeliveryUsesDefaultDestination(job, mode)
     ? resolveCronDefaultDeliveryDestination(defaults)
     : undefined;
@@ -406,8 +391,6 @@ export function assertAnnounceDeliveryChannelSupport(
 }
 
 export function cronPatchTouchesDeliveryResolution(patch: CronJobPatch): boolean {
-  // Legacy ambiguous jobs must remain disableable and renameable. Only fields
-  // that can change the delivery identity opt a patch back into validation.
   return (
     patch.delivery !== undefined ||
     patch.sessionTarget !== undefined ||

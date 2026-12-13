@@ -83,7 +83,7 @@ suite.define(() => {
       await composer.fill(parked);
       await composer.press("Enter");
       await steer.waitFor({ state: "attached" });
-      await gateway.setMethodDelay("chat.abort", "forever");
+      await gateway.setMethodDelay("sessions.abort", "forever");
       await stop.click();
       await page.getByText("Queue paused", { exact: true }).waitFor();
       const failed = {
@@ -106,7 +106,7 @@ suite.define(() => {
         }),
       ]);
       await chat(gateway, runId, "error", { errorMessage: summary });
-      await gateway.setMethodDelay("chat.abort", null);
+      await gateway.setMethodDelay("sessions.abort", null);
       const offer = page.getByRole("button", { name: /^Try at / });
       await offer.waitFor();
       await gateway.setMethodDelay("sessions.messages.subscribe", "forever");

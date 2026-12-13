@@ -24,7 +24,6 @@ import { resolveCronAgentSessionKey } from "./session-key.js";
 
 type CronParentWorkspaceBinding = Readonly<{ sessionKey: string; entry: SessionEntry }>;
 
-/** Keep workspace selection, provisioning, and failed-preparation lease cleanup together. */
 export async function prepareCronSessionWorkspace(params: {
   cfg: OpenClawConfig;
   input: RunCronAgentTurnParams;
@@ -35,7 +34,6 @@ export async function prepareCronSessionWorkspace(params: {
   defaultWorkspaceDir: string;
   sessionPreparationEffect: SessionEffectRef;
   isFastTestEnv: boolean;
-  /** A child run's parent; its persisted binding replaces the run session's. */
   childParent?: ScheduledOccurrence["childParent"];
 }) {
   const { sessionKey } = params;
@@ -45,7 +43,6 @@ export async function prepareCronSessionWorkspace(params: {
     if (!params.sessionPreparationEffect.isActive()) {
       throw new CronSessionLifecycleClaimError(sessionKey);
     }
-    // Workspace access inherited from the parent ends when the parent resets.
     if (params.childParent?.binding) {
       params.childParent.assertCurrent();
     }
@@ -89,7 +86,6 @@ export async function prepareCronSessionWorkspace(params: {
   }
 }
 
-/** Resolve only persisted session bindings; the job prompt never supplies filesystem authority. */
 async function resolveCronSessionWorkspace(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -109,8 +105,6 @@ async function resolveCronSessionWorkspace(params: {
     return { workspaceDir: params.defaultWorkspaceDir };
   }
   const { sessionKey: bindingKey, entry } = bound;
-  // A new custom session still starts in the configured agent workspace. Only
-  // existing persisted bindings can select another root.
   if (!entry) {
     return { workspaceDir: params.defaultWorkspaceDir };
   }
@@ -147,7 +141,6 @@ async function resolveCronSessionWorkspace(params: {
   };
 }
 
-/** The in-session target's own row; it must be the session this run executes in. */
 function resolveTargetBinding(params: {
   cfg: OpenClawConfig;
   agentId: string;
