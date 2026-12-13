@@ -175,11 +175,12 @@ describe("cron view run history", () => {
     expect(copied?.querySelector(".cron-run-entry__delivery-error")).toBeNull();
   });
 
-  it("deduplicates matching summary and error while keeping lossy markdown diagnostics and delivery notes", async () => {
+  it("deduplicates matching summary and error while keeping lossy markdown, whitespace, and delivery notes", async () => {
     const repeated = "The report source is unavailable.";
     const fenced = "```text\nHTTP 503: source unavailable\n```";
     const refDef = "[HTTP 503]: https://status.example.com/incident/42";
     const imgErr = "HTTP 503: failed to load ![report screenshot](reports/incident-42.png)";
+    const spaced = 'Cannot find input named "Q4  final".';
     const delivery = "Send returned no message id";
     const runs: Array<Partial<CronRunLogEntry>> = [
       {
@@ -192,14 +193,15 @@ describe("cron view run history", () => {
       { status: "error", summary: fenced, error: fenced },
       { status: "error", summary: refDef, error: refDef },
       { status: "error", summary: imgErr, error: imgErr },
+      { status: "error", summary: spaced, error: spaced },
       { summary: delivery, deliveryStatus: "unknown", deliveryError: delivery },
       { status: "error", summary: "Partial metrics.", error: "Upstream timed out." },
       { status: "error", error: "Token expired." },
     ];
     const container = await renderView({
-      runs: runs.map((entry, index) => createRun({ ts: 7 - index, ...entry })),
+      runs: runs.map((entry, index) => createRun({ ts: 8 - index, ...entry })),
     });
-    const [dup, fencedRow, refRow, imgRow, deliveryRow, distinct, standalone] =
+    const [dup, fencedRow, refRow, imgRow, spacedRow, deliveryRow, distinct, standalone] =
       container.querySelectorAll(".cron-run-entry");
     const fields = (el: Element | undefined) => [
       entryText(el, "summary"),
@@ -218,6 +220,12 @@ describe("cron view run history", () => {
       expect(imgRow?.classList.contains("cron-run-entry--expanded")).toBe(true),
     );
     expect(entryText(imgRow, "error")).toBe(imgErr);
+    expect(entryText(spacedRow, "error")).toBe(spaced);
+    spacedRow?.querySelector<HTMLButtonElement>(".cron-run-entry__header")?.click();
+    await vi.waitFor(() =>
+      expect(spacedRow?.classList.contains("cron-run-entry--expanded")).toBe(true),
+    );
+    expect(entryText(spacedRow, "error")).toBe(spaced);
     expect(entryText(deliveryRow, "facts")).toContain("Unknown");
     expect(entryText(deliveryRow, "delivery-error")).toBe(`Delivery: ${delivery}`);
     expect(fields(distinct)).toEqual(["Partial metrics.", "Upstream timed out.", undefined]);

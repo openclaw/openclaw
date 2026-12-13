@@ -709,9 +709,7 @@ function Run(props: {
     const renderedSummary = expanded()
       ? renderedHtmlText(expandedSummaryHtml())
       : flattenMarkdownToPlainText(rawSummary);
-    return formatUiExternalText(renderedSummary).replace(/\s+/g, " ") === text.replace(/\s+/g, " ")
-      ? ""
-      : text;
+    return formatUiExternalText(renderedSummary) === text ? "" : text;
   };
   let row!: HTMLDivElement;
   onSettled(() => props.onRunMount?.(row, () => props.entry));
