@@ -6,10 +6,7 @@ import type {
   SessionActivitySummaryBatchResult,
 } from "../config/sessions/activity-summary-source.types.js";
 import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
-import {
-  extractAssistantPhaseText,
-  isAssistantTextContentBlockType,
-} from "../shared/chat-message-content.js";
+import { isAssistantTextContentBlockType } from "../shared/chat-message-content.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
   createChatHistoryRecoveryProjection,
@@ -68,7 +65,6 @@ export function selectActivitySummaryBatch(params: {
     return page;
   };
   const page = readBatch(covered);
-  const notes: string[] = [];
   const display: ChatDisplayProjectionOptions = {
     includeCommentaryFallbacks: true,
     subagentCoordination: params.subagentCoordination,
@@ -102,6 +98,9 @@ export function selectActivitySummaryBatch(params: {
       break;
     }
     for (const row of newer.events) {
+      if (asOptionalRecord(asOptionalRecord(row.event)?.message)?.role === "toolResult") {
+        continue;
+      }
       remaining -= Buffer.byteLength(JSON.stringify(row.event));
       if (remaining < 0) {
         break lookahead;
@@ -118,42 +117,40 @@ export function selectActivitySummaryBatch(params: {
     .result()
     .messages.filter((message) => (readChatHistoryMessageSeq(message) ?? Infinity) <= lastSeq);
   const visible = projectRecoveredChatMessages(current, display).messages;
-  const answeredSequences = new Set(
-    visible
-      .filter(
-        (message) =>
-          message.role === "assistant" &&
-          !message.openclawStreamFallback &&
-          extractAssistantPhaseText(message),
-      )
-      .map(readChatHistoryMessageSeq),
-  );
+  const entries = new Map<number, { role: string; answer?: string; progress: string[] }>();
   for (const message of visible) {
-    if (message.role !== "user" && message.role !== "assistant") {
-      continue;
-    }
-    if (
-      message.openclawStreamFallback &&
-      answeredSequences.has(readChatHistoryMessageSeq(message))
-    ) {
+    const seq = readChatHistoryMessageSeq(message);
+    if (seq === undefined || (message.role !== "user" && message.role !== "assistant")) {
       continue;
     }
     const content = message.content ?? message.text;
-    const cleaned = extractProjectedText(
+    const text = extractProjectedText(
       Array.isArray(content)
         ? content.filter((block) => isAssistantTextContentBlockType(asOptionalRecord(block)?.type))
         : content,
-    )
-      .replace(/\s+/gu, " ")
-      .trim();
-    if (!cleaned) {
+    ).trim();
+    if (!text) {
       continue;
     }
+    let entry = entries.get(seq);
+    if (!entry) {
+      entry = { role: message.role, progress: [] };
+      entries.set(seq, entry);
+    }
+    if (message.openclawStreamFallback) {
+      entry.progress.push(text);
+    } else {
+      entry.answer = text;
+    }
+  }
+  const notes: string[] = [];
+  for (const { role, answer, progress } of entries.values()) {
+    const cleaned = (answer ?? progress.join(" ")).replace(/\s+/gu, " ");
     const excerpt =
       cleaned.length <= 800
         ? cleaned
         : `${sliceUtf16Safe(cleaned, 0, 395)} … ${sliceUtf16Safe(cleaned, -400)}`;
-    notes.push(`${message.role}: ${excerpt}`);
+    notes.push(`${role}: ${excerpt}`);
   }
   return {
     previous,

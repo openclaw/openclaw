@@ -94,30 +94,36 @@ const streamFailure = {
   content: STREAM_ERROR_FALLBACK_TEXT,
 };
 
-it.each([false, true])(
-  "resolves a failure across batches (oversized tool output: %s)",
-  async (oversized) => {
+it.each([{ sizes: [] }, { sizes: [128] }, { sizes: [70, 70] }])(
+  "resolves a failure across batches with tool output sizes $sizes KiB",
+  async ({ sizes }) => {
     await messages(63);
-    await append([
-      transcriptMessage("failed", "message-62", streamFailure),
-      ...(oversized
-        ? [
-            transcriptMessage("tool", "failed", {
-              role: "toolResult",
-              content: "x".repeat(128 * 1024),
-            }),
-          ]
-        : []),
-      transcriptMessage("retry", oversized ? "tool" : "failed", {
-        role: "assistant",
-        content: "Booking confirmed.",
-      }),
-    ]);
+    const attempts = [
+      streamFailure,
+      ...sizes.map((size) => ({ role: "toolResult", content: "x".repeat(size * 1024) })),
+      { role: "assistant", content: "Booking confirmed." },
+    ];
+    await append(
+      attempts.map((message, i) =>
+        transcriptMessage(`message-${63 + i}`, `message-${62 + i}`, message),
+      ),
+    );
     await ensure();
     expect(JSON.parse(complete.mock.calls[0]![0].prompt).messages).toEqual(outcomeNotes(63));
     expectPrompt(2, recap, ["assistant: Booking confirmed."]);
   },
 );
+
+it("bounds progress text once per transcript entry", async () => {
+  const content = ["A", "B"].map((id) => ({
+    type: "text",
+    text: id.repeat(700),
+    textSignature: JSON.stringify({ v: 1, id, phase: "commentary" }),
+  }));
+  await append([transcriptMessage("progress", null, { role: "assistant", content })]);
+  await ensure();
+  expectPrompt(1, "", [`assistant: ${"A".repeat(395)} … ${"B".repeat(400)}`]);
+});
 
 it("keeps an unresolved run failure before a new user turn", async () => {
   await append([
