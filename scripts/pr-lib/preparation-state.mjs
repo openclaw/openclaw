@@ -41,6 +41,23 @@ export function readRegular(path) {
   }
 }
 
+export function verifyPreparationEvidence(files, directories) {
+  for (const [path, expected] of Object.entries(files)) {
+    const actual = fs.lstatSync(path, { throwIfNoEntry: false }) ? digest(readRegular(path)) : null;
+    if (actual !== expected) {
+      throw new Error("Preparation evidence changed after replay: " + path);
+    }
+  }
+  for (const [path, names] of Object.entries(directories)) {
+    if (
+      !fs.lstatSync(path).isDirectory() ||
+      JSON.stringify(fs.readdirSync(path).toSorted()) !== JSON.stringify(names)
+    ) {
+      throw new Error("Retained proof inventory changed after replay.");
+    }
+  }
+}
+
 export function requireOperationOwner(pr, root, lockRef, lockOid) {
   if (lockRef !== `refs/openclaw/pr-operation-locks/${pr}` || !oidPattern.test(lockOid)) {
     throw new Error("Missing baseline transition operation owner.");

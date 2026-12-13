@@ -22,10 +22,13 @@ function records(...args) {
     .filter(Boolean);
 }
 
-function tree(commit) {
+export function transitionTree(commit, selected) {
+  const listing = selected
+    ? records("--literal-pathspecs", "ls-tree", "-z", commit, "--", ...selected)
+    : records("ls-tree", "-r", "-z", commit);
   return new Map(
-    records("ls-tree", "-r", "-z", commit).map((record) => {
-      const match = /^([0-7]{6}) (?:blob|commit) ([a-f0-9]{40})\t([\s\S]+)$/.exec(record);
+    listing.map((record) => {
+      const match = /^([0-7]{6}) (?:blob|commit|tree) ([a-f0-9]{40})\t([\s\S]+)$/.exec(record);
       if (!match) {
         throw new Error("Invalid transition tree entry");
       }
@@ -259,8 +262,8 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     ) {
       throw new Error("Invalid transition endpoints");
     }
-    const from = tree(source);
-    const to = tree(target);
+    const from = transitionTree(source);
+    const to = transitionTree(target);
     const index = new Map(
       records("ls-files", "--stage", "-z").map((record) => {
         const match = /^([0-7]{6}) ([a-f0-9]{40}) 0\t([\s\S]+)$/.exec(record);

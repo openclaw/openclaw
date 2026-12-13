@@ -409,8 +409,8 @@ The sealed version-1 plan contains numeric `pr`, the original `binding` OID,
 (Git mode, one space, and the unfiltered blob OID), and a nonempty `reason`.
 Inspect these values from the retained checkout; the hash binds exact plan bytes.
 The path must be a regular file in both endpoints of a detached review journal.
-Preparation/correction journals, symlinks, directories, and arbitrary replacement
-content are not supported. Quiesce other writers to this checkout before repair;
+Version 1 excludes preparation and correction journals, symlinks, directories,
+and arbitrary replacement content. Quiesce other writers to this checkout before repair;
 the PR mutex excludes other native operations, not manual editor writes.
 
 This landing-class command qualifies current official-main wrapper code under the
@@ -430,6 +430,43 @@ After an interrupted or lost response, inspect the selected path and backup.
 Repeating the exact sealed operation verifies that backup before recognizing an
 already repaired source entry; it never blindly overwrites a newer edit or
 removes the backup. Keep it until the original PR operation completes.
+
+### Recover selected files in an interrupted preparation checkout
+
+For a pending `prep` journal on `pr-<PR>-prep`, the same command accepts a
+version-2 plan. Keep the version-1 identity fields and reason. Replace its
+single `path` and `workingEntry` with a nonempty `entries` array. For example:
+
+```json
+[
+  { "path": "src/existing.ts", "workingEntry": null },
+  {
+    "path": "src/added.ts",
+    "workingEntry": "100644 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+  }
+]
+```
+
+Inspect and seal the whole plan. Use `null` for an absent leaf and the empty
+Git blob entry for a present, nonexecutable zero-byte file. Every parent must
+already be a real directory. Each selected preimage must differ from both
+journal endpoints. The target must be a `100644` blob. One selection
+can contain up to 1,024 paths and 64 MiB of target data.
+
+Quiesce other writers first. Recovery authenticates the original signed
+preparation and retained evidence, checks every selected path, and archives
+the plan, journal, raw index and independent copies of the original empty
+files once. Its checksummed manifest records each selected parent’s device and
+inode and each empty file’s original identity and mode. The plan records absences. The named backup appears only after staging completes. If staging
+itself is interrupted, its private `.pending-*` directory is incomplete;
+preserve it when inspecting the result.
+
+Recovery installs only the selected target bytes. After an interruption,
+repeat the exact sealed command. It verifies the archive and remaining
+preimages before continuing. If a guard refuses, preserve the checkout and
+backup and inspect the reported mismatch. After recovery succeeds, rerun
+the original bound preparation command with its original arguments to
+complete the index and branch transition and retire the journal.
 
 ### Continue a correction with repaired workflow code
 

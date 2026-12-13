@@ -1695,7 +1695,7 @@ Usage:
   scripts/pr dependency-hold-release --dry-run [--anchor <path>]...
   scripts/pr dependency-hold-release <plan.json> --plan-sha256 <SHA256> --confirmed-no-running-tools
   scripts/pr review-transition-recover <PR> <plan> --plan-sha256 <SHA256> --confirmed-operator-recovery
-    Preserve selected unknown file bytes and restore its journaled source; no transition completion or rebind.
+    Salvage one detached-review file to source (v1) or selected missing/empty preparation files to target (v2).
     Requires current official-main tooling and the retained checkout. Exclude other writers until reconciliation.
   scripts/pr review-init <PR>
   scripts/pr review-checkout-main <PR>

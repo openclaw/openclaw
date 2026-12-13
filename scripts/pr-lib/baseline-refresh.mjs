@@ -16,6 +16,7 @@ import {
   readRegular,
   requireCheckout,
   requireOperationOwner,
+  verifyPreparationEvidence,
 } from "./preparation-state.mjs";
 import { validateReviewArtifacts } from "./review-artifacts.mjs";
 import { worktreeEntry } from "./review-transition-state.mjs";
@@ -1112,20 +1113,7 @@ function checkPrepared(facts, pr, source, anchor, branch, root, lockRef, lockOid
   ) {
     throw new Error("Prepared transition identity changed.");
   }
-  for (const [path, expected] of Object.entries(facts.files)) {
-    const actual = present(path) ? digest(readRegular(path)) : null;
-    if (actual !== expected) {
-      throw new Error("Preparation evidence changed after replay: " + path);
-    }
-  }
-  for (const [path, names] of Object.entries(facts.directories)) {
-    if (
-      !fs.lstatSync(path).isDirectory() ||
-      JSON.stringify(fs.readdirSync(path).toSorted()) !== JSON.stringify(names)
-    ) {
-      throw new Error("Retained proof inventory changed after replay.");
-    }
-  }
+  verifyPreparationEvidence(facts.files, facts.directories);
   const current = workspace(source, facts.paths);
   if (
     (current.index !== facts.workspace.index &&
@@ -1141,45 +1129,7 @@ function checkPrepared(facts, pr, source, anchor, branch, root, lockRef, lockOid
   requireCheckout(source, anchor, branch, facts.cwd, facts.gitDir);
 }
 
-function transition(command, pr, source, anchor, branch, root, lockRef, lockOid, main) {
-  const identity = [pr, source, anchor, branch, root, lockRef, lockOid];
-  if (command !== "validate-transition") {
-    const facts = JSON.parse(fs.readFileSync(0, "utf8"));
-    const check = () => checkPrepared(facts, ...identity, command === "restore-transition");
-    check();
-    if (command === "install-transition") {
-      for (const [path, encoded] of [
-        [bindingPath, facts.binding],
-        [".local/prep-context.env", facts.context],
-        ...Object.entries(facts.publication),
-      ]) {
-        const bytes = Buffer.from(encoded, "base64");
-        if (facts.files[path] !== digest(bytes)) {
-          check();
-          atomicWrite(path, bytes);
-          facts.files[path] = digest(bytes);
-        }
-      }
-      const record = JSON.parse(Buffer.from(facts.binding, "base64"));
-      for (const name of [
-        ...retiredNames,
-        ...(record.proofSource?.continuation ? publicationNames : []),
-      ]) {
-        const path = `.local/${name}`;
-        check();
-        fs.rmSync(path, { force: true });
-        facts.files[path] = null;
-      }
-      check();
-      process.stdout.write(JSON.stringify(facts));
-    }
-    return;
-  }
-
-  const cwd = fs.realpathSync(".");
-  const gitDir = text("rev-parse", "--absolute-git-dir");
-  const ownedPaths = paths(source, anchor);
-  const work = workspace(source, ownedPaths);
+export function prepTransitionAuthority(pr, source, anchor, branch, main) {
   evidenceReplay.files = {};
   evidenceReplay.directories = {};
   const journal = JSON.parse(readRegular(".local/review-transition.json"));
@@ -1255,6 +1205,55 @@ function transition(command, pr, source, anchor, branch, root, lockRef, lockOid,
     }
     files[path] = value;
   }
+  return { bytes, boundContext, files, directories, publication };
+}
+
+function transition(command, pr, source, anchor, branch, root, lockRef, lockOid, main) {
+  const identity = [pr, source, anchor, branch, root, lockRef, lockOid];
+  if (command !== "validate-transition") {
+    const facts = JSON.parse(fs.readFileSync(0, "utf8"));
+    const check = () => checkPrepared(facts, ...identity, command === "restore-transition");
+    check();
+    if (command === "install-transition") {
+      for (const [path, encoded] of [
+        [bindingPath, facts.binding],
+        [".local/prep-context.env", facts.context],
+        ...Object.entries(facts.publication),
+      ]) {
+        const bytes = Buffer.from(encoded, "base64");
+        if (facts.files[path] !== digest(bytes)) {
+          check();
+          atomicWrite(path, bytes);
+          facts.files[path] = digest(bytes);
+        }
+      }
+      const record = JSON.parse(Buffer.from(facts.binding, "base64"));
+      for (const name of [
+        ...retiredNames,
+        ...(record.proofSource?.continuation ? publicationNames : []),
+      ]) {
+        const path = `.local/${name}`;
+        check();
+        fs.rmSync(path, { force: true });
+        facts.files[path] = null;
+      }
+      check();
+      process.stdout.write(JSON.stringify(facts));
+    }
+    return;
+  }
+
+  const cwd = fs.realpathSync(".");
+  const gitDir = text("rev-parse", "--absolute-git-dir");
+  const ownedPaths = paths(source, anchor);
+  const work = workspace(source, ownedPaths);
+  const { bytes, boundContext, files, directories, publication } = prepTransitionAuthority(
+    pr,
+    source,
+    anchor,
+    branch,
+    main,
+  );
   const sourceIndex = digest(
     Buffer.from(
       [...tree(source)]

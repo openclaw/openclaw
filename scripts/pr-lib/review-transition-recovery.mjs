@@ -20,7 +20,7 @@ const text = (...args) =>
 
 // Salvage one explicitly selected preimage; automatic transition admission is
 // deliberately unchanged. The original bound workflow owns subsequent replay.
-function recoverReviewTransitionFile(
+async function recoverReviewTransitionFile(
   pr,
   planPath,
   planSha,
@@ -35,6 +35,20 @@ function recoverReviewTransitionFile(
     throw new Error("Recovery plan seal differs.");
   }
   const plan = JSON.parse(bytes);
+  if (plan?.version === 2) {
+    const { recoverPreparationFiles } = await import("./prep-transition-recovery.mjs");
+    return recoverPreparationFiles(
+      plan,
+      bytes,
+      planSha,
+      pr,
+      root,
+      lockRef,
+      lockOid,
+      workflow,
+      binding,
+    );
+  }
   const keys = [
     "version",
     "pr",
@@ -267,7 +281,7 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     if (process.argv.length !== 10) {
       throw new Error("Review recovery requires the selected plan and native operation owner.");
     }
-    console.log(JSON.stringify(recoverReviewTransitionFile(...process.argv.slice(2))));
+    console.log(JSON.stringify(await recoverReviewTransitionFile(...process.argv.slice(2))));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

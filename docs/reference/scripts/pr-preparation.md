@@ -14,7 +14,10 @@ Review transitions recognize conflict metadata retained after committed merge or
 Unknown working-file bytes remain refused, even when empty. Explicitly authorized
 [review-file salvage](/reference/scripts/pr-tooling#salvage-an-unknown-file-in-an-interrupted-review-checkout)
 preserves one selected preimage and restores its journaled source without changing
-HEAD, the index, journal, or workflow binding. Ordinary replay still owns completion.
+HEAD, the index, journal, or workflow binding. For a preparation journal, a
+[sealed batch recovery](/reference/scripts/pr-tooling#recover-selected-files-in-an-interrupted-preparation-checkout)
+can preserve missing and empty preimages and install their authenticated target
+blobs. Ordinary replay owns completion in both cases.
 
 For blobless partial clones, checkout first resolves its target without lazy fetching and explicitly fetches a missing commit through the canonical source transport, retaining the blob filter and normal history negotiation. Transition recovery then prefetches missing target blobs in batches of at most 1,024. Only those blob fetches skip local-history negotiation; both fetch paths skip automatic maintenance and leave refs and `FETCH_HEAD` unchanged. Worktree admission runs after prefetching, followed by one restore so file/directory replacements remain intact. Final checkout disables lazy fetching so a missing object fails visibly. A failed blob prefetch retains the transition journal for retry.
 
