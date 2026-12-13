@@ -126,7 +126,18 @@ export async function extractReadabilityContent(
     const [{ Readability }, { parseHTML }] = await loadReadabilityDeps();
     const { document } = parseHTML(cleanHtml, { location: { href: request.url } });
     resolveDocumentBase(document, request.url);
-    const reader = new Readability(document);
+    // Listing pages (films, events, products) title each entry with a linked
+    // heading. Readability's conditional cleanup drops a block whose text is
+    // mostly link text (over 0.2, or 0.5 for a well-scored class), so those
+    // titles go while the times or prices under them stay, and the agent reads
+    // a schedule with no names. Link density is at most 1, so a modifier of 1
+    // turns off only those two removals; every other cleanup still runs.
+    // Readability 0.6.0 reads this option, but its index.d.ts lists it only
+    // after 0.6.0, so the type adds it here.
+    const options: NonNullable<ConstructorParameters<typeof Readability<string>>[1]> & {
+      linkDensityModifier: number;
+    } = { linkDensityModifier: 1 };
+    const reader = new Readability(document, options);
     const parsed = reader.parse();
     if (!parsed) {
       return null;

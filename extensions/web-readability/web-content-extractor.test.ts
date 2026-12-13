@@ -12,6 +12,25 @@ const MINIFIED_BLOCKS_HTML =
   "<p>Para 2. Quarterly results were published today with figures for each region and the year over year change, and the summary below explains what moved and why it matters for the next planning cycle.</p></article></body></html>";
 const literalParagraph = "\nPara 1. Use [report](draft) and ![alt](image.png) literally.";
 
+const FILMS = [
+  "Harbor Lights",
+  "The Quiet Orchard",
+  "Nine Small Rivers",
+  "Paper Lanterns",
+  "Salt and Cedar",
+];
+const SHOWTIMES = "Fri 7:00 pm, Sat 2:00 pm";
+const LISTING_HTML =
+  '<!doctype html><html><head><title>Now showing</title></head><body><nav><a href="/">Home</a> <a href="/films">Films</a></nav><main><article><h1>Now showing</h1>' +
+  "<p>Our cinema shows independent and classic films every week, with a new programme each Friday. Tickets can be bought at the box office or online, and members get a discount on every screening, including previews and festival nights.</p>" +
+  "<p>Doors open thirty minutes before each show, and the cafe stays open until the last film starts. Screen one has step-free access, and assisted listening headsets are free at the desk. Please arrive early for sold-out shows, since unclaimed seats are released to the waiting list five minutes before the start.</p>" +
+  '<div class="listing">' +
+  FILMS.map(
+    (film, i) =>
+      `<div class="film"><div class="film__head"><a href="/films/${i}"><img src="/posters/${i}.jpg" alt=""></a><h4><a href="/films/${i}"><strong>${film}</strong></a></h4></div><div class="film__times"><p>${SHOWTIMES}</p></div></div>`,
+  ).join("") +
+  "</div></article></main></body></html>";
+
 async function extractArticle(html: string, extractMode: "text" | "markdown" = "text") {
   const result = await createReadabilityWebContentExtractor().extract({
     html,
@@ -88,6 +107,15 @@ describe("web readability extractor", () => {
 </article></body></html>`);
     expect(extracted.text).toContain("Visible sibling");
     expect(extracted.title).toBe("Cloud Spending Review");
+  });
+
+  it("keeps the linked titles of a listing page", async () => {
+    const extracted = await extractArticle(LISTING_HTML, "markdown");
+    for (const film of FILMS) {
+      expect(extracted.text).toContain(film);
+    }
+    expect(extracted.text.split(SHOWTIMES)).toHaveLength(FILMS.length + 1);
+    expect(extracted.text).toContain("independent and classic films");
   });
 
   it("does not count void tags toward the nesting limit", async () => {
