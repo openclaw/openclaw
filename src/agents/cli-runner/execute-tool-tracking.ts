@@ -26,9 +26,11 @@ import {
   extractToolResultMediaArtifact,
   filterToolResultMediaUrls,
 } from "../embedded-agent-tool-media.js";
+import { isCronAddAction } from "../harness/tool-result-facts.js";
 import type { McpConnectAction } from "../mcp-connect-action.js";
 import { isOptionalTopLevelSettleWake } from "../reply-completion.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
+import { isAutomationsToolName } from "../tools/automations-tool-name.js";
 import { closeCliLiveSession } from "./cli-live-session-registry.js";
 import { captureCliMcpStartup } from "./completion-mcp-startup.js";
 import {
@@ -115,6 +117,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   let toolTrustedLocalMedia = false;
   const acceptedSessionSpawns: AcceptedSessionSpawn[] = [];
   let latestMcpConnectAction: McpConnectAction | undefined;
+  let successfulCronAdds = 0;
   const markCliLoopbackCallsAmbiguous = (
     calls: CliLoopbackCall[],
     activeEntries = Array.from(activeCliTools.entries()).filter(
@@ -432,6 +435,13 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
           acceptedSessionSpawns.push(acceptedSessionSpawn);
           bindStartup?.(acceptedSessionSpawn);
         }
+        if (
+          call.outcome === "completed" &&
+          isAutomationsToolName(toolName) &&
+          isCronAddAction(call.args)
+        ) {
+          successfulCronAdds += 1;
+        }
         const candidate = candidates.length === 1 ? candidates[0] : undefined;
         const isLatestToolResult = observeToolResult(candidate, candidate?.boundToolCallId);
         yieldTurnEnd.observe(toolName, call);
@@ -710,6 +720,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
           ? { acceptedSessionSpawns: current.acceptedSessionSpawns.slice() }
           : {}),
         ...(latestMcpConnectAction ? { latestMcpConnectAction } : {}),
+        ...(successfulCronAdds > 0 ? { successfulCronAdds } : {}),
       };
     },
     attachDeliveryEvidence(error: unknown) {
