@@ -39,7 +39,6 @@ describe("session memory capture", () => {
     for (const repair of [false, true]) {
       if (repair) {
         const options = toDatabaseOptions(resolveSqliteTranscriptReadScope(scope));
-        // Projection readiness precedes the reconciliation writer's final orphan sweep.
         await waitForSessionTranscriptIndexReconcile(options);
         const { db } = openOpenClawAgentDatabase(options);
         db.prepare(

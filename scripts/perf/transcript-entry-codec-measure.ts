@@ -1,11 +1,3 @@
-/**
- * Transcript cohort consumer's classification owner; no SQL, transport, or clone timing.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-entry-codec-measure.ts \
- *   --window 2048 --operations 500 --output <json> [--allocations] [--owner-file <baseline.ts>]
- * Run five counterbalanced baseline/candidate pairs plus unchanged-source A/A controls.
- * Acceptance: identical classification and original payloads, lower CPU and allocation,
- * and no latency regression outside the A/A spread. Profile separately with --cpu-prof.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";

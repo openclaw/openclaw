@@ -143,7 +143,6 @@ export async function runGmailSetup(opts: GmailSetupOptions) {
 
   const projectId =
     opts.project ?? parsedTopic?.projectId ?? (await resolveProjectIdFromGogCredentials());
-  // Gmail watch requires the Pub/Sub topic to live in the OAuth client project.
   if (!projectId) {
     throw new Error(
       "GCP project id required (use --project or check that gog credentials are available)",
@@ -173,8 +172,6 @@ export async function runGmailSetup(opts: GmailSetupOptions) {
   const renewEveryMinutes = opts.renewEveryMinutes ?? DEFAULT_GMAIL_RENEW_MINUTES;
 
   const tailscaleMode = opts.tailscale ?? "funnel";
-  // Tailscale strips the path before proxying; keep a public path while gog
-  // listens on "/" whenever Tailscale is enabled.
   const servePath = normalizeServePath(
     tailscaleMode !== "off" && !normalizedTailscaleTarget ? "/" : normalizedServePath,
   );
@@ -364,8 +361,6 @@ export async function runGmailService(opts: GmailRunOptions) {
       .finally(detachSignals);
   };
 
-  // Own signals before async startup so cancellation cannot leave a late serve child behind.
-  // Keep the handlers through shutdown so repeated signals share the same cleanup.
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 

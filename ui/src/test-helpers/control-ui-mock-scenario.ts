@@ -24,7 +24,6 @@ import type { ControlUiSessionFixture } from "./control-ui-session-fixtures.ts";
 export interface ControlUiMockGatewayScenario
   extends ControlUiMockAuth, ControlUiMockPresenceScenario {
   bootstrapPreferences?: ControlUiBootstrapConfig["preferences"];
-  /** Auto-wait for sidebar rosters unless startup is held or connect fails; true overrides those skips, false disables the wait. */
   awaitInitialRoster?: boolean;
   pluginAssetsRequireAuth?: boolean;
   openclawIdEnabled?: boolean;
@@ -32,7 +31,6 @@ export interface ControlUiMockGatewayScenario
   attachmentMaxBytes?: number;
   agentModel?: string | null;
   assistantAgentId?: string;
-  /** OpenClaw demos use the bundled lobster; an empty string exercises the generated fallback. */
   assistantAvatar?: string;
   assistantName?: string;
   automaticallyFetchFavicons?: boolean;
@@ -61,39 +59,26 @@ export interface ControlUiMockGatewayScenario
   defaultAgentId?: string;
   deferredMethods?: string[];
   deferredRequests?: MockGatewayRequestSelector[];
-  /** Hold every request until resolveDeferred/rejectDeferred releases the method. */
   heldMethods?: string[];
-  /** Hold only requests matching these method and parameter selectors. */
   heldRequests?: MockGatewayRequestSelector[];
-  /** Delay only these RPC handlers; `forever` waits for setMethodDelay to release it. */
   methodDelays?: Record<string, number | "forever">;
-  /** Fail each admission-dependent read this many times before serving its normal response. */
   startupPendingResponses?: number;
-  /** Non-release gateway checkout branch surfaced in the sidebar footer. */
   devGitBranch?: string;
-  /** Exact immutable Control UI artifact served by the mocked Gateway. */
   serverBuildId?: string;
-  /** Exact Gateway lifecycle generation served in hello. */
   gatewayBootId?: string;
   gatewaySuspensionPhase?: "accepting" | "preparing" | "draining" | "prepared";
-  /** Optional startup update snapshot for rich local mock fixtures. */
   updateAvailable?: UpdateAvailable | null;
-  /** Optional automatic-update campaign snapshot for rich local mock fixtures. */
   updateSchedule?: UpdateScheduleState | null;
   controlUiBuildSource?: "bundled" | "configured";
   serverVersion?: string;
-  /** Startup-bound Gateway commit and build time; empty values are omitted from hello. */
   serverCommit?: string;
   serverBuiltAt?: string;
   featureEvents?: string[];
   featureMethods?: string[];
-  /** Simulate a legacy Gateway that predates the advertised method catalog. */
   omitFeatureMethods?: boolean;
   historyMessages?: unknown[];
-  /** Disable only for scenarios exercising the separate chat.startup fallback. */
   subscriptionInitialHistory?: boolean;
   sessionReactions?: Record<string, Record<string, MessageReactionSummary[]>>;
-  /** Canonical per-session transcripts, shared by history and startup reads. */
   sessionTranscripts?: Record<
     string,
     {
@@ -106,11 +91,8 @@ export interface ControlUiMockGatewayScenario
     }
   >;
   maxPayload?: number;
-  /** Static payloads, parameter-matched cases, or call-ordered sequences. */
   methodResponses?: Record<string, unknown>;
-  /** URL prefixes that retain the browser's real WebSocket transport. */
   webSocketPassthroughPrefixes?: string[];
-  /** Replayed in-flight run snapshot served by chat.history and chat.startup. */
   inFlightRun?: {
     runId: string;
     text?: string;
@@ -118,25 +100,18 @@ export interface ControlUiMockGatewayScenario
     events?: unknown[];
     plan?: unknown;
   } | null;
-  /** Subscription-scoped Gateway events replayed on a fixed browser-side cycle. */
   repeatingSessionEvents?: {
     events: Array<{ event: "agent" | "session.observer" | "session.tool"; payload: unknown }>;
     intervalMs?: number;
   };
-  /** Explicit history-only row override, for example a stale run-state projection. */
   sessionInfo?: Record<string, unknown> | null;
-  /** Canonical fixture rows, independent of case/sequence/deferred wire overrides. */
   sessions?: ControlUiSessionFixture[];
-  /** Partition sessions.list fixtures by archived state after applying patches. */
   sessionArchiveFiltering?: boolean;
   models?: ModelCatalogEntry[];
-  /** Selected fixture and event default; use controlUiSessionUrl to select it in the UI. */
   sessionKey?: string;
   sessionScope?: AgentsListResult["scope"];
   mainSessionKey?: string;
-  /** Initial gateway-owned custom group catalog (sessions.groups.*), in order. */
   sessionGroups?: string[];
-  /** Optional New Session defaults keyed by custom group name. */
   sessionGroupDefaults?: Record<string, { cwd?: string; worktree?: boolean }>;
   terminalEnabled?: boolean;
   cliAgentsEnabled?: boolean;
@@ -164,11 +139,9 @@ export type NormalizedControlUiMockGatewayScenario = Required<
     assistantAvatarStatus: "data" | "local" | "none";
     operatorRolePolicy: ReturnType<typeof normalizeControlUiMockAuth>["operatorRolePolicy"];
     controlUiPluginHello: ControlUiPluginHello;
-    /** Running-Gateway identity in hello; unset commit and build time are omitted. */
     serverRelease: { version: string; commit?: string; builtAt?: string };
   };
 
-// Inline the canonical asset so all demo surfaces work without an avatar HTTP endpoint.
 const DEFAULT_MOCK_ASSISTANT_AVATAR = `data:image/svg+xml;base64,${readFileSync(
   path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../public/favicon.svg"),
 ).toString("base64")}`;
@@ -238,7 +211,6 @@ export function normalizeScenario(
     featureCapabilities:
       scenario.featureCapabilities ??
       (featureMethods.includes("sessions.abort") ? [SESSION_ABORT_KEEPS_QUEUE] : []),
-    // This fixture answers catalog RPCs; snapshot scenarios publish their own events.
     connectCapabilities: scenario.connectCapabilities ?? [],
     defaultAgentId,
     deferredMethods: scenario.deferredMethods ?? [],
@@ -264,8 +236,6 @@ export function normalizeScenario(
     },
     ...normalizeControlUiMockAuth(scenario),
     featureEvents: scenario.featureEvents ?? [],
-    // Baseline scenarios represent a current Gateway. Tests for unsupported or
-    // mixed-version methods provide an explicit narrower catalog.
     featureMethods,
     omitFeatureMethods: scenario.omitFeatureMethods ?? false,
     historyMessages: scenario.historyMessages ?? [],
