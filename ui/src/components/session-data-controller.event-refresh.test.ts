@@ -266,26 +266,63 @@ describe("filtered sidebar session event refresh", () => {
     expect(controller.sessionsResult?.sessions.map((row) => row.key)).toContain(target);
   });
 
-  it("review continuation: keeps a new-agent canonical result separate before selection catches up", async () => {
-    const { controller, context, list, selectAgent } = await readyController("active", 1, true);
+  it("restores depth with fresh membership when returning during a pending read", async () => {
+    const { controller, context, list, selectAgent, rows } = await readyController(
+      "active",
+      pageSize * 2 + 1,
+      true,
+    );
     await controller.loadMoreSidebarSessions();
-    const key = "agent:research:current";
-    list.mockResolvedValue({
-      ...sessionPage([key], 2),
+    await controller.loadMoreSidebarSessions();
+    const stale = rows[pageSize]!.key;
+    const keys = () => controller.sessionsResult?.sessions.map((row) => row.key);
+    expect(keys()).toContain(stale);
+    const old = createDeferred<Awaited<ReturnType<typeof list>>>();
+    const fresh = createDeferred<Awaited<ReturnType<typeof list>>>();
+    const read = list.getMockImplementation()!;
+    list.mockReturnValueOnce(old.promise);
+    const pending = context.sessions.refreshList({
+      ...controller.sidebarContinuation!.scope,
+      force: true,
+    });
+    const research = "agent:research:current";
+    list.mockResolvedValueOnce({
+      ...sessionPage([research], 2),
       totalCount: 1,
       hasMore: false,
       nextOffset: null,
     });
     await context.sessions.refresh({ agentId: "research", force: true });
-    expect(controller.sessionsResult?.sessions.map((row) => row.key)).toEqual([key]);
-    expect(controller.sessionResultsByAgent.research?.sessions.map((row) => row.key)).toEqual([
-      key,
-    ]);
+    expect(keys()).toEqual([research]);
     selectAgent("research");
-    expect(controller.sessionsResult?.sessions.map((row) => row.key)).toEqual([key]);
+    expect(keys()).toEqual([research]);
+    const replacement = "agent:main:replacement";
+    const previous = await read({ limit: pageSize * 2 });
+    rows[pageSize] = { ...rows[pageSize]!, key: replacement };
+    list
+      .mockClear()
+      .mockImplementation((options) =>
+        options?.excludeSubagentKeys ? fresh.promise : read(options),
+      );
+    try {
+      selectAgent("main");
+      old.resolve(previous);
+      await context.sessions.refresh({ agentId: "main", force: true });
+      await vi.waitFor(() =>
+        expect(list).toHaveBeenCalledWith(
+          expect.objectContaining({ excludeSubagentKeys: true, limit: pageSize * 2 }),
+        ),
+      );
+      expect(keys() ?? []).not.toContain(stale);
+    } finally {
+      fresh.resolve(await read({ limit: pageSize * 2 }));
+      await pending;
+    }
+    await vi.waitFor(() => expect(keys()).toContain(replacement));
+    expect(keys()).not.toContain(stale);
   });
 
-  it("review continuation: refreshes displayed filtered membership and its terminal cursor", async () => {
+  it("refreshes displayed filtered membership and its terminal cursor", async () => {
     const { controller, list } = await readyController("archived");
     await controller.loadMoreSidebarSessions();
     expect(controller.sessionsResult?.hasMore).toBe(false);

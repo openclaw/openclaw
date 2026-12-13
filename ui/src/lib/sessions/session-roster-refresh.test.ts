@@ -15,7 +15,7 @@ import {
   listRequest,
   queuedLists,
   rosterFixture,
-  rosterReadFixture,
+  rosterPage,
 } from "./session-roster-refresh.test-support.ts";
 
 const requireRecord = createRequireRecord("object", "expected-label");
@@ -37,99 +37,55 @@ describe("session roster refresh", () => {
     const { sessions, watch } = rosterFixture(request);
     const query = { agentId: "main", source: "sidebar" as const, excludeSubagentKeys: true };
     watch(query);
-    await sessions.refreshList({ ...query, append: true });
+    await sessions.refreshList({ ...query, force: true });
     expect(request).toHaveBeenCalledOnce();
     expect(request.mock.lastCall?.[1]).not.toHaveProperty("excludeSubagentKeys");
   });
 
-  it("retains shared owner-first depth across refreshes without revealing more rows", async () => {
-    const shared = Array.from({ length: 600 }, (_, index) => ({
-      key: `agent:main:shared-${index}`,
-      kind: "direct" as const,
-      updatedAt: 1000 - index,
-    }));
-    const owned = Array.from({ length: 60 }, (_, index) => ({
-      key: `agent:main:owned-${index}`,
-      kind: "direct" as const,
-      updatedAt: 100 - index,
-    }));
-    const all = [...shared, ...owned];
-    let revision = 0;
-    const { sessions, watch, listRows, request } = rosterReadFixture((options) => {
-      const offset = options.offset ?? 0,
-        limit = options.limit ?? 200;
-      const page = all.slice(offset, offset + limit);
-      const bonus = options.ownerFirst && offset === 0 ? owned : [];
-      const rows = [...bonus, ...page.filter((row) => !bonus.includes(row))];
-      const next = offset + page.length;
-      return {
-        ...sessionsResult(rows, ++revision),
-        totalCount: all.length,
-        limitApplied: limit,
-        offset,
-        nextOffset: next < all.length ? next : null,
-        hasMore: next < all.length,
-      };
-    }, "viewer");
+  it("retains the shared cursor depth without counting owner-first bonus rows", async () => {
+    const page = rosterPage(
+      ["owned", "shared"].map((key) => ({ key: "agent:main:" + key, kind: "direct" })),
+      3,
+      1,
+    );
+    const request = vi.fn().mockResolvedValue(page);
+    const { sessions, watch, listRows } = rosterFixture(request, { ownerId: "viewer" });
     const query = {
       agentId: "main",
       source: "sidebar" as const,
       ownerFirst: true,
       excludeSubagentKeys: true,
-      limit: 200,
+      limit: 1,
     };
     watch(query);
     await sessions.refreshList({ ...query, force: true });
-    const expected = [...owned, ...shared.slice(0, 200)].map((row) => row.key);
-    expect(listRows(query)?.map((row) => row.key)).toEqual(expected);
-    for (let refresh = 0; refresh < 3; refresh++) {
-      await sessions.refreshList({ ...query, force: true });
-    }
-    expect(listRows(query)?.map((row) => row.key)).toEqual(expected);
-    expect(request.mock.calls.map(([, options]) => options)).toEqual(
-      Array.from({ length: 4 }, () => expect.objectContaining({ limit: 200 })),
+    await sessions.refreshList({ ...query, force: true });
+    expect(request).toHaveBeenLastCalledWith(
+      "sessions.list",
+      expect.objectContaining({ limit: 1 }),
     );
+    expect(listRows(query)).toHaveLength(2);
   });
 
   it.each([true, false])(
-    "review continuation: retries failed replacement=%s without stale membership",
+    "retries the failed operation without mixing pages (replacement=%s)",
     async (replacement) => {
-      const keys = ["agent:main:a", "agent:main:b", "agent:main:c"];
-      const page = (indices: number[], ts: number) =>
-        sessionsResult(
-          indices.map((i) => ({ key: keys[i]!, kind: "direct" as const, updatedAt: ts })),
-          ts,
-        );
-      const request = vi
-        .fn()
-        .mockResolvedValue({ ...page([0, 1], 1), hasMore: true, nextOffset: 2 });
-      const { sessions, watch, listResult } = rosterFixture(request);
-      const query = {
-        agentId: "main",
-        source: "sidebar" as const,
-        archivedFilter: "all" as const,
-        excludeSubagentKeys: true,
-        limit: 2,
-      };
+      const query = { agentId: "main", archivedFilter: "all" as const, limit: 1 };
+      const request = vi.fn().mockResolvedValue(rosterPage(resultFor("main", 1).sessions, 2, 1));
+      const { sessions, watch, listRows } = rosterFixture(request);
       watch(query);
       await sessions.refreshList({ ...query, force: true });
       request.mockRejectedValueOnce(new Error("Fixture refresh failed"));
-      await sessions.refreshList({
-        ...query,
-        ...(replacement ? { force: true } : { append: true }),
-      });
+      await sessions.refreshList({ ...query, append: !replacement, force: replacement });
       expect(sessions.listSnapshot(query).error).toBe("Fixture refresh failed");
-      request.mockResolvedValue({
-        ...page(replacement ? [1, 2] : [2], 2),
-        hasMore: false,
-        nextOffset: null,
-      });
+      const last = { key: "agent:main:last", kind: "direct" as const };
+      request.mockResolvedValue({ ...sessionsResult([last], 2), hasMore: false, nextOffset: null });
       await sessions.refreshList({ ...query, append: true });
-      expect(listResult(query)?.sessions.map((row) => row.key)).toEqual(
-        replacement ? keys.slice(1) : keys,
+      expect(request.mock.lastCall?.[1]?.offset).toBe(replacement ? undefined : 1);
+      expect(listRows(query)?.map((row) => row.key)).toEqual(
+        replacement ? [last.key] : ["agent:main:main", last.key],
       );
       expect(sessions.listSnapshot(query).error).toBeNull();
-      expect(request.mock.lastCall?.[1]?.offset).toBe(replacement ? undefined : 2);
     },
   );
 

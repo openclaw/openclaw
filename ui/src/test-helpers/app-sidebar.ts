@@ -7,7 +7,6 @@ import type {
   SessionsPatchManyParams,
   SessionsPatchManyResult,
 } from "../../../packages/gateway-protocol/src/index.ts";
-import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../packages/gateway-protocol/src/server-capabilities.ts";
 import { registerListener } from "../../../src/shared/listeners.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { AgentsListResult, GatewaySessionRow, SessionsListResult } from "../api/types.ts";
@@ -90,12 +89,10 @@ export function createGatewayHarness(client: GatewayBrowserClient) {
     }
     return originalRequest<T>(...args);
   };
-  const hello = sidebarGatewayHello();
-  hello.features = { ...hello.features, capabilities: [SESSION_LIST_EXCLUDE_SUBAGENT_KEYS] };
   let snapshot = createApplicationGatewaySnapshot({
     client,
     phase: "connected",
-    hello,
+    hello: sidebarGatewayHello(),
     assistantAgentId: "main",
     sessionKey: "agent:main:main",
   });
@@ -170,7 +167,6 @@ function usesPrimarySessionList(scope: SessionListOptions = {}) {
   return (
     (!scope.archivedFilter || scope.archivedFilter === "active") &&
     !scope.spawnedBy &&
-    !scope.excludeSubagents &&
     !scope.excludeSubagentKeys &&
     scope.source !== "dashboard" &&
     !scope.ownerId &&

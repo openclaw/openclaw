@@ -205,10 +205,16 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       observation = undefined;
     },
   };
-  function trackWorker(key: string) {
+  function workerRow(key: string) {
+    const previous = workers.get(key);
+    if (previous?.current()) {
+      return previous.row;
+    }
+    previous?.controller.abort();
     const connection = sessions.captureConnectionScope();
     if (!connection) {
-      return;
+      workers.delete(key);
+      return undefined;
     }
     const controller = new AbortController();
     const { signal } = controller;
@@ -247,36 +253,32 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     }
     workers.set(key, lookup);
     enqueue();
+    return undefined;
   }
   function projectWorkers(base: GatewaySessionRow[], held: GatewaySessionRow[]) {
     const needed = new Set<string>();
     pendingLineage.clear();
     const baseRows = new Map(base.map((row) => [row.key, row]));
     for (const row of held) {
-      let key = resolveSidebarSessionParentKey(baseRows.get(row.key) ?? row, mainKeys);
-      for (
-        let depth = 0;
-        key && isSubagentSessionKey(key) && depth < MAX_SESSION_LINEAGE_DEPTH;
-        depth++
-      ) {
+      const listed = baseRows.get(row.key);
+      let current = listed ?? row;
+      for (let depth = 0; depth < MAX_SESSION_LINEAGE_DEPTH; depth++) {
+        const key = resolveSidebarSessionParentKey(current, mainKeys);
+        if (!key || !isSubagentSessionKey(key)) {
+          break;
+        }
         const known = baseRows.get(key);
-        if (known) {
-          key = resolveSidebarSessionParentKey(known, mainKeys);
-          continue;
+        if (!known) {
+          needed.add(key);
         }
-        needed.add(key);
-        const lookup = workers.get(key);
-        if (!lookup?.current()) {
-          lookup?.controller.abort();
-          trackWorker(key);
-        } else if (lookup.row !== undefined) {
-          key = resolveSidebarSessionParentKey(lookup.row ?? undefined, mainKeys);
-          continue;
+        const parent = known ?? workerRow(key);
+        if (!parent) {
+          if (!listed && parent === undefined) {
+            pendingLineage.add(row.key);
+          }
+          break;
         }
-        if (!baseRows.has(row.key)) {
-          pendingLineage.add(row.key);
-        }
-        break;
+        current = parent;
       }
     }
     const visible = needed.size ? [...held] : held;

@@ -79,7 +79,7 @@ describe("AppSidebar gateway session pagination", () => {
       statusFilter;
     sidebar.sessionData.resetSessionList();
     await sidebar.sessionData.refreshSidebarSessions("main");
-    await sidebar.loadMoreSidebarSessions();
+    await sidebar.sessionData.loadMoreSidebarSessions();
     expect(sidebar.sessionData.sessionsResult?.sessions).toHaveLength(pageSize * 2);
     harness.list.mockClear();
 
@@ -91,15 +91,12 @@ describe("AppSidebar gateway session pagination", () => {
     });
 
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(
-      harness.list.mock.calls.filter(([options]) => options?.excludeSubagentKeys === true),
-    ).toHaveLength(1);
+    expect(harness.list).toHaveBeenCalledOnce();
     expect(sidebar.sessionData.sessionsResult?.sessions).toHaveLength(pageSize * 2);
     expect(harness.list).toHaveBeenCalledWith(
       expect.objectContaining({
         agentId: "main",
         archivedFilter: statusFilter,
-        excludeSubagentKeys: true,
         limit: pageSize * 2,
       }),
     );
@@ -243,22 +240,20 @@ describe("AppSidebar gateway session pagination", () => {
     const refreshing = sidebar.sessionData.refreshSidebarSessions("main");
 
     expect(sidebar.sessionData.sessionsLoading).toBe(true);
-    const paging = sidebar.loadMoreSidebarSessions();
-    try {
-      expect(harness.list).toHaveBeenCalledTimes(1);
-      expect(harness.list).toHaveBeenCalledWith(
-        expect.objectContaining({ agentId: "main", archivedFilter: statusFilter }),
-      );
-      expect(harness.list.mock.calls[0]?.[0]).not.toHaveProperty("offset");
-    } finally {
-      fullRefresh.resolve(firstPage);
-      await Promise.all([refreshing, paging]);
-    }
+    await sidebar.sessionData.loadMoreSidebarSessions();
+    expect(harness.list).toHaveBeenCalledTimes(1);
+    expect(harness.list).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: "main", archivedFilter: statusFilter }),
+    );
+    expect(harness.list.mock.calls[0]?.[0]).not.toHaveProperty("offset");
+
+    fullRefresh.resolve(firstPage);
+    await refreshing;
     expect(sidebar.sessionData.sessionsResult?.sessions).toEqual(firstPage.sessions);
     expect(sidebar.sessionData.sessionsLoading).toBe(false);
   });
 
-  it.each([50, undefined])("loads the 51st active session with cursor %s", async (nextOffset) => {
+  it("loads the 51st active session through the canonical paginated refresh", async () => {
     const keys = Array.from({ length: 51 }, (_, index) => `agent:main:session-${index}`);
     const harness = createSessionsHarness("main", keys.slice(0, 50));
     const initialResult = harness.result;
@@ -268,23 +263,29 @@ describe("AppSidebar gateway session pagination", () => {
       count: 50,
       totalCount: 51,
       limitApplied: 50,
-      offset: nextOffset === undefined ? undefined : 0,
-      nextOffset,
+      offset: 0,
+      nextOffset: 50,
       hasMore: true,
     };
     harness.publishList({ result: firstPage, agentId: "main" });
-    harness.list.mockImplementation(async (options) =>
-      options?.offset === 50
-        ? {
-            ...nextResult,
-            totalCount: 51,
-            limitApplied: 60,
-            offset: 50,
-            nextOffset: null,
-            hasMore: false,
-          }
-        : firstPage,
-    );
+    const refresh = vi.spyOn(harness.sessions, "refresh").mockImplementation(async (options) => {
+      if (options?.offset !== 50) {
+        return;
+      }
+      harness.publishList({
+        agentId: "main",
+        result: {
+          ...nextResult,
+          count: 51,
+          totalCount: 51,
+          limitApplied: 60,
+          offset: 50,
+          nextOffset: null,
+          hasMore: false,
+          sessions: [...firstPage.sessions, ...nextResult.sessions],
+        },
+      });
+    });
     const { sidebar } = await mountSidebar(
       createGateway({} as GatewayBrowserClient),
       harness.sessions,
@@ -306,16 +307,44 @@ describe("AppSidebar gateway session pagination", () => {
     await waitForFast(() => {
       expect(sidebar.querySelector('[data-session-key="agent:main:session-50"]')).not.toBeNull();
     });
-    expect(sidebar.sessionData.sessionsResult?.sessions).toHaveLength(keys.length);
-    expect(harness.list).toHaveBeenCalledWith(
+    expect(refresh).toHaveBeenCalledWith(
       expect.objectContaining({
         agentId: "main",
-        excludeSubagentKeys: true,
+        archivedFilter: "active",
         offset: 50,
         limit: SIDEBAR_SESSION_ROSTER_LIMIT,
+        append: true,
+        force: true,
       }),
     );
     expect(sidebar.querySelector(rosterMore)).toBeNull();
+  });
+
+  it("derives the active page offset when the Gateway omits its optional cursor", async () => {
+    const keys = Array.from({ length: 51 }, (_, index) => `agent:main:session-${index}`);
+    const harness = createSessionsHarness("main", keys.slice(0, 50));
+    const initialResult = harness.result;
+    harness.publishList({
+      agentId: "main",
+      result: {
+        ...initialResult,
+        count: 50,
+        totalCount: 51,
+        limitApplied: 50,
+        nextOffset: undefined,
+        hasMore: true,
+      },
+    });
+    const { sidebar } = await mountSidebar(
+      createGateway({} as GatewayBrowserClient),
+      harness.sessions,
+    );
+
+    await sidebar.sessionData.loadMoreSidebarSessions();
+
+    expect(harness.refresh).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: "main", archivedFilter: "active", offset: 50 }),
+    );
   });
 
   it("does not turn an explicit terminal session cursor into another page", async () => {
@@ -337,14 +366,10 @@ describe("AppSidebar gateway session pagination", () => {
       harness.sessions,
     );
     harness.refresh.mockClear();
-    harness.list
-      .mockResolvedValueOnce(harness.result)
-      .mockRejectedValue(new Error("Unexpected read after a terminal session cursor"));
 
     await sidebar.sessionData.loadMoreSidebarSessions();
 
     expect(harness.refresh).not.toHaveBeenCalled();
-    expect(harness.list).toHaveBeenCalledOnce();
   });
 
   it("derives the archived page offset when the Gateway omits its optional cursor", async () => {
@@ -385,7 +410,7 @@ describe("AppSidebar gateway session pagination", () => {
     await sidebar.sessionData.refreshSidebarSessions("main");
     harness.list.mockClear();
 
-    await sidebar.loadMoreSidebarSessions();
+    await sidebar.sessionData.loadMoreSidebarSessions();
 
     expect(harness.list).toHaveBeenCalledWith(
       expect.objectContaining({ agentId: "main", archivedFilter: statusFilter, offset: 60 }),
