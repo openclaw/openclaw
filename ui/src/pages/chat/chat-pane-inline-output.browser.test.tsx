@@ -81,16 +81,9 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
     sessionInfo: row,
     inFlightRun: { runId, startedAt, text: "", events: recoveryEvents },
   };
-  let recoveryGate: Promise<void> | undefined;
-  let recoveryArrived: (() => void) | undefined;
-  const readHistory = async () => {
-    recoveryArrived?.();
-    await recoveryGate;
-    return history;
-  };
   const mounted = createMountedPanes([row], "main", undefined, {
-    "chat.startup": readHistory,
-    "chat.history": readHistory,
+    "chat.startup": () => history,
+    "chat.history": () => history,
   });
   const gatewayUrl = mounted.context.gateway.connection.gatewayUrl;
   const originalSettings = loadSettings(gatewayUrl);
@@ -310,11 +303,6 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   assertNoStaticWork();
   expect(firstRow.querySelector(".chat-cmd--name")).toBe(commandToken);
 
-  const recoveryStarted = Promise.withResolvers<void>();
-  const recoveryResponse = Promise.withResolvers<void>();
-  onTestFinished(() => recoveryResponse.resolve());
-  recoveryArrived = recoveryStarted.resolve;
-  recoveryGate = recoveryResponse.promise;
   setInline(false);
   await expect(chatHistoryRequests(state).subscriptionReady).resolves.toBe(true);
   await pane.updateComplete;
@@ -334,17 +322,10 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   await expect
     .poll(() => pane.querySelector(".chat-tool-term__out code")?.textContent)
     .toBe("Fresh stdout line.");
-  await recoveryStarted.promise;
-  await expect.poll(() => publishedPositionSettled).toBe(false);
-  await settleViewport();
-  recoveryGate = undefined;
-  recoveryArrived = undefined;
-  recoveryResponse.resolve();
   await waitForOutputAdmission();
   await settleViewport();
   await expect.poll(() => pane.transcript.isPositionSettled).toBe(true);
   await pane.updateComplete;
-  expect(publishedPositionSettled, "history recovery publishes the committed position").toBe(true);
   const detail = expectDefined(
     pane.querySelector(".chat-tool-term__out code"),
     "expanded grouped output",

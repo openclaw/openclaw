@@ -61,7 +61,7 @@ const it = baseIt.extend<{ state: OpenClawTestState }>({
 
 const heartbeatWorkers = vi.hoisted(() => ({
   startupDelayMs: 0,
-  beforeCreate: undefined as ((options: WorkerOptions) => void) | undefined,
+  beforeCreate: undefined as (() => void) | undefined,
   onCreate: undefined as ((worker: Worker, options: WorkerOptions) => void) | undefined,
 }));
 
@@ -77,7 +77,7 @@ vi.mock("node:worker_threads", async (importOriginal) => {
     Worker: class extends actual.Worker {
       constructor(filename: string | URL, workerOptions: WorkerOptions = {}) {
         if (String(filename) === heartbeatUrl.href) {
-          heartbeatWorkers.beforeCreate?.(workerOptions);
+          heartbeatWorkers.beforeCreate?.();
         }
         const delayedFilename =
           String(filename) === heartbeatUrl.href && heartbeatWorkers.startupDelayMs > 0
@@ -353,10 +353,6 @@ describe("maintenance lease heartbeat", () => {
   it.for(["replacement", "expiry", "deletion"] as const)(
     "does not resurrect ownership after %s",
     async (failure, { state }) => {
-      heartbeatWorkers.beforeCreate = ({ workerData }) => {
-        const data: LeaseHeartbeatWorkerData = workerData;
-        data.heartbeatMs = 100;
-      };
       let observation: BigInt64Array;
       heartbeatWorkers.onCreate = (_worker, workerOptions) => {
         observation = new BigInt64Array(workerOptions.workerData.shared);
@@ -371,7 +367,7 @@ describe("maintenance lease heartbeat", () => {
       }[failure];
       let changed: ReturnType<typeof readLease>;
       await expect(
-        withOpenClawStateLease({ ...options(state.env), leaseMs: 60_000 }, async (lease) => {
+        withOpenClawStateLease({ ...options(state.env), leaseMs: 1_000 }, async (lease) => {
           runOpenClawStateWriteTransaction(
             ({ db }) => {
               if (failure === "deletion") {

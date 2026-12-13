@@ -8,18 +8,14 @@ export function comparisonPlanCells(plan, candidate) {
   assert.match(plan.contractId ?? "", /^[a-z0-9][a-z0-9._-]+$/iu);
   assert(Array.isArray(plan.cells), "Comparison plan must declare exact cells");
   const labels = plan.cells.map((cell) => cell.label).toSorted();
-  const recovery = plan.mode === "history-recovery";
   assert.deepEqual(
     labels,
-    (recovery
-      ? ["candidate-inline", "upstream-inline"]
-      : [
-          "candidate-grouped",
-          "candidate-inline",
-          ...(labels.includes("control-grouped") ? ["control-grouped"] : []),
-          "upstream-grouped",
-        ]
-    ).toSorted(),
+    [
+      "candidate-grouped",
+      "candidate-inline",
+      ...(labels.includes("control-grouped") ? ["control-grouped"] : []),
+      "upstream-grouped",
+    ].toSorted(),
     "Declare upstream and candidate grouped/inline, with optional original control",
   );
   return plan.cells.map((cell) => {
@@ -29,7 +25,7 @@ export function comparisonPlanCells(plan, candidate) {
         ? "control"
         : "upstream";
     assert.equal(cell.role, role, "Cell label must retain its declared role");
-    assert.equal(cell.inline, cell.label.endsWith("-inline"));
+    assert.equal(cell.inline, cell.label === "candidate-inline");
     assert(isAbsolute(cell.cwd), "Cell cwd must be an explicit absolute path");
     assert(commit(cell.source), "Cell source must be an exact commit");
     assert(commit(cell.tree), "Cell tree must be an exact tree");

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -26,14 +26,6 @@ import { summarizeInteractionTrace } from "../lib/control-ui-interaction-trace.t
 import { readGatewayMemory, readProcessTreeCpuMs } from "../lib/gateway-bench-probes.ts";
 import { readProcessCgroupV2Snapshot, readProcessMemoryCapacity } from "../lib/process-memory.mts";
 import { verifyInlineCommandBuilds } from "./inline-command-build-verification.mjs";
-import {
-  importRecoveryTranscript,
-  captureInlineCommandScreenshot,
-  measureHistoryRecovery,
-  inlineCommandFailureError,
-  projectInlineCommandArtifact,
-  readRecoveryTranscript,
-} from "./inline-command-history-recovery.mjs";
 import { createNativeCommandProvider } from "./inline-command-native-provider.mjs";
 import { installInlineCommandOptInProbe } from "./inline-command-opt-in-probe.mjs";
 import { installInlineCommandRenderCounters } from "./inline-command-render-counters.mjs";
@@ -50,28 +42,16 @@ const { values } = parseArgs({
     "startup-trace": { type: "boolean", default: false },
     "gateway-profile": { type: "boolean", default: false },
     "comparison-plan": { type: "string" },
-    transcript: { type: "string" },
   },
 });
 assert(values["comparison-plan"], "--comparison-plan must declare the pinned comparison");
 const comparisonBytes = await readFile(values["comparison-plan"]);
 const comparisonPlan = JSON.parse(comparisonBytes.toString());
-const historyRecovery = comparisonPlan.mode === "history-recovery";
-assert.equal(
-  Boolean(values.transcript),
-  historyRecovery,
-  "history-recovery requires its sanitized transcript input",
-);
-const recoveryTranscript = historyRecovery ? await readRecoveryTranscript(values.transcript) : null;
 assert.equal(process.platform, "linux", "Use the approved isolated Linux proof host");
 const pairs = Number(values.pairs);
 const workCounters = values["work-counters"];
 const startupTrace = values["startup-trace"];
 const gatewayProfile = values["gateway-profile"];
-assert(
-  !historyRecovery || (!startupTrace && !gatewayProfile),
-  "private-input runs do not export raw profiles or traces",
-);
 assert(
   !(gatewayProfile && workCounters),
   "Gateway profiles and render counters are separate diagnostics",
@@ -91,11 +71,6 @@ const traceCategories =
 const attribution = workCounters || gatewayProfile;
 const root = createControlUiE2eArtifactDir("inline-gateway", values.output);
 const json = (name, value) => writeFile(path.join(root, name), JSON.stringify(value, null, 2));
-const artifactJson = (filename, kind, value) =>
-  writeFile(
-    filename,
-    JSON.stringify(projectInlineCommandArtifact(historyRecovery, kind, value), null, 2),
-  );
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const shellQuote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 const providerId = "inline-native-fixture";
@@ -110,9 +85,6 @@ const cells = (await import("./inline-command-opt-in-analysis.mjs")).comparisonP
   },
 );
 await verifyInlineCommandBuilds(cells, comparisonPlan, values["candidate-tree"]);
-if (recoveryTranscript) {
-  await json("transcript-provenance.json", recoveryTranscript.receipt);
-}
 
 registerSealedRuntimeProcessEntrypoints(
   "serviceChildRelay",
@@ -348,17 +320,8 @@ try {
       const name = `${cell.label}-${pair}`;
       const cellDir = path.join(root, name);
       await mkdir(cellDir);
-      const command = [
-        process.execPath,
-        producer,
-        cellDir,
-        ...(historyRecovery ? ["history-recovery"] : []),
-      ]
-        .map(shellQuote)
-        .join(" ");
+      const command = [process.execPath, producer, cellDir].map(shellQuote).join(" ");
       const provider = await createNativeCommandProvider(command);
-      const key = "agent:main:dashboard:inline-native-comparison";
-      const recoveryMarkers = new Map();
       let instance, client, context, page, gatewayHello, disposeTrace;
       const errors = [];
       const prewarmOperations = [];
@@ -403,9 +366,6 @@ try {
                   CODEX_ACCESS_TOKEN: undefined,
                 },
                 config: {
-                  ...(process.env.HTTPS_PROXY
-                    ? { proxy: { proxyUrl: process.env.HTTPS_PROXY } }
-                    : {}),
                   gateway: { controlUi: { enabled: true } },
                   cron: { enabled: false },
                   browser: { enabled: false },
@@ -516,24 +476,6 @@ try {
                   onHelloOk: (hello) => {
                     gatewayHello = hello;
                   },
-                  onEvent: (event) => {
-                    const payload = event.payload;
-                    if (
-                      recoveryMarkers.size === 0 ||
-                      event.event !== "agent" ||
-                      payload?.sessionKey !== key ||
-                      payload.stream !== "tool" ||
-                      payload.data?.toolCallId !== "inline-native-output"
-                    ) {
-                      return;
-                    }
-                    const output = JSON.stringify(payload.data.partialResult ?? null);
-                    for (const [marker, observed] of recoveryMarkers) {
-                      if (output.includes(marker)) {
-                        observed.resolve({ receivedAt: performance.now(), seq: payload.seq });
-                      }
-                    }
-                  },
                   deviceIdentity: null,
                   deviceAuthScope: instance.url,
                   sharedStateMode: "read-only",
@@ -562,6 +504,7 @@ try {
                   hello: gatewayHello.server,
                 }),
               );
+              const key = "agent:main:dashboard:inline-native-comparison";
               await client.request("sessions.create", {
                 key,
                 agentId: "main",
@@ -569,9 +512,6 @@ try {
                 model: `${providerId}/${modelId}`,
               });
               await client.request("sessions.patch", { key, verboseLevel: "off" });
-              if (recoveryTranscript) {
-                await importRecoveryTranscript(cell, instance, client, key, recoveryTranscript);
-              }
               context = await browser.newContext({
                 viewport: { width: 1440, height: 1000 },
                 locale: "en-US",
@@ -580,7 +520,7 @@ try {
 
               await page.addInitScript(installInlineCommandOptInProbe);
 
-              if (workCounters || historyRecovery) {
+              if (workCounters) {
                 await page.addInitScript(installInlineCommandRenderCounters);
               }
               page.setDefaultTimeout(30000);
@@ -597,11 +537,6 @@ try {
                     recoveryActive: false,
                     recoveryRequests: [],
                     recoveryResponses: [],
-                    recoveryMarker: "output-000511:",
-                    holdHistoryFor: null,
-                    historyHeldAt: null,
-                    heldHistory: null,
-                    releaseHistory: undefined,
                     stdoutOptIn: true,
                     requests: [],
                     active: false,
@@ -617,38 +552,6 @@ try {
                     #requestMethods = new Map();
                     constructor(...args) {
                       super(...args);
-                      window.inlineCommandOptInProbe.listenObserver(this, (event) => {
-                        if (!state.holdHistoryFor || typeof event.data !== "string") {
-                          return;
-                        }
-                        const envelope = JSON.parse(event.data);
-                        const request = state.recoveryRequests.find(
-                          (entry) =>
-                            entry.id === envelope.id &&
-                            entry.key === state.holdHistoryFor &&
-                            entry.method === "chat.history",
-                        );
-                        if (envelope.type !== "res" || !request || state.historyHeldAt !== null) {
-                          return;
-                        }
-                        event.stopImmediatePropagation();
-                        state.historyHeldAt = performance.now();
-                        state.heldHistory = {
-                          id: envelope.id,
-                          method: request.method,
-                          ok: envelope.ok === true,
-                          marker: state.recoveryMarker,
-                          hasFinalMarker: JSON.stringify(envelope.payload ?? null).includes(
-                            state.recoveryMarker,
-                          ),
-                          receivedAt: state.historyHeldAt,
-                        };
-                        state.releaseHistory = () => {
-                          state.holdHistoryFor = null;
-                          state.releaseHistory = undefined;
-                          this.dispatchEvent(new MessageEvent("message", { data: event.data }));
-                        };
-                      });
                       const observeMessage = (event) => {
                         if (typeof event.data !== "string") {
                           return;
@@ -673,7 +576,7 @@ try {
                               ok: envelope.ok,
                               at: performance.now(),
                               hasFinalMarker: JSON.stringify(envelope.payload ?? null).includes(
-                                state.recoveryMarker,
+                                "output-000511:",
                               ),
                             });
                           }
@@ -852,10 +755,7 @@ try {
               await prewarm("running-control-wait", () => stop.waitFor({ state: "visible" }));
               if (cell.inline) {
                 await prewarm("inline-command-mount-wait", () =>
-                  pane
-                    .locator(".chat-tool-row--running .chat-tool-row__cmd")
-                    .last()
-                    .waitFor({ state: "attached" }),
+                  pane.locator(".chat-tool-row__cmd").waitFor({ state: "attached" }),
                 );
               }
 
@@ -1086,9 +986,9 @@ try {
               }
               if (cell.inline) {
                 await page.waitForFunction(() =>
-                  [...document.querySelectorAll(".chat-command-trail__preview pre")].some(
-                    (element) => element.textContent.includes("output-000511:"),
-                  ),
+                  document
+                    .querySelector(".chat-command-trail__preview pre")
+                    ?.textContent.includes("output-000511:"),
                 );
 
                 await page.waitForFunction(() => window.inlineNativeProbe.previewFinalAt !== null);
@@ -1265,69 +1165,14 @@ try {
                 providerErrors: provider.errors,
                 errors,
               };
-              await artifactJson(path.join(cellDir, "sample.json"), "sample", sample);
+              await writeFile(path.join(cellDir, "sample.json"), JSON.stringify(sample, null, 2));
               samples.push(sample);
-              await artifactJson(path.join(root, "samples.json"), "samples", samples);
+              await json("samples.json", samples);
               await composer.fill("");
               assert(
                 await stop.isVisible(),
                 "turn must remain active before releasing producer-finish",
               );
-              if (historyRecovery) {
-                const subscriptionId = "inline-recovery-observer";
-                await client.request("sessions.messages.subscribe", {
-                  key,
-                  subscriptionId,
-                  includeLiveToolOutput: true,
-                });
-                try {
-                  sample.historyRecovery = await measureHistoryRecovery({
-                    page,
-                    pane,
-                    key,
-                    metric: () => metric(cdp),
-                    workCounters,
-                    candidate: cell.role === "candidate",
-                    produceMarker: async (phase) => {
-                      const nonce = randomUUID().replaceAll("-", "");
-                      const marker = `inline-recovery-${phase}-${nonce}:`;
-                      const observed = Promise.withResolvers();
-                      recoveryMarkers.set(marker, observed);
-                      const timer = setTimeout(
-                        () =>
-                          observed.reject(
-                            new Error("Gateway did not observe the recovery stdout marker"),
-                          ),
-                        30_000,
-                      );
-                      try {
-                        await writeFile(
-                          path.join(cellDir, `producer-recovery-${phase}`),
-                          `${nonce}\n`,
-                        );
-                        const [, gateway] = await Promise.all([
-                          waitForFile(path.join(cellDir, `producer-recovery-${phase}.json`)),
-                          observed.promise,
-                        ]);
-                        const receipt = JSON.parse(
-                          await readFile(
-                            path.join(cellDir, `producer-recovery-${phase}.json`),
-                            "utf8",
-                          ),
-                        );
-                        assert.equal(receipt.phase, phase);
-                        assert.equal(receipt.sha256, sha(`${marker}\n`));
-                        return { marker, receipt, gateway };
-                      } finally {
-                        clearTimeout(timer);
-                        recoveryMarkers.delete(marker);
-                      }
-                    },
-                  });
-                } finally {
-                  await client.request("sessions.messages.unsubscribe", { key, subscriptionId });
-                }
-              }
               if (workCounters && cell.label === "candidate-grouped") {
                 assert.equal(await pane.locator(".chat-command-trail__preview pre").count(), 0);
                 const receiptBefore = await readFile(path.join(cellDir, "producer-receipt.json"));
@@ -1380,11 +1225,7 @@ try {
                   .waitFor({ state: "visible" });
                 assert(await stop.isVisible());
                 assert((await pane.locator(".chat-tool-row--running").count()) > 0);
-                await captureInlineCommandScreenshot(
-                  pane,
-                  { path: path.join(cellDir, "quiet-recovery.png") },
-                  historyRecovery,
-                );
+                await pane.screenshot({ path: path.join(cellDir, "quiet-recovery.png") });
                 const disableAt = await page.evaluate(() => performance.now());
                 await toggle();
                 await page.waitForFunction(
@@ -1424,11 +1265,7 @@ try {
                 sample.quietRecovery.receiptSha256 = sha(receiptBefore);
               }
               if (pair === 0) {
-                await captureInlineCommandScreenshot(
-                  pane,
-                  { path: path.join(cellDir, "running.png") },
-                  historyRecovery,
-                );
+                await pane.screenshot({ path: path.join(cellDir, "running.png") });
               }
               await writeFile(path.join(cellDir, "producer-finish"), "finish\n");
               await pane
@@ -1470,9 +1307,7 @@ try {
                 }
                 await delay(100);
               }
-              if (!historyRecovery) {
-                await writeFile(path.join(cellDir, "history.json"), JSON.stringify(history));
-              }
+              await writeFile(path.join(cellDir, "history.json"), JSON.stringify(history));
               await writeFile(
                 path.join(cellDir, "history-completion.json"),
                 JSON.stringify(historyObservations),
@@ -1551,8 +1386,8 @@ try {
                 );
               }
               sample.status = "complete";
-              await artifactJson(path.join(cellDir, "sample.json"), "sample", sample);
-              await artifactJson(path.join(root, "samples.json"), "samples", samples);
+              await writeFile(path.join(cellDir, "sample.json"), JSON.stringify(sample, null, 2));
+              await json("samples.json", samples);
               console.log(
                 JSON.stringify({
                   name,
@@ -1565,26 +1400,29 @@ try {
                 }),
               );
             } catch (error) {
-              await artifactJson(path.join(cellDir, "failure.json"), "failure", {
-                message: String(error),
-                errors,
-                providerErrors: provider.errors,
-                requests: provider.requests,
-                readiness: instance?.readiness,
-                prewarmOperations,
-                prewarmClockProbes,
-              });
+              await writeFile(
+                path.join(cellDir, "failure.json"),
+                JSON.stringify(
+                  {
+                    message: String(error),
+                    errors,
+                    providerErrors: provider.errors,
+                    requests: provider.requests,
+                    readiness: instance?.readiness,
+                    prewarmOperations,
+                    prewarmClockProbes,
+                  },
+                  null,
+                  2,
+                ),
+              );
               if (page && !page.isClosed()) {
-                await captureInlineCommandScreenshot(
-                  page,
-                  { path: path.join(cellDir, "failure.png") },
-                  historyRecovery,
-                ).catch(() => {});
+                await page.screenshot({ path: path.join(cellDir, "failure.png") }).catch(() => {});
               }
-              if (instance && !historyRecovery) {
+              if (instance) {
                 await writeFile(path.join(cellDir, "gateway.private.log"), instance.logs());
               }
-              throw inlineCommandFailureError(historyRecovery, error);
+              throw error;
             }
           },
           () => writeFile(path.join(cellDir, "producer-start"), "cleanup\n"),
@@ -1618,9 +1456,6 @@ try {
     cells: samples.length,
     finalResources: resources(),
   });
-  if (historyRecovery) {
-    await artifactJson(path.join(root, "recovery-summary.json"), "summary", samples);
-  }
 } finally {
   await json("resource-final.json", { initial: afterIdle, final: resources() });
   try {

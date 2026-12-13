@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -10,15 +10,11 @@ const chunks = 512;
 const chunkBytes = 4096;
 const intervalMs = 20;
 const deadline = Date.now() + 120_000;
-const waitFor = async (name, allowFinish = false) => {
+const waitFor = async (name) => {
   while (!existsSync(path.join(root, name))) {
-    if (allowFinish && existsSync(path.join(root, "producer-finish"))) {
-      return false;
-    }
     assert(Date.now() < deadline, `producer timed out waiting for ${name}`);
     await delay(5);
   }
-  return true;
 };
 writeFileSync(path.join(root, "producer-ready"), "ready\n");
 await waitFor("producer-start");
@@ -53,30 +49,4 @@ writeFileSync(
     receipts,
   }),
 );
-if (process.argv[3] === "history-recovery") {
-  for (const phase of ["cold", "warm"]) {
-    const name = `producer-recovery-${phase}`;
-    if (!(await waitFor(name, true))) {
-      break;
-    }
-    const nonce = readFileSync(path.join(root, name), "utf8").trim();
-    assert.match(nonce, /^[a-f0-9]{32}$/u);
-    const marker = `inline-recovery-${phase}-${nonce}:`;
-    const text = `${marker}\n`;
-    const beforeNs = process.hrtime.bigint().toString();
-    await new Promise((resolve, reject) => {
-      process.stdout.write(text, (error) => (error ? reject(error) : resolve()));
-    });
-    writeFileSync(
-      path.join(root, `${name}.json`),
-      JSON.stringify({
-        phase,
-        bytes: Buffer.byteLength(text),
-        sha256: createHash("sha256").update(text).digest("hex"),
-        beforeNs,
-        afterNs: process.hrtime.bigint().toString(),
-      }),
-    );
-  }
-}
 await waitFor("producer-finish");
