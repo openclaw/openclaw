@@ -5,7 +5,6 @@ import type {
   SessionTranscriptHydrationWorkerResult,
 } from "./session-transcript-hydration.types.js";
 
-/** One read owns its decoded graph, whether consumed in the worker or on the host. */
 export function createSessionTranscriptHydrationDecoder(options: {
   includeEventJson?: boolean;
   selected?: boolean;

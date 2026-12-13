@@ -197,9 +197,11 @@ export function createFollowupRunner(
       );
     };
     let visibleReplySent = false;
+    let terminalReplySent = false;
     let deliveryPending = false;
     let sourceRetryPending = false;
-    const onObservedReplyDelivery = async () => {
+    const onObservedReplyDelivery = async (terminal = true) => {
+      terminalReplySent ||= terminal;
       if (visibleReplySent) {
         return;
       }
@@ -605,7 +607,10 @@ export function createFollowupRunner(
         if (admittedTurn) {
           await settleQueuedFollowupPresentation(
             defaults.opts?.onQueuedFollowupSettled,
-            completion.kind,
+            completion.kind === "completed" && operation?.result?.kind === "failed"
+              ? "failed"
+              : completion.kind,
+            terminalReplySent,
           );
         }
       } finally {

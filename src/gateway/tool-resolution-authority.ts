@@ -58,6 +58,8 @@ export async function resolveGatewayRequesterToolPolicies(
     policyAgentId: string;
     /** The grant belongs to a Gateway-launched CLI run, the twin of an embedded run. */
     embeddedRunPolicy: boolean;
+    /** Live personal reminder admission on the loopback surface. */
+    livePersonalReminder?: boolean;
     accountId?: string;
   },
 ) {
@@ -86,6 +88,7 @@ export async function resolveGatewayRequesterToolPolicies(
       inputProvenance: params.inputProvenance,
       trustedInternalHandoff: params.trustedInternalHandoff,
       runId: params.runId,
+      livePersonalReminder: options.livePersonalReminder,
       sessionId: params.sessionId,
       modelProvider: params.modelProvider,
       modelId: params.modelId,

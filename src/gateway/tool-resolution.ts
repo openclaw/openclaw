@@ -85,10 +85,7 @@ import {
   resolveGatewayRequesterToolPolicies,
   resolveGatewaySenderAuthority,
 } from "./tool-resolution-authority.js";
-import {
-  filterPersonalReminderOwnerDeny,
-  resolvePersonalReminderSubagentPolicy,
-} from "./tool-resolution.personal-reminder.js";
+import { filterPersonalReminderOwnerDeny } from "./tool-resolution.personal-reminder.js";
 
 type GatewayScopedToolSurface = "http" | "loopback";
 
@@ -200,6 +197,11 @@ export async function resolveGatewayScopedTools(
   const effectiveToolPolicy = resolveConfiguredToolPolicy(params.cfg);
   const policyAgentId = effectiveToolPolicy.agentId ?? runtimePolicyAgentId;
   const senderId = params.channelContext?.sender?.id;
+  const personalChild =
+    surface === "loopback" &&
+    params.personalReminder &&
+    params.admittedRunContext &&
+    params.isGrantCurrent;
   const requesterPolicies = await resolveGatewayRequesterToolPolicies(params, {
     runtimePolicySessionKey,
     policyAgentId,
@@ -207,18 +209,9 @@ export async function resolveGatewayScopedTools(
     embeddedRunPolicy:
       nodeExecSurface || (surface === "loopback" && params.nodeExecAllowed === true),
     accountId: gatewayCaller.accountId,
+    livePersonalReminder: Boolean(personalChild),
   });
-  const { groupPolicy, senderPolicy, inheritedToolPolicy } = requesterPolicies;
-  const personalChild =
-    surface === "loopback" &&
-    params.personalReminder &&
-    params.admittedRunContext &&
-    params.isGrantCurrent;
-  const subagentPolicy = resolvePersonalReminderSubagentPolicy(
-    requesterPolicies.subagentPolicy,
-    params.cfg.tools?.subagents?.tools?.deny ?? [],
-    Boolean(personalChild),
-  );
+  const { groupPolicy, senderPolicy, inheritedToolPolicy, subagentPolicy } = requesterPolicies;
   const completionHandoff =
     stableSessionSurface && requesterPolicies.requesterPolicySource === "completion-handoff";
   // The Gateway runs these tools, so it enforces the session's permission mode for every caller,

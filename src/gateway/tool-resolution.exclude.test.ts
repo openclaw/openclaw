@@ -58,6 +58,7 @@ vi.mock("../agents/lazy-exec-tool.js", async (importOriginal) => ({
   resolveExecToolConfig: vi.fn(() => ({})),
 }));
 
+import * as gatewayRequesterPolicy from "./tool-resolution-authority.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
 type ToolOverrides = Partial<Parameters<typeof resolveGatewayScopedTools>[0]>;
@@ -135,6 +136,82 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
         },
       });
       expect(toolNames(result).includes("automations")).toBe(available);
+    } finally {
+      admission.close();
+    }
+  });
+
+  it("passes the live reminder fact to the policy owner without editing its returned deny", async () => {
+    mockTools("automations");
+    const resolvePolicy = gatewayRequesterPolicy.resolveGatewayRequesterToolPolicies;
+    const policySpy = vi
+      .spyOn(gatewayRequesterPolicy, "resolveGatewayRequesterToolPolicies")
+      .mockImplementationOnce(async (...args) => {
+        const policy = await resolvePolicy(...args);
+        // A completed policy may deny for a reason other than the built-in default.
+        return {
+          ...policy,
+          subagentPolicy: {
+            ...policy.subagentPolicy,
+            deny: [...(policy.subagentPolicy?.deny ?? []), "automations"],
+          },
+        };
+      });
+    const admission = prepareSystemAgentRunAdmission(
+      {},
+      "personal-policy-owner-test",
+      "main",
+      "test",
+    );
+    try {
+      const result = await resolveTools({
+        cfg: { tools: { allow: ["automations"] } },
+        sessionKey: "agent:main:subagent:child",
+        senderIsOwner: false,
+        admittedRunContext: await admission.admit("embedded"),
+        isGrantCurrent: () => true,
+        personalReminder: {
+          profileId: "human",
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          sessionId: "parent",
+          accountId: "default",
+          to: "group",
+          threadId: "topic",
+        },
+      });
+      expect(policySpy).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ livePersonalReminder: true }),
+      );
+      expect(toolNames(result)).not.toContain("automations");
+    } finally {
+      policySpy.mockRestore();
+      admission.close();
+    }
+  });
+
+  it("does not grant loopback reminder tools without a live grant guard", async () => {
+    mockTools("automations");
+    const admission = prepareSystemAgentRunAdmission({}, "personal-no-live-grant", "main", "test");
+    try {
+      const result = await resolveTools({
+        cfg: { tools: { allow: ["automations"] } },
+        sessionKey: "agent:main:subagent:child",
+        senderIsOwner: false,
+        admittedRunContext: await admission.admit("embedded"),
+        personalReminder: {
+          profileId: "human",
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          sessionId: "parent",
+          accountId: "default",
+          to: "group",
+          threadId: "topic",
+        },
+      });
+      expect(toolNames(result)).not.toContain("automations");
+      expect(readCreateToolsArgs().personalReminder).toBeUndefined();
     } finally {
       admission.close();
     }

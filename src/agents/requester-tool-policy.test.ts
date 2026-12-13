@@ -13,6 +13,7 @@ import { resolvePluginHarnessToolPolicies } from "./harness/execution-environmen
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
+import { isToolAllowedByPolicyName } from "./tool-policy-match.js";
 import { resolveWebSearchToolPolicy } from "./web-search-tool-policy.js";
 
 describe("resolveRequesterToolPolicies", () => {
@@ -96,6 +97,26 @@ describe("resolveRequesterToolPolicies", () => {
     expect(result).toMatchObject({ delegated: true, requesterPolicySource: source });
     expect(result.inheritedToolPolicy).toEqual(policy);
   }
+
+  it("resolves reminder discovery at the policy owner without bypassing explicit denies", async () => {
+    const child = "agent:main:subagent:personal-policy";
+    await writeChild(child);
+    const ordinary = await resolvePolicy({ sessionKey: child });
+    expect(isToolAllowedByPolicyName("automations", ordinary.subagentPolicy)).toBe(false);
+    const live = await resolvePolicy({ sessionKey: child, livePersonalReminder: true });
+    expect(isToolAllowedByPolicyName("automations", live.subagentPolicy)).toBe(true);
+    for (const deny of ["automations", "cron", "auto*", "*"]) {
+      const denied = await resolvePolicy({
+        sessionKey: child,
+        livePersonalReminder: true,
+        config: config({ tools: { subagents: { tools: { deny: [deny] } } } }),
+      });
+      expect(isToolAllowedByPolicyName("automations", denied.subagentPolicy), deny).toBe(false);
+    }
+    await writeChild(child, { personalReminderSurface: true });
+    const discovery = await resolvePolicy({ sessionKey: child });
+    expect(isToolAllowedByPolicyName("automations", discovery.subagentPolicy)).toBe(true);
+  });
 
   it("retains dashboard delegation and revocation fallback without an injected capability store", async () => {
     const root = "agent:front:main";

@@ -11,6 +11,7 @@ import {
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { registerTurnObject, runWithTurnObjectCensus } from "../../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import {
@@ -20,6 +21,7 @@ import {
   readRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
+import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
 import {
   isHostScopedAgentToolActive,
   runWithAgentRingZeroTools,
@@ -35,6 +37,7 @@ import {
   unwrapModelHeaderSentinelsForProviderEgress,
   unwrapSecretSentinelsForProviderEgress,
 } from "../provider-secret-egress.js";
+import { resolveRunCensusTrigger } from "../run-census-trigger.js";
 import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
 import { copyCoreTtsAttemptResultProvenance } from "../tools/tts-tool-result-provenance.js";
 import { createOpenClawAgentHarness, isBuiltInOpenClawAgentHarness } from "./builtin-openclaw.js";
@@ -329,6 +332,7 @@ export async function runAgentHarnessAttempt(
             }
           : prepared,
         async (attempt) => {
+          registerTurnObject("attempt_context", attempt);
           if (harness.executionEnvironment === "host-only") {
             // Prepared turns can outlive agent consent; the live config owner
             // must still authorize native work after all asynchronous setup.
@@ -528,7 +532,31 @@ export async function runAgentHarnessAttempt(
           );
         }),
       );
-    ({ result, assembly } = await runWithContextEngineAssemblyAttempt(run));
+    ({ result, assembly } = await runWithTurnObjectCensus(
+      harness.id === "codex" ? "codex" : selection.builtIn ? "embedded" : undefined,
+      resolveRunCensusTrigger(internalParams),
+      undefined,
+      () => {
+        if (harness.id === "codex") {
+          registerTurnObject("host_capability_snapshot", pluginAttempt.params.hostCapabilities);
+        }
+        return runWithContextEngineAssemblyAttempt(run);
+      },
+      ({ result: attemptResult }) => {
+        const terminal = projectAgentRunAttemptTerminal(attemptResult.terminal);
+        if (
+          terminal.aborted ||
+          terminal.timedOut ||
+          (!terminal.cleanupYieldAborted && attemptResult.lastAssistant?.stopReason === "aborted")
+        ) {
+          return "aborted";
+        }
+        return terminal.failed || attemptResult.lastAssistant?.stopReason === "error"
+          ? "error"
+          : "ok";
+      },
+      internalParams.abortSignal,
+    ));
   } finally {
     pluginAttempt.closeHostCapabilities();
   }

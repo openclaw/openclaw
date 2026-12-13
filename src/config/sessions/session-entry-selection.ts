@@ -74,7 +74,6 @@ export function selectSessionModelOverride(
   };
 }
 
-/** Carries only user/runtime selection into a new dashboard fork. */
 export function inheritSessionSelection(
   parentEntry: SessionEntry | undefined,
 ): Partial<InternalSessionEntry> {
