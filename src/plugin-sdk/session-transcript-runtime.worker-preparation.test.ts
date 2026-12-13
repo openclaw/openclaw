@@ -257,7 +257,6 @@ it.each([false, true])("rechecks sources after foreign replay=%s", async (foreig
     });
     const assertion: SessionSourceAssertion = Object.assign(legacyGuard, {
       async prepareSessionSource() {
-        // This separate native connection commits after the worker's first duplicate check.
         if (foreignReplay) {
           appendExternal(scope, "foreign-message", message);
         }
