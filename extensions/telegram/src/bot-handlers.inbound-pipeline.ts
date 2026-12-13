@@ -326,14 +326,13 @@ export function createTelegramInboundPipeline({
             return { kind: "retry", error: mediaErr };
           }
           if (isMediaSizeLimitError(mediaErr)) {
-            // A lower configured cap still decides when getFile refuses the file.
+            // Telegram's refusal decides the advice; a lower configured cap decides the limit shown.
             const botApiRefusal =
-              mediaErr instanceof TelegramBotApiFileTooLargeError &&
-              mediaErr.limitMb * 1024 * 1024 <= mediaLimit.maxBytes
-                ? mediaErr
-                : undefined;
+              mediaErr instanceof TelegramBotApiFileTooLargeError ? mediaErr : undefined;
             const limit = formatByteSize(
-              botApiRefusal ? botApiRefusal.limitMb * 1024 * 1024 : mediaLimit.maxBytes,
+              botApiRefusal
+                ? Math.min(botApiRefusal.limitMb * 1024 * 1024, mediaLimit.maxBytes)
+                : mediaLimit.maxBytes,
               {
                 style: "legacy-binary",
                 maxUnit: "mega",

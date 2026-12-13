@@ -284,7 +284,7 @@ describe("createTelegramBot channel_post media", () => {
         expect(getFile).not.toHaveBeenCalled();
         expectTelegramDownloadWarning(
           messageId + 1,
-          "⚠️ File is larger than the 20MB file limit of telegram; send a smaller file or share it another way.",
+          "⚠️ Telegram Bot API cannot download files larger than 20 MB. Send a smaller file or share it another way.",
         );
         expect(replySpy.mock.lastCall?.[0].Body).toContain("file exceeds 20MB limit");
       } else {
@@ -316,7 +316,7 @@ describe("createTelegramBot channel_post media", () => {
         expect(getNextFile).not.toHaveBeenCalled();
         expectTelegramDownloadWarning(
           messageId + 2,
-          "⚠️ File is larger than the 20MB file limit of telegram; send a smaller file or share it another way.",
+          "⚠️ Telegram Bot API cannot download files larger than 20 MB. Send a smaller file or share it another way.",
         );
         const cfgC = { channels: { telegram: { ...telegram, mediaMaxMb: 10 } } };
         loadConfig.mockReturnValue(cfgC);
@@ -330,6 +330,29 @@ describe("createTelegramBot channel_post media", () => {
         expect(saveRemoteMedia).toHaveBeenLastCalledWith(
           expect.objectContaining({ maxBytes: 10 * 1024 * 1024 }),
         );
+        // Over the cloud limit, raising the setting cannot help; under it, it can.
+        for (const [offset, sizeMb, expected] of [
+          [4, 30, "⚠️ Telegram Bot API cannot download files larger than 20 MB."],
+          [5, 15, "operator can raise channels.telegram.mediaMaxMb"],
+        ] as const) {
+          const sized = createTelegramPrivateMediaContext({
+            messageId: messageId + offset,
+            fileId: `sized-${messageId}-${offset}`,
+            fileName: "sized.pdf",
+          });
+          if (!("document" in sized.message)) {
+            throw new Error("Expected a document message fixture");
+          }
+          await handler({
+            ...sized,
+            message: {
+              ...sized.message,
+              document: { ...sized.message.document, file_size: sizeMb * 1024 * 1024 },
+            },
+          });
+          expectTelegramDownloadWarning(messageId + offset, expect.stringContaining(expected));
+          expect(replySpy.mock.lastCall?.[0].Body).toContain("file exceeds 10MB limit");
+        }
       } else {
         expect(getNextFile).toHaveBeenCalledOnce();
         expect(saveRemoteMedia).toHaveBeenLastCalledWith(
@@ -359,16 +382,15 @@ describe("createTelegramBot channel_post media", () => {
               cause: Object.assign(new Error("aborted"), { name: "AbortError" }),
             }),
       );
-      const warning =
-        botApiCap && reportedLimit === "20MB"
-          ? "⚠️ Telegram Bot API cannot download files larger than 20 MB. Send a smaller file or share it another way."
-          : reportedLimit
-            ? expect.stringContaining(
-                limit === undefined
-                  ? "20MB file limit of telegram"
-                  : "operator can raise channels.telegram.mediaMaxMb",
-              )
-            : "⚠️ Failed to download media. Please try again.";
+      const warning = botApiCap
+        ? "⚠️ Telegram Bot API cannot download files larger than 20 MB. Send a smaller file or share it another way."
+        : reportedLimit
+          ? expect.stringContaining(
+              limit === undefined
+                ? "20MB file limit of telegram"
+                : "operator can raise channels.telegram.mediaMaxMb",
+            )
+          : "⚠️ Failed to download media. Please try again.";
       await createTelegramBot();
       const update = { update_id: messageId };
       const ctx = createTelegramPrivateMediaContext({

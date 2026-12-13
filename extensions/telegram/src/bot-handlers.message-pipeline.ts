@@ -12,7 +12,7 @@ import { createSubsystemLogger, danger } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
 import { expandTelegramAllowFromWithAccessGroups } from "./access-groups.js";
 import { resolveTelegramAccount, resolveTelegramMediaRuntimeOptions } from "./accounts.js";
-import { normalizeTelegramApiRoot } from "./api-root.js";
+import { isTelegramCloudApiRoot } from "./api-root.js";
 import { normalizeAllowFrom } from "./bot-access.js";
 import { TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB } from "./bot-handlers.media.js";
 import {
@@ -125,8 +125,7 @@ export function createTelegramMessagePipeline({
   // Cloud Bot API getFile refuses files over 20 MB, whatever mediaMaxMb says. A local Bot API
   // server has no download limit; its default is a local cap, lower when trusted local-file
   // reads buffer the file.
-  const cloudApi =
-    new URL(normalizeTelegramApiRoot(telegramCfg.apiRoot)).hostname === "api.telegram.org";
+  const cloudApi = isTelegramCloudApiRoot(telegramCfg.apiRoot);
   const defaultInboundMb = cloudApi
     ? TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB
     : telegramCfg.trustedLocalFileRoots?.length
