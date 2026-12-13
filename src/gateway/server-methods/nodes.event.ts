@@ -129,12 +129,22 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
           return;
         }
         const subscription = p.event === "chat.subscribe" || p.event === "chat.unsubscribe";
+        const link = p.event === "agent.request";
         const requestParams = subscription
           ? { key: payload.sessionKey }
           : {
               sessionKey: payload.sessionKey,
               message: p.event === "voice.transcript" ? payload.text : payload.message,
               attachments: payload.attachments,
+              ...(link && typeof payload.thinking === "string"
+                ? { thinking: payload.thinking }
+                : {}),
+              ...(link &&
+              typeof payload.timeoutSeconds === "number" &&
+              Number.isFinite(payload.timeoutSeconds) &&
+              payload.timeoutSeconds >= 0
+                ? { timeoutMs: Math.trunc(payload.timeoutSeconds * 1000) }
+                : {}),
               idempotencyKey: `personal-node:${nodeId}:${req.id}`,
             };
         const accountClient = operator;
