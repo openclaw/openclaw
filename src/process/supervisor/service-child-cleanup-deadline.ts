@@ -5,7 +5,7 @@ import { getProcessCleanupBudget, type ProcessCleanupBudget } from "./cleanup-bu
 export function createServiceChildCleanupDeadline(params: {
   enabled: () => boolean;
   expire: () => void;
-  force: () => void;
+  force: (hard: boolean) => void;
 }) {
   let deadline: number | undefined;
   let startedAt: number | undefined;
@@ -13,15 +13,38 @@ export function createServiceChildCleanupDeadline(params: {
   let expiryTimer: NodeJS.Timeout | undefined;
   let expiryPoll: NodeJS.Immediate | undefined;
   let escalationTimer: NodeJS.Timeout | undefined;
+  let escalationPoll: NodeJS.Immediate | undefined;
   let forceAt = Infinity;
+  let forced = false;
+  let hardScheduled = false;
+  const scheduleHard = () => {
+    if (hardScheduled || !budget || deadline === undefined) {
+      return;
+    }
+    hardScheduled = true;
+    escalationTimer = setTimeout(
+      () => {
+        escalationPoll = setImmediate(params.force, true);
+      },
+      Math.min(GRACEFUL_CANCEL_TIMEOUT_MS, Math.max(0, deadline - performance.now()) / 2),
+    );
+  };
   const scheduleForce = (delay: number) => {
+    if (forced) {
+      scheduleHard();
+      return;
+    }
     const at = performance.now() + delay;
     if (at >= forceAt) {
       return;
     }
     clearTimeout(escalationTimer);
     forceAt = at;
-    escalationTimer = setTimeout(params.force, delay);
+    escalationTimer = setTimeout(() => {
+      forced = true;
+      scheduleHard();
+      params.force(false);
+    }, delay);
   };
   const clearExpiry = () => {
     clearTimeout(expiryTimer);
@@ -73,6 +96,8 @@ export function createServiceChildCleanupDeadline(params: {
       clearExpiry();
       clearTimeout(escalationTimer);
       escalationTimer = undefined;
+      clearImmediate(escalationPoll);
+      escalationPoll = undefined;
       forceAt = Infinity;
     },
   };
