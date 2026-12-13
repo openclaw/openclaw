@@ -415,14 +415,12 @@ describe("keep-warm eligibility", () => {
         });
         const sentAt: Record<string, number> = {};
         vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (params, settle) => {
-          // The runner's egress fence runs before the request leaves.
           try {
             params.assertCallerCurrent?.();
           } catch (error) {
             return settle({ ok: false, error, cancelled: false });
           }
           sentAt[params.source.sessionKey] = Date.now();
-          // Each ping holds the serial pass for 35 s, within its 60 s timeout.
           now.mockReturnValue(Date.now() + 35_000);
           return settle({
             ok: true,
@@ -443,7 +441,6 @@ describe("keep-warm eligibility", () => {
         });
 
         await runPromptCacheKeepWarm(new AbortController().signal);
-        // Each cache expires 30 min after the reply; sends stop 10 s before that.
         expect(sentAt).toEqual({
           "agent:main:dashboard:one": dueNow,
           "agent:main:dashboard:two": dueNow + 35_000,
@@ -461,6 +458,82 @@ describe("keep-warm eligibility", () => {
             index < 4 ? dueNow + index * 35_000 + 30 * 60_000 : undefined,
           );
         }
+      } finally {
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.providerBackoffUntil.clear();
+        promptCacheKeepWarmState.recovered = recovered;
+        vi.restoreAllMocks();
+      }
+    });
+  });
+
+  it("skips a prewarm that misses its deadline without pausing the provider", async () => {
+    await withSessionState("keep-warm-deadline", async ({ scope, state: fixtureState }) => {
+      const recovered = promptCacheKeepWarmState.recovered;
+      promptCacheKeepWarmState.recovered = true;
+      promptCacheKeepWarmState.candidates.clear();
+      promptCacheKeepWarmState.providerBackoffUntil.clear();
+      const replyTs = 1_700_000_000_000;
+      try {
+        for (const [name, replyTimestamp] of [
+          ["late", replyTs],
+          ["next", replyTs + 60_000],
+        ] as const) {
+          await seedKeepWarmCandidate({
+            storePath: scope.storePath,
+            sessionKey: `agent:main:dashboard:${name}`,
+            sessionId: `${name}-sid`,
+            promptTokens: 80_000,
+            agentHarnessId: "openclaw",
+            replyTimestamp,
+          });
+        }
+        vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
+          agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
+        });
+        vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+        const now = vi.spyOn(Date, "now").mockReturnValue(replyTs + 30 * 60_000 - 15_000);
+        const modelResolver = await import("./embedded-agent-runner/model.js");
+        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
+        vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
+          workspaceDir: fixtureState.workspaceDir,
+        });
+        vi.spyOn(sessionForkRun, "readSessionForkPin").mockResolvedValue({
+          prefix: "stable system",
+          tools: [],
+        });
+        const sent: string[] = [];
+        vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (params, settle) => {
+          if (params.source.sessionKey.endsWith(":late")) {
+            now.mockReturnValue(Date.now() + 10_000);
+          }
+          try {
+            params.assertCallerCurrent?.();
+          } catch (error) {
+            return settle({ ok: false, error, cancelled: false });
+          }
+          sent.push(params.source.sessionKey);
+          return settle({
+            ok: true,
+            result: {
+              meta: {
+                durationMs: 1,
+                stopReason: "stop",
+                finalAssistantMessageRawText: "",
+                agentMeta: {
+                  sessionId: "fork",
+                  provider: "openai",
+                  model: "gpt-5.6",
+                  usage: { input: 10, cacheRead: 79_990, cacheWrite: 0, output: 5 },
+                },
+              },
+            },
+          });
+        });
+
+        await runPromptCacheKeepWarm(new AbortController().signal);
+        expect(sent).toEqual(["agent:main:dashboard:next"]);
+        expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
       } finally {
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.providerBackoffUntil.clear();

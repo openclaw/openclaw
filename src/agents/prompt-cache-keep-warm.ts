@@ -471,6 +471,7 @@ async function summarizeIdleSession(params: {
     ),
     warm: async (instruction, requestSignal): Promise<CheckpointReply> => {
       let started = false;
+      let late = false;
       const outcome = await runSessionFork(
         {
           config: cfg,
@@ -487,6 +488,7 @@ async function summarizeIdleSession(params: {
           abortSignal: requestSignal,
           assertCallerCurrent: () => {
             if (!started && Date.now() > expiresAt - EGRESS_MARGIN_MS) {
+              late = true;
               throw new Error("Prompt cache idle summary reached the cache expiry before sending.");
             }
           },
@@ -494,7 +496,7 @@ async function summarizeIdleSession(params: {
             started ||= phase === "model_call_started";
           },
         },
-        async (settled) => settled,
+        async (settled) => (settled.ok || !late ? settled : { ...settled, cancelled: true }),
       );
       if (!outcome.ok) {
         failure ??= outcome;
@@ -705,6 +707,7 @@ async function processCandidate(
     return undefined;
   }
   const startedAt = Date.now();
+  let late = false;
   const outcome: SlotOutcome = summarize
     ? await summarizeIdleSession({
         cfg,
@@ -734,6 +737,7 @@ async function processCandidate(
           // A late wake must not pay to write a cache that already expired.
           assertCallerCurrent: () => {
             if (Date.now() > expiresAt - EGRESS_MARGIN_MS) {
+              late = true;
               throw new Error("Prompt cache keep-warm reached the cache expiry before sending.");
             }
           },
@@ -746,7 +750,9 @@ async function processCandidate(
                   settled.result.meta.agentMeta?.lastCallUsage ??
                   settled.result.meta.agentMeta?.usage,
               }
-            : settled,
+            : late
+              ? { ...settled, cancelled: true }
+              : settled,
       );
   if (!outcome.ok) {
     if (!outcome.cancelled) {
