@@ -715,6 +715,14 @@ struct ChatMessageBubble: View, @MainActor Equatable {
 }
 
 #if os(iOS)
+struct ChatCatalogCutoffLabel: View {
+    var body: some View {
+        ChatToolRowLabel(symbol: "text.append") {
+            Text("Output truncated")
+        }
+    }
+}
+
 private struct ChatPluginReceiptRow: View {
     let name: String
     let failed: Bool
@@ -885,6 +893,12 @@ extension ChatMessageBubble {
             if !toolActivityItems.isEmpty {
                 ChatToolActivityList(items: toolActivityItems)
             }
+
+            #if os(iOS)
+            if self.message.presentationOwnsFooter, self.message.isCatalogTruncated {
+                ChatCatalogCutoffLabel()
+            }
+            #endif
 
             if !shouldRenderBubble {
                 self.footer

@@ -41,6 +41,7 @@ struct ChatToolActivityItem: Identifiable, Equatable {
     var isLive = false
     /// A result shown at its own position in a split envelope, apart from its call's row.
     var isResultFragment = false
+    var isCatalogTruncated = false
 
     var isVisible: Bool {
         self.activity?.isVisible ?? !self.activityPrepared
@@ -564,7 +565,13 @@ enum ChatToolActivity {
         message: OpenClawChatMessage,
         liveTools: [OpenClawChatPendingToolCall] = []) -> [ChatToolActivityItem]
     {
-        self.recordedItems(message: message, liveTools: liveTools).filter { !$0.isYieldContext }
+        var items = self.recordedItems(message: message, liveTools: liveTools).filter { !$0.isYieldContext }
+        if message.isCatalogTruncated {
+            for index in items.indices where items[index].resultText != nil || items[index].outcomeText != nil {
+                items[index].isCatalogTruncated = true
+            }
+        }
+        return items
     }
 
     /// A yield receipt's details when they carry its status, else the leading JSON object of its
