@@ -45,4 +45,62 @@ sourceSuite.define(() => {
       expect(errors).toEqual([]);
     });
   });
+
+  it("keeps keyboard focus through a held embedding test and a status retry", async () => {
+    await sourceSuite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
+      const method = "doctor.memory.status";
+      const request = { agentId: "main" };
+      const probe = { ...request, probe: true };
+      const unchecked = { ...request, provider: "local", embedding: { ok: false, checked: false } };
+      const gateway = await installMockGateway(page, { methodResponses: { [method]: unchecked } });
+      await page.goto(`${sourceSuite.server.baseUrl}settings/memory`);
+
+      const overview = page.locator(".memory-overview");
+      const test = overview.getByRole("button", { name: "Test", exact: true });
+      await test.focus();
+      const nextProbe = await gateway.deferNext(method, probe);
+      await page.keyboard.press("Enter");
+      await gateway.waitForRequest(method, { match: probe, after: nextProbe });
+
+      const testing = overview.getByRole("button", { name: /Testing/ });
+      await expect(testing).toBeFocused();
+      await expect(testing).toBeDisabled();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Space");
+      await gateway.rejectDeferred(method, { message: "Synthetic embedding service unavailable" });
+
+      const retry = overview.getByRole("button", { name: "Retry" });
+      await expect(retry).toBeFocused();
+      const nextRetry = await gateway.deferNext(method, request);
+      await page.keyboard.press("Enter");
+      await gateway.waitForRequest(method, { match: request, after: nextRetry });
+      const refresh = overview.getByRole("button", { name: "Refresh status" });
+      await expect(refresh).toBeFocused();
+      await expect(refresh).toBeDisabled();
+      await page.keyboard.press("Enter");
+      await gateway.resolveDeferred(method, unchecked);
+      await expect(test).toBeVisible();
+      await expect(refresh).toBeFocused();
+      await expect(refresh).toBeEnabled();
+      expect((await gateway.getRequests(method)).map(({ params }) => params)).toEqual([
+        request,
+        probe,
+        request,
+      ]);
+
+      const nextSuccessfulProbe = await gateway.deferNext(method, probe);
+      await test.focus();
+      await page.keyboard.press("Enter");
+      await gateway.waitForRequest(method, { match: probe, after: nextSuccessfulProbe });
+      const memories = page.getByRole("tab", { name: "Memories" });
+      await memories.focus();
+      await gateway.resolveDeferred(method, {
+        ...unchecked,
+        embedding: { ok: true, checked: true },
+      });
+      await expect(overview.getByText("Ready", { exact: true })).toBeVisible();
+      await expect(testing).toHaveCount(0);
+      await expect(memories).toBeFocused();
+    });
+  });
 });

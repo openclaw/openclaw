@@ -15,6 +15,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import * as sqliteWorkerRuntime from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { pruneMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { observeMemoryForgetWorker } from "./memory-forget-fault.test-support.js";
@@ -61,22 +62,26 @@ describe("memory forget source removal", () => {
     };
   }
 
-  it("skips unselectable sources while preserving explicit file removals", async () => {
-    const { db, path: databasePath } = openOpenClawAgentDatabase({ agentId: "main" });
-    db.prepare(`INSERT INTO memory_index_sources (path, source, hash, mtime, size)
-      VALUES ('memory/retained.md', 'memory', 'retained', 1, 1)`).run();
-    const request = {
+  function indexRequest(databasePath: string, changedPath: string, sessionIds: string[] = []) {
+    return {
       kind: "forget-index-plan" as const,
       agentId: "main",
       databasePath,
       stateDir: h.stateDir,
-      changedPaths: ["MEMORY.md"],
+      changedPaths: [changedPath],
       removedPaths: [],
-      sessionIds: ["target"],
+      sessionIds,
       excludedSessionIds: [],
       entryKeys: [],
       corpusSnippets: [],
     };
+  }
+
+  it("skips unselectable sources while preserving explicit file removals", async () => {
+    const { db, path: databasePath } = openOpenClawAgentDatabase({ agentId: "main" });
+    db.prepare(`INSERT INTO memory_index_sources (path, source, hash, mtime, size)
+      VALUES ('memory/retained.md', 'memory', 'retained', 1, 1)`).run();
+    const request = indexRequest(databasePath, "MEMORY.md", ["target"]);
     expect(await readMemoryForgetIndexInWorker(request)).toMatchObject({
       chunks: [],
       sources: [],
@@ -84,6 +89,66 @@ describe("memory forget source removal", () => {
     expect(
       await readMemoryForgetIndexInWorker({ ...request, removedPaths: ["memory/retained.md"] }),
     ).toMatchObject({ sources: [{ path: "memory/retained.md", source: "memory" }] });
+  });
+
+  it("streams indexed chunk text instead of materializing the full index", async () => {
+    const { db, path: databasePath } = openOpenClawAgentDatabase({ agentId: "main" });
+    memoryIndexFixture(db).chunk("selected", "memory/selected.md", {
+      source: "memory",
+      text: "Selected indexed detail.",
+    });
+    memoryIndexFixture(db).chunk("unselected", "memory/other.md", {
+      source: "memory",
+      text: "Unselected indexed detail.",
+    });
+    const request = indexRequest(databasePath, "memory/selected.md");
+    const execute = sqliteWorkerRuntime.executeSqliteQuerySync;
+    const materializingRead = vi
+      .spyOn(sqliteWorkerRuntime, "executeSqliteQuerySync")
+      .mockImplementation((connection, query) => {
+        if (query.compile().sql.includes('"memory_index_chunks" as "chunk"')) {
+          throw new Error("memory forget must stream indexed chunk rows");
+        }
+        return execute(connection, query);
+      });
+    try {
+      await expect(readMemoryForgetIndexInWorker(request)).resolves.toMatchObject({
+        chunks: [{ id: "selected", path: "memory/selected.md", source: "memory" }],
+      });
+    } finally {
+      materializingRead.mockRestore();
+    }
+  });
+
+  it("returns every chunk for a path larger than the runtime argument limit", async () => {
+    const { db, path: databasePath } = openOpenClawAgentDatabase({ agentId: "main" });
+    const count = 150_000;
+    const insert = db.prepare(`INSERT INTO memory_index_chunks
+      (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
+      VALUES (?, 'memory/large.md', 'memory', 1, 1, 'hash', 'test', 'x', x'', 1)`);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (let index = 0; index < count; index += 1) {
+        insert.run(`large-${index}`);
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+
+    const plan = await readMemoryForgetIndexInWorker(indexRequest(databasePath, "memory/large.md"));
+    expect(plan.chunks).toHaveLength(count);
+    expect(plan.chunks[0]).toEqual({
+      id: "large-0",
+      path: "memory/large.md",
+      source: "memory",
+    });
+    expect(plan.chunks.at(-1)).toEqual({
+      id: `large-${count - 1}`,
+      path: "memory/large.md",
+      source: "memory",
+    });
   });
 
   it("retains planning input and placement across dispatch without creating missing stores", async () => {
@@ -358,14 +423,12 @@ describe("memory forget source removal", () => {
           );
         }),
       ]);
-      // Explicit canonical disposal revokes even a live borrow; eviction would retain it.
       closeOpenClawAgentDatabasesForTest(h.stateDir);
       expect(db.isOpen).toBe(false);
       await closeOpenClawAgentDatabasesAsync(h.stateDir);
       const successor = requireNativeSqliteDatabase(
         openOpenClawAgentDatabase({ agentId: "main" }).db,
       );
-      // Matcher deep-equality diagnostics cannot inspect a closed native handle.
       expect(successor === db).toBe(false);
       const successorLoaded = await load({ db: successor });
       expect(successorLoaded.ok).toBe(true);

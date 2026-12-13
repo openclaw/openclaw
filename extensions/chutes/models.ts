@@ -8,7 +8,6 @@ import {
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   asPositiveSafeInteger,
-  normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
@@ -80,20 +79,13 @@ export async function discoverChutesModels(
           continue;
         }
         seen.add(id);
-        const lowerId = normalizeLowercaseStringOrEmpty(id);
         models.push({
           id,
           name: id,
-          reasoning:
-            entry.supported_features?.includes("reasoning") ||
-            lowerId.includes("r1") ||
-            lowerId.includes("thinking") ||
-            lowerId.includes("reason") ||
-            lowerId.includes("tee"),
+          reasoning: entry.supported_features?.includes("reasoning") === true,
           input: (entry.input_modalities || ["text"]).filter(
             (item): item is "text" | "image" => item === "text" || item === "image",
           ),
-          // Runtime requires a cost object; unknown pricing must not retain partial paid rates.
           cost: normalizeChutesModelPricing(entry.pricing) ?? {
             input: 0,
             output: 0,

@@ -24,7 +24,6 @@ export function readRetainedAgentDeletionIds(database: EngineConnection): string
   ).rows.map((row) => row.agent_id);
 }
 
-/** Capture deletion status and retained-store discovery in the worker's shared read transaction. */
 export function readAgentDatabaseDeletionWorkerSnapshot(
   database: EngineConnection,
   statePath: string,

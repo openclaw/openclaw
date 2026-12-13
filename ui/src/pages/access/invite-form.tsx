@@ -14,7 +14,6 @@ import type { ExistingProfile, Role } from "./types.ts";
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** Invite one person with an exact role; shows the link once. */
 export function InviteForm(props: {
   sandboxSetup?: SandboxSetup;
   motion: PeopleMotion;
@@ -35,7 +34,6 @@ export function InviteForm(props: {
   const [selected, setRole] = createSignal<MemberRole>();
   const roles = () => definedRoles(props.roles);
   const grantable = () => grantableRoles(props.roles);
-  // An explicit choice stays selected if it becomes ungrantable, so it is never swapped silently.
   const selectedRole = () => roles().find((role) => role.name === selected()) ?? grantable()[0];
   const canInvite = () => selectedRole()?.sandbox?.ready !== false;
   const [confirmAdmin, setConfirmAdmin] = createSignal(false);
@@ -73,7 +71,6 @@ export function InviteForm(props: {
       onSettled(() => inviteAgain.focus());
     }
   };
-  // Clipboard access can be refused (permissions, insecure context); the link stays selectable.
   const copy = async (url: string) => {
     try {
       await navigator.clipboard.writeText(url);
@@ -260,5 +257,3 @@ export function InviteForm(props: {
     </section>
   );
 }
-
-/** Pending requests: who is asking, from which device, with which invite. */

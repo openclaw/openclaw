@@ -81,7 +81,9 @@ describe("ChatPullRequests", () => {
       onDismiss: () => {},
     });
     const warning = query(".chat-pr__warning");
-    expect(warning?.getAttribute("aria-label")).toContain("Couldn’t refresh GitHub status");
+    expect(warning?.getAttribute("aria-label")).toBe(
+      "Couldn’t refresh pull request status. If you have a pull request link, check GitHub for the latest.",
+    );
     expect(warning?.getAttribute("aria-label")).not.toContain("rate limit");
     expect(text(".chat-pr__number")).toBe("openclaw/openclaw#103469");
   });
@@ -173,7 +175,7 @@ describe("ChatPullRequests", () => {
       );
       expect(history?.closest("article")).toBeNull();
       expect(history?.querySelector("summary")?.textContent?.trim()).toBe(
-        "Couldn’t publish. Try again.",
+        "Review failed publication",
       );
       expect(history?.open).toBe(false);
       expect(history?.textContent).toContain("Check repository read access before retrying");
@@ -222,8 +224,6 @@ describe("ChatPullRequests", () => {
   it("hides the Create PR link while the branch has no createUrl", () => {
     paint({
       pullRequests: [],
-      // Unpushed branch with local changed files: the gateway omits
-      // createUrl because GitHub's pull/new page would 404.
       branch: sessionBranch({ createUrl: undefined, additions: 12, deletions: 3 }),
     });
     const row = query('.chat-pr[data-state="branch"]');
@@ -280,7 +280,9 @@ describe("ChatPullRequests", () => {
     const retry = container.querySelector<HTMLButtonElement>(".chat-pr__create");
     expect(retry?.textContent).toContain("Retry publication");
     expect(container.textContent).toContain("Repository write permission is missing.");
-    expect(container.textContent).toContain("The outcome is unknown");
+    expect(container.textContent).toContain(
+      "OpenClaw can’t confirm whether GitHub completed the publication. If you select Retry publication, it uses the original request and account.",
+    );
     expect(query("a.chat-pr__create")).toBeNull();
   });
 });
@@ -321,7 +323,6 @@ describe("publication pull request", () => {
     expect(
       publicationPullRequest(publication({ result: receipt }), [pullRequest({ number: 43 })]),
     ).toBeUndefined();
-    // A failed verification keeps its own recovery pill.
     expect(
       publicationPullRequest(publication({ result: receipt, error: "Verify first" }), [listed]),
     ).toBeUndefined();
@@ -581,7 +582,9 @@ describe("CI job details", () => {
     );
     await openDetails(h);
     const retry = container.querySelector<HTMLButtonElement>(".chat-ci__retry")!;
-    expect(container.textContent).toContain("rate limit");
+    expect(query(".chat-ci__notice")?.textContent).toContain(
+      "GitHub is limiting requests for CI details. Any CI details shown may be out of date.",
+    );
     expect(retry.disabled).toBe(true);
     await refresh(h);
     expect(h.request).toHaveBeenCalledTimes(1);

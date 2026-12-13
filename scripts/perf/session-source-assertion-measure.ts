@@ -1,10 +1,3 @@
-/**
- * Measure the Gateway's warm worker transcript assertion on a fixture from team-shape-fixture.ts.
- * node --import ./scripts/tsx.mjs scripts/perf/session-source-assertion-measure.ts --fixture <dir>
- * Run five rotated A/A/B rounds. Pass --baseline-source <saved module.ts> for both A arms.
- * Repeat with --mode allocation, and run --mode clones separately to verify the call stack.
- * Accept zero clones, lower CPU and allocation outside the A/A spread, and unchanged liveness.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";

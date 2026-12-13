@@ -338,7 +338,8 @@ The daemon's stricter v2-only default is compatible with Gateway's default.
 
 - **All tabs** exposes every eligible ordinary tab in that Chrome profile,
   except tabs paused for the current browser session. Use **Pause on this tab**
-  and **Allow on this tab** in the popup.
+  and **Allow on this tab** in the popup. Pauses survive extension reloads and
+  updates, and end when you restart Chrome.
 - **Selected tabs** uses the **OpenClaw** tab group as the access-control
   boundary. Moving a tab into the group grants access. Moving it out revokes
   access.

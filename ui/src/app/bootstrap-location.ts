@@ -37,8 +37,6 @@ import { waitForGatewayClient } from "./gateway-readiness.ts";
 import { releasedSessionQuery, resolvePersistedAgentId } from "./released-session-query.ts";
 import { loadGatewaySessionSelection } from "./settings.ts";
 
-// Saved selection only fills an implicit landing. Agent paths and plugin slug
-// candidates remain explicit, even before Gateway hello registers plugin tabs.
 function isPersistedSessionLanding(location: RouteLocation, basePath: string): boolean {
   return (
     isDefaultChatLanding(location, basePath) &&
@@ -120,7 +118,6 @@ export function resolveBootstrapModelCatalogTarget(
   return undefined;
 }
 
-/** Leave same-document links, Gateway handoffs and released session roots to the browser. */
 export function navigateApplicationLink(
   context: Pick<ApplicationContext, "basePath" | "navigate">,
   url: URL,
@@ -141,7 +138,6 @@ export function navigateApplicationLink(
   return route !== null;
 }
 
-/** Explicit location parts replace a route's default; Workboard keeps its active board path. */
 export function applicationRouteLocation(
   router: Pick<ApplicationRouter, "getState">,
   basePath: string,
@@ -169,10 +165,6 @@ export function applicationRouteLocation(
   return location;
 }
 
-/**
- * Whether the browser still shows the default landing, or the session startup
- * restored for it, once that resolution settles. Navigation meanwhile wins.
- */
 export async function isResolvedDefaultLanding(
   resolved: Promise<RouteLocation>,
   history: Pick<RouterHistory, "location">,
@@ -273,13 +265,9 @@ export async function resolveInitialApplicationLocation(params: {
       );
     } catch {
       params.signal.throwIfAborted();
-      // Validation is optional during a connection failure. The exact route below
-      // preserves the saved identity without guessing from a shortened key.
     }
     params.signal.throwIfAborted();
     if (params.gateway.snapshot.client !== client || params.gateway.snapshot.hello !== hello) {
-      // The response belongs to the captured Gateway generation. Re-entering
-      // prevents a reconnect from installing state the replacement never confirmed.
       return resolveInitialApplicationLocation(params);
     }
     if (resolved && !resolved.ok) {
@@ -297,7 +285,6 @@ export async function resolveInitialApplicationLocation(params: {
   );
 }
 
-/** Bind route and selection facts to the connection scheduler before roster hydration subscribes. */
 export function subscribeForegroundChatBootstrap({
   router,
   gateway,
@@ -323,8 +310,6 @@ export function subscribeForegroundChatBootstrap({
     const data = asOptionalRecord(match?.data);
     const key =
       data?.kind === "session" && typeof data.sessionKey === "string" ? data.sessionKey : null;
-    // Admission previews have no transcript controller and cannot claim its
-    // bootstrap priority. Resume ordinary scheduling until the real pane mounts.
     const foregroundRoute =
       !isSessionRouteId(match?.routeId) ||
       chatSubmissions.creation ||
@@ -358,7 +343,6 @@ export function subscribeForegroundChatBootstrap({
       client: snapshot.client,
       connected: snapshot.phase === "connected",
     });
-    // Literal routes can settle before hello assigns their storage scope.
     synchronize();
   });
   const stops = [

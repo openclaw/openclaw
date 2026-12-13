@@ -80,7 +80,6 @@ async function publishTargetDatabase() {
   fs.mkdirSync(path.dirname(filename), { recursive: true });
   {
     using database = new DatabaseSync(filename);
-    // Initialization only needs the target's schema header and some bytes to preserve.
     database.exec(
       "PRAGMA user_version=16; CREATE TABLE target_state(value); INSERT INTO target_state VALUES('retained');",
     );

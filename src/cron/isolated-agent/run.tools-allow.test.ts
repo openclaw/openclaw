@@ -140,7 +140,6 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
       expected: ["message", "read"],
     },
   ])("an automatic creator snapshot $label", options, async ({ job, expected }) => {
-    // Older builds saved this snapshot without the creator's native shell.
     await runTurn(["message", "read"], { toolsAllowIsDefault: true }, job);
     expect(runEmbeddedAgentMock.mock.calls[0]?.[0]?.toolsAllow).toEqual(expected);
   });
@@ -235,7 +234,6 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
       expect(dispose).toHaveBeenCalledOnce();
     } finally {
       diagnostics.resolve(false);
-      // The baseline reaches this reader only after diagnostics finish.
       delivery.reject(failure);
       await running;
     }

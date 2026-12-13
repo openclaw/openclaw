@@ -104,6 +104,45 @@ it("disables a retained one-shot after success and does not replay it when re-en
 });
 
 it.each([120_000, 4 * 60 * 60_000])(
+  "measures automatic retry delivery from its deadline across restart (delay %s)",
+  async (delayMs) => {
+    let now = atMs;
+    const retryAt = atMs + 4 * 60 * 60_000;
+    const run = vi
+      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+      .mockResolvedValueOnce({
+        status: "error",
+        error: "429 rate limited",
+        rateLimitResetAt: retryAt,
+      })
+      .mockImplementation(async ({ job }) => {
+        const deliveryError = resolveStaleCronDeliveryError({
+          job,
+          runStartedAt: now,
+          cfgWithAgentDefaults: {},
+        });
+        return { status: "ok", delivered: !deliveryError, deliveryError };
+      });
+    await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
+    const { job } = await f.run(isolatedJob({ deleteAfterRun: false }));
+    expect(f.cron.getJob(job.id)?.state.nextRunAtMs).toBe(retryAt);
+    now = retryAt + delayMs;
+    await f.restart();
+    now += 60_000;
+    await f.restart();
+    expect(run).toHaveBeenCalledOnce();
+    now += 60_001;
+    await f.tick(now);
+    expect(f.history(job.id).map((entry) => entry.status)).toEqual(["ok", "error"]);
+    expect(f.history(job.id)[0]?.delivered).toBe(delayMs === 120_000);
+    expect(f.cron.getJob(job.id)?.enabled).toBe(false);
+    await f.restart();
+    await f.tick(++now);
+    expect(run).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each([120_000, 4 * 60 * 60_000])(
   "measures re-enabled one-shot delivery from enable across restart (delay %s)",
   async (delayMs) => {
     let now = atMs;
@@ -124,7 +163,7 @@ it.each([120_000, 4 * 60 * 60_000])(
     expect((await f.cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBe(now);
     now += delayMs;
     await f.restart();
-    now = f.cron.getJob(job.id)!.state.nextRunAtMs!;
+    now += 120_000;
     await f.tick(++now);
     expect(f.history(job.id).map((entry) => entry.status)).toEqual(["ok", "error"]);
     expect(f.history(job.id)[0]?.delivered).toBe(delayMs === 120_000);

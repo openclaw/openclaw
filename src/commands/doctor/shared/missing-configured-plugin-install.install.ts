@@ -123,12 +123,7 @@ async function installCandidatePackage(
   });
   const extensionsDir = resolveDefaultPluginExtensionsDir(params.env);
   const warnings: string[] = [];
-  // A channel fallback changes which artifact the operator gets, so it must stay
-  // visible on the success path instead of being dropped with the attempt log.
   const channelNotices: string[] = [];
-  // A stale version-bound runtime repair must preserve an operator's exact npm
-  // pin: persisting the floating catalog spec would downgrade it and trigger
-  // `installs_unpinned_npm_specs` in the deep security audit.
   const pinResolvedSpecForStaleRepair =
     staleRuntimeRepair &&
     parseRegistryNpmSpec(params.records[candidate.pluginId]?.spec ?? "")?.selectorKind ===
@@ -263,7 +258,6 @@ async function installCandidatePackage(
       if (source.source === "npm") {
         return await install(npmSpecs?.installSpec ?? source.spec);
       }
-      // Reads ClawHub's release tags, so only when ClawHub is the source being tried.
       clawhubSpecs = await resolveClawHubInstallSpecsForUpdateChannel({
         spec: source.spec,
         updateChannel: params.updateChannel,
@@ -294,7 +288,9 @@ async function installCandidatePackage(
       warnings: [
         ...warnings,
         ...channelNotices,
-        `Failed to install missing configured plugin "${candidate.pluginId}" from ${installedSource.spec}: ${installResult.error}`,
+        params.repairReason === "source-checkout-replacement"
+          ? `Failed to replace source-checkout copy of plugin "${candidate.pluginId}" with ${installedSource.spec}: ${installResult.error}`
+          : `Failed to install missing configured plugin "${candidate.pluginId}" from ${installedSource.spec}: ${installResult.error}`,
       ],
       failedPluginId: candidate.pluginId,
     };
@@ -336,7 +332,9 @@ async function installCandidatePackage(
     changes: [
       staleRuntimeRepair
         ? `Refreshed stale configured plugin "${pluginId}" from ${installSpec}.`
-        : `Installed missing configured plugin "${pluginId}" from ${installSpec}.`,
+        : params.repairReason === "source-checkout-replacement"
+          ? `Replaced source-checkout copy of plugin "${pluginId}" with ${installSpec}.`
+          : `Installed missing configured plugin "${pluginId}" from ${installSpec}.`,
     ],
     notices: [...channelNotices, ...warnings],
     warnings: [],

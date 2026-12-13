@@ -21,13 +21,14 @@ function reconcileAll(ctx: PassContext, eligible: Generations, records: Environm
       signal.throwIfAborted();
       const key = pool.groupKey(record);
       const generation = key ? eligible.get(key) : undefined;
+      let presenceAdmitted = false;
       const before = () => {
         signal.throwIfAborted();
         if (record.destroyRequestedAtMs === null && generation) {
           if (generation.deferred) {
             throw new Error("Prepared worker maintenance is deferred");
           }
-          pool.assertGenerationCurrent(ctx, generation);
+          pool.assertGenerationCurrent(ctx, generation, presenceAdmitted);
           if (
             !store.isPreparedIntentWithinCapacity({
               environmentId: record.environmentId,
@@ -36,6 +37,7 @@ function reconcileAll(ctx: PassContext, eligible: Generations, records: Environm
           ) {
             throw new Error("Prepared worker no longer satisfies its maintenance policy");
           }
+          presenceAdmitted = true;
         }
       };
       const latest = store.get(record.environmentId);
@@ -71,8 +73,6 @@ async function retain(
   let totalKept = 0;
   const cleanup: Environment[] = [];
   const work: Environment[] = [];
-  // Builds admitted during an await belong to the next scheduled pass's
-  // source snapshot. Existing rows still use live promotion and cleanup state.
   for (const snapshot of ctx.oldestFirst) {
     const record = store.get(snapshot.environmentId);
     if (
@@ -149,8 +149,6 @@ async function planRefill(
   const { options, presence, activeDemand: demand, presenceDeferred: deferred } = ctx;
   const { store, signal, now } = options;
   for (const [key, generation] of eligible) {
-    // The foreground request owns repository preparation. Maintenance may still
-    // expire/destroy it, but cannot reacquire its user-bound source or allocate.
     if (pool.isRequestScopedRepositoryBuild(generation.source)) {
       continue;
     }
@@ -315,8 +313,6 @@ export async function runPreparedPoolPass(
     reportRefill,
   };
   const eligible = pool.admitSources(ctx);
-  // Expiry and disabled/surplus capacity need no source or artifact admission.
-  // Drain that cleanup first so unrelated GitHub latency cannot hold its owner.
   const initial = await retain(ctx, eligible, new Set<string>(), false);
   await reconcileAll(ctx, eligible, initial.cleanup);
   const planned = await planRefill(ctx, eligible, refillProjects);

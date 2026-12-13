@@ -30,6 +30,8 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
   let binDir: string;
 
   beforeEach(() => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
     root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-dispatch-binding-"));
     binDir = path.join(root, "bin");
     fs.mkdirSync(binDir);
@@ -51,7 +53,6 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       risk: "low",
       rationale: "list fixture files",
     });
-    // Substitution cases never dispatch fixture files, including on the unfixed code.
     spawn.mockReset().mockImplementation(async (input) => runtimeManagedRun(input));
   });
 

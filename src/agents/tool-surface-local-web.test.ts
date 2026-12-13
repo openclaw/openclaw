@@ -52,7 +52,9 @@ it.each<
     });
     const surface = runtime.compactTools([...localTools, "hidden_target"].map(createStubTool));
     const names = new Set(surface.tools.map((tool) => tool.name));
-    expect(localTools.map((name) => names.has(name))).toEqual(localTools.map(() => direct));
+    expect(localTools.map((name) => names.has(name))).toEqual(
+      localTools.map((name) => direct || (name === "web_search" && setting === undefined)),
+    );
     expect(names.has("hidden_target")).toBe(setting === false);
   },
 );

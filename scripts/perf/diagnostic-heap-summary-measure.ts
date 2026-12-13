@@ -1,13 +1,3 @@
-/**
- * Heap-summary owner cost and caller retention on synthetic sampled profile trees.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/diagnostic-heap-summary-measure.ts
- * Save the baseline owner with git show <sha>:src/logging/diagnostic-heap-profile.ts,
- * then pass --owner /absolute/saved-owner.ts. Run A1/B/A2 at least five times.
- * --shape broad supplies a shallow-stack control; --allocations is a separate pass.
- * Acceptance: preserve allocating leaves and their application caller within eight
- * frames / 1 MiB; report timing, CPU and sampled-allocation overhead against A/A.
- * This measures the summary boundary, not Gateway throughput, btrfs or database IO.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -64,8 +54,6 @@ function node(functionName: string, url = "/synthetic/openclaw/dist/schema.js"):
   };
 }
 const profile: SamplingProfile = { head: node("(root)", ""), samples: [] };
-// Repeated contexts model a large native tree, while only sixteen code owners
-// distinguish the work. No session text, identifiers, paths or real data are used.
 for (let context = 0; context < contexts; context++) {
   let parent = profile.head;
   const frames =

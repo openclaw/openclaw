@@ -152,8 +152,6 @@ describe("process error handlers", () => {
     const error = new Error("registry input");
     const withoutStack = new Error("message fallback");
     delete withoutStack.stack;
-    // Bun can materialize a bare "Error" header during GC that drops the message
-    // from the stack; the reporter must still name the failure.
     const bareHeader = Object.assign(new Error("bare header message"), {
       stack: "Error\n    at handlerThatThrew (source.js:3)",
     });

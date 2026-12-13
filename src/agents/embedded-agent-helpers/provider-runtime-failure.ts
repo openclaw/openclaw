@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { temporaryAuthorizationFailureKind } from "../../../packages/agent-core/src/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { extractLeadingHttpStatus } from "../../shared/assistant-error-format.js";
 import { extractHttpResponseBody } from "../../shared/http-error-response.js";
@@ -82,10 +83,11 @@ export function classifyProviderRuntimeFailureKind(
   if (!message && typeof status !== "number" && !hasStructuredErrorSignal) {
     return "empty_response" as const;
   }
-  if (
-    normalizedSignal.code === "refresh_contention" ||
-    (message && isOAuthRefreshContentionMessage(message))
-  ) {
+  const temporaryAuth = temporaryAuthorizationFailureKind(normalizedSignal.code);
+  if (temporaryAuth) {
+    return temporaryAuth;
+  }
+  if (message && isOAuthRefreshContentionMessage(message)) {
     return "refresh_contention" as const;
   }
   for (const [pattern, kind] of OAUTH_FAILURE_PATTERNS) {
@@ -103,10 +105,6 @@ export function classifyProviderRuntimeFailureKind(
     return "proxy" as const;
   }
   if (message && isHtmlErrorResponse(message, status)) {
-    // Cloudflare challenge pages block programmatic requests at the CDN layer.
-    // These are upstream gateway blocks, not authentication failures — surface
-    // the more accurate "upstream_html" message, which already mentions
-    // "CDN or gateway (e.g. Cloudflare) blocked the request".
     if (status === 403 && CLOUDFLARE_CHALLENGE_RE.test(message)) {
       return "upstream_html" as const;
     }
@@ -141,7 +139,6 @@ export function classifyProviderRuntimeFailureKind(
     return "replay_invalid" as const;
   }
   const schemaOptions = message ? { ...opts, provider: normalizedSignal.provider } : undefined;
-  // Schema copy requires message evidence, not a generic HTTP 400 classification.
   if (
     message &&
     !isContextOverflowErrorFromTables(message) &&
@@ -150,10 +147,6 @@ export function classifyProviderRuntimeFailureKind(
   ) {
     return "schema" as const;
   }
-  /** Plain provider HTTP 401 auth failure that should not leak raw text to chat users. */
-  // Plain HTTP 401 / invalid-token replies should be safe chat copy, but the
-  // same failover reason also covers plain 403 and status-less auth payloads.
-  // Require positive 401 evidence so we do not claim the wrong HTTP status.
   const messageMentions401 = /\b401\b/.test(message);
   const messageMentions403 = /\b403\b/.test(message);
   const has401Evidence =

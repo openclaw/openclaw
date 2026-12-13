@@ -42,12 +42,14 @@ export function AgentSelect(props: {
   params: AgentSelectOptions;
   ref?: (node: HTMLSpanElement) => void;
   focusTargetsRef?: AgentSelectElement["focusTargetsRef"];
+  interactionRef?: AgentSelectElement["interactionRef"];
 }) {
   return (
     <span class="new-session-page__select new-session-page__select--agent" ref={props.ref}>
       <openclaw-agent-select
         ref={(element) => {
           element.focusTargetsRef = props.focusTargetsRef;
+          element.interactionRef = props.interactionRef;
         }}
         prop:variant={props.params.variant ?? "compact"}
         prop:identityTargetsRef={props.params.identityTargetsRef}
@@ -179,8 +181,6 @@ export function NewSessionPlaceControls(props: {
       whereState,
       projectState,
       projectLabelPending,
-      // The mobile tray stacks above the composer. Reserve the possible
-      // checkout row while the default workspace's Git status is still unknown.
       checkoutPending:
         projectLabelPending && !nativeTerminal && !place.hostedEnvironment && place.canWrite(),
     };

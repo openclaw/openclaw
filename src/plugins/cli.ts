@@ -117,8 +117,6 @@ export async function registerPluginCliCommandsFromValidatedConfig(
       ) {
         return entry;
       }
-      // Deferred expansion gets fresh preparation in the parsing generation. Never retain
-      // startup registrars past close, including help/completion on a prepared program.
       return Object.assign({}, entry, {
         register: async (target: Command) => {
           const deferred = createPluginCliLoadSession(getPluginCache(), {
@@ -151,10 +149,7 @@ export async function registerPluginCliCommandsFromValidatedConfig(
       });
     });
     const registrationMode = mode === "metadata" ? "lazy" : mode;
-    // Parent help needs descriptors; actual expansion retains the fresh loader above.
     const registrationPrimary = mode === "metadata" ? undefined : primary;
-    // Include aliases: alias-only root names (cron|automations, tui|terminal)
-    // are owned commands too; a plugin claiming one would crash registration.
     const registeredRoots = new Set(
       program.commands.flatMap((cmd) => [cmd.name(), ...cmd.aliases()]),
     );

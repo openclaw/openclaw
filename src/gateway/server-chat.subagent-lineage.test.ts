@@ -90,7 +90,6 @@ it("keeps prepared lineage current across publications and store lifetimes witho
       session: { scope: "global", mainKey: "dashboard:lineage-alias" },
     };
     setRuntimeConfigSnapshot(cfg);
-    // New keys can publish prepared metadata after their physical store is admitted.
     replaceSessionEntrySync(
       { agentId: "main", sessionKey: "agent:main:dashboard:lineage-anchor" },
       { sessionId: "lineage-anchor", updatedAt: 1 },

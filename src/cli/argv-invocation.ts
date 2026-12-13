@@ -40,7 +40,6 @@ export function isHelpOrVersionInvocation(argv: string[]): boolean {
       literal = true;
       continue;
     }
-    // Command option roles are not registered yet; keep possible help flags visible.
     const rootConsumed = literal ? 0 : consumeRootOptionToken(args, i);
     if (rootConsumed > 0) {
       i += rootConsumed - 1;
@@ -64,8 +63,6 @@ export function isHelpOrVersionInvocation(argv: string[]): boolean {
       return true;
     }
     const [primary] = positionals;
-    // Positional `help` may be a command argument for known leaf commands.
-    // Unknown roots stay help-compatible because plugins may register namespaces later.
     if (!primary || !KNOWN_ROOT_COMMANDS.has(primary)) {
       return true;
     }
@@ -153,8 +150,6 @@ export function normalizeRootHelpTargetArgv(argv: string[]): string[] {
   const { positionals, rootOptions, helpFlagIndex } = scan;
 
   const [help, target] = positionals;
-  // The --help flag must trail the LAST positional so nested targets like
-  // `help plugins list --help` still normalize (target is only the first one).
   const lastPositional = positionals.at(-1);
   if (
     help?.value !== "help" ||

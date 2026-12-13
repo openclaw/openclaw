@@ -73,6 +73,7 @@ import { matchesTuiSessionSelection } from "./tui-session-events.js";
 import { retireTuiPrivateCommandDisplay } from "./tui-session-projection.js";
 import { createTuiRunIdTracker } from "./tui-session-run-coordinator.js";
 import { beginTuiShutdown } from "./tui-shutdown.js";
+import { clearPendingSubmit } from "./tui-submit-state.js";
 import {
   createEditorSubmitHandler,
   createSubmitBurstCoalescer,
@@ -97,12 +98,10 @@ const SESSION_SUBSCRIPTION_RETRY_DELAY_MS = 25;
 const tuiAuthLog = createSubsystemLogger("tui/auth");
 
 type RunTuiOptions = TuiOptions & {
-  /** Explicit owner for a global session key, which cannot carry an agent prefix itself. */
   agentId?: string;
   backend?: TuiBackend;
   submitBurstWindowMs?: number;
   onSubmitBurstCaptured?: (value: string) => void;
-  /** Exact pre-probed remote target for an in-process setup handoff. */
   boundGateway?: TuiBoundGateway;
   config?: OpenClawConfig;
   title?: string;
@@ -276,7 +275,6 @@ export function createBackspaceDeduper() {
       return data;
     }
     const at = Date.now();
-    // SSH can emit both legacy encodings for one press; matching bytes are real repeats.
     const isDuplicate =
       previousBackspace !== undefined &&
       previousBackspace.data !== data &&
@@ -387,9 +385,7 @@ export async function drainAndStopTuiSafely(tui: DrainableTui): Promise<void> {
   if (typeof tui.terminal?.drainInput === "function") {
     try {
       await tui.terminal.drainInput(TUI_SHUTDOWN_DRAIN_MAX_MS, TUI_SHUTDOWN_DRAIN_IDLE_MS);
-    } catch {
-      // Best-effort only. A failed drain should not skip terminal shutdown.
-    }
+    } catch {}
   }
   stopTuiSafely(() => tui.stop());
 }
@@ -462,7 +458,6 @@ export async function runTui(opts: RunTuiOptions): Promise<TuiResult> {
   const previousConsoleSubsystemFilter = loggingState.consoleSubsystemFilter;
   return await withConsoleSubsystemsSuppressed(async () => {
     if (opts.local === true && opts.backend === undefined) {
-      // A local TUI holds canonical state ownership for its complete lifetime.
       const { runWithLocalStateOwner } = await import("../cli/local-state-owner.js");
       return await runWithLocalStateOwner({
         method: "tui --local",
@@ -567,8 +562,8 @@ async function runTuiUnlocked(
       if (value) {
         const key = generationKey();
         const previousSessionId = sessionIds.get(key);
-        // The first ID binds an unresolved selection; reset/replacement owners bump explicitly.
         if (previousSessionId && previousSessionId !== value) {
+          clearPendingSubmit(this);
           this.sessionGeneration += 1;
         }
         sessionIds.set(key, value);
@@ -778,7 +773,6 @@ async function runTuiUnlocked(
     });
   };
 
-  // Initial selection predates controller construction, so it intentionally does not notify.
   currentSessionKey = resolveSessionSelection(initialSessionInput).key;
 
   const buildLastSessionScopeKeyFor = (sessionKey = state.currentSessionKey) => {
@@ -813,16 +807,26 @@ async function runTuiUnlocked(
   });
 
   let visibleEditorKey: string | undefined;
-  const updateHeaderAndEditor = () => {
+  const updateHeaderAndEditor = (resolvedAlias = false) => {
     const displayedSession = sessionRestore.provisionalSessionKey ?? state.currentSessionKey;
     const nextKey = editorKey(state.currentAgentId, displayedSession);
     if (visibleEditorKey && visibleEditorKey !== nextKey) {
       submitBurst.flush();
-      // /new parks the original editor before creation so later input cannot enter its undo stack.
-      if (!sessionEditors.has(visibleEditorKey)) {
-        sessionEditors.set(visibleEditorKey, editor);
+      const nextEditor = sessionEditors.get(nextKey);
+      if (resolvedAlias) {
+        if (nextEditor) {
+          const draft = editor.getExpandedText();
+          if (draft) {
+            nextEditor.insertTextAtCursor(`${nextEditor.getExpandedText() ? "\n" : ""}${draft}`);
+          }
+          showEditor(nextEditor);
+        }
+      } else {
+        if (!sessionEditors.has(visibleEditorKey)) {
+          sessionEditors.set(visibleEditorKey, editor);
+        }
+        showEditor(nextEditor ?? new CustomEditor(tui, editorTheme));
       }
-      showEditor(sessionEditors.get(nextKey) ?? new CustomEditor(tui, editorTheme));
       sessionEditors.delete(nextKey);
     }
     visibleEditorKey = nextKey;
@@ -1018,7 +1022,6 @@ async function runTuiUnlocked(
         const run = withTuiSuspended(async () => {
           const provider = params.provider?.trim() || undefined;
 
-          // Codex owns its auth store; the command handler already resolves the session provider.
           const codexBin = provider === OPENAI_CODEX_PROVIDER ? await resolveCodexCliBin() : null;
 
           if (!codexBin) {
@@ -1078,7 +1081,6 @@ async function runTuiUnlocked(
           sessionLabel,
           sessionInfo: state.sessionInfo,
           thinkingLevel: thinkingLevelOverride ?? state.sessionInfo.thinkingLevel,
-          // Delivery is fixed at launch; session switches and patches cannot change it.
           deliver: deliverDefault,
         }),
       ),
@@ -1145,7 +1147,8 @@ async function runTuiUnlocked(
     setActivityStatus,
     invalidateRunOwnership: () => invalidateSessionRunOwnership(),
     clearLocalRunIds: localRunIds.clear,
-    rememberSessionKey: sessionMemory.remember,
+    rememberSessionKey: (sessionKey) =>
+      sessionRestore.pending ? undefined : sessionMemory.remember(sessionKey),
     flushEditorSubmit: () => submitBurst.flush(),
     onSessionSelection: () => {
       sessionRestore.supersede();
@@ -1172,8 +1175,6 @@ async function runTuiUnlocked(
     });
     if (result.loaded) {
       reconcileMembership(result.activeRunIds);
-      // History can adopt a newer run before returning; terminal outcomes
-      // still belong only to the unchanged run captured before the request.
       const recoveredRunId =
         result.runOutcome.state === "active" ? result.runOutcome.runId : activeRunAtStart;
       if (reason === "reconnect" && recoveredRunId && recoveredRunId === state.activeChatRunId) {
@@ -1261,7 +1262,6 @@ async function runTuiUnlocked(
   };
 
   const deferredFinish = createDeferredTuiFinish();
-  // The backend can own requestExit before the editor/coalescer exists.
   let disposeSubmitBurst = () => {};
   let shutdownError: Error | undefined;
   const requestExit = (result?: Partial<TuiResult>) => {
@@ -1272,7 +1272,6 @@ async function runTuiUnlocked(
     authAbort.abort();
     const sessionMemoryClosed = sessionMemory.close();
     const authChildClosed = authChild.close();
-    // Exit owns the input boundary before transport teardown can race a buffered submit.
     disposeSubmitBurst();
     connectionGeneration += 1;
     exitResult = {
@@ -1303,9 +1302,7 @@ async function runTuiUnlocked(
           shutdownError = toErrorObject(err, "TUI shutdown failed");
           try {
             process.stderr.write(`openclaw tui shutdown failed: ${formatTuiErrorMessage(err)}\n`);
-          } catch {
-            // Best effort only; exit must still complete.
-          }
+          } catch {}
         }
       },
     });
@@ -1351,7 +1348,6 @@ async function runTuiUnlocked(
           sessionEditors.set(editorKey(agent, createdKey), draft);
           return;
         }
-        // No new chat owns this input. Keep it available with the original command history.
         if (editor === draft) {
           submitBurst.flush();
           sessionEditors.delete(source);
@@ -1445,8 +1441,6 @@ async function runTuiUnlocked(
     editor.onCtrlO = () => {
       state.toolsExpanded = !state.toolsExpanded;
       chatLog.setToolsExpanded(state.toolsExpanded);
-      // Ctrl+O is presentation-only; preserve busy activity so the status loader
-      // does not disappear before the run lifecycle ends.
       setActivityStatus(
         resolveTuiToolsToggleActivityStatus({
           currentStatus: state.activityStatus,
@@ -1470,7 +1464,6 @@ async function runTuiUnlocked(
   bindEditor();
 
   tui.addInputListener((data) => {
-    // A visible overlay owns Enter even while an inline BTW card remains visible.
     if (tui.hasOverlay() || !chatLog.hasVisibleBtw()) {
       return undefined;
     }
@@ -1509,8 +1502,6 @@ async function runTuiUnlocked(
     state.isConnected = false;
     remediationShown = false;
     setConnectionStatus("subscribing to session events");
-    // A reconnect may already have restored a live run's busy status. Only
-    // claim the status line when startup owns it, then release that exact state.
     if (!isTuiBusyActivityStatus(state.activityStatus)) {
       setActivityStatus("starting up");
     }
@@ -1532,8 +1523,6 @@ async function runTuiUnlocked(
             tui.requestRender();
             return;
           }
-          // A connected but unsubscribed TUI misses every peer's message. Wait
-          // between idempotent retries and abandon this generation on reconnect.
           await delay(SESSION_SUBSCRIPTION_RETRY_DELAY_MS * (attempt + 1));
           if (!ownsConnection()) {
             return;
@@ -1578,9 +1567,13 @@ async function runTuiUnlocked(
       tui.requestRender();
       dynamicSlashCommandsReady = true;
       scheduleDynamicSlashCommandsRefresh();
-      if (!state.autoMessageSent && autoMessage) {
+      if (!state.autoMessageSent && autoMessage && !sessionRestore.pending) {
         state.autoMessageSent = true;
-        if (resolveMessageAdmission(autoMessage).status === "blocked") {
+        if (sessionRestore.missingAfterRetry) {
+          chatLog.addSystem(
+            "initial message not sent — remembered chat deleted; choose a chat and resend",
+          );
+        } else if (resolveMessageAdmission(autoMessage).status === "blocked") {
           chatLog.addSystem("initial message not sent — retry it after the session is ready");
         } else {
           await sendMessage(autoMessage, opts.initialMessageTimeoutMs);

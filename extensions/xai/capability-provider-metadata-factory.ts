@@ -87,8 +87,6 @@ export const DEFAULT_XAI_VIDEO_BASE_URL = "https://api.x.ai/v1";
 export const DEFAULT_XAI_VIDEO_MODEL = "grok-imagine-video";
 const XAI_VIDEO_15_MODEL = "grok-imagine-video-1.5";
 export const XAI_VIDEO_DEFAULT_TIMEOUT_MS = 600_000;
-// Classic text and reference-image generation accept these ratios:
-// https://docs.grok.com/developers/model-capabilities/video/generation#aspect-ratio
 export const XAI_VIDEO_ASPECT_RATIOS = new Set([
   "1:1",
   "16:9",
@@ -112,7 +110,6 @@ const XAI_CLASSIC_VIDEO_GENERATION_MODE = {
   supportsAspectRatio: true,
   aspectRatios: [...XAI_VIDEO_ASPECT_RATIOS],
 };
-// Clear the classic image-mode union when the submitted image is the first frame.
 const XAI_FIRST_FRAME_MODE = { enabled: true, supportsAspectRatio: false, aspectRatios: [] };
 
 export function isXaiReferenceImageRole(role: string | undefined): boolean {
@@ -139,6 +136,7 @@ const XAI_VIDEO_15_MODEL_IDS = new Set([
   XAI_VIDEO_15_MODEL,
   "grok-imagine-video-1.5-preview",
   "grok-imagine-video-1.5-2026-05-30",
+  "grok-imagine-video-1.5-lite",
 ]);
 
 export function isXaiVideo15Model(model: string | undefined): boolean {
@@ -244,7 +242,6 @@ export function createXaiRealtimeTranscriptionProviderMetadata(
     aliases: ["xai-realtime", "grok-stt-streaming"],
     autoSelectOrder: 25,
     resolveConfig: ({ rawConfig }) => normalizeXaiRealtimeTranscriptionProviderConfig(rawConfig),
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured: ({ providerConfig, cfg }) =>
       Boolean(
         normalizeXaiRealtimeTranscriptionProviderConfig(providerConfig).apiKey ??
@@ -297,7 +294,6 @@ export function createXaiRealtimeVoiceProviderMetadata(
       supportsToolCalls: true,
       supportsSessionResumption: true,
     },
-    // Retained for synchronous SDK consumers through 2026-12-31.
     resolveConfig: ({ rawConfig }) => normalizeXaiRealtimeProviderConfig(rawConfig),
     isConfigured: ({ providerConfig, cfg, agentId }) => {
       const configApiKey = normalizeXaiRealtimeProviderConfig(providerConfig).apiKey;

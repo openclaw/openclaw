@@ -73,8 +73,6 @@ export function createDeps(overrides?: Partial<LineAutoReplyDeps>) {
     ...overrides,
   };
 
-  // Capture per-case implementations before installing spies so real-renderer
-  // overrides retain the original function instead of calling their own spy.
   moduleMocks.push(
     vi
       .spyOn(templates, "buildTemplateMessageFromPayload")

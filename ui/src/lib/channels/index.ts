@@ -21,6 +21,7 @@ import {
   isMissingOperatorReadScopeError,
 } from "../gateway-errors.ts";
 import { listen } from "../reactive/listener.ts";
+import { showToast } from "../toast.ts";
 import type {
   ChannelConfigBase,
   ChannelConfigEdit,
@@ -75,7 +76,6 @@ export function channelSnapshotEntryIsActive(
   );
 }
 
-/** Matches the Channels hub's definition of a transport the operator already uses. */
 export function channelSnapshotHasActiveChannel(snapshot: ChannelsStatusSnapshot | null): boolean {
   if (!snapshot) {
     return false;
@@ -179,7 +179,6 @@ export function createChannelCapability(gateway: {
     pairingLoading: false,
     pairingRefreshSeq: 0,
     pairingSnapshot: null,
-    pairingRead: null,
     pairingError: null,
     pairingLastSuccess: null,
     pairingBusy: null,
@@ -191,18 +190,15 @@ export function createChannelCapability(gateway: {
     whatsappBusy: false,
   };
   let pairingGeneration = 0;
-  let settlePairingRead: ((error: string | null) => void) | undefined;
 
   function invalidatePairingRefresh(): void {
-    settlePairingRead?.(null);
-    settlePairingRead = undefined;
-    // A mutation must supersede any list that started before it; otherwise that
-    // stale list can put the resolved request back until the next poll.
     state.pairingRefreshSeq += 1;
     state.pairingLoading = false;
   }
 
-  async function loadChannelPairing(options: { duringMutation?: boolean } = {}): Promise<void> {
+  async function loadChannelPairing(
+    options: { duringMutation?: boolean; background?: boolean } = {},
+  ): Promise<void> {
     const client = state.client;
     if (
       !client ||
@@ -217,11 +213,6 @@ export function createChannelCapability(gateway: {
       state.connected && state.client === client && state.pairingRefreshSeq === refreshSeq;
     state.pairingRefreshSeq = refreshSeq;
     state.pairingLoading = true;
-    state.pairingError = null;
-    const { promise, resolve } = Promise.withResolvers<string | null>();
-    settlePairingRead = resolve;
-    state.pairingRead = { completion: promise };
-    let failure: string | null = null;
     try {
       const snapshot = await client.request<ChannelsPairingListResult>("channels.pairing.list", {});
       if (!isCurrent()) {
@@ -229,12 +220,24 @@ export function createChannelCapability(gateway: {
       }
       state.pairingSnapshot = snapshot;
       state.pairingLastSuccess = Date.now();
-    } catch (error) {
-      failure = formatUiError(error);
+    } catch {
+      if (isCurrent() && !options.background) {
+        showToast({
+          severity: "error",
+          message: t(
+            state.pairingSnapshot
+              ? "channels.pairing.refreshFailed"
+              : "channels.pairing.loadFailed",
+          ),
+          description: t(
+            options.duringMutation
+              ? "channels.pairing.refreshAfterChangeFailed"
+              : "channels.pairing.refreshNextStep",
+          ),
+        });
+      }
     } finally {
       if (isCurrent()) {
-        resolve(failure);
-        settlePairingRead = undefined;
         state.pairingLoading = false;
       }
     }
@@ -257,7 +260,6 @@ export function createChannelCapability(gateway: {
       state.pairingBusy?.requestId === requestId;
     invalidatePairingRefresh();
     state.pairingBusy = { requestId, action };
-    state.pairingRead = null;
     state.pairingError = null;
     try {
       const result = await request(client);
@@ -278,7 +280,7 @@ export function createChannelCapability(gateway: {
       if (isCurrent()) {
         state.pairingError = formatUiError(error);
       }
-      return null;
+      throw error;
     } finally {
       if (isCurrent()) {
         state.pairingBusy = null;
@@ -342,7 +344,6 @@ export function createChannelCapability(gateway: {
     state.channelsRead = { completion: promise };
     try {
       if (!currentChannelReadAccess) {
-        // The Gateway refuses channels.status without operator.read; show that denial without the call.
         const message = await formatMissingOperatorReadScopeMessage(
           "channel status",
           "missing scope: operator.read",
@@ -357,7 +358,7 @@ export function createChannelCapability(gateway: {
         probe,
         timeoutMs: 8000,
       });
-      if (!isCurrent()) {
+      if (!isCurrent() || channelsInvalidated) {
         return;
       }
       state.channelsSnapshot = res;
@@ -377,7 +378,7 @@ export function createChannelCapability(gateway: {
         }
         state.channelsSnapshot = null;
         state.channelsError = message;
-      } else {
+      } else if (!channelsInvalidated) {
         state.channelsError = formatUiError(err);
       }
     } finally {
@@ -398,7 +399,6 @@ export function createChannelCapability(gateway: {
     refreshChannels,
     publish,
   });
-  // Gateway changes retire pairing and WhatsApp epochs independently, so pairing scope changes cannot cancel logins.
   const stopGateway = gateway.subscribe((snapshot) => {
     const clientChanged = state.client !== snapshot.client;
     const connected = snapshot.phase === "connected";
@@ -451,7 +451,6 @@ export function createChannelCapability(gateway: {
       pairingGeneration += 1;
       if (clientChanged || pairingAuthChanged) {
         state.pairingSnapshot = null;
-        state.pairingRead = null;
         state.pairingError = null;
         state.pairingLastSuccess = null;
       }
@@ -470,6 +469,10 @@ export function createChannelCapability(gateway: {
             event.returnValue = "";
           }
         });
+  function invalidateStatus() {
+    channelsInvalidated = true;
+    void refreshChannels();
+  }
   const stopEvents = gateway.subscribeEvents((event) => {
     if (
       event.event !== "config.changed" ||
@@ -479,8 +482,7 @@ export function createChannelCapability(gateway: {
     ) {
       return;
     }
-    channelsInvalidated = true;
-    void refreshChannels();
+    invalidateStatus();
   });
 
   return {
@@ -488,7 +490,7 @@ export function createChannelCapability(gateway: {
       return state;
     },
     refresh: refreshChannels,
-    /** Review reopens this channel on the page; a plain return shows the list instead. */
+    invalidateStatus,
     requestConfigReview(channelId: string) {
       configReview = channelId;
       publish();
@@ -498,7 +500,6 @@ export function createChannelCapability(gateway: {
       configReview = null;
       return channelId;
     },
-    /** A different Gateway never inherits edits made against the previous one. */
     syncConfigEditsScope(scope: number) {
       if (state.configEditsScope !== scope) {
         state.configEditsScope = scope;
@@ -507,7 +508,6 @@ export function createChannelCapability(gateway: {
         }
       }
     },
-    /** The first edit at a path keeps its base: later edits there never saw a newer value. */
     editConfig(channelId: string, edit: ChannelConfigEdit, base?: ChannelConfigBase) {
       const bases = settingsDraftFor(drafts.bases, channelId);
       const key = base ? JSON.stringify(base.path) : null;
@@ -526,7 +526,6 @@ export function createChannelCapability(gateway: {
     ) {
       drafts.replace(channelId, edits.length ? edits : undefined, edits.length ? bases : undefined);
     },
-    /** Drops the edits to one field, leaving what's saved in place. */
     restoreConfigField(channelId: string, path: ChannelConfigEdit["path"]) {
       const key = JSON.stringify(path);
       const remaining = settingsDraftFor(drafts.edits, channelId)?.filter(
@@ -541,7 +540,8 @@ export function createChannelCapability(gateway: {
     discardConfigEdits(channelId: string) {
       drafts.replace(channelId);
     },
-    refreshPairing: (): Promise<void> => run(() => loadChannelPairing()),
+    refreshPairing: (options?: { background: boolean }): Promise<void> =>
+      run(() => loadChannelPairing(options)),
     approvePairing: (params: Extract<ChannelsPairingApproveParams, { requestId: string }>) =>
       run(() =>
         mutateChannelPairing(params.requestId, "approve", (client) =>

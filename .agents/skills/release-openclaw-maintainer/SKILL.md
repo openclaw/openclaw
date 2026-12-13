@@ -1,6 +1,6 @@
 ---
 name: release-openclaw-maintainer
-description: "Manage one OpenClaw release or orchestrate release owners across beta, stable, and extended-stable: preparation, fix-inclusion tracing, hotfix routing, publication, handoff, and closeout."
+description: "Manage one OpenClaw release or orchestrate release owners across beta, stable, and extended-stable: preparation, fix-inclusion tracing, backport routing, publication, handoff, and closeout."
 ---
 
 # OpenClaw Release Maintainer
@@ -16,7 +16,7 @@ credential operations use `$one-password`.
   preparation through verification, retrospective, and closeout. Start with
   [the owner lifecycle](references/release-owner.md), even for a short prompt.
 - **Release manager / orchestrator:** coordinate several release owners, draft
-  their kickoff or handoff briefs, and route hotfix opportunities. Start with
+  their kickoff or handoff briefs, and route backport opportunities. Start with
   [manager mode](references/release-manager.md). This role does not become a
   second writer of an owner's release branch or publication state.
 
@@ -30,7 +30,7 @@ Read only the references needed for the selected phase:
 
 - Regular beta/stable preparation or publication: [regular release](references/regular-release.md), which routes preparation and phase-specific proof. If the request does not specify stable/full, default to beta; beta authorization does not authorize later stable promotion.
 - Fix status, candidate inclusion, first published version, or cumulative upstream-fix counts: [fix-inclusion tracing](references/fix-inclusion.md).
-- Backport discovery and porting: [candidate inventory and worker brief](references/backport-discovery.md). For extended-stable also read [backport preparation](references/extended-stable-backports.md); SDK/config changes need a visible maintenance-risk warning and maintainer decision.
+- Backport discovery and porting: [candidate inventory and worker brief](references/backport-discovery.md). For extended-stable also read [backport preparation](references/extended-stable-backports.md); SDK/config changes need a visible maintenance-risk warning and a recorded release-agent decision.
 - Extended-stable `.33+` Gateway publication: [extended-stable publication](references/extended-stable-publish.md). Use the shared publisher with extended-stable inputs; its non-Latest GitHub Release carries evidence without native-app or ClawHub publication.
 - Validation selection or failed proof: [validation and confidence](references/validation.md), with `$release-openclaw-ci` for workflow execution and immutable manifests.
 - Failed validation sealing/collection after checks finish: assess [receipt-backed aggregate recovery](../release-openclaw-ci/SKILL.md#receipt-backed-aggregate-recovery) before replacing the FRV; this is distinct from same-parent continuation and publication recovery.
@@ -38,8 +38,8 @@ Read only the references needed for the selected phase:
 - Native assets: [platform publication](references/platform-publication.md), with `$release-openclaw-mac` for macOS operations.
 - Stable postpublish synchronization and the exact-SHA deployment handoff:
   [main closeout](references/stable-main-closeout.md).
-- Release retrospective and shared issue ledger (every track, and any handoff
-  snapshot): [retrospective](references/retrospective.md), including
+- Release retrospective and shared issue ledger (required for every release,
+  including beta, and any handoff snapshot): [retrospective](references/retrospective.md), including
   [in-flight fix tracking](references/retrospective.md#track-in-flight-fixes-per-agent).
 - Release notes: `$openclaw-changelog-update`, including its separate approved post-release docs-mirror route. Initial release generation keeps its existing format; docs publication does not run automatically during release. Requested announcements: `$release-openclaw-announcement` for Discord, `$release-tweets` for X. Announcements never gate publication and require explicit posting authorization.
 - Published artifact verification: `$verify-release`. GHSA operations: install and read [`openclaw-ghsa-maintainer`](https://github.com/openclaw/maintainers/blob/main/.agents/skills/openclaw-ghsa-maintainer/SKILL.md) from the maintainer repository; explicit security-workflow authorization is required.
@@ -68,26 +68,39 @@ proof and repair branch CI before freezing and qualifying the final candidate.
 Required release validation, intake approval, security disclosure, and exact-SHA
 evidence remain unchanged; direct backports do not authorize publication.
 
-## Hotfix ledger management
+## Backport ledger
 
-Prefer the [shared hotfix ledger](references/hotfix-ledger-management.md) for
+Prefer the [shared backport ledger](references/backport-ledger.md) for
 backport discovery, selection, and outcomes, including Tideclaw-owned releases.
 Reuse candidates, add discoveries from main/sibling releases, and update each
 release's assessments immediately after every backport adaptation, including
 new validation failures and their resolution. Parallel release owners may need
 the same fix or adaptation before this release finishes. If access is
 unavailable, keep each pending update in local evidence and sync later. The
-[scoped ledger review](references/hotfix-ledger-management.md#scoped-ledger-review)
+[scoped ledger review](references/backport-ledger.md#scoped-ledger-review)
 is required: decide the fixes from the last two same-line releases, the pinned
 main intake window before freeze.
+
+## Approve workflow gates promptly
+
+Once publication is authorized, approve every pending release environment gate
+as soon as it appears (`pnpm release:approve` or the `pending_deployments` API).
+The only exception is a fast-track publish run's initial `npm-release` gate:
+a human release manager approves it.
+
+## Release-agent decisions
+
+Decide and record these yourself: Plugin SDK API acknowledgements (escalate only
+nonsensical or badly breaking changes), final [backport outcomes](references/backport-discovery.md#decide-and-present-the-set),
+and [ledger cleanup](references/backport-ledger.md#final-closeout-integrity-check).
 
 ## Fast-track publication uses GitHub approval
 
 Use only the normal GitHub Actions `npm-release` environment approval by an
 eligible npm release manager. No separate chat approval, group conversation,
 Firebase service, approval URL or manually supplied decision is required.
-Agents may prepare the request and artifacts within task authority, but must
-never approve the environment using a release manager's token.
+Agents may prepare the request and artifacts within task authority, but never
+approve its initial gate.
 
 Pass `--fast-track-request <packet.json>` to `pnpm release:publish-preflight`;
 it forwards `fast_track_request` through the existing publication path. The

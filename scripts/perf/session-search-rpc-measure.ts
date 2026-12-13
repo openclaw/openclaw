@@ -1,7 +1,3 @@
-// Synthetic, exact-source tool -> real Gateway WebSocket work-count reproduction.
-// No model/provider calls. Baseline/candidate runs use fresh state directories:
-// node --import ./scripts/tsx.mjs scripts/perf/session-search-rpc-measure.ts \
-//   --state-dir <new-directory> --sessions 600 --visibility self [--tool-ref <base-sha>]
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

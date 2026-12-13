@@ -11,7 +11,6 @@ import {
 import type { FileEntry, PreservedOpaqueFileEntry, SessionEntry } from "./session-manager-types.js";
 import type { SessionManagerBoundedView } from "./session-manager-view-types.js";
 
-/** Transcript navigation shared by host managers and read-only preparation workers. */
 export class SessionManagerNavigation extends SessionEntryNavigation<SessionEntry> {
   migrated = false;
   protected fileEntries: FileEntry[] = [];
@@ -49,8 +48,6 @@ export class SessionManagerNavigation extends SessionEntryNavigation<SessionEntr
     appendParentId: string | null,
     parents: Iterable<readonly [string, string | null]>,
   ): void {
-    // Selected payloads omit navigation controls. Use their resolved ancestry,
-    // not the side-append parent guesses made while indexing those payloads.
     this.logicalParentsById.clear();
     for (const [id, parentId] of parents) {
       this.logicalParentsById.set(id, this.resolveCanonicalParentId(parentId));
@@ -70,8 +67,6 @@ export class SessionManagerNavigation extends SessionEntryNavigation<SessionEntr
         opaqueIndex += 1;
       }
       const entry = this.fileEntries[index];
-      // Current entries were validated by partition/append. Legacy imports retain readable rows
-      // through migration, so only those need the final shape check before indexing.
       if (!entry || entry.type === "session" || (this.migrated && !isIndexedSessionEntry(entry))) {
         continue;
       }

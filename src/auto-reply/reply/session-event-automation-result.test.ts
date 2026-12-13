@@ -188,7 +188,6 @@ it("keeps a stopped event input in preparation through committed staging", ({
       committed.resolve();
       await release.promise;
     });
-    // An occupied turn leaves the event's physical source selectable before queue publication.
     const active = createReplyOperation({ ...scope, sessionId, target, resetTriggered: false });
     const receipt = enqueueSessionEventForHost("Stop during staging", {
       ...scope,
@@ -382,14 +381,13 @@ it.for(["resume", "cancel", "membership removal"] as const)(
   },
 );
 
-// Queue/readmission is covered by session-event-config-readmission.test.ts's
-// queued Gmail and scheduled destination cases; result settlement is admission-independent.
 it.for([
   { result: "progress" },
   { result: "no_change" },
   { result: "failed" },
   { result: "thrown" },
   { result: "progress", notification: "none" },
+  { result: "progress", notification: "stale" },
   { result: "progress", notification: "conversation" },
   { result: "no_change", notification: "conversation" },
   { result: "progress", notification: "unavailable" },
@@ -411,7 +409,8 @@ it.for([
     const conversationOnly = notification === "conversation" || nativeOnly || otherConversation;
     const notificationDisabled = notification === "none";
     const unavailable = notification === "unavailable";
-    const deliveryFails = unavailable || nativeOnly || otherConversation;
+    const stale = notification === "stale";
+    const deliveryFails = stale || unavailable || nativeOnly || otherConversation;
     const alias = "alias" in scenario ? scenario.alias : undefined;
     const globalScope = alias === "global-main";
     const result = progress ? { outcome: "progress", summary } : { outcome: "no_change" };
@@ -475,6 +474,9 @@ it.for([
                 ? "agent:main:primary"
                 : "agent:main:automation-result",
         };
+        if (stale) {
+          scope.sessionKey = "agent:main:main";
+        }
         const sessionId = "automation-result-session";
         const route = { channel: "telegram", to: "-100001", accountId: "default" };
         await replaceSessionEntry(scope, {
@@ -530,6 +532,13 @@ it.for([
           }),
           sourceConversation: alias ? undefined : source,
         };
+        if (stale) {
+          const started = Date.now();
+          const due = started - 4 * 60 * 60_000;
+          job.sessionTarget = "main";
+          job.schedule = { kind: "at", at: new Date(due).toISOString() };
+          job.state = { runningAtMs: started, nextRunAtMs: due };
+        }
         let automationRunId: string | undefined;
         model.mockReset().mockImplementation(async (params) => {
           await admitModelTurn(params);
@@ -631,7 +640,11 @@ it.for([
               summary,
               delivered: !notificationDisabled && !deliveryFails,
             });
-            expect(Boolean(outcome.deliveryError)).toBe(unavailable || otherConversation);
+            if (stale) {
+              expect(outcome.deliveryError).toContain("started 240m late");
+            } else {
+              expect(Boolean(outcome.deliveryError)).toBe(unavailable || otherConversation);
+            }
             expect(
               resolveAdmittedCronCompletionStatus(
                 job,
@@ -870,7 +883,6 @@ it.for([
             expect(job.state.nextRunAtMs).toBe(endedAt + (reason === "restart" ? 2_000 : 30_000));
             expect(job.state.autoDisabled).toBeUndefined();
           }
-          // Only a sign-in failure tells the agent session of a job with no alert route.
           expect(deferredNotifications.map((notice) => notice.kind)).toEqual(
             reason === "auth-revoked" ? ["auto-disabled"] : [],
           );
@@ -883,7 +895,62 @@ it.for([
   },
 );
 
-/** What remote skill discovery throws while the workspace node is absent. */
+it("reports a removed session worktree instead of its missing path", async ({ signal }) => {
+  await withOpenClawTestState(
+    { label: "automation-removed-worktree", env: { OPENCLAW_TEST_FAST: "0" } },
+    async (state) => {
+      const cfg = completionConfig(state.workspaceDir);
+      setRuntimeConfigSnapshot(cfg);
+      await state.writeConfig(cfg);
+      openOpenClawStateDatabase();
+      const scope = { agentId: "main", sessionKey: "agent:main:automation-removed-worktree" };
+      await replaceSessionEntry(scope, {
+        sessionId: "automation-removed-worktree-session",
+        updatedAt: Date.now(),
+        permissionMode: "full",
+        spawnedCwd: path.join(state.workspaceDir, "removed-checkout"),
+        worktree: { id: "removed-worktree", branch: "removed", repoRoot: state.workspaceDir },
+      });
+      model.mockReset();
+      const startedAt = Date.now();
+      const job = makeCronJob({
+        id: "removed-worktree-job",
+        agentId: "main",
+        sessionTarget: `session:${scope.sessionKey}`,
+        schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+        state: { nextRunAtMs: startedAt },
+        delivery: { mode: "none" },
+        payload: { kind: "agentTurn", message: "Check the checkout." },
+      });
+      try {
+        const outcome = await runGatewayCronSessionEvent(
+          {
+            occurrence: TEST_SCHEDULED_OCCURRENCE,
+            job,
+            text: "Check the checkout.",
+            admissionSource: "operator-schedule",
+            deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
+            abortSignal: signal,
+            assertCurrent() {},
+          },
+          createGatewayCronTargetResolver(state.env, { warn() {} }).resolveCronTarget,
+        );
+        expect(outcome).toMatchObject({
+          status: "error",
+          error: expect.stringContaining(
+            "Bound automation worktree is missing, retired, or mismatched.",
+          ),
+          executionStarted: false,
+        });
+        expect(model).not.toHaveBeenCalled();
+      } finally {
+        await drainGlobalSingletonLifecycleState("restart");
+        resetSystemEventsForTest();
+      }
+    },
+  );
+});
+
 function workspaceDisconnect(nodeCommandDispatched?: boolean) {
   return new WorkspaceAccessUnavailableError("Remote workspace skill discovery failed", {
     cause: new GatewayClientRequestError({
@@ -898,7 +965,6 @@ function workspaceDisconnect(nodeCommandDispatched?: boolean) {
   });
 }
 
-/** Run one restart input; `node` decides each pre-admission skill discovery attempt. */
 async function runRestartEvent(
   label: string,
   signal: AbortSignal,
@@ -983,7 +1049,6 @@ it("stops retrying an undispatched restart input after the reconnect window", as
   let skewMs = 0;
   using clock = vi.spyOn(Date, "now").mockImplementation(() => now() + skewMs);
   const result = await runRestartEvent("workspace-deadline", signal, (attempt) => {
-    // The window opens at the first attempt: one retry inside it, none after it.
     skewMs += attempt === 1 ? 30_000 : 31_000;
     throw workspaceDisconnect(false);
   });

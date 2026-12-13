@@ -1152,6 +1152,34 @@ describe("loadPluginManifestRegistry", () => {
   );
 
   it.each([
+    { nativeId: "sample-mail", expectedName: "Sample Mail" },
+    { nativeId: "other-plugin", expectedName: "sample-mail" },
+  ])(
+    "names a bundle from its native manifest only when ids match: $nativeId",
+    ({ nativeId, expectedName }) => {
+      const dir = makeTempDir();
+      setupBundleFixture({
+        bundleDir: dir,
+        textFiles: { ".mcp.json": '{"mcpServers":{}}' },
+        manifestRelativePath: ".claude-plugin/plugin.json",
+        manifest: { name: "sample-mail", mcpServers: "./.mcp.json" },
+      });
+      writeManifest(dir, { id: nativeId, name: "Sample Mail" });
+
+      const registry = loadRegistry([
+        createPluginCandidate("sample-mail", dir, "global", {
+          format: "bundle",
+          bundleFormat: "claude",
+        }),
+      ]);
+
+      expect(registry.plugins).toMatchObject([
+        { id: "sample-mail", name: expectedName, format: "bundle" },
+      ]);
+    },
+  );
+
+  it.each([
     { mode: "symlink", origin: "workspace", nix: undefined, accepted: false },
     { mode: "hardlink", origin: "workspace", nix: undefined, accepted: false },
     { mode: "hardlink", origin: "config", nix: "1", accepted: false },

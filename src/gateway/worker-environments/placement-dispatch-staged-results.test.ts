@@ -450,7 +450,7 @@ describe("worker placement result recovery", () => {
 
       await expect(recovery.service.reclaim(REQUEST)).rejects.toThrow(
         refState === "retained"
-          ? "cannot stop cloud worker"
+          ? "Workspace recovery is still blocked"
           : "Active cloud worker does not match its session placement",
       );
       expect(await placementStore.listPendingWorkspaceResultsAsync()).toMatchObject([pending]);
@@ -494,8 +494,6 @@ describe("worker placement result recovery", () => {
     await placementStore.handoffWorkspaceResultRecovery(claim);
     const { promise: toolAdmissionClosed, resolve: signalToolAdmissionClosed } = createDeferred();
     const closeWorkerTurnToolState = placementStore.closeWorkerTurnToolState.bind(placementStore);
-    // Reconciliation performs real Git I/O before reaching this boundary, so
-    // synchronize on admission closure instead of a wall-clock polling budget.
     vi.spyOn(placementStore, "closeWorkerTurnToolState").mockImplementation((closingClaim) => {
       const closing = closeWorkerTurnToolState(closingClaim);
       signalToolAdmissionClosed();
@@ -520,7 +518,6 @@ describe("worker placement result recovery", () => {
       });
       expect(await placementStore.listPendingWorkspaceResultsAsync()).toHaveLength(1);
     } finally {
-      // Join recovery even when a fence assertion fails, before database teardown.
       try {
         completed = await placementStore.completeWorkerSessionToolOperation({
           sourceSessionId: claim.sessionId,

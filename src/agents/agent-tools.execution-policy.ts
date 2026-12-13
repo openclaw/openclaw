@@ -1,4 +1,5 @@
 import { createRuntimeConfigReader, selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
+import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
 import type { ExecApprovalsFile } from "../infra/exec-approvals-core.js";
 import { prepareExecApprovalsCurrentRead } from "../infra/exec-approvals-store.js";
 import { loadExecApprovals } from "../infra/exec-approvals.js";
@@ -16,7 +17,6 @@ import {
 import { projectEffectiveExecPolicy } from "./session-permission-exec-mode.js";
 import type { PreparedToolConstruction } from "./tool-construction-preparation.js";
 
-/** Final exec policy for one tool assembly; the turn model's `byProvider` ceiling binds last. */
 export function projectAgentToolsExecPolicy(params: {
   options?: InternalCodingToolsOptions;
   execConfig: Parameters<typeof projectEffectiveExecPolicy>[0]["base"];
@@ -24,7 +24,7 @@ export function projectAgentToolsExecPolicy(params: {
   model: { provider?: string; id?: string };
 }) {
   const { options } = params;
-  return projectEffectiveExecPolicy({
+  const policy = projectEffectiveExecPolicy({
     base: params.execConfig,
     overrides: options?.exec,
     permissionPolicy: options?.sessionPermissionPolicy,
@@ -37,6 +37,15 @@ export function projectAgentToolsExecPolicy(params: {
       modelId: params.model.id,
     }),
   });
+  const sessionFullAccessConsent =
+    policy.security === "full" &&
+    policy.ask === "off" &&
+    resolveSessionFullAccessConsent({
+      sessionId: options?.sessionId,
+      permissionMode: options?.sessionPermissionPolicy?.mode,
+      fullAccessConsentSessionId: options?.sessionPermissionPolicy?.fullAccessConsentSessionId,
+    }) !== undefined;
+  return { ...policy, sessionFullAccessConsent };
 }
 
 type BrowserLoopbackParams = {
@@ -49,7 +58,6 @@ type BrowserLoopbackParams = {
   assertConfigCurrent?: () => void;
 };
 
-/** Bind the config owner before asynchronous catalog preparation starts. */
 export function captureLocalBrowserLoopbackConfig(
   config: InternalCodingToolsOptions["config"],
 ): () => void {
@@ -70,13 +78,11 @@ function canPrepareLocalBrowserLoopback(params: BrowserLoopbackParams): boolean 
     !params.workspaceOnly &&
     params.options?.config?.browser?.ssrfPolicy === undefined &&
     isConversationToolAllowed(params.capabilityProfile, "exec") &&
-    // Native programs have independent authority; Gateway tools honor the deployment ceiling.
     (params.options?.nativeHarnessExecution === true ||
       isGatewayToolAllowedWithoutAction("exec", params.options?.config))
   );
 }
 
-/** Browser previews inherit only existing unrestricted execution on this host. */
 function prepareLocalBrowserLoopbackPolicy(
   params: BrowserLoopbackParams,
   sandbox?: ReturnType<typeof resolveSandboxRuntimeStatus>,
@@ -99,8 +105,6 @@ function prepareLocalBrowserLoopbackPolicy(
     },
     sandbox,
   );
-  // Empty floors only identify whether host policy could permit this surface.
-  // A needs-approvals result never grants access until the current owner is read.
   const possible =
     preparation.kind === "resolved" ? preparation.defaults : preparation.resolve({ version: 1 });
   return possible.effectiveHost === "gateway" &&
@@ -110,7 +114,6 @@ function prepareLocalBrowserLoopbackPolicy(
     : undefined;
 }
 
-/** Capture session/config policy once; only the approval owner is read at effect. */
 function createLocalBrowserLoopbackAssertion(
   params: BrowserLoopbackParams,
   readExecApprovals?: () => ExecApprovalsFile,
@@ -137,8 +140,6 @@ function createLocalBrowserLoopbackAssertion(
   return () => {
     params.options?.abortSignal?.throwIfAborted();
     params.options?.assertInvocationCurrent?.();
-    // An unrelated config publication also retires this optional grant until
-    // the next turn, avoiding a second conversation-policy owner at effect.
     assertConfigCurrent();
     if (!allowed()) {
       throw new Error("Automatic loopback preview requires current unrestricted local execution");
@@ -146,7 +147,6 @@ function createLocalBrowserLoopbackAssertion(
   };
 }
 
-/** Optional policy preparation must never disable ordinary browser tools. */
 export function createLocalBrowserLoopbackPreparation(params: BrowserLoopbackParams) {
   if (!canPrepareLocalBrowserLoopback(params)) {
     return undefined;
@@ -175,7 +175,6 @@ export function createLocalBrowserLoopbackPreparation(params: BrowserLoopbackPar
           );
         }
       } catch {
-        // The deprecated sync factory may not have a prepared sandbox/session owner.
         pending.assertCurrent = undefined;
       }
     },
@@ -209,7 +208,6 @@ export function createLocalBrowserLoopbackPreparation(params: BrowserLoopbackPar
           await prepare();
         }
       } catch {
-        // Missing optional policy authority leaves ordinary tool assembly intact.
         pending.assertCurrent = undefined;
       }
       shared.assertCurrent();

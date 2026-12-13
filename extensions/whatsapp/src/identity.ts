@@ -1,6 +1,7 @@
 import type { MediaPlaceholderTextFact } from "openclaw/plugin-sdk/channel-inbound";
 import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
 import { jidToE164 } from "./targets-runtime.js";
+import type { WhatsAppStructuredContactContext } from "./vcard.js";
 
 const WHATSAPP_LID_RE = /@(lid|hosted\.lid)$/i;
 
@@ -18,6 +19,7 @@ export type WhatsAppReplyContext = {
   id?: string;
   body: string;
   media?: MediaPlaceholderTextFact;
+  contact?: WhatsAppStructuredContactContext;
   sender?: WhatsAppIdentity | null;
 };
 
@@ -61,11 +63,18 @@ export function resolveComparableIdentity(
       ? normalizeE164(identity.e164)
       : ((jid ? jidToE164(jid, authDir ? { authDir } : undefined) : null) ??
         (lid && lookupLid ? jidToE164(lid, authDir ? { authDir } : undefined) : null));
+  const rawLabel = identity && "label" in identity ? identity.label : undefined;
+  const normalizedLabel = normalizeDeviceScopedJid(rawLabel);
+  const isRawIdentifier =
+    normalizedLabel != null &&
+    (normalizedLabel === lid || normalizedLabel === jid || isLidJid(normalizedLabel));
+  const label = isRawIdentifier && e164 ? e164 : rawLabel;
   return {
     ...identity,
     jid,
     lid,
     e164,
+    ...(label !== undefined ? { label } : {}),
   };
 }
 
@@ -83,12 +92,13 @@ export function getComparableIdentityValues(
 export function identitiesOverlap(
   left: WhatsAppIdentity | WhatsAppSelfIdentity | null | undefined,
   right: WhatsAppIdentity | WhatsAppSelfIdentity | null | undefined,
+  authDir?: string,
 ): boolean {
-  const leftValues = new Set(getComparableIdentityValues(left));
+  const leftValues = new Set(getComparableIdentityValues(left, authDir));
   if (leftValues.size === 0) {
     return false;
   }
-  return getComparableIdentityValues(right).some((value) => leftValues.has(value));
+  return getComparableIdentityValues(right, authDir).some((value) => leftValues.has(value));
 }
 
 export function getSenderIdentity(msg: LegacySenderLike, authDir?: string): WhatsAppIdentity {

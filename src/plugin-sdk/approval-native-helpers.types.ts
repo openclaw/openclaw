@@ -34,35 +34,23 @@ export type ApprovalResolverParams = {
   request: ApprovalRequest;
 };
 
-/** Inputs for checking whether one approval request can use session-native forwarding. */
 export type ChannelApprovalForwardingEligibilityParams = {
   sessionDelivery?: ApprovalRequestSessionDelivery | null;
-  /** Full config containing exec/plugin approval forwarding settings. */
   cfg: OpenClawConfig;
-  /** Optional channel account id for account-scoped transport checks. */
   accountId?: string | null;
-  /** Approval family whose forwarding config should be evaluated. */
   approvalKind: ChannelApprovalKind;
-  /** Approval request being considered for native delivery. */
   request: ApprovalRequest;
 };
 
-/** Inputs for checking whether approval forwarding is configured for a channel route. */
 export type ChannelApprovalPotentialRouteParams = {
-  /** Full config containing exec/plugin approval forwarding settings. */
   cfg: OpenClawConfig;
-  /** Optional channel account id for account-scoped transport checks. */
   accountId?: string | null;
-  /** Approval family whose forwarding config should be evaluated. */
   approvalKind: ChannelApprovalKind;
-  /** When true, ignore explicit target routes and only consider session/native origin routes. */
   nativeSessionOnly?: boolean;
 };
 
-/** Inputs for checking whether one configured target can receive an approval request. */
 export type ChannelApprovalExplicitTargetEligibilityParams =
   ChannelApprovalForwardingEligibilityParams & {
-    /** Forwarding target that may be handled by the channel-native approval route. */
     target: ChannelApprovalForwardTarget;
   };
 
@@ -151,42 +139,29 @@ export type NativeApprovalChannelRouteGates = {
 };
 
 export type BaseOriginResolverParams<TTarget> = {
-  /** Channel id whose origin target should be resolved. */
   channel: string;
-  /** Optional gate; returning false prevents native origin delivery. */
   shouldHandleRequest?: (params: ApprovalResolverParams) => boolean;
-  /** Maps request turn-source metadata to a native target. */
   resolveTurnSourceTarget: (request: ApprovalRequest) => TTarget | null;
-  /** Maps a persisted session target to a native target. */
   resolveSessionTarget: (
     sessionTarget: ExecApprovalSessionTarget,
     request: ApprovalRequest,
   ) => TTarget | null;
-  /** Normalizes the returned target before delivery. */
   normalizeTarget?: NativeApprovalTargetNormalizer<TTarget>;
-  /** Normalizes only matcher inputs when delivery target shape must stay native. */
   normalizeTargetForMatch?: NativeApprovalTargetNormalizer<TTarget>;
-  /** Optional fallback target when neither turn-source nor session target resolves. */
   resolveFallbackTarget?: (request: ApprovalRequest) => TTarget | null;
 };
 
 export type NativeOriginResolverParams<TTarget extends NativeApprovalTarget> =
   BaseOriginResolverParams<TTarget> & {
-    /** Optional native target matcher; defaults to route-exact target matching. */
     targetsMatch?: (a: TTarget, b: TTarget) => boolean;
   };
 
 export type CustomOriginResolverParams<TTarget> = BaseOriginResolverParams<TTarget> & {
-  /** Custom matcher required when target shape is not `NativeApprovalTarget`. */
   targetsMatch: (a: TTarget, b: TTarget) => boolean;
 };
 
-/** Standard channel-native approval destination used by route and origin matchers. */
 export type NativeApprovalTarget = {
-  /** Channel-local destination id. */
   to: string;
-  /** Optional channel account id associated with the destination. */
   accountId?: string | null;
-  /** Optional thread/topic id inside the destination. */
   threadId?: string | number | null;
 };

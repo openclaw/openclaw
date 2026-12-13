@@ -1,19 +1,3 @@
-// Built-worker startup through real WebSocket hello and turn admission, without provider work.
-// node --import ./scripts/tsx.mjs scripts/perf/worker-boot-measure.mts <output-root> <bundle> [bundle...]
-// --rtt-ms 170 adds a TCP proxy with one RTT of dial latency and RTT/2 in each direction.
-// --tls adds a pinned self-signed TLS hop (requires openssl); neither mode models DNS or loss.
-// --workspace <fixed checkout> uses the same read-only workspace for all samples; default is empty.
-// --fs-counts records JS filesystem calls in a separate instrumented pass (not kernel syscalls).
-// --node-preconnect compares direct dialing with node relay preparation (run with --expose-gc).
-// --launch-lead-ms 286 models the measured anchor-to-worker gap in both arms (not worker prestart).
-// --realistic delivers 52 bundled skills and core tools; pads hello to the measured 323 KB.
-// --inference continues through the first model request with a synthetic response.
-// --samples 20 repeats warm-process samples; --github-checkout present|missing adds a private
-// synthetic GitHub identity, with its admitted URL redirected to a local prepared Git repository.
-// --github-fetch-ms 554 replays recorded network latency before the local upload-pack starts.
-// Accept lower median/p95 admission-to-inference latency, with identical input and request counts.
-// Five interleaved fresh processes per bundle after priming. Add --profile for a separate CPU pass.
-// Accept lower median/p95 entry-to-admission and CPU, preserving the admission request bytes.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { X509Certificate } from "node:crypto";
@@ -102,7 +86,6 @@ const [output, ...entries] = args
   .map((arg) => path.resolve(arg));
 assert(output && entries.length, "Pass an output directory and built worker entrypoints");
 await mkdir(output, { recursive: true });
-// Tool constructors in the parent must use synthetic state too.
 process.env.OPENCLAW_STATE_DIR = path.join(output, "harness-state");
 process.env.OPENCLAW_CONFIG_PATH = path.join(output, "harness-config.json");
 const github = githubCheckout
@@ -197,7 +180,6 @@ const tlsOptions = tls
       return { key: await readFile(keyPath), cert: await readFile(certPath) };
     })()
   : undefined;
-// Materialize the bundled catalog, never operator-installed skills or credentials.
 const skillResources = realistic
   ? await (async () => {
       const { readdir } = await import("node:fs/promises");
@@ -227,6 +209,7 @@ const skillResources = realistic
 const rows: Record<string, number | string | boolean | number[]>[] = [];
 let admissionBytes: string | undefined;
 let helloBytes: string | undefined;
+let toolSurfaceBytes: string | undefined;
 let inferenceBytes: string | undefined;
 const variants = entries.flatMap((entry) =>
   (nodePreconnect ? [false, true] : [false]).map((preconnect) => ({ entry, preconnect })),
@@ -263,7 +246,6 @@ for (let sample = -1; sample < (profile || countFs ? 1 : samples); sample++) {
     };
     const proxy = net.createServer((client) => {
       peers.add(client);
-      // Model the remote TCP handshake as well as application/TLS flight latency.
       client.pause();
       delay(rttMs, () => {
         if (client.destroyed) {
@@ -469,6 +451,16 @@ for (let sample = -1; sample < (profile || countFs ? 1 : samples); sample++) {
               policy,
             },
           };
+          const normalizedSurface = JSON.stringify(payload.toolSurface).replaceAll(
+            workspaceDir,
+            "<workspace>",
+          );
+          toolSurfaceBytes ??= normalizedSurface;
+          assert.equal(
+            normalizedSurface,
+            toolSurfaceBytes,
+            "Startup must preserve the tool surface",
+          );
         } else if (frame.method === "worker.turn.admit") {
           admitAt = performance.timeOrigin + performance.now();
           const normalized = JSON.stringify(frame.params).replaceAll(workspaceDir, "<workspace>");
@@ -544,7 +536,6 @@ for (let sample = -1; sample < (profile || countFs ? 1 : samples); sample++) {
           assert.equal(frame.method, "worker.live-event");
           payload = { ackedSeq: frame.params.seq };
         }
-        // Preserve real schema shapes; model the larger live plugin surface's wire size separately.
         if (realistic && frame.method === "connect") {
           const bytes = Buffer.byteLength(
             JSON.stringify({ type: "res", id: frame.id, ok: true, payload }),
@@ -573,8 +564,22 @@ for (let sample = -1; sample < (profile || countFs ? 1 : samples); sample++) {
     const metrics = path.join(root, "metrics.json");
     const probe = `import {writeFileSync} from 'node:fs';
 const entry=performance.timeOrigin+performance.now();
+${
+  profile
+    ? `const stderrWrite = process.stderr.write.bind(process.stderr);
+function workerConnectProfileBoundary() {
+  const until = performance.now() + 5;
+  while (performance.now() < until) {}
+}
+process.stderr.write = (chunk, ...args) => {
+  if (typeof chunk === 'string' && chunk.startsWith('{"level":"debug","type":"worker-startup"') && JSON.parse(chunk).phase === 'connect-start') {
+    workerConnectProfileBoundary();
+  }
+  return stderrWrite(chunk, ...args);
+};`
+    : ""
+}
 process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify({entry,epochMs:Date.now(),monotonicUs:Number(process.hrtime.bigint()/1000n),...process.resourceUsage()})));`;
-    // Exclude collection of the harness's TypeScript/compiler imports from node relay work.
     if (nodePreconnect) {
       globalThis.gc?.();
     }
@@ -588,6 +593,7 @@ process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify(
         Math.max(0, launchLeadMs - (performance.timeOrigin + performance.now() - launchAt)),
       );
     }
+    const spawnedAt = performance.timeOrigin + performance.now();
     const child: ChildProcessWithoutNullStreams = spawn(
       process.execPath,
       [
@@ -671,6 +677,8 @@ process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify(
         connections,
         preAdmissionRequests: preAdmissionRequests.length,
         load: loadavg(),
+        spawnToConnectMs: phases.get("connect-start")! - spawnedAt,
+        spawnToHelloHandledMs: phases.get("hello-ok-received")! - spawnedAt,
         entryToConnectMs: phases.get("connect-start")! - usage.entry,
         helloToAdmitSentMs: phases.get("turn-admit-sent")! - phases.get("hello-ok-received")!,
         entryToHelloMs: helloAt - usage.entry,

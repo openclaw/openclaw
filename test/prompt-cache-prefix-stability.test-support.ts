@@ -305,8 +305,6 @@ export function usePrefixStabilityJourney() {
       });
     });
     let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
-    // The Gateway reports a steer once the target run's queue holds it.
-    let steersTaken = 0;
     let transportEnv: ReturnType<typeof captureEnv> | undefined;
     try {
       const origin = await listenProofProvider(server);
@@ -385,16 +383,6 @@ export function usePrefixStabilityJourney() {
         configPath: fixture.configPath,
         token: TOKEN,
         clientDisplayName: "prefix-stability",
-        onEvent: ({ event, payload }) => {
-          const change = payload as { reason?: string; sessionKey?: string } | undefined;
-          if (
-            event === "sessions.changed" &&
-            change?.reason === "agent.input.steering" &&
-            change.sessionKey === TARGET
-          ) {
-            steersTaken++;
-          }
-        },
       });
       const client = gateway.client;
       // Background work (exec wakes, child completions) settles once requests stop arriving.
@@ -548,30 +536,40 @@ export function usePrefixStabilityJourney() {
         await until(() => targetRequests.some((r) => lastMessage(r).includes("INTER-SESSION")));
         // A user message steers into the run while its tool call is still running.
         step = "steer";
-        await client.request("sessions.subscribe", {});
+        const steerAt = targetRequests.length;
         const steered = await start(TARGET, "STEP-SLOW steer target");
-        await reached(() => sentToTarget("STEP-SLOW steer target"));
+        const steerGate = path.join(fixture.workspaceDir, "release-1");
+        await reached(() =>
+          fs.access(`${steerGate}.entered`).then(
+            () => true,
+            () => false,
+          ),
+        );
         // A steer from the chat composer with a document; the tool is held until the run has
         // taken it. Later runs must replay the document text the model saw, not drop it.
-        await start(TARGET, "STEER-INPUT arrives mid tool call", "steer", [
-          {
-            type: "file",
-            mimeType: "text/plain",
-            fileName: "steer-notes.txt",
-            content: Buffer.from("STEER-DOC-BODY notes for the steered run").toString("base64"),
-          },
-        ]);
-        await reached(() => steersTaken > 0);
-        await fs.writeFile(path.join(fixture.workspaceDir, "release-1"), "");
+        try {
+          await start(TARGET, "STEER-INPUT arrives mid tool call", "steer", [
+            {
+              type: "file",
+              mimeType: "text/plain",
+              fileName: "steer-notes.txt",
+              content: Buffer.from("STEER-DOC-BODY notes for the steered run").toString("base64"),
+            },
+          ]);
+          await reached(() => sentToTarget("STEER-INPUT"));
+          const steerInput = lastMessage(targetRequests.at(-1)!);
+          expect(containsToolResult(steerInput.slice(0, steerInput.indexOf("STEER-INPUT")))).toBe(
+            true,
+          );
+          expect(steerInput).toMatch(/STEER-INPUT[\s\S]*STEER-DOC-BODY/);
+          expect(steerInput).not.toContain("slow-finished");
+        } finally {
+          await fs.writeFile(steerGate, "");
+        }
         await wait("steer", steered);
-        await until(() => sentToTarget("STEER-INPUT"));
-        // The steered input joins the same run, right after the tool result it waited for, with
-        // its document text.
-        expect(
-          targetRequests.some((r) =>
-            /slow-finished[\s\S]*STEER-INPUT[\s\S]*STEER-DOC-BODY/.test(lastMessage(r)),
-          ),
-        ).toBe(true);
+        await until(() =>
+          targetRequests.slice(steerAt).some((r) => lastMessage(r).includes("slow-finished")),
+        );
         step = "cron";
         const cronJob = {
           agentId: "main",

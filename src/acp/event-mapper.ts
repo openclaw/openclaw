@@ -75,7 +75,6 @@ function escapeInlineControlChars(value: string): string {
 }
 
 function escapeResourceTitle(value: string): string {
-  // Keep title content, but escape characters that can break the resource-link annotation shape.
   return escapeInlineControlChars(value).replace(/[()[\]]/g, (char) => `\\${char}`);
 }
 
@@ -203,7 +202,6 @@ function collectToolLocations(
 
 export function extractTextFromPrompt(prompt: ContentBlock[], maxBytes?: number): string {
   const parts: string[] = [];
-  // Enforce the byte budget before allocating the joined prompt.
   let totalBytes = 0;
   for (const block of prompt) {
     let blockText: string | undefined;
@@ -218,7 +216,7 @@ export function extractTextFromPrompt(prompt: ContentBlock[], maxBytes?: number)
     }
     if (blockText !== undefined) {
       if (maxBytes !== undefined) {
-        const separatorBytes = parts.length > 0 ? 1 : 0; // "\n" added by join() between blocks
+        const separatorBytes = parts.length > 0 ? 1 : 0;
         totalBytes += separatorBytes + Buffer.byteLength(blockText, "utf-8");
         if (totalBytes > maxBytes) {
           throw new Error(`Prompt exceeds maximum allowed size of ${maxBytes} bytes`);
@@ -261,8 +259,6 @@ export function formatToolTitle(
     const safe = raw.length > 100 ? `${truncateUtf16Safe(raw, 100)}...` : raw;
     return `${key}: ${safe}`;
   });
-  // Sanitize at the source so session updates and permission requests never
-  // inherit raw control bytes from untrusted tool arguments.
   return escapeInlineControlChars(`${base}: ${parts.join(", ")}`);
 }
 

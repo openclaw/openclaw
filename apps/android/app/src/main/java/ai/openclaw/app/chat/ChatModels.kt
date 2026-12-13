@@ -175,6 +175,7 @@ data class SessionForkResult(
 data class SessionEditorAttachment(
   val mimeType: String,
   val data: String,
+  val fileName: String? = null,
 )
 
 data class ChatTranscriptAnchorState(

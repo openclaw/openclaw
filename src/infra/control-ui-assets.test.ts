@@ -101,7 +101,6 @@ describe("control UI assets helpers", () => {
       await expect(
         resolveControlUiAssetHealth({ root, expectedBuildId: "runtime-b" }),
       ).resolves.toMatchObject({ kind });
-      // Updaters may inspect a newly built target from an older running process.
       await expect(resolveControlUiAssetHealth({ root })).resolves.toMatchObject({ kind: "ready" });
     },
   );
@@ -271,7 +270,6 @@ process.exitCode = 1;
   });
 
   it("builds the source checkout selected by canonical package-root discovery", async () => {
-    // Keep a built checkout outside the fixture from satisfying discovery.
     using _ = vi.spyOn(process, "cwd").mockReturnValue(root);
     const packagedRoot = abs("fixtures/package-owner");
     const checkoutRoot = sourceCheckout("fixtures/checkout-owner");

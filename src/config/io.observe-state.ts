@@ -77,9 +77,7 @@ export function readConfigFingerprintForPathSync(
     let stat: fs.Stats | null = null;
     try {
       stat = deps.fs.statSync(configPath, { throwIfNoEntry: false }) ?? null;
-    } catch {
-      // Metadata is diagnostic only; readable backup bytes remain authoritative.
-    }
+    } catch {}
     return createConfigFingerprintFromRead({ raw, stat });
   } catch {
     return null;

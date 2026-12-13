@@ -35,14 +35,12 @@ export function NotificationAgentsRow(props: AgentRowProps) {
   const scope = createMemo(() => ({ retired: props.presentationScope }), {
     equals: (previous, next) => previous.retired === next.retired,
   });
-  // A new page/connection lifetime must not carry a selection into another target.
   const [draft, setDraft] = createSignal<Selection | undefined>(() => {
     scope();
     return undefined;
   });
   const submit = (selection: Selection) => {
     setDraft(undefined);
-    // The command owner publishes both the failure and the selection to retry.
     void Promise.resolve(
       props.onChange(
         selection.mode === "inherit" ? undefined : selection.mode === "all" ? [] : selection.ids,
@@ -80,16 +78,8 @@ export function NotificationAgentsRow(props: AgentRowProps) {
         setting={props.setting}
         title={t("configView.notifications.agents")}
         description={
-          <Show when={props.submission}>
-            {(attempt) => (
-              <span role="status">
-                {t(
-                  attempt().state === "pending"
-                    ? "common.saving"
-                    : "configView.notifications.retryAgentSelection",
-                )}
-              </span>
-            )}
+          <Show when={props.submission?.state === "pending"}>
+            <span role="status">{t("common.saving")}</span>
           </Show>
         }
         control={
@@ -146,7 +136,6 @@ function AgentSelectionDialog(
     }));
     return { rows, ids: new Set(rows.map((row) => row.id)) };
   });
-  // Keep unresolved saved IDs visible; absence from the authorized roster is not deletion.
   const options = createMemo(() => {
     const { rows, ids } = roster();
     const missing = [...new Set([...(props.agentIds ?? []), ...props.selection.ids])]
@@ -311,16 +300,10 @@ function AgentSelectionDialog(
                 : t("configView.notifications.selectAgentRequired")}
             </div>
           </Show>
-          <Show when={props.submission}>
-            {(submission) => (
-              <p class="muted" role="status">
-                {t(
-                  submission().state === "pending"
-                    ? "common.saving"
-                    : "configView.notifications.reviewAgentSelection",
-                )}
-              </p>
-            )}
+          <Show when={props.submission?.state === "pending"}>
+            <p class="muted" role="status">
+              {t("common.saving")}
+            </p>
           </Show>
         </div>
         <openclaw-modal-actions class="oc-dialog__footer">

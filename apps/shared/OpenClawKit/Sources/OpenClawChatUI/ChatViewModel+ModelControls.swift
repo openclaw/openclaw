@@ -26,6 +26,8 @@ extension OpenClawChatViewModel {
 
     func invalidateModelChoices() {
         self.nextModelCatalogRequestID &+= 1
+        self.presentationModelCatalogRequest?.task.cancel()
+        self.presentationModelCatalogRequest = nil
         self.modelCatalogInvalidated = true
         self.hasReceivedModelCatalog = false
         self.modelChoices = []
@@ -40,10 +42,35 @@ extension OpenClawChatViewModel {
         #endif
     }
 
-    func fetchModels(sessionSnapshot: SessionSnapshot? = nil) async {
+    func presentationModelCatalogRead(session: SessionSnapshot) -> Task<Void, Never> {
+        if self.modelChoices.isEmpty { self.modelCatalogIssue = nil }
+        if let pending = self.presentationModelCatalogRequest,
+           pending.session == session, pending.requestID == self.nextModelCatalogRequestID
+        {
+            return pending.task
+        }
         self.nextModelCatalogRequestID &+= 1
         let requestID = self.nextModelCatalogRequestID
-        let session = sessionSnapshot ?? self.currentSessionSnapshot()
+        let task = Task {
+            defer {
+                if self.presentationModelCatalogRequest?.requestID == requestID {
+                    self.presentationModelCatalogRequest = nil
+                }
+            }
+            await self.fetchModels(session: session, requestID: requestID)
+        }
+        self.presentationModelCatalogRequest = (session, requestID, task)
+        return task
+    }
+
+    func fetchModels(sessionSnapshot: SessionSnapshot? = nil) async {
+        self.nextModelCatalogRequestID &+= 1
+        await self.fetchModels(
+            session: sessionSnapshot ?? self.currentSessionSnapshot(),
+            requestID: self.nextModelCatalogRequestID)
+    }
+
+    private func fetchModels(session: SessionSnapshot, requestID: UInt64) async {
         let target = self.currentModelPatchTarget()
         let settingsRevision = self.settingsPatchRevisionsByTarget[target, default: 0]
         // Show the last list this server sent at once; the answer below replaces it if it changed.
@@ -142,9 +169,13 @@ extension OpenClawChatViewModel {
 
     /// The models of the chats in the chat list, most recently active first, merged with this device's picks.
     public var modelPickerRecentIDs: [String] {
-        ChatModelPickerStore.recentModelIDs(
-            chats: self.sessions.filter { $0.archived != true }.map {
-                (self.sessionModelChoice(for: $0)?.selectionID, $0.lastActivityAt ?? $0.updatedAt ?? 0)
+        let sessions = self.modelChoices.isEmpty ? [] : self.sessions
+        let choicesByID = sessions.count > 1 ? ChatModelPickerStore.choicesByID(self.modelChoices) : nil
+        return ChatModelPickerStore.recentModelIDs(
+            chats: sessions.compactMap { session in
+                guard session.archived != true else { return nil }
+                let choice = self.sessionModelChoice(for: session, choicesByID: choicesByID)
+                return (choice?.selectionID, session.lastActivityAt ?? session.updatedAt ?? 0)
             },
             picks: self.modelPickerRecents)
     }
@@ -446,14 +477,18 @@ extension OpenClawChatViewModel {
     }
 
     #if os(iOS)
+    var composerInlineModelMarkAsset: String? {
+        self.composerInlineModelRef.flatMap { ChatProviderMarks.assetName(for: $0.provider) }
+    }
+
     /// The chip's visible name. Beside the maker's mark it drops the family word ("6.2 Astra"); VoiceOver
     /// keeps `composerInlineModelLabel`.
     public var composerInlineModelChipName: String {
         let label = self.composerInlineModelLabel
-        guard let ref = self.composerInlineModelRef,
-              let mark = ChatProviderMarks.markProviderID(provider: ref.provider, modelID: ref.modelID)
-        else { return label }
-        return ChatModelCompactName.name(label, modelID: ref.modelID, maker: mark)
+        guard let ref = self.composerInlineModelRef, ChatProviderMarks.iconName(for: ref.provider) != nil else {
+            return label
+        }
+        return ChatModelCompactName.name(label, modelID: ref.modelID, maker: ref.provider)
     }
     #endif
 
