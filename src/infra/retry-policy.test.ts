@@ -1,4 +1,3 @@
-// Covers channel API retry policy behavior.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseRetryAfterHeaderSeconds } from "./retry-after.js";
 import { createChannelApiRetryRunner } from "./retry-policy.js";

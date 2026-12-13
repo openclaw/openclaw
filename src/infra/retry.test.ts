@@ -1,4 +1,3 @@
-// Scheduler policy lives in packages/retry; core owns entropy and failure history.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getRetryAttemptErrors } from "./retry-attempt-errors.js";
 import { retryAsync } from "./retry.js";
