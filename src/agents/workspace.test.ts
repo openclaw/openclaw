@@ -257,6 +257,9 @@ it("seeds Knowledge workspaces without the file-memory instructions", async () =
   const preferences = await readWorkspaceFile(USER);
   expect(preferences).toContain("replace a changed one in place");
   expect(preferences).not.toContain("memory/");
+  for (const name of [AGENTS, USER]) {
+    expect(await fileDiffersFromTemplate(tempDir, name)).toBe(false);
+  }
   const fileWorkspace = workspacePath("file-memory");
   await ensureWorkspace(true, {
     dir: fileWorkspace,
@@ -269,6 +272,19 @@ it("seeds Knowledge workspaces without the file-memory instructions", async () =
   );
   await ensureWorkspace(true, { dir: fileWorkspace, config: knowledge });
   expect(await fs.readFile(path.join(fileWorkspace, AGENTS), "utf8")).toBe(existing);
+});
+
+it.each([
+  [AGENTS, /## Memory\n[\s\S]*?(?=## Tools\n)/u],
+  [USER, /, and keep history in `memory\/`/u],
+] as const)("preserves manual removal of file guidance from %s", async (name, guidance) => {
+  await ensureWorkspace();
+  await fs.unlink(workspacePath(BOOTSTRAP));
+  const edited = (await readWorkspaceFile(name)).replace(guidance, "");
+  await writeWorkspaceFile(name, edited);
+  await ensureWorkspace(true, { config: { plugins: { slots: { memory: "knowledge" } } } });
+  expect(await readWorkspaceFile(name)).toBe(edited);
+  expect(await fileDiffersFromTemplate(tempDir, name)).toBe(true);
 });
 
 it("accepts attested historical AGENTS.md while ignoring retired generated hashes", async () => {

@@ -153,10 +153,12 @@ function readWorkspaceTemplate(name: string): Promise<string> {
 }
 
 function renderWorkspaceMemorySection(template: string, fileMemory: boolean): string {
-  return template.replace(
+  const body = template.replace(
     /<!-- workspace-file-memory -->(?:\r?\n){0,2}([\s\S]*?)<!-- \/workspace-file-memory -->(?:\r?\n){0,2}/u,
-    (_section, instructions: string) => (fileMemory ? instructions : ""),
+    fileMemory ? "$1" : "",
   );
+  // Removing file guidance by hand must stay distinguishable from a stock Knowledge seed.
+  return fileMemory ? body : `<!-- Seeded for Knowledge -->\n\n${body}`;
 }
 
 export async function loadWorkspaceTemplate(
