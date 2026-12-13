@@ -51,6 +51,7 @@ export function createSessionActivity(notify: () => void) {
   let runningLimit: { total: number } | undefined;
   let runningExtras: ReadonlySet<string> = new Set();
   let runningUnavailable = false;
+  let runningOnly = false;
   let runningRequest: { controller: AbortController; promise: Promise<void> } | undefined;
   let activeParams: Parameters<typeof requestSessionListParams>[1] | undefined;
   let requestState: "idle" | "deferred" | "loading" | "retrying" = "idle";
@@ -130,6 +131,7 @@ export function createSessionActivity(notify: () => void) {
     runningLimit = undefined;
     runningExtras = new Set();
     runningUnavailable = false;
+    runningOnly = false;
     currentFilters = null;
     historyRows.reset();
     normalizedLocation = "";
@@ -369,6 +371,7 @@ export function createSessionActivity(notify: () => void) {
   function denyAccess(error: unknown): void {
     forbidden = true;
     runningUnavailable = false;
+    runningOnly = false;
     eventRefresh.absorb();
     currentResult = undefined;
     historyRows.reset();
@@ -425,7 +428,7 @@ export function createSessionActivity(notify: () => void) {
   function load(
     client: GatewayBrowserClient | null,
     filters: SessionActivityFilters | null,
-    reason: "query" | "refresh" | "retry" | "authority" = "query",
+    reason: "query" | "refresh" | "retry" | "authority" | "reconnect" = "query",
     canEnsureSummaries = summariesAllowed,
     available = true,
   ): Promise<void> {
@@ -464,6 +467,7 @@ export function createSessionActivity(notify: () => void) {
       available &&
       !pageActive &&
       (reason === "authority" ||
+        reason === "reconnect" ||
         (sameFilters && requestState === "deferred" && reason !== "retry"));
     if (!available || deferRead) {
       if (!sameFilters) {
@@ -485,10 +489,11 @@ export function createSessionActivity(notify: () => void) {
     }
     const wasConnected = connected;
     connected = true;
-    if (sameFilters && forbidden && wasConnected && reason !== "retry" && reason !== "authority") {
+    const admits = reason === "retry" || reason === "authority" || reason === "reconnect";
+    if (sameFilters && forbidden && wasConnected && !admits) {
       return Promise.resolve();
     }
-    if (sameQuery && pendingRequest && reason !== "retry" && reason !== "authority") {
+    if (sameQuery && pendingRequest && !admits) {
       if (reason === "refresh") {
         eventRefresh.schedule();
       }
@@ -527,17 +532,28 @@ export function createSessionActivity(notify: () => void) {
     }
     const readRevision = ++historyRevision;
     notify();
-    const current = () => pendingRequest === pending;
+    const current = () => pendingRequest === pending && !forbidden;
     const { includePeople: _people, activeMinutes: _window, ...activeRequest } = request;
     activeParams = { ...activeRequest, activeOnly: true };
-    void requestSessionListParams(client, request, current, { signal: pending.controller.signal })
+    const activeQuery = activeParams;
+    // Entry, reconnect, retry and scope changes read Running beside Recent, never after it.
+    const parallel = reason !== "refresh";
+    let activeSettled: SessionsListResult | null | undefined;
+    let historySettled = false;
+    const history = requestSessionListParams(client, request, current, {
+      signal: pending.controller.signal,
+    })
       .then(async (result) => {
         if (!result || !current()) {
           return;
         }
+        historySettled = true;
+        runningOnly = false;
         const listed = new Set(result.sessions.map(activityRowIdentity));
+        // Accepted running rows outside the period stay until Running confirms they ended,
+        // through a reconnect too; a sharing or identity change starts over.
         const carried =
-          (reason === "refresh" || reason === "retry") && sameQuery
+          sameQuery && reason !== "authority"
             ? (currentResult?.sessions ?? []).filter(
                 (row) => row.hasActiveRun === true && !listed.has(activityRowIdentity(row)),
               )
@@ -553,28 +569,26 @@ export function createSessionActivity(notify: () => void) {
           readRevision,
         );
         void ensureSummaries();
-        if (
-          !result.hasMore &&
-          reason === "refresh" &&
-          carried.length === 0 &&
-          !runningUnavailable
-        ) {
+        if (parallel) {
+          if (activeSettled) {
+            adoptActive(activeSettled, new Set(runningExtras), readRevision);
+          }
+          notify();
+          return;
+        }
+        if (!result.hasMore && carried.length === 0 && !runningUnavailable) {
           return;
         }
         notify();
-        const active = await requestSessionListParams(
-          client,
-          { ...activeRequest, activeOnly: true },
-          current,
-          { signal: pending.controller.signal },
-        ).catch((error: unknown) => {
+        const active = await requestSessionListParams(client, activeQuery, current, {
+          signal: pending.controller.signal,
+        }).catch((error: unknown) => {
           if (isAccessDenied(error)) {
             throw error;
           }
           return null;
         });
         if (active === null && current()) {
-          // An unfinished read is not an empty one: keep known rows and offer a retry.
           runningUnavailable = true;
           return;
         }
@@ -584,23 +598,74 @@ export function createSessionActivity(notify: () => void) {
         adoptActive(active, new Set(carried.map(activityRowIdentity)), readRevision);
       })
       .catch((error: unknown) => {
-        if (pendingRequest === pending && !pending.controller.signal.aborted) {
+        if (pendingRequest === pending && !forbidden && !pending.controller.signal.aborted) {
           if (isAccessDenied(error)) {
             denyAccess(error);
           }
           currentError = formatUiError(error);
           pending.presentation.reject(error);
         }
-      })
-      .finally(() => {
-        if (pendingRequest === pending) {
-          pendingRequest = undefined;
-          requestState = "idle";
-          notify();
-        }
-        pending.completion.resolve();
-        pending.presentation.resolve();
       });
+    const activeRead = parallel
+      ? requestSessionListParams(client, activeQuery, current, {
+          signal: pending.controller.signal,
+        }).then(
+          (active) => {
+            if (!active || !current()) {
+              return;
+            }
+            activeSettled = active;
+            const running = active.sessions.filter((row) => row.hasActiveRun === true);
+            if (historySettled || currentResult) {
+              adoptActive(active, new Set(runningExtras), readRevision);
+            } else if (running.length > 0 && !filters.personId) {
+              // A profile is admitted by Recent's people facet; the home needs no admission.
+              currentResult = reconcileSessionActivityRead(
+                {
+                  ...active,
+                  sessions: running,
+                  hasMore: false,
+                  totalCount: 0,
+                },
+                undefined,
+                historyRows,
+                readRevision,
+              );
+              runningUnavailable = false;
+              runningLimit = active.hasMore
+                ? { total: active.totalCount ?? active.sessions.length }
+                : undefined;
+              runningExtras = new Set(running.map(activityRowIdentity));
+              runningOnly = true;
+            }
+            notify();
+          },
+          (error: unknown) => {
+            if (!current() || pending.controller.signal.aborted) {
+              return;
+            }
+            if (isAccessDenied(error)) {
+              denyAccess(error);
+              pending.presentation.reject(error);
+              notify();
+              return;
+            }
+            activeSettled = null;
+            // An unfinished read is not an empty one: keep known rows and offer a retry.
+            runningUnavailable = true;
+            notify();
+          },
+        )
+      : undefined;
+    void Promise.all([history, activeRead]).finally(() => {
+      if (pendingRequest === pending) {
+        pendingRequest = undefined;
+        requestState = "idle";
+        notify();
+      }
+      pending.completion.resolve();
+      pending.presentation.resolve();
+    });
     return pending.completion.promise;
   }
 
@@ -638,6 +703,10 @@ export function createSessionActivity(notify: () => void) {
     },
     get runningUnavailable() {
       return runningUnavailable;
+    },
+    /** Running arrived first; Recent for this scope is still being read. */
+    get recentPending() {
+      return runningOnly && requestState !== "idle" && !currentError;
     },
     get runningRetrying() {
       return runningRequest !== undefined;

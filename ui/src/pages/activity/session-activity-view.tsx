@@ -50,6 +50,7 @@ export type SessionActivityViewProps = {
   runningExtras?: ReadonlySet<string>;
   runningUnavailable?: boolean;
   runningRetrying?: boolean;
+  recentPending?: boolean;
   onRunningRetry?: () => void;
   error?: string;
   onRetry: () => void;
@@ -63,6 +64,7 @@ function DaySessions(props: {
   scope: string;
   day: { key: string; sessions: readonly GatewaySessionRow[] };
   viewing?: ReadonlySet<string>;
+  reading?: boolean;
 }) {
   const automation = createMemo(() =>
     props.view.filters.query || props.view.filters.personId
@@ -76,7 +78,8 @@ function DaySessions(props: {
   const motion = createKeyedListMotion({
     ids: () => regular().map(activityRowIdentity),
     scope: () => props.scope,
-    active: () => true,
+    // Animated rows and section heights suppress the browser's scroll anchoring for the reader.
+    active: () => !props.reading,
     ready: () => Boolean(props.view.result),
   });
   return (
@@ -337,7 +340,13 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
               <h3 class="settings-section__heading">
                 {t(day().key === "running" ? "activityFeed.running" : "activityFeed.recent")}
               </h3>
-              <DaySessions view={props} scope={scope()} day={day()} viewing={viewing()} />
+              <DaySessions
+                view={props}
+                scope={scope()}
+                day={day()}
+                viewing={viewing()}
+                reading={readingScope() === scope()}
+              />
               <Show when={day().key === "running" && props.runningUnavailable}>
                 <div class="activity-feed__note" data-activity-running-unavailable>
                   <span role="alert">{t("activityFeed.runningUnavailable")}</span>
@@ -364,11 +373,12 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
             </section>
           )}
         </For>
-      ) : (
+      ) : props.recentPending ? undefined : (
         <section class="activity-feed__empty" role="status">
           {t("activityFeed.noSessions")}
         </section>
       )}
+      <Show when={props.recentPending}>{renderActivityLoading()}</Show>
       {projection().matchedCount > shownCount() ? (
         <p class="activity-feed__footer">
           {t("activityFeed.showing", {

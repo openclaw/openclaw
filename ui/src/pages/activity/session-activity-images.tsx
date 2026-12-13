@@ -3,16 +3,26 @@ import type { ArtifactsListResult } from "../../../../packages/gateway-protocol/
 import { resolveArtifactDownloadSource } from "../../api/artifact-download.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { Icon } from "../../components/solid/icon.tsx";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { buildManagedOutgoingImageVariantUrl } from "../chat/components/chat-message-local-media.ts";
 
 registerEnglishCatalog(registerActivityEnglish);
 
 const SHOWN_IMAGES = 3;
+const PREVIEW_WIDTH = 480;
 // Rows start reading this far below the visible area, so a strip lands before the reader sees it.
 const PREFETCH_MARGIN = "0px 0px 240px 0px";
+
+function managedRendition(artifactId: string, mimeType: string | undefined): boolean {
+  return (
+    artifactId.startsWith("artifact_managed_image_") &&
+    mimeType?.split(";", 1)[0]?.trim().toLowerCase() !== "image/gif"
+  );
+}
 
 function scrollRoot(element: Element): Element | null {
   for (let node = element.parentElement; node; node = node.parentElement) {
@@ -29,11 +39,11 @@ export function ActivitySessionImages(props: {
   sessionKey: string;
   agentId?: string;
 }) {
-  // Listed images reserve their tiles before the downloads finish, so rows never move.
+  // Listed images keep their tiles through download and failure, so rows never move after the list.
   const [slots, setSlots] = createSignal<readonly string[]>([]);
   const [urls, setUrls] = createSignal<ReadonlyMap<string, string>>(new Map());
   const [failed, setFailed] = createSignal<ReadonlySet<string>>(new Set());
-  const shown = () => slots().filter((id) => !failed().has(id));
+  const shown = slots;
   const [visible, setVisible] = createSignal(false);
   const abort = new AbortController();
   const objectUrls: string[] = [];
@@ -61,7 +71,7 @@ export function ActivitySessionImages(props: {
       images.map(async (artifact) => {
         const source = await resolveArtifactDownloadSource(
           host,
-          { ...scope, artifactId: artifact.id, variant: "thumbnail", previewWidth: 480 },
+          { ...scope, artifactId: artifact.id, variant: "thumbnail", previewWidth: PREVIEW_WIDTH },
           abort.signal,
         ).catch(() => null);
         if (abort.signal.aborted) {
@@ -71,7 +81,17 @@ export function ActivitySessionImages(props: {
           setFailed((current) => new Set(current).add(artifact.id));
           return;
         }
-        const url = source.blob ? URL.createObjectURL(source.blob) : source.url;
+        // Managed images grant the original; the same ticket reads the bounded rendition.
+        const url = source.blob
+          ? URL.createObjectURL(source.blob)
+          : managedRendition(artifact.id, artifact.mimeType)
+            ? buildManagedOutgoingImageVariantUrl(
+                source.url,
+                "thumbnail",
+                context.resourceBasePath,
+                PREVIEW_WIDTH,
+              )
+            : source.url;
         if (source.blob) {
           objectUrls.push(url);
         }
@@ -138,13 +158,23 @@ export function ActivitySessionImages(props: {
           class="activity-feed__thumbs"
           role="group"
           aria-label={t("activityFeed.deliveredImages")}
-          aria-busy={shown().some((id) => !urls().has(id)) ? "true" : "false"}
+          aria-busy={shown().some((id) => !urls().has(id) && !failed().has(id)) ? "true" : "false"}
         >
           <For each={shown()} keyed={(id) => id}>
             {(id) => (
-              <span class="activity-feed__thumb">
-                <Show when={urls().get(id())}>
-                  {(url) => <img src={url()} alt="" decoding="async" />}
+              <span class="activity-feed__thumb" data-failed={failed().has(id()) ? "" : undefined}>
+                <Show when={!failed().has(id()) && urls().get(id())}>
+                  {(url) => (
+                    <img
+                      src={url()}
+                      alt=""
+                      decoding="async"
+                      onError={() => setFailed((current) => new Set(current).add(id()))}
+                    />
+                  )}
+                </Show>
+                <Show when={failed().has(id())}>
+                  <Icon name="image" />
                 </Show>
               </span>
             )}

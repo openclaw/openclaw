@@ -1270,6 +1270,17 @@ openclaw-activity-page {
   object-fit: cover;
 }
 
+.activity-feed__thumb[data-failed] {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+
+.activity-feed__thumb[data-failed] svg {
+  width: 16px;
+  height: 16px;
+}
+
 .activity-feed__thumb::after {
   position: absolute;
   inset: 0;

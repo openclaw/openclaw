@@ -177,6 +177,93 @@ suite.define(() => {
     );
   });
 
+  it("shows Running while Recent is pending or failed and keeps a known run through reconnect", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, serviceWorkers: "block", locale: "en-US" },
+      async ({ page }) => {
+        const eightDaysAgo = Date.now() - 8 * 24 * 60 * 60_000;
+        const migration = {
+          ...historyRow("agent:main:week-long-migration", "Week-long migration"),
+          lastActivityAt: eightDaysAgo,
+          updatedAt: eightDaysAgo,
+          status: "running",
+          hasActiveRun: true,
+          activeRunIds: ["migration-run"],
+        };
+        const notes = {
+          ...historyRow("agent:main:release-notes", "Release notes"),
+          status: "done",
+        };
+        const gate = () => {
+          let open!: (value: unknown) => void;
+          const promise = new Promise<unknown>((resolve) => {
+            open = resolve;
+          });
+          return { promise, open };
+        };
+        const state = {
+          history: gate(),
+          running: null as ReturnType<typeof gate> | null,
+          active: [migration] as unknown[],
+        };
+        const gateway = await installMockGateway(
+          page,
+          {},
+          {
+            requestHandlers: {
+              "sessions.list": async (params) =>
+                requireRecord(params).activeOnly === true
+                  ? state.running
+                    ? await state.running.promise
+                    : chatSessionListResponse(state.active)
+                  : requireRecord(params).includePeople === true
+                    ? await state.history.promise
+                    : chatSessionListResponse([]),
+            },
+          },
+        );
+        await page.goto(`${suite.server.baseUrl}activity`);
+        await waitForControlUiRoute(page, { routeId: "activity", search: "" });
+        const groups = page.locator(".activity-feed__day");
+        const row = page.locator(`[data-activity-session="${migration.key}"]`);
+        await expectCount(row).toBe(1);
+        await expectText(groups.first().locator("h3")).toBe("Running");
+        expect(await page.locator(".activity-feed__loading[aria-busy='true']").count()).toBe(1);
+        expect(await page.getByText("No sessions match these filters.").count()).toBe(0);
+        await captureUiProof(suite, page, "running-first", "recent-pending.png");
+
+        state.history.open({ __mockError: { code: "UNAVAILABLE", message: "Request timed out" } });
+        const feedback = page.locator(".activity-feed__toolbar .activity-feed__feedback");
+        await expectCount(feedback.getByRole("alert")).toBe(1);
+        await expectCount(page.locator(".activity-feed__loading")).toBe(0);
+        expect(await row.count()).toBe(1);
+        expect(await page.getByText("No sessions match these filters.").count()).toBe(0);
+        await captureUiProof(suite, page, "running-first", "recent-failed.png");
+
+        state.history = gate();
+        state.history.open(chatSessionListResponse([notes]));
+        await feedback.getByRole("button", { name: "Retry" }).click();
+        await expectCount(page.locator(`[data-activity-session="${notes.key}"]`)).toBe(1);
+        expect(await row.count()).toBe(1);
+
+        const historyReads = async () =>
+          (await gateway.getRequests("sessions.list", { includePeople: true })).length;
+        const beforeReconnect = await historyReads();
+        state.running = gate();
+        await gateway.setOnline(false);
+        await waitForControlUiGatewayReconnecting(page);
+        await gateway.setOnline(true);
+        await waitForControlUiGatewayReady(page);
+        await expect.poll(historyReads).toBeGreaterThan(beforeReconnect);
+        await expectCount(page.locator(`[data-activity-session="${notes.key}"]`)).toBe(1);
+        expect(await row.count()).toBe(1);
+        await captureUiProof(suite, page, "running-first", "reconnect-running-pending.png");
+        state.running.open(chatSessionListResponse([]));
+        await expectCount(row).toBe(0);
+      },
+    );
+  });
+
   it("shows running and queued work from the Gateway on entry and reconnect without events", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, serviceWorkers: "block", locale: "en-US" },

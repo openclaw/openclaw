@@ -777,3 +777,88 @@ it("discards a Running retry after a scope change and closes it on denial", asyn
   expect(controller.denied).toBe(true);
   expect(controller.runningUnavailable).toBe(false);
 });
+
+it("shows Running while Recent is pending and after Recent times out or is rejected", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  routeRunningReads(client, request, [older]);
+  const recent = createDeferred<SessionsListResult>();
+  request.mockReturnValueOnce(recent.promise);
+  const loading = controller.load(client, filters);
+  await vi.waitFor(() => expect(controller.result?.sessions).toEqual([older]));
+  expect(controller.recentPending).toBe(true);
+  expect(controller.result?.totalCount).toBe(0);
+  recent.reject(new Error("Request timed out"));
+  await loading;
+  expect(controller.result?.sessions).toEqual([older]);
+  expect(controller.error).toBe("Request timed out");
+  expect(controller.recentPending).toBe(false);
+  expect(controller.loading).toBe(false);
+  const other = { ...active, key: "agent:work:other", sessionId: "other", hasActiveRun: false };
+  request.mockResolvedValueOnce(sessionActivityListing([other], { hasMore: false }));
+  await controller.load(client, filters, "retry");
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  expect(controller.error).toBeUndefined();
+});
+
+it("keeps an accepted older run through a same-scope reconnect until Running settles", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  const other = { ...active, key: "agent:work:other", sessionId: "other", hasActiveRun: false };
+  let running = createDeferred<SessionsListResult>();
+  routeRunningReads(client, request, () => running.promise);
+  request.mockResolvedValue(sessionActivityListing([other], { hasMore: false }));
+  const entry = controller.load(client, filters);
+  running.resolve(sessionActivityListing([older]));
+  await entry;
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  await controller.load(client, filters, "query", false, false);
+  running = createDeferred<SessionsListResult>();
+  const reconnect = controller.load(client, filters, "reconnect");
+  await vi.waitFor(() => expect(controller.loading).toBe(true));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  running.resolve(sessionActivityListing([]));
+  await reconnect;
+  expect(controller.result?.sessions).toEqual([other]);
+  expect(controller.runningExtras.size).toBe(0);
+
+  running = createDeferred<SessionsListResult>();
+  const accepted = controller.load(client, filters, "reconnect");
+  running.resolve(sessionActivityListing([older]));
+  await accepted;
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  running = createDeferred<SessionsListResult>();
+  const sharing = controller.load(client, filters, "authority");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(controller.result?.sessions).toEqual([other]);
+  running.resolve(sessionActivityListing([older]));
+  await sharing;
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+});
+
+it("does not let a Running read restore rows after Recent is denied, or Recent after Running is", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  const denied = new GatewayRequestError({ code: "FORBIDDEN", message: "Activity denied" });
+  let running = createDeferred<SessionsListResult>();
+  routeRunningReads(client, request, () => running.promise);
+  request.mockRejectedValueOnce(denied);
+  const first = controller.load(client, filters);
+  await vi.advanceTimersByTimeAsync(0);
+  running.resolve(sessionActivityListing([older]));
+  await first;
+  expect(controller.result).toBeUndefined();
+  expect(controller.denied).toBe(true);
+
+  running = createDeferred<SessionsListResult>();
+  const recent = createDeferred<SessionsListResult>();
+  request.mockReturnValueOnce(recent.promise);
+  const second = controller.load(client, filters, "retry");
+  running.reject(denied);
+  await vi.advanceTimersByTimeAsync(0);
+  recent.resolve(sessionActivityListing([active], { hasMore: false }));
+  await second;
+  expect(controller.result).toBeUndefined();
+  expect(controller.denied).toBe(true);
+});

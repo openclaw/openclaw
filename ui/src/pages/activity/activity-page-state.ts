@@ -122,11 +122,11 @@ export function createActivityPageState(context: ApplicationContext) {
       presencePayload = presence ? { presence } : undefined;
     }
     syncRunInspector(gateway, snapshot, identityChanged);
-    syncSessionActivity(authorityChanged ? "authority" : "query");
+    syncSessionActivity(authorityChanged ? "reconnect" : "query");
     reconcileSessions();
   }
 
-  function syncSessionActivity(reason: "query" | "retry" | "authority" = "query") {
+  function syncSessionActivity(reason: "query" | "retry" | "reconnect" = "query") {
     const snapshot = context.gateway.snapshot;
     const accessLost =
       snapshot.phase === "connected" &&

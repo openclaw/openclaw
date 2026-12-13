@@ -904,23 +904,105 @@ suite.define(() => {
       },
     ));
 
-  it("drops a thumbnail whose download fails instead of loading forever", () =>
+  it("keeps the row below still from listing through a failed only thumbnail", () =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
         const gateway = await openProfile(page, null, "light");
         await settleRows(page);
         const key = "agent:lumen:inventory";
-        const { row } = await resetWithPendingThumbnails(page, gateway, key, false);
+        await gateway.setMethodResponse("artifacts.list", {
+          artifacts: [
+            {
+              id: `${key}:sky`,
+              type: "image",
+              title: "sky.png",
+              mimeType: imageFiles.sky.mimeType,
+              sessionKey: key,
+              download: { mode: "bytes" },
+            },
+          ],
+        });
+        const { row, next } = await resetWithPendingThumbnails(page, gateway, key, true);
+        await expect.poll(() => row.locator(".activity-feed__thumb").count()).toBe(0);
+        const beforeList = (await next.boundingBox())?.y;
+        await gateway.resolveDeferred("artifacts.list");
         const strip = row.locator(".activity-feed__thumbs");
         await expect.poll(() => strip.getAttribute("aria-busy")).toBe("true");
+        const afterList = (await next.boundingBox())?.y;
         await gateway.rejectDeferred("artifacts.download", {
           code: "UNAVAILABLE",
           message: "Thumbnail unavailable",
         });
         await expect.poll(() => strip.getAttribute("aria-busy")).toBe("false");
+        const afterFailure = (await next.boundingBox())?.y;
+        await captureUiProof(suite, page, "thumbnails", "failed.png");
+        console.info(
+          `[activity-thumbnail-failure-geometry] ${JSON.stringify({ beforeList, afterList, afterFailure })}`,
+        );
+        expect(afterFailure).toBe(afterList);
         expect(await row.locator(".activity-feed__thumb").count()).toBe(1);
-        expect(await row.locator(".activity-feed__thumb img").count()).toBe(1);
+        expect(await row.locator(".activity-feed__thumb[data-failed] svg").count()).toBe(1);
+        expect(await row.locator(".activity-feed__thumb img").count()).toBe(0);
+      },
+    ));
+
+  it("reads managed images as the bounded thumbnail rendition with the granted ticket", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const key = "agent:lumen:badges";
+        const managedId = "artifact_managed_image_badge";
+        const fullUrl = `/api/chat/media/outgoing/${encodeURIComponent(key)}/badge-attachment/full?mediaTicket=ticket-1`;
+        const media: string[] = [];
+        const sky = await readFile(imageFiles.sky.url);
+        await page.route("**/api/chat/media/outgoing/**", async (route) => {
+          const url = new URL(route.request().url());
+          media.push(url.pathname + url.search);
+          await route.fulfill({ status: 200, contentType: "image/jpeg", body: sky });
+        });
+        const gateway = await openProfile(page, null, "light");
+        await settleRows(page);
+        const artifact = {
+          id: managedId,
+          type: "image",
+          title: "badge.jpg",
+          mimeType: "image/jpeg",
+          sessionKey: key,
+          download: { mode: "url" },
+        };
+        await gateway.setMethodResponse("artifacts.list", { artifacts: [artifact] });
+        await gateway.setMethodResponse("artifacts.download", { artifact, url: fullUrl });
+        const sessions = fixture(Date.now()).sessions.map((entry) =>
+          entry.key === key ? Object.assign({}, entry, { sessionId: "badges-2" }) : entry,
+        );
+        await gateway.setMethodResponse("sessions.list", chatSessionListResponse(sessions));
+        await gateway.emitGatewayEvent("sessions.changed", {
+          agentId: "lumen",
+          reason: "reset",
+          sessionKey: key,
+        });
+        const row = page.locator(".activity-feed__session-row", {
+          has: page.locator(`[data-activity-session="${key}"]`),
+        });
+        const image = row.locator(".activity-feed__thumb img");
+        await expect.poll(() => media.length).toBeGreaterThan(0);
+        await expect
+          .poll(() =>
+            image.evaluateAll((images) =>
+              images.map((node) => (node as HTMLImageElement).naturalWidth > 0),
+            ),
+          )
+          .toEqual([true]);
+        const downloads = await gateway.getRequests("artifacts.download", {
+          artifactId: managedId,
+        });
+        expect(downloads.length).toBe(1);
+        console.info(`[activity-managed-rendition] ${JSON.stringify(media)}`);
+        expect(media).toEqual([
+          `/api/chat/media/outgoing/${encodeURIComponent(key)}/badge-attachment/thumbnail?mediaTicket=ticket-1&v=5&width=480`,
+        ]);
+        expect(media.some((url) => url.includes("/full"))).toBe(false);
       },
     ));
 
