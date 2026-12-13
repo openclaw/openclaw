@@ -224,6 +224,39 @@ describe("outbound policy helpers", () => {
     });
   });
 
+  // A message id can name a message in any thread of the channel, and core cannot see which.
+  it.each([
+    {
+      action: "react" as const,
+      messageId: "1700000000.000300",
+      expected: /message="1700000000.000300"/,
+    },
+    {
+      action: "unsend" as const,
+      messageId: "1700000000.000300",
+      expected: /message="1700000000.000300"/,
+    },
+    { action: "react" as const, messageId: "1700000000.000200", expected: "allow" as const },
+    {
+      action: "poll-vote" as const,
+      messageId: "1700000000.000300",
+      expected: /message="1700000000.000300"/,
+    },
+  ])("judges a thread turn's $action of message $messageId", ({ action, messageId, expected }) => {
+    expectCrossContextPolicyResult(expected, {
+      cfg: { tools: { message: { crossContext: { allowWithinProvider: false } } } },
+      channel: "workspace",
+      action,
+      args: { to: "C1", messageId },
+      toolContext: {
+        currentChannelId: "C1",
+        currentChannelProvider: "workspace",
+        currentThreadTs: "1700000000.000100",
+        currentMessageId: "1700000000.000200",
+      },
+    });
+  });
+
   it("uses presentation when available and preferred", async () => {
     const decoration = await buildCrossContextDecoration({
       cfg: { channels: { richchat: {} } } as OpenClawConfig,

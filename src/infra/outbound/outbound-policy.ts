@@ -114,6 +114,9 @@ const MESSAGE_WRITE_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
   "delete",
   "pin",
   "unpin",
+  "react",
+  "unsend",
+  "poll-vote",
 ]);
 
 /** Returns the explicit or inherited thread delivery will apply, read from a copy of the params. */
@@ -148,13 +151,21 @@ function resolveDeniedThreadPlacement(
   const sourceMessage = normalizeOptionalStringifiedId(params.toolContext?.currentMessageId);
   // A source at the channel level keeps the threads nested in its channel (#213048), including the
   // one a top-level turn opens under its own message. A source inside a thread keeps that thread.
-  if (!sourceThread || sourceThread === sourceMessage) {
+  // A root whose thread is its own message is inside one when the channel says posting at the
+  // channel would leave it (a Slack Agent View root), and at the channel level otherwise.
+  if (
+    !sourceThread ||
+    (sourceThread === sourceMessage && params.toolContext?.sameChannelThreadRequired !== true)
+  ) {
     return undefined;
   }
   if (MESSAGE_WRITE_ACTIONS.has(params.action)) {
     // Core cannot tell which thread holds a message without asking the provider, so a thread turn
     // may only change the messages it knows are in its thread: the thread root and its own.
-    const raw = params.args.messageId ?? params.args.message_id;
+    const raw =
+      params.args.messageId ??
+      params.args.message_id ??
+      (params.action === "poll-vote" ? (params.args.pollId ?? params.args.poll_id) : undefined);
     const messageId = typeof raw === "number" ? String(raw) : normalizeOptionalString(raw);
     return messageId && messageId !== sourceThread && messageId !== sourceMessage
       ? `message="${messageId}"`
@@ -180,7 +191,9 @@ function resolveDeniedThreadPlacement(
     const optsOut = params.args.topLevel === true || params.args.threadId === null;
     return messageAddressed || optsOut ? "at the top level" : undefined;
   }
-  if (thread !== sourceThread && thread !== sourceMessage) {
+  // Only the root names the thread: Slack takes a reply's ts as thread_ts too, and that post can
+  // land outside the thread.
+  if (thread !== sourceThread) {
     return `thread="${thread}"`;
   }
   // A Slack reply broadcast is also posted at the channel's top level.

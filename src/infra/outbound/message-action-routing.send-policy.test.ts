@@ -382,12 +382,23 @@ describe("runMessageAction core send routing", () => {
     name: string;
     action?: ChannelMessageActionName;
     params: Record<string, unknown>;
-    turn?: "top-level" | "headers";
+    turn?: "top-level" | "managed-root" | "headers";
     denied?: boolean;
   }>([
     { name: "the channel inheriting the current thread", params: {} },
     { name: "the current thread id", params: { threadId: "1712345678.123456" } },
     { name: "a reply into the current thread", params: { replyTo: "1712345678.123456" } },
+    // Slack wants the root as thread_ts; a reply's ts can post outside the thread.
+    {
+      name: "a reply to the message that started the turn",
+      params: { replyTo: "1712345688.654321" },
+      denied: true,
+    },
+    {
+      name: "the message that started the turn as thread id",
+      params: { threadId: "1712345688.654321" },
+      denied: true,
+    },
     { name: "another thread id", params: { threadId: "1712349999.000100" }, denied: true },
     { name: "a reply into another thread", params: { replyTo: "1712349999.000100" }, denied: true },
     { name: "the channel's top level", params: { topLevel: true }, denied: true },
@@ -452,12 +463,44 @@ describe("runMessageAction core send routing", () => {
       params: { messageId: "1712349999.000200" },
       denied: true,
     },
+    {
+      name: "a reaction to the message that started the turn",
+      action: "react",
+      params: { messageId: "1712345688.654321", emoji: "eyes" },
+    },
+    {
+      name: "a reaction to a message in another thread",
+      action: "react",
+      params: { messageId: "1712349999.000200", emoji: "eyes" },
+      denied: true,
+    },
+    // A Slack-managed root (Agent View) is its own thread, whose id is the root message's own.
+    { name: "the channel from a managed root turn", params: {}, turn: "managed-root" },
+    {
+      name: "another thread from a managed root turn",
+      params: { threadId: "1712349999.000100" },
+      turn: "managed-root",
+      denied: true,
+    },
+    {
+      name: "an edit of a message elsewhere from a managed root turn",
+      action: "edit",
+      params: { messageId: "1712349999.000200", message: "edited" },
+      turn: "managed-root",
+      denied: true,
+    },
     // A top-level turn is bound to the channel, which keeps the threads nested in it.
     { name: "the channel from a top-level turn", params: {}, turn: "top-level" },
     {
       name: "an edit of a message in a thread from a top-level turn",
       action: "edit",
       params: { messageId: "1712349999.000200", message: "edited" },
+      turn: "top-level",
+    },
+    {
+      name: "a reaction to a message in a thread from a top-level turn",
+      action: "react",
+      params: { messageId: "1712349999.000200", emoji: "eyes" },
       turn: "top-level",
     },
     {
@@ -502,7 +545,11 @@ describe("runMessageAction core send routing", () => {
                 To: "channel:C123",
                 ChatType: "channel",
                 CurrentMessageId: currentMessageId,
-                ...(scenario.turn === "top-level" ? {} : { MessageThreadId: thread }),
+                ...(scenario.turn === "top-level"
+                  ? {}
+                  : scenario.turn === "managed-root"
+                    ? { MessageThreadId: currentMessageId, ReplyToMode: "off" as const }
+                    : { MessageThreadId: thread }),
               },
             }),
             currentMessageId,
@@ -561,11 +608,17 @@ describe("runMessageAction core send routing", () => {
       params: { threadId: null },
       denied: true,
     },
-    // Matrix edits by room and event id, whatever thread holds the event.
+    // Matrix edits and reacts by room and event id, whatever thread holds the event.
     {
       name: "an edit of an event in another thread",
       action: "edit",
       params: { messageId: "$elsewhere", message: "edited" },
+      denied: true,
+    },
+    {
+      name: "a reaction to an event in another thread",
+      action: "react",
+      params: { messageId: "$elsewhere", emoji: "ok" },
       denied: true,
     },
   ])(
@@ -621,6 +674,7 @@ describe("runMessageAction core send routing", () => {
   it.each([
     { action: "edit" as const, messageId: 500 },
     { action: "delete" as const, messageId: "500" },
+    { action: "react" as const, messageId: 500 },
   ])(
     "refuses a restricted topic turn's $action of a message outside its topic",
     async (scenario) => {
@@ -648,6 +702,7 @@ describe("runMessageAction core send routing", () => {
             target: "-1001234567890:topic:42",
             messageId: scenario.messageId,
             message: "edited",
+            emoji: "eyes",
           },
           toolContext: {
             currentChannelProvider: "telegram",
