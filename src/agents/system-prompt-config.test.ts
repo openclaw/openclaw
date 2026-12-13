@@ -615,8 +615,18 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       "quiet",
       { channelId: "feishu", accountId: undefined },
     ],
-    ["internal session", { kind: "internal" as const }, "voice", { channelId: undefined, accountId: undefined }],
-    ["none session", { kind: "none" as const }, "voice", { channelId: undefined, accountId: undefined }],
+    [
+      "internal session",
+      { kind: "internal" as const },
+      "voice",
+      { channelId: undefined, accountId: undefined },
+    ],
+    [
+      "none session",
+      { kind: "none" as const },
+      "voice",
+      { channelId: undefined, accountId: undefined },
+    ],
     ["unbound session", undefined, "voice", { channelId: "feishu", accountId: "voice" }],
   ])(
     "scopes TTS prompt hints for %s",
@@ -624,6 +634,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       const hint = vi
         .spyOn(ttsSettings, "buildTtsSystemPromptHintAsync")
         .mockResolvedValue(undefined);
+      hint.mockClear();
       await buildPrompt({
         config: {},
         agentId: "main",
@@ -631,7 +642,8 @@ describe("buildConfiguredAgentSystemPrompt", () => {
         sessionPromptDelivery,
         runtimeAccountId,
       });
-      const options = hint.mock.calls.at(-1)?.[2];
+      expect(hint).toHaveBeenCalledOnce();
+      const options = hint.mock.calls[0]?.[2];
       expect({ channelId: options?.channelId, accountId: options?.accountId }).toEqual(expected);
     },
   );
