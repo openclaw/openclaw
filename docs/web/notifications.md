@@ -100,7 +100,9 @@ On iPhone and iPad, Web Push is available only after two steps. First, install t
 
 Browser notifications open inside the browser that subscribed. A browser that subscribed through the OpenClaw ID loader opens the page on the claw's OpenClaw ID address without a Gateway handoff. Otherwise it would be switched to `gateway.publicOrigin`, which it may not be able to reach.
 
-When you view a final reply in the foreground, the browser dismisses its matching completion alert.
+Automatic dismissal requires a browser subscription bound to your signed-in Gateway profile.
+When you view a final reply in the foreground, that browser dismisses its matching completion alert.
+Device-only subscriptions without a Gateway profile still require manual dismissal.
 Opening a session or loading history alone does not count. Unseen replies, other profiles,
 and older alerts without matching message identity remain untouched.
 If matching metadata would exceed the push service’s payload limit, the Gateway sends

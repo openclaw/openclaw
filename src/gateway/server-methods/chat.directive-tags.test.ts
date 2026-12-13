@@ -28,6 +28,7 @@ import type {
 } from "../../auto-reply/get-reply-options.types.js";
 import { setReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { getTotalPendingReplies } from "../../auto-reply/reply/dispatcher-registry.js";
+import { bindQueuedReplyCompletionIdentity } from "../../auto-reply/reply/queued-reply-completion.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
@@ -3110,7 +3111,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
               { assistantTranscriptOwned: true },
             ),
           ],
-          completion: { kind: "completed", ...receipt },
+          completion: bindQueuedReplyCompletionIdentity({ kind: "completed" }, receipt),
           isCurrent: () => true,
         });
         const call = context.broadcast.mock.calls.find(

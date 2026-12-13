@@ -18,6 +18,7 @@ import type { FollowupExecutionResult } from "./followup-turn-execution.js";
 import type { FollowupRun } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
 import type { QueuedFollowupReplyBatch } from "./queue/types.js";
+import { readQueuedReplyCompletionIdentity } from "./queued-reply-completion.js";
 import type {
   AdmittedFollowupTurn,
   FollowupRunnerParams,
@@ -184,7 +185,7 @@ beforeEach(() => {
 
 describe("createFollowupRunner", () => {
   it.each(["assistantTranscriptIdempotencyKey", "assistantTranscriptMessageId"] as const)(
-    "preserves committed %s in queued completion",
+    "keeps committed %s internal without widening the queued callback",
     async (field) => {
       const deliver = attachSource(turn);
       const execution = createExecution();
@@ -209,10 +210,12 @@ describe("createFollowupRunner", () => {
       };
       state.execute.mockResolvedValue(execution);
       await createRunner()(turn.queued);
-      expect(deliver).toHaveBeenCalledWith(
-        expect.objectContaining({
-          completion: expect.objectContaining({ kind: "completed", [field]: "saved-final" }),
-        }),
+      expect(deliver).toHaveBeenCalledOnce();
+      const completion = deliver.mock.calls[0][0].completion;
+      expect(Object.keys(completion)).toEqual(["kind", "allowCanvasOnly"]);
+      expect(JSON.stringify(completion)).toBe('{"kind":"completed","allowCanvasOnly":true}');
+      expect(readQueuedReplyCompletionIdentity(completion)).toBe(
+        `${field === "assistantTranscriptIdempotencyKey" ? "key" : "id"}:saved-final`,
       );
     },
   );

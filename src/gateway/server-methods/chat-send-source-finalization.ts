@@ -5,9 +5,9 @@ import {
   isReplyPayloadStatusNotice,
 } from "../../auto-reply/reply-payload.js";
 import type { QueuedFollowupReplyBatch } from "../../auto-reply/reply/queue/types.js";
+import { readQueuedReplyCompletionIdentity } from "../../auto-reply/reply/queued-reply-completion.js";
 import type { ReplyDispatchOperation } from "../../auto-reply/reply/reply-dispatcher.types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { encodeCompletionMessageId } from "../../shared/web-push-completion.js";
 import { captureChatAbortRegistrationGuard } from "../chat-abort-lifecycle-internal.js";
 import { appendChatCanvasBlocksToMessage } from "../chat-display-projection.canvas.js";
 import { attachManagedOutgoingMediaToMessage } from "../managed-image-attachments.js";
@@ -103,13 +103,7 @@ export function createChatSendLateReplyFinalizer(
         metadata?.assistantTranscriptOwned === true || metadata?.assistantMessageIndex !== undefined
       );
     });
-    const completionMessageId =
-      completion.kind === "completed"
-        ? encodeCompletionMessageId(
-            completion.assistantTranscriptIdempotencyKey,
-            completion.assistantTranscriptMessageId,
-          )
-        : undefined;
+    const completionMessageId = readQueuedReplyCompletionIdentity(completion);
     const notificationRun = completeNotificationRunFacts(runFacts, replied, completionMessageId);
     const broadcastParams = {
       // Recovery uses its new run's lifecycle owner, not the original source admission.

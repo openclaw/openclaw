@@ -121,13 +121,7 @@ export type QueuedFollowupReplyBatch = {
   payloads: ReplyPayload[];
   completion:
     | { kind: "progress" }
-    | {
-        kind: "completed";
-        stopReason?: string;
-        allowCanvasOnly?: true;
-        assistantTranscriptIdempotencyKey?: string;
-        assistantTranscriptMessageId?: string;
-      }
+    | { kind: "completed"; stopReason?: string; allowCanvasOnly?: true }
     | {
         kind: "failed";
         error: string;
