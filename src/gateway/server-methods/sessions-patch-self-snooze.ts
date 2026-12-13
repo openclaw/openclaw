@@ -3,8 +3,6 @@ import { cancelSelfSnooze } from "../../sessions/session-self-snooze.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { PreparedPatchTarget } from "./sessions-patch-types.js";
 
-// A deferred agent write settles its own intent. It is not a new sidebar choice
-// and must not cancel a later request. Never accept this marker over the wire.
 const deferred = resolveGlobalSingleton<WeakMap<object, ChatRef>>(
   Symbol.for("openclaw.deferredSelfSnoozePatches"),
   () => new WeakMap(),
@@ -15,7 +13,6 @@ export function bindDeferredSelfSnoozePatch<T extends object>(params: T, chat: C
   return params;
 }
 
-// A valid sidebar choice wins at commit, including an explicit wake of an awake row.
 export function cancelSupersededSnooze(
   target: PreparedPatchTarget,
   { deferredSelfSnooze }: { deferredSelfSnooze?: ChatRef },

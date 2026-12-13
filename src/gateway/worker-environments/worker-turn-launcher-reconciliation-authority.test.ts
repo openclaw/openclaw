@@ -80,11 +80,9 @@ describe("reconciliation continuation authority", () => {
         abortSignal: abort.signal,
         media: [{ path: saved.path, contentType: "text/plain" }],
       };
-      // Real attachment commands write to an isolated workspace; only transport is synthetic.
       const executedCommands: string[][] = [];
       const runWorkspaceCommand = vi.fn<WorkerTunnelHandle["runWorkspaceCommand"]>(
         async (command) => {
-          // Simulate transport readiness yielding before its synchronous dispatch guard.
           await Promise.resolve();
           revokeAfter("dispatch");
           command.assertCurrent?.();

@@ -50,6 +50,7 @@ import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "..
 import {
   assertAgyDefaultMode,
   buildAgyContainedToolGuidance,
+  isNativeAgyLaunch,
   prepareAgyContainedLaunch,
 } from "./agy-contained.js";
 import { lastRecordedRequestId, sendAcpCompact } from "./harness-compact.js";
@@ -305,7 +306,9 @@ export async function runAcpHarnessAttempt(params: {
     });
     let handle = await runtime.ensureSession(target());
     assertActive();
-    const supportsToolAttachment = await runtime.advertisesHttpMcp({ handle });
+    const supportsToolAttachment =
+      (params.agent === "antigravity" && isNativeAgyLaunch(params.command)) ||
+      (await runtime.advertisesHttpMcp({ handle }));
     if (
       (!supportsToolAttachment && mcpServers) ||
       (expected && supportsToolAttachment !== expected.supportsToolAttachment)
@@ -496,7 +499,9 @@ export async function runAcpHarnessAttempt(params: {
         loopback?.toolNames.length
           ? buildHarnessVisibleReplyGuidance({
               sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
-              messageToolAvailable: loopback.toolNames.includes("message"),
+              messageToolAvailable: (loopback.targetToolNames ?? loopback.toolNames).includes(
+                "message",
+              ),
               currentConversation: {
                 agentSessionKey: sessionKey,
                 currentChannelProvider: input.messageChannel ?? input.messageProvider,
@@ -532,7 +537,12 @@ export async function runAcpHarnessAttempt(params: {
       : undefined;
     if (
       promptToolsAllowed &&
-      !(contained && (loopback?.toolNames ?? []).every((name) => promptToolsAllowed(name)))
+      !(
+        contained &&
+        (loopback?.targetToolNames ?? loopback?.toolNames ?? []).every((name) =>
+          promptToolsAllowed(name),
+        )
+      )
     ) {
       throw new Error("ACP cannot enforce this prompt-hook tool restriction");
     }

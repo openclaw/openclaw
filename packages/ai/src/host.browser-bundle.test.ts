@@ -39,7 +39,6 @@ it("keeps the default transport host usable in browser bundles", async () => {
   }
   const start = (source: AssistantMessageEventStreamContract, id: string) => {
     const registry = browserHost.createApiRegistry();
-    // Providers belong to this test realm, not the browser VM realm.
     registry.registerApiProvider({ api: id, stream: () => source, streamSimple: () => source });
     return browserHost
       .createLlmRuntime(registry)

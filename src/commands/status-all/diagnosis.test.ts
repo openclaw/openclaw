@@ -94,7 +94,6 @@ describe("statusAllCommand diagnosis", () => {
   });
 
   it("strips terminal controls from channel issues in the diagnostic report", async () => {
-    // Hostile channel runtime data must not reach the operator's Diagnosis line.
     const lines = await runStatusAllReport({
       overview: {
         channelsStatus: {},
@@ -112,7 +111,6 @@ describe("statusAllCommand diagnosis", () => {
 
     const output = lines.join("\n");
     expect(output).toContain("Channel issues (1)");
-    // stripAnsi keeps BEL (0x07), so its absence proves the sanitizer ran.
     expect(output).not.toContain("\u0007");
     expect(output).toContain("evilchannel[acct] runtime: gateway down · fix: restart");
   });

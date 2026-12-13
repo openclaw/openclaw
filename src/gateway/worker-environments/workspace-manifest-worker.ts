@@ -205,7 +205,6 @@ export async function captureWorkspaceSnapshot(params: WorkspaceCaptureArguments
   return await captureWorkspace("workspace.manifest.snapshot", params);
 }
 
-/** Keep complete source inventories in the worker; only the staged document returns. */
 export async function prepareWorkspaceBaseRefresh(
   input: Omit<
     WorkspaceManifestComputationOperations["workspace.manifest.base-refresh"]["input"],
@@ -234,7 +233,6 @@ export async function captureWorkspaceManifestDocument(params: WorkspaceCaptureA
   return await captureWorkspace("workspace.manifest.document", params);
 }
 
-/** Initialization publishes these same scan identities with its baseline, before guest access. */
 export async function captureInitialLocalWorkspaceManifest(params: WorkspaceCaptureArguments) {
   const result = await captureWorkspace("workspace.manifest.initial", params);
   return {
@@ -244,7 +242,6 @@ export async function captureInitialLocalWorkspaceManifest(params: WorkspaceCapt
   };
 }
 
-/** Only the template owner supplies a previous generation after validating immutable source. */
 export async function captureTemplateWorkspaceManifest(
   input: WorkspaceManifestValueInputs["workspace.manifest.template"],
   signal?: AbortSignal,
@@ -288,8 +285,6 @@ export async function computeWorkspaceFileSnapshot(path: string, maxBytes: numbe
     const { readWorkspaceFileSnapshotWithLimit } = await import("./workspace-actual-manifest.js");
     return await readWorkspaceFileSnapshotWithLimit(path, maxBytes, root);
   }
-  // Bulk capture/preflight carries the memo once. A single verification must not
-  // clone a placement's complete cache for every file it observes.
   const hashes = captureHashes(false);
   return hashes.accept(
     await computeValue("workspace.manifest.file", { path, maxBytes, root, hashes: hashes.hashes }),
@@ -383,7 +378,6 @@ export async function loadStagedWorkspaceManifest(
 ) {
   const input = { root, ref, buildCacheInputs };
   const read = () => computeWorkspaceManifest({ type: "workspace.manifest.staged", input }, signal);
-  // A worker's host exchange context owns its policy and authority independently.
   return hasGitWorkerContext()
     ? await read()
     : await joinStagedWorkspaceManifestRead(input, signal, read);
@@ -435,7 +429,6 @@ export async function prepareWorkspaceTreeInput(
   return computeValue("workspace.manifest.tree-input", input);
 }
 
-/** Patch construction and its output observers belong to the existing Git worker. */
 export async function prepareWorkspacePatch(
   input: WorkspaceManifestValueInputs["workspace.reconcile.patch"],
 ) {
@@ -458,11 +451,9 @@ export async function prepareWorkspaceTemporaryDirectory(
     { type: "workspace.reconcile.temporary", input: { prefix } },
     authority,
   );
-  // Creation returns directly to the caller that owns its cleanup, without another authority gate.
   return await fs.mkdtemp(preparedPrefix);
 }
 
-/** Keep physical observations in the existing worker and logical custody on its host. */
 export function runWorkspaceFilesystemComputation<Command extends WorkspaceFilesystemCommand>(
   command: Command,
   options?: WorkspaceFilesystemAuthority,

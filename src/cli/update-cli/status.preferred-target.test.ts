@@ -51,7 +51,6 @@ it("reports fresh native release preferences without changing the source checkou
   const nextSha = await git(source, "rev-parse", "HEAD");
   await git(base, "clone", "--origin", "upstream", source, root);
   await git(root, "checkout", "--detach", sha);
-  // Refresh a moved annotated tag privately; the installed tag stays unchanged.
   await git(source, "tag", "-f", "-a", "v2026.9.1", sha, "-m", "corrected release");
   vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(root);
   const checkUpdateStatus = updateCheck.checkUpdateStatus;

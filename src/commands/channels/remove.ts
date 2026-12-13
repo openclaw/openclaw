@@ -35,7 +35,6 @@ function resolveRemovalAccountId(account: string | undefined): string {
   return accountId;
 }
 
-/** Disable or delete a channel account, stopping gateway runtime state before mutation. */
 export async function channelsRemoveCommand(
   opts: {
     agent?: string;
@@ -106,7 +105,6 @@ export async function channelsRemoveCommand(
         return;
       }
 
-      // Resolve the channel before asking anything, so an unknown id fails instead of prompting.
       const shouldResolveInstallablePlugin = Boolean(lookupChannel || channel);
       const resolvedPluginState = shouldResolveInstallablePlugin
         ? await (async () => {

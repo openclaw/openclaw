@@ -279,6 +279,7 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
           submodules: false
 
@@ -296,6 +297,7 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
           submodules: false
 

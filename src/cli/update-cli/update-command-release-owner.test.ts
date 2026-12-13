@@ -43,7 +43,6 @@ const release = vi.hoisted(() =>
 );
 const legacy = vi.hoisted(() => vi.fn(async () => {}));
 
-// Routing owns these decisions; external preparation and activation do no work in this fixture.
 vi.mock("../../update/cli.js", async (original) => ({
   ...(await original<typeof ReleaseCliModule>()),
   runReleaseUpdateCli: release,
@@ -348,7 +347,6 @@ it.each(["shared", "other device", "unknown inode"] as const)(
     await fs.mkdir(stateDir);
     await fs.mkdir(facts.serviceStateDir);
 
-    // Keep distinct real paths; only their directory metadata models a shared mount.
     const stat = fs.stat;
     vi.spyOn(fs, "stat").mockImplementation(async (pathname, statOptions) => {
       const result = await stat(pathname, statOptions);

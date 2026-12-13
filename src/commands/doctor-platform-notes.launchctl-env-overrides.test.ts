@@ -29,8 +29,6 @@ vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: mocks.note })
 vi.mock("../daemon/service.js", () => ({
   resolveGatewayService: () => ({ readCommand: mocks.readCommand }),
 }));
-// Spy on the real scanner so the warning collector runs the production scan path;
-// the native launchctl result is controlled through execLaunchctl below.
 vi.mock("../daemon/launchd.js", async (importActual) => {
   const actual = await importActual<typeof import("../daemon/launchd.js")>();
   mocks.findJobs = vi.fn(actual.findStaleOpenClawUpdateLaunchdJobs);

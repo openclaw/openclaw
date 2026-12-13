@@ -132,7 +132,6 @@ describe("worker provider node teardown", () => {
     }
   });
 
-  // Unknown (null) hosts take the same non-dedicated path; transition patches cannot express null.
   it("rejects stalled computer cleanup on a shared host despite a provider stop reason", async () => {
     const environmentId = "shared-wedged-desktop";
     const record = await attachedNode(environmentId, true, "session-1");
@@ -178,7 +177,6 @@ describe("worker provider node teardown", () => {
       const service = providerService(
         { destroy },
         {
-          // The driver ignores cancellation and only settles when finally releases it.
           closeEnvironmentComputers: () => {
             cleanupCalls += 1;
             (cleanupCalls === 1 ? cleanupStarted : finalCleanupStarted).resolve();
