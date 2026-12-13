@@ -14,6 +14,7 @@ import { NODE_MCP_TOOLS_CALL_COMMAND } from "../../infra/node-commands.js";
 import { ApnsRegistrationPairingChangedError } from "../../infra/push-apns-store.errors.js";
 import { NodeWorkerProcessesChangedSchema } from "../../worker/worker-process-observation.js";
 import { pairingBindingForSession } from "../node-registry-pairing.js";
+import { personalNodeSubscriptionId } from "../server-chat-state.js";
 import type { NodeEventContext, NodeEventHandleResult } from "../server-node-events-types.js";
 import type { GatewayClient } from "./client-types.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "./gateway-personal-caller.js";
@@ -146,7 +147,7 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
         const subscription = p.event === "chat.subscribe" || p.event === "chat.unsubscribe";
         const link = p.event === "agent.request";
         const requestParams = subscription
-          ? { key: payload.sessionKey, subscriptionId: `personal-node:${nodeId}` }
+          ? { key: payload.sessionKey, subscriptionId: personalNodeSubscriptionId(nodeId) }
           : {
               sessionKey: payload.sessionKey,
               message: p.event === "voice.transcript" ? payload.text : payload.message,

@@ -475,6 +475,7 @@ export type SessionMessageSubscriberRegistry = {
   ) => SessionMessageSubscription | undefined;
   unsubscribe: (connId: string, sessionKey: string, subscriptionId?: string) => void;
   unsubscribeAll: (connId: string) => void;
+  unsubscribeObserver: (subscriptionId: string) => void;
   get: (sessionKey: string) => ReadonlySet<string>;
   getApprovals: (sessionKey: string) => ReadonlySet<string>;
   getLiveToolOutput: (sessionKey: string) => ReadonlySet<string>;
@@ -529,6 +530,10 @@ export function createSessionEventSubscriberRegistry(
 }
 
 /** Create the per-session message subscriber registry. */
+export function personalNodeSubscriptionId(nodeId: string): string {
+  return `personal-node:${nodeId}`;
+}
+
 export function createSessionMessageSubscriberRegistry(
   isConnectionActive?: (connId: string) => boolean,
   onSubscriptionChange?: (connId: string) => void,
@@ -716,6 +721,15 @@ export function createSessionMessageSubscriberRegistry(
       connections.delete(normalizedConnId);
       for (const sessionKey of states.keys()) {
         setSubscription(normalizedConnId, sessionKey);
+      }
+    },
+    unsubscribeObserver: (subscriptionId) => {
+      for (const [connId, states] of [...connections]) {
+        for (const [sessionKey, owners] of [...states]) {
+          if (owners.has(subscriptionId)) {
+            registry.unsubscribe(connId, sessionKey, subscriptionId);
+          }
+        }
       }
     },
     get: (sessionKey) => sessionToConnIds.get(sessionKey.trim()) ?? empty,

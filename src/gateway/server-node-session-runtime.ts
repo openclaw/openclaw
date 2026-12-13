@@ -21,9 +21,10 @@ import {
   type SerializedEventPayload,
 } from "./node-registry.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
-import type {
-  SessionEventSubscriberRegistry,
-  SessionMessageSubscriberRegistry,
+import {
+  personalNodeSubscriptionId,
+  type SessionEventSubscriberRegistry,
+  type SessionMessageSubscriberRegistry,
 } from "./server-chat-state.js";
 
 export function createGatewayNodeSessionRuntime(params: {
@@ -164,6 +165,9 @@ export function createGatewayNodeSessionRuntime(params: {
 
   function unsubscribeAll(nodeId: string, pairingGeneration?: string) {
     const normalizedNodeId = nodeId.trim();
+    params.sessionMessageSubscribers.unsubscribeObserver(
+      personalNodeSubscriptionId(normalizedNodeId),
+    );
     const nodeEntry = nodeSubscriptionIndex.get(normalizedNodeId);
     if (
       !nodeEntry ||

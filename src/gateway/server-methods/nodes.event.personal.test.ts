@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { personalNodeSubscriptionId } from "../server-chat-state.js";
 import { nodeEventHandlers } from "./nodes.event.js";
 import { NodeEventHarness } from "./nodes.event.test-support.js";
 import { invokeNodeRequest } from "./nodes.invoke.test-support.js";
@@ -137,6 +138,21 @@ it("gives a personal node its own chat subscription on the owner's connection", 
       params: { key: "agent:main:open", subscriptionId: "personal-node:phone-1" },
     },
   ]);
+});
+
+it("drops a personal node's chat subscription when the node disconnects", () => {
+  const harness = new NodeEventHarness();
+  const subscribers = harness.runtime.sessionMessageSubscribers;
+  subscribers.subscribe("operator-conn", "agent:main:open");
+  subscribers.subscribe("operator-conn", "agent:main:open", {
+    subscriptionId: personalNodeSubscriptionId("phone-1"),
+  });
+  subscribers.subscribe("operator-conn", "agent:main:node-only", {
+    subscriptionId: personalNodeSubscriptionId("phone-1"),
+  });
+  harness.runtime.nodeUnsubscribeAll("phone-1");
+  expect([...subscribers.get("agent:main:open")]).toEqual(["operator-conn"]);
+  expect([...subscribers.get("agent:main:node-only")]).toEqual([]);
 });
 
 it("sends a replayed personal node voice transcript only once", async () => {
