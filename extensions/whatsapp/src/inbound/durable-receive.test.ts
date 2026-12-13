@@ -208,6 +208,77 @@ describe("WhatsApp durable receive", () => {
     }
   });
   it.each([
+    {
+      scenario: "interleaved claims at the same millisecond",
+      batches: [["a1", "a2"], ["b"]],
+      tied: true,
+      live: ["a1\na2", "b"],
+      replay: ["a1\na2", "b"],
+    },
+    {
+      scenario: "a quiet correction beside an unrelated question",
+      batches: [["ask"], ["b", "Friday"], ["Saturday"]],
+      tied: false,
+      live: ["ask", "Friday", "b", "Saturday"],
+      replay: ["ask", "b"],
+    },
+  ])("replays only the queued turns after $scenario", async ({ batches, tied, live, replay }) => {
+    const bodies: string[] = [];
+    const onError = vi.fn();
+    let recovering = false;
+    const debouncer = createWhatsAppInboundMessageDebouncer({
+      resolveDebounceMs: () => 60_000,
+      onPendingWorkChanged: () => {},
+      markRead: async () => {},
+      onError,
+      onMessage: async (msg) => {
+        bodies.push(msg.payload.body);
+        if (!recovering && !msg.event.isEdit) {
+          const lifecycle = resolveWhatsAppIngressLifecycle(msg)!;
+          await lifecycle.groupHistory!.capture("group", { entries: [] });
+          lifecycle.onDeferred();
+        }
+      },
+    });
+    const dispatch: Parameters<typeof monitor>[0] = async (inbound, lifecycle) => {
+      const id = transportId(inbound);
+      const isEdit = id === "Friday" || id === "Saturday";
+      await debouncer.enqueue({
+        ...createTestWebInboundMessage({
+          event: { id: isEdit ? "note" : id, isEdit, timestamp: 1 },
+          payload: { body: id },
+          wasMentioned: !isEdit,
+          admission: { conversation: { kind: "group", id: JID } },
+        }),
+        receiveOrder: inbound.receiveOrder,
+        turnAdoptionLifecycle: lifecycle,
+      });
+      return { kind: "deferred" };
+    };
+    let active = monitor(dispatch);
+    let receiveOrder = 0;
+    for (const batch of batches) {
+      for (const id of batch) {
+        const receivedAt = tied ? 1 : receiveOrder + 1;
+        await active.admit(
+          { message: message(id), receivedAt, receiveOrder: receiveOrder++ },
+          { receivedAt },
+        );
+      }
+      await active.waitForIdle();
+      await debouncer.drain();
+    }
+    expect(bodies.splice(0)).toEqual(live);
+    await active.stop();
+    recovering = true;
+    active = monitor(dispatch);
+    await active.waitForIdle();
+    await debouncer.drain();
+    expect(onError).not.toHaveBeenCalled();
+    expect(bodies).toEqual(replay);
+    await completed(batches.flat());
+  });
+  it.each([
     ["older than 30 days", 1],
     ["past 450 entries", 451],
   ] as const)("dispatches records %s", async (_name, count) => {
