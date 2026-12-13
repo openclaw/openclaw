@@ -167,20 +167,17 @@ function normalizeRegistryEntries<
 
 function resolveEntry<T extends { expiresAt?: number }>(
   store: Map<string, DiscordRegistryProjection<T>>,
-  params: { id: string; consume?: boolean },
+  id: string,
 ): DiscordRegistryProjection<T> | null {
-  const projection = store.get(params.id);
+  const projection = store.get(id);
   if (!projection) {
     return null;
   }
   const entry = projection.entry;
   const now = Date.now();
   if (entry.expiresAt !== undefined && !isFutureDateTimestampMs(entry.expiresAt, { nowMs: now })) {
-    store.delete(params.id);
+    store.delete(id);
     return null;
-  }
-  if (params.consume !== false) {
-    store.delete(params.id);
   }
   return projection;
 }
@@ -333,7 +330,7 @@ async function resolveRegistryEntry<T extends { id: string; expiresAt?: number }
   entries: Map<string, DiscordRegistryProjection<T>>;
   openStore: (state: DiscordRegistryPersistenceState) => DiscordRegistryStore<T> | undefined;
 }): Promise<T | null> {
-  const inMemory = resolveEntry(params.entries, params);
+  const inMemory = resolveEntry(params.entries, params.id);
   if (inMemory && (params.consume === false || !inMemory.mayBePersisted)) {
     return inMemory.entry;
   }
@@ -358,13 +355,20 @@ export async function resolveDiscordComponentEntryWithPersistence(params: {
     const durableIds = ids.filter(
       (id) => id !== params.id && entries.get(id)?.mayBePersisted !== false,
     );
-    for (const id of ids) {
-      entries.delete(id);
-    }
     const settled = await Promise.all(
       durableIds.map((id) => deletePersistentEntry({ id, openStore: getPersistentComponentStore })),
     );
-    return settled.every(Boolean) ? entry : null;
+    if (!settled.every(Boolean)) {
+      if (!entries.has(params.id)) {
+        entries.set(params.id, { entry, mayBePersisted: true });
+      }
+      return null;
+    }
+    entries.delete(params.id);
+    for (const id of ids) {
+      entries.delete(id);
+    }
+    return entry;
   });
 }
 
@@ -372,11 +376,16 @@ export async function resolveDiscordModalEntryWithPersistence(params: {
   id: string;
   consume?: boolean;
 }): Promise<DiscordModalEntry | null> {
-  return discordComponentRegistryState.withRegistryLock(() =>
-    resolveRegistryEntry({
+  return discordComponentRegistryState.withRegistryLock(async () => {
+    const entries = discordComponentRegistryState.modalEntries;
+    const entry = await resolveRegistryEntry({
       ...params,
-      entries: discordComponentRegistryState.modalEntries,
+      entries,
       openStore: getPersistentModalStore,
-    }),
-  );
+    });
+    if (entry && params.consume !== false) {
+      entries.delete(params.id);
+    }
+    return entry;
+  });
 }

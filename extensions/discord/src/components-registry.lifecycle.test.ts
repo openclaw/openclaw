@@ -268,6 +268,9 @@ it.each([false, true])(
     } finally {
       db.exec("DROP TRIGGER reject_discord_component_delete");
     }
+    expect(
+      await a.run(() => resolveComponent({ id: "confirm", consume: false })),
+    ).toMatchObject({ id: "confirm" });
     await a.dispose();
     const b = f.instance();
     const second = await b.run(() => resolveComponent({ id: "cancel" }));
@@ -409,6 +412,19 @@ it("delivers live callbacks once after their SQLite backups are evicted", async 
     { id: "evicted" },
     { id: "evicted" },
   ]);
+  db.exec(`CREATE TRIGGER reject_discord_evicted_sibling_delete
+    BEFORE DELETE ON plugin_state_entries
+    WHEN OLD.plugin_id = 'discord' AND OLD.namespace = 'discord.components'
+      AND OLD.entry_key = 'sibling'
+    BEGIN SELECT RAISE(ABORT, 'sibling delete unavailable'); END`);
+  try {
+    expect(await a.run(() => resolveComponent({ id: "evicted" }))).toBeNull();
+    expect(
+      await a.run(() => resolveComponent({ id: "evicted", consume: false })),
+    ).toMatchObject({ id: "evicted" });
+  } finally {
+    db.exec("DROP TRIGGER reject_discord_evicted_sibling_delete");
+  }
   const results = await a.run(() =>
     Promise.all([
       resolveComponent({ id: "evicted" }),
