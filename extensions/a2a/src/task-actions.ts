@@ -4,7 +4,12 @@ import { captureChannelReadAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { z } from "zod";
 import { requestA2aPeer, resolveA2aOutboundPeer } from "./outbound.js";
 import { extractA2aMessageText } from "./protocol.js";
-import { a2aPeerScope, getTaskReceipt, pruneTaskReceipts } from "./task-receipts.js";
+import {
+  a2aPeerScope,
+  getTaskReceipt,
+  pruneTaskReceipts,
+  watchTaskReplacement,
+} from "./task-receipts.js";
 
 export { clearA2aTaskReadReceipts } from "./task-receipts.js";
 
@@ -64,29 +69,29 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   }
   const assertAuthority = captureChannelReadAuthority();
   const scope = peerScope(ctx, to);
-  pruneTaskReceipts();
-  const receipt = getTaskReceipt(scope, taskId);
   const directOperator = ctx.conversationReadOrigin === "direct-operator";
-  const assertCurrent = () => {
+  const assertLive = () => {
     assertAuthority?.();
     ctx.assertDirectAdapterHandoff?.();
-    pruneTaskReceipts();
-    if (
-      !directOperator &&
-      (!assertAuthority ||
-        !receipt ||
-        receipt.source !== sourceKey(ctx) ||
-        getTaskReceipt(scope, taskId) !== receipt)
-    ) {
-      throw new Error(
-        "A2A task read requires a SendMessage receipt from this exact agent/session incarnation and configured peer. Missing, expired or restarted receipts cannot be recovered from a task ID alone; ask an operator to reconcile, do not resend the task.",
-      );
-    }
   };
-  assertCurrent();
+  assertLive();
+  // Admit this operation once. A slow peer can reply after the TTL, but
+  // subsequent reads still require a fresh, matching receipt.
+  pruneTaskReceipts();
+  const receipt = getTaskReceipt(scope, taskId);
+  if (!directOperator && (!assertAuthority || !receipt || receipt.source !== sourceKey(ctx))) {
+    throw new Error(
+      "A2A task read requires a SendMessage receipt from this exact agent/session incarnation and configured peer. Missing, expired or restarted receipts cannot be recovered from a task ID alone; ask an operator to reconcile, do not resend the task.",
+    );
+  }
   if (ctx.dryRun) {
     return jsonResult({ to, taskId, dryRun: true });
   }
+  const pending = directOperator ? undefined : watchTaskReplacement(scope, taskId);
+  const assertCurrent = () => {
+    assertLive();
+    pending?.assertCurrent();
+  };
   let response: Awaited<ReturnType<typeof requestA2aPeer>>;
   try {
     response = await requestA2aPeer({
@@ -104,6 +109,8 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
       `${error instanceof Error ? error.message : "A2A task read failed"}. Retry reading the same task ID; do not resend the task. If access is unavailable, ask an operator to reconcile.`,
       { cause: error },
     );
+  } finally {
+    pending?.release();
   }
   assertCurrent();
   const task = TaskSchema.safeParse(response.result);

@@ -496,6 +496,59 @@ describe("A2A source-bound task reads", () => {
     await expect(f.read()).rejects.toThrow("exceeds 1048576 bytes");
   });
 
+  it.each(["matching", "wrong task", "wrong context", "transport error", "stop", "replacement"])(
+    "admits a pending read once across receipt expiry (%s)",
+    async (outcome) => {
+      const f = fixture();
+      await handleA2aTaskAction(f.context);
+      const task = f.tasks.get("task-1")!;
+      const started = createDeferred();
+      const response = createDeferred<Response>();
+      f.fetchMock.mockClear().mockImplementationOnce(async () => {
+        started.resolve(undefined);
+        return await response.promise;
+      });
+      const read = f.read();
+      await started.promise;
+      const rpc = JSON.parse(requestBodyText(f.fetchMock.mock.calls[0]![1]?.body)) as {
+        id: string;
+      };
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 24 * 60 * 60 * 1000 + 1);
+      // A second request prunes the expired entry while the first is still in flight.
+      await expect(f.read()).rejects.toThrow("SendMessage receipt");
+      expect(f.fetchMock).toHaveBeenCalledOnce();
+      if (outcome === "stop") {
+        clearA2aTaskReadReceipts();
+      } else if (outcome === "replacement") {
+        f.tasks.clear();
+        await handleA2aTaskAction(f.context);
+      }
+      if (outcome === "transport error") {
+        response.reject(new Error("fixture peer unavailable"));
+        await expect(read).rejects.toThrow("fixture peer unavailable");
+      } else {
+        response.resolve(
+          reply(rpc.id, {
+            ...task,
+            ...(outcome === "wrong task" ? { id: "other" } : {}),
+            ...(outcome === "wrong context" ? { contextId: "other" } : {}),
+          }),
+        );
+        if (outcome === "matching") {
+          expect((await read).details).toMatchObject({ taskId: task.id, state: "working" });
+        } else if (outcome === "stop" || outcome === "replacement") {
+          await expect(read).rejects.toThrow("replaced or the channel stopped");
+        } else {
+          await expect(read).rejects.toThrow("mismatched task/context");
+        }
+      }
+      if (outcome !== "replacement") {
+        await expect(f.read()).rejects.toThrow("SendMessage receipt");
+        expect(f.fetchMock).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
   it("rechecks live authority before compatibility retry and before publishing a response", async () => {
     const f = fixture();
     await handleA2aTaskAction(f.context);

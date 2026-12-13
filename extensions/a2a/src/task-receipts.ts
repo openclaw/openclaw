@@ -12,6 +12,40 @@ import { createHash } from "node:crypto";
 export type TaskReceipt = { source: string; contextId: string; createdAt: number };
 
 const receipts = new Map<string, TaskReceipt>();
+// Only pending reads hold these markers. Expiration blocks future admission,
+// while a replacement send or channel shutdown cancels pending reads too.
+const pendingReads = new Map<string, { readers: number; cancelled: boolean }>();
+
+export function watchTaskReplacement(peerScope: string, taskId: string) {
+  const key = taskReceiptKey(peerScope, taskId);
+  const group = pendingReads.get(key) ?? { readers: 0, cancelled: false };
+  group.readers++;
+  pendingReads.set(key, group);
+  return {
+    assertCurrent() {
+      if (group.cancelled) {
+        throw new Error(
+          "A2A task read cancelled because the task was replaced or the channel stopped.",
+        );
+      }
+    },
+    release() {
+      group.readers--;
+      if (!group.readers && !group.cancelled) {
+        pendingReads.delete(key);
+      }
+    },
+  };
+}
+
+function invalidatePendingReads(key: string) {
+  const group = pendingReads.get(key);
+  if (group) {
+    group.cancelled = true;
+    pendingReads.delete(key);
+  }
+}
+
 const MAX_RECEIPTS = 500;
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 /**
@@ -65,6 +99,9 @@ export function pruneTaskReceipts(): void {
 
 export function clearA2aTaskReadReceipts(): void {
   receiptGeneration += 1;
+  for (const key of pendingReads.keys()) {
+    invalidatePendingReads(key);
+  }
   receipts.clear();
 }
 
@@ -100,6 +137,7 @@ export function recordAcceptedSend(input: {
     return false;
   }
   const key = taskReceiptKey(input.peerScope, input.taskId);
+  invalidatePendingReads(key);
   // Prune before the collision lookup: an entry that outlived its TTL must not block a
   // replacement receipt for the same task ID.
   pruneTaskReceipts();
