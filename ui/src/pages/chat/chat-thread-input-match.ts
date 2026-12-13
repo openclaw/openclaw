@@ -21,6 +21,9 @@ export function sameChatItemsStructuralInput(
   const nextReasoning = next.reasoning?.items;
   const previousActive = activeChatReasoning(previous.reasoning);
   const nextActive = activeChatReasoning(next.reasoning);
+  const previousSearch =
+    previous.searchOpen && previous.searchQuery?.matches ? previous.searchQuery : undefined;
+  const nextSearch = next.searchOpen && next.searchQuery?.matches ? next.searchQuery : undefined;
   return (
     previous.sessionKey === next.sessionKey &&
     previous.archiveNotice?.key === next.archiveNotice?.key &&
@@ -68,10 +71,9 @@ export function sameChatItemsStructuralInput(
       (!next.runWorking && !next.subagentWait)) &&
     sameEntries(previous.replyPeople, next.replyPeople) &&
     previous.replyLocalPerson === next.replyLocalPerson &&
-    previous.searchOpen === next.searchOpen &&
-    previous.searchQuery?.query === next.searchQuery?.query &&
-    previous.searchQuery?.revision === next.searchQuery?.revision &&
-    previous.skillCommands === next.skillCommands &&
+    previousSearch?.query === nextSearch?.query &&
+    previousSearch?.revision === nextSearch?.revision &&
+    (!nextSearch || previous.skillCommands === next.skillCommands) &&
     previous.messageRecovery?.messages === next.messageRecovery?.messages &&
     previous.messageRecovery?.revision === next.messageRecovery?.revision &&
     previous.messageRecovery?.displayFacts === next.messageRecovery?.displayFacts &&

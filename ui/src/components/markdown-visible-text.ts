@@ -178,9 +178,9 @@ function projectParts(
       }
       if (!resolved || changed) {
         resolved = hasTitle
-          ? templates.map((parts, index) => {
+          ? templates.map((segments, index) => {
               const source = (texts[index] ?? texts[0]!).replace(/\s+/gu, " ");
-              const text = parts
+              const text = segments
                 .map((part) =>
                   typeof part === "string" ? part : (titles[part.index] ?? part.text),
                 )

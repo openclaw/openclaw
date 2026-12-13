@@ -425,6 +425,16 @@ export function buildCachedChatItems(
     }
   }
   const previous = cached.input;
+  if (
+    projection === "visible" &&
+    previous &&
+    !cached.liveStream &&
+    !(previous.searchOpen && previous.searchQuery?.matches) &&
+    input.searchOpen &&
+    input.searchQuery?.matches
+  ) {
+    projections.unfiltered = { ...cached };
+  }
   const added = previous ? input.messages.length - previous.messages.length : 0;
   const prepended =
     previous &&

@@ -1,13 +1,16 @@
 import { notifyListeners, registerListener } from "../../../src/shared/listeners.js";
 
 let runtime: ReturnType<typeof loadMath> | undefined;
-let loadedRuntime: typeof import("./markdown-math.runtime.ts") | undefined;
+let loadedRuntime:
+  | Pick<typeof import("./markdown-math.runtime.ts"), "getMarkdownMathText" | "typesetMarkdownMath">
+  | undefined;
 const readyListeners = new Set<() => void>();
 const renderedSources = new WeakMap<Node, { source: string; literal: string; text: string }>();
 
 async function loadMath() {
   try {
-    loadedRuntime = await import("./markdown-math.runtime.ts");
+    const { getMarkdownMathText, typesetMarkdownMath } = await import("./markdown-math.runtime.ts");
+    loadedRuntime = { getMarkdownMathText, typesetMarkdownMath };
     notifyListeners(readyListeners, undefined);
     readyListeners.clear();
     return loadedRuntime;

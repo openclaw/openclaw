@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { escapeRegExp } from "../../../../src/shared/regexp.ts";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
@@ -95,8 +96,10 @@ export function compileTranscriptSearch(
     const rendered = readMathTexts?.();
     return rendered ? visibleMatches(rendered) : false;
   };
-  const sourceMatches = (markdown: string | null) =>
-    normalizeLowercaseStringOrEmpty(markdown).normalize("NFC").includes(normalizedQuery);
+  const required = [...new Set(normalizedQuery.match(/[a-z0-9]/gu))];
+  const normalizeSource = (markdown: string | null) =>
+    normalizeLowercaseStringOrEmpty(markdown).normalize("NFC");
+  const sourceMatches = (markdown: string) => normalizeSource(markdown).includes(normalizedQuery);
   const matches: NonNullable<TranscriptSearchQuery["matches"]> = (
     message,
     recovery,
@@ -110,15 +113,19 @@ export function compileTranscriptSearch(
     ) {
       return true;
     }
-    const role = recovery ? normalizeRoleForGrouping(normalizeMessage(message).role) : "";
-    const expansion = recovery
-      ? resolveFullMessageRecovery(message, role, {
-          displayFacts: recovery.displayFacts,
-          canFetchFullMessage: recovery.canFetchFullMessage ?? true,
-          getAssistantMessageExpansion: (id) =>
-            recovery.messages.get(messageRecoveryKey(recovery.agentId, id)),
-        })?.state
-      : undefined;
+    const record = asOptionalRecord(message);
+    const truncated = asOptionalRecord(record?.["__openclaw"])?.truncated === true;
+    const role =
+      recovery && truncated ? normalizeRoleForGrouping(normalizeMessage(message).role) : "";
+    const expansion =
+      recovery && truncated
+        ? resolveFullMessageRecovery(message, role, {
+            displayFacts: recovery.displayFacts,
+            canFetchFullMessage: recovery.canFetchFullMessage ?? true,
+            getAssistantMessageExpansion: (id) =>
+              recovery.messages.get(messageRecoveryKey(recovery.agentId, id)),
+          })?.state
+        : undefined;
     if (expansion?.status === "loaded") {
       const markdown =
         role === "assistant" ? stripThinkingTags(expansion.markdown) : expansion.markdown;
@@ -134,8 +141,21 @@ export function compileTranscriptSearch(
         )
       );
     }
-    if (sourceMatches(extractTextCached(message))) {
+    const source = extractTextCached(message);
+    const normalized = normalizeSource(source);
+    if (normalized.includes(normalizedQuery)) {
       return true;
+    }
+    if (source && !truncated && required.length && /^[a-zA-Z0-9 *_`.,!?]+$/u.test(source)) {
+      const content = record?.content;
+      const single =
+        Array.isArray(content) && content.length === 1 ? asOptionalRecord(content[0]) : undefined;
+      if (
+        (content === source || (single?.type === "text" && single.text === source)) &&
+        required.some((character) => !normalized.includes(character))
+      ) {
+        return false;
+      }
     }
     const prepared = prepareChatMessageRender(message);
     return visibleMatches(
