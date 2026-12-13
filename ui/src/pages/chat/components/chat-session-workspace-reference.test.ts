@@ -3,6 +3,7 @@ import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import type { SessionWorkspaceListResult } from "../../../api/types.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { createSessionCapabilityFixture } from "../chat-session-capability.test-support.ts";
+import { readFileDraft, setFileDraft } from "./chat-file-drafts.ts";
 import { createSessionWorkspaceHost } from "./chat-session-workspace-host.test-support.ts";
 import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 import {
@@ -507,4 +508,109 @@ describe("session workspace file reference resolution", () => {
       );
     },
   );
+  function rootlessReport(root: { current: boolean }) {
+    const getFile = vi.fn<SessionWorkspaceHost["sessions"]["getFile"]>(async (sessionKey, path) => {
+      if (path === "report.md" && root.current) {
+        return {
+          sessionKey,
+          file: textFile(path, "# Root", { workspacePath: path, hash: "root" }),
+        };
+      }
+      if (path !== "archive/report.md") {
+        throw missingFileError();
+      }
+      return {
+        sessionKey,
+        file: textFile(path, "# Archive", { workspacePath: path, hash: "archive" }),
+      };
+    });
+    const listFiles = vi.fn().mockResolvedValue({
+      ...searchListing("report.md", {
+        entries: [{ path: "archive/report.md", name: "report.md", kind: "file" }],
+      }),
+      root: undefined,
+    });
+    return { getFile, listFiles };
+  }
+
+  function activeText(state: SessionWorkspaceHost) {
+    return vi.waitFor(() => {
+      const content = state.sessionWorkspaceState?.previews.find(
+        (entry) => entry.id === state.sessionWorkspaceState?.activePreviewId,
+      )?.content;
+      if (content?.kind !== "file") {
+        throw new Error("Sidebar file is not loaded");
+      }
+      return content;
+    });
+  }
+
+  it("keeps a dirty searched draft when Files selects a new root file of the same name", async () => {
+    const root = { current: false };
+    const { getFile, listFiles } = rootlessReport(root);
+    const state = createReferenceState(createSessionCapabilityFixture({ getFile, listFiles }));
+    await openSessionWorkspaceFile(state, { path: "report.md" });
+    const nested = await activeText(state);
+    expect(nested.rawText).toBe("# Archive");
+    setFileDraft(nested, { content: "# Archive draft", expectedHash: "archive" });
+    try {
+      root.current = true;
+      createSessionWorkspaceProps(state).onOpenFile("report.md", "workspace");
+      await vi.waitFor(async () => expect((await activeText(state)).rawText).toBe("# Root"));
+      expect(getFile.mock.calls.map(([, path]) => path).at(-1)).toBe("report.md");
+      expect(readFileDraft(nested)).toEqual({
+        content: "# Archive draft",
+        expectedHash: "archive",
+      });
+      expect(
+        state.sessionWorkspaceState?.previews.map((entry) =>
+          entry.content.kind === "file" ? entry.content.rawText : entry.content.kind,
+        ),
+      ).toEqual(expect.arrayContaining(["# Archive", "# Root"]));
+    } finally {
+      setFileDraft(nested, null);
+    }
+  });
+
+  it("keeps a pending chat search and an exact Files selection as separate requests", async () => {
+    const root = { current: false };
+    const { getFile, listFiles } = rootlessReport(root);
+    let releaseSearch!: () => void;
+    const searchGate = new Promise<void>((resolve) => {
+      releaseSearch = resolve;
+    });
+    listFiles.mockImplementationOnce(async (...args: unknown[]) => {
+      await searchGate;
+      return rootlessReport(root).listFiles(...args);
+    });
+    const state = createReferenceState(createSessionCapabilityFixture({ getFile, listFiles }));
+    void openSessionWorkspaceFile(state, { path: "report.md" });
+    await vi.waitFor(() => expect(listFiles).toHaveBeenCalledOnce());
+    root.current = true;
+    createSessionWorkspaceProps(state).onOpenFile("report.md", "workspace");
+    await vi.waitFor(async () => expect((await activeText(state)).rawText).toBe("# Root"));
+    releaseSearch();
+    await vi.waitFor(() =>
+      expect(
+        state.sessionWorkspaceState?.previews.map((entry) =>
+          entry.content.kind === "file" ? entry.content.rawText : entry.content.kind,
+        ),
+      ).toEqual(expect.arrayContaining(["# Root"])),
+    );
+    expect(getFile.mock.calls.filter(([, path]) => path === "report.md")).toHaveLength(2);
+  });
+
+  it("converges a chat reference and a Files selection that resolve to the same file", async () => {
+    const { getFile, listFiles } = rootlessReport({ current: true });
+    const state = createReferenceState(createSessionCapabilityFixture({ getFile, listFiles }));
+    await openSessionWorkspaceFile(state, { path: "report.md" });
+    expect((await activeText(state)).rawText).toBe("# Root");
+    createSessionWorkspaceProps(state).onOpenFile("report.md", "workspace");
+    await vi.waitFor(() => expect(getFile).toHaveBeenCalledTimes(2));
+    expect((await activeText(state)).rawText).toBe("# Root");
+    expect(
+      state.sessionWorkspaceState?.previews.filter((entry) => entry.content.kind === "file"),
+    ).toHaveLength(1);
+    expect(listFiles).not.toHaveBeenCalled();
+  });
 });

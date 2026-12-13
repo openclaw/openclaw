@@ -48,6 +48,7 @@ import { downloadRepositoryArtifact } from "./session-repository-artifacts.js";
 import { loadSessionDiff } from "./sessions-diff.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
 import {
+  assistantToolCall,
   createSessionFilesHandlerInvoker,
   createSessionFilesClient,
   createSessionFileDownloadClient,
@@ -61,6 +62,7 @@ const mocks = vi.hoisted(() => ({
   workspace: vi.fn(),
   store: vi.fn(),
   open: vi.fn(),
+  visibleMessages: [] as unknown[],
 }));
 vi.mock("../../agents/agent-scope.js", async (original) => ({
   ...(await original<typeof import("../../agents/agent-scope.js")>()),
@@ -74,19 +76,31 @@ vi.mock("./open-path.js", async (original) => ({
   ...(await original<typeof import("./open-path.js")>()),
   execOpenPath: mocks.open,
 }));
-// mock-isolation: Repository file tests have no transcript; exercise workspace policy without SQLite history.
-vi.mock("../../config/sessions/session-transcript-delta-read.js", () => ({
-  withSessionTranscriptDeltaReader: ((_scope, consume) =>
-    consume({
-      visible: async () => ({ kind: "missing" }),
-      raw: async () => {
-        throw new Error("File browsing must consume visible transcript pages");
-      },
-      replayGroups: async () => {
-        throw new Error("File browsing must consume visible transcript pages");
-      },
-    })) satisfies typeof withSessionTranscriptDeltaReader,
-}));
+// mock-isolation: Repository file tests supply transcript pages directly; exercise workspace policy without SQLite history.
+vi.mock("../../config/sessions/session-transcript-delta-read.js", async () => {
+  const { visibleMessageEvent } = await import("./sessions-files.test-support.js");
+  return {
+    withSessionTranscriptDeltaReader: ((_scope, consume) =>
+      consume({
+        visible: async () =>
+          mocks.visibleMessages.length === 0
+            ? { kind: "missing" }
+            : {
+                kind: "page",
+                cursor: "visible-messages-final",
+                events: mocks.visibleMessages.map(visibleMessageEvent),
+                hasMore: false,
+                serializedBytes: 100,
+              },
+        raw: async () => {
+          throw new Error("File browsing must consume visible transcript pages");
+        },
+        replayGroups: async () => {
+          throw new Error("File browsing must consume visible transcript pages");
+        },
+      })) satisfies typeof withSessionTranscriptDeltaReader,
+  };
+});
 
 const invoke = createSessionFilesHandlerInvoker(sessionsFilesHandlers);
 const files = createSessionFilesClient(invoke, () => ({ sessionKey, context }));
@@ -890,6 +904,47 @@ it("reads an existing device folder on its device, never the Gateway copy", asyn
   run.mockClear();
   await expect(files.request("get", "notes.txt")).rejects.toThrow("offline");
   expect(run).not.toHaveBeenCalled();
+});
+
+it("lists device-folder write and read activity resolved on the device", async () => {
+  sessionKey = "agent:main:dashboard:device-folder-activity";
+  writeFile("notes.txt", "device notes\n");
+  writeFile("README.md", "device readme\n");
+  fs.writeFileSync(path.join(gatewayRoot, "gateway-only.txt"), "GATEWAY COPY\n");
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: workspace },
+      spawnedCwd: gatewayRoot,
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  mocks.visibleMessages = [
+    assistantToolCall("write", { path: path.join(workspace, "notes.txt"), content: "x" }),
+    assistantToolCall("read", { path: "README.md" }),
+    assistantToolCall("read", { path: path.join(gatewayRoot, "gateway-only.txt") }),
+  ];
+  try {
+    const listed = await files.ok("list");
+    expect(
+      listed.files.map((file: { workspacePath?: string; kind: string; missing?: boolean }) => [
+        file.workspacePath,
+        file.kind,
+        file.missing,
+      ]),
+    ).toEqual([
+      ["notes.txt", "modified", false],
+      ["README.md", "read", false],
+    ]);
+    const all = await files.ok("list", { path: "" });
+    expect(JSON.stringify(all.entries ?? all)).toContain("notes.txt");
+    expect(JSON.stringify(listed)).not.toContain("gateway-only");
+    expect(mocks.workspace).not.toHaveBeenCalled();
+  } finally {
+    mocks.visibleMessages = [];
+  }
 });
 
 it("opens home-relative files in a device folder below an @ directory", async () => {

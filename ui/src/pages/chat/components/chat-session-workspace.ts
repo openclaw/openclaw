@@ -103,6 +103,7 @@ function openFile(
     opts.agentId ??
     (opts.sessionKey ? parseAgentSessionKey(opts.sessionKey)?.agentId : workspace.agentId);
   const viewingSession = sessionKey === workspace.sessionKey;
+  const lookup = opts.searchBareName ? "file-search" : "file";
   const draftScope = state.sessionWorkspaceDraftScope;
   const draftContext = state.sessionWorkspaceDraftContext;
   const gatewayUrl = state.settings?.gatewayUrl ?? "";
@@ -110,8 +111,8 @@ function openFile(
     state,
     workspace,
     viewingSession && !opts.messageEntryId
-      ? `file:${requestPath}`
-      : JSON.stringify(["file", sessionKey, requestPath, opts.messageEntryId]),
+      ? `${lookup}:${requestPath}`
+      : JSON.stringify([lookup, sessionKey, requestPath, opts.messageEntryId]),
     () =>
       readWorkspaceContent(state, workspace, (runtime) =>
         runtime.loadSessionWorkspaceFileContent(
