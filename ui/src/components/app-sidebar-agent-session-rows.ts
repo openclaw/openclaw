@@ -266,6 +266,7 @@ export function projectSidebarAgentSessionRows({
   // Owner filtering and catalog placement consume the complete tree;
   // dropping a parent first would orphan or lose matching descendants.
   const projected = projectSessionTree({
+    pendingLineage: grouped ? undefined : host.sessionData.sidebarContinuation?.pendingLineage,
     previewRoot: grouped ? undefined : host.sessionDataContext?.sessions.sidebarRootPreview,
     mainSessionKeys,
     grouping: host.effectiveSessionsGrouping(),

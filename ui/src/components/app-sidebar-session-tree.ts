@@ -87,6 +87,7 @@ export function projectSessionTree(params: {
   roots: readonly GatewaySessionRow[];
   grouping?: SidebarSessionsGrouping;
   previewRoot?: (row: GatewaySessionRow) => boolean;
+  pendingLineage?: ReadonlySet<string>;
   mainSessionKeys?: ReadonlySet<string>;
   rowsByKey: ReadonlyMap<string, GatewaySessionRow>;
   childKeysByParent?: ReadonlyMap<string, readonly string[]>;
@@ -236,6 +237,9 @@ export function projectSessionTree(params: {
       }
       if (isIndependentRoot(row)) {
         return true;
+      }
+      if (params.pendingLineage?.has(row.key)) {
+        return false;
       }
       const parentKey = resolveSidebarSessionParentKey(row, mainSessionKeys);
       if (parentKey && rootKeys.has(parentKey) && !isSubagentSessionKey(parentKey)) {

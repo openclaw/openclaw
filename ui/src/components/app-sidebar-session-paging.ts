@@ -82,7 +82,9 @@ export function openSidebarContinuation(owner: SessionDataOwner, restore = false
   };
   const workers = new Map<string, WorkerLookup>();
   const mainKeys = new Set<string>();
+  const pendingLineage = new Set<string>();
   const entry: SidebarContinuation = {
+    pendingLineage,
     scope,
     error: snapshot.error,
     get loading() {
@@ -124,6 +126,7 @@ export function openSidebarContinuation(owner: SessionDataOwner, restore = false
       }
       workers.clear();
       observation?.dispose();
+      observation = undefined;
     },
   };
   const resolve = async (key: string) => {
@@ -160,7 +163,8 @@ export function openSidebarContinuation(owner: SessionDataOwner, restore = false
     const result = snapshot.result;
     const base = sessions.listSnapshot(query).result;
     const needed = new Set<string>();
-    const visible = result?.sessions.filter((row) => {
+    pendingLineage.clear();
+    for (const row of result?.sessions ?? []) {
       let key = resolveSidebarSessionParentKey(row, mainKeys);
       for (
         let depth = 0;
@@ -179,15 +183,15 @@ export function openSidebarContinuation(owner: SessionDataOwner, restore = false
         if (!lookup?.current()) {
           lookup?.controller.abort();
           void resolve(key);
-          return false;
+        } else if (lookup.row !== undefined) {
+          key = resolveSidebarSessionParentKey(lookup.row ?? undefined, mainKeys);
+          continue;
         }
-        if (lookup.row === undefined) {
-          return false;
-        }
-        key = resolveSidebarSessionParentKey(lookup.row ?? undefined, mainKeys);
+        pendingLineage.add(row.key);
+        break;
       }
-      return true;
-    });
+    }
+    const visible = result && needed.size ? [...result.sessions] : undefined;
     for (const [key, lookup] of workers) {
       if (!needed.has(key)) {
         lookup.controller.abort();
@@ -196,7 +200,7 @@ export function openSidebarContinuation(owner: SessionDataOwner, restore = false
         visible?.push(lookup.row);
       }
     }
-    if (!result || !visible || !needed.size) {
+    if (!result || !visible) {
       return result;
     }
     return { ...result, sessions: visible };

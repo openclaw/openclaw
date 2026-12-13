@@ -20,6 +20,7 @@ import type {
 } from "./app-sidebar-session-types.ts";
 
 export type SidebarContinuation = {
+  readonly pendingLineage: ReadonlySet<string>;
   scope: SessionListOptions;
   error: string | null;
   readonly loading: boolean;

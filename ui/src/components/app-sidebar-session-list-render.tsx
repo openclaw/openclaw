@@ -29,11 +29,11 @@ import { loadSidebarPagination } from "./session-data-events.ts";
 import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 
 const RosterLoadMore = lazy(async () => {
-  const [{ RosterLoadMore }] = await Promise.all([
+  const [{ RosterLoadMore: Button }] = await Promise.all([
     import("./app-sidebar-session-pagination.tsx"),
     loadSidebarPagination(),
   ]);
-  return { default: RosterLoadMore };
+  return { default: Button };
 });
 
 function renderSessionListBody(params: Parameters<typeof renderSessionList>[0]) {

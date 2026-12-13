@@ -221,6 +221,12 @@ export function createSessionManagedListRefresh(
     if (!next.append) {
       entry.failedReplacement = false;
     }
+    if (entry.scope.excludeSubagentKeys !== requestParams.excludeSubagentKeys) {
+      entry.scope = Object.freeze({
+        ...entry.scope,
+        excludeSubagentKeys: requestParams.excludeSubagentKeys,
+      });
+    }
     entry.receivedKeys = receivedKeys;
     entry.connectionEpoch = read.scope.epoch;
     entry.startupRetryAttempt = 0;
