@@ -385,6 +385,7 @@ async function runSubagentAnnounceFlowBound(
       ...(typeof params.childUsageTokens === "number"
         ? { childUsageTokens: params.childUsageTokens }
         : {}),
+      ...(params.childUsageAbsentAtTerminal ? { childUsageAbsentAtTerminal: true } : {}),
       childRunEndedAt: params.endedAt,
       followUpActive,
       targetRequesterSessionKey,

@@ -4720,4 +4720,168 @@ describe("fold payment across the state and agent databases", () => {
     expect(entry(unpaidChild)?.continuationChainTokens).toBe(BASE_TOKENS);
     expect(entry(unpaidReq)?.continuationChainTokens).toBe(BASE_TOKENS);
   });
+
+  it("holds amountUnknown and never charges later 700 when SIGKILL hits after empty lookup before unknown-hold insert (R15 cut)", async () => {
+    const { spawn } = await import("node:child_process");
+    const { closeOpenClawAgentDatabasesForTestAsync } =
+      await import("../../state/openclaw-agent-db-lifecycle.js");
+    const { prepareSubagentContinuationAccounting } =
+      await import("../../agents/subagent-announce.continuation.accounting.js");
+    const { subagentTerminalTransition } =
+      await import("../../agents/subagents/completion/subagent-terminal-transition.js");
+    const { createSubagentRegistrationRecord } =
+      await import("../../agents/subagents/registry/subagent-registry-run-launch-record.js");
+    const { continuationFoldEventCohortId, continuationFoldRequesterCohortId } =
+      await import("./delegate-fold-payment.js");
+
+    const stateDir = expectDefined(process.env.OPENCLAW_STATE_DIR, "OPENCLAW_STATE_DIR");
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+    const childKey = "agent:main:subagent:r15-preinsert-absent-child";
+    const reqKey = "agent:main:subagent:r15-preinsert-absent-req";
+    const runId = "run-r15-preinsert-absent";
+    const childCohortId = continuationFoldEventCohortId(childKey, runId);
+    const reqCohortId = continuationFoldRequesterCohortId(childKey, runId);
+
+    // Seed matching incarnation with genuinely absent counters at terminal time.
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: childKey, storePath },
+      {
+        sessionId: "sess-r15-absent",
+        lifecycleRevision: "rev-r15-absent-1",
+        continuationChainId: "chain-r15-absent",
+        updatedAt: Date.now(),
+        continuationChainTokens: BASE_TOKENS,
+        continuationChainCount: 1,
+        continuationChainStartedAt: Date.now() - 10_000,
+      },
+    );
+    await seedChild(reqKey);
+
+    const rec = createSubagentRegistrationRecord(
+      {
+        runId,
+        childSessionKey: childKey,
+        childAgentId: "main",
+        sessionEntry: {
+          sessionId: "sess-r15-absent",
+          lifecycleRevision: "rev-r15-absent-1",
+          continuationChainId: "chain-r15-absent",
+        },
+        requesterSessionKey: reqKey,
+        requesterDisplayKey: reqKey,
+        task: "[continuation:chain-hop:2] work",
+        cleanup: "keep",
+      },
+      {
+        now: Date.now() - 1_000,
+        generation: 1,
+        lifecycleGeneration: "gen-r15",
+        childAgentId: "main",
+      },
+    );
+    const now = Date.now();
+    const planned = subagentTerminalTransition.complete(
+      {
+        options: {
+          getRuntimeConfig: () => ({}),
+          suppressAnnounceForSteerRestart: () => false,
+        },
+        newerGenerationOwnsSession: () => false,
+      } as never,
+      {
+        runId,
+        endedAt: now,
+        outcome: { status: "ok" },
+        reason: "subagent-complete",
+        triggerCleanup: true,
+        completionSnapshot: { resultText: "done", capturedAt: now },
+      },
+      rec,
+      { now, suppressSessionEffects: false, structuredOutput: undefined, capture: undefined },
+    );
+    expect(planned?.entry.completion?.usage).toBeUndefined();
+
+    // Real SIGKILL AFTER empty custody lookup on canonical state/openclaw.sqlite and BEFORE unknown-hold insert.
+    resetContinuationCustodyProjection();
+    await closeOpenClawAgentDatabasesForTestAsync();
+    const killScript = [
+      'import { DatabaseSync } from "node:sqlite";',
+      'import { resolveOpenClawStateSqlitePath } from "./src/state/openclaw-state-db.paths.js";',
+      'import { ensureContinuationCustodySchema } from "./src/auto-reply/continuation/custody/custody-store.worker.js";',
+      "const db = new DatabaseSync(resolveOpenClawStateSqlitePath());",
+      "ensureContinuationCustodySchema(db);",
+      `const r = db.prepare("SELECT cohort_id FROM continuation_fold_cohorts WHERE cohort_id = ?").get(${JSON.stringify(childCohortId)});`,
+      'if (r !== undefined) { throw new Error("expected empty lookup"); }',
+      'process.kill(process.pid, "SIGKILL");',
+    ].join("\n");
+    const args = process.versions.bun ? ["-e", killScript] : ["--import", "tsx", "-e", killScript];
+    const killed = spawn(process.execPath, args, {
+      cwd: process.cwd(),
+      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const exited = await new Promise<{ signal: NodeJS.Signals | null; err: string }>(
+      (resolve, reject) => {
+        let err = "";
+        const timer = setTimeout(() => {
+          killed.kill("SIGKILL");
+          reject(new Error(`r15 SIGKILL helper timed out: err=${err}`));
+        }, 45_000);
+        killed.stderr.on("data", (chunk: Buffer) => {
+          err += chunk.toString("utf8");
+        });
+        killed.on("exit", (_code, signal) => {
+          clearTimeout(timer);
+          resolve({ signal, err });
+        });
+      },
+    );
+    expect(exited.signal, exited.err).toBe("SIGKILL");
+    resetContinuationCustodyProjection();
+    await closeOpenClawAgentDatabasesForTestAsync();
+
+    // Live input becomes 700 on the EXACT SAME incarnation AFTER the pre-insert SIGKILL.
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: childKey, storePath },
+      { inputTokens: 700, outputTokens: 0 },
+    );
+
+    vi.setSystemTime(Date.now() + 120_000);
+    await restart();
+
+    const completion = planned?.entry.completion;
+    expect(completion?.usageAbsentAtTerminal).toBe(true);
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: childKey,
+      childRunId: runId,
+      childSessionIdentity: planned?.entry.childSessionIdentity,
+      ...(completion?.usage
+        ? { childUsageTokens: completion.usage.inputTokens + completion.usage.outputTokens }
+        : {}),
+      ...(completion?.usageAbsentAtTerminal ? { childUsageAbsentAtTerminal: true } : {}),
+      requesterSessionKey: reqKey,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    await restart();
+
+    const held = await listContinuationFoldCohorts({ states: ["held"] });
+    const byId = new Map(held.map((c) => [c.cohortId, c]));
+    expect(byId.get(childCohortId)).toMatchObject({
+      state: "held",
+      amountUnknown: true,
+      targetSessionId: "sess-r15-absent",
+      targetChainId: "chain-r15-absent",
+      targetLifecycleRevision: "rev-r15-absent-1",
+    });
+    expect(byId.get(reqCohortId)).toMatchObject({ state: "held", amountUnknown: true });
+    expect(entry(childKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(childKey)?.continuationChainFoldReceipts ?? []).toEqual([]);
+    expect(entry(reqKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(reqKey)?.continuationChainFoldReceipts ?? []).toEqual([]);
+  });
 });

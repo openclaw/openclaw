@@ -235,6 +235,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
     continuationChainId?: string;
   };
   childUsageTokens?: number;
+  childUsageAbsentAtTerminal?: boolean;
   childRunEndedAt?: number;
   followUpActive?: boolean;
   targetRequesterSessionKey: string;
@@ -283,6 +284,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
     ...(typeof params.childUsageTokens === "number"
       ? { childUsageTokens: params.childUsageTokens }
       : {}),
+    ...(params.childUsageAbsentAtTerminal ? { childUsageAbsentAtTerminal: true } : {}),
     requesterSessionKey: params.targetRequesterSessionKey,
     task: params.task,
     queueCutoff: ownQueue,

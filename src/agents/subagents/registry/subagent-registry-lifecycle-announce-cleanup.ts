@@ -588,7 +588,9 @@ export const startSubagentAnnounceCleanupFlow = (
                 ? {
                     childUsageTokens: recordedUsage.inputTokens + recordedUsage.outputTokens,
                   }
-                : {};
+                : entry.completion?.usageAbsentAtTerminal
+                  ? { childUsageAbsentAtTerminal: true }
+                  : {};
             })(),
             signal: deadline.signal,
             onAccepted: releasePreparation,

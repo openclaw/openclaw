@@ -476,9 +476,11 @@ function planTerminalCompletion(
             inputTokens: typeof childEntry.inputTokens === "number" ? childEntry.inputTokens : 0,
             outputTokens: typeof childEntry.outputTokens === "number" ? childEntry.outputTokens : 0,
           };
+        } else {
+          completion.usageAbsentAtTerminal = true;
         }
       } catch {
-        // Best-effort usage capture; announce falls back to live matching entry or amountUnknown.
+        completion.usageAbsentAtTerminal = true;
       }
     }
     updateSubagentArchiveAtMs(entry, params.getRuntimeConfig());

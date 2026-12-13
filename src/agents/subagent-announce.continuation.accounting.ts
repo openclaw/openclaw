@@ -89,6 +89,8 @@ export async function prepareSubagentContinuationAccounting(params: {
   };
   /** Durable original child run usage (input + output tokens) from the run's own completion record. */
   childUsageTokens?: number;
+  /** Durable marker that usage counters were absent at terminal completion; never fill from later live counters. */
+  childUsageAbsentAtTerminal?: boolean;
   requesterSessionKey: string;
   task: string;
   queueCutoff: QueuedDelegateCutoff;
@@ -159,24 +161,28 @@ export async function prepareSubagentContinuationAccounting(params: {
     // A recorded durable zero (`childUsageTokens === 0`) is authoritative evidence of zero
     // obligation: settle with no charge and never consult live counters or mint a hold.
     const recordedZeroObligation = durableUsageTokens === 0;
+    const usageAbsentAtTerminal =
+      params.childUsageAbsentAtTerminal === true && durableUsageTokens === undefined;
     const hasLiveUsageCounters =
       typeof childEntry?.inputTokens === "number" || typeof childEntry?.outputTokens === "number";
-    // Successor/rewound occupant usage is NEVER evidence of the original run's amount.
-    const accumulatedChildTokens =
-      durableUsageTokens ??
-      (childEntryMatchesExpected && hasLiveUsageCounters
-        ? (typeof childEntry?.inputTokens === "number" ? childEntry.inputTokens : 0) +
-          (typeof childEntry?.outputTokens === "number" ? childEntry.outputTokens : 0)
-        : 0);
+    // Successor/rewound occupant usage AND later same-incarnation live counters after a terminal
+    // absence are NEVER evidence of the original run's amount.
+    const accumulatedChildTokens = usageAbsentAtTerminal
+      ? 0
+      : (durableUsageTokens ??
+        (childEntryMatchesExpected && hasLiveUsageCounters
+          ? (typeof childEntry?.inputTokens === "number" ? childEntry.inputTokens : 0) +
+            (typeof childEntry?.outputTokens === "number" ? childEntry.outputTokens : 0)
+          : 0));
     const occupantMismatched =
       !recordedZeroObligation && Boolean(expectedTarget) && !childEntryMatchesExpected;
-    // Genuinely absent usage (no durable record and counters absent after retry) on a matching
-    // incarnation is an unknown obligation -> durable `amountUnknown` HOLD, never silently 0.
+    // Genuinely absent usage (either durably absent at terminal time, OR no durable record and
+    // counters absent after retry on a matching incarnation) is an unknown obligation -> durable
+    // `amountUnknown` HOLD, never silently 0 and never filled from later live counters.
     const missingUsageOnMatchingIncarnation =
       !recordedZeroObligation &&
-      durableUsageTokens === undefined &&
-      childEntryMatchesExpected &&
-      !hasLiveUsageCounters;
+      (usageAbsentAtTerminal ||
+        (durableUsageTokens === undefined && childEntryMatchesExpected && !hasLiveUsageCounters));
     const missingBindingWithUsage =
       !recordedZeroObligation &&
       !expectedTarget &&
