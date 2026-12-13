@@ -61,7 +61,6 @@ import {
   type UpdateCommandOptions,
 } from "./shared.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
-import { readUpdateDatabaseEngineConfig } from "./update-command-database-engine.js";
 import type { RefuseUpdate } from "./update-command-result.js";
 import type { prepareUpdateCommand } from "./update-command-run.js";
 import { resolvePackageRuntimePreflight } from "./update-command-runtime-preflight.js";
@@ -82,27 +81,22 @@ async function externalSupervisorPreview(
   prepared: Awaited<ReturnType<typeof prepareUpdateCommand>>,
   env: NodeJS.ProcessEnv,
   opts: UpdateCommandOptions,
+  configReadable: boolean,
 ) {
   const { discoveredRoot: root, installKind, timeoutMs, nodeSecurityWarning } = prepared;
   const signal = resolveCommandProcessSignal();
   let mode: Parameters<typeof printResult>[0]["mode"] = installKind === "git" ? "git" : "unknown";
-  if (installKind === "package") {
-    const { readFailed, sourceInvalid } = await readUpdateDatabaseEngineConfig(env);
+  if (installKind === "package" && configReadable) {
+    const frontend = await resolveServingNpmFrontend(
+      root,
+      timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+      runCommandWithTimeout,
+    );
     if (signal?.aborted) {
       return undefined;
     }
-    if (!readFailed && !sourceInvalid) {
-      const frontend = await resolveServingNpmFrontend(
-        root,
-        timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
-        runCommandWithTimeout,
-      );
-      if (signal?.aborted) {
-        return undefined;
-      }
-      mode = (await resolveUpdateInstallSurface({ root: frontend ?? root, installKind, timeoutMs }))
-        .mode;
-    }
+    mode = (await resolveUpdateInstallSurface({ root: frontend ?? root, installKind, timeoutMs }))
+      .mode;
   }
   if (signal?.aborted) {
     return undefined;
@@ -345,13 +339,14 @@ export async function renderUpdateDryRun(
         prepared: Awaited<ReturnType<typeof prepareUpdateCommand>>;
         env: NodeJS.ProcessEnv;
         opts: UpdateCommandOptions;
+        configReadable: boolean;
       },
 ): Promise<void> {
   const { opts } = params;
   const result =
     "target" in params
       ? await plannedUpdatePreview(params)
-      : await externalSupervisorPreview(params.prepared, params.env, opts);
+      : await externalSupervisorPreview(params.prepared, params.env, opts, params.configReadable);
   if (result) {
     const { preview } = result;
     const planned = "runId" in preview;

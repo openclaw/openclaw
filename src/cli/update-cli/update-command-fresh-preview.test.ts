@@ -129,6 +129,24 @@ describe("update command admission with fresh state", () => {
     expectFreshStatePreserved(fixture);
   });
 
+  it("preserves interrupted-restore guidance for readable external previews", async () => {
+    writeStoredChannel("dev");
+    const restoreDir = path.join(
+      path.dirname(fixture.databasePath),
+      ".openclaw-restore-00000000-0000-4000-8000-000000000001-0",
+    );
+    const displaced = path.join(restoreDir, "displaced");
+    fs.mkdirSync(restoreDir, { recursive: true });
+    fs.writeFileSync(displaced, "original-db-copy\n");
+    await expect(runExternalDryRun()).rejects.toMatchObject({
+      name: "InterruptedStateRestoreError",
+      message: expect.stringContaining(".openclaw-restore-"),
+    });
+    expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+    expect(fs.readFileSync(displaced, "utf8")).toBe("original-db-copy\n");
+    expectFreshStatePreserved(fixture);
+  });
+
   it.each(["2026.12.9-beta.1", null] as const)(
     "uses the serving Gateway version for supervised Git release-pin previews (%s)",
     async (servingVersion) => {

@@ -114,11 +114,6 @@ async function updateCommandWithRuntime(
           prepared.controlPlaneUpdateSentinelMeta?.completionOwner === "gateway-restart" ||
           undefined,
       });
-      if (prepared.externallySupervised) {
-        return await withUpdatePreviewSignals(inputOpts, () =>
-          renderUpdateDryRun({ prepared, opts: inputOpts, env }),
-        );
-      }
       return await withUpdateDatabaseEngine(
         env,
         async (configReadable, malformedConfig) => {
@@ -133,6 +128,11 @@ async function updateCommandWithRuntime(
           assertUpdatePackageActivationAdmission(root, { serviceRoot, dryRun: inputOpts.dryRun });
           const needsInitialization =
             !configReadable || (await updateStateNeedsInitialization(env));
+          if (prepared.externallySupervised) {
+            return await withUpdatePreviewSignals(inputOpts, () =>
+              renderUpdateDryRun({ prepared, opts: inputOpts, env, configReadable }),
+            );
+          }
           const captureOriginal =
             !inputOpts.dryRun &&
             !inputOpts.run &&
