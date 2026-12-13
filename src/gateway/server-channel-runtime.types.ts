@@ -1,6 +1,7 @@
 import type { ChannelGatewayContextV2 } from "../channels/plugins/types.adapters.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { ChannelId, ChannelAccountSnapshot } from "../channels/plugins/types.public.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginRuntimeCapabilityLease } from "../plugins/capability-lease.js";
 import type { PluginServiceSchedulerV1 } from "../plugins/service-scheduler.types.js";
 
@@ -37,6 +38,12 @@ export type ChannelRuntimeSnapshotOptions = {
   channelId?: ChannelId;
   /** Controls read recorded state without invoking fallible diagnostic inspectors. */
   inspectAccounts?: boolean;
+  onAccountInventory?: (
+    plugin: ChannelPlugin,
+    cfg: OpenClawConfig,
+    accountIds: ReadonlySet<string>,
+    defaultAccountId: string,
+  ) => void;
 };
 
 export type ChannelRuntimeSnapshot = {
