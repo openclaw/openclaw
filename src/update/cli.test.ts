@@ -232,6 +232,19 @@ it("sends a pinned commit and the --timeout budget that the Gateway protocol acc
   expect(validateUpdateRunParams(sent[0])).toBe(true);
 });
 
+it("keeps ordinary managed SHA pins subject to Gateway campaign admission", async () => {
+  const release = path.join(resolvePrefix(), "releases/selected/openclaw");
+  await fs.mkdir(path.dirname(release), { recursive: true });
+  await fs.rename(root, release);
+  await switchLink(release);
+  const sha = "b".repeat(40);
+  await expect(
+    runReleaseUpdateCli({ json: true, restart: true, runningRoot: release, sha }),
+  ).rejects.toThrow("refused for the test");
+  expect(sent).toMatchObject([{ target: { upstreamSha: sha } }]);
+  expect(prepared).toEqual([]);
+});
+
 it("keeps a replacement SHA local when an older Gateway still serves", async () => {
   await createTrialPending({
     runId: "pending",

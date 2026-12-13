@@ -72,7 +72,9 @@ export async function markForwarding(runningRoot: string, launcher: string, pref
         })
       )?.isFile()
     ) {
-      return;
+      throw new Error(
+        `The checkout marker ${marker} points to another launcher. Use the checkout for this installation or reinstall it before updating.`,
+      );
     }
   }
   await fs.writeFile(marker, `${launcher}\n`);

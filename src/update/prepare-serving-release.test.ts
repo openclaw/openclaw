@@ -713,30 +713,50 @@ describe("preparing the selected Git release", () => {
     },
   );
 
-  it.each(["first install", "reinstall"])("refuses blocked forwarding on %s", async (mode) => {
-    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-    vi.stubEnv("HOME", root);
-    const selected = mode === "reinstall" ? await selectedRelease() : undefined;
-    const { checkout } = selected ?? (await repository(false, ">=1", true));
-    await fs.mkdir(path.join(checkout, ".git", "openclaw-launcher"));
-    if (!selected) {
-      openOpenClawStateDatabase({ env: process.env });
-    }
-    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
-    const result = await prepareUpdate({
-      runId,
-      runningRoot: checkout,
-      runningVersion: targetVersion,
-      channel: "dev",
-      sha: selected?.targetSha,
-      node,
-    });
-    expect(result.status).toBe("failed");
-    expect(await readTrial()).toBeNull();
-    expect(
-      (await getUpdateRunAsync(runId))?.steps.find((s) => s.step === "outcome")?.detail,
-    ).toContain("openclaw-launcher");
-  });
+  it.each(["first install", "reinstall", "foreign launcher"])(
+    "refuses blocked forwarding on %s",
+    async (mode) => {
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      vi.stubEnv("HOME", root);
+      const selected = mode === "first install" ? undefined : await selectedRelease();
+      const { checkout } = selected ?? (await repository(false, ">=1", true));
+      const marker = path.join(checkout, ".git", "openclaw-launcher");
+      const other = path.join(root, "other-launcher.mjs");
+      if (mode === "foreign launcher") {
+        await fs.writeFile(other, "");
+        await fs.writeFile(marker, other);
+        vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+          createMockGatewayService({
+            readCommand: async () => ({
+              programArguments: [node, path.join(checkout, "openclaw.mjs"), "gateway"],
+            }),
+          }),
+        );
+      } else {
+        await fs.mkdir(marker);
+      }
+      if (!selected) {
+        openOpenClawStateDatabase({ env: process.env });
+      }
+      const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+      const result = await prepareUpdate({
+        runId,
+        runningRoot: checkout,
+        runningVersion: targetVersion,
+        channel: "dev",
+        sha: selected?.targetSha,
+        node,
+      });
+      if (mode === "foreign launcher") {
+        expect(await fs.readFile(marker, "utf8")).toBe(other);
+      }
+      expect(result.status).toBe("failed");
+      expect(await readTrial()).toBeNull();
+      expect(
+        (await getUpdateRunAsync(runId))?.steps.find((s) => s.step === "outcome")?.detail,
+      ).toContain("openclaw-launcher");
+    },
+  );
 
   it("refuses a local SHA pin when a different foreground checkout owns the state", async () => {
     const { checkout, source, servingSha } = await selectedRelease();

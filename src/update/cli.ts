@@ -23,6 +23,7 @@ import {
 import { GatewayClientRequestError } from "../gateway/client.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { gitReleaseSlot, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
@@ -48,8 +49,9 @@ import {
   UnverifiedForegroundUpdateOwnerError,
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
+import { legacyPendingTrialSchema } from "./legacy-trial-record.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
-import { hasReleaseUpdateOwner, readTrial, resolvePrefix } from "./store.js";
+import { readTrial, resolvePrefix } from "./store.js";
 import { resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
@@ -307,6 +309,15 @@ export async function tryRunSystemServicePackageUpdate(
   return true;
 }
 
+async function needsCheckoutUpdater(): Promise<boolean> {
+  const prefix = resolvePrefix();
+  if (servingGitReleaseSlot(prefix) !== gitReleaseSlot(prefix)) {
+    return true;
+  }
+  const trial = await readTrial(prefix);
+  return trial?.phase === "pending" || legacyPendingTrialSchema.safeParse(trial).success;
+}
+
 export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
   const startedAt = Date.now();
   if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
@@ -320,12 +331,15 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.channel !== undefined &&
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
-  const localSha = Boolean(opts.sha && (await hasReleaseUpdateOwner()));
   const prepareLocally = Boolean(
-    opts.gitTag || opts.tag || opts.firstDevSwitch || switchingToPackage || localSha,
+    opts.gitTag ||
+    opts.tag ||
+    opts.firstDevSwitch ||
+    switchingToPackage ||
+    (opts.sha && opts.restart && (await needsCheckoutUpdater())),
   );
   try {
-    await checkUpdateInstallationSlot(opts.runningRoot, process.env, localSha);
+    await checkUpdateInstallationSlot(opts.runningRoot, process.env, Boolean(opts.sha));
   } catch (error) {
     if (
       !(error instanceof UnverifiedForegroundUpdateOwnerError) ||
