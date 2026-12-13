@@ -1481,13 +1481,29 @@ private struct AttachmentRow: View {
     }
 }
 
-/// Inline playback state under an assistant bubble while Listen is active;
-/// tapping it stops speech.
 struct ChatSpeechStatusChip: View {
     let isPreparing: Bool
     let onStop: () -> Void
 
     var body: some View {
+        #if os(iOS)
+        let status = self.isPreparing ? String(localized: "Preparing audio") : String(localized: "Speaking")
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Label(status, systemImage: self.isPreparing ? "speaker.wave.2" : "speaker.wave.2.fill")
+                .font(OpenClawChatTypography.callout)
+                .foregroundStyle(.secondary)
+            Button(action: self.onStop) {
+                Text(self.isPreparing ? String(localized: "Cancel") : String(localized: "Stop"))
+                    .font(OpenClawChatTypography.display(size: 15, weight: .semibold, relativeTo: .subheadline))
+                    .foregroundStyle(.primary)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(status)
+            .accessibilityIdentifier("chat-speech-action")
+        }
+        #else
         Button(action: self.onStop) {
             HStack(spacing: 4) {
                 Image(systemName: self.isPreparing ? "hourglass" : "speaker.wave.2.fill")
@@ -1506,6 +1522,7 @@ struct ChatSpeechStatusChip: View {
         .accessibilityLabel(self.isPreparing
             ? "Preparing audio, tap to cancel"
             : "Speaking, tap to stop")
+        #endif
     }
 }
 
