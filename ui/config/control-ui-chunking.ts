@@ -141,7 +141,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "node_modules/@tanstack/virtual-core/dist/esm/utils.js":
       return "virtual-core-runtime";
     case "ui/src/pages/templates/creator-flow.ts":
-    case "ui/src/pages/templates/creator-publication.ts":
     case "ui/src/pages/templates/creator-sign-in.ts":
     case "ui/src/i18n/locales/en-template-creator.ts":
       return "template-creator-runtime";
@@ -150,7 +149,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "template-draft-runtime";
     case "src/shared/dedupe-by-key.ts":
       return "control-ui-boot-shared";
-    case "ui/src/lib/text-diff.ts":
     case "ui/src/pages/chat/components/chat-message-media.ts":
     case "ui/src/pages/chat/components/chat-message-deferred.tsx":
     case "ui/src/pages/chat/components/widget-preview-layout.ts":
@@ -173,7 +171,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/sessions/session-message-subscriptions.runtime.ts":
     case "packages/gateway-client/src/session-subscriptions.ts":
     case "ui/src/i18n/locales/en-session-skill-library.ts":
-    case "ui/src/pages/plugins/detail-tabs.ts":
     case "ui/src/components/confirm-dialog.ts":
     case "ui/src/components/confirm-dialog-loading.tsx":
     case "ui/src/components/menu-surface.ts":
@@ -191,6 +188,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/solid/sanitized-html.tsx":
     case "ui/src/components/solid/checkbox.tsx":
     case "ui/src/lib/session-progress-cards.ts":
+    case "ui/src/pages/templates/creator-publication.ts":
     case "src/shared/plugin-inline-view.ts":
     case "ui/src/components/terminal/terminal-controller-lifecycle.ts":
     case "ui/src/components/terminal/terminal-pending-actions.ts":
