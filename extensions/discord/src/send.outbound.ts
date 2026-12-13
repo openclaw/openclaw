@@ -167,14 +167,17 @@ export async function sendMessageDiscord(
         throw error;
       }
       const notice = "File not found. Send a working link or attach the file directly.";
+      const pending = [...chunks];
+      const last = pending.pop();
+      pending.push(last ? `${last}\n\n[${notice}]` : `[${notice}]`);
       let cause: unknown = new Error(notice);
       try {
-        for (const [index, chunk] of chunks.entries()) {
+        for (const chunk of pending) {
           await sendDiscordText({
             ...textSendOptions,
             channelId: deliveryThreadId ?? channelId,
             reply: deliveryThreadId ? undefined : opts.reply,
-            text: index === chunks.length - 1 ? `${chunk}\n\n[${notice}]` : chunk,
+            text: chunk,
           });
         }
       } catch (sendError) {
