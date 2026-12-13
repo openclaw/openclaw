@@ -48,6 +48,7 @@ export type WhatsAppIngressMetadata = {
 export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission"> & {
   groupHistory?: {
     ingressId: string;
+    receivedAt: number;
     restoredIngressIds?: readonly string[];
     replayPollMs?: number;
     read: (sessionKey: string) => GroupHistorySnapshot | undefined;
@@ -165,6 +166,7 @@ export function createWhatsAppIngressMonitor(params: {
         ...lifecycle,
         groupHistory: {
           ingressId: claim.id,
+          receivedAt: claim.receivedAt,
           restoredIngressIds: claim.metadata?.groupHistoryIngressIds,
           replayPollMs: Math.max(1, params.pollIntervalMs),
           read: (sessionKey) => claim.metadata?.groupHistory?.[sessionKey],

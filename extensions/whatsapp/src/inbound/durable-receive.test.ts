@@ -223,6 +223,15 @@ describe("WhatsApp durable receive", () => {
       replay: ["A1\nA2", "B", "C2"],
     },
     {
+      scenario: "a second restart with a reset listener counter",
+      batches: [["A"], ["B"]],
+      restartBefore: "B",
+      tied: false,
+      checkpoint: true,
+      live: ["A", "B"],
+      replay: ["A", "B"],
+    },
+    {
       scenario: "a folded edit with ad context and crossed timestamps",
       batches: [["part", "first", "revision"], ["next"]],
       tied: false,
@@ -306,15 +315,27 @@ describe("WhatsApp durable receive", () => {
       return { kind: "deferred" };
     };
     let active = monitor(dispatch);
-    let receiveOrder = 0;
+    let receiveOrder = scenario.restartBefore ? 60 : 0;
+    let receivedAt = 1;
     for (const batch of batches) {
       for (const id of batch) {
-        const receivedAt = tied ? 1 : receiveOrder + 1;
+        if (id === scenario.restartBefore) {
+          expect(bodies.splice(0)).toEqual(["A"]);
+          await active.stop();
+          queue = createQueue();
+          active = monitor(dispatch);
+          await active.waitForIdle();
+          await debouncer.drain();
+          receiveOrder = 0;
+        }
         await active.admit(
           { message: message(id), receivedAt, receiveOrder: checkpoint ? receiveOrder : undefined },
           { receivedAt },
         );
         receiveOrder++;
+        if (!tied) {
+          receivedAt++;
+        }
       }
       await active.waitForIdle();
       await debouncer.drain();

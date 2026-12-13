@@ -21,7 +21,10 @@ export type WhatsAppQueuedInboundMessage = AdmittedWebInboundCallbackMessage & {
 type BufferedMessage = WhatsAppQueuedInboundMessage & {
   debounceMs: number;
   replayId?: string;
+  receivedAt: number;
 };
+
+type ReplayReceipt = Pick<BufferedMessage, "receivedAt" | "receiveOrder">;
 
 function orderDeliveries(entries: BufferedMessage[]) {
   const ownerId = entries[0]?.replayId;
@@ -40,13 +43,17 @@ function orderDeliveries(entries: BufferedMessage[]) {
   });
 }
 
-function byReceipt(a: BufferedMessage, b: BufferedMessage) {
+function byReceipt(a: ReplayReceipt, b: ReplayReceipt) {
   return (a.receiveOrder ?? 0) - (b.receiveOrder ?? 0);
+}
+
+function byReplayReceipt(a: ReplayReceipt, b: ReplayReceipt) {
+  return a.receivedAt - b.receivedAt || byReceipt(a, b);
 }
 
 function groupReplayTurns(entries: BufferedMessage[]) {
   const groups = new Map<string | undefined, BufferedMessage[]>();
-  for (const entry of entries.toSorted(byReceipt)) {
+  for (const entry of entries.toSorted(byReplayReceipt)) {
     const group = groups.get(entry.replayId) ?? [];
     group.push(entry);
     groups.set(entry.replayId, group);
@@ -68,7 +75,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       count: number;
       senderKey: string;
       expected?: Set<string>;
-      backlog?: { id: string; receiveOrder: number }[];
+      backlog?: (ReplayReceipt & { id: string })[];
     }
   >();
   const activeFlushes = new Set<Promise<void>>();
@@ -331,6 +338,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     const message: BufferedMessage = {
       ...input,
       replayId,
+      receivedAt: history?.receivedAt ?? 0,
       debounceMs: replayId ? (history?.replayPollMs ?? 0) : options.resolveDebounceMs(),
     };
     const key = buildKey(message);
@@ -366,20 +374,17 @@ export function createWhatsAppInboundMessageDebouncer(options: {
               ? await input.turnAdoptionLifecycle?.readLaneBacklog?.()
               : undefined;
           batch.backlog = (backlog ?? [])
-            .flatMap((row) =>
-              isRecord(row.metadata) &&
-              Array.isArray(row.metadata.groupHistoryIngressIds) &&
-              isRecord(row.payload) &&
-              typeof row.payload.receiveOrder === "number"
-                ? [{ id: row.id, receiveOrder: row.payload.receiveOrder }]
+            .flatMap(({ id, receivedAt, metadata, payload }) =>
+              isRecord(metadata) &&
+              Array.isArray(metadata.groupHistoryIngressIds) &&
+              isRecord(payload) &&
+              typeof payload.receiveOrder === "number"
+                ? [{ id, receivedAt, receiveOrder: payload.receiveOrder }]
                 : [],
             )
-            .toSorted((a, b) => b.receiveOrder - a.receiveOrder);
+            .toSorted((a, b) => byReplayReceipt(b, a));
         }
-        while (
-          batch.backlog?.length &&
-          batch.backlog.at(-1)!.receiveOrder < (message.receiveOrder ?? 0)
-        ) {
+        while (batch.backlog?.length && byReplayReceipt(batch.backlog.at(-1)!, message) < 0) {
           batch.expected.add(batch.backlog.pop()!.id);
         }
         batch.expected.add(history.ingressId);
