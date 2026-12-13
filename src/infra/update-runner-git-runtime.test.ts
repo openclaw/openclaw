@@ -86,7 +86,6 @@ describe("Git runtime promotion", () => {
 
   async function activate(candidateRoot: string) {
     const promotion = await preparePromotion(candidateRoot);
-    // Activation must stand alone after the disposable candidate has gone.
     await removeTree(path.dirname(candidateRoot));
     await promotion.activate();
     await promotion.cleanup();
@@ -99,7 +98,6 @@ describe("Git runtime promotion", () => {
     await fs.symlink(candidateRoot, path.join(candidateRoot, relative), "junction");
     const copy = fs.cp.bind(fs);
     const copySpy = vi.spyOn(fs, "cp").mockImplementation(async (source, destination, options) => {
-      // Windows' native directory copy can expand junctions despite verbatimSymlinks.
       expect(options?.filter).toBeTypeOf("function");
       return copy(source, destination, {
         ...options,
@@ -225,7 +223,6 @@ describe("Git runtime promotion", () => {
       ).rejects.toThrow("restoration authority lost");
       renameSpy.mockRestore();
       removeSpy.mockRestore();
-      // A completed destination is no longer rollback-owned, even if admission then fails.
       if (!previous) {
         await fs.mkdir(destination);
         await fs.writeFile(path.join(destination, "subsequent-owner"), "preserve");
@@ -362,7 +359,6 @@ describe("Git runtime promotion", () => {
         await expectFile(path.join(outsideModules, "operator.cjs"), "outside content\n");
         expect(await fs.readdir(outsideModules)).toEqual(["operator.cjs"]);
       }
-      // Restore physical depth before resolving the fixture's relative dependency links.
       await fs.unlink(path.join(root, "packages"));
       await fs.rename(heldPackages, path.join(root, "packages"));
       await promotion?.restore();
@@ -393,7 +389,6 @@ describe("Git runtime promotion", () => {
     await writeFixtureTree(payload, { "index.cjs": "module.exports = 'retained';\n" });
     if (layout === "dependency") {
       await fs.symlink(payload, path.join(modules, "linked-runtime"), "junction");
-      // Once retained, this cache's own link must keep the second cache too.
       const nested = path.join(modules, ".cache/jiti");
       await writeFixtureTree(nested, { "value.cjs": "module.exports = 'nested';\n" });
       await fs.symlink(nested, path.join(payload, "nested"), "junction");
