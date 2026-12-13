@@ -356,8 +356,7 @@ export function activateCodexAttemptTurn(
     prepareMessage: async (text, options, assertMessageCurrent) => {
       // Model input carries the steer's inbound context like turn/start; the
       // transcript message and image references stay the user text alone.
-      const inputText = prependCurrentInboundContext(text, options.currentInboundContext);
-      const attachmentNote = await connection.prepareInputAttachments({
+      const attachment = await connection.prepareInputAttachments({
         maxChars: CODEX_TURN_START_TEXT_INPUT_MAX_CHARS,
         turn: {
           media: options.media,
@@ -385,21 +384,19 @@ export function activateCodexAttemptTurn(
         transcriptPrompt: text,
         userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
       });
-      const requiredNote = attachmentNote?.required ? `\n\n${attachmentNote.text}` : "";
-      const input = buildCodexUserInput(inputText + requiredNote, result.images);
-      const consume = options.currentInboundContext?.consumeForSubmission;
       return {
-        input,
-        optionalNote: attachmentNote?.required ? undefined : attachmentNote?.text,
-        ...(consume && {
-          inputAtSubmission: () => {
-            const current = prependCurrentInboundContext(text, consume());
-            if (current === inputText) {
-              return input;
-            }
-            return [...buildCodexUserInput(current + requiredNote), ...input.slice(1)];
-          },
-        }),
+        attachmentNote: attachment?.required ? undefined : attachment?.text,
+        buildInput: () => {
+          const inboundContext = options.currentInboundContext;
+          const currentText = prependCurrentInboundContext(
+            text,
+            inboundContext?.consumeForSubmission?.() ?? inboundContext,
+          );
+          return buildCodexUserInput(
+            attachment?.required ? `${currentText}\n\n${attachment.text}` : currentText,
+            result.images,
+          );
+        },
         message: {
           ...source,
           role: "user",

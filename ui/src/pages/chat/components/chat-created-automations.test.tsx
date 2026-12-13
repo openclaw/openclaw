@@ -61,6 +61,52 @@ it("keeps the first saved job focused when another is confirmed", async () => {
   expect(card.request).toHaveBeenCalledTimes(2);
 });
 
+it("restores current automation names, schedules and menus without rereading on scroll back", async () => {
+  const renamed = createCronJob("a", "Daily digest", { displayName: "Evening digest" });
+  const unchanged = createCronJob("b", "Saved job", { enabled: false });
+  const card = mountPlan([createdSlot("a"), createdSlot("b")], (_method, params) =>
+    asOptionalRecord(params)?.id === "a" ? renamed : unchanged,
+  );
+  await waitForSolid(() => expect(triggers(card)).toHaveLength(2));
+  card.unmount();
+  const history = card.render();
+  expect(history.queryAllByRole("status")).toHaveLength(0);
+  expect(history.getByRole("button", { name: "More actions for Evening digest" })).toBeDefined();
+  expect(history.getByRole("link", { name: /Saved job/ }).textContent).toContain("Paused");
+  expect(card.request).toHaveBeenCalledTimes(2);
+});
+
+it("rechecks visibility after changes while the card is offscreen", async () => {
+  const job = createCronJob("a", "Evening digest");
+  const later = Promise.withResolvers<CronJob>();
+  const card = mountPlan(
+    [createdSlot(job.id)],
+    vi.fn().mockResolvedValueOnce(job).mockReturnValue(later.promise),
+  );
+  await waitForSolid(() => expect(triggers(card)).toHaveLength(1));
+  card.unmount();
+  card.source.publishEvent({
+    type: "event",
+    event: "sessions.changed",
+    payload: { reason: "sharing" },
+  });
+  const history = card.render();
+  expect(history.queryByRole("link")).toBeNull();
+  expect(history.queryByText(job.name)).toBeNull();
+  expect(card.request).toHaveBeenCalledTimes(2);
+  later.resolve({ ...job, name: "Updated digest" });
+  await waitForSolid(() =>
+    expect(history.getByRole("link").textContent).toContain("Updated digest"),
+  );
+  history.unmount();
+  const snapshot = card.source.gateway.snapshot;
+  card.source.publish({ ...snapshot, phase: "reconnecting" });
+  card.source.publish(snapshot);
+  const reconnected = card.render();
+  expect(reconnected.queryByRole("link")).toBeNull();
+  expect(card.request).toHaveBeenCalledTimes(3);
+});
+
 it("shows a saved job immediately but requires an exact read before offering actions", async () => {
   const check = Promise.withResolvers<CronJob>();
   const job = createCronJob("a", "Saved title", { enabled: false });
@@ -221,6 +267,27 @@ it("offers Retry when reading the job fails temporarily", async () => {
   expect(card.getByText("Couldn’t load automation details", { exact: true })).toBeDefined();
   retry.click();
   await waitForSolid(() => expect(card.getByRole("link", { name: /Weekly notes/ })).toBeDefined());
+});
+
+it("does not restore a pre-write revision when the card leaves during a pause", async () => {
+  const job = createCronJob("a", "Morning digest");
+  const pause = Promise.withResolvers<CronJob>();
+  const card = mountPlan(
+    [createdSlot(job.id)],
+    vi.fn().mockResolvedValueOnce(job).mockReturnValue(pause.promise),
+  );
+  await waitForSolid(() => expect(triggers(card)).toHaveLength(1));
+  (await action(card, "toggle")).click();
+  card.unmount();
+  const history = card.render();
+  expect(history.queryByRole("button")).toBeNull();
+  expect(card.request.mock.calls.map(([method]) => method)).toEqual([
+    "cron.get",
+    "cron.update",
+    "cron.get",
+  ]);
+  pause.resolve({ ...job, enabled: false, configRevision: "paused" });
+  await waitForSolid(() => expect(history.getByRole("link").textContent).toContain("Paused"));
 });
 
 it("keeps the confirmed state while its reconciliation read is in flight", async () => {

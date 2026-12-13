@@ -15,7 +15,7 @@ import {
   type CodexAppServerClient,
 } from "./client.js";
 import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
-import type { CodexUserInput } from "./protocol.js";
+import type { CodexAppServerRequestParams, CodexUserInput } from "./protocol.js";
 
 const CODEX_STEER_ALL_DEBOUNCE_MS = 500;
 const CODEX_STEER_TERMINAL_DRAIN_MS = 1_000;
@@ -139,9 +139,8 @@ export function createCodexSteeringQueue(params: {
     options: CodexSteeringQueueOptions,
     assertCurrent: () => void,
   ) => Promise<{
-    input: CodexUserInput[];
-    inputAtSubmission?: () => CodexUserInput[];
-    optionalNote?: string;
+    buildInput: () => CodexUserInput[];
+    attachmentNote?: string;
     message: AgentMessage;
   }>;
   onConsumed?: (items: readonly CodexSteeringCommitItem[]) => void;
@@ -369,11 +368,11 @@ export function createCodexSteeringQueue(params: {
       if (!withCurrent) {
         dispatchedBatches.set(clientUserMessageId, liveItems);
       }
-      let fitNotes = liveItems.some((item) => item.prepared.optionalNote);
-      const request = {
+      let fitNotes = liveItems.some((item) => item.prepared.attachmentNote);
+      const request: CodexAppServerRequestParams<"turn/steer"> & { clientUserMessageId: string } = {
         threadId: params.threadId,
         expectedTurnId: params.turnId,
-        input: liveItems.flatMap((item) => item.prepared.input),
+        input: [],
         clientUserMessageId,
       };
       // turn/steer is an ack, but nothing guarantees the app-server answers it.
@@ -390,10 +389,10 @@ export function createCodexSteeringQueue(params: {
           // A later preparation or overload retry can revoke earlier items.
           // Rebuild only surviving material immediately before each physical write.
           liveItems = liveItems.filter(isCurrent);
-          request.input = liveItems.flatMap(
-            (item) =>
-              (item.submittedInput ??= item.prepared.inputAtSubmission?.() ?? item.prepared.input),
-          );
+          request.input = liveItems.flatMap((item) => {
+            item.submittedInput ??= item.prepared.buildInput();
+            return item.submittedInput;
+          });
           if (fitNotes) {
             fitNotes = false;
             let remaining = CODEX_TURN_START_TEXT_INPUT_MAX_CHARS;
@@ -403,7 +402,7 @@ export function createCodexSteeringQueue(params: {
               }
             }
             for (const item of liveItems) {
-              const note = item.prepared.optionalNote;
+              const note = item.prepared.attachmentNote;
               const first = item.submittedInput?.[0];
               if (note && first?.type === "text") {
                 const chars = countTextCodePoints(note) + 2;

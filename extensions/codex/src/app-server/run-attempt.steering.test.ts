@@ -14,6 +14,7 @@ import {
   readSessionTranscriptEvents,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { createAsyncGate } from "../../../test-support/async-gate.test-support.js";
 import { prependCodexOpenClawPromptContext } from "./attempt-context.js";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
@@ -109,38 +110,6 @@ function assistantItem(
 
 const consumedUser = (clientId: string, id = "steered-user-message") =>
   itemNotification("item/completed", { id, type: "userMessage", clientId });
-
-it("fits local file notes across the refreshed steering batch in Unicode code points", async () => {
-  const harness = createStartedThreadHarness();
-  const params = createSteeringParams();
-  const note = "Local file: delivery.csv";
-  params.hostCapabilities = {
-    ...params.hostCapabilities,
-    prepareInputAttachments: async ({ turn }) => (turn ? note : undefined),
-  };
-  const updated = "📦".repeat(32);
-  const first = `${updated}\n\ncheck\n\n${note}`;
-  const second = "b".repeat(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - Array.from(first).length);
-  const run = runCodexAppServerAttempt(params);
-  try {
-    await run.waitForTurnAccepted();
-    const handle = await waitForRegisteredRun(params.sessionId);
-    const options = { debounceMs: 5, waitForTranscriptCommit: false };
-    await Promise.all([
-      handle.queueMessage("check", {
-        ...options,
-        currentInboundContext: { text: "draft", consumeForSubmission: () => ({ text: updated }) },
-      }),
-      handle.queueMessage(second, options),
-    ]);
-    const [request] = steeringRequests(harness);
-    await harness.notify(consumedUser(steerClientId(request)));
-    expect(request?.params).toMatchObject({ input: [{ text: first }, { text: second }] });
-  } finally {
-    await complete(harness);
-    await run;
-  }
-});
 
 it("checks authored quotes from two steering submissions consumed in one native model step", async () => {
   const plugin = path.join(tempDir, "quote-probe");
@@ -795,3 +764,112 @@ it.each(["cancellation fails", "keep pending question"] as const)(
     }
   },
 );
+
+it("sends the context edited during the final steering authority wait", async () => {
+  const received = createDeferred<string>();
+  const harness = createStartedThreadHarness(
+    async (method, params) => {
+      if (method === "turn/steer") {
+        const { input } = params as { input: Array<{ text: string }> };
+        received.resolve(input[0]!.text);
+      }
+    },
+    { persistedThreads: [] },
+  );
+  const params = createSteeringParams();
+  const context = { text: "Thursday" };
+  const gate = createAsyncGate();
+  const run = runCodexAppServerAttempt(params);
+  try {
+    await run.waitForTurnAccepted();
+    const delivery = registeredRun(params.sessionId)!.messageInjectionV2!.queueMessageAsync!(
+      "Which day?",
+      { debounceMs: 0, currentInboundContext: context, waitForTranscriptCommit: false },
+      { assertCurrent() {}, prepareCurrent: gate.wait, compatAssertCurrent() {} },
+      "source-bound",
+    );
+    await gate.entered;
+    context.text = "Friday";
+    gate.release();
+    await delivery;
+    const requests = steeringRequests(harness);
+    await harness.notify(consumedUser(steerClientId(requests[0])));
+    expect(await received.promise).toBe("Friday\n\nWhich day?");
+  } finally {
+    gate.release();
+    await complete(harness);
+    await run;
+    harness.close();
+  }
+});
+
+it("fits whole local notes for surviving steers after a final authority refusal", async () => {
+  const received = createDeferred<Array<{ text: string }>>();
+  const harness = createStartedThreadHarness(
+    async (method, params) => {
+      if (method === "turn/steer") {
+        received.resolve((params as { input: Array<{ text: string }> }).input);
+      }
+    },
+    { persistedThreads: [] },
+  );
+  const params = createSteeringParams();
+  const note = "Local file: delivery.csv";
+  params.hostCapabilities = {
+    ...params.hostCapabilities,
+    prepareInputAttachments: async ({ turn, maxChars }) =>
+      turn && note.length <= maxChars ? note : undefined,
+  };
+  const half = CODEX_TURN_START_TEXT_INPUT_MAX_CHARS / 2;
+  const updated = "🦞".repeat(64);
+  const question = "a".repeat(half - 64 - 2);
+  const first = `${updated}\n\n${question}`;
+  const second = "b".repeat(half - note.length - 2);
+  const gate = createAsyncGate();
+  const run = runCodexAppServerAttempt(params);
+  try {
+    await run.waitForTurnAccepted();
+    const handle = registeredRun(params.sessionId)!;
+    const options = { debounceMs: 10, waitForTranscriptCommit: false };
+    const refused = handle.messageInjectionV2!.queueMessageAsync!(
+      "withdrawn",
+      options,
+      {
+        assertCurrent() {},
+        async prepareCurrent() {
+          await gate.wait();
+          throw new Error("steer withdrawn");
+        },
+        compatAssertCurrent() {},
+      },
+      "source-bound",
+    );
+    const rejection = expect(refused).rejects.toThrow("steer withdrawn");
+    const delivered = Promise.all([
+      handle.queueMessage(question, {
+        ...options,
+        currentInboundContext: {
+          text: "x".repeat(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - question.length - 2),
+          consumeForSubmission: () => ({ text: updated }),
+        },
+      }),
+      handle.queueMessage(second, options),
+    ]);
+    await gate.entered;
+    gate.release();
+    await Promise.all([rejection, delivered]);
+    const [frame] = steeringRequests(harness);
+    await harness.notify(consumedUser(steerClientId(frame)));
+    const input = await received.promise;
+    expect(input.map(({ text }, i) => text.startsWith([first, second][i]!))).toEqual([true, true]);
+    expect(input.map(({ text }, index) => text.slice([first, second][index]!.length))).toEqual([
+      `\n\n${note}`,
+      "",
+    ]);
+  } finally {
+    gate.release();
+    await complete(harness);
+    await run;
+    harness.close();
+  }
+});
