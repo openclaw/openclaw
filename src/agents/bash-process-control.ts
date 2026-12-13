@@ -183,6 +183,26 @@ export async function drainAgentExecProcesses(
   );
 }
 
+export async function stopTaskExecProcesses(
+  matches: (session: ProcessSession) => boolean,
+  assertCurrent: () => void,
+): Promise<void> {
+  const selected = new Set<ProcessSession>();
+  for (;;) {
+    const sessions = listExecSessionsForCancellation().filter(
+      (session) =>
+        !selected.has(session) && (!session.exited || session.finalizing) && matches(session),
+    );
+    if (sessions.length === 0) {
+      return;
+    }
+    for (const session of sessions) {
+      selected.add(session);
+    }
+    await drainExecSessions(sessions, assertCurrent, "Task");
+  }
+}
+
 export async function stopSessionExecProcesses(
   scopeKeys: Iterable<string>,
   assertCurrent: () => void,

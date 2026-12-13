@@ -29,6 +29,7 @@ import type {
   SecretEgressSentinelBinding,
 } from "../secrets/egress-proxy/proxy-server.js";
 import { registerSecretEgressProxyProcess } from "../secrets/egress-proxy/registry.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import {
@@ -268,6 +269,13 @@ export async function runExecProcess({
     OPENCLAW_SHELL: "exec",
   };
 
+  let startedByTaskRunId: string | undefined;
+  if (opts.startedByRunId && opts.sessionKey && isSubagentSessionKey(opts.sessionKey)) {
+    const { captureSubagentProcessTask } =
+      await import("./subagents/registry/subagent-registry-execution-cleanup.js");
+    startedByTaskRunId = await captureSubagentProcessTask(opts.startedByRunId, opts);
+    startupSignal?.throwIfAborted();
+  }
   const session: ProcessSession = createProcessSession(
     withExecRequestOwners(
       {
@@ -277,6 +285,7 @@ export async function runExecProcess({
         scopeKey: opts.scopeKey,
         sessionKey: opts.sessionKey,
         startedByRunId: opts.startedByRunId,
+        startedByTaskRunId,
         sandboxContainerName: opts.sandbox?.containerName,
         cleanupMs: resolveProcessCleanupMs(opts.cleanupMs),
         agentId: opts.agentId,

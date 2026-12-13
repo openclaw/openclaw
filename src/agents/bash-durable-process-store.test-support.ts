@@ -62,6 +62,7 @@ void test("upgrades an existing database on first use and reopens registry facts
       await store.upsert(record);
       const finished: DurableProcessRecord = {
         ...record,
+        startedByTaskRunId: "logical-task",
         endedAt: 200,
         result: { reason: "exit", exitCode: 7, exitSignal: null, durationMs: 100 },
       };

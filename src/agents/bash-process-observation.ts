@@ -129,16 +129,11 @@ export function readBackgroundProcesses(scope: ProcessObservationScope): {
 }
 
 export function describeEndedTaskCommands(
-  scopeKeys: ReadonlySet<string>,
+  matches: (session: ProcessSession) => boolean,
   endedAt: number,
 ): string | undefined {
   const sessions = listExecSessionsForCancellation()
-    .filter(
-      (session) =>
-        session.scopeKey !== undefined &&
-        scopeKeys.has(session.scopeKey) &&
-        session.startedAt <= endedAt,
-    )
+    .filter(matches)
     .toSorted((a, b) => -compareProcessSessionStartOrder(a, b));
   const stopped = sessions.filter(
     (session) => !session.exited || session.finalizing || (session.endedAt ?? 0) >= endedAt,

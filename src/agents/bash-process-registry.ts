@@ -73,6 +73,7 @@ export interface ProcessSession {
     drain: () => Promise<void>;
   };
   startedByRunId?: string;
+  startedByTaskRunId?: string;
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
   notifySessionTarget?: SessionEventTarget;

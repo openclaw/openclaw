@@ -382,10 +382,11 @@ the stats line says `tokens unknown`; completion delivery does not wait for it.
 ### Commands left behind
 
 When a hidden sub-agent's task ends, OpenClaw stops every command it still has
-running (see [Background exec](/gateway/background-process)). The completion the
-requester receives, whether a single announce or a batch of child results after
-`sessions_yield`, then adds a short section that OpenClaw writes from its own
-process records, not from the child's reply:
+running (see [Background exec](/gateway/background-process)). This includes a
+hidden child's `sessions_send` follow-up, even when you keep the chat. Commands
+from a different task in the same chat keep running. The requester gets a short
+section with the inline reply, single announcement, or batch of child results
+after `sessions_yield`. It comes from OpenClaw's process records, not the child's reply:
 
 - Commands still running when the task ended: the command label
   `process list` shows, how long each ran, and whether the stop has finished

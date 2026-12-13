@@ -74,6 +74,7 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     command: survivor.command ?? `pid ${survivor.pid}`,
     scopeKey: parent.scopeKey,
     sessionKey: parent.sessionKey,
+    startedByTaskRunId: parent.startedByTaskRunId,
     agentId: parent.agentId,
     cleanupMs: parent.cleanupMs,
     notifyOnExit: false,

@@ -17,6 +17,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
 import { isTerminalAgentWaitTimeout, waitForAgentRunReply } from "../run-wait.js";
+import { wrapPromptDataBlock } from "../sanitize-for-prompt.js";
 import { resolveSubagentAnnounceTimeoutMs } from "../subagents/announce/subagent-announce-delivery-retry.js";
 import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
 import {
@@ -427,6 +428,7 @@ export async function finishSessionsSendReply(params: {
       return accepted();
     }
   }
+  let commandNotice: string | undefined;
   if (
     registryCompletion &&
     params.requesterTurnRunId &&
@@ -439,6 +441,13 @@ export async function finishSessionsSendReply(params: {
     }
     const { acknowledgeSubagentResultForRequesterTurn } =
       await import("../subagents/registry/subagent-registry-requester-claim.js");
+    const { describeEndedSubagentCommands } =
+      await import("../subagents/registry/subagent-registry-execution-cleanup.js");
+    const { subagentRuns } = await import("../subagents/registry/subagent-registry-memory.js");
+    const commands = await describeEndedSubagentCommands(subagentRuns.get(runId));
+    if (commands) {
+      commandNotice = wrapPromptDataBlock({ label: "Commands left behind", text: commands });
+    }
     await acknowledgeSubagentResultForRequesterTurn({
       runId,
       requesterSessionKey: replyContext.requesterSessionKey,
@@ -467,8 +476,12 @@ export async function finishSessionsSendReply(params: {
       jsonResult({
         runId,
         status: result.status,
-        error:
+        error: [
           result.error ?? (result.status === "timeout" ? "agent run timed out" : "agent error"),
+          commandNotice,
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
         sentBeforeError: true,
         sessionKey: replyContext.displayKey,
       }),
@@ -480,6 +493,9 @@ export async function finishSessionsSendReply(params: {
     agentId: replyContext.targetAgentId,
     callGateway: replyContext.callGateway,
   });
+  if (commandNotice) {
+    reply.replyText = [reply.replyText, commandNotice].filter(Boolean).join("\n\n");
+  }
   return finishInline(
     sendReplyResult({ runId, sessionKey: replyContext.displayKey }, { ...result, ...reply }),
     { ...result, ...reply },

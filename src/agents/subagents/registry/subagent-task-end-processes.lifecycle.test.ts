@@ -15,6 +15,7 @@ import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS } from "../../agent-run-terminal-outc
 import { getSession, listRunningSessions } from "../../bash-process-registry.js";
 import { createExecTool } from "../../bash-tools.exec-run.js";
 import { killAllControlledSubagentRuns } from "./subagent-control-kill.js";
+import { describeEndedSubagentCommands } from "./subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
@@ -70,7 +71,7 @@ function failure(data: Record<string, unknown>) {
   };
 }
 
-async function startChildProcesses(childKey: string): Promise<number[]> {
+async function startChildProcesses(childKey: string, runId?: string): Promise<number[]> {
   const pidOf = (text: string | undefined) => Number(/PID=(\d+)/.exec(text ?? "")?.[1]);
   return withEnvAsync(
     {
@@ -86,12 +87,16 @@ async function startChildProcesses(childKey: string): Promise<number[]> {
         allowBackground: true,
         notifyOnExit: false,
         scopeKey: childKey,
+        runId,
+        sessionKey: runId ? childKey : undefined,
+        sessionId: runId ? subagentRuns.get(runId)?.childSessionIdentity?.sessionId : undefined,
         cwd: mkdtempSync(path.join(os.tmpdir(), "task-end-exec-")),
       });
       const ids: string[] = [];
+      const command = `${runId ? `echo TASK=${runId}; ` : ""}echo PID=$$; exec ${sleeper}`;
       for (const args of [
-        { command: `echo PID=$$; exec ${sleeper}`, background: true },
-        { command: `echo PID=$$; exec ${sleeper}`, yieldMs: 200 },
+        { command, background: true },
+        { command, yieldMs: 200 },
       ]) {
         ids.push(((await exec.execute("start", args)).details as { sessionId: string }).sessionId);
       }
@@ -209,6 +214,55 @@ it.each<EndCause>([
         try {
           process.kill(pid, "SIGKILL");
         } catch {}
+      }
+    }
+  },
+  60_000,
+);
+
+it.skipIf(process.platform === "win32")(
+  "stops only the finished hidden follow-up's commands",
+  async () => {
+    const childSessionKey = "agent:main:subagent:kept";
+    const storePath = await writeChildSession(
+      fixture.stateDir,
+      childSessionKey,
+      "kept",
+      "revision",
+    );
+    const register = (runId: string) =>
+      registerSubagentRun({
+        runId,
+        childSessionKey,
+        childAgentId: "main",
+        sessionEntry: loadSessionEntry({ storePath, sessionKey: childSessionKey }),
+        requesterSessionKey: parentKey,
+        requesterAgentId: "main",
+        requesterDisplayKey: parentKey,
+        task: runId,
+        cleanup: "keep",
+        spawnMode: "session",
+        expectsCompletionMessage: false,
+      });
+    await register("followup");
+    const owned = await startChildProcesses(childSessionKey, "followup");
+    const other: number[] = [];
+    try {
+      await register("other");
+      other.push(...(await startChildProcesses(childSessionKey, "other")));
+      lifecycle("followup", childSessionKey, { phase: "end" });
+      await vi.waitFor(() => expect(owned.filter(isPidAlive)).toEqual([]), { timeout: 30_000 });
+      await fixture.settle();
+      expect(other.filter(isPidAlive)).toEqual(other);
+      const warning = await describeEndedSubagentCommands(subagentRuns.get("followup"));
+      expect(warning).toContain("Commands still running when the task ended");
+      expect(warning).toContain("TASK=followup");
+      expect(warning).not.toContain("TASK=other");
+    } finally {
+      for (const pid of [...owned, ...other]) {
+        if (isPidAlive(pid)) {
+          process.kill(pid, "SIGKILL");
+        }
       }
     }
   },

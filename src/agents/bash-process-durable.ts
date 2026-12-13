@@ -160,6 +160,7 @@ const ordinaryExitWakeRecorder = {
       cwd: session.cwd,
       startedAt: session.startedAt,
       startedByRunId: session.startedByRunId,
+      startedByTaskRunId: session.startedByTaskRunId,
       cleanupMs: session.cleanupMs,
       maxOutputChars: session.maxOutputChars,
       notifyOnExit: true,
@@ -277,6 +278,7 @@ export async function initializeDurableProcesses(
   );
   store = current;
   setExitWakeRecorder(ordinaryExitWakeRecorder);
+  const restoredTasks = new Map<string, DurableProcessRecord>();
   for (const record of await current.list()) {
     if (record.kind === "ordinary") {
       if (canWakeRestoredChat(record)) {
@@ -299,6 +301,9 @@ export async function initializeDurableProcesses(
     }
     if (canWakeRestoredChat(record)) {
       pendingRestartWakes.add(record);
+    }
+    if (record.startedByTaskRunId && !record.result) {
+      restoredTasks.set(record.startedByTaskRunId, record);
     }
     const session = createProcessSession({
       ...record,
@@ -348,6 +353,13 @@ export async function initializeDurableProcesses(
       .catch(warn);
   }
   setDurableProcessObserver(observe);
+  if (restoredTasks.size) {
+    const { reconcileRestoredSubagentProcesses } =
+      await import("./subagents/registry/subagent-registry-execution-cleanup.js");
+    for (const [taskRunId, record] of restoredTasks) {
+      reconcileRestoredSubagentProcesses(taskRunId, record);
+    }
+  }
 }
 
 export async function disposeDurableProcesses() {
@@ -422,6 +434,7 @@ export async function startDurableExecProcess(
     cwd: session.cwd,
     startedAt: session.startedAt,
     startedByRunId: session.startedByRunId,
+    startedByTaskRunId: session.startedByTaskRunId,
     cleanupMs: session.cleanupMs,
     maxOutputChars: session.maxOutputChars,
     notifyOnExit: notification.notifyOnExit ?? session.notifyOnExit,
