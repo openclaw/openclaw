@@ -296,6 +296,7 @@ export function scheduleSessionMaintenance(
                           } = await loadSessionStoreRuntime();
                           let entry: SessionEntry | undefined;
                           const admission = await beginSessionEffect({
+                            producer: "agent-session-maintenance",
                             agentId: followupRun.run.agentId,
                             scope: prepared.storePath,
                             identities: [sessionKey, request.sessionId],

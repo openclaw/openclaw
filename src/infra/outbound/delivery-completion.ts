@@ -471,8 +471,8 @@ export async function settleDurableDelivery(
   stateContext?: DeliveryQueueStateContext,
   target?: ConversationDeliveryTarget,
 ): Promise<DurableDeliveryCompletionResult> {
-  // Proven no-send rejections suppress a pending final without owing an
-  // uncertainty notice; conversation delivery retains the explicit rejection.
+  // Proven no-send rejections suppress a pending final; conversation delivery
+  // retains the explicit rejection.
   const state =
     "result" in evidence
       ? "delivered"

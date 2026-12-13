@@ -649,6 +649,22 @@ or `OPENCLAW_CONFIG_PATH` when the Gateway uses them, and any variable your
 config references. New settings apply to agents started after the plugin
 reloads.
 
+For the built-in Claude adapter, ACPX loads Claude Code's project and
+project-local settings by default. If Claude Code works in your terminal but
+ACP reports `Authentication required`, check whether your proxy variables
+(such as `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, or model aliases) are
+defined only under `env` in `~/.claude/settings.json`. ACPX does not load that
+user settings file by default.
+
+Set the proxy variables in the Gateway service's environment. If you use
+`agentProcessEnvAllow`, include those variables, and keep them out of
+`agentProcessEnvBlock`. To supply the variables just to Claude, configure a
+local launcher that loads them and starts the Claude ACP adapter. Point
+`plugins.entries.acpx.config.agents.claude.command` and optional `args` at that
+launcher. For example, use `node` as the command and the path to a script
+named `claude-agent-acp-wrapper.mjs` as the first argument so OpenClaw and
+ACPX recognize the launcher as Claude.
+
 ## Permission configuration
 
 ACP sessions run without an interactive TTY. When an ACP agent asks permission

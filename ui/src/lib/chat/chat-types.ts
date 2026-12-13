@@ -122,9 +122,14 @@ export type ChatReplyTarget = {
   sourceMessageId?: string | null;
 };
 
-export type ChatGoalDraftMode = { sessionId?: string } & (
+export type ChatInputDraft = {
+  chatMessage: string;
+  chatMentions?: readonly HumanMention[];
+};
+
+export type ChatGoalDraftMode<Draft = ChatInputDraft> = { sessionId?: string } & (
   | { action: "start"; fromCommand?: true }
-  | { action: "edit"; goalId: string; previousDraft: string }
+  | { action: "edit"; goalId: string; previousDraft: Draft }
 );
 
 export type ChatGoalDraft = { sessionId?: string } & (
