@@ -567,7 +567,7 @@ export async function runAgentHarnessAttempt(
           ? "error"
           : "ok";
       },
-      internalParams.abortSignal,
+      { signal: internalParams.abortSignal },
     ));
   } finally {
     pluginAttempt.closeHostCapabilities();

@@ -1096,7 +1096,7 @@ covers both ACP sessions and native ACP chat. `trigger` is one of
 `chat`, `subagent`, `announce`, `cron`, `heartbeat`, or `other`. `outcome` is
 one of `ok`, `error`, or `aborted`. Unknown harnesses and outcomes omit the
 corresponding label. In-flight counts can move to a classified series when the
-run settles.
+run settles. A CLI watchdog or ACP turn deadline counts as an aborted attempt.
 
 The JavaScript runtime delivers finalization asynchronously during normal
 garbage collection. Interpret a growing settled count over multiple collections.

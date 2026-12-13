@@ -289,8 +289,11 @@ export function runWithTurnObjectCensus<T>(
   context: object | undefined,
   execute: () => Promise<T>,
   resultOutcome: (result: T) => CensusOutcome,
-  signal?: AbortSignal,
-  parentReply?: "preserve",
+  options?: {
+    signal?: AbortSignal;
+    preserveParentReply?: true;
+    isAbortedError?: (error: unknown) => boolean;
+  },
 ): Promise<T> {
   const scope = census.createScope(harness, trigger);
   if (!scope) {
@@ -299,7 +302,7 @@ export function runWithTurnObjectCensus<T>(
   const parent = storage.getStore();
   const effectiveTrigger = trigger === "other" ? (parent?.trigger ?? trigger) : trigger;
   census.classify(scope, harness, effectiveTrigger);
-  if (parentReply !== "preserve") {
+  if (!options?.preserveParentReply) {
     classifyReplyScope(parent, harness, effectiveTrigger);
   }
   census.register(scope, "attempt_context", context);
@@ -309,8 +312,13 @@ export function runWithTurnObjectCensus<T>(
       const result = await execute();
       outcome = resultOutcome(result);
       return result;
+    } catch (error) {
+      if (options?.isAbortedError?.(error)) {
+        outcome = "aborted";
+      }
+      throw error;
     } finally {
-      census.settle(scope, signal?.aborted ? "aborted" : outcome);
+      census.settle(scope, options?.signal?.aborted ? "aborted" : outcome);
     }
   });
 }
