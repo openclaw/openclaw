@@ -6,8 +6,6 @@ import type {
 } from "./server-channel-runtime.types.js";
 import type { ChannelStartFence } from "./server-channel-start-fence.js";
 
-// This private manager state depends on implementation owners. Keep it out of
-// the snapshot contracts consumed by Gateway request and plugin runtime types.
 export type ChannelRuntimeStore = {
   startFence?: ChannelStartFence;
   lifetimes: Map<string, ChannelAccountLifetime>;
