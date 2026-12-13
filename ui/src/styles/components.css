@@ -1865,7 +1865,6 @@ openclaw-tooltip:last-child > .refresh-button,
   font: inherit;
 }
 
-
 .code-block-wrapper {
   position: relative;
   width: 100%;
@@ -2496,7 +2495,6 @@ openclaw-tooltip:last-child > .refresh-button,
   font-size: 12px;
   font-weight: 600;
 }
-
 
 .exec-approval-skip {
   margin-top: 12px;

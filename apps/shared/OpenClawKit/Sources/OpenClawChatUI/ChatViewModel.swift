@@ -783,10 +783,12 @@ public final class OpenClawChatViewModel {
         self.invalidateProgressCardTarget()
         self.historyRefresh?.task.cancel()
         self.historyRefresh = nil
+        self.resetOlderHistory()
         self.sidebarData?.invalidate(clear: true)
         let transport = self.transport
         Task { await transport.releaseActiveSessionSubscription() }
         self.retireSessionPresence()
+        self.resetSessionParticipation()
         self.sourcePreviewState.invalidate()
         self.endPendingToolActivities()
         self.eventTask?.cancel()

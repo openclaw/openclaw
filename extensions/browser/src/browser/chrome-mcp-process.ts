@@ -33,9 +33,19 @@ async function listChromeMcpLinuxProcesses(): Promise<ChromeMcpProcessSnapshot[]
     .filter((name) => /^\d+$/.test(name))
     .map((name) => Number.parseInt(name, 10));
   const rows: ChromeMcpProcessSnapshot[] = [];
+  const buffer = Buffer.allocUnsafe(4096);
   for (const pid of pids) {
     try {
-      const row = parseChromeMcpLinuxStat(pid, await fs.readFile(`/proc/${pid}/stat`, "utf8"));
+      const file = await fs.open(`/proc/${pid}/stat`, "r");
+      let row: ChromeMcpProcessSnapshot | null = null;
+      try {
+        const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
+        if (bytesRead < buffer.length) {
+          row = parseChromeMcpLinuxStat(pid, buffer.toString("utf8", 0, bytesRead));
+        }
+      } finally {
+        await file.close();
+      }
       if (row) {
         rows.push(row);
       }

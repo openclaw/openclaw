@@ -289,14 +289,45 @@ it.each(["control-ui", "native-app"])(
   },
 );
 
-it("uses only same-run transport and the unchanged terminal publisher", () => {
-  expect(workflow.permissions).toEqual({ contents: "read" });
-  for (const sourcePath of [
+it("ignores plugin test edits but detects moves across the locale input boundary", () => {
+  const root = tempDirs.make("locale-plugin-inputs-");
+  runGit(root, ["init", "--quiet"]);
+  const empty = runGit(root, ["write-tree"]);
+  const moves = [
+    ["extensions/example/api.test.ts", "extensions/example/api.ts"],
+    ["extensions/example/browser/panel.test.tsx", "extensions/example/browser/panel.tsx"],
+  ] as const;
+  for (const [test] of moves) {
+    put(root, test, test);
+  }
+  runGit(root, ["add", "."]);
+  const tests = runGit(root, ["write-tree"]);
+  for (const [test, source] of moves) {
+    runGit(root, ["mv", test, source]);
+  }
+  const sources = runGit(root, ["write-tree"]);
+  const inputs = moves.map(([, source]) => source);
+  for (const file of [
+    ...moves.flat(),
     "extensions/beam/src/http.ts",
     "extensions/example/browser/styles.css",
   ]) {
-    expect(acceptsWorkflowPaths(workflow.on.push.paths, [sourcePath]), sourcePath).toBe(true);
+    expect(acceptsWorkflowPaths(workflow.on.push.paths, [file]), file).toBe(true);
   }
+  for (const job of ["publisher-preflight", "finalize"]) {
+    const steps: WorkflowStep[] = workflow.jobs[job].steps;
+    const publisher = steps.find((step) => step.uses === "./.github/actions/publish-generated-pr");
+    const paths = String(publisher?.with?.["invalidation-paths"]).trim().split("\n");
+    const changed = (from: string, to: string) =>
+      runGit(root, ["diff", "--name-only", from, to, "--", ...paths]);
+    expect(changed(empty, tests), job).toBe("");
+    expect(changed(tests, sources), job).toBe(inputs.join("\n"));
+    expect(changed(sources, tests), job).toBe(inputs.join("\n"));
+  }
+});
+
+it("uses only same-run transport and the unchanged terminal publisher", () => {
+  expect(workflow.permissions).toEqual({ contents: "read" });
   const finalize: WorkflowStep[] = workflow.jobs.finalize.steps;
   expect(finalize.find((step) => step.uses?.startsWith("actions/checkout@"))?.with?.ref).toBe(
     "${{ github.event.repository.default_branch }}",

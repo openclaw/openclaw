@@ -5,6 +5,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import type OpenAI from "openai";
 import type { AssistantMessage, StopReason, StreamOptions, Usage } from "../types.js";
+import { resolveOpenAICacheSplit } from "./openai-cache-split.js";
 
 export function isResponsesOutputLimitToolCallError(
   message: Pick<AssistantMessage, "stopReason" | "errorCode" | "diagnostics">,
@@ -45,13 +46,25 @@ function readCount(value: number | null | undefined): number {
 export function mapResponsesTerminalUsage(
   usage: ResponsesTerminalUsagePayload | undefined | null,
 ):
-  | Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite" | "contextUsage" | "totalTokens">
+  | Pick<
+      Usage,
+      | "input"
+      | "output"
+      | "cacheRead"
+      | "cacheWrite"
+      | "cacheTelemetry"
+      | "contextUsage"
+      | "totalTokens"
+    >
   | undefined {
   if (!usage) {
     return undefined;
   }
-  const cacheRead = readCount(usage.input_tokens_details?.cached_tokens);
-  const cacheWrite = readCount(usage.input_tokens_details?.cache_write_tokens);
+  const { cacheRead, cacheWrite, cacheTelemetry } = resolveOpenAICacheSplit({
+    read: usage.input_tokens_details?.cached_tokens,
+    write: usage.input_tokens_details?.cache_write_tokens,
+    prompt: usage.input_tokens,
+  });
   const input = Math.max(0, readCount(usage.input_tokens) - cacheRead - cacheWrite);
   const output = readCount(usage.output_tokens);
   const bucketTotal = input + output + cacheRead + cacheWrite;
@@ -69,6 +82,7 @@ export function mapResponsesTerminalUsage(
     output,
     cacheRead,
     cacheWrite,
+    ...(cacheTelemetry ? { cacheTelemetry } : {}),
     contextUsage: hasCoherentContext
       ? {
           state: "available",

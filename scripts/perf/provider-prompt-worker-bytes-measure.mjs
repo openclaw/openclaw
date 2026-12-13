@@ -13,11 +13,10 @@ const [file, mode] = process.argv.slice(2);
 assert(file && ["timing", "allocation"].includes(mode));
 assert(global.gc, "Use --expose-gc");
 const source = readFileSync(file, "utf8");
-const start = source.indexOf("function providerPromptWorkerBytes(");
-const end = source.indexOf("/** Captures the final provider request identity", start);
-assert(start >= 0 && end > start, "Locate the private admission scanner");
+const scanner = source.match(/^function providerPromptWorkerBytes\([\s\S]*?^\}$/mu)?.[0];
+assert(scanner, "Locate the private admission scanner");
 const scan = compileFunction(
-  `${stripTypeScriptTypes(source.slice(start, end))}\nreturn providerPromptWorkerBytes;`,
+  `${stripTypeScriptTypes(scanner)}\nreturn providerPromptWorkerBytes;`,
   ["isProxy"],
 )(isProxy);
 const payload = {
