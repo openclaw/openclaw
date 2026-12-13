@@ -3,6 +3,7 @@ import type { VaultAccess } from "./access.js";
 import { catalogFacts } from "./catalog.js";
 import { inspectRecord, inspectOntology } from "./inspection.js";
 import { LiveState } from "./live-state.js";
+import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
 import { mergeCandidates as findMergeCandidates } from "./merge.js";
 import type { LoadedRecord } from "./model.js";
 import type { Receipt } from "./mutation-contract.js";
@@ -87,6 +88,7 @@ export const operations = {
     a: Access,
     input: {
       value: In<Storage["remember"]>;
+      submittedImportItems?: MemoryImportLearning["items"];
       legacyFlushRequestId?: string;
       authoredExcerpt?: string | null;
       workspace?: string;
@@ -99,6 +101,7 @@ export const operations = {
       input.legacyFlushRequestId,
       input.authoredExcerpt,
       input.workspace,
+      input.submittedImportItems,
     ),
   relink: (s: Storage, a: Access, input: In<Storage["relink"]>) => s.relink(input, a, "agent"),
   partitions: (s: Storage) => s.partitions(),

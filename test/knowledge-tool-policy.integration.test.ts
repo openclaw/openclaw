@@ -162,7 +162,11 @@ it("dates only the cited event when importing a Memory note", async () => {
   const renewal = "Dr. Chen renewed the permit in 2025-06.";
   const due = "File the report or request an extension by 2026-12-15.";
   const submit = "Submit the forms on 2026-12-16.";
-  const excerpt = [closed, `${opened} on March 2, 2022.`, renewal, due, submit].join(" ");
+  const sameDay = "On 2026-12-15 we agreed to submit the report by 2026-12-15.";
+  const pass = "The permit is valid until 2035-01-01T00:00:00Z.";
+  const excerpt = [closed, `${opened} on March 2, 2022.`, renewal, due, submit, sameDay, pass].join(
+    " ",
+  );
   const { f, workspace, work, file } = await openImport(excerpt);
   await f.tool(progress, { operation: "check" });
   const read = wrapReadSourceCapture(createReadTool(workspace), workspace, (page) =>
@@ -180,42 +184,53 @@ it("dates only the cited event when importing a Memory note", async () => {
       { kind: "event", text: renewal, occurred_at: "2025-06" },
       { kind: "commitment", text: due, due_at: "2026-12-15", occurred_at: "2026-12-15" },
       { kind: "commitment", text: submit, due_at: "2026-12-16" },
+      { kind: "commitment", text: sameDay, due_at: "2026-12-15", occurred_at: "2026-12-15" },
+      { kind: "fact", text: pass, expires_at: "2035-01-01T00:00:00Z" },
     ],
   };
   const complete = { operation: "complete", file, readReceipt, result };
-  expect(await f.tool(progress, complete)).toMatchObject({ saved: 5, completed: [file.path] });
+  expect(await f.tool(progress, complete)).toMatchObject({ saved: 7, completed: [file.path] });
   const records = (await f.tool("knowledge_records", { kind: "claim" })).records;
   const details = await Promise.all(records.map(({ id }: { id: string }) => f.detail(id)));
   const dates = Object.fromEntries(
-    details.map((r) => [r.body.trim(), [r.occurredAt, r.metadata.due_at]]),
+    details.map((r) => [
+      r.body.trim(),
+      { event: r.occurredAt, due: r.metadata.due_at, expiry: r.metadata.expires_at },
+    ]),
   );
   expect(dates).toEqual({
-    [closed]: [undefined, undefined],
-    [opened]: ["2022-03-02", undefined],
-    [renewal]: ["2025-06", undefined],
-    [due]: [undefined, "2026-12-15"],
-    [submit]: [undefined, "2026-12-16"],
+    [closed]: {},
+    [opened]: { event: "2022-03-02" },
+    [renewal]: { event: "2025-06" },
+    [due]: { due: "2026-12-15" },
+    [submit]: { due: "2026-12-16" },
+    [sameDay]: { event: "2026-12-15", due: "2026-12-15" },
+    [pass]: { expiry: "2035-01-01T00:00:00Z" },
   });
   expect(await f.tool(progress, complete)).toMatchObject({ unchanged: true });
 });
 
-it("recovers a partial Memory save when the retry cannot verify its date", async () => {
-  const text = "The gallery opened on 2025-04-01.";
-  const { f, file } = await openImport(text);
-  const save = () =>
-    f.tool(progress, {
-      operation: "save",
-      file: { path: file.path },
-      result: { excerpt: text, items: [{ kind: "event", text, occurred_at: "2025-04-01" }] },
-    });
-  const claims = async () => (await f.tool("knowledge_records", { kind: "claim" })).records;
-  await save();
-  const original = await claims();
-  expect(original).toHaveLength(1);
-  delete f.context.workspaceDir;
-  await save();
-  expect(await claims()).toEqual(original);
-});
+it.each([true, false])(
+  "recovers a partial Memory save across a change in workspace access (initially available: %s)",
+  async (available) => {
+    const text = "The gallery opened on 2025-04-01.";
+    const { f, file, workspace } = await openImport(text);
+    const save = () =>
+      f.tool(progress, {
+        operation: "save",
+        file: { path: file.path },
+        result: { excerpt: text, items: [{ kind: "event", text, occurred_at: "2025-04-01" }] },
+      });
+    const claims = async () => (await f.tool("knowledge_records", { kind: "claim" })).records;
+    f.context.workspaceDir = available ? workspace : undefined;
+    await save();
+    const original = await claims();
+    expect(original).toHaveLength(1);
+    f.context.workspaceDir = available ? undefined : workspace;
+    await save();
+    expect(await claims()).toEqual(original);
+  },
+);
 
 it("keeps the source wording when a Memory import has no usable calendar date", async () => {
   const text = "The Orchard committee meets at noon.";

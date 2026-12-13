@@ -14,6 +14,7 @@ import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js"
 import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { contradictsCitedPassage } from "./claim-polarity.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
+import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
 import { referenceIds } from "./merge.js";
 import {
   SavePage,
@@ -496,6 +497,7 @@ export class StorageIngestion extends StorageLifecycle {
     legacyFlushRequestId?: string,
     authoredExcerpt?: string | null,
     workspace?: string,
+    submittedImportItems?: MemoryImportLearning["items"],
   ): Promise<RememberOutput> {
     if (
       !Check(RememberInput, input) ||
@@ -520,7 +522,8 @@ export class StorageIngestion extends StorageLifecycle {
     await this.initialize(access);
     const requestId = input.requestId;
     const scope = scopeKey(access.scope);
-    const intent = digest(canonical({ operation: "remember", input }));
+    const submitted = submittedImportItems ? { ...input, items: submittedImportItems } : input;
+    const intent = digest(canonical({ operation: "remember", input: submitted }));
     const prior = this.store.withDatabase(
       (db) =>
         this.row(db, scope, requestId) ??

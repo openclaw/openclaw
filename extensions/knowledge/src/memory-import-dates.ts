@@ -46,16 +46,13 @@ function statedDates(text: string) {
     const prefix = text.slice(0, match.index);
     const suffix = text.slice(match.index + raw.length);
     if (
-      /\b(?:before|after|around|approximately|maybe|until|or|of)\s+$/iu.test(prefix) ||
+      /\b(?:before|after|around|approximately|maybe|or|of)\s+$/iu.test(prefix) ||
       /^\s+or\b|^\s*\?/iu.test(suffix) ||
       /\b(?:not|never)\b[^.;!?\n]*$/iu.test(prefix)
     ) {
       continue;
     }
     if (!month) {
-      if (raw.length === 4 && !/\b(?:in|during|year)\s+$/iu.test(prefix)) {
-        continue;
-      }
       dates.push(raw);
       continue;
     }
@@ -68,20 +65,24 @@ function statedDates(text: string) {
   return dates;
 }
 
-function supported(field: DateField, value: string, stated: string[], kind: RememberItem["kind"]) {
+function matchesDate(stated: string, value: string) {
+  return (
+    stated === value ||
+    (validSourceDate(value) && validSourceDate(stated) && sameTemporalDate(value, stated))
+  );
+}
+
+function supported(field: DateField, value: string, item: RememberItem) {
   if (field === "occurred_at" && isOccurrencePeriod(value)) {
-    return stated.includes(value);
+    return true;
   }
-  if (field === "due_at" && kind !== "commitment") {
+  if (field === "due_at" && item.kind !== "commitment") {
     return false;
   }
   if ((field === "valid_from" || field === "expires_at") && !value.endsWith("Z")) {
     return false;
   }
-  return (
-    validSourceDate(value) &&
-    stated.some((date) => validSourceDate(date) && sameTemporalDate(value, date))
-  );
+  return validSourceDate(value);
 }
 
 function statementText(text: string) {
@@ -136,15 +137,11 @@ export function memoryImportDates(learning: MemoryImportLearning, verified: bool
       if (value == null) {
         continue;
       }
-      if (
-        supported(field, value, dates, item.kind) &&
-        !(
-          field === "occurred_at" &&
-          item.due_at &&
-          validSourceDate(value) &&
-          sameTemporalDate(item.due_at, value)
-        )
-      ) {
+      const match = supported(field, value, item)
+        ? dates.findIndex((date) => matchesDate(date, value))
+        : -1;
+      if (match >= 0) {
+        dates.splice(match, 1);
         item[field] = value;
       } else {
         unresolved = true;
