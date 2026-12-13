@@ -85,7 +85,6 @@ export function prepareOutgoingMediaFromReplyPayload(
   });
 }
 
-/** Stage originals with the sender's reader, or the existing bounded native/remote owner. */
 export function createManagedMediaSourceLoader(params: {
   localRoots?: readonly string[] | "any";
   mediaAccess?: OutboundMediaAccess;
@@ -116,7 +115,6 @@ export function createManagedMediaSourceLoader(params: {
             },
       );
     }
-    // Relative references also belong to the sender, not the Gateway working directory.
     if (params.mediaAccess && !hasHttpUrlPrefix(source)) {
       const { loadWebMediaRaw } = await import("../media/web-media.js");
       const media = await loadWebMediaRaw(
@@ -134,7 +132,6 @@ export function createManagedMediaSourceLoader(params: {
         media.fileName,
       );
     }
-    // File URLs are already normalized; the store must receive their filesystem path.
     const ingestSource = localMediaPath ?? source;
     if (hasHttpUrlPrefix(ingestSource)) {
       const { saveRemoteMediaForStore } = await import("../media/store.remote.runtime.js");

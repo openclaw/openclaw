@@ -168,7 +168,6 @@ describe("typed in-process agent continuation authorization", () => {
               ]);
               entered.resolve();
               await resume.promise;
-              // The execution boundary checks its facade binding before its admitted principal.
               assertGatewayLifetimeCurrent?.();
               effects += 1;
               io.emitFinal([true, { runId: request.idempotencyKey, status: "ok" }, undefined]);
@@ -190,7 +189,6 @@ describe("typed in-process agent continuation authorization", () => {
                 message: "Continue independently",
                 idempotencyKey: "accepted-recovered-facade-child",
               },
-              // The occurrence owns this dispatch, not the child's admitted operator policy.
               sessionMutationCommitGuard: fixture.assertCurrent,
             }),
           );

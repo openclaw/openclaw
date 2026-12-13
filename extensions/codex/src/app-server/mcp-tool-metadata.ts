@@ -41,7 +41,6 @@ export function projectCodexMcpToolMetadata(toolName: string, raw: unknown) {
   };
 }
 
-/** Hosted app ownership is authoritative only on metadata supplied by Codex. */
 export function readCodexMcpToolConnectorId(tool: unknown): string | undefined {
   const metadata = asOptionalRecord(asOptionalRecord(tool)?.["_meta"]);
   return (
@@ -50,7 +49,6 @@ export function readCodexMcpToolConnectorId(tool: unknown): string | undefined {
   );
 }
 
-/** Preserve MCP App visibility so model-only tools cannot become widget authority. */
 export function readCodexMcpToolUiVisibility(tool: unknown): Array<"app" | "model"> | undefined {
   const metadata = asOptionalRecord(asOptionalRecord(tool)?.["_meta"]);
   const visibility = asOptionalRecord(metadata?.ui)?.visibility;

@@ -200,7 +200,6 @@ it.for([
     }).entries?.[configPath];
     expect(entry?.lastObservedSuspiciousSignature).toContain(`${observed.hash}:size-drop-`);
 
-    // Observation deduplication still governs passive recovery and startup previews.
     expect(await io.prepareConfigRecovery(observed)).toBeNull();
     await io.readConfigFileSnapshot({ recoverSuspicious: true });
     await expectFiles({ [configPath]: truncated });
@@ -210,8 +209,6 @@ it.for([
     const edits: { port: number; trustedProxies?: string[] }[] =
       candidate === "observed-repeated-truncation"
         ? [
-            // Put the stamped backup and the final edit on opposite sides of the size threshold
-            // with enough margin for both stable and prerelease writer metadata.
             {
               port: 19203,
               trustedProxies: Array.from({ length: 6 }, (_, index) => `198.51.100.${index + 1}`),
@@ -231,7 +228,6 @@ it.for([
         { baseSnapshot: before },
       );
       rejected = await fs.readFile(configPath, "utf8");
-      // Later metadata-stamped predecessors can hide the original size reduction.
       await expectFiles({ [`${configPath}.bak`]: predecessor });
       if (gatewayEdit.trustedProxies) {
         expect(Buffer.byteLength(rejected)).toBeGreaterThanOrEqual(sizeDropThreshold);
@@ -247,7 +243,6 @@ it.for([
       ).toBe(`${reread.hash}:size-drop-vs-last-good:${baselineBytes}->${rejectedBytes}`);
     }
     if (candidate === "newer-backup") {
-      // The health owner witnessed this newer backup before the loss was inherited.
       await fs.writeFile(`${configPath}.bak`, expected);
     }
     await runDoctorConfigPreflight({ ...repairOptions, repairPrefixedConfig: false });
@@ -289,7 +284,6 @@ it.for(["healthy-reseed", "tampered-promotion", "intentional-reduction"] as cons
         { baseSnapshot: baseline, allowConfigSizeDrop: true },
       );
       original = await fs.readFile(configPath, "utf8");
-      // Leave only the older promotion: a healthy accepted reduction is not loss.
       await fs.unlink(`${configPath}.bak`);
     } else {
       if (scenario === "tampered-promotion") {
@@ -442,7 +436,6 @@ it("recovers roster ownership and the legacy default after runtime recovery refu
     parsed: JSON.parse(backup),
     stat: await fs.stat(lastGoodPath),
   });
-  // This promotion predates canonical rosters; runtime recovery must not normalize the backup.
   patchConfigHealthEntryToStore(
     { env: process.env, homedir: () => home, logger: { warn() {} } },
     configPath,

@@ -117,8 +117,6 @@ function hydrateCanonicalSessionCandidate(
       sessionKey: fact.normalizedForkSourceSessionKey,
     };
   } else if (entry.forkSource?.sessionKey !== undefined) {
-    // A present but empty-normalized key cannot survive strict runtime validation. Missing
-    // legacy keys remain untouched so unrelated repair does not erase independent provenance.
     const { sessionKey: _invalidSessionKey, ...forkProvenance } = entry.forkSource;
     entry.forkSource = forkProvenance as typeof entry.forkSource;
   }
@@ -225,8 +223,6 @@ function selectCanonicalSessionCandidate(
   if (!selected) {
     return undefined;
   }
-  // Metadata follows recency, but an existing canonical isolation identity wins
-  // even over a newer required alias. Otherwise retain the newest required alias.
   const requiredCandidates = rankedCandidates.filter(({ entry }) => entry.sandbox === "required");
   const authoritativeStamp =
     requiredCandidates.find(
@@ -511,8 +507,6 @@ async function repairCanonicalSessionGroup(
       skipMaintenance: true,
       storePath: storeCandidate.storePath,
     });
-    // Only the selected winner is copied. Stale loser data survives solely in its
-    // verified archive, avoiding an ambiguous cross-store merge contract.
     for (const directory of result.archivedTranscriptDirectories) {
       archivedDirectories.add(directory);
     }
@@ -576,7 +570,6 @@ async function repairCanonicalLocalPlacementKeys(
   );
 }
 
-/** Doctor-owned durable repair; process-held incognito databases are intentionally excluded. */
 export async function repairCanonicalSessionKeys(params: {
   apply: boolean;
   cfg: OpenClawConfig;
@@ -629,8 +622,6 @@ export async function repairCanonicalSessionKeys(params: {
       });
       const batch = singleDatabaseGroup ? [singleDatabaseGroup] : [];
       if (singleDatabaseGroup) {
-        // Keep commits bounded and preserve the original order around cross-store moves, while
-        // collapsing the repeated whole-store projections for the common same-database path.
         for (const nextCandidates of hydratedGroups.slice(1)) {
           const nextSingleDatabaseGroup = resolveSingleDatabaseCanonicalRepairGroup(
             nextCandidates,

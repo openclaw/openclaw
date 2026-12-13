@@ -11,7 +11,6 @@ export type {
 export { buildControlUiSessionPath, parseControlUiSessionPath };
 export { registerSessionDiscussionProvider } from "../plugins/session-discussion-registry.js";
 
-/** Return a source-relative link only when ordinary current routing preserves this stored address. */
 export async function prepareStoredSessionControlUiPathResolver() {
   const { resolveSessionStoreIdentity } = await import("../gateway/session-store-key.js");
   const { resolveRequestedSessionAgentId } = await import("../gateway/session-request-agent.js");
@@ -21,7 +20,6 @@ export async function prepareStoredSessionControlUiPathResolver() {
     agentId: string;
     sessionKey: string;
   }): string | undefined => {
-    // Link eligibility shares Gateway routing; keep that policy graph out of SDK startup.
     const { agentId, sessionKey } = params;
     // SAFETY: plugins hold the readonly runtime snapshot; the routing resolvers below only read it.
     const cfg = params.config as OpenClawConfig;
@@ -34,7 +32,6 @@ export async function prepareStoredSessionControlUiPathResolver() {
       if (target.agentId !== agentId || target.canonicalKey !== sessionKey) {
         return undefined;
       }
-      // The legacy raw-global stream shares this qualified address even when both stored rows exist.
       if (sessionKey === resolveSessionSubscriptionKey("global", agentId)) {
         return undefined;
       }
@@ -51,7 +48,6 @@ export async function prepareStoredSessionControlUiPathResolver() {
         ? (path ?? undefined)
         : undefined;
     } catch {
-      // Unresolvable or retired ownership is an intentional unavailable link, never a guessed home.
       return undefined;
     }
   };

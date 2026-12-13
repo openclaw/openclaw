@@ -26,8 +26,6 @@ export function appendRuntimePluginToolGrant(
 
 export function createPluginToolAllowlist(list?: string[]) {
   const entries = new Set(normalizeUniqueStringEntries((list ?? []).map(normalizeToolPolicyName)));
-  // Runtime grants attest exact owner/tool pairs. Never compile their encoded
-  // entries as patterns, which could grant a different tool or plugin.
   const patterns = compileGlobPatterns({
     raw: [...entries].filter((entry) => !entry.startsWith(`${RUNTIME_PLUGIN_TOOL_GRANT_PREFIX}:`)),
     normalize: normalizeToolPolicyName,

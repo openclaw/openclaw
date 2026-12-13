@@ -14,7 +14,6 @@ export type ArchivedSessionSources = Map<
   Array<{ identity: MigrationArtifactIdentity; path: string; dependencies: readonly string[] }>
 >;
 
-/** Doctor verification and cleanup consume the same manifest source custody. */
 export function collectArchivedSources(
   target: SessionSqliteMigrationTargetInput,
   env: NodeJS.ProcessEnv,

@@ -338,7 +338,6 @@ it.each([
       : { beginCleanup: async () => {}, dispose: async () => {} },
   });
 
-  // The session and manager stay referenced here, as they do from callbacks that outlive a turn.
   expect(session.messages).toHaveLength(drained ? 0 : 1);
   expect(sessionManager.getSessionId()).toBeTypeOf("string");
   if (!owned || !drained) {
@@ -387,7 +386,6 @@ it("releases after an accepted write outlives the cleanup budget without invalid
     expect(() => sessionManager.getBranch()).not.toThrow();
     finish.resolve();
     await expect(write).resolves.toBeTypeOf("string");
-    // The lifecycle callback runs after the accepted writer's own continuation.
     await lifecycle.beginCleanup();
     await vi.advanceTimersByTimeAsync(0);
     expect(() => sessionManager.getBranch()).toThrow("Session transcript view was released");

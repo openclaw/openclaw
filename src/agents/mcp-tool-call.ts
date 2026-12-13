@@ -27,10 +27,7 @@ function hasExplicitSchema(
   return args[1] !== undefined && "~standard" in args[1];
 }
 
-/** Keep the published session result contract when SDK callTool adds transport headers. */
 export class SessionMcpClient extends Client {
-  // Legacy wire requests use the SDK's normal dispatch. This hook is how its
-  // multi-round driver looks up embedded input handlers, including after a deferral.
   protected override _getRequestHandler(method: string): never {
     throw new McpSessionInputRefusalError(method);
   }

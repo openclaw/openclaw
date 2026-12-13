@@ -314,7 +314,6 @@ function installJobResponses(reader: Awaited<ReturnType<typeof createFixture>>) 
   };
 }
 
-// The plugin, admitted tool, Gateway routing and managed identity are real; only GitHub I/O is fixed.
 describe("GitHub agent reader", () => {
   it.each([false, true])(
     "reads a public job through the admitted reader (search dispatch=%s)",

@@ -30,7 +30,6 @@ import {
 } from "./manager-session-index-preparation.js";
 import type { MemoryStatusQuery } from "./manager-status-state.js";
 const MEMORY_INDEX_WORKER_INPUT_LIMIT_BYTES = 256 * 1024 * 1024;
-// Session preparation admits one framed page at a time.
 const SESSION_INDEX_PAGE_INPUT_BYTES = 64 * 1024;
 
 type MemoryTranscriptStatsScope = Omit<
@@ -54,16 +53,12 @@ const retrieval = new WorkerTaskPool<MemorySearchWorkerInput, MemorySearchWorker
   workerClass: "reader",
   sharedCompute: true,
 });
-// Background chunk preparation must not occupy the foreground retrieval worker.
 const indexing = new WorkerTaskPool<MemoryIndexTask, MemoryIndexTaskResult>({
   workerUrl: resolveRuntimeWorkerUrl(memoryCpuProcessEntrypoints.index),
   workerClass: "compute",
   sharedCompute: true,
   maxPendingBytes: MEMORY_INDEX_WORKER_INPUT_LIMIT_BYTES,
 });
-// Session chunking runs in lockstep with its export, whose transcript worker already holds the
-// pipeline's shared compute permit while it waits for each page to be taken. A second permit would
-// deadlock on one-permit hosts, so this stage runs under the export's permit. One worker bounds it.
 const sessionIndexing = new WorkerTaskPool<MemoryIndexTask, MemoryIndexTaskResult>({
   workerUrl: resolveRuntimeWorkerUrl(memoryCpuProcessEntrypoints.index),
   workerClass: "compute",
@@ -302,7 +297,6 @@ export async function prepareMemoryIndexInWorker(input: MemoryIndexPreparationIn
   return result.value;
 }
 
-/** Hands export pages to the index worker one at a time; the producer waits until each is taken. */
 class SessionIndexPageHandoff {
   private readonly pages: SessionIndexPage[] = [];
   private onAvailable: (() => void) | undefined;
@@ -329,7 +323,6 @@ class SessionIndexPageHandoff {
     this.wake();
   }
 
-  /** The consumer failed; release a waiting producer. */
   abort(error: unknown) {
     this.aborted = toErrorObject(error, "Session indexing failed");
     this.pages.length = 0;
@@ -366,10 +359,6 @@ class SessionIndexPageHandoff {
   }
 }
 
-/**
- * Chunks a session while its export streams: neither the export nor the index worker holds more
- * than one page of transcript text. Returns null when the transcript disappeared.
- */
 export async function prepareSessionIndexInWorker(
   input: SessionIndexPreparation,
   streamExport: (stream: SessionEntryStream) => Promise<SessionEntrySummary | null>,
@@ -377,15 +366,12 @@ export async function prepareSessionIndexInWorker(
   const chunks: IndexedMemoryChunk[] = [];
   const handoff = new SessionIndexPageHandoff();
   let indexed: Promise<void> | undefined;
-  // Dispatch the chunker only once its export runs, so a queued chunker never waits on an export
-  // that is itself queued behind another chunker.
   const startIndexing = () => {
     if (!indexed) {
       indexed = chunkSessionPages(input, handoff, chunks).catch((error: unknown) => {
         handoff.abort(error);
         throw error;
       });
-      // Observed below; a failure must not surface as unhandled while the export settles.
       indexed.catch(() => undefined);
     }
     return indexed;
@@ -406,7 +392,6 @@ export async function prepareSessionIndexInWorker(
     },
     async (error: unknown) => {
       handoff.close(error);
-      // A chunker failure aborts the export; report that cause.
       await indexed;
       throw error;
     },
@@ -428,7 +413,6 @@ async function chunkSessionPages(
     {
       inputBytes: SESSION_INDEX_PAGE_INPUT_BYTES,
       onRequest: async (value) => {
-        // The worker exchanges a completed chunk batch for the next export page.
         // SAFETY: only the paired prepare-session worker sends requests on this task.
         const progress = value as SessionIndexProgress;
         for (const chunk of progress.chunks) {
@@ -447,7 +431,6 @@ async function chunkSessionPages(
   }
 }
 
-/** Startup scans use the background indexing pool under the shared compute limit. */
 export async function readMemoryTranscriptStatsInWorker(
   scopes: readonly MemoryTranscriptStatsScope[],
 ) {

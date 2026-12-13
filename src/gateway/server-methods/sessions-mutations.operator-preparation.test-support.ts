@@ -198,7 +198,6 @@ export function registerSessionOperatorPreparationTests(fixture: {
             "Handler settled before profile preparation",
           );
           if (targetReadSpy) {
-            // Profile readiness does not mean the independent worker target read has completed.
             await withinTest(
               awaitGateBeforeSettlement(
                 selectedTarget.promise,
@@ -290,7 +289,6 @@ export function registerSessionOperatorPreparationTests(fixture: {
           const params =
             method === "sessions.patchMany" ? { targets: [{ key }], patch } : { key, ...patch };
           await expect(fs.stat(storePath)).rejects.toMatchObject({ code: "ENOENT" });
-          // Gateway admission retains registry facts before writer preparation begins.
           const resolved = await resolveSessionMutationAuthorizationAsync({
             method,
             client: caller,
@@ -372,7 +370,6 @@ export function registerSessionOperatorPreparationTests(fixture: {
           await closeOpenClawStateDatabaseByPathAsync(statePath);
         }
       };
-      // Retire normal-scope actors before acquiring the existing-schema policy.
       await closeDatabases();
       await withExistingOpenClawStateSchema({ path: statePath }, async () => {
         const preparation = prepareGatewayOperatorRunAuthority({ client: caller, context });
@@ -408,7 +405,6 @@ export function registerSessionOperatorPreparationTests(fixture: {
           try {
             (await preparation.catch(() => undefined))?.release();
           } finally {
-            // Captured worker contexts must drain before their schema scope retires.
             await closeDatabases();
           }
         }
@@ -502,7 +498,6 @@ export function registerSessionOperatorPreparationTests(fixture: {
               if (ending === "source-and-retry") {
                 source.abort(revoked);
               } else if (ending === "parent-replaced") {
-                // The competing parent writer must not borrow the child's actor binding.
                 parentReplacement = await runOutsideCreation(async () => {
                   await upsertSessionEntryCore(scope(parentKey), {
                     ...parentEntry,
