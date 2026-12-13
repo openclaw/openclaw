@@ -324,7 +324,8 @@ describe("cron stream trigger composition", () => {
           lastError: "temporary run-slot storage failure",
         });
         expect(
-          (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id)?.state.lastError,
+          (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id)?.state
+            .lastError,
         ).toBe("temporary run-slot storage failure");
 
         onTriggerDisposition.mockClear();
