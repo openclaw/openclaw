@@ -2421,8 +2421,14 @@ function Get-OpenClawNpmPrefix {
 function Find-IncompleteNpmPrefix {
     $prefix = Get-OpenClawNpmPrefix -NpmCommand (Get-NpmCommandPath)
     if (-not $prefix -or -not (Test-Path -LiteralPath (Join-Path $prefix "node_modules/openclaw/package.json") -PathType Leaf)) { return }
-    foreach ($name in @("openclaw", "openclaw.cmd", "openclaw.ps1")) {
-        if (Test-Path -LiteralPath (Join-Path $prefix $name)) { return }
+    $commands = @("openclaw", "openclaw.cmd", "openclaw.ps1")
+    $remaining = @($commands | ForEach-Object { Join-Path $prefix $_ } | Where-Object { Test-Path -LiteralPath $_ })
+    if ($remaining.Count -eq $commands.Count) { return }
+    if ($remaining.Count) {
+        Write-Host "[!] Git switch incomplete. Some npm command files are missing. To finish removing npm, move the remaining files aside and retry with the same Git directory." -ForegroundColor Yellow
+        foreach ($file in $remaining) { Write-Host "  $file" }
+        Fail-Install
+        return
     }
     return $prefix
 }
@@ -2554,6 +2560,7 @@ function Switch-OpenClawToGit {
                 }
                 if ($retry -and -not (Test-Path -LiteralPath (Join-Path $packageRoot "package.json") -PathType Leaf)) {
                     $bin = Find-IncompleteNpmPrefix
+                    if ($script:InstallExitCode -ne 0) { return }
                     $shared = $false
                     $retry = [bool]$bin
                     if ($retry) {

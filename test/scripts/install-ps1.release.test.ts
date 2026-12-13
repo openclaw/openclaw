@@ -357,7 +357,7 @@ function Invoke-NpmCommand {
         'config get prefix' { return $script:NpmPrefix }
         'uninstall -g openclaw' {
             if ($script:UninstallFails) {
-                if ($layout -eq 'separate') { Remove-Item -LiteralPath $npmShim, $npmPowerShellShim, $npmShellShim }
+                if ($layout -eq 'separate') { Remove-Item -LiteralPath $npmShim }
                 $global:LASTEXITCODE = 17
                 return
             }
@@ -460,6 +460,15 @@ try {
             if ($script:InstallExitCode -ne 1 -or (Get-OpenClawCommandPath) -ne $gitWrapper -or !(Test-Path $npmEntry)) { throw 'Partial uninstall did not retain Git and the separate npm package' }
             $script:UninstallFails = $false
             $script:InstallExitCode = 0
+            $script:SavedPath = "$gitBin;$script:NpmPrefix"
+            foreach ($file in @($npmShellShim, $npmPowerShellShim)) {
+                $hash = (Get-FileHash -LiteralPath $file).Hash
+                $output = Main 6>&1 | Out-String -Width 4096
+                if ($script:InstallExitCode -ne 1 -or $output -match 'installed successfully|Upgrade complete' -or !$output.Contains($file)) { throw 'Retry hid an incomplete npm command set' }
+                if (!(Test-Path $npmEntry) -or (Get-FileHash -LiteralPath $file).Hash -ne $hash) { throw 'Retry discarded a surviving npm launcher' }
+                Move-Item -LiteralPath $file -Destination "$file.saved"
+                $script:InstallExitCode = 0
+            }
         }
         if ($layout -eq 'shared') {
             $script:VersionFails = $true
