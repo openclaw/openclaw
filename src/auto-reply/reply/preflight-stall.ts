@@ -19,12 +19,6 @@ export function startMemoryFlushStallGuard(
     return undefined;
   }
   const windowMs = resolveCompactionTimeoutMs(cfg);
-  // The waiting reply's semantic deadline must survive the whole bounded flush
-  // window, not only the compaction that may follow it. Without this, a silent
-  // prefill longer than the watchdog abort floor cancels the turn before the
-  // fail-open timer can fire (openclaw/openclaw#205566). The bounded
-  // deferred-maintenance wait keeps the reply observing until the window plus
-  // the maintenance grace; the flush still fails open at windowMs.
   const parentWaitDeadline = () => Date.now() + windowMs + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS;
   const parentWait = replyOperation.watchdog.beginWait({
     kind: "deferred_maintenance",
@@ -55,8 +49,6 @@ export function startMemoryFlushStallGuard(
           if (!flushSignal.aborted && !stall) {
             replyOperation.watchdog.progress("semantic", "memory_flush:model_output");
             timer.refresh();
-            // The refreshed fail-open window bounds the parent wait too, so the
-            // reply is not cancelled before the flush may legitimately run.
             parentWait.updateDeadline(parentWaitDeadline());
           }
         },
@@ -64,14 +56,7 @@ export function startMemoryFlushStallGuard(
     },
     stop() {
       clearTimeout(timer);
-      // A stalled flush fails open into recovery compaction or the reply run;
-      // keep the bounded wait live through its grace so the continuation can
-      // register its own deadline or progress without a stall-tick gap.
       if (!stall) {
-        // A completed or early-exiting flush (for example a provider error
-        // before the window) must not expose the pre-flush semantic deadline
-        // to the next watchdog tick: record the exit as progress so the
-        // continuation starts from a fresh bounded horizon, then release.
         replyOperation.watchdog.progress("semantic", "memory_flush:exited");
         parentWait.close();
       }
