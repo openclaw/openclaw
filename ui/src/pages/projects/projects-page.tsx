@@ -122,7 +122,6 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
   const scope = createMemo(() => model.gateway.epoch);
   const canAdmin = () => view().operatorAccess.canAdmin;
   const busy = () => view().operation !== null;
-  /** `undefined` until the configuration is readable; `null` when named roles aren't configured. */
   const roles = createMemo<ConfiguredRole[] | null | undefined>(() => {
     const snapshot = runtimeConfig.read().state.configSnapshot;
     return snapshot ? readConfiguredRoles(resolveEditableSnapshotConfig(snapshot)) : undefined;
@@ -450,7 +449,7 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
           }}
         >
           <div class="oc-dialog projects-browse">
-            {/* The folder browser carries its own close control. */}
+            {}
             <DialogHeader title={t("projectsPage.browseTitle")} />
             <div class="oc-dialog__body">
               <PlaceBrowser

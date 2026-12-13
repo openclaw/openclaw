@@ -60,7 +60,7 @@ Since v2026.5.7, `openclaw channels list` no longer prints provider usage; it po
 
 `/usage cost` sends one report. It allows up to ten seconds in total for pending
 usage records to be counted. During the wait, you can keep using the TUI or
-send another message in Slack, Telegram, or Discord. If counting is still in
+send another message in Telegram. If counting is still in
 progress, the report shows the available totals with an incomplete-data warning.
 Run the command again later for a new report. The **Session** total is marked
 **stale** when it uses an older count. If the session total is unavailable at the

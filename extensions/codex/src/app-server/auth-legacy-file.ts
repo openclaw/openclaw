@@ -17,9 +17,6 @@ export function assertNoUnimportedAgentCodexAuthFile(params: {
   agentDir?: string;
   authRequirement?: CodexAppServerAuthRequirement;
 }): void {
-  // Ephemeral stdio starts cannot load this stale file, and the shared-client key
-  // separates auth requirements plus fallback identities. Preserve the supported
-  // stdio API-key login instead of turning a leftover file into a hard failure.
   if (
     (params.authRequirement === "api-key" || params.authRequirement === "environment-api-key") &&
     resolveCodexAppServerFallbackApiKeyCacheKey({
@@ -34,20 +31,15 @@ export function assertNoUnimportedAgentCodexAuthFile(params: {
   }
   const codexHome = resolveCodexAppServerHomeDir(params.agentDir);
   const authPath = path.join(codexHome, CODEX_AUTH_JSON_FILENAME);
-  // OpenClaw-owned starts force ephemeral Codex auth, so this file would otherwise be
-  // ignored and the operator would receive only the downstream authentication error.
   if (!fsSync.existsSync(authPath)) {
     return;
   }
   try {
     const auth: unknown = JSON.parse(readSecretFileSync(authPath, "Codex auth"));
-    // An empty legacy object has nothing to migrate; leave the file and auth ownership alone.
     if (isRecord(auth) && Object.keys(auth).length === 0) {
       return;
     }
-  } catch {
-    // Unreadable or malformed files still need the existing recovery diagnostic.
-  }
+  } catch {}
   const targetAgentId = params.agentId?.trim() || "<agent-id>";
   throw new AgentHarnessPreflightError(
     `A Codex auth file exists at ${authPath}, but agent-scoped Codex runs use OpenClaw's auth store and do not read that file. Preview only that credential import with \`openclaw migrate plan codex --from <codex-home> --agent ${targetAgentId} --include-secrets --item auth:openai\`, then run \`openclaw migrate apply codex --from <codex-home> --agent ${targetAgentId} --include-secrets --item auth:openai --yes\`. If the plan finds no credentials, remove the stale auth file.`,

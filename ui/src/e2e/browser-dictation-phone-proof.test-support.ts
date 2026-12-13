@@ -8,7 +8,6 @@ export async function withWebKitPhone(
   options: Parameters<typeof webkit.launchPersistentContext>[1],
   run: (page: Page, baseUrl: string) => Promise<void>,
 ) {
-  // WebKit’s ephemeral context cannot store attachment blobs in IndexedDB.
   const context = await webkit.launchPersistentContext("", {
     ...options,
     serviceWorkers: "block",
@@ -17,8 +16,6 @@ export async function withWebKitPhone(
     const page = await context.newPage();
     page.setDefaultTimeout(8_000);
     page.on("pageerror", (error) => console.error("WebKit page error", error.message));
-    // Serve the same built product fixture offline in WebKit. The mock
-    // Gateway takes precedence for its bootstrap URL; no browser egress.
     const fixtureOrigin = "http://localhost:8812";
     await page.route(/^https?:/, async (route) => {
       const url = new URL(route.request().url());

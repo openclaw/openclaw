@@ -1,4 +1,3 @@
-// Feishu tests cover bot sender name resolution.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedFeishuAccount } from "./types.js";
 

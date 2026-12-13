@@ -73,9 +73,6 @@ export async function readMemoryForgetIndexInWorker(
         (chunk.originClass === "system" ||
           !isMemorySessionIndexable({ sessionKind: chunk.sessionKind ?? "unknown" }) ||
           referencesSession(chunk.path, params.agentId, params.excludedSessionIds)));
-    // Another workspace agent may already have scrubbed the shared file.
-    // Its remaining indexed snapshot still owns evidence for this agent's purge.
-    // A later chunk can mark its file changed; order by path so only that file's metadata buffers.
     const chunks: IndexedChunk[] = [];
     let currentPath: string | undefined;
     let pathChunks: IndexedChunk[] = [];
@@ -214,8 +211,6 @@ export async function readMemoryForgetIndexInWorker(
       probe.close();
     }
     extensionPath = preparedExtensionPath;
-    // Preview must not create or migrate state; its owner-validated handle
-    // stays read-only while exposing vec0.
     const vectorResult = withFreshOpenClawAgentDatabaseReadOnly(
       ({ db: connection }) => {
         if (isPostgresSqlConnection(connection)) {

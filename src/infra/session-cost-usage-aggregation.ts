@@ -18,7 +18,6 @@ export class MissingUsageTranscriptsError extends WorkerTaskError {
 }
 
 const logger = createSubsystemLogger("usage-cost-cache");
-// Archive names are immutable, so one warning per file and process stays actionable without flooding.
 const reportedUnreadableFiles = new Set<string>();
 
 export async function refreshCostUsageCacheForAgent(params: {
@@ -29,6 +28,7 @@ export async function refreshCostUsageCacheForAgent(params: {
   databasePath?: string;
   background?: true;
   maxFiles?: number;
+  onMissingTranscripts?: (files: string[]) => void;
   onRemaining?: (files: UsageCostPendingFile[]) => void;
   storePath?: string;
   sessionFiles?: string[];
@@ -40,6 +40,7 @@ export async function refreshCostUsageCacheForAgent(params: {
   const prepared = prepareUsageCostWorker(params);
   const agentId = normalizeAgentId(params.agentId);
   try {
+    const missing: string[] = [];
     let sessionFiles =
       params.maxFiles === undefined ? params.sessionFiles?.slice() : params.sessionFiles;
     do {
@@ -56,6 +57,9 @@ export async function refreshCostUsageCacheForAgent(params: {
       } satisfies Parameters<typeof runUsageCostWorker>[1];
       const result = await runUsageCostWorker(prepared, operation, params.waitForRefresh);
       if (result.kind === "busy") {
+        if (missing.length > 0) {
+          break;
+        }
         return "busy";
       }
       if (result.kind !== "refresh") {
@@ -63,6 +67,9 @@ export async function refreshCostUsageCacheForAgent(params: {
       }
       if (result.changed) {
         publishSessionCostUsageUpdated(agentId);
+      }
+      if (result.missingTranscripts) {
+        params.onMissingTranscripts?.(result.missingTranscripts);
       }
       for (const { sessionFile, message } of result.unreadableFiles ?? []) {
         if (!reportedUnreadableFiles.has(sessionFile)) {
@@ -75,16 +82,18 @@ export async function refreshCostUsageCacheForAgent(params: {
       if (params.maxFiles !== undefined && result.remainingFiles?.length) {
         params.onRemaining?.(result.remainingFiles);
       }
-      if (result.missingSessionFiles?.length) {
-        throw new MissingUsageTranscriptsError(result.missingSessionFiles);
+      if (result.disappearedDuringScan?.length) {
+        missing.push(...result.disappearedDuringScan);
       }
       if (params.maxFiles !== undefined) {
-        return "refreshed";
+        break;
       }
-      // Files a batch could not reach keep their place ahead of files not yet listed.
       sessionFiles ??= [];
       sessionFiles.unshift(...(result.remainingFiles ?? []).map((file) => file.sessionFile));
     } while (sessionFiles.length > 0);
+    if (missing.length > 0) {
+      throw new MissingUsageTranscriptsError(missing);
+    }
     return "refreshed";
   } catch (error) {
     if (!getAsyncWorkSignal()?.aborted) {

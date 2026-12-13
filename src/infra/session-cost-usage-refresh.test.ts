@@ -21,6 +21,7 @@ import {
 import { requestCostUsageCacheRefresh as requestRefresh } from "./session-cost-usage-cache-runtime.js";
 import { acquireUsageLock } from "./session-cost-usage-cache.fixtures.test-support.js";
 import {
+  loadCostUsageSummary,
   loadCostUsageSummaryFromCache as loadSummary,
   loadSessionCostSummary,
   loadSessionCostSummariesFromCache as loadSessions,
@@ -71,7 +72,6 @@ vi.mock("./session-cost-usage-aggregation.js", async (importOriginal) => ({
   refreshCostUsageCacheForAgent: vi.fn(),
 }));
 
-// Fixture teardown must join refresh work before its files are removed.
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(() => onTestFinished(cleanup)),
 );
@@ -92,7 +92,6 @@ it("doubles consecutive busy delays, caps them, and resets after success", async
       });
       refresh.mockResolvedValueOnce("busy");
       try {
-        // A full refresh request starts the busy retry ladder.
         request();
         await tick(0, 1);
         for (const [index, delayMs] of [
@@ -103,7 +102,6 @@ it("doubles consecutive busy delays, caps them, and resets after success", async
         }
         await tick(4_999, 10);
         await vi.advanceTimersByTimeAsync(1);
-        // Schedule the next batch outside the timer tick, regardless of filesystem timing.
         fullRefresh.resolve("refreshed");
         await fullRefresh.promise;
         await tick(0, 12);
@@ -115,7 +113,6 @@ it("doubles consecutive busy delays, caps them, and resets after success", async
         expectNoTimers();
         await expectStale(params);
       } finally {
-        // Complete queued work even if an assertion failed before the final retry.
         refresh.mockResolvedValue("refreshed");
         fullRefresh.resolve("refreshed");
         await fullRefresh.promise;
@@ -225,15 +222,53 @@ it("does not republish a selected transcript that disappeared during refresh", a
   );
 });
 
+it("keeps a direct total partial when a deferred file disappears before selection", async () => {
+  await withRefreshFixture(
+    async ({ agentId, files: [first] }) => {
+      const size = USAGE_COST_REFRESH_BATCH_SIZE;
+      await Promise.all(
+        Array.from({ length: size }, (_, i) =>
+          fs.writeFile(path.join(path.dirname(first), `f${i}.jsonl`), usageLine(String(i))),
+        ),
+      );
+      await useRealRefresh();
+      const worker = await import("./session-cost-usage-worker-runtime.js");
+      const run = worker.runUsageCostWorker;
+      using _ = vi.spyOn(worker, "runUsageCostWorker").mockImplementationOnce(async (...args) => {
+        const result = await run(...args);
+        if (result.kind !== "refresh" || !result.remainingFiles?.length) {
+          throw new Error("Expected a deferred transcript");
+        }
+        await fs.rm(result.remainingFiles[0]!.sessionFile);
+        return result;
+      });
+      const options = { config, agentId, startMs: 0, endMs: Date.now() };
+      await expect(loadCostUsageSummary(options)).resolves.toMatchObject({
+        totals: { totalCost: size },
+        cacheStatus: { status: "partial" },
+      });
+      await expect(loadCostUsageSummary(options)).resolves.toMatchObject({
+        totals: { totalCost: size },
+        cacheStatus: { status: "fresh" },
+      });
+    },
+    { fileCount: 1, fakeTimers: false, firstRecord: usageLine("first") },
+  );
+});
+
 it("counts surviving archives when selected files disappear across batches", async () => {
   await withRefreshFixture(
-    async ({ agentId, files: [first], refresh, scope }) => {
+    async ({ agentId, files: [first], refresh, scope, hold }) => {
       const size = USAGE_COST_REFRESH_BATCH_SIZE;
       const files = Array.from({ length: size + 1 }, (_, i) =>
         path.join(path.dirname(first), `a${i}.jsonl`),
       );
       await Promise.all(files.map((file) => fs.writeFile(file, usageLine(file))));
       const actual = await useRealRefresh();
+      const inventory = hold("refreshed");
+      refresh.mockImplementation((params) =>
+        params.sessionFiles ? actual(params) : inventory.promise,
+      );
       const firstBatch = createDeferredCore();
       refresh.mockImplementationOnce(async (params) => {
         const selected = new Set(params.sessionFiles);
@@ -248,7 +283,8 @@ it("counts surviving archives when selected files disappear across batches", asy
       await vi.advanceTimersByTimeAsync(1);
       const report = await reading;
       expect(report.totals.totalCost).toBe(size);
-      expect(report.cacheStatus?.status).toMatch(/^(partial|refreshing)$/u);
+      expect(scope.hasPendingWork).toBe(true);
+      expect(report.cacheStatus?.status).toBe("partial");
     },
     { fileCount: 1, firstRecord: usageLine("first") },
   );
@@ -319,8 +355,6 @@ async function withRefreshFixture(
   await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
     const fixture = makeRefreshFixture(agentId, sessionFiles);
     try {
-      // Prepare real admission before fake time controls the refresh deadlines.
-      // A missing shared-state file requires an asynchronous filesystem probe on every batch.
       openOpenClawStateDatabase();
       await readAgentDeletionJournalStatusInWorker(agentId);
       if (fakeTimers) {
@@ -592,8 +626,6 @@ test.for(["completes", "slow", "cancelled", "rollback", "publisher closes"] as c
         ? loadSummary({ config, agentId, startMs: 0, endMs: Date.now() })
         : read(files[0], { maxPublicationWaitMs: 100 }),
     );
-    // Observe rejection immediately; scope cancellation must not become an
-    // unhandled rejection while the fake clock advances other work.
     const result = Promise.allSettled([reading]);
     await tick(0, 1);
     if (phase === "rollback") {
@@ -691,6 +723,58 @@ test("keeps an exact logical-selector read pending across a deferred rebuild", a
   await reading;
 });
 
+test.for(["targeted", "full", "selection"] as const)(
+  "waits for a replacement published while its predecessor disappears (%s)",
+  async (
+    scan,
+    {
+      usage: {
+        files: [file],
+        request,
+        read,
+        refresh,
+        hold,
+        dirty,
+      },
+    },
+  ) => {
+    const actual = await useRealRefresh();
+    const first = hold("refreshed");
+    const next = hold("refreshed");
+    refresh
+      .mockImplementationOnce(async (params) => {
+        await first.promise;
+        if (scan === "selection") {
+          params.onMissingTranscripts?.([file]);
+          return "refreshed";
+        }
+        throw new MissingUsageTranscriptsError([file]);
+      })
+      .mockImplementationOnce(async (params) => {
+        await next.promise;
+        return actual(params);
+      })
+      .mockResolvedValue("refreshed");
+    request(scan === "full" ? {} : { sessionFiles: [file] });
+    await tick(0, 1);
+    const reading = read(file);
+    const settled = vi.fn();
+    void reading.then(settled, settled);
+    await fs.writeFile(file, usageLine("replacement"));
+    dirty(file);
+    first.resolve("refreshed");
+    await tick(1, 2);
+    expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([file]);
+    expect(settled).not.toHaveBeenCalled();
+    next.resolve("refreshed");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await reading).toMatchObject({
+      summaries: [{ totalCost: 1, totalTokens: 10 }],
+      cacheStatus: { status: "fresh" },
+    });
+  },
+);
+
 test("keeps deferred files when a full refresh loses a transcript", async ({
   usage: {
     files: [gone, next],
@@ -729,7 +813,6 @@ test("bounds pending backfill batches and preserves queued rebuilds across a bus
   });
   await scope.track(async () => request({ rebuildRows: [rebuild] }));
   await tick(0, 1);
-  // The first completed batch yields before admitting the next one.
   await tick(1, 2);
   expect(refresh.mock.calls[0]?.[0].rebuildRows).toEqual([rebuild]);
   expect(refresh.mock.calls[1]?.[0].sessionFiles).toEqual(pending.slice(0, 50));

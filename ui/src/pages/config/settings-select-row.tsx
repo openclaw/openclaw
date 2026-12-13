@@ -34,7 +34,6 @@ export function SettingsSelectRow<T extends string>(
   );
 }
 
-/** The Control UI picker as a settings row, for choices that carry a status line or groups. */
 export function SettingsPickerRow(
   props: SettingsRowIdentity & {
     title: string;

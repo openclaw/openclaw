@@ -52,7 +52,6 @@ it.each([false, true])(
         SessionCompanionAskError,
       );
     }
-    // Dispatch adds provider-runtime symbols without replacing the prepared input facts.
     expect(guard).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(model));
     expect(guard.mock.calls[0]?.[0].input).toBe(model.input);
     expect(snapshot).toHaveBeenCalledOnce();

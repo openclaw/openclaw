@@ -32,7 +32,6 @@ import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-ru
 
 const INDEX_STATUS_BUDGET_MS = 150;
 
-/** Search committed memory facts or the durable worker; reconciliation remains host-owned. */
 export async function searchSessionTranscripts(
   params: SessionTranscriptSearchParams,
   preparedDatabase?: { agentId: string; path: string },
@@ -124,7 +123,6 @@ export async function searchSessionTranscripts(
   let dispatchedAt: number | undefined;
   try {
     try {
-      // Retain writer admission while the search checks projection readiness.
       if (supportsOpenClawAgentDatabaseExecution(options)) {
         execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
       }

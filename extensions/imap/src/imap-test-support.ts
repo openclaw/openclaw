@@ -61,7 +61,6 @@ export function createImapTestRuntime() {
       expected: Pick<ImapCursor, "uidValidity" | "lastSeenUid">,
     ) => {
       for (;;) {
-        // Capture the notification before lookup so a concurrent write cannot be missed.
         const changed = cursorChanged.promise;
         const cursor = await state.cursors.lookup(accountId);
         if (

@@ -12,22 +12,17 @@ import type { ApplicationContext } from "../../app/context-types.ts";
 import { applicationContext, type ApplicationContextRequest } from "../../app/context.ts";
 import { listen } from "./listener.ts";
 
-/** The existing capability object; providing it never transfers owner lifetimes. */
 const ApplicationContext = createContext<ApplicationContext>();
 
-/** Solid owns the context; a native host transports it to independently upgraded elements. */
 export function ApplicationProvider(props: {
   value: ApplicationContext;
   children?: JSX.Element;
   host?: HTMLElement;
 }): JSX.Element {
-  // The native transport belongs to this mounted host; the capability value stays reactive.
   const initialHost = untrack(() => props.host);
   const applicationValue = () => props.value;
-  // Solid context snapshots this capability; native transport below owns replacements.
   const initialValue = untrack(applicationValue);
   if (initialHost) {
-    // Native requests can arrive during another owner's effect; serve the last publication.
     let publishedValue = initialValue;
     const subscribers = new Map<
       ApplicationContextRequest["callback"],
@@ -107,7 +102,6 @@ export function useApplication(): ApplicationContext {
   return useContext(ApplicationContext);
 }
 
-/** Standalone leaves can render without application-owned capabilities. */
 export function useOptionalApplication(): ApplicationContext | undefined {
   try {
     return useApplication();

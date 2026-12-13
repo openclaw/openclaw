@@ -11,13 +11,11 @@ type LaunchTarget = {
   apps: readonly WorkerDesktopAppId[];
 };
 
-/** Keeps app-launch feedback scoped to the current desktop presentation. */
 export function createDesktopAppLauncher(target: () => LaunchTarget) {
   const [attempt, setAttempt] = createSignal<{
     result: Promise<void>;
   }>();
   const [saving, setSaving] = createOptimistic(false);
-  // Admission must see a same-turn launch before Solid publishes its busy indicator.
   let pending: { app: WorkerDesktopAppId; retire: () => void } | undefined;
   onSettled(() => () => {
     pending?.retire();

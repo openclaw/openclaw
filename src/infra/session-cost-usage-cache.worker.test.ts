@@ -14,6 +14,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { costRefreshLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { createWorkerPlacementSessionEvidenceResolver } from "../gateway/server-worker-placement-session-evidence.js";
 import { createWorkerSessionPlacementStore } from "../gateway/worker-environments/placement-store.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -25,7 +26,11 @@ import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { collectNestedErrorCandidates } from "./error-graph-internal.js";
-import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
+import {
+  refreshCostUsageCacheForAgent,
+  USAGE_COST_REFRESH_BATCH_SIZE,
+} from "./session-cost-usage-aggregation.js";
+import { requestCostUsageCacheRefresh } from "./session-cost-usage-cache-runtime.js";
 import {
   acquireUsageLock,
   createUsageCacheWrite,
@@ -37,12 +42,11 @@ import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing
 import { openUsageCostRefreshFailures } from "./session-cost-usage-refresh-health.js";
 import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
 import {
+  loadCostUsageSummary,
   loadCostUsageSummaryFromCache,
   loadSessionCostSummariesFromCache,
 } from "./session-cost-usage.js";
 import { SqliteWorkerError } from "./sqlite-worker-contract.js";
-import { WorkerTaskPool } from "./worker-task-pool.js";
-import type { WorkerTaskInput, WorkerTaskOptions } from "./worker-task-pool.types.js";
 
 const config = {};
 
@@ -145,25 +149,6 @@ async function sessionReport(
     dayBucket: { mode: "utc-offset" as const, utcOffsetMinutes: 0 },
   };
   return { prepared, request, read: () => runUsageCostWorker(prepared, request) };
-}
-
-type HostRequestResult = ReturnType<NonNullable<WorkerTaskOptions<unknown>["onRequest"]>>;
-function observeHostRequests(
-  observe: (value: unknown, next: () => HostRequestResult) => HostRequestResult,
-) {
-  // oxlint-disable-next-line typescript/unbound-method -- Forward with the original pool receiver.
-  const run = WorkerTaskPool.prototype.run;
-  return vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(function (
-    this: WorkerTaskPool<unknown, unknown>,
-    input,
-    options,
-  ) {
-    const onRequest = options.onRequest;
-    return run.call(this, input, {
-      ...options,
-      onRequest: onRequest && ((value, context) => observe(value, () => onRequest(value, context))),
-    });
-  });
 }
 
 function holdRefreshWrites(
@@ -326,7 +311,6 @@ it("rebuilds corrupt report bodies only for the exact rejected metadata snapshot
     }
     expect(rejected.invalidRows).toHaveLength(1);
 
-    // A valid newer writer wins before the old report's rebuild request arrives.
     const newer = JSON.stringify({ ...JSON.parse(String(stored.value_json)), scannedAt: 999_999 });
     db.prepare(
       "UPDATE cache_entries SET value_json = ?, blob = ?, updated_at = updated_at + 1 WHERE scope = 'session-cost-usage-rollup-v3' AND key = ?",
@@ -436,7 +420,6 @@ it("leaves an empty usage store absent until a transcript needs a rollup", async
     expect(await refresh(agentId)).toBe("refreshed");
     expectFresh(await readSession(agentId, sessionFile), 10);
   });
-  // A cache-miss worker retains no database; runtime shutdown owns its retirement.
   await closeStateDatabaseForTest();
 });
 
@@ -515,24 +498,10 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
       sessionKey: `agent:${agentId}:missing-placement-session`,
     });
 
-    const writeEntered = createDeferred();
-    const releaseWrite = createDeferred();
-    let heldWrite = false;
+    const held = holdRefreshWrites([agentId]);
+    const write = held.gate(agentId);
+    using _ = held.observer;
     let refreshFinished = false;
-    using _ = observeHostRequests(async (value, next) => {
-      if (
-        !heldWrite &&
-        isRecord(value) &&
-        value.kind === "write" &&
-        Array.isArray(value.input) &&
-        value.input.some((row) => isRecord(row) && row.key === growingFile)
-      ) {
-        heldWrite = true;
-        writeEntered.resolve();
-        await releaseWrite.promise;
-      }
-      return next();
-    });
     const published = vi.fn();
     sessionCostUsageNotifications.onUpdated = published;
     const refreshing = refresh(agentId).then((result) => {
@@ -548,7 +517,7 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
       requestRefresh: false,
     };
     try {
-      await waitForHost(writeEntered.promise, refreshing, "Refresh did not reach its host write");
+      await waitForHost(write.entered.promise, refreshing, "Refresh did not reach its host write");
       const fresh = readSession(agentId, steadyFile);
       const partial = loadCostUsageSummaryFromCache(summaryParams);
       const stale = readSession(agentId, growingFile);
@@ -584,7 +553,7 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
         cacheStatus: { status: "refreshing", cachedFiles: 1, staleFiles: 1 },
       });
     } finally {
-      releaseWrite.resolve();
+      write.release.resolve();
       await Promise.allSettled([refreshing, ...reads]);
     }
     expect(await refreshing).toBe("refreshed");
@@ -596,43 +565,279 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
   });
 }, 30_000);
 
-it("prunes a cached transcript after its queued selection disappears", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const agentId = "usage-missing-transcript";
-    const sessionFile = state.path("disappearing.jsonl");
-    const sessions = [{ sessionFile }];
-    await fs.writeFile(sessionFile, usageLine("selected"));
-    await refresh(agentId, [sessionFile]);
-    expectFresh(await readSession(agentId, sessionFile), 10);
-    await fs.rm(sessionFile);
-    const work = new AsyncWorkScope();
-    const published = vi.fn();
-    sessionCostUsageNotifications.onUpdated = published;
-    try {
-      expect(
-        await work.track(() => loadSessionCostSummariesFromCache({ config, agentId, sessions })),
-      ).toMatchObject({ summaries: [null], cacheStatus: { status: "refreshing" } });
-      await work.runWhenIdle(() => undefined);
-      expect(published).toHaveBeenNthCalledWith(1, {
-        agentId,
-        usageUpdatedAt: expect.any(Number),
-        usageRefreshFailed: true,
-      });
-      expect(published).toHaveBeenNthCalledWith(2, { agentId, usageUpdatedAt: expect.any(Number) });
-      expect(readSessionCostUsageRollupRows(agentId).some((row) => row.key === sessionFile)).toBe(
-        false,
+it.each(["queued", "direct", "details", "mixed", "busy", "timeout"] as const)(
+  "reports the survivor as incomplete when another transcript disappears (%s)",
+  async (mode) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      setRuntimeConfigSnapshot(config);
+      const agentId = "main";
+      const dir = state.sessionsDir(agentId);
+      const request = { agentId, config, storePath: path.join(dir, "sessions.json") };
+      const a = path.join(dir, "a.jsonl");
+      const b = path.join(dir, "b.jsonl");
+      await fs.mkdir(dir, { recursive: true });
+      await Promise.all([a, b].map((file) => fs.writeFile(file, usageLine("priced"))));
+      const published = vi.fn();
+      sessionCostUsageNotifications.onUpdated = published;
+      const slow = path.join(dir, "slow.jsonl");
+      const releaseSlow = createDeferred();
+      const slowStarted = createDeferred();
+      const details = mode === "details" || mode === "mixed" || mode === "timeout";
+      const selected = mode === "mixed" ? [path.join(dir, "absent.jsonl"), a, b] : [a, b];
+      if (mode === "timeout") {
+        await refresh(agentId, [b]);
+        selected.push(slow);
+      }
+      const queued = mode === "queued" || details;
+      const extra = queued ? 0 : USAGE_COST_REFRESH_BATCH_SIZE - 1;
+      await Promise.all(
+        Array.from({ length: extra }, (_, i) =>
+          fs.writeFile(path.join(dir, `extra-${i}.jsonl`), usageLine("priced")),
+        ),
       );
-      await fs.writeFile(sessionFile, usageLine("restored"));
+      const options = { config, agentId, startMs: 0, endMs: Date.now() };
+      const scope = new AsyncWorkScope();
+      const entered = createDeferred();
+      const release = createDeferred();
+      let lost = a;
+      let chooseFromBatch = extra > 0;
+      const run = costRefreshLane.pool.run;
+      using scan = vi
+        .spyOn(costRefreshLane.pool, "run")
+        .mockImplementation((input, taskOptions) => {
+          const onRequest = taskOptions.onRequest;
+          if (!onRequest) {
+            return run(input, taskOptions);
+          }
+          return run(input, {
+            ...taskOptions,
+            onRequest: async (value, context) => {
+              if (isRecord(value) && value.kind === "refresh-session" && isRecord(value.input)) {
+                const file = value.input.sessionFile;
+                if (chooseFromBatch && typeof file === "string" && file !== b) {
+                  lost = file;
+                  chooseFromBatch = false;
+                }
+                if (file === lost) {
+                  entered.resolve();
+                  await release.promise;
+                  await fs.rm(lost);
+                } else if (value.input.sessionFile === slow) {
+                  slowStarted.resolve();
+                  await releaseSlow.promise;
+                }
+              }
+              return onRequest(value, context);
+            },
+          });
+        });
+      let held: Awaited<ReturnType<typeof acquireUsageLock>> | undefined;
+      const prepare = usageCacheSqlite.prepareSessionCostUsageRefreshLock;
+      using lockSpy =
+        mode === "busy"
+          ? vi.spyOn(usageCacheSqlite, "prepareSessionCostUsageRefreshLock")
+          : undefined;
+      if (lockSpy) {
+        lockSpy.mockImplementationOnce(prepare).mockImplementationOnce(async (...args) => {
+          held = await acquireUsageLock(agentId);
+          return prepare(...args);
+        });
+      }
+      try {
+        if (queued) {
+          scope.run(() =>
+            requestCostUsageCacheRefresh(
+              mode === "mixed" ? { ...request, sessionFiles: selected } : request,
+            ),
+          );
+          await entered.promise;
+          if (mode === "timeout") {
+            await fs.writeFile(slow, usageLine("pending"));
+            scope.run(() =>
+              requestCostUsageCacheRefresh({ ...request, sessionFiles: [slow], coalesce: true }),
+            );
+          } else if (mode !== "mixed") {
+            scope.run(() =>
+              requestCostUsageCacheRefresh({ ...request, sessionFiles: [b], coalesce: true }),
+            );
+          }
+        }
+        using timer = vi.spyOn(globalThis, "setTimeout");
+        const readSelected = () =>
+          loadSessionCostSummariesFromCache({
+            ...options,
+            sessions: selected.map((sessionFile) => ({ sessionFile })),
+            maxPublicationWaitMs: 10_000,
+          });
+        const aggregate =
+          mode === "timeout" ? scope.run(() => loadCostUsageSummaryFromCache(options)) : undefined;
+        const reading = details
+          ? mode === "timeout"
+            ? scope.run(readSelected)
+            : readSelected()
+          : queued
+            ? loadCostUsageSummaryFromCache(options)
+            : loadCostUsageSummary(options);
+        try {
+          if (queued) {
+            await vi.waitFor(() =>
+              expect(
+                timer.mock.calls.filter(([, ms]) => ms !== undefined && ms > 5000 && ms <= 10000)
+                  .length,
+              ).toBeGreaterThanOrEqual(aggregate ? 2 : 1),
+            );
+          } else {
+            await awaitGateBeforeSettlement(entered.promise, reading, "Refresh skipped the file");
+          }
+        } finally {
+          release.resolve();
+        }
+        if (mode === "timeout") {
+          await awaitGateBeforeSettlement(
+            slowStarted.promise,
+            reading,
+            "Read skipped the pending session",
+          );
+        }
+        await expect(reading).resolves.toMatchObject({
+          ...(details
+            ? { summaries: selected.map((file) => (file === b ? { totalCost: 1 } : null)) }
+            : { totals: { totalCost: mode === "busy" ? extra : 1 + extra } }),
+          cacheStatus: { status: "partial" },
+        });
+        if (mode === "busy") {
+          expect(held).toBeDefined();
+          expect(published).toHaveBeenLastCalledWith(
+            expect.objectContaining({ usageRefreshFailed: true }),
+          );
+          return;
+        }
+        if (aggregate) {
+          await expect(aggregate).resolves.toMatchObject({
+            totals: { totalCost: 1 },
+            cacheStatus: { status: "partial" },
+          });
+        }
+        releaseSlow.resolve();
+        await scope.runWhenIdle(() => undefined);
+        await expect(loadCostUsageSummaryFromCache(options)).resolves.toMatchObject({
+          totals: { totalCost: mode === "timeout" ? 2 : 1 + extra },
+          cacheStatus: { status: "fresh" },
+        });
+        if (aggregate) {
+          const reread = await scope.run(readSelected);
+          expect(reread.summaries.map((summary) => summary?.totalCost ?? null)).toEqual([
+            null,
+            1,
+            1,
+          ]);
+          await scope.runWhenIdle(() => undefined);
+        }
+        if (mode === "mixed") {
+          const failures = await openUsageCostRefreshFailures(state.env).entries();
+          expect(failures.map(({ value }) => value.sessionFile)).toEqual([a]);
+        }
+        if (mode === "direct") {
+          expect(published).toHaveBeenLastCalledWith(
+            expect.objectContaining({ usageRefreshFailed: true }),
+          );
+          const failures = openUsageCostRefreshFailures(state.env);
+          expect((await failures.entries()).map(({ value }) => value.sessionFile)).toEqual([lost]);
+          note.mockClear();
+          await maybeRepairLegacyRuntimeFiles(false, state.env);
+          expect(note).toHaveBeenCalledWith(expect.stringContaining(lost), "Usage cost cache");
+          await fs.appendFile(b, usageLine("later"));
+          await refresh(agentId, [b]);
+          expect(await failures.entries()).toHaveLength(1);
+          scan.mockRestore();
+          await fs.writeFile(lost, usageLine("restored"));
+          await refresh(agentId, [lost]);
+          expect(await failures.entries()).toEqual([]);
+          await expect(loadCostUsageSummaryFromCache(options)).resolves.toMatchObject({
+            totals: { totalCost: 3 + extra },
+            cacheStatus: { status: "fresh" },
+          });
+          expect(published).toHaveBeenLastCalledWith({
+            agentId,
+            usageUpdatedAt: expect.any(Number),
+          });
+        }
+      } finally {
+        release.resolve();
+        releaseSlow.resolve();
+        await held?.release();
+        await scope.drain();
+        await closeStateDatabaseForTest();
+      }
+    });
+  },
+);
+
+it.each([false, true])(
+  "refreshes surviving queued transcripts and prunes a disappeared transcript (survivor: %s)",
+  async (survives) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const agentId = "usage-missing-transcript";
+      const sessionFile = state.path("disappearing.jsonl");
+      const sessionsDir = state.sessionsDir(agentId);
+      const survivingFile = path.join(sessionsDir, "surviving.jsonl");
+      const sessions = [{ sessionFile }, ...(survives ? [{ sessionFile: survivingFile }] : [])];
+      await fs.mkdir(sessionsDir, { recursive: true });
+      await fs.writeFile(sessionFile, usageLine("selected"));
       await refresh(agentId, [sessionFile]);
-      expect(published).toHaveBeenCalledTimes(3);
-      expect(published).toHaveBeenLastCalledWith({ agentId, usageUpdatedAt: expect.any(Number) });
-      await refresh(agentId, [sessionFile]);
-      expect(published).toHaveBeenCalledTimes(3);
-    } finally {
-      await work.drain();
-    }
-  });
-});
+      expectFresh(await readSession(agentId, sessionFile), 10);
+      await fs.rm(sessionFile);
+      if (survives) {
+        await fs.writeFile(survivingFile, usageLine("surviving"));
+      }
+      const work = new AsyncWorkScope();
+      const published = vi.fn();
+      sessionCostUsageNotifications.onUpdated = published;
+      try {
+        expect(
+          await work.track(() => loadSessionCostSummariesFromCache({ config, agentId, sessions })),
+        ).toMatchObject({
+          summaries: sessions.map(() => null),
+          cacheStatus: { status: "refreshing" },
+        });
+        await work.runWhenIdle(() => undefined);
+        expect(published).toHaveBeenNthCalledWith(1, {
+          agentId,
+          usageUpdatedAt: expect.any(Number),
+        });
+        const publications = survives ? 2 : 1;
+        expect(published).toHaveBeenCalledTimes(publications);
+        expect(published.mock.calls.every(([event]) => !event.usageRefreshFailed)).toBe(true);
+        if (survives) {
+          expectFresh(await readSession(agentId, survivingFile), 10);
+        }
+        expect(readSessionCostUsageRollupRows(agentId).some((row) => row.key === sessionFile)).toBe(
+          false,
+        );
+        const summary = () =>
+          loadCostUsageSummaryFromCache({
+            config,
+            agentId,
+            startMs: Date.UTC(2026, 8, 18),
+            endMs: Date.UTC(2026, 8, 19),
+            requestRefresh: false,
+          });
+        expect((await summary()).totals.totalTokens).toBe(survives ? 10 : 0);
+        await refresh(agentId);
+        expect((await summary()).totals.totalTokens).toBe(survives ? 10 : 0);
+        expect(published).toHaveBeenCalledTimes(publications);
+        await fs.writeFile(sessionFile, usageLine("restored"));
+        await refresh(agentId, [sessionFile]);
+        expect(published).toHaveBeenCalledTimes(publications + 1);
+        expect(published).toHaveBeenLastCalledWith({ agentId, usageUpdatedAt: expect.any(Number) });
+        await refresh(agentId, [sessionFile]);
+        expect(published).toHaveBeenCalledTimes(publications + 1);
+      } finally {
+        await work.drain();
+      }
+    });
+  },
+);
 
 it("propagates an original host pricing error through exact report replay", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -656,8 +861,46 @@ it("propagates an original host pricing error through exact report replay", asyn
       summaries: [{ totalTokens: 10 }],
     });
   });
-  // Close the pooled runtime before asserting every observed worker retired.
   await closeStateDatabaseForTest();
+});
+
+it("keeps the Doctor record until a lost compressed archive is readable again", async () => {
+  const { zstdCompressSync } = await import("node:zlib");
+  try {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const agentId = "archive-replacement";
+      const file = state.path("a.jsonl.reset.2026-09-18T01-00-00Z.zst");
+      const publish = () => refresh(agentId, [file]);
+      const failures = openUsageCostRefreshFailures(state.env);
+      await fs.writeFile(file, zstdCompressSync(usageLine("original")));
+      await publish();
+      await fs.writeFile(file, zstdCompressSync(usageLine("changed") + usageLine("second")));
+      {
+        const run = costRefreshLane.pool.run;
+        using _ = vi.spyOn(costRefreshLane.pool, "run").mockImplementation((input, options) =>
+          run(input, {
+            ...options,
+            onRequest: async (value, context) => {
+              if (isRecord(value) && value.kind === "refresh-session") {
+                await fs.rm(file);
+              }
+              return options.onRequest!(value, context);
+            },
+          }),
+        );
+        await expect(publish()).rejects.toMatchObject({ sessionFiles: [file] });
+      }
+      expect(await failures.entries()).toHaveLength(1);
+      await fs.writeFile(file, "invalid frame");
+      await publish();
+      expect(await failures.entries()).toHaveLength(1);
+      await fs.writeFile(file, zstdCompressSync(usageLine("recovered")));
+      await publish();
+      expect(await failures.entries()).toEqual([]);
+    });
+  } finally {
+    await closeStateDatabaseForTest();
+  }
 });
 
 it("records failed rollups and clears health after retry", async () => {
@@ -709,7 +952,6 @@ it("records failed rollups and clears health after retry", async () => {
     await maybeRepairLegacyRuntimeFiles(false, state.env);
     expect(note.mock.calls.filter(([, title]) => title === "Usage cost cache")).toEqual([]);
   });
-  // A cache-miss worker retains no database; runtime shutdown owns its retirement.
   await closeStateDatabaseForTest();
 });
 
@@ -801,14 +1043,9 @@ it("settles canceled refresh cleanup without waiting for its admitted successor"
     const canceled = new Error("First refresh canceled");
     let watchSuccessor = false;
     let successorSettled = false;
-    // oxlint-disable-next-line typescript/unbound-method -- The observer forwards the pool receiver.
-    const run = WorkerTaskPool.prototype.run;
-    const pools = vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(function (
-      this: WorkerTaskPool<unknown, unknown>,
-      input: WorkerTaskInput<unknown>,
-      options: WorkerTaskOptions<unknown>,
-    ) {
-      const result = run.call(this, input, options);
+    const run = costRefreshLane.pool.run;
+    using _ = vi.spyOn(costRefreshLane.pool, "run").mockImplementation((input, options) => {
+      const result = run(input, options);
       if (watchSuccessor && options.onRequest) {
         watchSuccessor = false;
         queuedB.resolve();
@@ -866,7 +1103,6 @@ it("settles canceled refresh cleanup without waiting for its admitted successor"
       successor.release.resolve();
       await Promise.allSettled([refreshA, refreshB]);
       await workA.drain();
-      pools.mockRestore();
       held.observer.mockRestore();
     }
     expect(await refreshB).toBe("refreshed");

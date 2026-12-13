@@ -1,4 +1,3 @@
-/** Canonical route-capability schema for provider-owned manifest augmentation. */
 export { ModelInferenceCapabilitiesSchema } from "@openclaw/model-catalog-core/model-inference-capabilities";
 
 export type { JsonValue, DecisionEntry, DecisionQuestion } from "../decisions/input-types.js";

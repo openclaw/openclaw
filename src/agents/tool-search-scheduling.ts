@@ -21,7 +21,6 @@ type ExecutionScope = {
   settlement?: Promise<void>;
 };
 
-// Refs survive client-tool append and are shared by every cell in an admitted run.
 const schedules = new WeakMap<ToolSearchCatalogRef, CatalogSchedule>();
 const executionScope = new AsyncContext<ExecutionScope>(Symbol("toolSearchExecution"));
 
@@ -50,7 +49,6 @@ export async function trackInFlightExecWork<T>(run: () => Promise<T>): Promise<T
   }
 }
 
-/** Observer cancellation must not release a slot still owned by implementation work. */
 export function retainToolSearchImplementation<T>(implementation: Promise<T>): Promise<T> {
   const scope = executionScope.getStore();
   if (scope?.active) {
@@ -72,7 +70,6 @@ function createSchedule(owner: ToolSearchCatalogRef): CatalogSchedule {
   return schedule;
 }
 
-/** Catalog teardown owns cancellation without retaining another run listener. */
 export function disposeToolSearchSchedule(owner: ToolSearchCatalogRef): void {
   const schedule = schedules.get(owner);
   if (!schedule) {
@@ -109,8 +106,6 @@ export async function runScheduledToolSearchCall<T>(params: {
   const schedule = schedules.get(owner) ?? createSchedule(owner);
   const exclusive = params.entry.tool.executionMode === "sequential";
   const admission: Admission = { ready: createDeferredCore(), exclusive, started: false };
-  // Admit before schema compilation or hooks can reorder callers. Only the
-  // contiguous parallel prefix may pass a queued exclusive invocation.
   schedule.queue.push(admission);
   drainSchedule(schedule);
   const signals = [schedule.closed.signal];
@@ -123,7 +118,6 @@ export async function runScheduledToolSearchCall<T>(params: {
   const signal = AbortSignal.any(signals);
   const scope: ExecutionScope = { active: false };
   try {
-    // Queued cancellation must settle even if a predecessor ignores abort.
     await racePromiseWithAbortSignal(admission.ready.promise, signal);
     signal.throwIfAborted();
     const current = owner.current?.entries.find((entry) => entry.id === params.entry.id);
@@ -135,8 +129,6 @@ export async function runScheduledToolSearchCall<T>(params: {
       throw new ToolInputError("Queued tool changed or is no longer available in this run.");
     }
     scope.active = true;
-    // Do not race active execution against abort again: accepted results and
-    // finalization own release, not an observer that stops waiting early.
     return await executionScope.run(scope, () => params.execute(current, signal));
   } finally {
     const release = () => {
@@ -158,8 +150,6 @@ export async function runScheduledToolSearchCall<T>(params: {
         schedules.delete(owner);
       }
     };
-    // Return cancellation promptly, but keep FIFO exclusion until the producer
-    // settles. A late completion only releases its own catalog generation.
     if (scope.settlement) {
       void scope.settlement.then(release);
     } else {

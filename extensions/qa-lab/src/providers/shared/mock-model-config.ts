@@ -122,7 +122,6 @@ export function listMockOpenAiServerModelIds(selectedModelRefs: readonly string[
   ];
 }
 
-/** Codex consumes full model metadata, while OpenAI clients consume the sibling `data` list. */
 export function listMockCodexModelInfos(selectedModelRefs: readonly string[] = []) {
   return selectedOpenAiModelIds("mock-openai", selectedModelRefs).map((slug, priority) => ({
     slug,

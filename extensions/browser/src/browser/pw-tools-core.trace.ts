@@ -42,8 +42,6 @@ export async function traceStopViaPlaywright(opts: {
     path: opts.path,
     write: async (tempPath) => {
       await context.tracing.stop({ path: tempPath });
-      // Playwright owns the recording lifecycle. Once stop succeeds, a later
-      // fs-safe publication failure must not leave this context marked active.
       ctxState.traceActive = false;
     },
   });

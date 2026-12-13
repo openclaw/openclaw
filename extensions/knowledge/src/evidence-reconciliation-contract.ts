@@ -3,7 +3,6 @@ import { ExpectedHash } from "./hash-fence.js";
 import { Evidence, id } from "./model.js";
 import { requestId, Receipt } from "./mutation-contract.js";
 
-/** Explicit, fenced representation migration or reviewed current page support replacement. */
 export const ReconcileEvidenceInput = Type.Object(
   {
     requestId,

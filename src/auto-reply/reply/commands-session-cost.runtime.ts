@@ -37,7 +37,6 @@ function resolveSessionCostAgentId(params: SessionCostTarget): string {
   return sessionAgentId ?? DEFAULT_AGENT_ID;
 }
 
-/** Lifetime usage of the current session instance, shared by `/usage cost` and `/context`. */
 export async function loadCurrentSessionCostSummary(
   params: SessionCostTarget,
   reportWindow?: {
@@ -129,7 +128,6 @@ export async function formatSessionUsageCostSummary(
   const last30Suffix = summary.totals.missingCostEntries > 0 ? " (partial)" : "";
   const last30Line = `Last 30d ${last30Cost ?? "n/a"}${last30Suffix}`;
 
-  // Only the date-range rows use aggregate freshness; the session total is loaded separately.
   const cachePrefix = formatCostUsageCachePrefix(summary.cacheStatus);
   return `💸 Usage cost\n${sessionLine}\n${cachePrefix}${todayLine}\n${last30Line}`;
 }

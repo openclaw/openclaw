@@ -76,7 +76,6 @@ it("delivers earlier accepted TTS but discards audio whose result timed out", as
     await vi.advanceTimersByTimeAsync(1);
     expect(await response).toMatchObject({ success: false });
     release.resolve();
-    // The watchdog winner does not await its losing middleware continuation.
     await Promise.all(handle.mock.results.map((entry) => entry.value));
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     const result = await run;

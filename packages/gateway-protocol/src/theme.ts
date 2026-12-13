@@ -14,7 +14,6 @@ export {
   type ThemeMode,
 } from "./theme-ids.ts";
 
-/** Portable theme data shared by profile preferences, plugins, and the Control UI. */
 export type ThemeColorMode = "light" | "dark";
 
 export const THEME_COLOR_KEYS = [
@@ -70,7 +69,6 @@ export type ThemeArtwork = {
   icons?: Record<string, { url: string }>;
   hats?: Record<string, { url: string }>;
   critters?: Record<string, { url: string; title?: string; crossMs?: number }>;
-  /** Plugin-only canvas artwork per color mode; a missing mode keeps neutral artwork. */
   backgrounds?: Partial<Record<ThemeColorMode, { url: string }>>;
 };
 export type ThemeDescriptor = {
@@ -186,7 +184,6 @@ function isFontFamilyList(value: string): boolean {
   if (!FONT_FAMILY_LIST.test(value)) {
     return false;
   }
-  // Quoted names may contain commas or match reserved keywords.
   return value
     .replace(/"[^"]*"|'[^']*'/g, "")
     .split(",")
@@ -238,7 +235,6 @@ function normalizePalette(value: unknown, mode: ThemeColorMode): ThemePalette {
   return result;
 }
 
-/** Rejects executable CSS and incomplete palettes before they reach storage or a stylesheet. */
 export function normalizeThemeDefinition(
   input: unknown,
   options?: {

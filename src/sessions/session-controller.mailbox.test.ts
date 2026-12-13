@@ -294,7 +294,6 @@ describe("controller mailbox scheduling", () => {
     async (owner) => {
       let failure: Error | undefined;
       const signal = new AbortController().signal;
-      // This source assertion fails without recording operator revocation.
       const authority = {
         canonicalIdentity: null,
         profileId: "queued-person",
@@ -451,7 +450,6 @@ describe("controller mailbox scheduling", () => {
     const task = claimSessionControllerTask(input, () => {
       order.push("native task");
     });
-    // Observe early rejection; awaiting task below still fails the test.
     void task.catch(() => {});
     expect(order).toEqual([]);
     active.complete();
@@ -583,11 +581,9 @@ describe("early source injection custody", () => {
     await Promise.resolve();
     expect(admitted).not.toHaveBeenCalled();
     await expect(claimSessionControllerTask(first, () => {})).rejects.toThrow(/injection/);
-    // The injection owner settles accepted custody after its native receipt.
     a.finish(true);
     expect(await next).toBe(true);
     expect([first.phase, second.phase]).toEqual(["consumed", "injecting"]);
-    // Old callbacks must not consume a same-ID sibling.
     a.accepted(true);
     a.finish(true);
     expect(second.abortSignal.aborted).toBe(false);
@@ -614,7 +610,7 @@ describe("early source injection custody", () => {
     const receipt = captureSessionControllerSourceSettlement(input);
     const completed = vi.fn();
     void receipt.then(completed);
-    injection.finish(true); // Native rejection is indeterminate, not safe replay.
+    injection.finish(true);
     expect(settled).toHaveBeenCalledOnce();
     expect(input.mailbox.entries).toContain(input);
     await Promise.resolve();
@@ -680,8 +676,6 @@ describe("committed source withdrawal", () => {
     const queued = claimSessionControllerTask(input, selected);
     const revoked = new Error("execution authority revoked by committed publication");
     const rejected = expect(queued).rejects.toBe(revoked);
-    // Publication of the successful DB discard may revoke admission authority
-    // and remove protocol correlation before its await resumes.
     authority.abort(revoked);
     retireSessionControllerInput(input);
     const successor = earlySource();

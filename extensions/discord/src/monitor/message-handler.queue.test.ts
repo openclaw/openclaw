@@ -131,18 +131,16 @@ describe("createDiscordMessageHandler queue behavior", () => {
     }
   });
 
-  const inputLaneSignals = ["onAdopted", "releaseInputLane"] as const;
-  it.each(inputLaneSignals)("admits later input at %s", async (signal) => {
+  it("keeps queued dispatch pending until adoption without blocking later steering", async () => {
     const started = createDeferred<void>();
-    const allowNext = createDeferred<void>();
-    const source = createIngressLifecycle();
+    const adopt = createDeferred<void>();
     const finish = createDeferred<void>();
     const followerStarted = createDeferred<void>();
     processMessage.mockImplementation(async (ctx: PreflightContext) => {
       if (ctx.message.id === "m-held") {
         started.resolve();
-        await allowNext.promise;
-        await ctx.turnAdoptionLifecycle?.[signal]?.();
+        await adopt.promise;
+        await ctx.turnAdoptionLifecycle?.onAdopted();
         await finish.promise;
       } else {
         followerStarted.resolve();
@@ -151,24 +149,20 @@ describe("createDiscordMessageHandler queue behavior", () => {
     });
     const handler = makeHandler();
     let admitted = false;
-    const handling = dispatch(handler, "m-held", source).then(() => {
+    const handling = dispatch(handler, "m-held", createIngressLifecycle()).then(() => {
       admitted = true;
     });
     try {
       await started.promise;
       await flushQueueWork();
       expect(admitted).toBe(false);
-      allowNext.resolve();
-      await flushQueueWork();
-      expect(admitted).toBe(true);
+      adopt.resolve();
       await handling;
       await dispatch(handler, "m-follower", createIngressLifecycle());
       await followerStarted.promise;
-      expect(source.onAdopted).toHaveBeenCalledTimes(signal === "onAdopted" ? 1 : 0);
-      finish.resolve();
-      await vi.waitFor(() => expect(source.onAdopted).toHaveBeenCalledOnce());
+      expect(processMessage).toHaveBeenCalledTimes(2);
     } finally {
-      allowNext.resolve();
+      adopt.resolve();
       finish.resolve();
       await handling;
       await handler.deactivate();

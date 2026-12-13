@@ -21,7 +21,6 @@ const preparation = vi.hoisted(() => ({
   hold: undefined as (() => Promise<void>) | undefined,
 }));
 
-// Delay the real runtime import, retaining the production admission and queue owners.
 vi.mock("./get-reply-run-helpers.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./get-reply-run-helpers.js")>();
   return {
@@ -33,7 +32,6 @@ vi.mock("./get-reply-run-helpers.js", async (importOriginal) => {
   };
 });
 
-// Provider execution is external I/O; cancellation must prevent reaching it.
 vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/embedded-agent.js")>()),
   runEmbeddedAgent: vi.fn(async () => ({

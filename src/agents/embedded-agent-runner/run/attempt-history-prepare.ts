@@ -33,8 +33,6 @@ import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
 function boundSettledFinalizationMessages(attempt: EmbeddedRunAttemptInternalParams) {
-  // Selection never reads entry timestamps, and these entries are neither persisted nor
-  // sent to the model. Context-engine messages may omit timestamps, so use a fixed value.
   const timestamp = new Date(0).toISOString();
   const requests: ModelContextRequest[] = attempt.settledTurnFinalizationMessages!.map(
     (message, index) => ({
@@ -55,8 +53,6 @@ function boundSettledFinalizationMessages(attempt: EmbeddedRunAttemptInternalPar
       ? { ...message, content: [{ type: "text" as const, text: request.toolResultOmission }] }
       : message!;
   };
-  // Reuse hydration's byte/event and tool-body omission policy on the selected view.
-  // Only model input changes; the receipt-bearing writer remains the original manager.
   return selectBoundedModelRequests(
     requests,
     (selected) =>
@@ -149,8 +145,6 @@ export async function prepareEmbeddedAttemptHistory(
     });
     input.setup.prepStages.mark("history-sanitize");
     cacheTrace?.recordStage("session:sanitized", { messages: prior });
-    // Keep each keyed user row intact until prompt() has resolved the current turn.
-    // The stream boundary merges projected rows for providers requiring alternation.
     let validated = await validateReplayTurns({
       ...replayContext(),
       messages: prior,
@@ -186,7 +180,6 @@ export async function prepareEmbeddedAttemptHistory(
             : [],
         );
         const hasSubagents = subagents.length > 0;
-        // The user role makes the fallback treat the briefing as input, not its own output.
         validated.push({
           role: "user",
           content: [
@@ -258,7 +251,6 @@ export async function prepareEmbeddedAttemptHistory(
       }
       limited = limitHistoryTurns(
         activeTurn ? heartbeatFiltered.slice(0, start) : heartbeatFiltered,
-        // A fork runs under its own key but keeps its source conversation's history window.
         getHistoryLimitFromSessionKey(
           attempt.sandboxSessionKey ?? attempt.sessionKey,
           attempt.config,
@@ -330,7 +322,6 @@ export async function prepareEmbeddedAttemptHistory(
     warn: (message) => log.warn(message),
   });
   input.setup.prepStages.mark("context-engine");
-  // Seal restored model history once; transcript admission already seals retained messages.
   for (const message of messages) {
     if (
       (message.role === "assistant" || message.role === "user" || message.role === "toolResult") &&

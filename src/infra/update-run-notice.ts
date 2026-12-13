@@ -17,7 +17,6 @@ type NoticeRun = Pick<UpdateRunRecord, "status" | "reason"> &
     Pick<UpdateRunRecord, "phase" | "before" | "after" | "verification" | "steps" | "origin">
   >;
 
-/** Serving observation is independent of permission to restart or roll back. */
 export function resolveUpdateRunVerifiedServingVersion(
   verification: UpdateRunRecord["verification"],
   observation: Pick<UpdateRunRecord["steps"][number], "failureFacts" | "exitCode"> | undefined,
@@ -66,7 +65,6 @@ const UPDATE_RUN_DETAILS =
   "For details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.";
 const PLUGIN_RETRY_FACT = "plugin-maintenance-retry";
 
-/** Keep generated advice in its own bounded ledger field, never in plugin output. */
 export function createPluginMaintenanceRetry(
   action: "update" | "reload",
   ids: readonly unknown[],
@@ -74,7 +72,6 @@ export function createPluginMaintenanceRetry(
 ) {
   const prefix = `openclaw plugins ${action}`;
   const reload = action === "reload";
-  // The plain update command shows the widened capabilities and asks before applying them.
   const format = (command: string, plugins: string) =>
     consent
       ? `${plugins} new permissions: run \`${command}\` to review and approve.`
@@ -89,7 +86,6 @@ export function createPluginMaintenanceRetry(
     command,
     `${new Intl.ListFormat("en", { type: "conjunction" }).format(safeIds)} ${safeIds.length === 1 ? "wants" : "want"}`,
   );
-  // The failure fact has its own 200-character cap. Never truncate a command or emit an unsafe ID.
   if (!command || message.length > 200) {
     command = `${prefix} ${reload ? "--help" : "--all"}`;
     message = reload
@@ -99,7 +95,6 @@ export function createPluginMaintenanceRetry(
   return { command, fact: { check: "plugins", code: PLUGIN_RETRY_FACT, message } };
 }
 
-/** One factual completion summary for the CLI, update views, and final notice. */
 export function renderUpdateRunSummary(
   run: NoticeRun,
   options: { manualCommand?: string } = {},
@@ -201,7 +196,6 @@ export function renderUpdateRunSummary(
     const reason = run.reason ?? (repairRun ? "repair-failed" : "update-failed");
     const observation = run.steps.findLast((step) => step.step === "gateway recovery verification");
     const recovery = run.verification?.recovery;
-    // The request receipt proves continued service only before activation can stop it.
     const keptServing =
       phase === "requested" &&
       !run.steps.some((step) => ["activating", "restarting", "verifying"].includes(step.step));
@@ -246,9 +240,7 @@ export function renderUpdateRunSummary(
   ].join("\n");
 }
 
-/** Only this renderer's terminal summaries may settle an earlier completion. */
 export function isUpdateRunTerminalNoticeText(text: string): boolean {
-  // Previously stored completion notices keep their original wording on replay.
   const currentText = text.replace(
     "\nFor details, open Settings → Updates in the Control UI or run `openclaw update status` in your terminal.",
     "\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
@@ -322,7 +314,6 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
   );
 }
 
-/** Only the current milestone may produce a conversation notice. */
 export function renderUpdateRunNotice(
   run: NoticeRun & Pick<UpdateRunRecord, "phase">,
   kind: UpdateRunNoticeKind,
@@ -330,7 +321,6 @@ export function renderUpdateRunNotice(
   if (kind === "finished") {
     return run.status === "running" ? null : renderUpdateRunSummary(run);
   }
-  // Managed parking precedes updater staging; its notice must not advance the ledger phase.
   const noticePhase = kind === "ack" || kind === "parking" ? "requested" : kind;
   if (run.status !== "running" || run.phase !== noticePhase) {
     return null;

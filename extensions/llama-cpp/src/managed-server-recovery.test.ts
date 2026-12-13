@@ -104,7 +104,6 @@ it.each(["cancellation", "cleanup failure"])(
     const failure = new AggregateError([new Error("cannot stop tree")], "cleanup failed");
     mocks.reap.mockImplementationOnce(async ({ signal }) => {
       started.resolve();
-      // The process owner joins captured-tree cleanup after TERM before reporting cancellation.
       await cleanup.promise;
       if (outcome === "cleanup failure") {
         throw failure;
@@ -130,7 +129,7 @@ it.each(["cancellation", "cleanup failure"])(
       return results;
     });
     await joined.promise;
-    await Promise.resolve(); // Both preparations have passed stat and joined recovery.
+    await Promise.resolve();
     controller.abort(cancelled);
     await new Promise<void>((resolve) => {
       setImmediate(resolve);

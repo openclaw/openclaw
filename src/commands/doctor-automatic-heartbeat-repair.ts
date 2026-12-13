@@ -61,7 +61,6 @@ export function normalizeHeartbeatRepairSource(snapshot: ConfigFileSnapshot) {
   };
 }
 
-/** Admission may inspect Doctor's result, but cannot receive its writable repair plan. */
 export async function projectLegacyConfigForUpdateAdmission(
   snapshot: ConfigFileSnapshot,
   env: NodeJS.ProcessEnv,
@@ -95,7 +94,6 @@ export async function projectLegacyConfigForUpdateAdmission(
   );
 }
 
-/** Published updater fallback invocations omit --fix but advertise config-write support. */
 export async function prepareAutomaticHeartbeatRepair(
   options: DoctorOptions,
   env: NodeJS.ProcessEnv = process.env,
@@ -134,7 +132,6 @@ export async function prepareAutomaticHeartbeatRepair(
       if (!(error instanceof CronStoreSelectionRequiredError)) {
         throw error;
       }
-      // Maintenance may establish the binding; preflight owns any remaining selection prompt.
     }
   }
   if (
@@ -153,7 +150,6 @@ export async function prepareAutomaticHeartbeatRepair(
   return { snapshot };
 }
 
-/** Run only after maintenance and verified database backups, within the normal config writer. */
 export async function commitAutomaticHeartbeatRepair(
   admission: AutomaticHeartbeatRepairAdmission,
   snapshot: ConfigFileSnapshot,

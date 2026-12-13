@@ -82,7 +82,6 @@ suite.define(() => {
           await gateway.setSessionsListResponse(
             sessionsListResponse(rows.map((row) => (row.key === target.key ? archived : row))),
           );
-          // A second client's committed archive arrives through the actual Gateway event path.
           await gateway.emitGatewayEvent("sessions.changed", {
             ...archived,
             agentId: "main",

@@ -400,7 +400,6 @@ describe("Canvas widget view", () => {
         method: "ui/notifications/sandbox-resource-loaded",
         params: { renderId },
       });
-      // Stored wrappers can miss host state until their document finishes loading.
       expect(post).toHaveBeenCalledWith(
         { type: "openclaw:widget-board-host", nonce },
         new URL(target.src).origin,
@@ -872,7 +871,6 @@ describe("Canvas widget view", () => {
   );
 
   it("refreshes theme tokens inside a shadow-root chat without reloading the document", async () => {
-    // jsdom does not allocate browsing contexts for shadow-root iframes; Chromium covers them end to end.
     vi.spyOn(HTMLIFrameElement.prototype, "contentWindow", "get").mockReturnValue(window);
     const container = document.createElement("div");
     document.body.append(container);

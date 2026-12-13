@@ -2,7 +2,7 @@
 
 Start with what the user needs to do. A follow-up changes part of the task; keep the rest of the agreed outcome. If the proposed fix leaves the problem in place, explain why and take a better route within scope.
 
-**Before adding code, ask what work can disappear.** Reproduce a bug at the real entry point. Trace the first wrong decision or write. If two callers reconstruct a value the operation already returns, use its result and delete both reconstructions. A reconciliation step would leave the cause intact.
+**Before adding code, ask what work can disappear.** Reproduce the problem at the real entry point. Trace the first wrong decision or operation and fix it at the layer that owns it. Don't compensate for a defect in one layer by adding complexity to another.
 
 Keep local fixes local. Before redesigning a shared path, compare reuse with removing the step entirely. Prove one complete path, then migrate affected readers, writers and recovery together. Remove the old paths and verify nothing still uses them. Judge the result by behavior and work removed, not lines deleted.
 
