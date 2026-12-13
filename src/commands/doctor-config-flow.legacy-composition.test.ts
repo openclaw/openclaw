@@ -113,7 +113,6 @@ it(
       expect(Object.keys(saved.agents.entries)).toEqual(["main", "research"]);
       expect(saved.agents.defaults.systemAgent.agentId).toBe("main");
       expect(saved.meta.migrations.modelPolicyAllowlist).toBe(true);
-      // Preserve the fixture's pinned choices without model-retirement evidence.
       const allowedModels = ["anthropic/claude-sonnet-4-5", "anthropic/claude-opus-4-5"];
       expect(saved.agents.defaults.modelPolicy.allow).toEqual(allowedModels);
       expect(saved.memory.search).toEqual({ ...raw.agents.defaults.memorySearch });
