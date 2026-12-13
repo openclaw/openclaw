@@ -1,11 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { registerWorktreesCli } from "../../cli/worktrees-cli.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import * as gitExec from "../../infra/git-exec.js";
+import { defaultRuntime } from "../../runtime.js";
 import * as stateDatabase from "../../state/openclaw-state-db.js";
 import * as checkoutInspection from "./checkout-inspection.js";
 import { requireGit } from "./git.js";
@@ -61,6 +64,58 @@ describe("worktree GC inventories", () => {
       (args[0] === "rev-parse" && args[1] === "--git-path" && args[2] === "objects/pack")
     );
   }
+
+  it("retries an empty gitlink checkout while retaining a populated nested sibling", async () => {
+    const root = tempDirs.make("openclaw-gc-gitlink-");
+    const repo = await initializeRepository(root);
+    const head = await git(repo, "rev-parse", "HEAD");
+    await git(repo, "update-index", "--add", "--cacheinfo", `160000,${head},module`);
+    await git(repo, "commit", "-m", "add gitlink");
+    await git(repo, "push", "origin", "main");
+    const stateDir = path.join(root, "state");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const [empty, populated] = await materializeManagedWorktreeFixtures({
+      env,
+      stateDir,
+      repoRoot: repo,
+      now: 1,
+      ownerKind: "session",
+      names: ["empty-gitlink", "populated-gitlink"],
+    });
+    await fs.mkdir(path.join(empty!.path, "module"), { recursive: true });
+    await fs.writeFile(path.join(empty!.path, "module", "local.txt"), "temporary\n");
+    await fs.mkdir(path.join(populated!.path, "module", ".git"), { recursive: true });
+    await fs.writeFile(path.join(populated!.path, "module", "local.txt"), "keep me\n");
+    const service = new ManagedWorktreeService({ env });
+    expect((await service.gc()).removed).toEqual([]);
+    await fs.rm(path.join(empty!.path, "module", "local.txt"));
+
+    const originalStateDir = process.env.OPENCLAW_STATE_DIR;
+    process.env.OPENCLAW_STATE_DIR = stateDir;
+    const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    try {
+      const program = new Command();
+      registerWorktreesCli(program);
+      await program.parseAsync(["worktrees", "gc", "--retry-deferred", "--json"], { from: "user" });
+      expect(output).toHaveBeenCalledWith(expect.objectContaining({ removed: [empty!.id] }));
+    } finally {
+      if (originalStateDir === undefined) {
+        delete process.env.OPENCLAW_STATE_DIR;
+      } else {
+        process.env.OPENCLAW_STATE_DIR = originalStateDir;
+      }
+      output.mockRestore();
+    }
+    expect(
+      await git(repo, "ls-tree", getRegistryWorktree(env, empty!.id)!.snapshotRef!, "module"),
+    ).toMatch(/^160000 commit [a-f0-9]{40}\tmodule$/u);
+    const restored = await service.restore({ id: empty!.id });
+    expect(await git(restored.path, "ls-files", "--stage", "module")).toMatch(/^160000 /u);
+    expect(await fs.readFile(path.join(populated!.path, "module", "local.txt"), "utf8")).toBe(
+      "keep me\n",
+    );
+    expect(getRegistryWorktree(env, populated!.id)?.gcProtection).toBeTruthy();
+  });
 
   it("bounds cold cleanup inventories and retains dispositions across registry reopen", async () => {
     const now = Date.now();
