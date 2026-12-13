@@ -135,7 +135,6 @@ function correlatedObject(
   properties: TProperties,
   variants: ReturnType<typeof Type.Union>,
 ): TSchema {
-  // Keep a concrete object for generated clients while JSON Schema `allOf`
   return Type.Object(properties, { additionalProperties: false, allOf: [variants] });
 }
 

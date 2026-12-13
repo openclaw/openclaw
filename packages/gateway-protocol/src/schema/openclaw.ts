@@ -349,7 +349,6 @@ export const SystemAgentSetupActivateParamsSchema = closedObject({
 
 export const SystemAgentSetupActivateStartParamsSchema = closedObject({
   ...SystemAgentSetupActivateParamsSchema.properties,
-  /** Client-generated so the session can be cancelled after a lost start reply. */
   sessionId: NonEmptyString,
 });
 export const SystemAgentSetupActivateStartResultSchema = WizardStartResultSchema;
@@ -370,7 +369,6 @@ export const SystemAgentSetupActivateResultSchema = closedObject({
 export const SystemAgentSetupAuthStartParamsSchema = closedObject({
   expectedOwnerId: Type.Optional(withSince("2026.9.9", Type.String({ minLength: 1 }))),
   modelTarget: Type.Optional(Type.Literal("utility")),
-  /** Client-generated so cancellation remains possible if the start reply is lost. */
   sessionId: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
   authChoice: NonEmptyString,

@@ -291,7 +291,6 @@ export const AuditRunInspectParamsSchema = Type.Object(
   },
   {
     additionalProperties: false,
-    // wire schema so generated clients cannot construct server-rejected requests.
     oneOf: [
       { required: ["runId"], not: { required: ["executionId"] } },
       {

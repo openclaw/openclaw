@@ -15,7 +15,6 @@ const AGENT_INTERNAL_EVENT_SOURCES = [
 const AGENT_INTERNAL_EVENT_STATUSES = ["ok", "timeout", "error", "unknown"] as const;
 const CONVERSATION_REF_PATTERN = "^conv_[a-f0-9]{32}$";
 
-/** Generated media/file attachment metadata carried by internal agent events. */
 const AgentGeneratedAttachmentSchema = closedObject({
   type: Type.Optional(Type.String({ enum: ["image", "audio", "video", "file"] })),
   path: Type.Optional(Type.String()),

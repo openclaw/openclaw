@@ -41,7 +41,6 @@ export const ConfigPatchParamsSchema = closedObject({
   response: Type.Optional(Type.Literal("summary")),
 });
 
-/** Empty request payload for fetching the generated config schema. */
 export const ConfigSchemaParamsSchema = closedObject({});
 
 export const ConfigSchemaLookupParamsSchema = closedObject({
@@ -343,7 +342,6 @@ const ConfigUiHintSchema = closedObject({
   itemTemplate: Type.Optional(Type.Unknown()),
 });
 
-/** Full generated config schema response. */
 export const ConfigSchemaResponseSchema = closedObject({
   schema: Type.Unknown(),
   uiHints: Type.Record(Type.String(), ConfigUiHintSchema),
