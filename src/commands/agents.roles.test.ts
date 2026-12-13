@@ -291,7 +291,6 @@ it("rejects pending specialist deletion before publishing config or workspace", 
 
 const fullTools = {
   profile: "full",
-  deny: ["browser"],
   fs: { workspaceOnly: true },
   exec: { mode: "ask" },
 };
@@ -312,18 +311,21 @@ it.each([
   expect(entries.writer!.subagents).toEqual({ allowAgents: [] });
 });
 
-it("refuses noninteractive inherit-main for an existing agent without writing config", async () => {
-  const original = JSON.stringify({
-    agents: { entries: { main: {}, writer: { tools: { profile: "messaging" } } } },
-  });
-  await fs.writeFile(configPath, original);
-  await expect(
-    agentsAddCommand({
-      name: "writer",
-      role: "writer",
-      nonInteractive: true,
-      accessPreset: "inherit-main",
-    }),
-  ).rejects.toThrow("only to new agents");
-  expect(await fs.readFile(configPath, "utf8")).toBe(original);
-});
+it.each(["restricted", "inherit-main"] as const)(
+  "refuses noninteractive %s for an existing agent without writing config",
+  async (accessPreset) => {
+    const original = JSON.stringify({
+      agents: { entries: { main: {}, writer: { tools: { profile: "messaging" } } } },
+    });
+    await fs.writeFile(configPath, original);
+    await expect(
+      agentsAddCommand({
+        name: "writer",
+        workspace: path.join(root, "writer"),
+        nonInteractive: true,
+        accessPreset,
+      }),
+    ).rejects.toThrow("only to new agents");
+    expect(await fs.readFile(configPath, "utf8")).toBe(original);
+  },
+);

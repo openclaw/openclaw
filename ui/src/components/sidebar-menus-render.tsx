@@ -289,19 +289,9 @@ function renderSidebarMenus(
               if (identity.accessPreset !== "inherit-main") {
                 projected.closeAgentCreateDialog();
               }
-              return retryControlUiImport(() => import("../app/create-agent.ts"))
-                .then(({ createApplicationAgent }) => createApplicationAgent(context, identity))
-                .catch((error: unknown) => {
-                  if (identity.accessPreset === "inherit-main") {
-                    throw error;
-                  }
-                  showToast({
-                    severity: "error",
-                    message: t("agentChip.creationFailed", { error: formatUiError(error) }),
-                    durationMs: 12000,
-                  });
-                  return false;
-                });
+              return retryControlUiImport(() => import("../app/create-agent.ts")).then(
+                ({ createApplicationAgent }) => createApplicationAgent(context, identity),
+              );
             }}
           />
         </Loading>

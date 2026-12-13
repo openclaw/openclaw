@@ -1,98 +1,114 @@
 import { describe, expect, it } from "vitest";
 import { normalizeExecSafeBinProfilesInConfig } from "../config/normalize-exec-safe-bin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { creationAccess } from "./agent-creation-access.js";
+import { AgentCreationAccessError, creationAccess } from "./agent-creation-access.js";
 
-const safe = { profile: "full", exec: { mode: "ask" }, fs: { workspaceOnly: true } } as const;
 const inherit = (cfg: OpenClawConfig) => creationAccess(cfg, "inherit-main");
-describe("creation-time working access", () => {
-  it.each([
-    ["sandbox.mode", { sandbox: { mode: "all" } }],
-    ["sandbox.scope", { sandbox: { mode: "off", scope: "agent" } }],
-    ["tools.elevated", { tools: { elevated: { enabled: true } } }],
-    ["tools.subagents", { tools: { subagents: { tools: { allow: ["*"] } } } }],
-    ["tools.fs.workspaceOnly", { tools: { fs: { workspaceOnly: false } } }],
-    ["tools.fs.extra", { tools: { fs: { extra: true } } }],
-    ["tools.exec.host", { tools: { exec: { host: "gateway" } } }],
-    ["tools.exec.env", { tools: { exec: { env: {} } } }],
-    ["tools.exec.safeBins", { tools: { exec: { safeBins: ["echo"] } } }],
-    ["tools.exec.safeBinProfiles", { tools: { exec: { safeBinProfiles: { echo: {} } } } }],
-    ["tools.exec.security", { tools: { exec: { security: "full" } } }],
-    ["tools.exec.ask", { tools: { exec: { ask: "off" } } }],
-    ["tools.exec.mode", { tools: { exec: { mode: "full" } } }],
-    ["tools.exec.mode", { tools: { exec: { mode: "auto" } } }],
-    ["tools.exec.mode", { tools: { exec: { mode: "allowlist" } } }],
-    ["tools.toolsBySender", { tools: { toolsBySender: { owner: { allow: ["*"] } } } }],
-    ["tools.byProvider", { tools: { byProvider: { provider: { profile: "full" } } } }],
-    ["newSessionPermissionMode", { newSessionPermissionMode: "full" }],
-    ["newSessionPermissionMode", { newSessionPermissionMode: "workspace" }],
-  ] as const)("refuses nonportable %s by name", (key, main) => {
-    expect(() => inherit({ tools: safe, agents: { entries: { main } } } as OpenClawConfig)).toThrow(
-      key,
+const profile = "full";
+const safe = { profile, fs: { workspaceOnly: true }, exec: { mode: "deny" } } as const;
+function refuses(cfg: OpenClawConfig, path: string) {
+  expect(() => inherit(cfg)).toThrow(
+    new AgentCreationAccessError(
+      `Cannot inherit ${path}; create restricted and configure explicitly.`,
+    ),
+  );
+}
+describe("strict working access", () => {
+  for (const source of ["tools", "agents.entries.main.tools"] as const) {
+    const config = (overrides: object): OpenClawConfig =>
+      source === "tools"
+        ? {
+            tools: { profile, ...overrides },
+            agents: { entries: { main: { tools: { profile: "coding" } } } },
+          }
+        : {
+            tools: { profile: "coding" },
+            agents: { entries: { main: { tools: { profile, ...overrides } } } },
+          };
+    it.each(
+      Object.entries({
+        allow: ["browser"],
+        deny: ["browser"],
+        alsoAllow: ["browser"],
+        elevated: { enabled: true },
+        subagents: { tools: { allow: ["browser"] } },
+        byProvider: { provider: { profile: "full" } },
+        toolsBySender: { owner: { allow: ["browser"] } },
+        sessions: { visibility: "all" },
+        agentToAgent: { enabled: true },
+        sandbox: { tools: { allow: ["browser"] } },
+      }),
+    )("refuses %s at " + source, (key, value) => {
+      refuses(config({ [key]: value }), source + "." + key);
+    });
+    it.each([
+      ["profile", { profile: "custom" }],
+      ["fs.workspaceOnly", { fs: { workspaceOnly: false } }],
+      ["fs.workspaceOnly", { fs: {} }],
+      ["fs.extra", { fs: { extra: true } }],
+      ["exec.mode", { exec: { mode: "full" } }],
+      ["exec.mode", { exec: { mode: "auto" } }],
+      ["exec.mode", { exec: {} }],
+      ...Object.entries({
+        host: "gateway",
+        env: { TEST: "1" },
+        safeBins: ["echo"],
+        safeBinProfiles: {},
+        security: "allowlist",
+        ask: "always",
+      }).map(([key, value]) => ["exec." + key, { exec: { [key]: value } }] as const),
+    ] as const)("refuses %s at " + source, (key, overrides) =>
+      refuses(config(overrides), source + "." + key),
     );
-  });
-
-  it("distinguishes an absent main from the runtime's implicit main", () => {
-    expect(() => inherit({ tools: safe, agents: { entries: { other: {} } } })).toThrow("main");
-    expect(inherit({ tools: safe })).toEqual({ tools: safe });
-    expect(inherit({ tools: safe, agents: { entries: { main: {} } } })).toEqual({ tools: safe });
-  });
-  it("refuses an unresolved profile or implicit unsafe host exec instead of copying an empty policy", () => {
-    expect(() => inherit({})).toThrow("tools.profile");
-    expect(() => inherit({ tools: { ...safe, profile: undefined } })).toThrow("tools.profile");
-    expect(() => inherit({ tools: { profile: "full" } })).toThrow("tools.exec");
-  });
-  it("checks inherited sandbox and tool policy, not just the main entry", () => {
-    expect(() =>
-      inherit({ tools: safe, agents: { defaults: { sandbox: { mode: "all" } } } }),
-    ).toThrow("sandbox.mode");
-    expect(() => inherit({ tools: { ...safe, fs: { workspaceOnly: false } } })).toThrow(
-      "tools.fs.workspaceOnly",
-    );
-  });
-  it("uses pre-roster tool defaults only where the tool runtime uses them", () => {
-    const legacy = { profile: "messaging", deny: ["browser"] };
-    const cfg = { tools: safe, agents: { defaults: { tools: legacy } } } as OpenClawConfig;
-    expect(inherit(cfg)).toMatchObject({ tools: { ...safe, ...legacy } });
-    expect(() =>
-      inherit({
-        tools: safe,
-        agents: { defaults: { tools: { exec: { mode: "ask" } } } },
-      } as OpenClawConfig),
-    ).toThrow("agents.defaults.tools.exec");
-  });
-  it("accepts the normalized absence of safe bins without transferring any safe-bin settings", () => {
-    const cfg: OpenClawConfig = { agents: { entries: { main: { tools: structuredClone(safe) } } } };
-    normalizeExecSafeBinProfilesInConfig(cfg);
-    expect(cfg.agents!.entries!.main!.tools!.exec).toHaveProperty("safeBinProfiles", undefined);
-    expect(inherit(cfg)).toEqual({ tools: safe });
-  });
-  it("layers safe explicit exec fields without dropping a stricter global value", () => {
+  }
+  it("materializes every field for profile-only implicit and explicit main", () => {
+    const expected = { tools: safe, newSessionPermissionMode: "read-only" };
+    expect(inherit({ tools: { profile } })).toEqual(expected);
+    expect(inherit({ agents: { entries: { main: { tools: { profile } } } } })).toEqual(expected);
     expect(
       inherit({
-        tools: { ...safe, exec: { security: "allowlist", ask: "always" } },
+        tools: { profile: "coding", exec: { mode: "ask" } },
         agents: {
           entries: {
-            main: { tools: { exec: { security: "deny" } }, newSessionPermissionMode: "read-only" },
+            main: {
+              tools: { profile, exec: { mode: "deny" } },
+              newSessionPermissionMode: "guarded",
+            },
           },
         },
       }),
-    ).toMatchObject({
-      tools: { exec: { security: "deny", ask: "always" } },
-      newSessionPermissionMode: "read-only",
-    });
+    ).toEqual({ tools: safe, newSessionPermissionMode: "guarded" });
   });
-  it("preserves the effective profile, restrictions, and attended mode without sharing objects", () => {
-    const deny = ["browser"];
-    const source = {
-      tools: { profile: "coding" as const, deny },
-      newSessionPermissionMode: "guarded" as const,
-    };
-    const result = inherit({ tools: safe, agents: { entries: { main: source } } });
-    expect(result).toEqual({
-      tools: { ...safe, ...source.tools },
-      newSessionPermissionMode: "guarded",
-    });
-    expect(result?.tools?.deny).not.toBe(deny);
+  it("accepts explicit deny without ask, including runtime-normalized undefined keys", () => {
+    const cfg: OpenClawConfig = { tools: structuredClone(safe) };
+    normalizeExecSafeBinProfilesInConfig(cfg);
+    expect(inherit(cfg)).toEqual({ tools: safe, newSessionPermissionMode: "read-only" });
+  });
+  it("refuses missing main, missing effective profile and legacy defaults", () => {
+    refuses({ agents: { entries: { other: {} } } }, "agents.entries.main");
+    refuses({ tools: { profile: undefined } }, "tools.profile");
+    refuses(
+      { agents: { defaults: { tools: { profile: "coding" } } } } as OpenClawConfig,
+      "agents.defaults.tools",
+    );
+  });
+  it.each(["full", "workspace"] as const)("refuses attended mode %s", (mode) =>
+    refuses(
+      { tools: { profile }, agents: { entries: { main: { newSessionPermissionMode: mode } } } },
+      "agents.entries.main.newSessionPermissionMode",
+    ),
+  );
+  it("does not discard sandbox restrictions", () => {
+    refuses(
+      { tools: { profile }, agents: { defaults: { sandbox: { mode: "all" } } } },
+      "agents.defaults.sandbox.mode",
+    );
+    refuses(
+      {
+        tools: { profile },
+        agents: { entries: { main: { sandbox: { mode: "off", scope: "agent" } } } },
+      },
+      "agents.entries.main.sandbox.scope",
+    );
   });
 });

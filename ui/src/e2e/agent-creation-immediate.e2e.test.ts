@@ -105,8 +105,7 @@ suite.define(() => {
       await submit.click();
       const first = await gateway.waitForRequest("agents.create");
       expect(first.params).toMatchObject({ accessPreset: "inherit-main" });
-      const message =
-        "Cannot inherit main's working access: main.tools.fs.workspaceOnly is missing or not portable. Choose restricted or configure the new agent separately.";
+      const message = "Cannot inherit tools.elevated; create restricted and configure explicitly.";
       await gateway.rejectDeferred("agents.create", { code: "INVALID_REQUEST", message });
       await dialog.getByRole("alert").getByText(message, { exact: true }).waitFor();
       expect(await name.inputValue()).toBe("Contributor");
@@ -129,6 +128,46 @@ suite.define(() => {
     });
   });
 
+  it.each(["dismissed", "uncertain"] as const)(
+    "keeps a %s creation error visible as a toast",
+    async (scenario) => {
+      await suite.withPage(pageOptions, async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          assistantName: "Harbor",
+          methodResponses: { "config.get": { exists: true, valid: true, sourceConfig: {} } },
+        });
+        const dialog = await openCreationDialog(page);
+        await dialog.locator('input[name="name"]').fill("Contributor");
+        await dialog.getByRole("combobox").selectOption("inherit-main");
+        await gateway.deferNext("agents.create");
+        const submit = dialog.locator('button[type="submit"]');
+        await submit.click();
+        await gateway.waitForRequest("agents.create");
+        expect(await submit.isDisabled()).toBe(true);
+        if (scenario === "dismissed") {
+          await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+          await dialog.waitFor({ state: "hidden" });
+        } else {
+          await gateway.setMethodResponse("config.get", { exists: false, valid: false });
+        }
+        const message =
+          "Cannot inherit tools.elevated; create restricted and configure explicitly.";
+        await gateway.rejectDeferred("agents.create", { code: "INVALID_REQUEST", message });
+        const toast = page.locator(".app-toast").filter({
+          hasText:
+            scenario === "dismissed" ? message : "hasn’t confirmed whether your agent was saved",
+        });
+        await toast.waitFor({ state: "visible" });
+        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+          const artifacts = createControlUiE2eArtifactDir("creation-toast-" + scenario);
+          await writeFile(
+            path.join(artifacts, "toast.png"),
+            await toast.screenshot({ animations: "disabled" }),
+          );
+        }
+      });
+    },
+  );
   it("keeps its height as avatar tabs change and generates through the footer", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       const gateway = await installMockGateway(page, {

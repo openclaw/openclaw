@@ -36,8 +36,8 @@ export function registerAgentConfigMutationTests({
       patch(
         original.hash,
         {
-          tools: { profile: "coding" },
-          agents: { entries: { main: { tools: { profile: "full", exec: { mode: "full" } } } } },
+          tools: { profile: "coding", elevated: { enabled: false } },
+          agents: { entries: { main: { tools: { profile: "full" } } } },
         },
         60_000,
       ),
@@ -45,28 +45,22 @@ export function registerAgentConfigMutationTests({
     const refused = await rpc("agents.create", { ...create, onboarding: true }, 60_000);
     expect(refused).toMatchObject({
       ok: false,
-      error: { code: "INVALID_REQUEST", message: expect.stringContaining("tools.exec.mode") },
+      error: {
+        code: "INVALID_REQUEST",
+        message: "Cannot inherit tools.elevated; create restricted and configure explicitly.",
+      },
     });
     const rejected = JSON.parse(await fs.readFile(original.path, "utf8")).agents.entries;
     expect(rejected).not.toHaveProperty(name);
-    const policy = {
-      profile: "full",
-      deny: ["browser"],
-      exec: { mode: "ask" },
-      fs: { workspaceOnly: true },
-    };
-    await expectOk(
-      patch(
-        await getConfigHash(),
-        {
-          agents: { entries: { main: { tools: policy, newSessionPermissionMode: "guarded" } } },
-        },
-        60_000,
-      ),
-    );
+    await expectOk(patch(await getConfigHash(), { tools: { elevated: null } }, 60_000));
     await expectOk(rpc("agents.create", create, 60_000));
     const saved = JSON.parse(await fs.readFile(original.path, "utf8")).agents.entries[name];
-    expect(saved).toMatchObject({ tools: policy, newSessionPermissionMode: "guarded" });
+    expect(saved.tools).toEqual({
+      profile: "full",
+      fs: { workspaceOnly: true },
+      exec: { mode: "deny" },
+    });
+    expect(saved.newSessionPermissionMode).toBe("read-only");
   }, 180_000);
 
   it("uses fresh revisions after agent create, update, and delete before reload applies", async () => {

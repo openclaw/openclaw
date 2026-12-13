@@ -169,7 +169,7 @@ export async function agentsAddCommand(
         withPluginLifecycleLease({}, async () => {
           const result = await createAgent({
             name: nameInput,
-            accessPreset: opts.accessPreset ?? "restricted",
+            accessPreset: opts.accessPreset,
             workspace: workspaceFlag,
             ...(opts.role ? { role: opts.role } : {}),
             ...(opts.agentDir ? { agentDir: opts.agentDir } : {}),
@@ -291,6 +291,7 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
     const existingAgent = listAgentEntries(cfg).find(
       (agent) => normalizeAgentId(agent.id) === agentId,
     );
+    let accessPreset = opts.accessPreset;
     if (existingAgent) {
       if (opts.accessPreset) {
         throwExpectedCliError("Access presets apply only to new agents.");
@@ -314,19 +315,17 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
         await prompter.outro(terminalText`${gateError.message}`);
         return;
       }
+      if (
+        !accessPreset &&
+        (await prompter.confirm({ message: "Inherit main’s working access?", initialValue: false }))
+      ) {
+        accessPreset = "inherit-main";
+      }
+      if (accessPreset === "inherit-main") {
+        creationAccess(cfg, accessPreset);
+      }
     }
 
-    const inheritMain =
-      !existingAgent &&
-      (opts.accessPreset === "inherit-main" ||
-        (!opts.accessPreset &&
-          (await prompter.confirm({
-            message: "Copy main’s portable working access instead of starting restricted?",
-            initialValue: false,
-          }))));
-    if (inheritMain) {
-      creationAccess(cfg, "inherit-main");
-    }
     const workspaceDefault = resolveAgentWorkspaceDir(cfg, agentId);
     const workspaceInput = await prompter.text({
       message: "Workspace directory",
@@ -595,7 +594,7 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
       const created = await withPluginLifecycleLease({}, async () => {
         return await createAgent({
           entry: { ...stagedEntry, id: agentId },
-          accessPreset: opts.accessPreset ?? (inheritMain ? "inherit-main" : "restricted"),
+          accessPreset,
           ...(opts.role ? { role: opts.role } : {}),
           stagedConfig: { config: nextConfig, writeSnapshot },
           transformConfig: transformConfigWithPendingPluginInstalls,

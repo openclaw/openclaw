@@ -461,9 +461,7 @@ describe("agents add command", () => {
 
     await add();
 
-    expect(createAgent).toHaveBeenCalledWith(
-      expect.objectContaining({ accessPreset: "restricted" }),
-    );
+    expect(createAgent).toHaveBeenCalledWith(expect.objectContaining({ accessPreset: undefined }));
     expect(loadPersistedAuthProfileStore(agentDir)?.profiles["openai:portable"]).toBeDefined();
   });
 

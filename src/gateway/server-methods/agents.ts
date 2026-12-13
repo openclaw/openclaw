@@ -71,7 +71,7 @@ import {
 } from "./local-state-owner.js";
 import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
-import type { GatewayRequestHandlerOptions, GatewayRequestHandlers, RespondFn } from "./types.js";
+import type { GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
 function respondAgentNotFound(respond: RespondFn, agentId: string): void {
@@ -120,38 +120,6 @@ function createAgentConfigApplication(respond: RespondFn) {
   };
 }
 
-function bindInheritedAccess(options: GatewayRequestHandlerOptions) {
-  const { client, context } = options;
-  const sourceCurrent = readGatewayDeviceSourceAuthority(options.hasCurrentClientAuthority);
-  if (
-    !sourceCurrent ||
-    !client?.connId ||
-    !client.internal?.authenticatedOperator ||
-    client.internal.remoteIngressPrincipal ||
-    client.connect.role !== "operator" ||
-    !client.connect.scopes?.includes("operator.admin")
-  ) {
-    throw new AgentCreationAccessError(
-      "Inheriting working access requires a direct operator with admin access.",
-    );
-  }
-  const authority = readGatewayRequestMutationAuthority(options);
-  const assertCurrent = () => {
-    authority.assertCurrent();
-    if (!sourceCurrent() || client.invalidated || client.connectionSignal?.aborted) {
-      throw new AgentCreationAccessError("The direct operator connection is no longer current.");
-    }
-  };
-  assertCurrent();
-  const cfg = context.getRuntimeConfig();
-  const requestedId = options.params.agentId ?? options.params.name;
-  if (typeof requestedId === "string" && isConfiguredAgent(cfg, requestedId)) {
-    throw new AgentCreationAccessError("Access presets apply only to new agents.");
-  }
-  creationAccess(cfg, "inherit-main");
-  return assertCurrent;
-}
-
 export const agentsHandlers: GatewayRequestHandlers = {
   "agents.avatar.generate": agentAvatarGenerateHandler,
   "agents.create": async (options) => {
@@ -176,17 +144,6 @@ export const agentsHandlers: GatewayRequestHandlers = {
         "Working access requires a direct operator.",
       );
     }
-    let assertPresetCurrent = readGatewayRequestMutationAuthority(options).assertCurrent;
-    if (params.accessPreset === "inherit-main") {
-      try {
-        assertPresetCurrent = bindInheritedAccess(options);
-      } catch (error) {
-        if (error instanceof AgentCreationAccessError) {
-          return respondError(respond, ErrorCodes.INVALID_REQUEST, error.message);
-        }
-        throw error;
-      }
-    }
     let assertOwnerCurrent: (() => void) | undefined;
     try {
       assertOwnerCurrent = params.expectedOwnerId
@@ -196,30 +153,62 @@ export const agentsHandlers: GatewayRequestHandlers = {
       respond(false, undefined, localStateOwnerChangedError(error));
       return;
     }
-    let preparation: PreparedAgentOnboarding | undefined;
-    if (params.onboarding) {
-      const identity = validateAgentIdInput(params.agentId ?? params.name, {
-        displayName: params.name,
-      });
-      if (!identity.ok) {
-        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, identity.message));
-        return;
-      }
-      try {
-        diagnostics?.mark("inference");
-        preparation = await prepareAgentOnboarding(options, identity.agentId, params);
-      } catch (error) {
-        respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)));
-        return;
-      }
-    }
-    const application = createAgentConfigApplication(respond);
     try {
+      const inherit = params.accessPreset === "inherit-main";
+      using leases = new DisposableStack();
+      const retainOperator = async () => {
+        const op = await prepareGatewayOperatorRunAuthority(options);
+        if (!op) {
+          throw new AgentCreationAccessError("Working access requires a current direct operator.");
+        }
+        leases.defer(op.release);
+        return op.authority;
+      };
+      let operator = inherit ? await retainOperator() : undefined;
+      const source = readGatewayDeviceSourceAuthority(options.hasCurrentClientAuthority);
+      const request = readGatewayRequestMutationAuthority(options);
+      const assertPresetCurrent = () => {
+        request.assertCurrent();
+        if (
+          inherit &&
+          (!source?.() ||
+            operator?.signal?.aborted ||
+            !operator?.scopes.includes("operator.admin") ||
+            client?.internal?.remoteIngressPrincipal)
+        ) {
+          throw new AgentCreationAccessError("Working access requires a current direct operator.");
+        }
+      };
+      if (inherit) {
+        assertPresetCurrent();
+        creationAccess(context.getRuntimeConfig(), params.accessPreset);
+      }
+      let preparation: PreparedAgentOnboarding | undefined;
+      if (params.onboarding) {
+        const identity = validateAgentIdInput(params.agentId ?? params.name, {
+          displayName: params.name,
+        });
+        if (!identity.ok) {
+          respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, identity.message));
+          return;
+        }
+        try {
+          diagnostics?.mark("inference");
+          preparation = await prepareAgentOnboarding(options, identity.agentId, params);
+        } catch (error) {
+          if (error instanceof SessionMutationAuthorizationChangedError) {
+            throw error;
+          }
+          respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)));
+          return;
+        }
+      }
+      const application = createAgentConfigApplication(respond);
       diagnostics?.mark("persistAgent");
       const result = await createAgentConfigEntry(
         {
           name: params.name,
-          accessPreset: params.accessPreset ?? "restricted",
+          accessPreset: params.accessPreset,
           ...(params.agentId ? { entry: { id: params.agentId, name: params.name } } : {}),
           workspace: params.workspace,
           model: params.model,
@@ -279,19 +268,9 @@ export const agentsHandlers: GatewayRequestHandlers = {
             }
           : await completeAgentOnboarding(options, result.agentId)
         : undefined;
-      let onboardingOperatorAuthority:
-        | Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>
-        | undefined;
-      if (onboarding?.status === "completed" && client) {
+      if (onboarding?.status === "completed" && client && !operator) {
         try {
-          onboardingOperatorAuthority = await prepareGatewayOperatorRunAuthority({
-            client,
-            context,
-            hasCurrentClientAuthority: options.hasCurrentClientAuthority,
-          });
-          if (!onboardingOperatorAuthority) {
-            throw new Error("Could not retain operator authority for the agent's first turn.");
-          }
+          operator = await retainOperator();
         } catch (error) {
           onboarding = {
             status: "error",
@@ -314,35 +293,28 @@ export const agentsHandlers: GatewayRequestHandlers = {
         },
         undefined,
       );
-      if (onboarding?.status === "completed" && (!client || onboardingOperatorAuthority)) {
-        const onboardingOptions =
-          client && onboardingOperatorAuthority
+      if (onboarding?.status === "completed" && (!client || operator)) {
+        const firstTurn =
+          client && operator
             ? {
                 ...options,
                 client: {
                   ...client,
-                  internal: {
-                    ...client.internal,
-                    operatorRunAuthority: onboardingOperatorAuthority.authority,
-                  },
+                  internal: { ...client.internal, operatorRunAuthority: operator },
                 },
               }
             : options;
-        void runWithGatewayDetachedWorkContinuation(async () => {
-          try {
-            await startAgentOnboardingConversation(
-              onboardingOptions,
-              result.agentId,
-              onboarding.sessionKey,
-            );
-          } finally {
-            onboardingOperatorAuthority?.release();
-          }
-        }, "agents:create-onboarding").catch((error: unknown) => {
-          context.logGateway.warn(
-            `could not start onboarding for agent ${result.agentId}: ${formatErrorMessage(error)}`,
-          );
-        });
+        const retained = leases.move();
+        void runWithGatewayDetachedWorkContinuation(
+          () => startAgentOnboardingConversation(firstTurn, result.agentId, onboarding.sessionKey),
+          "agents:create-onboarding",
+        )
+          .catch((error: unknown) =>
+            context.logGateway.warn(
+              `could not start onboarding for agent ${result.agentId}: ${formatErrorMessage(error)}`,
+            ),
+          )
+          .finally(() => retained.dispose());
       }
     } catch (error) {
       if (error instanceof AgentCreationAccessError) {

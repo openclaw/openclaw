@@ -3,7 +3,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ApplicationContext } from "../app/context.ts";
 import { registerSettingsEnglish } from "../i18n/locales/en-settings.ts";
+import { AgentCreationUncertainError } from "../lib/agents/creation-recovery.runtime.ts";
 import { registerEnglishCatalog } from "../lib/reactive/i18n.ts";
+import * as toast from "../lib/toast.ts";
 import { createApplicationGateway } from "../test-helpers/application-context.ts";
 import { mountSolid } from "../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
@@ -137,6 +139,47 @@ it("keeps the entered name and permits a restricted retry after rejected inherit
   view.dispose();
 });
 
+it.each(["dismissed", "uncertain"] as const)(
+  "toasts a %s failure and disables duplicate submit",
+  async (kind) => {
+    const notification = vi.spyOn(toast, "showToast").mockReturnValue(true);
+    const { view, name, onCreate } = mountDialog();
+    const pending = createDeferred<boolean>();
+    onCreate.mockReturnValue(pending.promise);
+    try {
+      name.value = "Scout";
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+      const form = view.container.querySelector("form")!;
+      const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+      form.querySelector<HTMLSelectElement>('[name="accessPreset"]')!.value = "inherit-main";
+      flush();
+      submit.click();
+      flush();
+      expect(submit.disabled).toBe(true);
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      expect(onCreate).toHaveBeenCalledOnce();
+      if (kind === "dismissed") {
+        view.dispose();
+      }
+      const error =
+        kind === "uncertain"
+          ? new AgentCreationUncertainError()
+          : new Error("Refused working access");
+      pending.reject(error);
+      await waitForSolid(() =>
+        expect(notification).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ message: error.message }),
+        ),
+      );
+      expect(form.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      notification.mockRestore();
+      if (kind !== "dismissed") {
+        view.dispose();
+      }
+    }
+  },
+);
 it("cancels without creating an agent", () => {
   const { view, onCancel, onCreate } = mountDialog();
   view.container.querySelector<HTMLButtonElement>('[data-action="cancel"]')!.click();

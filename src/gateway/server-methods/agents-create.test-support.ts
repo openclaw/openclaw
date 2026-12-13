@@ -5,6 +5,7 @@ import type { RuntimeConfigWriteApplicationStatus } from "../../config/runtime-w
 import { getActiveGatewayRootWorkCount } from "../../process/gateway-work-admission.js";
 import { runWithGatewayRootWorkAdmissionForTest } from "../../process/gateway-work-admission.test-helpers.js";
 import { captureGatewayDeviceRevocation } from "../device-revocation.js";
+import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
 import {
   agentConfig,
   expectRespondErrorContaining,
@@ -70,7 +71,7 @@ export function registerAgentCreateTests({
         expect(mocks.writeConfigFile).not.toHaveBeenCalled();
       },
     );
-    it.each(["admit", "missing", "unportable", "revoked", "policy changed"] as const)(
+    it.each(["admit", "missing", "unportable", "revoked", "policy changed", "stale"] as const)(
       "checks direct operator inheritance: %s",
       async (scenario) => {
         let current = true;
@@ -81,6 +82,13 @@ export function registerAgentCreateTests({
         };
         const context = createContext() as never;
         const guard = captureGatewayDeviceRevocation(context, {}, () => current);
+        const release = vi.fn();
+        if (scenario !== "missing") {
+          mocks.prepareGatewayOperatorRunAuthority.mockResolvedValueOnce({
+            authority: { scopes: ["operator.admin"] },
+            release,
+          });
+        }
         const respond = vi.fn();
         const source = {
           profile: "full",
@@ -117,6 +125,13 @@ export function registerAgentCreateTests({
             respond,
             req: { type: "req", id: "preset", method: "agents.create" },
             isWebchatConnect: () => false,
+            ...(scenario === "stale"
+              ? {
+                  sessionMutationCommitGuard: () => {
+                    throw sessionMutationForbiddenError("stale operator grant");
+                  },
+                }
+              : {}),
             ...(scenario !== "missing" ? { hasCurrentClientAuthority: guard.isCurrent } : {}),
           });
           if (scenario === "admit") {
@@ -127,17 +142,24 @@ export function registerAgentCreateTests({
           } else {
             expectRespondErrorContaining(
               respond,
-              scenario === "unportable"
-                ? "tools.exec.mode"
-                : scenario === "policy changed"
-                  ? "tools.fs.workspaceOnly"
-                  : "direct operator",
+              scenario === "stale"
+                ? "stale operator grant"
+                : scenario === "unportable"
+                  ? "tools.exec.mode"
+                  : scenario === "policy changed"
+                    ? "tools.fs.workspaceOnly"
+                    : "direct operator",
             );
-            expect(respond.mock.calls[0]?.[2]?.code).toBe("INVALID_REQUEST");
+            expect(respond.mock.calls[0]?.[2]?.code).toBe(
+              scenario === "stale" ? "FORBIDDEN" : "INVALID_REQUEST",
+            );
             expect(mocks.writeConfigFile).not.toHaveBeenCalled();
-            if (scenario === "missing" || scenario === "unportable") {
+            if (scenario === "missing" || scenario === "unportable" || scenario === "stale") {
               expect(mocks.prepareAgentOnboarding).not.toHaveBeenCalled();
             }
+          }
+          if (scenario !== "missing") {
+            expect(release).toHaveBeenCalledOnce();
           }
         } finally {
           guard.release();

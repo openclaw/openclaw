@@ -423,7 +423,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           const currentEntries = bootstrappingFirstAgent ? [] : listAgentEntries(currentConfig);
           const existingIndex = findAgentEntryIndex(currentEntries, agentId);
           const existingEntry = currentEntries[existingIndex];
-          if (existingEntry && params.accessPreset === "inherit-main") {
+          if (existingEntry && params.accessPreset) {
             throw new AgentCreationAccessError("Access presets apply only to new agents.");
           }
           if (existingIndex >= 0 && restoringRetained) {
@@ -500,13 +500,11 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             model,
             identity,
           });
+          const fresh =
+            !existingEntry && !automaticBootstrap && !restoringRetained && !params.restorePaths;
+          const authored = params.entry?.tools || params.entry?.newSessionPermissionMode;
           const access =
-            existingIndex < 0 &&
-            !automaticBootstrap &&
-            !restoringRetained &&
-            !params.restorePaths &&
-            !params.entry?.tools &&
-            !params.entry?.newSessionPermissionMode
+            fresh && !authored && "accessPreset" in params
               ? creationAccess(currentConfig, params.accessPreset)
               : undefined;
           if (params.entry || template || access) {
