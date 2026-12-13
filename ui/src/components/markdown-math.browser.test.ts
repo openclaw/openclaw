@@ -76,7 +76,8 @@ describe("Control UI lazy LaTeX rendering", () => {
       ["23", String.raw`\(\frac{1}{2}3\)`],
     ] as const) {
       expect(compileTranscriptSearch(query).matches!({ role: "assistant", content })).toBe(false);
-      expect(compileTranscriptSearch("1 2").matches!({ role: "assistant", content })).toBe(true);
+      expect(compileTranscriptSearch("1 2").matches!({ role: "assistant", content })).toBe(false);
+      expect(compileTranscriptSearch("2").matches!({ role: "assistant", content })).toBe(true);
     }
   });
 
@@ -283,6 +284,10 @@ describe("Control UI lazy LaTeX rendering", () => {
       [String.raw`\(25\text{ ms}\)`, String.raw`\text{ ms}`],
       [String.raw`\(25\quad\text{ms}\)`, String.raw`\quad`],
       [String.raw`\(\frac{\text{ms}}{25\quad}+25\text{ ms}\)`, String.raw`\quad`],
+      [
+        String.raw`\[\frac{25}{\text{ms}}\]` + "\n\n" + String.raw`\[25\text{ ms}\]`,
+        String.raw`\frac`,
+      ],
     ] as const) {
       const message = { role: "assistant", content: source };
       expect(compileTranscriptSearch("25 ms").matches!(message)).toBe(true);
@@ -306,6 +311,22 @@ describe("Control UI lazy LaTeX rendering", () => {
       }
       host.remove();
     }
+  });
+
+  it("ignores transparent equation phrases but keeps their TeX searchable", async () => {
+    await loadMarkdownMath();
+    const content = String.raw`\(\textcolor{transparent}{25\text{ ms}}\)`;
+    const message = { role: "assistant", content };
+    expect(compileTranscriptSearch("25 ms").matches!(message)).toBe(false);
+    const host = mount(content);
+    await typeset(host);
+    expect(compileTranscriptSearch("25 ms").matches!({ ...message })).toBe(false);
+    expect(compileTranscriptSearch("25 ms").highlightMatcher!.firstMatch(host)).toBeNull();
+    const source = compileTranscriptSearch(String.raw`\textcolor`);
+    expect(source.matches!(message)).toBe(true);
+    expect(source.highlightMatcher!.firstMatch(host)!.range.startContainer).toBe(
+      host.querySelector(leafTag),
+    );
   });
 
   it("finds rendered labels and symbols while keeping source-only commands searchable", async () => {

@@ -100,7 +100,7 @@ const sanitizer = DOMPurify(window);
 const sanitizeOptions = {
   RETURN_DOM_FRAGMENT: true as const,
   ALLOWED_TAGS: ["span", ...markdownMathSanitizer.tags],
-  ALLOWED_ATTR: ["class", "title", ...markdownMathSanitizer.attrs],
+  ALLOWED_ATTR: ["class", "title", "mathcolor", ...markdownMathSanitizer.attrs],
 };
 
 function renderMath(
@@ -162,16 +162,22 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
     if (node instanceof Text) {
       return node.data;
     }
-    if (!(node instanceof Element) || node.localName === "mphantom") {
+    if (
+      !(node instanceof Element) ||
+      node.localName === "mphantom" ||
+      node.getAttribute("mathcolor")?.trim().toLowerCase() === "transparent"
+    ) {
       return "";
     }
     if (node.localName === "mspace") {
       return Number.parseFloat(node.getAttribute("width") ?? "") > 0 ? " " : "";
     }
     const separator =
-      /^(?:mfrac|mroot|msub|msup|msubsup|munder|mover|munderover|mtable|mtr)$/u.test(node.localName)
-        ? " "
-        : "";
+      node.localName === "mfrac"
+        ? "￼"
+        : /^(?:mroot|msub|msup|msubsup|munder|mover|munderover|mtable|mtr)$/u.test(node.localName)
+          ? " "
+          : "";
     const text = Array.from(node.childNodes, read).join(separator);
     if (node.localName === "msqrt") {
       return `√${text} `;
@@ -180,7 +186,7 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
       return " ";
     }
     if (separator) {
-      return ` ${text} `;
+      return `${separator}${text}${separator}`;
     }
     return node.localName === "mo" &&
       node.getAttribute("fence") !== "true" &&

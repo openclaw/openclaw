@@ -1,30 +1,15 @@
 import { revealMarkdownCodeBlockMatches } from "../../../components/markdown-code-blocks.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import type {
-  HighlightBlockMatches,
-  HighlightViewport,
-  SearchHighlightMatcher,
-} from "./chat-search-highlight-matcher.ts";
-import { panes, textBlocks } from "./chat-search-highlight.ts";
+import type { HighlightViewport, SearchHighlightMatcher } from "./chat-search-highlight-matcher.ts";
+import {
+  panes,
+  textBlocks,
+  type BlockHighlight,
+  type PaneHighlight,
+} from "./chat-search-highlight.ts";
 import { subscribeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 
 const CHAT_SEARCH_HIGHLIGHT = "openclaw-chat-search";
-
-type BlockHighlight = { ranges: Set<Range>; result?: HighlightBlockMatches };
-export type PaneHighlight = {
-  attach: (element: HTMLElement) => void;
-  detach: (element: HTMLElement) => void;
-  release: () => void;
-  matcher: SearchHighlightMatcher;
-  blocks: Map<HTMLElement, BlockHighlight>;
-  dirty: Set<HTMLElement>;
-  queryChanged: boolean;
-  geometryDirty: boolean;
-  stopGeometry?: () => void;
-  observer: MutationObserver;
-  probe: Range;
-  frame: number | null;
-};
 
 let highlight: Highlight | undefined;
 

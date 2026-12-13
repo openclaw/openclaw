@@ -24,6 +24,7 @@ import {
   createSearchHighlightMatcher,
   type SearchHighlightMatcher,
 } from "./components/chat-search-highlight-matcher.ts";
+import { watchHighlights } from "./components/chat-search-highlight.runtime.ts";
 
 const mathSymbols = Object.values(
   import.meta.glob<{ math: Record<string, { replace: string | null | undefined }> }>(
@@ -45,6 +46,7 @@ export type TranscriptSearchQuery = {
   revision?: number;
   subscribe?: (listener: () => void) => () => void;
   highlightMatcher?: SearchHighlightMatcher;
+  watchHighlights?: (root: HTMLElement) => void;
   matches?: (
     message: unknown,
     recovery?: ChatMessageRecovery,
@@ -166,10 +168,12 @@ export function compileTranscriptSearch(
       }),
     );
   };
+  const highlightMatcher = createSearchHighlightMatcher(phrase);
   return {
     query,
     subscribe: getLoadedMarkdownMath() ? undefined : subscribeMarkdownMathReady,
-    highlightMatcher: createSearchHighlightMatcher(phrase),
+    highlightMatcher,
+    watchHighlights: (root) => watchHighlights(root, highlightMatcher),
     matches,
     matchesStreams: (items, prepare) =>
       items.some((item) => item.kind === "stream" && matches(prepare(item).message)),
