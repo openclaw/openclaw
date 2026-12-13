@@ -557,6 +557,33 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     expect(mocks.generate).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, "openai/gpt-5.5"])(
+    "allows the regular model for committed reset input with utility route %s",
+    async (utility) => {
+      mocks.utility.mockReturnValue(utility);
+      const entry: InternalSessionEntry = {
+        ...baseEntry,
+        displayName: "Release planning",
+        conversationLabelRefinement: { sessionId: "before-reset", remainingMessages: 0 },
+      };
+      mockSessionUpdate(entry);
+      await expect(
+        maybeGenerateDashboardSessionTitle({
+          ...titleParams(entry),
+          currentUserMessage: "",
+          userMessage: "Orchard planting schedule",
+        }),
+      ).resolves.toBe(true);
+      expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          userMessage: "Orchard planting schedule",
+          regularModelRef: "openai/gpt-5.5",
+        }),
+      );
+      expect(mocks.generate.mock.calls[0]?.[0]?.utilityOnly).not.toBe(true);
+    },
+  );
+
   it("keeps the approved body as the reassessment source when it is a task", async () => {
     const entry: InternalSessionEntry = {
       ...baseEntry,

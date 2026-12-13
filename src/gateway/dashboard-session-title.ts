@@ -540,7 +540,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
           sourceText,
           prompt,
           currentName,
-          utilityOnly: true,
+          // This input is committed. Use the same fallback chain as the opening title.
           operatorAuthority: params.operatorAuthority,
           assertCurrent: assertMemoryCurrent,
         }),
