@@ -247,16 +247,20 @@ export function InviteForm(props: {
               <Show
                 when={made.publication === "ready" && props.isCurrent(made)}
                 fallback={
-                  <button
-                    type="button"
-                    class="btn primary btn--sm"
-                    aria-label={`Retry invitation for ${made.email}`}
-                    disabled={props.disabled}
-                    aria-busy={props.busy ? "true" : undefined}
-                    onClick={() => void retry(made)}
-                  >
-                    Retry
-                  </button>
+                  <div class="ocid-access__link">
+                    <div class="ocid-access__actions">
+                      <button
+                        type="button"
+                        class="btn primary btn--sm"
+                        aria-label={`Retry invitation for ${made.email}`}
+                        disabled={props.disabled}
+                        aria-busy={props.busy ? "true" : undefined}
+                        onClick={() => void retry(made)}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  </div>
                 }
               >
                 <div class="ocid-access__link">

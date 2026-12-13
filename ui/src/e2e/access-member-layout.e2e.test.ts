@@ -92,6 +92,8 @@ suite.define(() => {
         const link = {
           linked: true,
           clawId: "synthetic-claw",
+          rootPub: devicePub,
+          hostname: "studio.example.test",
           ownerDevices: [{ devicePub, label: "Synthetic browser", peerKeys: [], cert: {} }],
           roles: [
             {
@@ -325,6 +327,11 @@ suite.define(() => {
           });
           expect(spacing.minimum).toBeGreaterThan(0);
           expect(spacing.padding.every((padding) => padding >= spacing.minimum)).toBe(true);
+          expect(
+            await invite
+              .getByRole("button", { name: "Retry invitation for review@example.test" })
+              .evaluate((button) => button.scrollWidth <= button.clientWidth),
+          ).toBe(true);
           await expectContained(surface);
         }
         await page.setViewportSize({ width: 390, height: 480 });
