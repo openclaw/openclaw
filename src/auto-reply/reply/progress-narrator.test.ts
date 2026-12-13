@@ -44,8 +44,6 @@ import { attachProgressNarratorToReplyOptions as attachNarrator } from "./progre
 
 const narratorCfg = { agents: { defaults: { utilityModel: "openai/gpt-5.5-mini" } } };
 
-// The narrator runs generations on a detached promise; drain microtasks so
-// onUpdate assertions observe the settled state.
 async function flushNarrations() {
   for (let i = 0; i < 8; i += 1) {
     await Promise.resolve();
@@ -542,7 +540,6 @@ it("tees tool events while preserving the channel callback results", async () =>
   const wrapped = attachNarrator({ cfg: narratorCfg, agentId: "main", opts });
 
   expect(wrapped).not.toBe(opts);
-  // Non-work tool: the narrator ignores it, the channel still hears it.
   await wrapped?.onToolStart?.({ name: "message", phase: "start" });
   expect(onToolStart).toHaveBeenCalledWith({ name: "message", phase: "start" });
   await expect(

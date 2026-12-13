@@ -1,4 +1,3 @@
-// Register worker mocks before loading the production module graph.
 import "./session-history-worker-errors.test-support.js";
 import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
@@ -96,7 +95,6 @@ function deferCleanup(once = false) {
   return { entered: entered.promise, release: release.resolve };
 }
 
-// These lifecycle checks retain one already-admitted history lane.
 function useAdmittedHistoryReader() {
   vi.spyOn(sqliteAdmission, "hasSqliteDatabaseSchemaAdmissionForPath").mockReturnValue(true);
 }
@@ -133,7 +131,6 @@ async function readThroughWorker() {
 beforeEach(() => {
   setRuntimeConfigSnapshot({});
   closeCapabilities.explicitSqliteCloseReleasesNativeResources = true;
-  // Synthetic targets keep discovery outside the error-transfer worker controls.
   vi.spyOn(sqliteScope, "prepareSqliteTranscriptReadScope").mockImplementation(async (scope) =>
     sqliteScope.resolveSqliteTranscriptReadScope(scope),
   );
@@ -323,7 +320,6 @@ it("retains aliases until native cleanup and preserves later read custody", asyn
   await cleanup.entered;
   expect(observed.unregister).not.toHaveBeenCalled();
   expect(observed.rotate).not.toHaveBeenCalled();
-  // This read is newer than the captured cleanup sequence, even on the same physical path.
   await read();
   cleanup.release();
   await discovery;

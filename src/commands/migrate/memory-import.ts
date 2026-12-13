@@ -1,4 +1,3 @@
-/** Canonical memory-only migration planning and apply policy for embedded surfaces. */
 import { randomUUID } from "node:crypto";
 import {
   MAX_MEMORY_MIGRATION_ITEMS,
@@ -45,7 +44,6 @@ export async function withMemoryMigrationProviders<T>(
   );
 }
 
-/** A reviewed memory-only offer; apply stays with the selected state owner. */
 export type MemoryMigrationOffer = {
   providerId: string;
   label: string;
@@ -56,10 +54,6 @@ export type MemoryMigrationOffer = {
   apply: () => Promise<Pick<MigrationApplyResult, "summary" | "target">>;
 };
 
-/**
- * Plan memory-only offers with the selected state owner. `discoveryFailed` is set when a
- * running Gateway could not be asked for plans; discovery is advisory, so callers continue.
- */
 export async function withMemoryMigrationOffers<T>(
   params: { config: OpenClawConfig; agentId: string; runtime: RuntimeEnv },
   run: (offers: MemoryMigrationOffer[], discoveryFailed?: boolean) => Promise<T>,
@@ -72,8 +66,6 @@ export async function withMemoryMigrationOffers<T>(
       const offers: MemoryMigrationOffer[] = [];
       for (const provider of providers) {
         try {
-          // Omit the runtime: provider plan/apply writers would print raw JSON
-          // between the wizard prompts; the wizard renders its own notes.
           const { detection, plan } = await planProviderMemoryImport({
             provider,
             config: params.config,
@@ -104,7 +96,6 @@ export async function withMemoryMigrationOffers<T>(
               }),
           });
         } catch (error) {
-          // Discovery is advisory; one broken source must not block other offers.
           logger.debug?.(
             `Memory migration provider ${provider.id} planning failed: ${formatErrorMessage(error)}`,
           );
@@ -121,8 +112,6 @@ export async function withMemoryMigrationOffers<T>(
           overwrite: false,
         });
       } catch (error) {
-        // Discovery is advisory, as for a failed local scan: an unreachable, older or
-        // unauthorized Gateway yields no offers instead of ending the caller's flow.
         createMigrationLogger(params.runtime).debug?.(
           `Memory migration planning through the Gateway failed: ${formatErrorMessage(error)}`,
         );
@@ -167,7 +156,6 @@ function shapeMemoryOnlyPlan(plan: MigrationPlan): MigrationPlan {
       `memory import found ${items.length} items; the maximum is ${MAX_MEMORY_MIGRATION_ITEMS}. Narrow or split the source memory before importing.`,
     );
   }
-  // Selection is id-based; duplicates would make one reviewed id execute multiple items.
   const itemIds = new Set<string>();
   for (const item of items) {
     if (itemIds.has(item.id)) {
@@ -203,8 +191,6 @@ export async function planProviderMemoryImport(params: {
   });
   const detection = await params.provider.detect?.(ctx);
   if (detection && !detection.found) {
-    // Providers may reject planning an absent source; a negative detection is
-    // already the canonical "nothing to import" answer.
     return {
       detection,
       plan: {
@@ -233,8 +219,6 @@ export async function applyProviderMemoryImport(params: {
   onApplyCompleted?: () => void;
 }): Promise<MigrationApplyResult> {
   return await runMigrationApply({
-    // Default silent: embedded surfaces (wizard, gateway) render their own
-    // summaries; the apply writer would dump raw JSON into their output.
     runtime: params.runtime ?? silentRuntime,
     providerId: params.provider.id,
     provider: params.provider,

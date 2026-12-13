@@ -44,8 +44,6 @@ import {
 } from "./tts-settings.js";
 import type { VoiceProviderCandidate } from "./voice-models.js";
 
-// The transport names its abort "TimeoutError" (fetch-timeout.ts) and provider
-// deadlines throw plain Errors ending in "timed out"; AbortError alone misses both.
 function isTtsTimeoutError(err: unknown): boolean {
   if (!(err instanceof Error)) {
     return false;
@@ -68,7 +66,6 @@ export function sanitizeTtsErrorForLog(err: unknown): string {
   return redactSensitiveText(raw).replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t");
 }
 
-/** Projection diagnostics remain primary when releasing an already-created synthesis also fails. */
 export async function throwTtsProjectionError(
   error: unknown,
   cleanup: () => void | Promise<void>,
@@ -123,7 +120,6 @@ type AcquiredTtsRequest =
       "run" | "release"
     >);
 
-/** Keeps catalog and direct lookup selections in one explicit speech request owner. */
 export async function acquireTtsRequest(
   params: TtsRequestSetupParams,
 ): Promise<AcquiredTtsRequest> {
@@ -179,7 +175,6 @@ export async function acquireTtsRequest(
           requested.add(canonical);
         }
       }
-      // One request keeps its prepared selections; reloads apply to the next request.
       const providerRegistry: TtsProviderRegistry = {
         ...createSpeechProviderRegistry({
           getProvider: (providerId) => lookups.get(providerId),
@@ -208,7 +203,6 @@ export async function acquireTtsRequest(
   }
 }
 
-/** Finite speech calls finish their work before returning a materialized result. */
 export async function withOwnedTtsRequest<T>(
   params: TtsRequestSetupParams,
   run: (setup: TtsRequestSetup | { error: string }) => T | Promise<T>,
@@ -404,6 +398,10 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         target: params.target,
         timeoutMs,
       };
+      if (isModelFallback && request.providerOverrides) {
+        const { model: _model, modelId: _modelId, ...rest } = request.providerOverrides;
+        request.providerOverrides = rest;
+      }
       const overrides = await resolvedProvider.provider.prepareSynthesis?.({ ...request });
       const prepared = {
         text: overrides?.text ?? request.text,

@@ -137,7 +137,6 @@ test.each(["current", "revoked"] as const)(
       ]);
       expect(await cron.readJob(job.id)).toBeUndefined();
       expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe(sessionIds[2]);
-      // Advance only timers: physical workers and transcript bytes remain real.
       await vi.advanceTimersByTimeAsync(10_001);
       vi.useRealTimers();
       if (authority === "revoked") {

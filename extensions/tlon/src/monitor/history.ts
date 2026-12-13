@@ -3,10 +3,6 @@ import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { asNullableRecord as asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { extractMessageText } from "./utils.js";
 
-/**
- * Format a number as @ud (with dots every 3 digits from the right)
- * e.g., 170141184507799509469114119040828178432 -> 170.141.184.507.799.509.469.114.119.040.828.178.432
- */
 function formatUd(id: string | number): string {
   const str = String(id).replace(/\./g, "");
   const chunks: string[] = [];
@@ -74,8 +70,6 @@ async function fetchChannelHistory(
 }
 
 export function createChannelHistoryCache() {
-  // A monitor owns this cache so stopped accounts cannot leak stale history into
-  // a restarted or concurrently running account with the same channel nest.
   const messageCache = new Map<string, TlonHistoryEntry[]>();
 
   return {
@@ -110,7 +104,6 @@ export async function fetchThreadRootAuthor(
   parentId: string,
   runtime?: RuntimeEnv,
 ): Promise<string | null> {
-  // Keep remote identifiers within the authenticated channel-post namespace.
   if (!/^chat\/~?[a-z-]+\/[a-z0-9-]+$/i.test(channelNest) || !/^\d+(?:\.\d{3})*$/.test(parentId)) {
     return null;
   }
@@ -133,7 +126,6 @@ export async function fetchThreadHistory(
   runtime?: RuntimeEnv,
 ): Promise<TlonHistoryEntry[]> {
   try {
-    // parentId needs @ud formatting (dots every 3 digits)
     const formattedParentId = formatUd(parentId);
     runtime?.log?.(
       `[tlon] Thread history - parentId: ${parentId} -> formatted: ${formattedParentId}`,
@@ -163,7 +155,6 @@ export async function fetchThreadHistory(
       }
     }
 
-    // Thread replies use 'memo' structure
     const messages = replies
       .map((item) => {
         const itemRecord = asRecord(item);

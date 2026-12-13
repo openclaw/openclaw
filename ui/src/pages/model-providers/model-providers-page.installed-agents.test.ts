@@ -303,7 +303,6 @@ it("lists every reported agent with its installation status only when advertised
   );
   const page = await mountAgents(context);
   await waitForSolid(() => expect(agentRow(page, "pi")).not.toBeNull());
-  // A missing app has no switch to flip; with others detected, it is not named at all.
   expect(agentRow(page, "qwen")).toBeNull();
   expect(page.querySelector(".model-providers__installed-agents")?.textContent).not.toContain(
     "Qwen Code",
@@ -591,7 +590,6 @@ it("disables at the config acknowledgement without erasing remembered consent", 
       }),
     );
 
-    // Installation metadata can still reflect the previous runtime generation.
     releaseReads();
     await waitForSolid(() => expect(refreshButton(page).disabled).toBe(false));
     expect(toggle(page).checked).toBe(false);

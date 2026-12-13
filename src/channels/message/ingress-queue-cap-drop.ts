@@ -7,7 +7,6 @@ export const INGRESS_QUEUE_CAP_DROP_REASONS = [
   "queue-cap-new",
 ] as const satisfies readonly FollowupQueueDisposition[];
 
-/** A queue policy discard is terminal for the claimed ingress row. */
 export class IngressQueueCapDropError extends Error {
   constructor(readonly reason: FollowupQueueDisposition) {
     super(`followup queue dropped source by cap policy (${reason})`);

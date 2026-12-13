@@ -13,7 +13,6 @@ import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read
 import { appendSessionResetBoundary } from "./session-accessor.sqlite-reset-boundary.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 
-// Reset planning reads placement facts from the active-facts owner on PostgreSQL too.
 describe.skipIf(!mixedAgentConnection)("PostgreSQL reset after a placed background result", () => {
   useMixedAgentPair("postgres", "postgres");
 

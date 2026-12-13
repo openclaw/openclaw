@@ -123,7 +123,6 @@ function writeCleanupPlugins(bundledRoot: string) {
 }
 
 beforeEach(() => {
-  // Retain lazy initialization while using the harness's real mocked runtime graph.
   const nativeLoad = nativeModule.tryNativeRequireModule;
   const runtimePaths = new Set([
     path.resolve("src/plugins/runtime/index.ts"),

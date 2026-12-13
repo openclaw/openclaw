@@ -1,6 +1,5 @@
 import { FailoverError } from "../failover/error.js";
 
-/** Keeps missing explicit credentials actionable across model and auth preparation. */
 export function createSelectedAuthProfileUnavailableError(params: {
   profileId: string;
   provider: string;

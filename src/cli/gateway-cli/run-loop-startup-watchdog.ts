@@ -9,7 +9,6 @@ import {
 
 type ShutdownBudget = Awaited<ReturnType<typeof resolveGatewayShutdownBudget>>;
 
-/** One queued startup request owns both deadlines, including async budget refreshes. */
 export function createGatewayStartupWatchdog({
   startupBudget,
   supervisorMode,
@@ -42,7 +41,6 @@ export function createGatewayStartupWatchdog({
     pendingStartupWatchdog = null;
   };
   const armPendingStartupForceExitTimer = (pendingRequest: GatewayRunSignalRequest) => {
-    // Request admission already coalesces repeated signals before arming.
     reportBudget(startupBudget);
     const expire = () => {
       pendingStartupForceExitTimer = null;
@@ -73,7 +71,6 @@ export function createGatewayStartupWatchdog({
           acceptedAtMs: pendingRequest.acceptedAtMs,
         })
           .then((budget) => {
-            // Update upgrades replace the request while retaining this watchdog.
             if (!hasPendingRequest() || pendingStartupForceExitTimer !== timer) {
               return;
             }

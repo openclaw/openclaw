@@ -63,7 +63,6 @@ async function createTranscriptOwners(stateDir: string) {
   };
   const target = { ...identity, storePath: path.join(stateDir, "sessions.json") };
   await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
-  // Matching IDs model copied history; ownership must not be inferred from identity.
   const durableEntries = structuredClone(memory.getEntries());
   for (const entry of durableEntries) {
     if (entry.type === "message") {

@@ -1,4 +1,3 @@
-// Diagnostic memory tests cover pressure events and diagnostic log output.
 import { channel } from "node:diagnostics_channel";
 import * as fsSync from "node:fs";
 import fs from "node:fs/promises";
@@ -100,7 +99,6 @@ describe("diagnostic memory", () => {
     resetDiagnosticStabilityRecorderForTest();
     resetLogger();
     vi.spyOn(workerMessages, "getWorkerMessageMetrics").mockReturnValue([]);
-    // Cumulative Worker history survives earlier test files even when no Worker remains alive.
     vi.spyOn(workerMemory, "sampleTrackedWorkerMemory").mockReturnValue({
       workerCount: 0,
       sqliteReaderMetrics: [],
@@ -349,7 +347,6 @@ describe("diagnostic memory", () => {
         expect(workerMessages.getWorkerMessageMetrics).not.toHaveBeenCalled();
         expect(events).toEqual([]);
 
-        // Silent samples must not suppress the first diagnostic warning after re-enable.
         for (const now of [11_000, 16_000]) {
           emitDiagnosticMemorySample({ now, ...options });
         }
@@ -445,12 +442,10 @@ describe("diagnostic memory", () => {
 
   it("keeps reclaimable cgroup file cache out of process pressure and retirement", () => {
     mockProcessPlatform("linux");
-    // The reader under test is Node's; a Bun test runner would select the native reading.
     const bun = Object.getOwnPropertyDescriptor(process.versions, "bun");
     delete (process.versions as { bun?: string }).bun;
     vi.spyOn(os, "totalmem").mockReturnValue(4000);
     vi.spyOn(process, "constrainedMemory").mockReturnValue(1000);
-    // libuv's raw reading: the limit minus a charge that is mostly page cache.
     vi.spyOn(process, "availableMemory").mockReturnValue(50);
     const leaf = "/sys/fs/cgroup/service";
     const files = new Map([
@@ -480,7 +475,6 @@ describe("diagnostic memory", () => {
       expect(events).toEqual([]);
       expect(retire).not.toHaveBeenCalled();
 
-      // Anonymous memory holds the same charge.
       files.set(`${leaf}/memory.stat`, "anon 900\nfile 50\ninactive_file 50\n");
       emitDiagnosticMemorySample(options, true, readProcessMemory);
       expect(events).toEqual([

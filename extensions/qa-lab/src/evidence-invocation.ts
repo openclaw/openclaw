@@ -20,10 +20,6 @@ type ScheduledScenario = {
   assertions?: readonly QaEvidenceAssertion[];
 };
 
-/**
- * One invocation owns scheduling and final selection. Children may add immutable
- * observations, but cannot overwrite a parent's selected result or launch facts.
- */
 export function createQaEvidenceInvocation(params: {
   scenarios: readonly ScheduledScenario[];
   channel: string | null;
@@ -144,8 +140,6 @@ export function createQaEvidenceInvocation(params: {
       scenario: { kind: "observation", instanceOccurrenceId: anchor.id },
       retryOf,
       terminalStatus: null,
-      // Control observations own their diagnostics, not the child's scenario
-      // assertions. Actual attempts retain declarations even when no rows return.
       assertions: options.diagnostic ? null : (declarations[index] ?? null),
       launch,
       receipts: [],
@@ -173,8 +167,6 @@ export function createQaEvidenceInvocation(params: {
     },
   ) {
     const occurrence = observationFor(occurrenceId);
-    // Capturing a child freezes even its unfinished observations. Only the
-    // original live invocation may complete them, not an enclosing collector.
     if (
       resolveQaEvidenceContainment([...anchors, ...observations], entries).parentById.has(
         occurrenceId,
@@ -227,8 +219,6 @@ export function createQaEvidenceInvocation(params: {
       const captured = structuredClone(entry);
       entries.push({
         ...captured,
-        // A v2 reporter has no assertion/target receipt binding. Do not derive
-        // one from its label, coverage set, environment, or package claim.
         binding:
           "binding" in captured
             ? captured.binding
@@ -280,8 +270,6 @@ export function createQaEvidenceInvocation(params: {
       throw new Error("cannot clear an instance's recorded selection");
     }
     while (selected && selected.retryOf !== null && selected.terminalStatus !== "pass") {
-      // A nonpassing retry cannot replace the prior failure. Retain both raw
-      // attempts while keeping whole-attempt selection with the original owner.
       const previous = byId.get(selected.retryOf);
       if (!previous) {
         throw new Error("unknown retry predecessor");
@@ -290,7 +278,6 @@ export function createQaEvidenceInvocation(params: {
     }
     const selectedId = selected?.id ?? null;
     anchor.scenario = { kind: "instance", resultOccurrenceId: selectedId };
-    // Retrying changes whole-attempt selection, never individual assertion rows.
     let priorId = selected?.retryOf ?? null;
     while (priorId !== null) {
       setEffective(priorId, false);
@@ -337,7 +324,6 @@ export function createQaEvidenceInvocation(params: {
     });
     const additions = incoming.filter((occurrence) => {
       const rootId = containment.rootId(occurrence.id);
-      // Captured roots keep their entire bundle, not just their own fields.
       return (
         !existing.has(occurrence.id) &&
         (!existing.has(rootId) || completions.some((item) => item.id === rootId))
@@ -355,8 +341,6 @@ export function createQaEvidenceInvocation(params: {
     ) {
       throw new Error("child evidence contains a foreign or repeated observation");
     }
-    // Child producers append observations. Keep captured rows and completed
-    // observations rather than comparing each snapshot's entire history.
     const effectiveUpdates: Array<{ occurrenceId: string; effective: boolean }> = [];
     for (const [id] of existing) {
       if (
@@ -373,8 +357,6 @@ export function createQaEvidenceInvocation(params: {
     }
     const addedIds = new Set([...additions, ...completions].map((occurrence) => occurrence.id));
     if (addedIds.size > 0) {
-      // Import is a proposal until the parent selects an actual result. Applying
-      // child retry flags earlier would invalidate the parent's selected failure.
       const proposed = {
         observationOffset: observations.length,
         entryOffset: entries.length,
@@ -388,7 +370,6 @@ export function createQaEvidenceInvocation(params: {
         pendingChildren.set(index, proposed);
       }
     }
-    // The caller, which owns the actual returned result, explicitly selects.
     return childAnchor.scenario.resultOccurrenceId;
   }
 

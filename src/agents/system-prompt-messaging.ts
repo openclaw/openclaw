@@ -1,4 +1,3 @@
-/** Messaging and child-completion guidance shared by full and minimal prompts. */
 import type { SourceReplyDeliveryMode } from "../auto-reply/get-reply-options.types.js";
 import { buildMessageToolTargetGuidance } from "../auto-reply/source-reply-delivery-mode.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
@@ -74,8 +73,6 @@ export function buildMessagingSection(params: {
   const routingGuidance =
     "- Use OpenClaw messaging tools for channel messages to keep sender attribution. External services (e.g. email) may use authorized CLI/API under normal approvals.";
   if (params.isMinimal) {
-    // Restricted delivery turns still need their sole visible-reply contract;
-    // omitting it makes a private final silently disappear for the requester.
     if (
       !messageToolOnly &&
       !messageToolAvailable &&

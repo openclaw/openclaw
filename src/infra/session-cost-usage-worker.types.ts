@@ -1,6 +1,8 @@
 import type { ModelCostConfig } from "@openclaw/llm-core";
+import type { UserTurnTranscriptAdmissionReceipt } from "../sessions/user-turn-transcript.types.js";
 import type { OpenClawStateWorkerErrorPayload } from "../state/openclaw-state-worker-error.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
+import type { UsageTimeFilter } from "./session-cost-usage-details.js";
 import type {
   UsageLatencyOperation,
   UsageLatencyResult,
@@ -16,10 +18,13 @@ import type { SessionUsageRows } from "./session-cost-usage-rows.js";
 import type {
   CostUsageSummary,
   SessionCostSummary,
+  SessionLogEntry,
+  SessionUsageTimeSeries,
   UsageCacheStatus,
   UsageCostTranscriptFile,
   UsageDailyBucket,
 } from "./session-cost-usage.types.js";
+import type { DatabaseFileIdentity } from "./sqlite-worker-identity.js";
 import type { WorkerTaskOptions } from "./worker-task-pool.types.js";
 
 export type SessionCostUsageWorkerOptions = Pick<
@@ -33,7 +38,6 @@ export type SessionCostUsageWorkerScope = {
     input: UsageCostWorkerInput,
     options: SessionCostUsageWorkerOptions,
   ) => Promise<UsageCostWorkerResult>;
-  /** Register before acquisition can wait; a failed cleanup stays owned for close retry. */
   retainCleanup: (close: () => Promise<void>) => () => void;
 };
 
@@ -57,8 +61,17 @@ export type UsageCostWorkerSession = {
   sessionFile: string;
 };
 
-/** A SQLite transcript as `[stores index, session id]`, so worker inputs name each store once. */
 export type UsageCostOverviewInstance = UsageCostWorkerSession | [store: number, sessionId: string];
+
+export type UsageDetailOperation = {
+  sessionId?: string;
+  sessionFile: string;
+  admission?: UserTurnTranscriptAdmissionReceipt;
+  expectedIdentity?: DatabaseFileIdentity;
+} & (
+  | { kind: "logs"; limit: number }
+  | { kind: "timeseries"; maxPoints: number; filter?: UsageTimeFilter }
+);
 
 export type UsageCostWorkerOperation =
   | {
@@ -82,17 +95,16 @@ export type UsageCostWorkerOperation =
   | ({
       kind: "overview";
       pricingFingerprint: string;
-      /** Each family folds its instances into one row, in this order. */
       families: Array<UsageCostOverviewInstance[]>;
       stores: Array<{ agentId: string; storePath: string }>;
       includeUntimestamped?: boolean;
     } & UsageCostWorkerRange)
   | UsageOverviewSqlOperation
   | UsageLatencyOperation
+  | UsageDetailOperation
   | {
       kind: "refresh";
       pricingFingerprint: string;
-      /** The publication queue, never a direct caller awaiting a refresh. */
       background?: true;
       maxFiles?: number;
       sessionsDir?: string;
@@ -105,9 +117,7 @@ export type UsageCostWorkerInput = {
   kind: "usage-cost";
   location: UsageCostWorkerLocation;
   databases: UsageCostWorkerDatabase[];
-  /** Logical selectors and their physical owners captured before acquiring custody. */
   stores: Array<{ agentId: string; storePath: string; database: UsageCostWorkerDatabase }>;
-  /** Archive metadata discovery shares the roster captured before database custody. */
   archiveStorePaths: string[];
   operation: UsageCostWorkerOperation;
 };
@@ -121,10 +131,11 @@ export type UsageCostWorkerResult =
     }
   | UsageOverviewSqlResult
   | UsageLatencyResult
+  | { kind: "logs"; logs: SessionLogEntry[] }
+  | { kind: "timeseries"; timeseries: SessionUsageTimeSeries }
   | {
       kind: "summary";
       summary: CostUsageSummary;
-      /** Sessions to refresh before the summary is current; private sessions report none. */
       staleSessionFiles: string[];
       invalidRows: SessionCostUsageRollupRow[];
     }
@@ -138,11 +149,8 @@ export type UsageCostWorkerResult =
     }
   | {
       kind: "overview";
-      /** One packed row per requested family, in order. */
       batch: UsageOverviewBatch;
-      /** Families with an instance whose usage is not summarized yet. */
       computing: boolean[];
-      /** Instances whose quarter rows are not written yet (refresh or upgrade backfill). */
       summarizing: number;
       cacheStatus: UsageCacheStatus;
       staleSessionFiles: string[];
@@ -152,7 +160,7 @@ export type UsageCostWorkerResult =
       kind: "refresh";
       changed: boolean;
       remainingFiles?: UsageCostPendingFile[];
-      /** Archives that cannot be decoded; their last rollup is kept and the batch completes. */
+      missingTranscripts?: true;
       unreadableFiles?: Array<{ sessionFile: string; message: string }>;
     };
 
@@ -161,7 +169,6 @@ export type UsageCostWorkerFailure = {
   error?: OpenClawStateWorkerErrorPayload;
 };
 
-/** Retain the domain failure while the pool proves native retirement. */
 export class UsageCostWorkerReplyError extends Error {
   constructor(readonly failure: UsageCostWorkerFailure) {
     super(failure.message);

@@ -400,7 +400,6 @@ test("composes lazy process actions through generated declarations and JavaScrip
 });
 
 test("keeps a poll wait live when the wall clock steps forward", async () => {
-  // The wait budget measures elapsed time; a wall-clock step is not elapsed work.
   vi.useFakeTimers({
     toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });

@@ -20,43 +20,58 @@ import { applyChatCacheSnapshot } from "./session-message-cache.ts";
 useChatSendBrowserFixture();
 afterEach(() => vi.useRealTimers());
 
+function startWithCachedHistory(
+  chatMessage: string,
+  followUpMode: "steer" | "interrupt",
+  reply: { status: string; messageSeq: number; runId?: string },
+) {
+  const sessionKey = "agent:main:main";
+  const history = createDeferred<ChatHistoryResult>();
+  const host = chat.makeChatHost({
+    sessionKey,
+    chatMessage,
+    requestHandlers: {
+      "chat.startup": () => history.promise,
+      "chat.send": reply,
+    },
+  });
+  applyChatCacheSnapshot(host, {
+    messages: [],
+    sessionId: "current-session",
+    displayedLeafEntryId: "cached-leaf",
+    pagination: { hasMore: false, completeSnapshot: true },
+  });
+  const loading = loadChatHistory(host, { startup: true, deferBranches: true });
+  const sending = handleSendChat(host, undefined, { followUpMode });
+  const resolveHistory = () =>
+    history.resolve({
+      messages: [],
+      sessionInfo: {
+        key: sessionKey,
+        sessionId: "current-session",
+        activeLeafEntryId: "current-leaf",
+        hasActiveRun: false,
+        status: "done",
+        kind: "direct",
+        updatedAt: 2,
+      },
+    });
+  return { host, loading, sending, resolveHistory };
+}
+
 it.each(["steer", "interrupt"] as const)(
   "starts normally when initial history reveals an idle session with %s selected",
   async (followUpMode) => {
-    const sessionKey = "agent:main:main";
-    const history = createDeferred<ChatHistoryResult>();
-    const host = chat.makeChatHost({
-      sessionKey,
-      chatMessage: "Start the next task",
-      requestHandlers: {
-        "chat.startup": () => history.promise,
-        "chat.send": { status: "started", messageSeq: 1 },
-      },
-    });
-    applyChatCacheSnapshot(host, {
-      messages: [],
-      sessionId: "current-session",
-      displayedLeafEntryId: "cached-leaf",
-      pagination: { hasMore: false, completeSnapshot: true },
-    });
-    const loading = loadChatHistory(host, { startup: true, deferBranches: true });
-    const sending = handleSendChat(host, undefined, { followUpMode });
+    const { host, loading, sending, resolveHistory } = startWithCachedHistory(
+      "Start the next task",
+      followUpMode,
+      { status: "started", messageSeq: 1 },
+    );
     try {
       await vi.waitFor(() => expect(host.chatQueue).toHaveLength(1));
       expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
     } finally {
-      history.resolve({
-        messages: [],
-        sessionInfo: {
-          key: sessionKey,
-          sessionId: "current-session",
-          activeLeafEntryId: "current-leaf",
-          hasActiveRun: false,
-          status: "done",
-          kind: "direct",
-          updatedAt: 2,
-        },
-      });
+      resolveHistory();
       await loading;
       await sending;
     }
@@ -69,24 +84,11 @@ it.each(["steer", "interrupt"] as const)(
 it.each(["storage failure", "newer run"] as const)(
   "handles %s after durable admission while idle history settles",
   async (scenario) => {
-    const sessionKey = "agent:main:main";
-    const history = createDeferred<ChatHistoryResult>();
-    const host = chat.makeChatHost({
-      sessionKey,
-      chatMessage: "Keep this queued message",
-      requestHandlers: {
-        "chat.startup": () => history.promise,
-        "chat.send": { status: "in_flight", runId: "newer-run", messageSeq: 1 },
-      },
-    });
-    applyChatCacheSnapshot(host, {
-      messages: [],
-      sessionId: "current-session",
-      displayedLeafEntryId: "cached-leaf",
-      pagination: { hasMore: false, completeSnapshot: true },
-    });
-    const loading = loadChatHistory(host, { startup: true, deferBranches: true });
-    const sending = handleSendChat(host, undefined, { followUpMode: "steer" });
+    const { host, loading, sending, resolveHistory } = startWithCachedHistory(
+      "Keep this queued message",
+      "steer",
+      { status: "in_flight", runId: "newer-run", messageSeq: 1 },
+    );
     try {
       await vi.waitFor(() => expect(host.chatQueue).toHaveLength(1));
       const id = host.chatQueue[0]!.id;
@@ -103,18 +105,7 @@ it.each(["storage failure", "newer run"] as const)(
         host.chatStream = "Newer live reply";
       }
     } finally {
-      history.resolve({
-        messages: [],
-        sessionInfo: {
-          key: sessionKey,
-          sessionId: "current-session",
-          activeLeafEntryId: "current-leaf",
-          hasActiveRun: false,
-          status: "done",
-          kind: "direct",
-          updatedAt: 2,
-        },
-      });
+      resolveHistory();
       await loading;
       await sending;
     }
@@ -229,7 +220,6 @@ it.each([false, true])("retries only confirmed versions (edited: %s)", async (ed
   admitInitialTurnHandoff(host, key);
   consent.resolve(true);
   await ownerChecked.promise;
-  // Edit after history's version check but before the handoff resumes.
   const edit = historyState.promise.then(() => {
     if (edited) {
       chatOutboxOwner(host).change(host, item.id, (row) => ({ ...row, text: newer }), true);

@@ -15,7 +15,6 @@ const filler = (from: number) =>
     timestamp: 1000 + (from + index) * 100,
   }));
 
-/** Wait until native scrolling and row measurement stop moving the transcript. */
 function settle(thread: Locator): Promise<void> {
   return thread.evaluate(
     (node) =>
@@ -69,7 +68,6 @@ suite.define(() => {
             await settle(thread);
           }
           await held.request;
-          // The diagram's source block crosses the top edge; the reader's text sits below it.
           await text.evaluate((node) => {
             const scroller = node.closest<HTMLElement>(".chat-thread")!;
             scroller.scrollTop +=

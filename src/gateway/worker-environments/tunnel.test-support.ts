@@ -276,7 +276,6 @@ export function localWorkspaceRunner(
           continue;
         }
         const remotePath = candidate.slice(separator + 1);
-        // Map both outbound destinations and inbound sources into the fake HOME.
         localArgv[index] = path.isAbsolute(remotePath)
           ? remotePath
           : path.join(remoteHome, remotePath);

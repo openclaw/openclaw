@@ -34,7 +34,7 @@ import {
   summarizeResponsesPayload,
 } from "./openai-responses-debug.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
-import { recordResponsesInputReplay } from "./openai-responses-input-replay.js";
+import { isTimingItem, recordResponsesInputReplay } from "./openai-responses-input-replay.js";
 import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
 import {
   buildOpenAIResponsesParams,
@@ -182,7 +182,6 @@ function createResponsesTransportExecutor(config: {
           createResponsesRequestFetch(model, {
             stream: config.streamRequest,
             lifecycle: requestLifecycle,
-            // The SDK replaces the fetch signal; retain the watchdog caller signal.
             onSseComment: () =>
               notifyLlmRequestActivity(options?.signal, false, RESPONSES_BOOKKEEPING_TIMEOUT_MS),
           }),
@@ -221,6 +220,14 @@ function createResponsesTransportExecutor(config: {
             delete params.top_p;
           }
           params = sanitizeResponsesImagePayload(params);
+          if (
+            !persistent &&
+            nativeEndpoint &&
+            Array.isArray(params.input) &&
+            params.input.some(isTimingItem)
+          ) {
+            params.input = params.input.filter((item) => !isTimingItem(item));
+          }
           if (persistent) {
             if (
               !nativeEndpoint ||
@@ -236,7 +243,7 @@ function createResponsesTransportExecutor(config: {
               );
             }
             Object.assign(params, {
-              reasoning: { experimental: { persistent: { deadline: "24h" } } },
+              reasoning: persistent.reasoning,
               tools: [...(params.tools ?? []), { type: "clock" }],
             });
             if (!params.include?.includes("reasoning.encrypted_content")) {
@@ -291,8 +298,6 @@ function createResponsesTransportExecutor(config: {
           params.model === "gpt-6-astra" &&
           params.multi_agent?.enabled !== true;
         const providerState = responsesOptions?.[PROVIDER_STATE_SCOPE];
-        // Custom routes require an explicit capability; native routes retain
-        // their existing eligibility and final request storage checks below.
         const httpContinuationEligible =
           config.httpContinuation &&
           !websocketMode &&
@@ -304,6 +309,7 @@ function createResponsesTransportExecutor(config: {
           headers: httpHeaders,
           request: params,
           resumingTool: context.messages.at(-1)?.role === "toolResult",
+          messages: context.messages,
         });
         if (
           httpContinuationEligible &&
@@ -377,7 +383,7 @@ function createResponsesTransportExecutor(config: {
           requestSignal = firstEvent.signal;
           const { stream: responseStream } = await createResponsesStreamWithRecovery({
             client,
-            request: initialRequest,
+            request: persistent ? persistent.wireRequest(initialRequest) : initialRequest,
             requestOptions,
             model,
             encodeBody,
@@ -392,9 +398,10 @@ function createResponsesTransportExecutor(config: {
               responseHeaders = response.headers;
               requestedTier = attempt.request.service_tier;
               dispatchedPreviousResponseId = attempt.request.previous_response_id;
-              continuationBaseline = attempt.request.previous_response_id
-                ? (params as ResponsesContinuationRequest)
-                : (attempt.request as ResponsesContinuationRequest);
+              continuationBaseline =
+                persistent || attempt.request.previous_response_id
+                  ? (params as ResponsesContinuationRequest)
+                  : (attempt.request as ResponsesContinuationRequest);
               const trackedResponseStream = responseModelTracker.track(response, rawResponseStream);
               const observedResponseStream = observeResponsesStream(
                 trackedResponseStream,
@@ -562,7 +569,6 @@ function createResponsesTransportExecutor(config: {
             throw transportAbortError(options.signal);
           }
           if (output.stopReason === "aborted" || output.stopReason === "error") {
-            // Keep the provider's terminal fact; the catch-side projection would overwrite it.
             throw new Error(output.errorMessage ?? "An unknown error occurred");
           }
           const admitted = transport === "websocket" ? websocketBaseline : continuationBaseline;
@@ -635,8 +641,6 @@ export function createOpenAIResponsesTransportStreamFn(): StreamFn {
     buildRequest: buildOpenAIResponsesParams,
     pricingOptions: (options, model, baseUrl) => ({
       serviceTier: options?.serviceTier,
-      // One canonical service-tier pricing table; a transport-local copy drifted
-      // from provider pricing (gpt-5.5 priority 2.5x) and understated costs.
       applyServiceTierPricing: (usage, serviceTier) =>
         applyResponsesServiceTierPricing(usage, serviceTier, model, baseUrl),
     }),

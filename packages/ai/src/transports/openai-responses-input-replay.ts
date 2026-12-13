@@ -1,8 +1,9 @@
-import type { AssistantHistoryMessage, AssistantMessage } from "@openclaw/llm-core";
+import type { AssistantHistoryMessage, AssistantMessage, Model, Context } from "@openclaw/llm-core";
 import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { ResponseInput } from "openai/resources/responses/responses.js";
 import {
+  buildProviderReplayContext,
   isProviderReplayContext,
   providerReplayContextMatches,
   type ProviderReplayContext,
@@ -46,7 +47,7 @@ type ResponsesTimingItem = {
   id: string;
 };
 
-function isTimingItem(item: unknown): item is ResponsesTimingItem {
+export function isTimingItem(item: unknown): item is ResponsesTimingItem {
   if (!isRecord(item) || typeof item.id !== "string") {
     return false;
   }
@@ -82,21 +83,97 @@ export function recordResponsesTiming(
   }
 }
 
-function restoreTiming(
-  input: Array<ResponseInput[number] | ResponsesTimingItem>,
-  start: number,
-  timing: unknown,
-  context: ProviderReplayContext,
-) {
+function replayTimingItems(timing: unknown, context: ProviderReplayContext): unknown[] | undefined {
   if (
     !isProviderReplayContext(timing) ||
     !providerReplayContextMatches(timing, context) ||
     timing.model !== context.model ||
     !Array.isArray(timing.items)
   ) {
-    return;
+    return undefined;
   }
-  for (const entry of timing.items) {
+  return timing.items;
+}
+
+function deadlineOf(items: unknown[]) {
+  return items.findLast(
+    (entry) =>
+      isRecord(entry) && isTimingItem(entry.item) && entry.item.type === "reasoning_deadline",
+  );
+}
+
+export function restoreCompactedResponsesDeadline(
+  context: Context,
+  model: Model,
+  sessionId: string,
+  readHistory: (responseId: string) => readonly AssistantHistoryMessage[] | undefined,
+): Context {
+  const first = context.messages.find((message) => message.role === "assistant");
+  if (!first?.responseId) {
+    return context;
+  }
+  const route = buildProviderReplayContext(model, { sessionId });
+  const replay = readResponsesInputReplayState(first);
+  const items = replayTimingItems(replay?.timing, route);
+  if (
+    !items ||
+    deadlineOf(items) ||
+    !items.some(
+      (entry) =>
+        isRecord(entry) && isTimingItem(entry.item) && entry.item.type === "current_time_reminder",
+    )
+  ) {
+    return context;
+  }
+  const history = readHistory(first.responseId);
+  if (!history) {
+    return context;
+  }
+  for (const prior of history) {
+    if (
+      !prior.responseId ||
+      prior.model !== model.id ||
+      prior.provider !== model.provider ||
+      prior.api !== model.api
+    ) {
+      break;
+    }
+    const archived = replayTimingItems(readResponsesInputReplayState(prior)?.timing, route);
+    if (!archived) {
+      break;
+    }
+    const deadline = deadlineOf(archived);
+    if (!isRecord(deadline)) {
+      continue;
+    }
+    const timing = {
+      ...route,
+      items: [
+        { index: 0, item: deadline.item },
+        ...items.flatMap((entry) =>
+          isRecord(entry) && typeof entry.index === "number"
+            ? [{ index: entry.index + 1, item: entry.item }]
+            : [],
+        ),
+      ],
+    };
+    const messages = context.messages.slice();
+    const restored = { ...first, openclawResponsesInputReplay: { ...replay, timing } };
+    messages[messages.indexOf(first)] = restored;
+    return { ...context, messages };
+  }
+  throw new Error(
+    "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+  );
+}
+
+function restoreTiming(
+  input: Array<ResponseInput[number] | ResponsesTimingItem>,
+  start: number,
+  timing: unknown,
+  context: ProviderReplayContext,
+) {
+  for (const entry of replayTimingItems(timing, context) ?? []) {
     if (
       isRecord(entry) &&
       typeof entry.index === "number" &&
@@ -111,8 +188,6 @@ function restoreTiming(
 }
 
 export function responsesInputFingerprint(item: unknown): string {
-  // The call owns result placement even when payload hooks rewrite its body.
-  // Matching result text would lose deferred ordering on saved-history replay.
   if (
     isRecord(item) &&
     (item.type === "function_call_output" || item.type === "custom_tool_call_output") &&
@@ -123,7 +198,6 @@ export function responsesInputFingerprint(item: unknown): string {
   return sha256Hex(stableStringify(item));
 }
 
-/** Reconstruct delivery order without rewriting durable local completion events. */
 export function createResponsesInputReplay(context: ProviderReplayContext) {
   const starts = new Map<string, ResponseInput[number]>();
   const ends = new Map<string, ResponseInput[number]>();
@@ -157,8 +231,6 @@ export function createResponsesInputReplay(context: ProviderReplayContext) {
     ) {
       const take = (keys: string[]) => {
         const moved: ResponseInput = [];
-        // Match the most recent occurrence within this parent's suffix. Identical
-        // older user inputs must not be moved when history was edited or compacted.
         for (const inputKey of keys.toReversed()) {
           const boundary = input.indexOf(parent);
           const index = input.findLastIndex(
@@ -177,7 +249,6 @@ export function createResponsesInputReplay(context: ProviderReplayContext) {
       input.push(...after);
     }
     if (message.responseId && end) {
-      // Deferred inputs are not part of this response's prefix.
       ends.set(message.responseId, end);
     }
   };

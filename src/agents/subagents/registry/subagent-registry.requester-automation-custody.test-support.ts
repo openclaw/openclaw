@@ -154,7 +154,6 @@ export function registerRequesterAutomationCustodyTests({
         source.release();
         expect(capability.active).toBe(false);
 
-        // A fresh connection for the same human may manage automations; the old batch may not.
         const freshClient = createOperatorClient({
           profileId: source.authority.profileId,
           scopes: ["operator.admin", "operator.approvals"],
@@ -219,7 +218,6 @@ export function registerRequesterAutomationCustodyTests({
           profileName: "unrelated-ambient-operator",
           scopes: ["operator.admin", "operator.pairing"],
         });
-        // Exercise the real settle dispatcher, including its canonical registry authority wrapper.
         const deliveryAttempt = withPluginRuntimeGatewayRequestScope(
           { ...scope, client: unrelatedClient },
           () =>
@@ -255,7 +253,6 @@ export function registerRequesterAutomationCustodyTests({
     });
   });
 
-  // OA2 matrix cell: asserted-identity channel owner x sessions_yield resume (E12).
   it("resumes an asserted channel owner's yielded turn as owner with its channel identity", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const cfg = {
@@ -349,14 +346,12 @@ export function registerRequesterAutomationCustodyTests({
         });
         let resumed: { senderIsOwner: boolean; senderId?: string | null } | undefined;
         deliver.mockImplementation(async (params) => {
-          // Direct delivery passes this retained requester as the resume's `agentToolCaller`.
           const turn = await prepareAgentRunUserTurn({
             cfg,
             context: { ...createAgentTurnTestContext(), getRuntimeConfig: () => cfg },
             client: createSyntheticPluginRuntimeClient({
               agentToolCaller: readRetainedRequesterToolCaller(),
             }),
-            // An asserted channel identity carries no operator grant.
             senderIsOwner: false,
             request: { message: params.triggerMessage, idempotencyKey: "yield-resume" },
             runId: "yield-resume",
