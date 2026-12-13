@@ -133,7 +133,9 @@ describe("createSubsystemLogger().isEnabled", () => {
   it.each([
     ["guest", undefined, "WARN"],
     ["bridge", "invalid_input", "WARN"],
-    ["bridge", "tool_error", "ERROR"],
+    ["bridge", "tool_error", "WARN"],
+    ["bridge", "bridge_error", "ERROR"],
+    ["bridge", "output_contract", "ERROR"],
     ["host", "runtime_unavailable", "ERROR"],
   ] as const)("logs %s/%s failures at %s", async (failurePhase, failureCode, level) => {
     const file = fileLogging("warn");
