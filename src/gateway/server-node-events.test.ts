@@ -21,7 +21,7 @@ import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.
 import { NodeRegistry } from "./node-registry.js";
 import * as nodeEventSource from "./server-node-event-source.js";
 import type { NodeEvent, NodeEventContext } from "./server-node-events-types.js";
-import { handleNodeEvent } from "./server-node-events.js";
+import { handleNodeEvent, reservePersonalVoiceTranscript } from "./server-node-events.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
 const {
@@ -438,6 +438,24 @@ describe("voice transcript events", () => {
       expect(getActiveGatewayRootWorkCount()).toBe(0);
     },
   );
+
+  it("keeps an unadmitted personal delivery from suppressing a shared node transcript", async () => {
+    const { emit } = nodeFixture("node-shared-after-personal");
+    const payload = {
+      text: "shared after a pending personal delivery",
+      eventId: "shared-after-personal",
+      sessionKey: "voice-shared-after-personal",
+    };
+    const personal = await reservePersonalVoiceTranscript({
+      cfg: {},
+      payload,
+      text: payload.text,
+      sessionKey: payload.sessionKey,
+    });
+    await emit("voice.transcript", payload);
+    await waitForFast(() => expect(dispatch).toHaveBeenCalledTimes(1));
+    personal.release();
+  });
 
   it("persists only the accepted replay session ID when identical new-session events race", async () => {
     const { emit, addChatRun } = nodeFixture("node-new-session-replay");
