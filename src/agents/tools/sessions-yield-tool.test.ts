@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import {
+  captureAgent,
+  makeCall,
+} from "../../../packages/agent-core/src/agent-loop.test-support.js";
 import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
+import { TOOL_REPEAT_LIMIT_CODE } from "../../../packages/agent-core/src/tool-repeat-guard.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { isToolResultError } from "../tool-result-error.js";
 import {
@@ -261,5 +266,30 @@ describe("isResumingAlreadyPendingSessionsYieldResult", () => {
     expect(
       isResumingAlreadyPendingSessionsYieldResult("message", result("already_pending", armed)),
     ).toBe(false);
+  });
+});
+
+describe("sessions_yield under the tool repeat guard", () => {
+  const answer = [{ type: "text" as const, text: "done" }];
+  const nothingPendingYield = (index: number) => [
+    { ...makeCall("sessions_yield", `yield-${index}`), arguments: { waitFor: "message" } },
+  ];
+
+  it("bounds identical no-pending yields instead of exempting them", async () => {
+    // claimYield reports nothing to wait for, so the real tool returns
+    // status:"nothing_pending" on every call — the loop shape from the report.
+    const claims = vi.fn(() => false);
+    const tool = createSessionsYieldTool({ sessionId: "s", onYield: vi.fn(), claimYield: claims });
+    const { agent } = captureAgent([tool], {}, [
+      ...Array.from({ length: 25 }, (_, index) => nothingPendingYield(index)),
+      answer,
+    ]);
+
+    await agent.prompt("start");
+
+    // Before the fix `repeatable: true` reset the streak on every call, so all 25 ran
+    // to completion. Now the ordinary guard stops the twentieth identical call.
+    expect(claims.mock.calls.length).toBeLessThan(25);
+    expect(agent.state.messages.at(-1)).toMatchObject({ errorCode: TOOL_REPEAT_LIMIT_CODE });
   });
 });
