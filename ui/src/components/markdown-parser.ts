@@ -311,7 +311,7 @@ export function createMarkdownParser(): MarkdownItParser {
                 if (
                   /^(localhost)?$/i.test(url.hostname) &&
                   !/%2f|%5c/i.test(encoded) &&
-                  !/[\0-\x1f]|(^|[\\/])\.{0,2}$|[\\/]\.\.?(?=[\\/])/.test(path)
+                  !/\p{Cc}|(^|[\\/])\.{0,2}$|[\\/]\.\.?(?=[\\/])/u.test(path)
                 ) {
                   decodedHref = path;
                   localTarget = { path, line };
