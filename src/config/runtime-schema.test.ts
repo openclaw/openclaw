@@ -540,11 +540,6 @@ describe("loadGatewayRuntimeConfigSchema", () => {
   });
 
   it("does not activate or replace the active plugin registry across repeated schema loads (regression guard for #54816)", () => {
-    // Each MCP connection triggers a config.schema / config.get gateway request which calls
-    // loadGatewayRuntimeConfigSchema. The original bug caused a fresh full plugin registry to
-    // be activated on every call, re-running registerFull for all channel plugins including
-    // Feishu. Verify that repeated calls keep using manifest metadata without replacing the
-    // already-active runtime registry or mutating its activation version.
     const activeRegistry = createEmptyPluginRegistry();
     setActivePluginRegistry(activeRegistry, "startup-registry");
     const versionBefore = getActivePluginRegistryVersion();
