@@ -484,6 +484,105 @@ struct ChatViewModelTranscriptCacheTests {
         #expect(await store.loadCommands() == [first, second])
     }
 
+    @Test(arguments: [false, true]) @MainActor
+    func `offline albums match pending pixels by photo rather than position`(cacheFirst: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let a = try makeChatAttachmentJPEG(width: 32, height: 16)
+        let b = try makeChatAttachmentJPEG(width: 16, height: 32)
+        func photo(_ name: String, _ data: Data) -> OpenClawChatOutboxAttachment {
+            OpenClawChatOutboxAttachment(type: "image", mimeType: "image/jpeg", fileName: name, data: data)
+        }
+        let album = outboxCommand(id: "album", text: "Album", attachments: [photo("A.jpg", a), photo("B.jpg", b)])
+        let ambiguous = outboxCommand(
+            id: "ambiguous", text: "Ambiguous", attachments: [photo("same.jpg", a), photo("same.jpg", b)])
+        try #require(await store.enqueueCommand(album))
+        try #require(await store.enqueueCommand(ambiguous))
+        let messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data("""
+        [{"role":"user","timestamp":1,"content":[{"type":"text","text":"Album"}],"__openclaw":{
+          "idempotencyKey":"album:user","media":[
+            {"url":"media://inbound/B.jpg","kind":"image","contentType":"image/jpeg"},
+            {"url":"media://inbound/A.jpg","kind":"image","contentType":"image/jpeg"}]}},
+         {"role":"user","timestamp":2,"content":[{"type":"text","text":"Ambiguous"}],"__openclaw":{
+          "idempotencyKey":"ambiguous:user","media":[
+            {"url":"media://inbound/one.jpg","kind":"image","fileName":"same.jpg"},
+            {"url":"media://inbound/two.jpg","kind":"image","fileName":"same.jpg"}]}}]
+        """.utf8))
+        await store.storeCanonicalTranscript(
+            sessionKey: "main",
+            agentID: "main",
+            messages: messages,
+            canonicalMessageIdempotencyKeys: ["album:user", "ambiguous:user"])
+        let rows = await store.loadTranscript(sessionKey: "main", agentID: "main")
+        try #require(rows.count == 2)
+        let vm = await makeOutboxViewModel(transport: OutboxTestTransport(healthy: false), outbox: store)
+        defer { vm.detachTransport() }
+        let session = vm.currentSessionSnapshot()
+        if cacheFirst { vm.paintCachedTranscript(rows, session: session) }
+        await vm.restoreOutboxMessages(session: session)?.value
+        if !cacheFirst { vm.paintCachedTranscript(rows, session: session) }
+        try #require(vm.messages.count == 2)
+        #expect(vm.messages.compactMap { vm.outboxState(for: $0.id) } == [.queued, .queued])
+        let images = vm.messages[0].content.filter { $0.mediaKind == .image }
+        try #require(images.map(\.url) == ["media://inbound/B.jpg", "media://inbound/A.jpg"])
+        for (image, expected) in zip(images, [b, a]) {
+            let bytes = try #require(image.content?.stringValue.flatMap { Data(base64Encoded: $0) })
+            #expect(bytes == expected)
+            let pixels = try #require(ChatMediaImageDecoder.decodePixels(bytes, maxPixelSize: 32))
+            let original = try #require(ChatMediaImageDecoder.decodePixels(expected, maxPixelSize: 32))
+            #expect(pixels.width == original.width)
+            #expect(pixels.height == original.height)
+            let actualData = try #require(pixels.dataProvider?.data) as Data
+            let expectedData = try #require(original.dataProvider?.data) as Data
+            #expect(actualData == expectedData)
+        }
+        let unresolved = vm.messages[1].content.filter { $0.mediaKind == .image }
+        #expect(unresolved.map(\.url) == ["media://inbound/one.jpg", "media://inbound/two.jpg"])
+        #expect(unresolved.allSatisfy { $0.content == nil })
+    }
+
+    @Test @MainActor
+    func `offline recall returns the draft when a queued repeat evicts the oldest selection`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let history = (0..<100).map { cacheMessage(role: "user", text: "Question \($0)", timestamp: Double($0 + 1)) }
+        await store.storeCanonicalTranscript(
+            sessionKey: "main", agentID: "main", messages: history, canonicalMessageIdempotencyKeys: [])
+        let rows = await store.loadTranscript(sessionKey: "main", agentID: "main")
+        try #require(rows.count == 100)
+        let repeatCommand = outboxCommand(id: "repeat", text: "Question 0")
+        try #require(await store.enqueueCommand(repeatCommand))
+        let vm = await makeOutboxViewModel(transport: OutboxTestTransport(healthy: false), outbox: store)
+        await settleComposerDraft(vm)
+        let session = vm.currentSessionSnapshot()
+        vm.paintCachedTranscript(rows, session: session)
+        let draft = "  Café\nunfinished  \n"
+        vm.input = draft
+        for _ in 0..<100 {
+            try #require(vm.recallPreviousInput(caretOnFirstLine: true))
+        }
+        try #require(vm.input == "Question 0")
+        await vm.restoreOutboxMessages(session: session)?.value
+        try #require(vm.messages.count == 101 && vm.messages.last?.idempotencyKey == "repeat:user")
+        #expect(vm.input.utf8.elementsEqual(draft.utf8))
+        for cancel in [true, false] {
+            #expect(vm.recallPreviousInput(caretOnFirstLine: true))
+            #expect(vm.input == "Question 0")
+            #expect(cancel ? vm.cancelInputRecall() : vm.recallNextInput())
+            #expect(vm.input.utf8.elementsEqual(draft.utf8))
+        }
+        vm.detachTransport()
+        await settleComposerDraft(vm)
+        try databases.close()
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let restored = await makeOutboxViewModel(
+            transport: OutboxTestTransport(healthy: false), outbox: reopened.store(gatewayID: "gw-test"))
+        defer { restored.detachTransport() }
+        await settleComposerDraft(restored)
+        #expect(restored.input.utf8.elementsEqual(draft.utf8))
+    }
+
     @Test func `offline cold open keeps cached transcript browsable`() async throws {
         let cache = TestTranscriptCache(
             transcripts: [

@@ -337,8 +337,12 @@ extension OpenClawChatViewModel {
             if message.id == selectedID { selectedInput = inputs.count }
             inputs.append(text)
         }
+        let stashedDraft = restoringCache ? self.inputHistoriesBySession[key]?.stashedDraft : nil
         self.inputHistoriesBySession[key, default: ChatInputHistory()].seed(
             transcriptInputs: inputs, restoringCache: restoringCache, selectedInput: selectedInput)
+        if let stashedDraft, self.inputHistoriesBySession[key]?.isRecalling == false {
+            self.applyRecalledInput(stashedDraft, advancesRevision: true)
+        }
     }
 
     func noteComposerInputChanged() {

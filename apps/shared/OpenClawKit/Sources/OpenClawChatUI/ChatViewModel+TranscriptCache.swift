@@ -341,8 +341,23 @@ extension OpenClawChatViewModel {
         restored.id = visibleID
         let photos = pending.content.filter { $0.mediaKind == .image }
         guard !photos.isEmpty else { return restored }
-        let indices = restored.content.indices.filter { restored.content[$0].mediaKind == .image }
-        for (index, photo) in zip(indices, photos) {
+        let content = restored.content
+        let indices = content.indices.filter { content[$0].mediaKind == .image }
+        if indices.count == 1, photos.count == 1, let index = indices.first, let photo = photos.first {
+            restored.content[index].restorePendingImage(from: photo)
+            return restored
+        }
+        func matches(_ cached: OpenClawChatMessageContent, _ photo: OpenClawChatMessageContent) -> Bool {
+            guard let name = cached.fileName, !name.isEmpty, name == photo.fileName else { return false }
+            if let size = cached.sizeBytes, size != photo.sizeBytes { return false }
+            if let mime = cached.mimeType, let localMime = photo.mimeType,
+               mime.caseInsensitiveCompare(localMime) != .orderedSame { return false }
+            return true
+        }
+        for index in indices {
+            let candidates = photos.filter { matches(content[index], $0) }
+            guard candidates.count == 1, let photo = candidates.first,
+                  !indices.contains(where: { $0 != index && matches(content[$0], photo) }) else { continue }
             restored.content[index].restorePendingImage(from: photo)
         }
         return restored
