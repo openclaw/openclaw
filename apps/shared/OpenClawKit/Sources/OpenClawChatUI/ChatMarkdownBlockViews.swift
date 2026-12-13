@@ -10,6 +10,8 @@ import UIKit
 struct ChatCodeBlockView: View {
     let block: ChatCodeBlock
     var bodyScale: CGFloat = 1
+    var previewsLongCode = false
+    @State private var expandedCode: String?
 
     var body: some View {
         #if os(iOS) || os(macOS)
@@ -28,8 +30,53 @@ struct ChatCodeBlockView: View {
             ChatCopyButton(text: self.block.code, label: "Copy code")
                 .chatContentBlockAction()
         } content: {
-            ChatCodeBlockBody(block: self.block, bodyScale: self.bodyScale)
+            if self.previewsLongCode, self.expandedCode != self.block.code, let preview = self.block.preview {
+                ChatCodeBlockBody(block: preview.block, bodyScale: self.bodyScale)
+                Divider()
+                Button {
+                    self.expandedCode = self.block.code
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(verbatim: Self.showHiddenLines(preview.hiddenLines))
+                        Image(systemName: "chevron.down")
+                    }
+                    .font(OpenClawChatTypography.footnoteSemiBold)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                ChatCodeBlockBody(block: self.block, bodyScale: self.bodyScale)
+            }
         }
+    }
+}
+
+extension ChatCodeBlockView {
+    static func showHiddenLines(_ count: Int) -> String {
+        String(AttributedString(localized: "Show ^[\(count) hidden line](inflect: true)").characters)
+    }
+}
+
+extension ChatCodeBlock {
+    /// The Control UI's collapsed preview (markdown-code-highlight-chunks.ts): the first lines of a
+    /// finished block, with prose-like languages always shown whole.
+    var preview: (block: ChatCodeBlock, hiddenLines: Int)? {
+        guard self.isComplete,
+              !["text", "md", "markdown"].contains(self.language?.lowercased() ?? "")
+        else { return nil }
+        let visibleLines = 7
+        var end = self.code.startIndex
+        for _ in 0..<visibleLines {
+            guard let newline = self.code[end...].firstIndex(where: \.isNewline) else { return nil }
+            end = self.code.index(after: newline)
+        }
+        let tail = self.code[end...]
+        let hidden = tail.reduce(into: 0) { if $1.isNewline { $0 += 1 } } + (tail.last?.isNewline == false ? 1 : 0)
+        guard hidden > 1 else { return nil }
+        let head = String(self.code[..<end].dropLast())
+        return (ChatCodeBlock(language: self.language, code: head, isComplete: true), hidden)
     }
 }
 

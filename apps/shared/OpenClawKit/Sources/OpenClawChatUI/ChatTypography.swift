@@ -41,8 +41,8 @@ public enum OpenClawChatTypography {
         /// holding code is no taller than the lines around it.
         static let inlineCode: CGFloat = 0.92
         /// Block code sits a step under the prose; its glyphs are half again as wide.
-        static let codeBlock: CGFloat = 0.8
-        static let codeBlockLineSpacing: CGFloat = 0.18
+        static let codeBlock: CGFloat = 14 / transcriptBodySize
+        static let codeBlockLineSpacing: CGFloat = 0.11
 
         static let paragraphGap: CGFloat = 12
         /// A heading belongs to what follows it: more space above than below.
