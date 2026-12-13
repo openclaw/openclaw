@@ -3,6 +3,10 @@ import type { prepareApplicationStartup } from "./app/bootstrap-connection.ts";
 import { bootstrapApplication } from "./app/bootstrap.ts";
 import type { EarlyApplicationGateway } from "./app/early-gateway.ts";
 import { reportPendingForegroundActivity } from "./app/foreground-activity.ts";
+import {
+  isOwnedControlUiServiceWorkerRegistration,
+  shouldRegisterControlUiServiceWorker,
+} from "./app/native-web-chrome.ts";
 import { inferControlUiPublicAssetPath } from "./app/public-assets.ts";
 import { hasEmbedderTransport, isRemoteControlUiIngress } from "./app/remote-ingress.ts";
 import {
@@ -69,7 +73,11 @@ export async function startControlUi(
   }
 
   const ownsServiceWorker = !isRemoteControlUiIngress() && !hasEmbedderTransport();
-  if (isProd && ownsServiceWorker && "serviceWorker" in navigator) {
+  if (
+    shouldRegisterControlUiServiceWorker(isProd) &&
+    ownsServiceWorker &&
+    "serviceWorker" in navigator
+  ) {
     const swUrl = new URL(inferControlUiPublicAssetPath("sw.js"), window.location.origin);
     swUrl.searchParams.set("v", currentControlUiBuildId);
     if (document.documentElement.dataset.openclawProxySessionEntry === "true") {
@@ -103,12 +111,39 @@ export async function startControlUi(
       .catch((error: unknown) => {
         console.warn("OpenClaw service worker registration failed.", error);
       });
-  } else if (!isProd && ownsServiceWorker && "serviceWorker" in navigator) {
-    // Unregister any leftover dev SW to avoid stale cache issues.
-    void navigator.serviceWorker.getRegistrations().then((registrations) => {
-      for (const r of registrations) {
-        void r.unregister();
-      }
-    });
+  } else if (ownsServiceWorker && "serviceWorker" in navigator) {
+    const controlUiWorkerUrl = new URL(
+      inferControlUiPublicAssetPath("sw.js"),
+      window.location.origin,
+    );
+    const pageUrl = new URL(window.location.href);
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then((registrations) => {
+        for (const registration of registrations) {
+          if (
+            isOwnedControlUiServiceWorkerRegistration(registration, controlUiWorkerUrl, pageUrl)
+          ) {
+            void registration
+              .unregister()
+              .then((unregistered) => {
+                if (!unregistered) {
+                  console.warn("OpenClaw Control UI service worker cleanup was not completed.", {
+                    scope: registration.scope,
+                  });
+                }
+              })
+              .catch((error: unknown) => {
+                console.warn("OpenClaw Control UI service worker cleanup failed.", {
+                  error,
+                  scope: registration.scope,
+                });
+              });
+          }
+        }
+      })
+      .catch((error: unknown) => {
+        console.warn("OpenClaw Control UI service worker cleanup lookup failed.", error);
+      });
   }
 }

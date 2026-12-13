@@ -543,7 +543,9 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         self.invalidateGatewayHealth()
         self.nativeCommandsReady = false
         // Every document load of a private chat must enter the signed-in app shell.
-        self.documentHost.load(WebChatRoute.documentURL(for: url, baseURL: self.currentURL))
+        self.documentHost.load(
+            WebChatRoute.documentURL(for: url, baseURL: self.currentURL),
+            cachePolicy: .reloadIgnoringLocalCacheData)
     }
 
     func reloadDashboard() {
