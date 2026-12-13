@@ -331,6 +331,10 @@ final class ControlChannel {
            self.reconcileCurrentConnection(generation: generation)
         {
             self.lastPingMs = Date().timeIntervalSince(start) * 1000
+            if let lease {
+                // Reuse the same-socket health receipt without another RPC or timer.
+                self.processManager.reconcileExternalGatewayHealth(payload, lease: lease, connection: self.gateway)
+            }
         }
         return payload
     }
