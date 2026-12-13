@@ -741,7 +741,7 @@ type AdmittedWaivedActivation = {
   replyId?: string;
   requirements: readonly CompletedReplyRequirement[];
   ineligibleTurnReplyCounts: ReadonlyMap<string, number>;
-  ineligibleKindCount: number;
+  activationUserFingerprint?: string;
   distinctOtherUserFingerprints: ReadonlySet<string>;
   usersBeforeUpdate: number;
   usersAfterUpdate: number;
@@ -906,12 +906,23 @@ export class PersistentResponsesTurn {
       .slice(updateIndex + 1)
       .filter((item) => isRecord(item) && item.role === "user").length;
     const isSameActivationRef = binding?.activationUserRef === nextItem;
+    const isClonedSwap =
+      !isSameActivationRef &&
+      isRecord(nextItem) &&
+      admitted.activationUserFingerprint !== undefined &&
+      admitted.distinctOtherUserFingerprints.has(canonicalResponsesInputFingerprint(nextItem)) &&
+      input.some(
+        (item, index) =>
+          index !== updateIndex + 1 &&
+          isRecord(item) &&
+          item.role === "user" &&
+          canonicalResponsesInputFingerprint(item) === admitted.activationUserFingerprint,
+      );
     if (
       !isRecord(nextItem) ||
       nextItem.role !== "user" ||
       binding?.otherUserRefs.has(nextItem) ||
-      (!isSameActivationRef &&
-        admitted.distinctOtherUserFingerprints.has(canonicalResponsesInputFingerprint(nextItem))) ||
+      isClonedSwap ||
       usersBeforeUpdate !== admitted.usersBeforeUpdate ||
       usersAfterUpdate !== admitted.usersAfterUpdate
     ) {
@@ -923,13 +934,7 @@ export class PersistentResponsesTurn {
       .slice(0, updateIndex)
       .findLastIndex((item) => isRecord(item) && item.role === "user");
     const turnSlice = input.slice(prevUserIndex + 1, updateIndex);
-    const requirementMinCounts = new Map(
-      admitted.requirements.map((req) => [req.fingerprint, req.minCount]),
-    );
     const matchingCounts = new Map<string, number>();
-    let confirmedIneligibleCount = 0;
-    let matchedOriginalIneligibleCount = 0;
-    let unknownSurvivingCount = 0;
     let hasAdmittedReply = false;
     for (const item of turnSlice) {
       if (!isRecord(item)) {
@@ -946,41 +951,18 @@ export class PersistentResponsesTurn {
         continue;
       }
       if (binding?.ineligibleReplyRefs.has(item)) {
-        confirmedIneligibleCount += 1;
         continue;
       }
       if (binding?.admittedReplyRefs.has(item)) {
         hasAdmittedReply = true;
         continue;
       }
-      if (admitted.replyId !== undefined || admitted.ineligibleKindCount === 0) {
-        hasAdmittedReply = true;
-        continue;
-      }
       const fp = canonicalResponsesInputFingerprint(item);
       const count = (matchingCounts.get(fp) ?? 0) + 1;
       matchingCounts.set(fp, count);
-      const minCount = requirementMinCounts.get(fp);
-      if (minCount !== undefined && count >= minCount) {
+      if (count > (admitted.ineligibleTurnReplyCounts.get(fp) ?? 0)) {
         hasAdmittedReply = true;
-        continue;
       }
-      const originalIneligibleCount = admitted.ineligibleTurnReplyCounts.get(fp) ?? 0;
-      if (originalIneligibleCount > 0) {
-        if (count <= originalIneligibleCount) {
-          matchedOriginalIneligibleCount += 1;
-        }
-      } else {
-        unknownSurvivingCount += 1;
-      }
-    }
-    if (
-      !hasAdmittedReply &&
-      unknownSurvivingCount > 0 &&
-      confirmedIneligibleCount + matchedOriginalIneligibleCount + unknownSurvivingCount >
-        admitted.ineligibleKindCount
-    ) {
-      hasAdmittedReply = true;
     }
     if (!hasAdmittedReply) {
       throw new Error(
@@ -1069,48 +1051,13 @@ export class PersistentResponsesTurn {
           }
         }
       }
-      const requirementMinCounts = new Map(
-        this.#waiverSpec.requirements.map((req) => [req.fingerprint, req.minCount]),
-      );
-      const turnKindCounts = new Map<string, number>();
-      const turnKindItems: Array<{ item: Record<string, unknown>; fp: string }> = [];
-      for (const item of turnSlice) {
-        if (!isRecord(item)) {
-          continue;
-        }
-        const matchesKind =
-          replyKind === "assistant"
-            ? "role" in item && item.role === "assistant" && item.phase !== "commentary"
-            : item.type === "function_call";
-        if (!matchesKind) {
-          continue;
-        }
-        const fp = canonicalResponsesInputFingerprint(item);
-        turnKindCounts.set(fp, (turnKindCounts.get(fp) ?? 0) + 1);
-        turnKindItems.push({ item, fp });
-      }
-      let ineligibleKindCount = 0;
-      const seenKindByFp = new Map<string, number>();
-      for (const { fp } of turnKindItems) {
-        const seen = seenKindByFp.get(fp) ?? 0;
-        seenKindByFp.set(fp, seen + 1);
-        const minCount = requirementMinCounts.get(fp);
-        const ineligibleCount = this.#waiverSpec.ineligibleTurnReplyCounts.get(fp) ?? 0;
-        const meetsRequirement =
-          minCount !== undefined &&
-          (turnKindCounts.get(fp) ?? 0) >= minCount &&
-          seen >= ineligibleCount;
-        if (!meetsRequirement) {
-          ineligibleKindCount += 1;
-        }
-      }
       this.#admittedWaivedActivation = {
         updateFingerprint: canonicalResponsesInputFingerprint(update),
         replyKind,
         replyId: typeof admittedReply.id === "string" ? admittedReply.id : undefined,
         requirements: this.#waiverSpec.requirements,
         ineligibleTurnReplyCounts: this.#waiverSpec.ineligibleTurnReplyCounts,
-        ineligibleKindCount,
+        activationUserFingerprint: nextUserFingerprint,
         distinctOtherUserFingerprints,
         usersBeforeUpdate: input
           .slice(0, start)

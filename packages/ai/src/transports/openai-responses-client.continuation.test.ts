@@ -589,6 +589,8 @@ describe("native OpenAI Responses SSE continuation", () => {
     "transformPayload redacts text in completed fixed-effort reply",
     "transformPayload replacement body redacts completed reply alongside same-turn idless length reply",
     "transformPayload redacts activation prompt to match earlier redacted user turn",
+    "transformPayload replacement body redacts activation prompt to match earlier redacted user turn",
+    "transformPayload replacement body drops partial and redacts completed reply",
     "transformPayload drops commentary leaving terminal answer",
     "archived deadline restored when onPayload strips fixed-effort reply",
     "in-place transformPayload redaction preserves unstored tool continuation",
@@ -606,7 +608,6 @@ describe("native OpenAI Responses SSE continuation", () => {
     "transformPayload strips completed reply leaving earlier retained tool call",
     "transformPayload strips completed reply leaving same-turn truncated reply",
     "transformPayload drops completed reply and redacts same-turn idless length reply",
-    "transformPayload replacement body drops completed reply and redacts same-turn idless length reply",
     "nonterminal endTurn false reply",
     "thinking-only reply",
     "partial length reply",
@@ -857,6 +858,10 @@ describe("native OpenAI Responses SSE continuation", () => {
             "transformPayload replacement body redacts completed reply alongside same-turn idless length reply" ||
           scenario ===
             "transformPayload redacts activation prompt to match earlier redacted user turn" ||
+          scenario ===
+            "transformPayload replacement body redacts activation prompt to match earlier redacted user turn" ||
+          scenario ===
+            "transformPayload replacement body drops partial and redacts completed reply" ||
           scenario === "transformPayload drops commentary leaving terminal answer" ||
           scenario === "archived deadline restored when onPayload strips fixed-effort reply" ||
           scenario === "in-place transformPayload redaction preserves unstored tool continuation" ||
@@ -880,8 +885,6 @@ describe("native OpenAI Responses SSE continuation", () => {
             "transformPayload strips completed reply leaving same-turn truncated reply" ||
           scenario ===
             "transformPayload drops completed reply and redacts same-turn idless length reply" ||
-          scenario ===
-            "transformPayload replacement body drops completed reply and redacts same-turn idless length reply" ||
           scenario === "nonterminal endTurn false reply" ||
           scenario === "thinking-only reply"
             ? ("stop" as const)
@@ -910,7 +913,9 @@ describe("native OpenAI Responses SSE continuation", () => {
         messages.push(
           userMessage(
             scenario ===
-              "transformPayload redacts activation prompt to match earlier redacted user turn"
+              "transformPayload redacts activation prompt to match earlier redacted user turn" ||
+              scenario ===
+                "transformPayload replacement body redacts activation prompt to match earlier redacted user turn"
               ? "[REDACTED]"
               : "answer at fixed effort",
             3,
@@ -924,9 +929,9 @@ describe("native OpenAI Responses SSE continuation", () => {
           scenario ===
             "transformPayload strips completed reply leaving same-turn truncated reply" ||
           scenario ===
-            "transformPayload drops completed reply and redacts same-turn idless length reply" ||
+            "transformPayload replacement body drops partial and redacts completed reply" ||
           scenario ===
-            "transformPayload replacement body drops completed reply and redacts same-turn idless length reply"
+            "transformPayload drops completed reply and redacts same-turn idless length reply"
         ) {
           messages.push({
             role: "assistant",
@@ -1239,15 +1244,22 @@ describe("native OpenAI Responses SSE continuation", () => {
                       },
                     }
                   : scenario ===
-                      "transformPayload redacts activation prompt to match earlier redacted user turn"
+                        "transformPayload redacts activation prompt to match earlier redacted user turn" ||
+                      scenario ===
+                        "transformPayload replacement body redacts activation prompt to match earlier redacted user turn"
                     ? {
                         transformPayload: (payload: unknown) => {
-                          if (!payload || typeof payload !== "object" || !("input" in payload)) {
-                            return payload;
+                          const target =
+                            scenario ===
+                            "transformPayload replacement body redacts activation prompt to match earlier redacted user turn"
+                              ? structuredClone(payload)
+                              : payload;
+                          if (!target || typeof target !== "object" || !("input" in target)) {
+                            return target;
                           }
-                          const input = (payload as { input?: unknown }).input;
+                          const input = (target as { input?: unknown }).input;
                           if (!Array.isArray(input)) {
-                            return payload;
+                            return target;
                           }
                           for (const item of input) {
                             if (
@@ -1261,37 +1273,35 @@ describe("native OpenAI Responses SSE continuation", () => {
                               (item as { content: unknown }).content = "[REDACTED]";
                             }
                           }
-                          return payload;
+                          return target;
                         },
                       }
                     : scenario ===
-                          "transformPayload drops completed reply and redacts same-turn idless length reply" ||
-                        scenario ===
-                          "transformPayload replacement body drops completed reply and redacts same-turn idless length reply"
+                        "transformPayload replacement body drops partial and redacts completed reply"
                       ? {
                           transformPayload: (payload: unknown) => {
-                            const target =
-                              scenario ===
-                              "transformPayload replacement body drops completed reply and redacts same-turn idless length reply"
-                                ? structuredClone(payload)
-                                : payload;
-                            if (!target || typeof target !== "object" || !("input" in target)) {
-                              return target;
+                            const replacement = structuredClone(payload);
+                            if (
+                              !replacement ||
+                              typeof replacement !== "object" ||
+                              !("input" in replacement)
+                            ) {
+                              return replacement;
                             }
-                            const input = (target as { input?: unknown }).input;
+                            const input = (replacement as { input?: unknown }).input;
                             if (!Array.isArray(input)) {
-                              return target;
+                              return replacement;
                             }
-                            const fixedIndex = input.findIndex(
+                            const partialIndex = input.findIndex(
                               (item) =>
                                 item &&
                                 typeof item === "object" &&
                                 "role" in item &&
                                 item.role === "assistant" &&
-                                JSON.stringify(item).includes("Fixed reply."),
+                                JSON.stringify(item).includes("Second turn truncated."),
                             );
-                            if (fixedIndex >= 0) {
-                              input.splice(fixedIndex, 1);
+                            if (partialIndex >= 0) {
+                              input.splice(partialIndex, 1);
                             }
                             for (const item of input) {
                               if (
@@ -1301,7 +1311,7 @@ describe("native OpenAI Responses SSE continuation", () => {
                                 item.role === "assistant" &&
                                 "content" in item &&
                                 Array.isArray(item.content) &&
-                                JSON.stringify(item).includes("Second turn truncated.")
+                                JSON.stringify(item).includes("Fixed reply.")
                               ) {
                                 for (const part of item.content) {
                                   if (part && typeof part === "object" && "text" in part) {
@@ -1310,50 +1320,54 @@ describe("native OpenAI Responses SSE continuation", () => {
                                 }
                               }
                             }
-                            return target;
+                            return replacement;
                           },
                         }
                       : scenario ===
-                          "transformPayload swaps activation prompt with cloned earlier user prompt"
+                          "transformPayload drops completed reply and redacts same-turn idless length reply"
                         ? {
                             transformPayload: (payload: unknown) => {
-                              if (
-                                !payload ||
-                                typeof payload !== "object" ||
-                                !("input" in payload)
-                              ) {
-                                return payload;
+                              const target = payload;
+                              if (!target || typeof target !== "object" || !("input" in target)) {
+                                return target;
                               }
-                              const input = (payload as { input?: unknown }).input;
+                              const input = (target as { input?: unknown }).input;
                               if (!Array.isArray(input)) {
-                                return payload;
+                                return target;
                               }
-                              const earlierUserIndex = input.findIndex(
+                              const fixedIndex = input.findIndex(
                                 (item) =>
                                   item &&
                                   typeof item === "object" &&
                                   "role" in item &&
-                                  item.role === "user" &&
-                                  JSON.stringify(item).includes("answer at fixed effort"),
+                                  item.role === "assistant" &&
+                                  JSON.stringify(item).includes("Fixed reply."),
                               );
-                              const nextUserIndex = input.findIndex(
-                                (item) =>
+                              if (fixedIndex >= 0) {
+                                input.splice(fixedIndex, 1);
+                              }
+                              for (const item of input) {
+                                if (
                                   item &&
                                   typeof item === "object" &&
                                   "role" in item &&
-                                  item.role === "user" &&
-                                  JSON.stringify(item).includes("switch back to persistent"),
-                              );
-                              if (earlierUserIndex < 0 || nextUserIndex < 0) {
-                                return payload;
+                                  item.role === "assistant" &&
+                                  "content" in item &&
+                                  Array.isArray(item.content) &&
+                                  JSON.stringify(item).includes("Second turn truncated.")
+                                ) {
+                                  for (const part of item.content) {
+                                    if (part && typeof part === "object" && "text" in part) {
+                                      (part as { text: string }).text = "[REDACTED]";
+                                    }
+                                  }
+                                }
                               }
-                              const swapped = input.slice();
-                              swapped[earlierUserIndex] = structuredClone(input[nextUserIndex]);
-                              swapped[nextUserIndex] = structuredClone(input[earlierUserIndex]);
-                              return { ...payload, input: swapped };
+                              return target;
                             },
                           }
-                        : scenario === "transformPayload drops clock tool from configuration_update"
+                        : scenario ===
+                            "transformPayload swaps activation prompt with cloned earlier user prompt"
                           ? {
                               transformPayload: (payload: unknown) => {
                                 if (
@@ -1367,20 +1381,60 @@ describe("native OpenAI Responses SSE continuation", () => {
                                 if (!Array.isArray(input)) {
                                   return payload;
                                 }
-                                return {
-                                  ...payload,
-                                  input: input.map((item) =>
+                                const earlierUserIndex = input.findIndex(
+                                  (item) =>
                                     item &&
                                     typeof item === "object" &&
-                                    "type" in item &&
-                                    item.type === "configuration_update"
-                                      ? Object.assign({}, item, { tools: { add: [] } })
-                                      : item,
-                                  ),
-                                };
+                                    "role" in item &&
+                                    item.role === "user" &&
+                                    JSON.stringify(item).includes("answer at fixed effort"),
+                                );
+                                const nextUserIndex = input.findIndex(
+                                  (item) =>
+                                    item &&
+                                    typeof item === "object" &&
+                                    "role" in item &&
+                                    item.role === "user" &&
+                                    JSON.stringify(item).includes("switch back to persistent"),
+                                );
+                                if (earlierUserIndex < 0 || nextUserIndex < 0) {
+                                  return payload;
+                                }
+                                const swapped = input.slice();
+                                swapped[earlierUserIndex] = structuredClone(input[nextUserIndex]);
+                                swapped[nextUserIndex] = structuredClone(input[earlierUserIndex]);
+                                return { ...payload, input: swapped };
                               },
                             }
-                          : {}),
+                          : scenario ===
+                              "transformPayload drops clock tool from configuration_update"
+                            ? {
+                                transformPayload: (payload: unknown) => {
+                                  if (
+                                    !payload ||
+                                    typeof payload !== "object" ||
+                                    !("input" in payload)
+                                  ) {
+                                    return payload;
+                                  }
+                                  const input = (payload as { input?: unknown }).input;
+                                  if (!Array.isArray(input)) {
+                                    return payload;
+                                  }
+                                  return {
+                                    ...payload,
+                                    input: input.map((item) =>
+                                      item &&
+                                      typeof item === "object" &&
+                                      "type" in item &&
+                                      item.type === "configuration_update"
+                                        ? Object.assign({}, item, { tools: { add: [] } })
+                                        : item,
+                                    ),
+                                  };
+                                },
+                              }
+                            : {}),
     });
     const stripsFixedReply =
       scenario === "onPayload strips fixed-effort reply" ||
@@ -1452,9 +1506,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       scenario === "transformPayload strips completed reply leaving earlier retained tool call" ||
       scenario === "transformPayload strips completed reply leaving same-turn truncated reply" ||
       scenario ===
-        "transformPayload drops completed reply and redacts same-turn idless length reply" ||
-      scenario ===
-        "transformPayload replacement body drops completed reply and redacts same-turn idless length reply"
+        "transformPayload drops completed reply and redacts same-turn idless length reply"
     ) {
       const answer = await send();
       expect(answer.stopReason).toBe("error");
@@ -1507,6 +1559,9 @@ describe("native OpenAI Responses SSE continuation", () => {
         "transformPayload replacement body redacts completed reply alongside same-turn idless length reply" &&
       scenario !==
         "transformPayload redacts activation prompt to match earlier redacted user turn" &&
+      scenario !==
+        "transformPayload replacement body redacts activation prompt to match earlier redacted user turn" &&
+      scenario !== "transformPayload replacement body drops partial and redacts completed reply" &&
       scenario !== "transformPayload drops commentary leaving terminal answer" &&
       scenario !== "archived deadline restored when onPayload strips fixed-effort reply" &&
       scenario !== "ordinary uncompacted switch after length reply"
