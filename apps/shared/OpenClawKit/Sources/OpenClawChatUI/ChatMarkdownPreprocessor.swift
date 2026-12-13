@@ -128,14 +128,26 @@ enum ChatMarkdownPreprocessor {
         let id = UUID()
         let label: String
         let image: OpenClawPlatformImage?
+        var original: Data?
+        var mimeType: String?
+    }
+
+    enum Part {
+        case text(String)
+        case image(InlineImage)
     }
 
     struct Result {
         let cleaned: String
         let images: [InlineImage]
+        var parts: [Part] = []
     }
 
-    static func preprocess(markdown raw: String, extractImages: Bool = true) -> Result {
+    static func preprocess(
+        markdown raw: String,
+        extractImages: Bool = true,
+        preserveImagePositions: Bool = false) -> Result
+    {
         let withoutEnvelope = self.stripEnvelope(raw)
         let withoutMessageIdHints = self.stripMessageIdHints(withoutEnvelope)
         let withoutContextBlocks = self.stripInboundContextBlocks(withoutMessageIdHints)
@@ -153,6 +165,38 @@ enum ChatMarkdownPreprocessor {
         collector.visit(Document(parsing: markdown))
         guard !collector.images.isEmpty else {
             return Result(cleaned: self.normalize(markdown), images: [])
+        }
+
+        if preserveImagePositions {
+            var parts: [Part] = []
+            var text = ""
+            var start = markdown.startIndex
+            for occurrence in collector.images {
+                text.append(contentsOf: markdown[start..<occurrence.range.lowerBound])
+                start = occurrence.range.upperBound
+                if let payload = self.inlineImagePayload(occurrence.source) {
+                    if !text.isEmpty { parts.append(.text(self.normalize(text))) }
+                    text = ""
+                    let mime = occurrence.source.dropFirst(5).prefix { $0 != ";" }
+                    parts.append(.image(self.inlineImage(
+                        label: occurrence.label,
+                        payload: payload,
+                        mime: String(mime))))
+                } else {
+                    let label = self.fallbackImageLabel(occurrence.label)
+                    if let url = URL(string: occurrence.source), ["http", "https"].contains(url.scheme?.lowercased()),
+                       url.host != nil
+                    {
+                        text += "[\(label)](<\(url.absoluteString)>)"
+                    } else {
+                        text += label
+                    }
+                }
+            }
+            text.append(contentsOf: markdown[start...])
+            if parts.isEmpty { return Result(cleaned: self.normalize(text), images: []) }
+            if !text.isEmpty { parts.append(.text(self.normalize(text))) }
+            return Result(cleaned: "", images: [], parts: parts)
         }
 
         var images: [InlineImage] = []
@@ -186,9 +230,10 @@ enum ChatMarkdownPreprocessor {
         return trimmed[trimmed.index(after: comma)...]
     }
 
-    private static func inlineImage(label: String, payload: Substring) -> InlineImage {
-        let image = Data(base64Encoded: String(payload)).flatMap(OpenClawPlatformImage.init(data:))
-        return InlineImage(label: label, image: image)
+    private static func inlineImage(label: String, payload: Substring, mime: String? = nil) -> InlineImage {
+        let data = Data(base64Encoded: String(payload))
+        let image = data.flatMap(OpenClawPlatformImage.init(data:))
+        return InlineImage(label: label, image: image, original: mime == nil ? nil : data, mimeType: mime)
     }
 
     private static func fallbackImageLabel(_ label: String) -> String {

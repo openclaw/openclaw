@@ -333,6 +333,10 @@ struct ChatMarkdownRenderer: View {
                 .lineSpacing(self.headingLineSpacing)
                 .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
                 .accessibilityAddTraits(.isHeader)
+        #if os(iOS)
+        case let .image(item):
+            ChatMarkdownPhoto(item: item)
+        #endif
         case let .code(code):
             ChatCodeBlockView(block: code, bodyScale: self.typography.bodyScale)
         case let .math(math):
@@ -609,7 +613,29 @@ struct ChatMarkdownRenderSnapshot {
             blocks: [ChatMarkdownBlock], renderedPrefix: [ChatMarkdownRenderedBlock]))? = nil)
     {
         self.isComplete = isComplete
+        #if os(iOS)
+        let processed = ChatMarkdownPreprocessor.preprocess(markdown: text, preserveImagePositions: true)
+        if !processed.parts.isEmpty {
+            self.blocks = processed.parts.flatMap { part -> [ChatMarkdownRenderedBlock] in
+                switch part {
+                case let .image(image): [.image(image)]
+                case let .text(markdown):
+                    ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: isComplete).map {
+                        Self.renderedBlock(
+                            $0,
+                            isComplete: isComplete,
+                            preparesReveal: false,
+                            defaultDisclosureSummary: defaultDisclosureSummary)
+                    }
+                }
+            }
+            self.images = []
+            self.filePaths = Self.filePaths(in: self.blocks)
+            return
+        }
+        #else
         let processed = ChatMarkdownPreprocessor.preprocess(markdown: text)
+        #endif
         let streaming = streamingSegments?(processed.cleaned)
         let segments = streaming?.blocks ?? ChatMarkdownBlockSegmenter.segments(
             markdown: processed.cleaned,
@@ -730,6 +756,9 @@ struct ChatMarkdownRenderSnapshot {
                 disclosure.summary.filePaths + self.filePaths(in: disclosure.blocks)
             case let .quote(blocks):
                 self.filePaths(in: blocks)
+            #if os(iOS)
+            case .image: []
+            #endif
             case .code, .math, .thematicBreak:
                 []
             }
@@ -753,6 +782,9 @@ struct ChatMarkdownRenderSnapshot {
 }
 
 enum ChatMarkdownRenderedBlock {
+    #if os(iOS)
+    case image(ChatMarkdownPreprocessor.InlineImage)
+    #endif
     case prose(ChatMarkdownProse)
     case heading(level: Int, prose: ChatMarkdownProse)
     case code(ChatCodeBlock)
