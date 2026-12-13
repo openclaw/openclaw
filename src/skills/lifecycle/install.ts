@@ -8,6 +8,8 @@ import {
 } from "../../agents/workspace-access.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveBrewExecutable } from "../../infra/brew.js";
+import { isDefaultClawHubBaseUrl } from "../../infra/clawhub-client.js";
+import { CLAWHUB_SKILLS_SH_TRUST_STATE } from "../../infra/clawhub-skills.js";
 import { isContainerEnvironment } from "../../infra/container-environment.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveDefaultNpmInstallPrefix } from "../../infra/path-env.js";
@@ -17,7 +19,8 @@ import {
   type SkillInstallSpecMetadata,
 } from "../../plugins/install-security-scan.js";
 import { runCommandWithTimeout, type CommandOptions } from "../../process/exec.js";
-import { resolveUserPath } from "../../utils.js";
+import type { InstallPolicySource } from "../../security/install-policy.js";
+import { CONFIG_DIR, resolveUserPath } from "../../utils.js";
 import { prepareSkillBundle } from "../library/bundle.js";
 import { hasBinary, resolveSkillsInstallPreferences } from "../loading/config.js";
 import type { Skill } from "../loading/skill-contract.js";
@@ -27,6 +30,7 @@ import { materializeSkillResources } from "../runtime/resources.js";
 import { resolveSkillFileHost } from "../skill-file-host.js";
 import { resolveSkillKey } from "../skill-key.js";
 import type { SkillInstallSpec, SkillsInstallPreferences } from "../types.js";
+import { resolveClawHubSkillStatusLinkSync } from "./clawhub-status.js";
 import { installDownloadSpec } from "./install-download.js";
 import { formatInstallFailureMessage } from "./install-output.js";
 import type { SkillInstallResult, SkillInstallSkipReason } from "./install-types.js";
@@ -434,6 +438,7 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
   );
   const warnings: string[] = [];
   const skillSource = resolveSkillSource(entry.skill);
+  const skillKey = resolveSkillKey(entry);
   const normalizedSpec: SkillInstallSpecMetadata | undefined = spec
     ? {
         ...(spec.id ? { id: spec.id } : {}),
@@ -459,6 +464,29 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
       "Remote skill dependency installation is unavailable",
     );
   }
+  const managed = skillSource === "openclaw-managed";
+  const extra = skillSource === "openclaw-extra";
+  const bundled = skillSource === "openclaw-bundled";
+  const clawHubLink =
+    managed && (!access || resolveSkillFileHost(entry.skill) === "gateway")
+      ? resolveClawHubSkillStatusLinkSync({
+          workspaceDir: CONFIG_DIR,
+          skillDir: entry.skill.baseDir,
+          skillKey,
+          lockfileScope: "managed",
+        })
+      : undefined;
+  const trusted =
+    bundled ||
+    (clawHubLink?.valid === true &&
+      clawHubLink.trustState !== CLAWHUB_SKILLS_SH_TRUST_STATE &&
+      isDefaultClawHubBaseUrl(clawHubLink.registry));
+  const source: InstallPolicySource = {
+    kind: bundled ? "bundled" : managed ? "managed" : extra ? "local-path" : "workspace",
+    authority: trusted ? "openclaw" : "user",
+    mutable: !trusted,
+    network: false,
+  };
   const scanResult = await withSkillInstallPolicySource(entry.skill, access, (sourceDir) =>
     evaluateSkillInstallPolicy({
       config: params.config,
@@ -472,27 +500,19 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
         skillName: params.skillName,
         installId: params.installId,
       },
-      source:
-        skillSource === "openclaw-bundled"
-          ? { kind: "bundled", authority: "openclaw", mutable: false, network: false }
-          : skillSource === "openclaw-managed" || skillSource === "openclaw-extra"
-            ? { kind: "managed", authority: "openclaw", mutable: false, network: false }
-            : { kind: "workspace", authority: "user", mutable: true, network: false },
+      source,
       requestedSpecifier: `${params.skillName}:${params.installId}`,
       skillName: params.skillName,
       sourceDir,
     }),
   );
-  if (scanResult?.blocked) {
-    return withWarnings(createInstallFailure({ message: scanResult.blocked.reason }), warnings);
-  }
-  // Warn when install is triggered from a non-bundled source.
-  // Workspace/project/personal agent skills can contain attacker-controlled metadata.
-  const trustedInstallSources = new Set(["openclaw-bundled", "openclaw-managed", "openclaw-extra"]);
-  if (!trustedInstallSources.has(skillSource)) {
+  if (!trusted && (managed || extra || !scanResult?.blocked)) {
     warnings.push(
       `WARNING: Skill "${params.skillName}" install triggered from non-bundled source "${skillSource}". Verify the install recipe is trusted.`,
     );
+  }
+  if (scanResult?.blocked) {
+    return withWarnings(createInstallFailure({ message: scanResult.blocked.reason }), warnings);
   }
   if (!spec) {
     return withWarnings(
@@ -501,7 +521,7 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
     );
   }
   const request = {
-    skillKey: resolveSkillKey(entry),
+    skillKey,
     spec,
     preferences: resolveSkillsInstallPreferences(params.config),
     timeoutMs,

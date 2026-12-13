@@ -288,7 +288,7 @@ describeTelegramDispatch("Telegram topic label ownership", () => {
     });
   });
 
-  it("does not persist generated topic state after a session rename during the Telegram call", async () => {
+  it("records the accepted native name but preserves a session rename during the Telegram call", async () => {
     const base = createContext();
     const target = {
       agentId: "default",
@@ -335,10 +335,95 @@ describeTelegramDispatch("Telegram topic label ownership", () => {
     });
     expect((await sdk.getSessionEntryAsync(target))?.label).toBe("Manual title");
     expect(await getTopicLabelMetadata(123, 777, scope)).toMatchObject({
-      name: "New Chat",
-      isNameImplicit: true,
+      name: "Invoice review",
+      isNameImplicit: undefined,
+      labelState: undefined,
     });
   });
+
+  it.each(["reset", "reset and native edit"] as const)(
+    "settles a successful Telegram edit after %s without restoring old ownership",
+    async (change) => {
+      const base = createContext();
+      const target = {
+        agentId: "default",
+        storePath: base.turn.storePath,
+        sessionKey: base.ctxPayload.SessionKey!,
+      };
+      const sdk = await vi.importActual<typeof import("openclaw/plugin-sdk/session-store-runtime")>(
+        "openclaw/plugin-sdk/session-store-runtime",
+      );
+      const authority = { kind: "host" as const, assertCurrent() {} };
+      await sdk.prepareSessionEntryPatch({
+        ...target,
+        fallbackEntry: { sessionId: "same-session", lifecycleRevision: "before", updatedAt: 1 },
+        prepare: () => ({ topicName: "QA Garden", displayName: "QA Garden" }),
+        authority,
+        requireWriteSuccess: true,
+      });
+      mockDefaultSessionEntry({
+        sessionId: "same-session",
+        lifecycleRevision: "before",
+        topicName: "QA Garden",
+        displayName: "QA Garden",
+        systemSent: true,
+      });
+      const scope = resolveTelegramDirectTopicNameCacheScope(base.turn.storePath, "default");
+      await updateTopicName(
+        123,
+        777,
+        {
+          name: "QA Garden",
+          labelState: { sessionId: "older-session", remainingMessages: 0 },
+        },
+        scope,
+      );
+      dispatchReplyWithBufferedBlockDispatcher.mockImplementation(async ({ dispatcherOptions }) => {
+        await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
+        return { queuedFinal: true };
+      });
+      generateTopicLabel.mockResolvedValueOnce("QA Astronomy");
+      const bot = createBot();
+      const edit = vi.spyOn(bot.api, "editForumTopic").mockImplementationOnce(async () => {
+        await sdk.prepareSessionEntryPatch({
+          ...target,
+          prepare: () => ({ lifecycleRevision: "after" }),
+          authority,
+          requireWriteSuccess: true,
+        });
+        if (change === "reset and native edit") {
+          await updateTopicName(123, 777, { name: "Manual name", isNameExplicit: true }, scope);
+        }
+        return true;
+      });
+      await dispatchAndDrainNaming(
+        {
+          context: createContext({
+            accountId: "default",
+            ctxPayload: {
+              ...base.ctxPayload,
+              RawBody: "Explore astronomy",
+              ThreadLabel: "QA Garden",
+              MessageSid: "1",
+            },
+          }),
+          bot,
+          streamMode: "off",
+        },
+        { requireEnqueued: true },
+      );
+      expect(edit).toHaveBeenCalledWith(123, 777, { name: "QA Astronomy" });
+      const settled = await sdk.getSessionEntryAsync(target);
+      expect(settled?.sessionId).toBe("same-session");
+      expect(settled?.lifecycleRevision).toBe("after");
+      expect(settled?.topicName).toBe("QA Astronomy");
+      expect(settled?.label).toBeUndefined();
+      const observed = await getTopicLabelMetadata(123, 777, scope);
+      expect(observed?.name).toBe(change === "reset" ? "QA Astronomy" : "Manual name");
+      expect(observed?.isNameExplicit).toBe(change === "reset" ? undefined : true);
+      expect(observed?.labelState).toBeUndefined();
+    },
+  );
 
   it("preserves a placeholder-looking manual label set during inference", async () => {
     const base = createContext();

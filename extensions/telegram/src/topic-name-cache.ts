@@ -161,8 +161,9 @@ export async function updateTopicNameIfRevision(
   patch: Partial<Omit<TopicEntry, "updatedAt">>,
   scope: string | undefined,
   expectedRevision: number | null,
+  options?: { clearLabelState?: boolean },
 ): Promise<boolean> {
-  return await writeTopicName(chatId, threadId, patch, scope, expectedRevision);
+  return await writeTopicName(chatId, threadId, patch, scope, expectedRevision, options);
 }
 
 async function writeTopicName(
@@ -171,6 +172,7 @@ async function writeTopicName(
   patch: Partial<Omit<TopicEntry, "updatedAt">>,
   scope?: string,
   expectedRevision?: number | null,
+  options?: { clearLabelState?: boolean },
 ): Promise<boolean> {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
@@ -187,7 +189,7 @@ async function writeTopicName(
   const closed = patch.closed ?? existing?.closed;
   const creatorUserId = patch.creatorUserId ?? existing?.creatorUserId;
   const labelState =
-    patch.name !== undefined && patch.isNameExplicit
+    options?.clearLabelState || (patch.name !== undefined && patch.isNameExplicit)
       ? undefined
       : (patch.labelState ?? existing?.labelState);
   // A name update supersedes creation provenance, including a human edit.

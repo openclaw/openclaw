@@ -452,13 +452,16 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
         topicThreadId,
         topicNameScope,
       );
+      if (afterEdit?.nameRevision !== before?.nameRevision) {
+        logVerbose("auto-topic-label: topic changed during title persistence");
+        return;
+      }
       const afterSession = await getSessionEntryByIdAsync({
         agentId: dispatchContext.route.agentId,
         storePath: snapshot.storePath,
         sessionId,
       });
       if (
-        afterEdit?.nameRevision !== before?.nameRevision ||
         afterSession?.sessionKey !== sessionKey ||
         afterSession.entry.sessionId !== sessionId ||
         afterSession.entry.lifecycleRevision !== lifecycleRevision ||
@@ -468,7 +471,19 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
           ? afterSession.entry.label !== label
           : previousSessionLabel !== afterSession.entry.label)
       ) {
-        logVerbose("auto-topic-label: session or topic changed during title persistence");
+        // The native edit succeeded. Settle its name only if no newer Telegram
+        // edit won; the previous session lifecycle no longer owns refinement.
+        if (label !== currentName) {
+          await updateTopicNameIfRevision(
+            dispatchContext.chatId,
+            topicThreadId,
+            { name: label },
+            topicNameScope,
+            expectedRevision,
+            { clearLabelState: true },
+          );
+        }
+        logVerbose("auto-topic-label: session changed during title persistence");
         return;
       }
       await updateTopicNameIfRevision(

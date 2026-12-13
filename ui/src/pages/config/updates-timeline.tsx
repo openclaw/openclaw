@@ -77,11 +77,14 @@ export function createUpdateHistory(props: {
   latestRun: UpdateRunRecord | null;
   full: boolean;
 }) {
+  const historyClient = createMemo(() => props.client);
+  const runId = createMemo(() => props.latestRun?.runId);
+  const status = createMemo(() => props.latestRun?.status);
   const listed = createMemo(() => {
-    const client = props.client;
+    const client = historyClient();
     // Refetch when the latest run starts or settles, not on every progress write.
-    void props.latestRun?.runId;
-    void props.latestRun?.status;
+    runId();
+    status();
     // Without a client there is nothing to read; stay synchronous so no transition waits on it.
     return client
       ? client

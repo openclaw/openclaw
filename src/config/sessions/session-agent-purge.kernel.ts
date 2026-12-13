@@ -50,7 +50,6 @@ export function prepareSessionAgentPurgeInDatabase(
       collectSessionStateIdsForEntry(expectedEntry),
     ),
   });
-  // Agent retirement selects entry references only. Historical windows remain under retention ownership.
   const deletePlans = entryRemovals.flatMap(({ expectedEntry: entry }) =>
     planSessionStateAfterEntryRemoval({
       archiveDirectory: input.archiveDirectory,
