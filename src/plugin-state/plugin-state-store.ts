@@ -153,19 +153,16 @@ function createKeyedStoreForPluginId<T>(
     ));
   const asyncStore: Required<PluginStateKeyedStore<T>> = {
     ...createAsyncKeyedStore<T>(prepared, undefined, undefined, moduleSource, assertActive),
-    withCurrent: ({ assertCurrent, sessionEntryCurrent }) => {
-      if (typeof assertCurrent !== "function") {
+    withCurrent: (authority) => {
+      if (typeof authority.assertCurrent !== "function") {
         throw invalidInput("Plugin state action authority requires assertCurrent.");
       }
-      const assertBoundCurrent = () => {
-        assertActive?.();
-        assertCurrent();
-      };
-      assertBoundCurrent();
+      assertActive?.();
+      authority.assertCurrent();
       return createAsyncKeyedStore<T>(
         prepared,
-        assertCurrent,
-        sessionEntryCurrent,
+        () => authority.assertCurrent(),
+        authority.sessionEntryCurrent,
         moduleSource,
         assertActive,
       );
@@ -451,7 +448,7 @@ export function createPluginStateKeyedStoreV2<T>(
   authority.assertCurrent();
   return createAsyncKeyedStore<T>(
     prepareKeyedStoreOptions(pluginId, options),
-    authority.assertCurrent,
+    () => authority.assertCurrent(),
     authority.sessionEntryCurrent,
     moduleSource,
   );
@@ -483,7 +480,7 @@ export function createPluginStateRuntimeStores(
       authority?.assertCurrent();
       return createAsyncKeyedStore<T>(
         prepareKeyedStoreOptions(pluginId, options),
-        authority?.assertCurrent,
+        authority ? () => authority.assertCurrent() : undefined,
         authority?.sessionEntryCurrent,
         captureModuleSource?.(),
         assertRuntimeCurrent,
@@ -624,7 +621,7 @@ export function createCorePluginStateKeyedStoreV2<T>(
   authority.assertCurrent();
   return createAsyncKeyedStore<T>(
     prepareKeyedStoreOptions(options.ownerId, options),
-    authority.assertCurrent,
+    () => authority.assertCurrent(),
     authority.sessionEntryCurrent,
   );
 }
