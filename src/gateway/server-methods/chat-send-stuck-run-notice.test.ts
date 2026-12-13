@@ -23,12 +23,14 @@ vi.mock("../../auto-reply/reply/agent-runner-execution.js", async (importOrigina
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
 type DispatchParams = Parameters<typeof dispatchInboundMessage>[0];
 
-function steeringConfig({ context }: Fixture) {
+type QueueMode = "steer" | "followup";
+
+function queueConfig({ context }: Fixture, mode: QueueMode) {
   const config = withFullRuntimeReplyConfig(context.getRuntimeConfig());
   config.messages = {
     ...config.messages,
     queue: {
-      mode: "steer",
+      mode,
       allowCollaborativeSteering: false,
       debounceMsByChannel: { webchat: 0 },
     },
@@ -46,16 +48,18 @@ function chatText(fixture: Fixture) {
     .join(" ");
 }
 
-async function sendBehindActiveRun(sessionKey: string, stuck: boolean, signal: AbortSignal) {
+async function sendBehindActiveRun(
+  sessionKey: string,
+  { stuck, mode = "steer" }: { stuck: boolean; mode?: QueueMode },
+  signal: AbortSignal,
+) {
   const fixture = await createFixture({ sessionKey, preserveContent: true });
   const operation = expectDefined(fixture.activeRun, "earlier reply operation");
   operation.setPhase("running");
   if (stuck) {
-    // The reply watchdog stopped this operation and no forced cleanup is left to retire it.
-    // session-controller.watchdog.test.ts drives that state through the real watchdog.
     vi.spyOn(operation.watchdog, "isCleanupExhausted").mockReturnValue(true);
   }
-  const config = steeringConfig(fixture);
+  const config = queueConfig(fixture, mode);
   fixture.params.idempotencyKey = `${sessionKey}-input`;
   fixture.params.message = "Are you still there?";
   const dispatchActual = await loadRealChatDispatch();
@@ -82,34 +86,33 @@ async function sendBehindActiveRun(sessionKey: string, stuck: boolean, signal: A
   return { fixture, cleanup };
 }
 
-it("tells the sender when their message is queued behind a run whose cleanup is exhausted", async ({
-  signal,
-}) => {
-  const { fixture, cleanup } = await sendBehindActiveRun(
-    "agent:main:dashboard:stuck-run-notice",
-    true,
-    signal,
-  );
-  try {
-    // Queue notices publish after dispatch settles.
-    await vi.waitFor(
-      () =>
-        expect(chatText(fixture)).toContain(
-          JSON.stringify(REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT).slice(1, -1),
-        ),
-      { timeout: 5_000 },
+it.for(["steer", "followup"] as const)(
+  "tells the sender when their message is queued behind a run whose cleanup is exhausted (%s mode)",
+  async (mode, { signal }) => {
+    const { fixture, cleanup } = await sendBehindActiveRun(
+      `agent:main:dashboard:stuck-run-notice-${mode}`,
+      { stuck: true, mode },
+      signal,
     );
-    // The message stays queued and does not run while the earlier run is held.
-    expect(runtime.execute).not.toHaveBeenCalled();
-  } finally {
-    cleanup();
-  }
-});
+    try {
+      await vi.waitFor(
+        () =>
+          expect(chatText(fixture)).toContain(
+            JSON.stringify(REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT).slice(1, -1),
+          ),
+        { timeout: 5_000 },
+      );
+      expect(runtime.execute).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+    }
+  },
+);
 
 it("queues quietly behind a healthy run", async ({ signal }) => {
   const { fixture, cleanup } = await sendBehindActiveRun(
     "agent:main:dashboard:healthy-run-no-notice",
-    false,
+    { stuck: false },
     signal,
   );
   try {

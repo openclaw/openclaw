@@ -222,7 +222,6 @@ export function broadcastChatQueueNotice(
   broadcastChatFrame(
     { ...frame, state: "delta" },
     undefined,
-    // Queue presentation shows "queued" but cannot say that the turn ahead is stuck.
     everyClient ? undefined : GATEWAY_CLIENT_CAPS.CHAT_QUEUE_STATUS,
   );
 }

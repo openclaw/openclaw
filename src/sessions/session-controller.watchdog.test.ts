@@ -561,7 +561,6 @@ describe("operation-owned watchdog through controller admission", () => {
     const watchdog = watchdogFixture({
       readPhase: () => phase,
       requestStop: () => {
-        // The stopped owner records its result and waits for its producer to release it.
         phase = "terminal";
         watchdog.beginTerminal();
         return "blocked";
@@ -582,7 +581,6 @@ describe("operation-owned watchdog through controller admission", () => {
     watchdog.close();
     expect(watchdog.isCleanupExhausted()).toBe(false);
 
-    // Without a cleanup deadline, a blocked stop has no later cleanup.
     const unfinished = watchdogFixture({});
     unfinished.attachAttempt({ assertCurrent() {} });
     await tickAt(unfinished, abortMs * 2);

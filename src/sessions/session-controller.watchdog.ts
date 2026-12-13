@@ -253,14 +253,21 @@ export function createSessionControllerWatchdog(params: {
         return pending;
       });
   };
+  /** A blocked stop of a finishing or terminal owner still gets cleanup expiry at its deadline. */
+  const stopCleanupExpiryDue = () => {
+    const phase = params.readPhase();
+    return (
+      recoveryAction === "stop" &&
+      cleanupAt !== undefined &&
+      (phase === "finishing" || phase === "terminal")
+    );
+  };
   const tick = async (at = now()): Promise<SessionWatchdogDecision> => {
     assessment.check(at);
     const cleanupDeadlineAtMs = snapshot(at).cleanupDeadlineAtMs;
-    const phase = params.readPhase();
     if (
       recovery?.status === "blocked" &&
-      recoveryAction === "stop" &&
-      (phase === "finishing" || phase === "terminal") &&
+      stopCleanupExpiryDue() &&
       cleanupDeadlineAtMs !== undefined &&
       at >= cleanupDeadlineAtMs
     ) {
@@ -462,16 +469,7 @@ export function createSessionControllerWatchdog(params: {
     snapshot,
     decide,
     isCleanupExhausted(at = now()) {
-      if (decide(at).action !== "blocked") {
-        return false;
-      }
-      // A blocked stop of a finishing or terminal owner still gets cleanup expiry at its deadline.
-      const phase = params.readPhase();
-      return !(
-        recoveryAction === "stop" &&
-        cleanupAt !== undefined &&
-        (phase === "finishing" || phase === "terminal")
-      );
+      return decide(at).action === "blocked" && !stopCleanupExpiryDue();
     },
     tick,
     progress,
