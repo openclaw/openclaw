@@ -9,6 +9,7 @@ import {
   selectionRow,
   ready,
   publishTranscriptFields,
+  type FactsChange,
   type Row,
   type SelectionChange,
 } from "./session-row-projection-record.js";
@@ -16,8 +17,6 @@ import {
   resolveSessionChildController,
   sessionEntryChildOwnersChanged,
 } from "./session-utils-core.js";
-
-type FactsChange = { kind: "reset" } | { kind: "row"; key: string };
 
 function sessionAccessChanged(before: Row["entry"], after: Row["entry"]): boolean {
   return before !== after && !sessionSharingEntriesEqual(before, after, "session-access");

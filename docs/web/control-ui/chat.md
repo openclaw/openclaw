@@ -84,6 +84,9 @@ presentation does not resume the run or recover an answer that was never saved.
 Archived sessions keep earlier messages and recorded failures readable in the
 transcript. Past run failures do not show a recovery banner above the archived
 composer; unarchive the session to continue the conversation.
+Archive waits for the session's remaining work, including the final save. If
+cleanup times out, the session stays unarchived. Try **Archive** again after
+cleanup finishes.
 Before you archive or delete a session with enabled linked automations, the
 confirmation shows their names and any available schedules in read-only cards.
 
@@ -95,6 +98,11 @@ or conversation. Consecutive eligible actions share a factual summary such as
 **Read files, ran commands**. Expand the group to inspect individual inputs,
 outputs, and outcomes. Narration and events with their own placement separate
 activity groups.
+
+Claude CLI activity can appear while a turn is running. If the turn finishes
+silently without delivering a reply, Control UI hides its activity. The saved
+transcript still contains the tool calls and results. Activity for delivered
+replies and errors stays visible.
 
 Recorded actions inside Code Mode follow the same presentation rules. Their
 execution title and source remain available in the call details. An execution
