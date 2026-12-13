@@ -55,6 +55,81 @@ async function expectMobileFit(page: Page, alert: Locator) {
 }
 
 suite.define(() => {
+  it.each([true, false])(
+    "offers card navigation only with Models read access: %s",
+    async (canRead) => {
+      await suite.withPage(diagnosticContext, async ({ page }) => {
+        const runId = "stored-key-rejection";
+        const provider = "openai";
+        const summary = "The model provider rejected your API key.";
+        const gateway = await installMockGateway(page, {
+          sessionKey,
+          operatorScopes: [canRead ? "operator.read" : "operator.sessions.read"],
+          featureMethods: [...defaultControlUiFeatureMethods, "models.authStatus"],
+          sessions: [
+            { key: sessionKey, status: "failed", lastRunId: runId, lastRunError: summary },
+          ],
+          models: [catalogModel(provider, "current", "Current model")],
+          methodResponses: {
+            "models.authStatus": {
+              ts: 1,
+              providers: [configAuth(provider), configAuth("anthropic")],
+            },
+          },
+          historyMessages: [
+            {
+              role: "custom",
+              customType: "run-failed-before-reply",
+              content: summary,
+              timestamp: 1,
+              __openclaw: { id: "key-rejection", seq: 1, runId },
+              openclawRunError: { runId, summary, cause: { provider, code: "api_key_rejected" } },
+            },
+          ],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const card = page.locator("[data-run-failure]");
+        await card.waitFor();
+        const openModels = card.getByRole("link", { name: "Open Models", exact: true });
+        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+          await page.screenshot({
+            path: path.join(
+              suite.artifactDir,
+              canRead ? "models-read-card.png" : "models-unavailable-card.png",
+            ),
+            animations: "disabled",
+          });
+        }
+        if (canRead) {
+          await openModels.click({ timeout: 3_000 });
+          await page.waitForURL((url) => url.pathname.endsWith("/settings/model-providers"));
+          expect(new URL(page.url()).search).toBe("?provider=openai");
+          const rows = page.locator(".provider-row[data-provider-id]");
+          await rows.locator("#provider-detail-openai").waitFor({ state: "attached" });
+          await expect.poll(() => rows.count()).toBe(1);
+          expect(await page.locator("openclaw-modal-dialog[open]").count()).toBe(0);
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            await page.screenshot({
+              path: path.join(suite.artifactDir, "models-read-destination.png"),
+              animations: "disabled",
+            });
+          }
+        } else {
+          expect(await openModels.count()).toBe(0);
+        }
+        for (const method of [
+          "models.authLogin",
+          "models.authSetApiKey",
+          "models.authLogout",
+          "config.patch",
+          "chat.send",
+        ]) {
+          expect(await gateway.getRequests(method)).toHaveLength(0);
+        }
+      });
+    },
+  );
+
   it("keeps literal provider diagnostics out of the failed-reply DOM while preserving channel Markdown", async () => {
     const diagnostic = String.raw`Service tier fast is not allowed for example/chat-2.1; allowed tiers: default, priority. Path: C:\models\chat_1.`;
     const content = renderFormatErrorCopy(

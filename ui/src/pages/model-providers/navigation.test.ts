@@ -5,8 +5,14 @@ import { loginOption } from "../../test-helpers/model-providers.ts";
 import { createHarness } from "./model-providers-page.test-support.tsx";
 import { readModelProviderSettingsLink } from "./settings-link.ts";
 
-it("navigates from cold chat to the existing credential row without starting sign-in", () => {
-  const { context, request, settingsAgentSelection } = createHarness("main");
+it("navigates from cold read-only chat to the existing credential row without starting sign-in", () => {
+  const { context, request, settingsAgentSelection, snapshot, gatewaySource } =
+    createHarness("main");
+  const hello = snapshot.hello;
+  expect.assert(hello);
+  const readOnlyHello = { ...hello, auth: { ...hello.auth, scopes: ["operator.read"] } };
+  gatewaySource.publish({ ...snapshot, hello: readOnlyHello });
+  expect(context.runtimeConfig.canPatch).toBe(false);
   expect(context.runtimeConfig.state.configSnapshot).toBeNull();
   const authStatus: ModelAuthStatusResult = {
     ts: 1,
@@ -34,7 +40,17 @@ it("navigates from cold chat to the existing credential row without starting sig
     hash: "#providers.acme",
   });
   expect(request).not.toHaveBeenCalled();
-  Object.defineProperty(context.runtimeConfig, "canPatch", { value: false });
+  gatewaySource.publish({
+    ...snapshot,
+    hello: { ...hello, auth: { ...hello.auth, scopes: ["operator.sessions.read"] } },
+  });
+  expect(resolveLink()).toBeUndefined();
+  gatewaySource.publish({
+    ...snapshot,
+    hello: { ...readOnlyHello, features: { ...hello.features, methods: [] } },
+  });
+  expect(resolveLink()).toBeUndefined();
+  gatewaySource.publish({ ...snapshot, phase: "stopped", client: null });
   expect(resolveLink()).toBeUndefined();
 });
 

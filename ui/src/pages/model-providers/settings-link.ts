@@ -2,21 +2,19 @@ import type { ControlUiSettingId } from "../../../../src/shared/control-ui-setti
 import type { ModelAuthStatusResult } from "../../api/types.ts";
 import { pathForRoute } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 
 export type ModelProviderSettingsLink = { href: string; open: () => void };
 
 /** Open Models, focusing a verified provider row without starting sign-in. */
 export function readModelProviderSettingsLink(
-  context: Pick<
-    ApplicationContext,
-    "basePath" | "navigate" | "settingsAgentSelection" | "gateway" | "runtimeConfig"
-  >,
+  context: Pick<ApplicationContext, "basePath" | "navigate" | "settingsAgentSelection" | "gateway">,
   agentId: string,
   provider: string,
   authStatus: ModelAuthStatusResult | null | undefined,
 ): ModelProviderSettingsLink | undefined {
-  if (context.gateway.snapshot.phase !== "connected" || !context.runtimeConfig.canPatch) {
+  if (!canCallGatewayMethod(context.gateway.snapshot, "models.authStatus", "operator.read")) {
     return undefined;
   }
   const cardId = canonicalModelAuthProviderId(provider);
