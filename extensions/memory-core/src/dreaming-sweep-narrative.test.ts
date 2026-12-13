@@ -717,12 +717,13 @@ describe("dreaming sweep diary publication", () => {
     "denied",
     "unreadable",
     "fallback EIO",
+    ...(process.platform === "win32" ? [] : ["fallback loop"]),
     "quarantined fallback",
     "missing provenance",
     "raw transcript",
   ];
   it.each(rankCases)("keeps rank and budget (%s)", async (scenario) => {
-    const inaccessible = scenario === "denied" || scenario === "fallback EIO";
+    const inaccessible = scenario === "denied" || scenario.startsWith("fallback ");
     const mixed = scenario === "mixed" || inaccessible || scenario === "quarantined fallback";
     const transcript = scenario === "raw transcript";
     const deepOnly = scenario === "unreadable" || scenario === "missing provenance" || transcript;
@@ -752,7 +753,11 @@ describe("dreaming sweep diary publication", () => {
       const sourcePath = index === 0 ? blockedPath : `memory/2026-03-0${index + 1}.md`;
       const file = path.join(sweep.workspaceDir, sourcePath);
       await fs.mkdir(path.dirname(file), { recursive: true });
-      await fs.writeFile(file, `${snippet}\n`);
+      if (index === 0 && scenario === "fallback loop") {
+        await fs.symlink(path.basename(file), file);
+      } else {
+        await fs.writeFile(file, `${snippet}\n`);
+      }
       for (let recall = 0; recall < 3 - index; recall += 1) {
         await recordShortTermRecalls({
           workspaceDir: sweep.workspaceDir,

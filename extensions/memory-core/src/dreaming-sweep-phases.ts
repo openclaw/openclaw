@@ -106,7 +106,7 @@ export function createDreamingSourceFiles(
           code !== "EPERM" &&
           code !== "EISDIR" &&
           code !== "ENOTDIR" &&
-          !(invalidUtf8 && code === "EIO")
+          !(invalidUtf8 && (code === "EIO" || code === "ELOOP"))
         ) {
           throw error;
         }
