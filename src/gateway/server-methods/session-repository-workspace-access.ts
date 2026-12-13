@@ -214,7 +214,10 @@ export async function resolveDeviceFolderWorkspaceAccess(
     // Older device readers drop the leading @ and open the unprefixed sibling. The opened
     // file's canonical path is the evidence; its echoed name is not.
     const assertOpened = (file: { missing?: boolean; workspacePath?: string } | undefined) => {
-      const opened = file?.workspacePath?.replaceAll("\\", "/");
+      const opened =
+        devicePaths === path.win32
+          ? file?.workspacePath?.replaceAll("\\", "/")
+          : file?.workspacePath;
       // Equivalent spellings of the home-relative request compare by normalized components.
       const requested = selected?.relative ? literalPath : path.posix.normalize(literalPath);
       const matches = selected?.relative

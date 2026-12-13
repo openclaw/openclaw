@@ -146,9 +146,14 @@ async function handleSessionFilesRead(
       // Asset lookups join the document's directory; device folders need its root-relative form.
       const documentPath = (value: string) => {
         const folder = source.entry?.deviceFolder;
-        return folder && deviceFolderAbsolutePath(value, folder)
-          ? (deviceFolderRelativePath(value, folder) ?? value)
-          : value;
+        if (!folder) {
+          return value;
+        }
+        if (deviceFolderAbsolutePath(value, folder)) {
+          return deviceFolderRelativePath(value, folder) ?? value;
+        }
+        // The shared asset join is POSIX; only a Windows device treats backslashes as separators.
+        return folder.path.startsWith("/") ? value : value.replaceAll("\\", "/");
       };
       let retainedRepository: SessionWorkspaceAccess;
       try {

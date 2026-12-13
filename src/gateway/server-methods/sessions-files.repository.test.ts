@@ -111,6 +111,7 @@ let sessionId: string;
 let lifecycleRevision: string;
 let archivedAt: number | undefined;
 let deviceConnected: boolean;
+let placementDir: string | undefined;
 let run: ReturnType<
   typeof vi.fn<(command: WorkerWorkspaceCommand) => ReturnType<NodeWorkerWorkspaceRuntime["exec"]>>
 >;
@@ -183,7 +184,7 @@ function requestContext() {
               generation,
               environmentId: identity.environmentId,
               activeOwnerEpoch: 1,
-              remoteWorkspaceDir: workspace,
+              remoteWorkspaceDir: placementDir ?? workspace,
             },
           ],
         ]),
@@ -210,6 +211,7 @@ beforeEach(async () => {
   lifecycleRevision = "original";
   archivedAt = undefined;
   deviceConnected = true;
+  placementDir = undefined;
   onTunnel = undefined;
   onResult = undefined;
   runtime = new NodeWorkerWorkspaceRuntime({
@@ -972,6 +974,9 @@ it("opens equivalent home spellings and absolute-document assets in a device fol
   expect(
     (await files.ok("get", `~/${path.basename(workspace)}/@team/./report.txt`)).file.content,
   ).toBe("team\n");
+  // A POSIX backslash is part of the literal name, not a separator.
+  writeFile("@team\\report.txt", "backslash name\n");
+  expect((await files.ok("get", "@team\\report.txt")).file.content).toBe("backslash name\n");
   // Preview assets resolve beside an absolute in-folder document.
   fs.mkdirSync(workspaceFile("docs"));
   writeFile("docs/index.html", '<link rel="stylesheet" href="style.css">');
@@ -981,4 +986,29 @@ it("opens equivalent home spellings and absolute-document assets in a device fol
     refs: ["style.css"],
   });
   expect(assets).toEqual([expect.objectContaining({ ref: "style.css", mimeType: "text/css" })]);
+});
+
+it("joins preview assets beside a Windows device document path", async () => {
+  sessionKey = "agent:main:dashboard:device-folder-windows-assets";
+  placementDir = "C:\\work\\project";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: placementDir },
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  fs.mkdirSync(workspaceFile("docs"));
+  writeFile("docs/index.html", '<link rel="stylesheet" href="style.css">');
+  writeFile("docs/style.css", "body { color: teal; }\n");
+  writeFile("style.css", "body { color: red; }\n");
+  const { assets } = await files.ok("assets", { path: "docs\\index.html", refs: ["style.css"] });
+  expect(assets).toEqual([
+    expect.objectContaining({
+      ref: "style.css",
+      content: Buffer.from("body { color: teal; }\n").toString("base64"),
+    }),
+  ]);
 });
