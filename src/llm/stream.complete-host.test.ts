@@ -89,7 +89,12 @@ function createCompletionRuntime(wrap = false) {
   });
   const limit = (organization: string, retryAfterMs: number) =>
     responseStream(rateLimit(organization, retryAfterMs), false);
-  const embedded = async (apiKey: string, transport = streamSimple, signal?: AbortSignal) => {
+  const embedded = async (
+    apiKey: string,
+    transport = streamSimple,
+    signal?: AbortSignal,
+    assertCurrent?: () => void,
+  ) => {
     const { resolveEmbeddedAgentStream } =
       await import("../agents/embedded-agent-runner/stream-resolution.js");
     return resolveEmbeddedAgentStream({
@@ -100,6 +105,7 @@ function createCompletionRuntime(wrap = false) {
       sessionId: "seed",
       resolvedApiKey: apiKey,
       signal,
+      assertCurrent,
     }).streamFn;
   };
   return { model: boundModel, runtime, message, providerStream, run, limit, rateLimit, embedded };
@@ -595,11 +601,19 @@ it("cancels admission and rechecks authority without sending queued requests", a
     }
   });
   const retiredProof = expect(retired).rejects.toThrow("retired");
+  const retiredStream = await embedded(options.apiKey, providerStream, undefined, () => {
+    if (!current) {
+      throw new Error("retired stream");
+    }
+  });
+  const retiredStreamProof = expect(
+    Promise.resolve(retiredStream(model, emptyContext)),
+  ).rejects.toThrow("retired stream");
   await vi.advanceTimersByTimeAsync(1);
   controller.abort(new Error("stopped"));
   current = false;
   await vi.advanceTimersByTimeAsync(1250);
-  await Promise.all([abortProof, embeddedAbortProof, retiredProof]);
+  await Promise.all([abortProof, embeddedAbortProof, retiredProof, retiredStreamProof]);
   expect(providerStream).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(60_000);
 });
