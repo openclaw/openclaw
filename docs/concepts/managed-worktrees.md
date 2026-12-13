@@ -876,13 +876,14 @@ notice instead of a restore button and tells you to ask an administrator to
 recover the original workspace or start a new conversation. Invalid saved
 snapshots report an error and never silently fall back to a fresh checkout.
 
-A scheduled automation that targets such a conversation (`--session session:<key>`)
-does not start. Its run history records "Bound automation worktree is missing,
-retired, or mismatched." This also applies when the checkout folder was deleted
-while the registry still lists it. Restore the workspace, then run the automation
-again. An automation created from that same conversation pauses instead; after
-restoring, re-enable it as described in
-[automation troubleshooting](/automation/cron-jobs/troubleshooting).
+If an enabled automation targets the conversation (`--session session:<key>`) and
+tries to run while the checkout is missing, run history records "Bound automation
+worktree is missing, retired, or mismatched." This also applies if someone deleted
+the folder outside OpenClaw. Restore the workspace, then retry the run.
+
+Archiving the conversation can disable bound automations before they run. Jobs
+created from the conversation can also pause. Restoring the conversation does not
+re-enable them. After restoring the workspace, [re-enable paused jobs](/automation/cron-jobs/troubleshooting).
 
 The button uses the `worktrees.restore` operation. Administrators and the person
 who started the conversation see it; everyone else is asked to have an
