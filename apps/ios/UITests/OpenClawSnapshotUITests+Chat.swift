@@ -774,6 +774,35 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "stop-guard-deliberate-stop-cancelled-response")
     }
 
+    func testNotSentMenuReturnsTheMessageToTheComposer() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
+            "--openclaw-hold-initial-chat-run", "--openclaw-queue-menu-fixture", "--openclaw-empty-chat-fixture",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let input = self.chatMessageInput(in: app)
+        input.tap()
+        input.typeText("Plan a weekend in Lisbon.")
+        let send = app.buttons["chat-send-message"].firstMatch
+        self.waitForEnabled(send)
+        send.tap()
+        XCTAssertTrue(app.buttons["chat-stop-response"].waitForExistence(timeout: 8))
+        let followUp = "Include a walk along the river."
+        input.tap()
+        input.typeText(followUp)
+        self.waitForEnabled(send)
+        send.press(forDuration: 0.8)
+        app.buttons["Queue next"].firstMatch.tap()
+
+        let status = app.descendants(matching: .any)["Not sent"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        status.tap()
+        XCTAssertTrue(app.buttons["Try Again"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Discard"].firstMatch.exists)
+        app.buttons["Edit"].firstMatch.tap()
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, followUp)
+    }
+
     func testSendLongPressKeepsKeyboardUpDuringActiveResponse() throws {
         self.launchApp(
             for: ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "chat-send-menu"),
