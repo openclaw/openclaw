@@ -416,22 +416,35 @@ describe("dreaming sweep diary publication", () => {
     expect(await sweep.readReport("rem")).toContain(`memory/${DAY}.md`);
   });
 
-  it.each([true, false])("only cites a matching legacy fallback (%s)", async (matches) => {
-    const sweep = await createSweep();
-    const source = "2026-03-01.md";
-    const snippet = "Do not deploy on Friday.";
-    await fs.writeFile(path.join(sweep.workspaceDir, source), Buffer.of(0x93));
-    await fs.writeFile(
-      path.join(sweep.workspaceDir, "memory", source),
-      matches ? snippet : "deploy on Friday.",
-    );
-    await recall(sweep.workspaceDir, source, snippet);
-    expectHandled(await sweep.run(), "degraded");
-    for (const phase of ["light", "rem"]) {
-      const report = await sweep.readReport(phase);
-      expect(report.includes(`memory/${source}:1-1`)).toBe(matches);
-    }
-  });
+  it.each(["matching", "unrelated", "invalid range"])(
+    "checks a %s legacy fallback",
+    async (kind) => {
+      const sweep = await createSweep();
+      const source = "2026-03-01.md";
+      const snippet = "Do not deploy on Friday.";
+      await fs.writeFile(path.join(sweep.workspaceDir, source), Buffer.of(0x93));
+      await fs.writeFile(
+        path.join(sweep.workspaceDir, "memory", source),
+        kind === "unrelated" ? "deploy on Friday." : snippet,
+      );
+      await recall(sweep.workspaceDir, source, snippet);
+      if (kind === "invalid range") {
+        const store = await shortTermTestState.readRecallStore(
+          sweep.workspaceDir,
+          new Date(NOW_MS).toISOString(),
+        );
+        for (const entry of Object.values(store.entries)) {
+          entry.startLine = 0;
+        }
+        await shortTermTestState.writeRawRecallStore(sweep.workspaceDir, store);
+      }
+      expectHandled(await sweep.run(), "degraded");
+      for (const phase of ["light", "rem"]) {
+        const report = await sweep.readReport(phase);
+        expect(report.includes(`memory/${source}:`)).toBe(kind === "matching");
+      }
+    },
+  );
 
   it("skips malformed notes before limits and retries corrected copies", async () => {
     const sweep = await createSweep({ promote: true, inline: true, limit: 1 });

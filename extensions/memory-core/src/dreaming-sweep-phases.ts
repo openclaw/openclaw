@@ -131,19 +131,21 @@ export function createDreamingSourceFiles({
           break;
         }
         if (index > 0) {
-          const range = lines.slice(entry.startLine - 1, entry.endLine).join(" ");
+          const { startLine, endLine } = entry;
+          if (startLine < 1 || endLine < startLine || endLine > lines.length) {
+            continue;
+          }
+          const range = lines.slice(startLine - 1, endLine).join(" ");
           if (
-            entry.endLine > lines.length ||
             truncateShortTermSnippet(normalizeSnippet(range)) !== normalizeSnippet(entry.snippet)
           ) {
             continue;
           }
         }
-        selected.push(
-          index === 0
-            ? entry
-            : { ...entry, path: path.relative(workspaceDir, file).replaceAll(path.sep, "/") },
-        );
+        selected.push({
+          ...entry,
+          path: path.relative(workspaceDir, file).replaceAll(path.sep, "/"),
+        });
         break;
       }
     }
