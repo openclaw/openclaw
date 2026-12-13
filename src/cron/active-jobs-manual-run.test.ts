@@ -1,5 +1,3 @@
-// Exercise the manual producer's native mark/clear pair.
-
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { isCronJobActive, resetCronActiveJobs } from "./active-jobs.js";
 import { cronTestDeps, cronTestJob } from "./service.fixture-builders.test-support.js";

@@ -1,4 +1,3 @@
-// Cron service state tests cover in-memory scheduler state transitions.
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";

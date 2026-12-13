@@ -153,7 +153,6 @@ describe("cold-store schedule maintenance", () => {
       state: { lastRunAtMs, lastRunStatus: "ok", nextRunAtMs: dueSlot },
     });
 
-    // Seed the completed run; driving all pending timers also advances SQLite idle timers.
     await writeCronStoreSnapshot({ storePath, jobs: [job] });
     vi.setSystemTime(new Date(nowDue));
 

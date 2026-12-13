@@ -268,7 +268,17 @@ export async function buildAssistantReplyContentFromInputs(
         }
       }
     }
-    const mediaContent = [...mediaBlocks, ...mediaFailures.map(buildManagedMediaFailureBlock)];
+    const failureSources = getReplyPayloadMetadata(payload)?.assistantMediaFailureSources;
+    const failureBlocks = mediaFailures.map((failure) => {
+      const block = buildManagedMediaFailureBlock(failure);
+      const source = failureSources?.get(failure);
+      if (source && failure.code === "unsupported-format") {
+        const key = normalizeMediaReferenceForComparison(source);
+        mediaBySource.set(key, [...(mediaBySource.get(key) ?? []), block]);
+      }
+      return block;
+    });
+    const mediaContent = [...mediaBlocks, ...failureBlocks];
     content.push(...mediaContent);
     persistedContent.push(...mediaContent);
   }
