@@ -289,7 +289,7 @@ vi.mock("../config/sessions/targets.js", () => ({
 vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/sessions/session-accessor.js")>()),
   loadSessionEntry: (scope: { sessionKey: string; storePath?: string }) =>
-    (loadSessionStoreMock(scope.storePath) as Record<string, unknown>)[scope.sessionKey],
+    (loadSessionStoreMock(scope.storePath ?? "") as Record<string, unknown>)[scope.sessionKey],
   listSessionEntriesCore: (scope: { agentId?: string; storePath?: string }) =>
     listSessionEntriesMock(scope),
   updateSessionEntry: (

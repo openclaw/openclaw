@@ -60,6 +60,7 @@ const dispatchToolDelegatesMock = vi.fn(
       currentChainCount: number;
       chainStartedAt: number;
       accumulatedChainTokens: number;
+      chainId?: string;
     };
   }> => ({
     dispatched: 0,
