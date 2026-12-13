@@ -5160,7 +5160,6 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       const archGuardBlob = Buffer.from(archGuardLines, "utf8");
       const archGuardAgentDb = openOpenClawAgentDatabase({
         agentId: archGuardRun.childAgentId,
-        storePath: archGuardStorePath,
       });
       archGuardAgentDb.db
         .prepare(
