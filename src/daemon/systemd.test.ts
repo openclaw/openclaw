@@ -1698,9 +1698,11 @@ describe("systemd service install and uninstall", () => {
       return nativeExit();
     });
 
-    await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+    await expect(uninstallSystemdService({ env, stdout: captureOutput().stdout })).rejects.toThrow(
+      "retry uninstall before deleting Gateway data",
+    );
 
-    await expectFiles({ [unitPath]: null, [legacy]: definition });
+    await expectFiles({ [unitPath]: "[Service]\n", [legacy]: definition });
     expect(execFileMock).not.toHaveBeenCalledWith(
       "systemctl",
       ["--user", "disable", "--now", "clawdbot-gateway.service"],
@@ -1973,6 +1975,7 @@ describe("uninstallLegacySystemdUnits", () => {
   it.each([
     "ExecStart=/opt/chat-bridge/bin/bridge gateway --config /home/test/.clawdbot/bridge.json",
     "ExecStart=/usr/bin/clawdbot gateway\nExecStart=\nExecStart=/usr/bin/sleep infinity",
+    "ExecStart=/bin/sh -c 'openclaw gateway run & exec /usr/local/bin/bridge'",
   ])("preserves an unowned definition and orphan backup: %s", async (command) => {
     const env = { HOME: tempDirs.make("openclaw-unowned-command-") };
     const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
@@ -2010,9 +2013,12 @@ describe("uninstallLegacySystemdUnits", () => {
       });
       execFileMock.mockResolvedValue(nativeExit());
 
-      const removed = await uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout });
-
-      expect(removed.length).toBe(kind === "owned" ? 1 : 0);
+      const removal = uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout });
+      if (kind === "owned") {
+        await expect(removal).resolves.toHaveLength(1);
+      } else {
+        await expect(removal).rejects.toThrow("retry uninstall before deleting Gateway data");
+      }
       await expectFiles({
         [unitPath]: kind === "owned" ? null : definition,
         [`${unitPath}.bak`]: backup,

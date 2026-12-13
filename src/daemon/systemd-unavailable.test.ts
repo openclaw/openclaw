@@ -261,10 +261,12 @@ esac`,
         await expect(fs.readFile(`${unitPath}.bak`, "utf8")).resolves.toBe(backup);
         expect(output()).not.toContain("Removed");
       } else if (unitName === "clawdbot-gateway.service" && mode === "missing") {
-        await expect(uninstall({ env, stdout })).resolves.toEqual([]);
+        await expect(uninstall({ env, stdout })).rejects.toThrow(
+          "retry uninstall before deleting Gateway data",
+        );
         await expect(fs.readFile(unitPath, "utf8")).resolves.toBe(definition);
         await expect(fs.readFile(`${unitPath}.bak`, "utf8")).resolves.toBe(backup);
-        expect(output()).toContain("ownership could not be verified");
+        expect(output()).not.toContain("Removed");
       } else {
         const result = await uninstall({ env, stdout });
         if (unitName === "openclaw-gateway.service" && mode === "missing") {
@@ -276,7 +278,9 @@ esac`,
       }
       if (mode === "missing") {
         await absent(path.join(dir, "systemctl.calls"));
-        expect(output()).toContain("systemctl unavailable");
+        if (unitName !== "clawdbot-gateway.service") {
+          expect(output()).toContain("systemctl unavailable");
+        }
       } else {
         const recorded = await calls();
         expect(recorded).toContain(`--user disable --now ${unitName}`);

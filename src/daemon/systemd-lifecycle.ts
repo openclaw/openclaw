@@ -177,6 +177,12 @@ async function findLegacySystemdUnits(
   return results;
 }
 
+function legacySystemdOwnershipError(unitName: string): Error {
+  return new Error(
+    `Legacy Gateway service ${unitName} could not be safely removed. Inspect \`systemctl --user cat ${unitName}\`, resolve its ownership or pending configuration changes, and retry uninstall before deleting Gateway data.`,
+  );
+}
+
 export async function uninstallLegacySystemdUnits({
   env,
   stdout,
@@ -187,6 +193,10 @@ export async function uninstallLegacySystemdUnits({
   }
 
   if (!(await isSystemctlAvailable(env))) {
+    const installed = units.find((unit) => !unit.backupOnly);
+    if (installed) {
+      throw legacySystemdOwnershipError(`${installed.name}.service`);
+    }
     stdout.write("systemctl unavailable; legacy Gateway ownership could not be verified\n");
     return [];
   }
@@ -231,7 +241,7 @@ export async function uninstallLegacySystemdUnits({
       (!hasGatewayServiceMarker(command.environment) &&
         !detectGatewayCommandMarker(command.programArguments))
     ) {
-      continue;
+      throw legacySystemdOwnershipError(unitName);
     }
     const backupPath = `${unit.unitPath}.bak`;
     const backup = await fs.readFile(backupPath, "utf8").catch(ignoreMissingPath);

@@ -36,13 +36,16 @@ export type Marker = (typeof EXTRA_MARKERS)[number];
 
 type SystemdExecution = { path: string; programArguments: readonly string[] };
 
-function resolveGatewayCommandArgv(programArguments: string[]): string[] | null {
+function resolveGatewayCommandArgv(
+  programArguments: string[],
+  rejectShellSyntax = false,
+): string[] | null {
   let args = resolveCarrierCommandArgv(programArguments) ?? programArguments;
   if (POSIX_SHELL_WRAPPERS.has(path.posix.basename(args[0] ?? "").toLowerCase())) {
     const { command } = resolveInlineCommandMatch(args, POSIX_INLINE_COMMAND_FLAGS, {
       allowCombinedC: true,
     });
-    const inner = command ? splitShellArgs(command) : null;
+    const inner = command ? splitShellArgs(command, { rejectShellSyntax }) : null;
     if (!inner) {
       return null;
     }
@@ -169,7 +172,7 @@ export function detectLaunchdGatewayExecutionMarker(plist: Record<string, unknow
 }
 
 export function detectGatewayCommandMarker(programArguments: string[]): Marker | null {
-  const args = resolveGatewayCommandArgv(programArguments);
+  const args = resolveGatewayCommandArgv(programArguments, true);
   if (!args || !hasGatewaySubcommandArg(args)) {
     return null;
   }
