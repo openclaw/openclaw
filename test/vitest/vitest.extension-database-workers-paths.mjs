@@ -58,7 +58,6 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/qa-lab/src/providers/shared/auth-store.test.ts",
   "extensions/qa-lab/src/suite-runtime-agent-session.test.ts",
   "extensions/codex/src/app-server/auth-refresh-authority.integration.test.ts",
-  // Host exec reads the shared secret store through the main-thread broker.
   "extensions/codex/src/app-server/host-credential-execution.test.ts",
   "extensions/codex/src/app-server/responses-oauth.authority.test.ts",
   "extensions/codex/src/app-server/auth-bridge.test.ts",
@@ -81,7 +80,6 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/github-copilot/index.test.ts",
   "extensions/migrate-hermes/secrets.test.ts",
   "extensions/migrate-hermes/files-and-skills.test.ts",
-  // Provider-owned embedding auth resolves shared-store ownership through the host broker.
   "extensions/alibaba/video-generation-provider.test.ts",
   "extensions/google/embedding-provider.test.ts",
   "extensions/google/vertex-adc-refresh.test.ts",
@@ -211,7 +209,6 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/clickclack/src/discussions/revoked-channel-store.postgres.test.ts",
   "extensions/clickclack/src/discussions/service-state-persistence.test.ts",
   "extensions/clickclack/src/sender-authority.test.ts",
-  // Runtime auth health reads admit the host-owned shared-state broker.
   "extensions/codex/auth-profile-health.test.ts",
   "extensions/codex/doctor-contract-api.test.ts",
   "extensions/codex/doctor-contract-api.native-assignments.test.ts",
@@ -226,7 +223,6 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/codex/src/commands.native-subagent-retention.test.ts",
   "extensions/codex/src/command-handler-scope.worker.test.ts",
   "extensions/codex/src/commands.test.ts",
-  // Async command auth reaches the host-owned shared-state broker.
   "extensions/codex/src/account-usage.worker-read.test.ts",
   "extensions/codex/src/command-diagnostics.worker-read.test.ts",
   "extensions/codex/src/command-account.test.ts",
