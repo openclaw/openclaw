@@ -37,11 +37,7 @@ function mountPage(request: ReturnType<typeof createGatewayRequestMock>) {
   const snapshot = createApplicationGatewaySnapshot({
     client: createTestGatewayClient(request),
     phase: "connected",
-    hello: gatewayHelloForMethods([
-      "secrets.store.list",
-      "secrets.store.set",
-      "secrets.store.allowedHosts",
-    ]),
+    hello: gatewayHelloForMethods(["secrets.store.list", "secrets.store.set"]),
   });
   const source = createApplicationGateway(snapshot);
   let pathname = "/settings/secrets";

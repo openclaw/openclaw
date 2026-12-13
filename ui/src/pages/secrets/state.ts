@@ -108,18 +108,18 @@ export class SecretsPageState {
     this.notice = null;
   }
 
-  canCall(
-    method:
-      | "secrets.store.list"
-      | "secrets.store.set"
-      | "secrets.store.delete"
-      | "secrets.store.allowedHosts",
-  ) {
+  canCall(method: "secrets.store.list" | "secrets.store.set" | "secrets.store.delete") {
     return canCallGatewayMethod(this.context.gateway.snapshot, method, "operator.admin");
   }
 
   canEditAllowedHosts() {
-    return this.hostsInventoryReady && this.canCall("secrets.store.allowedHosts");
+    const { snapshot } = this.context.gateway;
+    return (
+      this.hostsInventoryReady &&
+      canCallGatewayMethod(snapshot, "secrets.store.allowedHosts", "operator.admin", {
+        requireAdvertisement: false,
+      })
+    );
   }
 
   get hostsInventoryReady() {
