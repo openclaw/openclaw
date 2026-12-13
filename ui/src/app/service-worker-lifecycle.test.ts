@@ -409,6 +409,7 @@ function createNotificationServiceWorker(
     const focus = vi.fn(async () => undefined);
     return {
       url,
+      visibilityState: "visible",
       postMessage: vi.fn(),
       focus,
       navigate: vi.fn(async (_url: string) => {
@@ -520,19 +521,48 @@ describe("notification avatars", () => {
   });
 });
 
-it("retains completion identity without waking pages after delivery", async () => {
-  const worker = createNotificationServiceWorker("https://control.example/", [
-    "https://control.example/chat/a",
-  ]);
-  const completion = { v: 1, key: "a".repeat(64) };
-  const shown = await worker.dispatchPush({
-    title: "Done",
-    body: "",
-    tag: "openclaw-agent-finished-run-a",
-    completion,
-  });
-  expect(shown.options.data).toMatchObject({ completion });
-  expect(
-    expectDefined(worker.windowClients[0], "notification test client").postMessage,
-  ).not.toHaveBeenCalled();
-});
+it.each([
+  { completion: { v: 1, key: "a".repeat(64) }, announced: true },
+  { completion: undefined, announced: false },
+  { completion: { v: 2, key: "a".repeat(64) }, announced: false },
+  { completion: { v: 1, key: "invalid" }, announced: false },
+])(
+  "announces only supported completions to foreground in-scope pages: $announced",
+  async ({ completion, announced }) => {
+    const worker = createNotificationServiceWorker("https://control.example/ui/", [
+      "https://control.example/ui/chat/a",
+      "https://control.example/ui/chat/b",
+      "https://control.example/chat/outside-scope",
+      "https://other.example/ui/chat/a",
+      "https://control.example/ui/settings/notifications",
+    ]);
+    expectDefined(worker.windowClients[1], "hidden client").visibilityState = "hidden";
+    const shown = await worker.dispatchPush({ title: "Done", body: "", completion });
+    expect(shown.options.data).toMatchObject(completion ? { completion } : {});
+    const active = expectDefined(worker.windowClients[0], "foreground chat client");
+    if (announced) {
+      expect(active.postMessage).toHaveBeenCalledExactlyOnceWith({
+        type: "openclaw-completion-delivered",
+      });
+      expect(worker.clients.matchAll).toHaveBeenCalledExactlyOnceWith({ type: "window" });
+    } else {
+      expect(active.postMessage).not.toHaveBeenCalled();
+      expect(worker.clients.matchAll).not.toHaveBeenCalled();
+    }
+    const initiallySettings = expectDefined(
+      worker.windowClients[4],
+      "SPA client with an earlier URL",
+    );
+    if (announced) {
+      expect(initiallySettings.postMessage).toHaveBeenCalledExactlyOnceWith({
+        type: "openclaw-completion-delivered",
+      });
+    } else {
+      expect(initiallySettings.postMessage).not.toHaveBeenCalled();
+    }
+    for (const client of worker.windowClients.slice(1, 4)) {
+      expect(client.postMessage).not.toHaveBeenCalled();
+      expect(client.focus).not.toHaveBeenCalled();
+    }
+  },
+);

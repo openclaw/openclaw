@@ -10,6 +10,7 @@ import {
   installStaleChunkReloadListener,
 } from "./app/stale-chunk-reload.ts";
 import { refreshControlUiServiceWorker } from "./app/sw-refresh.ts";
+import { webPushDeliveries } from "./app/web-push-delivery.ts";
 import { CONTROL_UI_BUILD_INFO, controlUiWorkerActivationRetires } from "./build-info.ts";
 import { isIosBrowserPlatform } from "./lib/browser-platform.ts";
 import { installKeyboardHints } from "./lib/keyboard-hints.ts";
@@ -87,6 +88,14 @@ export async function startControlUi(
       ) {
         // A fresh document can still be controlled by the preceding build.
         void refresh();
+      }
+      if (
+        event.source !== null &&
+        event.source === navigator.serviceWorker.controller &&
+        event.data?.type === "openclaw-completion-delivered" &&
+        document.visibilityState === "visible"
+      ) {
+        webPushDeliveries.publish();
       }
       if (event.data?.type === "sw-version-probe") {
         event.ports[0]?.postMessage({ version: currentControlUiBuildId });

@@ -60,6 +60,9 @@ suite.define(() => {
       (element) =>
         new Promise<{ intersecting: boolean; area: number }>((resolve) => {
           const observer = new IntersectionObserver(([entry]) => {
+            if (!entry) {
+              return;
+            }
             observer.disconnect();
             resolve({
               intersecting: entry.isIntersecting,

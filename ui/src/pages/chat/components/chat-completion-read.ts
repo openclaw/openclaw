@@ -2,10 +2,12 @@ import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, createSignal, useContext } from "solid-js";
 import { completionMessageId } from "../../../../../src/shared/web-push-completion.js";
+import { webPushDeliveries } from "../../../app/web-push-delivery.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { createIntersectionObserver } from "../../../lib/reactive/observers.ts";
 import { createDocumentVisibility } from "../../../lib/reactive/platform.ts";
+import { projectOwner } from "../../../lib/reactive/projection.ts";
 import {
   assistantMessageCanOwnTurnActions,
   hasTerminalRunOutcome,
@@ -22,6 +24,7 @@ export function createChatCompletionReadRef(
   const rowPresented = useContext(TranscriptReadPresentation);
   const panePresented = usePanePresentation(() => options().transcriptVisible ?? false);
   const visible = createDocumentVisibility();
+  const delivery = projectOwner(webPushDeliveries, () => undefined);
   const [element, setElement] = createSignal<HTMLElement>();
   let intersecting: HTMLElement | undefined;
   const completion = createMemo(() => {
@@ -57,7 +60,12 @@ export function createChatCompletionReadRef(
   createIntersectionObserver(
     () => {
       const target = element();
-      return target && presented() && completion() ? [target] : [];
+      if (!target || !presented() || !completion()) {
+        return [];
+      }
+      delivery.revision();
+      intersecting = undefined;
+      return [target];
     },
     (entries) => {
       const target = element();

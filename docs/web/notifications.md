@@ -109,8 +109,10 @@ The Gateway preserves the alert text and eligible avatar before adding compact m
 If that metadata would exceed the push service’s payload limit, the Gateway sends
 the alert without it. That alert needs manual dismissal.
 
-Only alerts already delivered when the browser checks are dismissed. A push that arrives afterward
-may need manual dismissal; the page does not retain read acknowledgments or retry on delivery.
+When a completion alert arrives, the browser rechecks final replies still visible in the foreground.
+A matching alert can disappear shortly after it appears.
+If you already left the reply, view it again or dismiss the alert manually.
+The browser does not retain read acknowledgments.
 This does not synchronize dismissal across devices or change other notification categories.
 
 The Gateway sends Web Push directly to the browser vendor's push service. This works with a self-hosted Gateway and does not use the OpenClaw-hosted iOS relay. Subscription endpoints must be public HTTPS hosts: the Gateway refuses loopback, private-network and link-local endpoints at registration and again at delivery, including names that resolve to them. The `198.18.0.0/15` range used by fake-IP proxies stays allowed. When the Gateway reaches the internet through an HTTP proxy (`NODE_USE_ENV_PROXY` or its managed proxy), Web Push still goes through that proxy.

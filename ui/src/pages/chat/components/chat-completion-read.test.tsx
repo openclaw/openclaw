@@ -2,6 +2,7 @@
 import { createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../../../app/context-types.ts";
+import { webPushDeliveries } from "../../../app/web-push-delivery.ts";
 import { ApplicationProvider } from "../../../lib/reactive/context.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
@@ -92,6 +93,14 @@ it("admits only a visible final reply from a presented transcript row", () => {
     );
     const stillPresented = viewed.mock.calls[0][1];
     expect(stillPresented()).toBe(true);
+    const observed = callbacks.length;
+    webPushDeliveries.publish();
+    flush();
+    expect(callbacks).toHaveLength(observed + 1);
+    expect(stillPresented()).toBe(false);
+    callbacks.at(-1)!(true);
+    expect(stillPresented()).toBe(true);
+
     setOptions({ completionReadAllowed: () => false });
     flush();
     expect(stillPresented()).toBe(false);
@@ -132,4 +141,8 @@ it("admits only a visible final reply from a presented transcript row", () => {
   } finally {
     view.unmount();
   }
+  const retired = callbacks.length;
+  webPushDeliveries.publish();
+  flush();
+  expect(callbacks).toHaveLength(retired);
 });
