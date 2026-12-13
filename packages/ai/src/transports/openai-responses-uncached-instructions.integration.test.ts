@@ -12,7 +12,6 @@ import {
   wireMessage,
 } from "./openai-stream-cases.test-support.js";
 
-// Native OpenAI route (the loopback rewrites only the destination of api.openai.com).
 const uncachedModel = (compat?: Model["compat"]) =>
   createModel({ id: "gpt-6.2-astra", reasoning: true, ...(compat ? { compat } : {}) });
 
@@ -76,10 +75,8 @@ it("sends an uncached-instructions prompt once as a developer item and replays w
     role: "developer",
   });
   expect(systemTexts(first)).toEqual(["Prompt A"]);
-  // The stored response already carries the developer item; the delta must not repeat it.
   expect(delta?.previous_response_id).toBe("resp_1");
   expect(systemTexts(delta)).toEqual([]);
-  // A changed prompt would conflict with the stored one, so the chain restarts.
   expect(changed).not.toHaveProperty("previous_response_id");
   expect(changed).not.toHaveProperty("instructions");
   expect(systemTexts(changed)).toEqual(["Prompt B"]);

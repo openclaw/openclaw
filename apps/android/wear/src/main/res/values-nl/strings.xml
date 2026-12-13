@@ -107,6 +107,7 @@
     <string name="notification_title" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"OpenClaw-antwoord"</string>
     <string name="notification_reply_failed_title" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Antwoord niet verzonden"</string>
     <string name="notification_reply_failed_text" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Tik opnieuw op Verzenden om je bericht nogmaals te versturen."</string>
+    <string name="notification_reply_choose_chat" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Kies de oorspronkelijke chat en voer je antwoord opnieuw in."</string>
     <string name="notification_reply_gateway_offline" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Maak op je telefoon opnieuw verbinding met de Gateway van deze chat."</string>
     <string name="notification_phone_changed_title" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"OpenClaw openen om te antwoorden"</string>
     <string name="notification_phone_changed_text" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Je voorkeurstelefoon is gewijzigd. Open de app om de sessie opnieuw te laden voordat je antwoordt."</string>

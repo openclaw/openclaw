@@ -52,6 +52,7 @@ internal enum class WearLaunchTarget(
   val initialPage: WearHomePage,
 ) {
   Chat("chat", WearHomePage.Chat),
+  ChooseChat("choose-chat", WearHomePage.Chat),
   Voice("voice", WearHomePage.Voice),
   ;
 
@@ -96,7 +97,11 @@ internal data class WearLaunchState(
   fun handled(requestId: Int): WearLaunchState = if (navigationRequest?.id == requestId) copy(navigationRequest = null) else this
 
   companion object {
-    fun initial(intent: Intent?): WearLaunchState = WearLaunchState(initialTarget = consumeWearLaunchTarget(intent))
+    fun initial(intent: Intent?): WearLaunchState {
+      val target = consumeWearLaunchTarget(intent)
+      val initial = WearLaunchState(initialTarget = target)
+      return if (target == WearLaunchTarget.ChooseChat) initial.navigate(target) else initial
+    }
   }
 }
 
@@ -239,14 +244,6 @@ internal fun OpenClawWearApp(
 
   LaunchedEffect(state.draftNotice) {
     if (state.draftNotice == WearDraftNotice.Sent) onMessageSubmitted()
-  }
-
-  fun beginInput(): Boolean {
-    if (draft != null) {
-      onMessageSubmitted() // The original chat already has an editable composer.
-      return false
-    }
-    return viewModel.beginInput(state)
   }
 
   fun cancelInput() {
@@ -497,7 +494,7 @@ internal fun OpenClawWearApp(
         navigationRequest = navigationRequest,
         onNavigationRequestHandled = onNavigationRequestHandled,
         onTalk = {
-          if (!beginInput()) return@OpenClawWearScreens
+          if (!viewModel.beginInput(state, onMessageSubmitted)) return@OpenClawWearScreens
           interaction = WearInteractionState.LISTENING
           val intent =
             Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -513,7 +510,7 @@ internal fun OpenClawWearApp(
           }
         },
         onType = {
-          if (!beginInput()) return@OpenClawWearScreens
+          if (!viewModel.beginInput(state, onMessageSubmitted)) return@OpenClawWearScreens
           interaction = WearInteractionState.TYPING
           try {
             textLauncher.launch(wearTextInputIntent(messageLabel, messageTitle, sendLabel))
@@ -551,7 +548,8 @@ internal fun OpenClawWearApp(
         onClearModelSearch = viewModel::clearModelSearch,
         onAgentPulseVisibilityChanged = viewModel::setAgentPulseVisible,
         onAgentPulseRefresh = viewModel::refreshAgentPulse,
-        onRefresh = viewModel::refresh,
+        onRefresh = viewModel::refreshFromControls,
+        onConnectionRetry = viewModel::refresh,
         onGatewayEnabledChange = { enabled ->
           speaker.stop()
           viewModel.setGatewayEnabled(enabled)

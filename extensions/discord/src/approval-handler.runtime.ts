@@ -300,8 +300,6 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
         token: resolved.context.token,
         accountId: resolved.accountId,
       });
-      // Each destination is a distinct logical create. Reuse its nonce only across
-      // retries so multi-target approvals cannot deduplicate into the wrong channel.
       const body = {
         ...pendingPayload.body,
         nonce: createDiscordMessageNonce(),

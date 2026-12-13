@@ -1,4 +1,3 @@
-// Covers captured plugin registration behavior in test registries.
 import { describe, expect, it, vi } from "vitest";
 import type { PluginCapabilityCatalogContext } from "./capability-catalog-context.types.js";
 import {

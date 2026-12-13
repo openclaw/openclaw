@@ -1,17 +1,3 @@
-/**
- * Synthetic async skill preparation: project / no project / project, three shadow groups.
- * Prepare once, then run >=5 AB/BA timing pairs, A/A controls, and separate allocation pairs:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/skills-root-reuse-measure.ts --prepare
- * Before editing, save both workspace-skill-loader.ts and skill-precedence.ts beside their
- * sources as .baseline.ts; redirect the saved loader import to ./skill-precedence.baseline.js.
- * Add --owner src/skills/loading/workspace-skill-loader.baseline.ts for that saved baseline.
- * Remove the two saved modules after the comparison.
- * Acceptance: equal selections; no warm discovery tasks; three cold warnings and zero warm
- * warnings after the fix; no material CPU/allocation regression. --count-fs measures warm
- * fs calls separately from timing/allocation passes. This is owner proof, not
- * Gateway latency. --cold counts JS synchronous fs API calls on the real source reader;
- * native/internal syscalls and worker startup are not included in those counts.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

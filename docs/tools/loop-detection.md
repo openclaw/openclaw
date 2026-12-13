@@ -11,6 +11,8 @@ read_when:
 The tool repeat guard stops a model that calls the same tool with the same
 arguments again and again. It is on by default.
 
+<a id="repeated-tool-errors" />
+
 ## How it works
 
 The guard compares each tool call with the call before it. It compares only the

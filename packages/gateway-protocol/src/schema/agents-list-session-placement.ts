@@ -3,7 +3,6 @@ import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 
-/** Optional placement policy projected with an agent roster on explicit request. */
 export const AgentsListPlacementProperties = {
   sessionPlacement: Type.Optional(
     closedObject({
@@ -20,7 +19,6 @@ export const AgentsListPlacementProperties = {
   ),
 };
 
-/** Empty by default; clients opt into the session placement policy projection. */
 export const AgentsListParamsSchema = closedObject({
   includeSessionPlacement: Type.Optional(Type.Boolean()),
 });

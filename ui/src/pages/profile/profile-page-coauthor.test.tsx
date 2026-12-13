@@ -85,7 +85,6 @@ it.each([false, true])(
         }
         return { profile };
       },
-      // Profile mutation responses contain ordinary profile data, not users.self projections.
       "users.setDisplayName": () => ({
         profile: { ...modelAccountProfile, displayName: "Ada Updated" },
       }),

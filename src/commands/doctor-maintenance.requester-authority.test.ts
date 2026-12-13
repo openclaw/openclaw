@@ -126,7 +126,6 @@ it.each(["configured-owner", "profile"] as const)(
         };
         assertCurrent();
         await closeOpenClawStateDatabaseAsync();
-        // Keep the initial liveness control outside the maintenance admission budget.
         authorityWorkerLaunches.clear();
         const policy = createDoctorWriteAuthority({ inputHash: "", assertCurrent });
         const maintenance = await beginDoctorRepair({
@@ -138,7 +137,6 @@ it.each(["configured-owner", "profile"] as const)(
         const admissionWorkerLaunches = authorityWorkerLaunches.size;
         try {
           if (source === "profile") {
-            // The live owner grants storage access only inside its retained closure.
             expect(assertCurrent).toThrow("without an active schema lease or maintenance scope");
           }
           await maintenance!.run(async () => {
@@ -172,7 +170,6 @@ it.each(["configured-owner", "profile"] as const)(
               expect(await fs.readFile(`${state.configPath}.bak`, "utf8")).toBe(before);
             } else {
               assertCurrent();
-              // Windows itself prevents replacing an open SQLite file.
               if (process.platform !== "win32") {
                 const original = state.path("original.sqlite");
                 renameSync(databasePath, original);
@@ -188,13 +185,8 @@ it.each(["configured-owner", "profile"] as const)(
             repairGatewayMaintenanceStartupFailures(state.env);
           });
           expect(authorityWorkerLaunches.size).toBe(admissionWorkerLaunches);
-          // Lease admission rechecks authority after acquisition inside the held scope.
           expect(admissionWorkerLaunches).toBeLessThanOrEqual(9);
-          // Child custody and post-repair work check outside the scope;
-          // the held owner lends custody to the delegated check.
           expect(policy.assertCurrent).not.toThrow();
-          // The Doctor flow leaves runChecks before its post-repair SQLite work.
-          // Draining those readers requires fresh admission before restoration.
           await maintenance!.enableSqliteReclamation([]);
           await maintenance!.run(async () => {
             if (source === "profile") {

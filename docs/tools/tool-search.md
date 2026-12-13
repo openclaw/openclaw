@@ -100,6 +100,11 @@ OpenClaw keeps the same authorized tools and maps the enabled/disabled setting t
 native deferral. The native tool does not use OpenClaw's search modes, limits, or
 include/exclude selectors. See [CLI backends](/gateway/cli-backends#keeping-claude-code-orchestration-tools-on-managed-turns).
 
+Native ACP agents that receive OpenClaw tools over the `openclaw` MCP server get
+the Tool Search controls in `tools` mode, because MCP clients call only listed
+tools. Each dispatched tool runs through the same grant, policy and hooks as a
+direct call. See [OpenClaw tools in native chat](/tools/acp-agents-setup#openclaw-tools-in-native-chat).
+
 Codex harness runs do not receive these OpenClaw Tool Search
 controls. OpenClaw passes product capabilities to Codex as dynamic tools, and
 Codex owns the stable native code mode, native tool search, deferred dynamic
@@ -413,8 +418,13 @@ does not add this MCP directory.
 query and an optional limit.
 
 Queries must be written in English. Ranking is lexical (Okapi BM25 over tool
-names, descriptions, and first-party parameter names and descriptions), with
-light English stemming so `scheduling` reaches a tool described as `Schedule a
+names, descriptions, and first-party parameter names and descriptions). Tool
+names matching multiple literal query terms also receive a separately normalized
+BM25 score. This keeps those name matches relevant without promoting incidental
+single-term name hits above description matches.
+Exact-name lookups still come first, and literal matches stay ahead of
+expansion-only matches. Search uses light English stemming so `scheduling`
+reaches a tool described as `Schedule a
 recurring task`, and a small intent expansion so `look up the price` reaches one
 described as `Search the web`. Tool names and descriptions are written in English,
 so a query in another language will usually match nothing. It is not rejected —
@@ -493,6 +503,8 @@ Turn-authority gates preserve their refusal text without running the target;
 Code Mode also includes that guidance in the returned value's `message` field.
 This exemption uses private runtime provenance, not tool-authored `gated` or
 `status` fields.
+
+<a id="on-demand-tools" />
 
 ### Deferred tools
 

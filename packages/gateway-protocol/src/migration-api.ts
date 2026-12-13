@@ -1,5 +1,4 @@
 import * as Checks from "./compiled/protocol.generated/migration-api.js";
-// Public memory-migration wire contracts and validators.
 import { createProtocolValidator } from "./protocol-validator.js";
 import {
   MigrationsMemoryApplyParamsSchema,

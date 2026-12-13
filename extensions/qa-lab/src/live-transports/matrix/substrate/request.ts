@@ -10,7 +10,6 @@ type MatrixQaRequestResult<T> = {
 };
 
 export async function readMatrixQaJsonResponse(response: Response): Promise<unknown> {
-  // Overflow must escape the malformed-JSON fallback.
   const bytes = await readResponseWithLimit(response, MATRIX_QA_JSON_MAX_BYTES, {
     onOverflow: ({ maxBytes }) => new Error(`Matrix homeserver response exceeds ${maxBytes} bytes`),
   });

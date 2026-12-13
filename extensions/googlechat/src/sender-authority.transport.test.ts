@@ -27,7 +27,6 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
       if (!transport.baseUrl || new URL(params.url).origin !== "https://chat.googleapis.com") {
         throw new Error("Unexpected request in Google Chat authority fixture");
       }
-      // Keep the real DNS preparation, synchronous handoff hook, redirects and fetch.
       return actual.fetchWithSsrFGuard({
         ...params,
         url: params.url.replace("https://chat.googleapis.com", transport.baseUrl),

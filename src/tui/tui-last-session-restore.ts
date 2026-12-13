@@ -3,7 +3,6 @@ import type { TuiBackend } from "./tui-backend.js";
 import { readTuiLastSessionKey, resolveRememberedTuiSessionKey } from "./tui-last-session.js";
 import type { TuiStateAccess } from "./tui-types.js";
 
-/** Keeps startup preview and confirmed restoration on the same selected conversation. */
 export function createTuiLastSessionRestore(params: {
   explicitSession: boolean;
   state: Pick<TuiStateAccess, "currentAgentId" | "currentSessionKey" | "sessionGeneration">;
@@ -14,6 +13,8 @@ export function createTuiLastSessionRestore(params: {
 }) {
   const { state } = params;
   let applied = params.explicitSession;
+  let lookupFailed = false;
+  let missingAfterRetry = false;
   let provisionalSessionKey: string | null = null;
   const resolveCandidate = async () => {
     const agentId = state.currentAgentId;
@@ -31,6 +32,9 @@ export function createTuiLastSessionRestore(params: {
     get pending() {
       return !applied;
     },
+    get missingAfterRetry() {
+      return missingAfterRetry;
+    },
     get provisionalSessionKey() {
       return provisionalSessionKey;
     },
@@ -38,7 +42,6 @@ export function createTuiLastSessionRestore(params: {
       if (applied) {
         return;
       }
-      // The terminal and its startup-error path are not active until this best-effort preview finishes.
       try {
         provisionalSessionKey = await resolveCandidate();
       } catch {
@@ -95,6 +98,7 @@ export function createTuiLastSessionRestore(params: {
       const confirmingPreview = provisionalSessionKey === rememberedKey;
       provisionalSessionKey = null;
       if (!description) {
+        lookupFailed = true;
         return;
       }
       applied = true;
@@ -106,11 +110,12 @@ export function createTuiLastSessionRestore(params: {
       });
       if (restored) {
         if (confirmingPreview) {
-          // Input typed under the startup preview already belongs to this chat.
           state.currentSessionKey = restored;
         } else {
           applySessionSelection({ key: restored, agentId: currentAgentId });
         }
+      } else {
+        missingAfterRetry = lookupFailed;
       }
     },
   };

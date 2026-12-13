@@ -10,11 +10,16 @@ import type { McpCardOrigin, ModelSetupWizardCompletion } from "../model-setup/w
 import { pluginRowKey, type PluginRowMessage } from "./plugin-row-message.tsx";
 import type { PluginsPageDetail } from "./plugins-page-model.ts";
 
-/** Binds operator sign-in and sign-out to the selected plugin and live Gateway. */
+type PluginMcpAccounts = NonNullable<PluginsPageDetail["inspection"]>["mcpAuth"];
+
 export function createPluginMcpLogin(
   gateway: Pick<GatewayPageBinding, "client" | "snapshot" | "capture" | "isCurrent">,
   options: {
     getDetail: () => Pick<PluginsPageDetail, "pluginId" | "inspection"> | null;
+    list?: {
+      accounts: (pluginId: string) => PluginMcpAccounts;
+      refresh: () => Promise<void>;
+    };
     getName: (pluginId: string) => string | undefined;
     getChatOrigin?: () => McpCardOrigin | undefined;
     refresh: (pluginId: string) => Promise<void>;
@@ -23,11 +28,15 @@ export function createPluginMcpLogin(
 ) {
   const canCall = (method: "mcp.authLogin" | "mcp.authLogout") =>
     canCallGatewayMethod(gateway.snapshot, method, "operator.admin");
-  let currentSelection: { pluginId: string; scope: GatewayConnectionScope } | null = null;
+  let currentSelection: {
+    pluginId: string;
+    scope: GatewayConnectionScope;
+    listed: boolean;
+  } | null = null;
   const [signingOut, setSigningOut] = createSignal(false, { ownedWrite: true });
   const [outcome, setOutcome] = createSignal<"cancelled" | "expired" | "failed">();
+  const [subject, setSubject] = createSignal<string>();
   const dialog = createWizardLogin({
-    // The chat card offers the real URL even if the browser blocks a late open.
     deferBrowserTab: Boolean(options.getChatOrigin),
     getClient: () => gateway.client,
     getAgentId: () => null,
@@ -39,10 +48,10 @@ export function createPluginMcpLogin(
       if (dialog.runner.state.phase === "error" && outcome() !== "expired") {
         setOutcome("failed");
       }
-      const pluginId = currentSelection?.pluginId;
+      const selection = currentSelection;
       reset(true);
-      if (pluginId && options.getDetail()?.pluginId === pluginId) {
-        void options.refresh(pluginId);
+      if (selection) {
+        void refresh(selection);
       }
     },
     onAnswer: (value, includeValue) => {
@@ -60,16 +69,20 @@ export function createPluginMcpLogin(
     return signingOut() || dialog.state().phase !== "idle";
   }
 
-  function hasAccount(
-    detail: Pick<PluginsPageDetail, "pluginId" | "inspection">,
-    serverName: string,
-    authorized: boolean,
-  ) {
+  function hasAccount(accounts: PluginMcpAccounts, serverName: string, authorized: boolean) {
     return Boolean(
-      detail.inspection?.mcpAuth?.some(
+      accounts?.some(
         (entry) => entry.serverName === serverName && (entry.state === "authorized") === authorized,
       ),
     );
+  }
+
+  async function refresh(selection: { pluginId: string; listed: boolean }): Promise<void> {
+    if (selection.listed) {
+      await options.list?.refresh();
+    } else if (options.getDetail()?.pluginId === selection.pluginId) {
+      await options.refresh(selection.pluginId);
+    }
   }
 
   function reset(preserveOutcome = false) {
@@ -87,34 +100,36 @@ export function createPluginMcpLogin(
       completion.isCurrent?.() === false ||
       !selection ||
       !gateway.isCurrent(selection.scope) ||
-      options.getDetail()?.pluginId !== selection.pluginId
+      (!selection.listed && options.getDetail()?.pluginId !== selection.pluginId)
     ) {
       return;
     }
-    // Tokens are saved by the OAuth owner. Re-inspect this same plugin instead
-    // of optimistically marking a connection authenticated in the renderer.
     reset();
-    await options.refresh(selection.pluginId);
+    await refresh(selection);
   }
   onCleanup(() => {
     currentSelection = null;
   });
-  async function start(serverName: string): Promise<void> {
+  async function start(serverName: string, listedPluginId?: string): Promise<void> {
     const scope = gateway.capture();
-    const detail = options.getDetail();
+    const pluginId = listedPluginId ?? options.getDetail()?.pluginId;
+    const accounts = listedPluginId
+      ? options.list?.accounts(listedPluginId)
+      : options.getDetail()?.inspection?.mcpAuth;
     if (
       !scope ||
-      !detail ||
+      !pluginId ||
       !canCall("mcp.authLogin") ||
       busy() ||
-      !hasAccount(detail, serverName, false)
+      !hasAccount(accounts, serverName, false)
     ) {
       return;
     }
     setOutcome(undefined);
-    const selection = { pluginId: detail.pluginId, scope };
+    const selection = { pluginId, scope, listed: Boolean(listedPluginId) };
     currentSelection = selection;
-    dialog.runner.prepareSignIn("oauth", options.getName(detail.pluginId) ?? serverName);
+    setSubject(pluginId);
+    dialog.runner.prepareSignIn("oauth", options.getName(pluginId) ?? serverName);
     const completion = await dialog.runner.startMcpLogin(serverName, options.getChatOrigin?.());
     if (selection === currentSelection) {
       await complete(completion);
@@ -123,6 +138,7 @@ export function createPluginMcpLogin(
   return {
     dialog,
     outcome,
+    subject,
     async retry(serverName: string): Promise<void> {
       if (dialog.runner.state.phase === "starting" || dialog.runner.state.phase === "step") {
         return;
@@ -134,7 +150,7 @@ export function createPluginMcpLogin(
       return busy();
     },
     select(pluginId: string | null) {
-      if (currentSelection && currentSelection.pluginId !== pluginId) {
+      if (currentSelection && !currentSelection.listed && currentSelection.pluginId !== pluginId) {
         reset();
       }
     },
@@ -148,7 +164,7 @@ export function createPluginMcpLogin(
         !detail ||
         !canCall("mcp.authLogout") ||
         busy() ||
-        !hasAccount(detail, serverName, true)
+        !hasAccount(detail.inspection?.mcpAuth, serverName, true)
       ) {
         return;
       }
@@ -170,7 +186,6 @@ export function createPluginMcpLogin(
         await scope.client.request("mcp.authLogout", { serverName });
       } catch (error) {
         if (gateway.isCurrent(scope)) {
-          // A confirmation that failed to open has no useful detail; the account is unchanged.
           options.setMessage(pluginRowKey(pluginId), {
             kind: "error",
             text: confirmed ? formatUiError(error) : t("pluginsPage.auth.signOutUnavailable"),
@@ -179,7 +194,6 @@ export function createPluginMcpLogin(
       } finally {
         setSigningOut(false);
       }
-      // The credential owner decides the outcome; re-inspect instead of guessing it.
       if (confirmed && gateway.isCurrent(scope) && options.getDetail()?.pluginId === pluginId) {
         await options.refresh(pluginId);
       }

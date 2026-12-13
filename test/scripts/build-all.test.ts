@@ -299,13 +299,16 @@ describe("resolveBuildAllSteps", () => {
     expect(signatures[1]).toBe(signatures[0]);
   });
 
-  it("plans native protocol generation before compilation", () => {
+  it("plans protocol validators and native models before compilation", () => {
     for (const profile of ["full", "package", "ciArtifacts"]) {
       for (const skipDts of ["0", "1"]) {
         const steps = resolveBuildAllSteps(profile, { OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: skipDts });
         const index = (script: string) => steps.findIndex(({ args }) => args.includes(script));
         const generation = index("scripts/prepare-native-protocol.mjs");
+        const validators = index("scripts/prepare-protocol-validators.mjs");
         expect(generation, `${profile}/${skipDts}`).toBeGreaterThanOrEqual(0);
+        expect(validators).toBeGreaterThanOrEqual(0);
+        expect(index("scripts/tsdown-build.mts")).toBeGreaterThan(validators);
         expect(index("scripts/tsdown-build.mts")).toBeGreaterThan(generation);
       }
     }

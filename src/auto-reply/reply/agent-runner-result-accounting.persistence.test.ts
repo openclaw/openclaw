@@ -472,7 +472,6 @@ describe.each(["ordinary", "followup"] as const)("%s byte-compaction accounting"
       const fact = compaction.durable[0]!;
       compaction.durable = [];
       recordTurnCompaction(compaction, { ...fact, hostCompactionCommitted });
-      // A later native fact from the same writer must retain the prior host rewrite.
       recordTurnCompaction(compaction, fact);
 
       await fixture.account(lane, { compactionCount: 2, usage: { input: 120 } });
@@ -510,7 +509,6 @@ describe("cancelled followup compaction accounting", () => {
       modelProvider: diagnostic.provider,
       model: diagnostic.model,
     });
-    // Cancellation preserves committed compaction, not the previous run snapshot.
     for (const entry of [
       fixture.read(),
       fixture.context.activeSessionStore?.[fixture.context.sessionKey!],

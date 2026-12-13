@@ -117,6 +117,7 @@ type InteractionFixtureOptions = {
     | "live-lineage";
   workboardResources?: boolean;
   heavyContent?: boolean;
+  compactHistory?: boolean;
   runningSessions?: boolean;
   longSessionLabels?: boolean;
   longUserMessages?: boolean;
@@ -144,13 +145,10 @@ export type InteractionScenario = {
   id: string;
   route: string;
   expected: string;
-  /** Deliberately perturbs execution; exclude its timing from performance comparisons. */
   diagnostic?: string;
-  /** Run only when its ID is explicitly named in --steps. */
   explicitOnly?: boolean;
   fixture?: InteractionFixtureOptions;
   sessionOwners?: SessionsListResult["owners"];
-  /** Large-data campaigns replace only their domain's synthetic Gateway responses. */
   fixtureOverrides?: (
     sandbox: InteractionSandbox | undefined,
     base: ReturnType<typeof createInteractionFixture>,
@@ -159,14 +157,11 @@ export type InteractionScenario = {
     defaults: Readonly<Record<string, (params: unknown) => unknown>>,
   ) => Record<string, (params: unknown) => unknown>;
   dataPage?: string;
-  /** Resource campaigns opt into the longer inventory and idle scenarios. */
   resourceOnly?: boolean;
-  /** Own one browser per observation; launch and retirement stay outside measurement. */
   observationBrowser?: boolean;
   visibility?: "hidden";
   projectionFamily?: ProjectionFamily;
   projectionIdle?: boolean;
-  /** Count newly inserted rows across the action, including transient replacements. */
   rowSelector?: string;
   setup?: (page: Page) => Promise<void>;
   prepare: (page: Page, gateway: MockGatewayControls) => Promise<void>;
@@ -539,6 +534,9 @@ export function createInteractionFixture(
         .map((key) => [
           key,
           {
+            ...(options.compactHistory
+              ? { hasMore: true, olderCursor: `older-${key}-376`, totalMessages: 400 }
+              : {}),
             messages: Array.from({ length: options.heavyContent ? 0 : 400 }, (_, index) => ({
               role: index % 2 === 0 ? "user" : "assistant",
               content: `Transcript ${sessionKeys.indexOf(key)} message ${index}.\n${"Synthetic transcript detail.\n".repeat(
@@ -549,7 +547,7 @@ export function createInteractionFixture(
                 id: `interaction-${sessionKeys.indexOf(key)}-${index}`,
                 seq: index + 1,
               },
-            })),
+            })).slice(options.compactHistory ? -24 : 0),
           },
         ]),
     ),
@@ -774,7 +772,6 @@ async function waitForMcpResourceContexts(page: Page) {
     const deadline = Date.now() + 30_000;
     let matched: boolean;
     do {
-      // Board layout keeps settling after a viewport change; sample both sides on every poll.
       const dimensions = await frame.locator("..").evaluate((mount) => {
         const bounds = mount.getBoundingClientRect();
         return {
@@ -1079,7 +1076,6 @@ async function finishCanvasRetention(
     await page.evaluate(
       ({ sessionKey, runId, finalMessage: terminalMessage }) => {
         const mockGateway = (window as MockGatewayWindow).openclawControlUiE2eGateway!;
-        // Deliver the normal lifecycle batch together, within the existing one-second parking lease.
         mockGateway.emit("session.message", {
           sessionKey,
           runId,
@@ -1220,7 +1216,6 @@ async function platformTranscriptSnapshot(page: Page): Promise<TranscriptPlatfor
     if (!pane) {
       throw new Error("Platform transcript has no active pane");
     }
-    // The existing native-resource probe is absent during instrumentation-off CPU pairs.
     const reader: unknown = Reflect.get(window, "openclawResourceCounts");
     const resources =
       typeof reader === "function" ? (reader() as ControlUiResourceCounts) : undefined;
@@ -1281,8 +1276,6 @@ async function runTranscriptPlatformEvents(page: Page): Promise<InteractionEvide
   await frames(page);
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await frames(page);
-  // This is a bounded synthetic notification on the actual FontFaceSet. It
-  // exercises existing metric consumers without claiming a browser font download.
   for (let event = 0; event < 8; event++) {
     await page.evaluate(() => document.fonts.dispatchEvent(new Event("loadingdone")));
     await frames(page);
@@ -1375,7 +1368,6 @@ async function prepareProgressClocks(page: Page, gateway: MockGatewayControls) {
   const viewport = page.viewportSize()!;
   await page.mouse.move(viewport.width - 4, viewport.height - 4);
   await settleSidebarBackgroundWork(page);
-  // Start each sample near a minute boundary without replacing the native clock.
   const updatedAt = Date.now() - 45_000;
   await gateway.setMethodResponse("progressCard.get", progressClockResponses(updatedAt, 2));
   for (const sessionKey of progressClockSessions) {
@@ -1395,7 +1387,6 @@ async function prepareProgressClocks(page: Page, gateway: MockGatewayControls) {
     },
     { selector: progressClocks, datetime: new Date(updatedAt).toISOString() },
   );
-  // The accepted progress refresh also updates the active chat's persisted snapshot.
   await settleSidebarBackgroundWork(page);
   const clocks = page.locator(progressClocks);
   initialProgressClocks.set(page, {
@@ -1550,7 +1541,6 @@ async function prepareSidebarInventory(page: Page, gateway: MockGatewayControls)
 }
 
 async function settleSidebarCapture(page: Page) {
-  // Cross the snapshot owner's 500 ms debounce and idle turn, including oversized cache refusals.
   await page.evaluate(
     () =>
       new Promise<void>((resolve) => {
@@ -1597,7 +1587,6 @@ export function installInteractionNavigationPreloadObserver() {
 export async function settleInteractionNavigationPreloads(
   page: Page,
 ): Promise<InteractionNavigationPreloads> {
-  // Headless Chromium can strand the shell's idle callback until another frame runs.
   await frames(page);
   const expected = await page.evaluate(async () => {
     const descriptor = document
@@ -1607,14 +1596,12 @@ export async function settleInteractionNavigationPreloads(
     if (!descriptor || !route) {
       throw new Error("Warm interaction requires the built navigation prefetch manifest");
     }
-    // The fixture server mounts resources at /; deep-link entry-script aliases differ.
     const base = new URL("/", location.origin);
     const response = await fetch(new URL(descriptor, base));
     if (!response.ok) {
       throw new Error("Could not read the built navigation prefetch manifest");
     }
     const manifest: Record<string, string[]> = await response.json();
-    // Match the idle owner's automatic group; explicit navigation intent remains native.
     const next = `${route}-next`;
     const group = manifest[next] ? next : route === "new-session" ? undefined : "new-session";
     if (group && !manifest[group]?.length) {
@@ -1685,7 +1672,6 @@ async function prepareSidebarResources(page: Page, gateway: MockGatewayControls)
   const showMore = page.locator(
     '.sidebar-session-pagination__button[aria-label="Show more"]:visible',
   );
-  // Section pagination reveals ten of the already-loaded 1,000 rows per click.
   for (let pageIndex = 0; pageIndex < 100 && (await showMore.count()); pageIndex++) {
     await showMore.first().click();
     await frames(page);
@@ -1703,7 +1689,6 @@ async function prepareSidebarResources(page: Page, gateway: MockGatewayControls)
   if (!(await label.textContent())?.includes("synthetic deployment")) {
     throw new Error("Resource scenario requires the long-label 1,000-session fixture");
   }
-  // Leave the pointer away from rows; idle measurements must not include a hovered marquee.
   const viewport = page.viewportSize()!;
   await page.mouse.move(viewport.width - 4, viewport.height - 4);
   await settleSidebarBackgroundWork(page);
@@ -1722,16 +1707,12 @@ async function inventoryReady(
   if (route === "sessions") {
     await gateway.waitForRequest("sessions.list", { match: { source: "sessions-page" } });
     await page
-      .locator(".sessions-table tbody .session-data-row")
+      .locator(".session-list .session-row")
       .first()
       .getByText("Interaction 0000", { exact: true })
       .waitFor();
     await page.waitForFunction(
-      () =>
-        Number(
-          document.querySelector(".sessions-table")?.getAttribute("aria-rowcount") ??
-            document.querySelectorAll(".sessions-table tbody .session-data-row").length + 1,
-        ) === 26,
+      () => document.querySelectorAll(".session-list .session-row").length === 50,
     );
   } else {
     await gateway.waitForRequest("cron.list", { match: { offset: 0 } });
@@ -1760,13 +1741,14 @@ async function warmRoute(page: Page, gateway: MockGatewayControls, route: "sessi
 }
 
 async function prepareSessions(page: Page, gateway: MockGatewayControls) {
-  await page.locator(".sessions-table tbody .session-data-row").first().waitFor();
+  await page.locator(".session-list .session-row").first().waitFor();
   const toggle = page.getByRole("button", { name: "Filters", exact: true });
   await toggle.click();
   const filters = page.locator(".sessions-filter-popover:popover-open");
   const after = (
     await gateway.getRequests("sessions.list", { source: "sessions-page", limit: 1000 })
   ).length;
+  await filters.locator(".sessions-filter-popover__more > summary").click();
   const limit = filters.getByLabel("Limit", { exact: true });
   await limit.fill("1000");
   await limit.press("Tab");
@@ -1774,37 +1756,36 @@ async function prepareSessions(page: Page, gateway: MockGatewayControls) {
     after,
     match: { source: "sessions-page", limit: 1000 },
   });
-  await page.locator(".data-table-pagination__info").getByText(/1000/).waitFor();
+  await closeSessionFilters(page);
+  await page.locator(".sessions-load-more button").click();
+  await page.waitForFunction(
+    () => document.querySelectorAll(".session-list .session-row").length === 100,
+  );
+  await frames(page);
+}
+
+async function closeSessionFilters(page: Page) {
+  const filters = page.locator(".sessions-filter-popover:popover-open");
   if ((await filters.getAttribute("aria-modal")) === "true") {
     await filters.locator(".oc-sheet__close").click();
   } else {
-    await toggle.click();
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
   }
   await filters.waitFor({ state: "hidden" });
-  // The owner sorts 1,000 rows; the logical page has 100 even when its DOM is windowed.
-  await page.locator(".data-table-pagination__size").selectOption("100");
-  await page.waitForFunction(
-    () =>
-      Number(
-        document.querySelector(".sessions-table")?.getAttribute("aria-rowcount") ??
-          document.querySelectorAll(".sessions-table tbody .session-data-row").length + 1,
-      ) === 101,
-  );
-  await frames(page);
 }
 
 async function refreshSessions(page: Page, gateway: MockGatewayControls) {
   const after = (await gateway.getRequests("sessions.list", { source: "sessions-page" })).length;
-  await page.locator(".sessions-toolbar__refresh").click();
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await page.locator(".sessions-filter-popover:popover-open .sessions-toolbar__refresh").click();
   await gateway.waitForRequest("sessions.list", { after, match: { source: "sessions-page" } });
   await page.waitForFunction(
     () => !document.querySelector<HTMLButtonElement>(".sessions-toolbar__refresh")?.disabled,
   );
+  await closeSessionFilters(page);
   await frames(page);
 }
 
-// Inventory cardinality is independent of the number of materialized rows.
-// The fallback lets the same harness compare production bundles before windowing.
 export async function cronLoadedJobCount(page: Page) {
   return page.evaluate(() => {
     const size = document.querySelector(".cron-table__row")?.getAttribute("aria-setsize");
@@ -1816,7 +1797,6 @@ async function prepareCron(page: Page) {
   await page.locator(".cron-table__row").first().waitFor();
   const more = page.getByRole("button", { name: "Load more", exact: true });
   for (let count = 100; count <= 500; count += 50) {
-    // Measured rows can move the footer between pointer down and pointer up.
     await more.press("Enter");
     await page.waitForFunction((expected) => {
       const row = document.querySelector(".cron-table__row");
@@ -2042,7 +2022,6 @@ async function openProviderModelPicker(page: Page) {
 async function focusProviderModelSearch(page: Page) {
   const picker = providerModelPicker(page);
   const toggle = picker.locator(".header-search__toggle");
-  // Bundles with a collapsed header search expose a Search action; the rest focus search on open.
   if (await toggle.isVisible()) {
     await toggle.click();
   }
@@ -2060,7 +2039,11 @@ async function closeProviderModelPicker(page: Page) {
   const search = host.locator(".picker-select__search");
   if (await search.isVisible()) {
     await search.press("Escape");
-    await search.waitFor({ state: "hidden" });
+    await page.waitForFunction((selector) => {
+      const picker = document.querySelector(selector);
+      const input = picker?.querySelector<HTMLInputElement>(".picker-select__search");
+      return !input?.checkVisibility() || (input.value === "" && input === document.activeElement);
+    }, providerModelPickerSelector);
   }
   if ((await host.locator(".picker-select__trigger").getAttribute("aria-expanded")) === "true") {
     await page.keyboard.press("Escape");
@@ -2803,13 +2786,11 @@ export const interactionScenarios: readonly InteractionScenario[] = [
   {
     id: "sessions-refresh",
     route: pathForRoute("sessions"),
-    expected: "Refreshing retains all visible sessions and expanded detail statistics.",
-    rowSelector: ".sessions-table .session-data-row, .session-detail-stat",
+    expected: "Refreshing retains all visible sessions.",
+    rowSelector: ".session-list .session-row",
     prepare: async (page, gateway) => {
       await prepareSessions(page, gateway);
       await refreshSessions(page, gateway);
-      await page.locator(".session-details-toggle").first().click();
-      await page.locator(".session-detail-stat").first().waitFor();
     },
     run: refreshSessions,
   },
@@ -2852,7 +2833,6 @@ export const interactionScenarios: readonly InteractionScenario[] = [
               state: "delta",
               message: { role: "assistant", content: [{ type: "text", text: reply }] },
             });
-            // Give every event its own reactive flush and native presentation turn.
             await new Promise<void>((resolve) => {
               requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
             });
@@ -2878,7 +2858,6 @@ export const interactionScenarios: readonly InteractionScenario[] = [
       ) {
         throw new Error("Graph streaming lost content during finalization");
       }
-      // Empty mobile composers show voice input instead of the disabled Send button.
       await page.locator(`${activePane} .chat-send-btn--send`).waitFor({ state: "attached" });
       await page.locator(`${activePane} .chat-send-btn--stop`).waitFor({ state: "detached" });
       return { deltas: 100, finalized: true };
@@ -3115,21 +3094,93 @@ export const interactionScenarios: readonly InteractionScenario[] = [
       }
     },
   })),
-  {
-    id: "session-switch-live-lineage",
-    explicitOnly: true,
-    route: controlUiSessionPath(sessionKeys[0]),
-    expected:
-      "Both retained transcripts stay current after native Show more expands the managed sidebar to 5,000 rows while the primary window stays at 200.",
-    fixture: { expandedSidebarPins: true, expandedSidebarSubagents: "live-lineage" },
-    sessionOwners: liveLineageOwners,
-    rowSelector: "[data-virtual-row-key], .sidebar-recent-session",
-    prepare: prepareLiveLineageSwitch,
-    run: async (page: Page) => {
-      await switchSession(page, 1);
-      await switchSession(page, 0);
-    },
-  },
+  ...(["session-switch-live-lineage", "session-switch-retained-history"] as const).map(
+    (id) =>
+      ({
+        id,
+        explicitOnly: true,
+        route: controlUiSessionPath(sessionKeys[0]),
+        expected:
+          "Both retained transcripts stay current after native Show more expands the managed sidebar to 5,000 rows while the primary window stays at 200.",
+        fixture: {
+          expandedSidebarPins: true,
+          expandedSidebarSubagents: "live-lineage",
+          compactHistory: true,
+        },
+        sessionOwners: liveLineageOwners,
+        fixtureOverrides:
+          id === "session-switch-retained-history"
+            ? () => ({ authMethod: "trusted-proxy", authMode: "trusted-proxy", deviceToken: null })
+            : undefined,
+        rowSelector: "[data-virtual-row-key], .sidebar-recent-session",
+        prepare: async (page: Page, gateway: MockGatewayControls) => {
+          await prepareLiveLineageSwitch(page);
+          if (id === "session-switch-retained-history") {
+            await switchSession(page, 1);
+            await settleSidebarBackgroundWork(page);
+            await switchSession(page, 0);
+            await settleSidebarBackgroundWork(page);
+            await page.reload();
+            await waitForControlUiRoute(page, { routeId: "chat" });
+            const match = { key: sessionKeys[1] };
+            const after = await gateway.deferNext("sessions.messages.subscribe", match);
+            await page
+              .locator(
+                `.sidebar-recent-session[data-session-key="${sessionKeys[1]}"] .sidebar-recent-session__link`,
+              )
+              .click();
+            try {
+              await gateway.waitForRequest("sessions.messages.subscribe", { match, after });
+              await page
+                .locator(activePane)
+                .getByText("Transcript 1 message 399.", { exact: false })
+                .waitFor({ state: "attached" });
+            } finally {
+              await gateway.resolveDeferred("sessions.messages.subscribe", undefined, { match });
+            }
+            await switchSession(page, 0);
+            await prepareLiveLineageSwitch(page);
+            const subscriptions = await gateway.getRequests("sessions.messages.subscribe");
+            const restored = subscriptions.some(
+              ({ params }) =>
+                isRecord(params) &&
+                params.key === sessionKeys[0] &&
+                isRecord(params.initialHistory) &&
+                typeof params.initialHistory.limit === "number" &&
+                params.initialHistory.limit > 24,
+            );
+            if (!restored) {
+              throw new Error("Expected the reload to restore the first transcript snapshot");
+            }
+            for (const index of [1, 0] as const) {
+              await switchSession(page, index);
+              const selector = `${activePane} .chat-thread`;
+              await page.locator(selector).press("End");
+              await page.waitForFunction((query) => {
+                const viewport = document.querySelector(query);
+                return (
+                  viewport &&
+                  viewport.scrollTop >= 1 &&
+                  viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 1
+                );
+              }, selector);
+              await settleSidebarBackgroundWork(page);
+            }
+          }
+        },
+        run: async (page: Page, gateway: MockGatewayControls) => {
+          const before = (await gateway.getRequests("chat.history")).length;
+          await switchSession(page, 1);
+          await switchSession(page, 0);
+          const reads = (await gateway.getRequests("chat.history")).slice(before);
+          if (
+            reads.some((read) => isRecord(read.params) && typeof read.params.cursor === "string")
+          ) {
+            throw new Error("Switching compact retained transcripts must not page older history");
+          }
+        },
+      }) satisfies InteractionScenario,
+  ),
   {
     id: "transcript-scroll-top",
     route: controlUiSessionPath(sessionKeys[0]),
@@ -3324,33 +3375,17 @@ export const interactionScenarios: readonly InteractionScenario[] = [
     expected: "Sorting the 1,000-session result reverses its Updated order.",
     prepare: async (page, gateway) => {
       await prepareSessions(page, gateway);
-      if (
-        !(await page
-          .locator(".sessions-table")
-          .getByRole("button", { name: "Updated", exact: true })
-          .isVisible())
-      ) {
-        await page.getByRole("button", { name: "Filters", exact: true }).click();
-        await page
-          .locator(".sessions-filter-popover:popover-open")
-          .getByLabel("Direction")
-          .waitFor();
-      }
+      await page.getByRole("button", { name: "Filters", exact: true }).click();
+      await page
+        .locator(".sessions-filter-popover:popover-open .sessions-filter-popover__direction")
+        .waitFor();
     },
     run: async (page) => {
-      const header = page
-        .locator(".sessions-table")
-        .getByRole("button", { name: "Updated", exact: true });
-      if (await header.isVisible()) {
-        await header.click();
-      } else {
-        await page
-          .locator(".sessions-filter-popover:popover-open")
-          .getByLabel("Direction")
-          .selectOption("asc");
-      }
       await page
-        .locator(".sessions-table tbody .session-data-row")
+        .locator(".sessions-filter-popover:popover-open .sessions-filter-popover__direction")
+        .click();
+      await page
+        .locator(".session-list .session-row")
         .first()
         .getByText(sessionQuery, { exact: true })
         .waitFor();
@@ -3362,26 +3397,16 @@ export const interactionScenarios: readonly InteractionScenario[] = [
     expected: "Gateway filtering replaces the 1,000-session result with Interaction 0999.",
     prepare: prepareSessions,
     run: async (page, gateway) => {
-      let search = page.locator(".sessions-search input");
-      if (!(await search.isVisible())) {
-        await page.getByRole("button", { name: "Filters", exact: true }).click();
-        const filters = page.locator(".sessions-filter-popover:popover-open");
-        await filters.waitFor({ state: "visible" });
-        const searchToggle = filters.locator(".header-search__toggle");
-        if (await searchToggle.isVisible()) {
-          await searchToggle.click();
-        }
-        search = filters.locator(".sessions-filter-popover__search input");
-      }
+      const search = page.locator(".sessions-search__input");
       const after = (await gateway.getRequests("sessions.list", { search: sessionQuery })).length;
       await search.pressSequentially(sessionQuery);
       await gateway.waitForRequest("sessions.list", { after, match: { search: sessionQuery } });
       await page
-        .locator(".sessions-table tbody .session-data-row")
+        .locator(".session-list .session-row")
         .getByText(sessionQuery, { exact: true })
         .waitFor();
       await page.waitForFunction(
-        () => document.querySelectorAll(".sessions-table tbody .session-data-row").length === 1,
+        () => document.querySelectorAll(".session-list .session-row").length === 1,
       );
     },
   },
@@ -3444,7 +3469,6 @@ export const interactionScenarios: readonly InteractionScenario[] = [
     run: async (page, gateway) => {
       const requestsBefore = (await gateway.getRequests("cron.list")).length;
       const after = (await gateway.getRequests("cron.list", { query: cronQuery })).length;
-      // A single input keeps request coalescing from changing the workload across builds.
       const search = page.getByRole("searchbox", { name: "Search automations" });
       if (input === "paste") {
         await search.fill(cronQuery);

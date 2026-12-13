@@ -23,6 +23,7 @@ it.skipIf(process.platform === "win32").each([
   ["2026.8.35", "2026.9.33", false, "selector"],
   ["2026.8.35", "2026.9.33", true, "selector"],
   ["2026.9.9", "2026.9.33", false, "target"],
+  ["2026.12.5", "2026.12.9-beta.1", false, "target"],
   ["2026.8.35", "2026.10.1", false, "stable"],
 ] as const)(
   "routes %s to %s (registry=%s, %s)",
@@ -99,7 +100,7 @@ update_candidate
         ...(route === "stable" ? ["--channel", "stable"] : []),
         "--no-restart",
       ],
-      packageSpec: route === "selector" ? "openclaw" : null,
+      packageSpec: route === "selector" ? "openclaw" : `file:${tarball}`,
       registry:
         route === "selector" ? "http://127.0.0.1:4873" : (process.env.NPM_CONFIG_REGISTRY ?? null),
     });

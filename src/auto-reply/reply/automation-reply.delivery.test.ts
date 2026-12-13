@@ -112,7 +112,6 @@ describe.each(["ordinary", "queued"] as const)("%s automation final delivery", (
       { text: "Reasoning", isReasoning: true },
       ...(row.final ? [{ text: row.final }] : []),
     ];
-    // The automation opt-in, not an unrelated foreground display preference, owns this lane.
     context.opts = { reasoningPayloadsEnabled: !row.includeReasoning };
 
     expect((await prepare(lane, context)).map((payload) => payload.text)).toEqual(row.expected);

@@ -15,7 +15,6 @@ export type TranscriptDependencyItem =
   | ChatRenderItem
   | Extract<ChatItem, { kind: "stream" | "reading-indicator" | "question" }>;
 
-/** The keyed virtual row owns the dependency memo and its rendered content. */
 export class GuardedTranscriptItem {
   constructor(
     readonly dependencies: readonly unknown[],
@@ -53,7 +52,6 @@ function groupDependencies(group: MessageGroup): readonly unknown[] {
       source.message,
       source.hasVisibleContent,
       JSON.stringify(source.replyTarget),
-      // Cards expose mutable completion/error facts even when their message is retained.
       ...extractToolCardsCached(source.message).flatMap((card) => Object.values(card)),
     ]),
   ];
@@ -92,7 +90,6 @@ function itemDependencies(item: TranscriptDependencyItem): readonly unknown[] {
   }
   if (item.kind === "agent-run-frame") {
     const outcome = item.outcome;
-    // Grouping recreates frame wrappers; only the outcome and nested content invalidate a row.
     return [
       item.key,
       outcome.kind,
@@ -115,6 +112,7 @@ export function transcriptContextDependencies(
   props: Pick<
     ChatThreadProps,
     | "onRetryRun"
+    | "retryTimer"
     | "onStartNewSession"
     | "failureActionsRunId"
     | "modelCatalog"
@@ -132,19 +130,17 @@ export function transcriptContextDependencies(
         ? [presented, props.sessionKey, props.currentAgentId, props.fullMessageAgentId]
         : []),
       props.onRetryRun,
+      props.retryTimer,
       props.onStartNewSession,
       props.failureActionsRunId,
-      // Model names and the failure heading's provider name come from the catalog.
       item.modelChange || item.runError?.cause ? props.modelCatalog : undefined,
     ];
   }
   const dependencies: unknown[] = [];
-  // The first fragment presents the final answer's reply attribution above the run.
   const replySource =
     item.kind === "agent-run-frame" && item.fragment?.first ? item.fragment.source : item;
   for (const group of chatItemGroups(replySource)) {
     for (const source of group.messages) {
-      // Inline plugin rows need visibility to activate even without a tool card.
       const content = asNullableRecord(source.message)?.content;
       if (
         Array.isArray(content) &&
@@ -179,7 +175,6 @@ export function trackTranscriptRenderDependencies(
   }
 }
 
-/** One dependency contract for virtual rows and retained parts within a frame. */
 export function createTranscriptRenderDependencies(
   renderDependencies: readonly unknown[],
   presentationDependencies: (item: TranscriptDependencyItem) => readonly unknown[],

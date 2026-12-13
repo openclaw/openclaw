@@ -109,7 +109,6 @@ it.for(
     const createAdmission = workAdmission.createChatSendWorkAdmission;
     vi.spyOn(workAdmission, "createChatSendWorkAdmission").mockImplementation((params) => {
       const work = createAdmission(params);
-      // Retain real source custody, as pending input cleanup does after delivery.
       releaseRetainedWork = work.retain();
       return work;
     });
@@ -245,7 +244,6 @@ it.for(
       const respond = vi.fn<RespondFn>();
       mutation = createMutation(fixture, action)(respond);
       await withinTest(admissionChecked.promise, signal);
-      // A live acquired lease must refuse synchronously, never await its release.
       expect(releaseCheck.mock.results[0]?.value).toBe(false);
       await withinTest(mutation, signal);
       expectActiveRunRefusal(respond, action);

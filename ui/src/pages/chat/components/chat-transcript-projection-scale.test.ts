@@ -109,7 +109,6 @@ function drawThread(props: ReturnType<typeof threadProps>) {
         flush();
         expect(transcript.isPositionSettled).toBe(true);
       });
-      // The measured viewport paints before ordinary overscan resumes.
       frame();
       flush();
       frame();
@@ -138,7 +137,7 @@ describe("transcript projection", () => {
     vi.useRealTimers();
   });
 
-  it("adds and clears the background wait on the same transcript without showing the working claw", async () => {
+  it("adds, changes, and clears a yielded wait without showing the working claw", async () => {
     const props = threadProps("background-wait", undefined, [
       { role: "user", content: "Wait for the command.", timestamp: 1 },
     ]);
@@ -148,18 +147,24 @@ describe("transcript projection", () => {
       kind: "direct" as const,
       hasActiveRun: false,
     };
-    const refresh = async (waitingForBackgroundProcess: boolean) => {
-      props.selectedSession = { ...selected, waitingForBackgroundProcess };
+    const refresh = async (
+      yieldWaitReasons?: NonNullable<typeof props.selectedSession>["yieldWaitReasons"],
+    ) => {
+      props.selectedSession = { ...selected, yieldWaitReasons };
       thread.draw();
       await thread.settle();
     };
-    await refresh(false);
+    await refresh();
     expect(thread.container.textContent).not.toContain("Waiting for a background command");
-    await refresh(true);
+    await refresh(["background-command"]);
     expect(thread.container.textContent).toContain("Waiting for a background command");
     expect(thread.query(".chat-reading-indicator")).toBeNull();
-    await refresh(false);
+    await refresh(["message"]);
     expect(thread.container.textContent).not.toContain("Waiting for a background command");
+    expect(thread.container.textContent).toContain("Waiting for a message");
+    expect(thread.query(".chat-reading-indicator")).toBeNull();
+    await refresh();
+    expect(thread.container.textContent).not.toContain("Waiting for a message");
   });
 
   it("parks hidden live text without projecting rows and catches up on return", async () => {
@@ -224,7 +229,6 @@ describe("transcript projection", () => {
     expect(currentBubble()).toBe(bubble);
     expect(bubble.textContent).toContain("Hidden reply is complete.");
 
-    // A sibling projection update replaces the live resolver's reactive owner.
     updateContext(true);
     flush();
     expect(projectRows).toHaveBeenCalledOnce();
@@ -525,7 +529,6 @@ describe("transcript projection", () => {
     expect(liveLabels()).toEqual([]);
     props.runId = "peer";
     view.draw();
-    // A new run has its own initial presentation hold.
     await vi.advanceTimersByTimeAsync(200);
     expect(liveLabels()).toEqual(["Reading Latest operation.txt"]);
     props.runActive = false;

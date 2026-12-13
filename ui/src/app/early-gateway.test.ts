@@ -194,7 +194,7 @@ it.each(["/dashboard/main", "/dashboard/main/abcdef12"])(
   },
 );
 
-it("opens early dashboard history with 24 messages", async () => {
+it("requests a small first dashboard page with expandable tool output", async () => {
   window.history.replaceState({}, "", "/dashboard/main/dashboard/proof");
   early = startEarlyApplicationGateway(prepareApplicationStartup());
   expect(early).toBeDefined();
@@ -219,10 +219,10 @@ it("opens early dashboard history with 24 messages", async () => {
       params: expect.objectContaining({
         key: "agent:main:dashboard:proof",
         initialHistory: {
-          limit: 24,
+          limit: 8,
           knownState: {},
           maxBytes: 262144,
-          toolResultMaxChars: 2000,
+          toolResultMaxChars: 512,
         },
       }),
     }),

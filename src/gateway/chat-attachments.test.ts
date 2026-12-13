@@ -63,7 +63,6 @@ import { normalizeRpcAttachmentsToChatAttachments } from "./server-methods/attac
 const PNG_1x1 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/woAAn8B9FD5fHAAAAAASUVORK5CYII=";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-// ISO-BMFF's generic brand identifies the container, not its audio/video tracks.
 const GENERIC_MP4 = Buffer.from(
   "0000001c6674797069736f6d0000020069736f6d69736f326d70343100000008",
   "hex",
@@ -104,7 +103,6 @@ function boundedImageFixture(kind: string): Buffer {
     "webp-extended": "52494646b8d4010057454250565038580a000000000000001f00000f0000",
   };
   const exif = "ffe1002245786966000049492a0008000000010012010300010000000600000000000000";
-  // TIFF IFD offset 59,970 puts the orientation entry at APP1 byte 59,980.
   const orientation =
     kind === "jpeg-large-exif"
       ? "ffe1ea6245786966000049492a0042ea0000" +
@@ -114,7 +112,6 @@ function boundedImageFixture(kind: string): Buffer {
       : kind === "jpeg-rotated" || kind === "jpeg-fallback"
         ? exif
         : "";
-  // Five APP2 segments put SOF and EXIF beyond the 256KiB prefix cap.
   const app2 = kind === "jpeg-fallback" ? ("ffe2ea62" + "00".repeat(60_000)).repeat(5) : "";
   const frame = kind === "jpeg-progressive" ? "ffc2" : "ffc0";
   const header = Buffer.from(
@@ -278,7 +275,6 @@ describe("persistInboundImagesForTranscript", () => {
       } else if (kind === "offloaded" || kind === "worker") {
         bytes = Buffer.concat([bytes, Buffer.alloc(kind === "worker" ? 1_900_000 : 2_000_000)]);
       } else if (kind === "mime-hint") {
-        // MIME sniffing misses this permissive JPEG header reader's late SOF.
         bytes = Buffer.alloc(70);
         bytes.set(Buffer.from("ffd8e00032", "hex"));
         bytes.set(Buffer.from("ffc0000b08001e0028", "hex"), 53);
@@ -413,7 +409,6 @@ describe("parseMessageWithAttachments", () => {
   });
 
   it("keeps mixed image/PDF markers in normal and image-stripped routing order", async () => {
-    // Non-image offloads must not enter imageOrder and reorder hydration.
     const bigPng = Buffer.alloc(2_100_000);
     bigPng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
     const parsed = await parseMessageWithAttachments("x", [
@@ -491,7 +486,6 @@ describe("parseMessageWithAttachments validation errors", () => {
   ])(
     "surfaces structured inbound %s facts %#",
     async (kind, mimeType, fileName, content, expectedMimeType) => {
-      // A probe augments the audio facts; unprobed video keeps its supplied duration.
       const durationMs = kind === "audio" ? 2345 : 1500;
       if (kind === "audio") {
         probeMediaFilesWithinBudgetMock.mockResolvedValueOnce([{ durationMs }]);

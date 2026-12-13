@@ -12,7 +12,6 @@ import {
   waitForEmbeddedRunOwnerSettlement,
 } from "./run-state.js";
 
-/** Cancels detached native attempts and joins every captured producer generation. */
 async function drainActiveEmbeddedRuns(): Promise<void> {
   const attempts = [...nativeAttemptAttachments()].map((attachment) => ({
     handle: attachment.handle,
@@ -20,7 +19,6 @@ async function drainActiveEmbeddedRuns(): Promise<void> {
   }));
   const failures: unknown[] = [];
 
-  // Controller Stop owns attached attempts; only detached attempts need a direct abort.
   for (const { handle, attachment } of attempts) {
     if (attachment.operation) {
       continue;
@@ -57,7 +55,6 @@ async function drainActiveEmbeddedRuns(): Promise<void> {
 
 type ClearActiveEmbeddedRun = (sessionId: string, handle: EmbeddedAgentQueueHandle) => void;
 
-/** Builds the teardown API published by the embedded-run owner in test processes. */
 export function createEmbeddedRunsTestApi(clearActiveEmbeddedRun: ClearActiveEmbeddedRun) {
   return {
     drainActiveEmbeddedRuns,

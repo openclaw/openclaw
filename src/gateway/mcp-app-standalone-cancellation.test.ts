@@ -242,7 +242,6 @@ describe("MCP App standalone request cancellation", () => {
     let listCalls = 0;
     const requestRuntime = {
       ...runtime,
-      // vi.fn observes returned promises for settledResults, masking orphaned rejections.
       async listTools() {
         listCalls += 1;
         getSessionMcpRequestSignal()?.throwIfAborted();
@@ -279,7 +278,6 @@ describe("MCP App standalone request cancellation", () => {
       expect(signal?.reason.name).toBe("ClientDisconnectError");
       authorize.resolve(true);
       await pending;
-      // Let Node report orphaned rejections; keep Vitest's own listener installed.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });

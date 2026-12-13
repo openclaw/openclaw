@@ -82,18 +82,28 @@ final class ShareViewController: UIViewController {
     private func prepareDraft() async {
         ShareGatewayRelaySettings.saveLastEvent("Share opened.")
         self.composeView.apply(.preparing)
-        let config = ShareGatewayRelaySettings.loadConfig()
+        var config = ShareGatewayRelaySettings.loadConfig()
+        var recent: ShareRecentDestinations?
+        if let initialConfig = config {
+            recent = await ShareGatewayRelaySettings
+                .loadRecentDestinations(gatewayStableID: initialConfig.gatewayStableID)
+            guard !Task.isCancelled else { return }
+            if !ShareGatewayRelaySettings.isCurrentDestinationRoute(initialConfig) {
+                config = ShareGatewayRelaySettings.loadConfig()
+                recent = nil
+            }
+        }
         var addressed: IOSShareSuggestion?
         if let intent = self.extensionContext?.intent {
             do {
                 addressed = try Self.addressedSuggestion(intent, config: config)
             } catch {
-                self.configureDestination(config: config, addressed: nil)
+                self.configureDestination(config: config, addressed: nil, recent: recent)
                 self.composeView.apply(.blocked(error.localizedDescription))
                 return
             }
         }
-        self.configureDestination(config: config, addressed: addressed)
+        self.configureDestination(config: config, addressed: addressed, recent: recent)
         let extracted = await self.extractSharedContent()
         let payload = extracted.payload
         self.sharedPayload = payload
@@ -122,7 +132,11 @@ final class ShareViewController: UIViewController {
     }
 
     /// The sheet sends to the agent's main chat unless the person picks another session.
-    private func configureDestination(config: ShareGatewayRelayConfig?, addressed: IOSShareSuggestion?) {
+    private func configureDestination(
+        config: ShareGatewayRelayConfig?,
+        addressed: IOSShareSuggestion?,
+        recent: ShareRecentDestinations?)
+    {
         guard let homeKey = addressed?.contact.sessionKey ?? config?.sessionKey else {
             self.composeView.setRecipient(.app)
             self.composeView.setDestinations([], selectedKey: nil)
@@ -130,7 +144,6 @@ final class ShareViewController: UIViewController {
         }
         self.homeSessionKey = homeKey
         self.selectedSessionKey = homeKey
-        let recent = ShareGatewayRelaySettings.loadRecentDestinations(gatewayStableID: config?.gatewayStableID)
         let recentAgent = ShareDestinationPlan.sharesAgent(homeKey: homeKey, recent: recent) ? recent : nil
         self.homeAgentID = ShareDestinationPlan.homeAgentID(homeKey: homeKey, recent: recent)
         let contact = addressed?.contact ?? config?.contact.flatMap { contact in

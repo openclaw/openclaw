@@ -17,7 +17,6 @@ import {
   resolveUtilityModelSelectionForAgent,
 } from "./utility-model.js";
 
-/** A string declares the provider's small model; a map declares a router's per-vendor models. */
 function snapshotWithDefaults(
   defaults: Record<string, string | Record<string, string>>,
   policyHash?: string,
@@ -132,7 +131,6 @@ describe("resolveUtilityModelRefForAgent", () => {
     anthropic: "claude-haiku-4-5",
     router: { openai: "openai/luna", anthropic: "anthropic/haiku", google: "google/flash" },
   });
-  // The router credential's inventory does not grant google/flash.
   const catalog = {
     entries: ["openai/luna", "anthropic/haiku"].map((id) => ({ provider: "router", id })),
   };
@@ -221,20 +219,23 @@ it("retains automatic ownership when a lazy catalog read fails", () => {
   ).toBe("fixture/small@work");
 });
 
-it("resolves the shipped supported OpenAI utility default", () => {
-  const loaded = loadPluginManifest(path.join(process.cwd(), "extensions/openai"));
+it.each([
+  { provider: "openai", primary: "gpt-6-sol", utility: "gpt-6-luna" },
+  { provider: "google", primary: "gemini-4-neon", utility: "gemini-3.5-flash-lite" },
+])("resolves the shipped supported $provider utility default", ({ provider, primary, utility }) => {
+  const loaded = loadPluginManifest(path.join(process.cwd(), "extensions", provider));
   if (!loaded.ok) {
     throw new Error(loaded.error);
   }
   expect(
     resolveUtilityModelRefForAgent({
-      cfg: { agents: { defaults: { model: "openai/gpt-6-sol@work" } } },
+      cfg: { agents: { defaults: { model: `${provider}/${primary}@work` } } },
       agentId: "main",
       metadataSnapshot: createPluginMetadataSnapshotFixture({
-        plugins: [{ id: "openai", modelCatalog: loaded.manifest.modelCatalog }],
+        plugins: [{ id: provider, modelCatalog: loaded.manifest.modelCatalog }],
       }),
     }),
-  ).toBe("openai/gpt-6-luna@work");
+  ).toBe(`${provider}/${utility}@work`);
 });
 
 it.each([
@@ -354,7 +355,6 @@ it.each([
 it.each([
   { name: "primary substituted", declared: "small", ref: "fixture/primary", notOffered: true },
   { name: "declared small model", declared: "small", ref: "fixture/small", notOffered: false },
-  // A provider whose declared small model is the primary was offered; no note.
   {
     name: "declared model is the primary",
     declared: "primary",
@@ -406,12 +406,10 @@ it("disables utility work for a role that refuses it instead of spending the mai
       metadataSnapshot,
       modelPolicy,
     });
-  // A refusal does not depend on whether the catalog has published the small model.
   expect([select(catalog, onlyPrimary), select(withoutSmall, onlyPrimary)]).toEqual([
     { disabled: "role-policy" },
     { disabled: "role-policy" },
   ]);
-  // Absence, unlike a refusal, still recovers to the offered primary.
   expect(select(withoutSmall, { allows: () => true })).toEqual({
     modelRef: "fixture/primary",
     source: "provider-default",

@@ -21,7 +21,7 @@ path = "src/bin/uniffi-bindgen.rs"
 required-features = ["bindgen"]
 
 [dependencies]
-iroh = "=1.4.1"
+iroh = "=1.4.2"
 tokio = { version = "=1.54.1", features = ["sync", "rt-multi-thread", "macros", "time"] }
 uniffi = { version = "=0.31.2", default-features = false, features = ["tokio"] }
 # Already in the sibling's locked graph; required to erase our temporary native seed.

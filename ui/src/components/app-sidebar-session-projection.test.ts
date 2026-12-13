@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { projectSessionGroupId } from "../lib/sessions/grouping.ts";
 import { runningRow as makeRunningRow } from "../test-helpers/app-sidebar-session-narration.ts";
 import { sidebarVisibleRowsInOrder } from "./app-sidebar-personal-navigation.ts";
 import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
@@ -89,6 +90,30 @@ function projectionInput(
   };
 }
 
+it("uses the displayed project-group order without counting a collapsed slice as a lost page", () => {
+  const crabbox = { kind: "workspace", name: "Crabbox", path: "/repo/Crabbox" } as const;
+  const openclaw = { kind: "workspace", name: "OpenClaw", path: "/repo/OpenClaw" } as const;
+  const rows = [
+    sessionRow("oc-review", { workContext: openclaw, category: "Review" }),
+    sessionRow("cb-review", { workContext: crabbox, category: "Review" }),
+    sessionRow("oc-direct", { workContext: openclaw }),
+  ];
+  const result = project(rows, {
+    grouping: "project",
+    nestProjectGroups: true,
+    collapsedSections: new Set([projectSessionGroupId(crabbox.path, "Review")]),
+  });
+  expect(result.visibleRows.map(({ label }) => label)).toEqual(["oc-direct", "oc-review"]);
+  expect(
+    result.sections
+      .filter((section) => section.project)
+      .map(({ totalRowCount, visibleRowCount }) => [totalRowCount, visibleRowCount]),
+  ).toEqual([
+    [1, 1],
+    [2, 2],
+  ]);
+});
+
 const narrate = (session: SidebarRecentSession, line: string) =>
   project([session], {
     subtitle: { ...subtitleEnvironment(), narrationLines: new Map([[session.key, line]]) },
@@ -147,7 +172,6 @@ describe("SidebarSessionProjection personal pins", () => {
         projectionInput(rows, { grouping, pinnedKeys }),
       );
       const ungrouped = sections.find((section) => section.id === "ungrouped")!;
-      // Archived pins stay in place so the archived view can still list them.
       expect(ungrouped.rows.map((row) => row.key)).toEqual([
         "agent:main:archived",
         "agent:main:plain",
@@ -390,7 +414,6 @@ it("reveals late active ancestry once per navigation without changing other disc
   projectTree([root, unrelated]);
   expect(treeProjection.children.isFullyShown(root.key)).toBe(true);
   expect(treeProjection.children.isExpanded(middle.key)).toBe(false);
-  // A partial refresh is not a navigation away from the selected session.
   projectTree([
     {
       ...root,
