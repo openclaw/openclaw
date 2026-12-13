@@ -416,12 +416,14 @@ public enum OpenClawChatGatewayPayloadCodec {
                 as: OpenClawGatewayHealthOK.self))?.ok ?? true
             return .health(ok: ok)
         case .chat:
-            return decode(OpenClawChatEventPayload.self).map(OpenClawChatTransportEvent.chat)
+            let event = self.chatDelta(frame.payload) ?? decode(OpenClawChatEventPayload.self)
+            return event.map(OpenClawChatTransportEvent.chat)
         case .sessionMessage:
             return decode(OpenClawSessionMessageEventPayload.self).map { .sessionMessage(self.canonicalized($0)) }
         // The Gateway mirrors the same tool payload under session.tool for attached viewers.
         case .agent, .sessionTool:
-            return decode(OpenClawAgentEventPayload.self).map(OpenClawChatTransportEvent.agent)
+            let event = self.agentEvent(frame.payload) ?? decode(OpenClawAgentEventPayload.self)
+            return event.map(OpenClawChatTransportEvent.agent)
         case .progressCardChanged:
             return decode(ProgressCardChangedEvent.self).map(OpenClawChatTransportEvent.progressCardChanged)
         case .sessionPullRequestsChanged:
@@ -434,6 +436,39 @@ public enum OpenClawChatGatewayPayloadCodec {
         case .presence, .sessionTyping, .sessionApproval, .sessionSuggestion:
             return self.peopleEvent(kind, frame)
         }
+    }
+
+    private static func chatDelta(_ payload: AnyCodable?) -> OpenClawChatEventPayload? {
+        guard let fields = payload?.value as? [String: AnyCodable],
+              fields["state"]?.stringValue == "delta",
+              let runID = fields["runId"]?.stringValue,
+              let sessionKey = fields["sessionKey"]?.stringValue,
+              let message = fields["message"], !(message.value is NSNull),
+              fields["phase"] == nil, fields["retry"] == nil, fields["errorMessage"] == nil
+        else { return nil }
+        let agentID = fields["agentId"]?.stringValue
+        let seq = fields["seq"]?.value as? Int
+        guard agentID != nil || fields["agentId"] == nil, seq != nil || fields["seq"] == nil else { return nil }
+        var event = OpenClawChatEventPayload(
+            runId: runID,
+            sessionKey: sessionKey,
+            agentId: agentID,
+            state: "delta",
+            message: message,
+            errorMessage: nil)
+        event.seq = seq
+        return event
+    }
+
+    private static func agentEvent(_ payload: AnyCodable?) -> OpenClawAgentEventPayload? {
+        guard let fields = payload?.value as? [String: AnyCodable],
+              let runID = fields["runId"]?.stringValue,
+              let seq = fields["seq"]?.value as? Int,
+              let stream = fields["stream"]?.stringValue,
+              let ts = fields["ts"]?.value as? Int,
+              let data = fields["data"]?.value as? [String: AnyCodable]
+        else { return nil }
+        return OpenClawAgentEventPayload(runId: runID, seq: seq, stream: stream, ts: ts, data: data)
     }
 
     /// Presence, typing, approvals, and suggestions for shared chats.
