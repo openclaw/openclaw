@@ -254,10 +254,7 @@ async function readJsonlAnchorHash(filePath: string, offset: number): Promise<st
   if (length === 0) {
     return sha256Base64Url("");
   }
-  const handle = await fs.promises.open(filePath, "r").catch(() => null);
-  if (!handle) {
-    return undefined;
-  }
+  const handle = await fs.promises.open(filePath, "r");
   try {
     const buffer = Buffer.alloc(length);
     const { bytesRead } = await handle.read(buffer, 0, length, start);

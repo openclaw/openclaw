@@ -535,7 +535,7 @@ export async function executeUsageCostWorker(
       a.filePath.localeCompare(b.filePath),
   );
   const batchDeadline = maxFiles ? performance.now() + 10_000 : Infinity;
-  let completedFiles = 0;
+  let attemptedFiles = 0;
   let pending: UsageCostWorkerHostEffects["write"]["input"] = [];
   let pendingRollups: Array<Parameters<ReturnType<typeof usageRefreshInputs>["retainRollup"]>[1]> =
     [];
@@ -615,10 +615,11 @@ export async function executeUsageCostWorker(
     if ((!outdated || old) && !backfill) {
       continue;
     }
-    if (completedFiles > 0 && (completedFiles === maxFiles || performance.now() >= batchDeadline)) {
+    if (attemptedFiles > 0 && (attemptedFiles === maxFiles || performance.now() >= batchDeadline)) {
       remaining.push(file);
       continue;
     }
+    attemptedFiles++;
     if (backfill && row && envelope) {
       const loaded = await loadRollupEntry(row, envelope);
       const derived =
@@ -654,12 +655,14 @@ export async function executeUsageCostWorker(
           await flush();
         }
         changed = true;
-        completedFiles++;
         continue;
       }
       rebuild = true;
     }
-    await host("refresh-session", { sessionFile: file.filePath });
+    await host("refresh-session", {
+      sessionFile: filePath,
+      ...(archivePrefix ? { sourcePath } : {}),
+    });
     let previous: UsageCostRollupEntry | undefined;
     let priorPartitions: UsageCostPartition[] = [];
     let priorQuarterDates: ReadonlySet<string> = new Set();
@@ -722,7 +725,6 @@ export async function executeUsageCostWorker(
       const carriedEntry = carried && carryUsageCostRollupToFile(carried, file);
       if (!carriedEntry) {
         retainedArchiveKeys.add(file.filePath);
-        completedFiles++;
         continue;
       }
       entry = carriedEntry;
@@ -798,7 +800,6 @@ export async function executeUsageCostWorker(
       await flush();
     }
     changed = true;
-    completedFiles++;
   }
   await flush();
   const remainingPaths = new Set(remaining.map((file) => file.filePath));

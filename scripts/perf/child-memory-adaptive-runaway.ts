@@ -1,4 +1,3 @@
-// Separate real-procfs proof: trigger a worker-spawned hog just after a slow sample.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -29,7 +28,6 @@ const {
   watchHostExecMemory,
   getHostExecMemoryBudget,
 }: typeof import("../../src/process/child-memory.js") = await import(pathToFileURL(owner).href);
-// Qualify only this task's automatic budget; the owner remains latched thereafter.
 const budget = (() => {
   const constrainedMemory = Object.getOwnPropertyDescriptor(process, "constrainedMemory");
   const rss = Object.getOwnPropertyDescriptor(process.memoryUsage, "rss");
@@ -119,7 +117,6 @@ try {
       15_000,
     );
     child.once("exit", () => reject(new Error("Fixture exited before the slow interval")));
-    // Forward real deadlines unchanged; shared scheduling subtracts elapsed sample time.
     globalThis.setTimeout = Object.assign((...args: Parameters<typeof setTimeout>) => {
       const timer = originalSetTimeout(...args);
       if (args[1] !== undefined && args[1] >= 4990 && args[1] <= 5000 && !armAt) {
@@ -141,18 +138,15 @@ try {
     observedBytes = Number(/RAM (\d+)\//u.exec(text)?.[1] ?? 0) * 1024 ** 2;
   };
   stop = watchHostExecMemory({ pid: child.pid, onLimit, onDiagnostic });
-  // Overlapping observers share the same charge and idempotent cancellation.
   for (let index = 1; index < observers; index++) {
     companions.push(watchHostExecMemory({ pid: child.pid, onLimit, onDiagnostic }));
   }
   await slowSample;
-  // The pending five-second timer remains real; remove observation before the burst.
   globalThis.setTimeout = originalSetTimeout;
   clearTimeout(phaseTimeout);
   const exit = once(child, "exit", { signal: AbortSignal.timeout(8000) });
   const requestedAt = Date.now();
   child.stdin.write("burst\n");
-  // Separate proof observation only; stop polling as soon as growth crosses the cap.
   const crossing = (async () => {
     while (Date.now() - requestedAt <= 5000) {
       const bytes = await readPhysicalBytes();

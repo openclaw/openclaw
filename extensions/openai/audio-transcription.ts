@@ -8,7 +8,6 @@ import type {
   AudioTranscriptionRequest,
   MediaUnderstandingProvider,
 } from "openclaw/plugin-sdk/media-understanding";
-import { transcribeOpenAiCompatibleAudio } from "openclaw/plugin-sdk/media-understanding";
 import {
   findNormalizedProviderValue,
   hasConfiguredSecretInput,
@@ -24,6 +23,7 @@ import {
   postJsonResponse,
   providerOperationRetryConfig,
   resolveProviderHttpRequestConfig,
+  transcribeOpenAiCompatibleAudio,
 } from "openclaw/plugin-sdk/provider-http";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { classifyOpenAIBaseUrl, OPENAI_API_BASE_URL } from "./base-url.js";

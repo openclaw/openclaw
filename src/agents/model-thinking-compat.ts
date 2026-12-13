@@ -6,6 +6,18 @@ import {
 } from "../plugins/provider-manifest-defaults.js";
 import { modelTransportRoutesMatch, type ModelTransportRoute } from "./model-compat-catalog.js";
 
+export function hasDeclaredModelReasoningEfforts(model: {
+  thinkingLevelMap?: unknown;
+  compat?: ModelCompatConfig;
+}): boolean {
+  return (
+    model.thinkingLevelMap !== undefined ||
+    model.compat?.supportedReasoningEfforts !== undefined ||
+    model.compat?.supportsReasoningEffort !== undefined ||
+    model.compat?.reasoningEffortMap !== undefined
+  );
+}
+
 export function withoutOverriddenThinkingProfile(
   catalogCompat: ModelCompatConfig | undefined,
   configuredCompat: ModelCompatConfig | undefined,

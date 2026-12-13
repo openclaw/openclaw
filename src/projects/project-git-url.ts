@@ -22,7 +22,6 @@ function githubPathParts(pathname: string) {
   return { owner, repo };
 }
 
-/** Canonicalizes the GitHub clone forms accepted by projects.add. */
 export function parseProjectGitUrl(raw: string, githubHost = resolveConfiguredGitHubHost()) {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.startsWith("-") || trimmed.includes("\0") || /[\r\n\t ]/u.test(trimmed)) {

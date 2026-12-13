@@ -14,7 +14,7 @@ import {
   stagedInputPathDirectory,
 } from "../../media/staged-inputs.js";
 import { openCommandStdinFile } from "../../process/command-stdin-file.js";
-import { runCommandBuffered, runCommandWithTimeout, runExec } from "../../process/exec.js";
+import { runCommandWithTimeout, runExec } from "../../process/exec.js";
 import { WorkspaceResultLimitError } from "./workspace-inventory-limits.js";
 import { sameEntry } from "./workspace-manifest-comparison.js";
 import type {
@@ -104,66 +104,72 @@ async function writeRawWorkspaceTree(params: {
   }
 }
 
-export async function readWorkspacePatch(
-  root: string,
-  baseTree: string,
-  currentTree: string,
-): Promise<Uint8Array<ArrayBuffer>> {
-  const patchPath = path.join(root, ".git", "workspace.patch");
-  const output = await fs.open(patchPath, "wx", 0o600);
+async function writeWorkspaceGitOutput(params: {
+  root: string;
+  args: string[];
+  outputPath: string;
+  maxBytes: number;
+  limitError: string;
+  input?: Uint8Array;
+}) {
+  const output = await fs.open(params.outputPath, "wx", 0o600);
   let bytes = 0;
   let limitExceeded = false;
   try {
-    const diff = await runCommandWithTimeout(
-      [
-        "git",
-        "-C",
-        root,
-        "diff",
-        "--binary",
-        "--full-index",
-        "--no-renames",
-        baseTree,
-        currentTree,
-        "--",
-      ],
-      {
-        timeoutMs: PATCH_TIMEOUT_MS,
-        killProcessTree: true,
-        outputCapture: { stdout: "discard", stderr: "head" },
-        maxOutputBytes: { stdout: MAX_RECONCILIATION_TOTAL_BYTES, stderr: 1024 * 1024 },
-        terminateOnOutputLimit: true,
-        onOutputChunk: (chunk, stream) => {
-          if (stream !== "stdout") {
-            return true;
-          }
-          if (bytes + chunk.byteLength > MAX_RECONCILIATION_TOTAL_BYTES) {
-            limitExceeded = true;
-            return false;
-          }
-          let offset = 0;
-          while (offset < chunk.byteLength) {
-            const written = fsSync.writeSync(output.fd, chunk, offset, chunk.byteLength - offset);
-            if (written === 0) {
-              throw new Error("Cloud workspace patch write made no progress");
-            }
-            offset += written;
-          }
-          bytes += chunk.byteLength;
+    const result = await runCommandWithTimeout(["git", "-C", params.root, ...params.args], {
+      input: params.input,
+      timeoutMs: PATCH_TIMEOUT_MS,
+      killProcessTree: true,
+      outputCapture: { stdout: "discard", stderr: "head" },
+      maxOutputBytes: { stdout: params.maxBytes, stderr: 1024 * 1024 },
+      terminateOnOutputLimit: true,
+      onOutputChunk: (chunk, stream) => {
+        if (stream !== "stdout") {
           return true;
-        },
+        }
+        if (bytes + chunk.byteLength > params.maxBytes) {
+          limitExceeded = true;
+          return false;
+        }
+        let offset = 0;
+        while (offset < chunk.byteLength) {
+          const written = fsSync.writeSync(output.fd, chunk, offset, chunk.byteLength - offset);
+          if (written === 0) {
+            throw new Error("Cloud workspace Git output write made no progress");
+          }
+          offset += written;
+        }
+        bytes += chunk.byteLength;
+        return true;
       },
-    );
+    });
     if (limitExceeded) {
-      throw new WorkspaceResultLimitError("Cloud workspace patch exceeds its byte limit");
+      throw new WorkspaceResultLimitError(params.limitError);
     }
-    if (diff.termination !== "exit" || diff.code !== 0) {
-      throw new Error(diff.stderr.trim() || "git diff failed");
+    if (result.termination !== "exit" || result.code !== 0) {
+      throw new Error(result.stderr.trim() || `git ${params.args[0]} failed`);
     }
   } finally {
     await output.close();
   }
-  return ownedWorkerBytes(await fs.readFile(patchPath));
+}
+
+async function writeWorkspacePatch(root: string, baseTree: string, currentTree: string) {
+  const outputPath = path.join(root, ".git", "workspace.patch");
+  await writeWorkspaceGitOutput({
+    root,
+    args: ["diff", "--binary", "--full-index", "--no-renames", baseTree, currentTree, "--"],
+    outputPath,
+    maxBytes: MAX_RECONCILIATION_TOTAL_BYTES,
+    limitError: "Cloud workspace patch exceeds its byte limit",
+  });
+  return outputPath;
+}
+
+export async function readWorkspacePatch(root: string, baseTree: string, currentTree: string) {
+  return ownedWorkerBytes(
+    await fs.readFile(await writeWorkspacePatch(root, baseTree, currentTree)),
+  );
 }
 
 export async function createWorkspacePatch(params: {
@@ -197,41 +203,32 @@ export async function createWorkspacePatch(params: {
       entries: params.baseEntries,
       source: { root: params.root },
     });
-    const packed = await runCommandBuffered(
-      ["git", "-C", temporary, "pack-objects", "--stdout", "--revs"],
-      {
-        input: Buffer.from(`${baseTree}\n`),
-        timeoutMs: PATCH_TIMEOUT_MS,
-        maxOutputBytes: {
-          stdout: MAX_RECONCILIATION_PACK_BYTES + 1,
-          stderr: 1024 * 1024,
-        },
-      },
-    );
-    if (packed.stdout.byteLength > MAX_RECONCILIATION_PACK_BYTES) {
-      throw new WorkspaceResultLimitError(
-        "Cloud workspace recovery snapshot exceeds its byte limit",
-      );
-    }
-    if (packed.termination !== "exit" || packed.code !== 0) {
-      throw new Error(packed.stderr.toString("utf8").trim() || "git pack-objects failed");
-    }
-    const snapshot = {
-      baseTree,
-      basePack: ownedWorkerBytes(packed.stdout),
-      publicationPack: params.publicationCopy ? new Uint8Array(packed.stdout) : undefined,
-      basePackSha256: createHash("sha256").update(packed.stdout).digest("hex"),
-    };
-    if (params.baseEntries.length === 0 && params.appliedEntries.length === 0) {
-      return { ...snapshot, patch: new Uint8Array() };
-    }
-    const appliedTree = await writeRawWorkspaceTree({
-      repositoryRoot: temporary,
-      entries: params.appliedEntries,
-      source: { root: params.stagingRoot },
+    const packPath = path.join(temporary, "base.pack");
+    await writeWorkspaceGitOutput({
+      root: temporary,
+      args: ["pack-objects", "--stdout", "--revs"],
+      input: Buffer.from(`${baseTree}\n`),
+      outputPath: packPath,
+      maxBytes: MAX_RECONCILIATION_PACK_BYTES,
+      limitError: "Cloud workspace recovery snapshot exceeds its byte limit",
     });
-    const patch = await readWorkspacePatch(temporary, baseTree, appliedTree);
-    return { ...snapshot, patch };
+    let patch = new Uint8Array();
+    if (params.baseEntries.length > 0 || params.appliedEntries.length > 0) {
+      const appliedTree = await writeRawWorkspaceTree({
+        repositoryRoot: temporary,
+        entries: params.appliedEntries,
+        source: { root: params.stagingRoot },
+      });
+      patch = await readWorkspacePatch(temporary, baseTree, appliedTree);
+    }
+    const basePack = ownedWorkerBytes(await fs.readFile(packPath));
+    return {
+      baseTree,
+      basePack,
+      publicationPack: params.publicationCopy ? basePack : undefined,
+      basePackSha256: createHash("sha256").update(basePack).digest("hex"),
+      patch,
+    };
   } finally {
     await fs.rm(temporary, { recursive: true, force: true });
   }
