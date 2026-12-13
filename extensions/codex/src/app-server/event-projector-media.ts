@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   embeddedAgentLog,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
@@ -18,6 +19,7 @@ import {
 } from "openclaw/plugin-sdk/media-store";
 import { isRecord, readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexThreadItem, JsonObject } from "./protocol.js";
+import { codexMediaContentKey, readCodexMediaContentKeys } from "./remote-workspace-media.js";
 
 const GENERATED_IMAGE_MEDIA_SUBDIR = "tool-image-generation";
 const TOOL_OUTPUT_IMAGE_MEDIA_SUBDIR = "tool-output-images";
@@ -43,7 +45,7 @@ export class CodexGeneratedMediaProjection {
   private generatedMediaObserved = false;
   private readonly mediaByItemId = new Map<
     string,
-    { mediaUrl?: string; savedPath?: string; generated?: boolean }
+    { mediaUrl?: string; savedPath?: string; contentKey?: string; generated?: boolean }
   >();
   private readonly gatewayMaterializedItemIds = new Set<string>();
   private readonly pendingMaterializationsByItemId = new Map<string, Promise<void>>();
@@ -163,9 +165,23 @@ export class CodexGeneratedMediaProjection {
         }
         return;
       }
+      if (this.mediaByItemId.get(item.id)?.mediaUrl) {
+        return;
+      }
+      const contentKeys = await readCodexMediaContentKeys(
+        [savedPath],
+        resolveGeneratedMediaMaxBytes(this.config, "image"),
+        [path.dirname(savedPath)],
+      );
+      // A sibling event may have materialized this item while the file was read.
       const existing = this.mediaByItemId.get(item.id);
       if (!existing?.mediaUrl) {
-        this.mediaByItemId.set(item.id, { ...existing, mediaUrl: savedPath, generated: true });
+        this.mediaByItemId.set(item.id, {
+          ...existing,
+          mediaUrl: savedPath,
+          contentKey: [...contentKeys.values()][0],
+          generated: true,
+        });
       }
     }
   }
@@ -407,6 +423,7 @@ export class CodexGeneratedMediaProjection {
       this.mediaByItemId.set(params.itemId, {
         ...this.mediaByItemId.get(params.itemId),
         mediaUrl: saved.path,
+        contentKey: codexMediaContentKey(asset.buffer),
         generated: params.source !== "tool-output",
       });
     } catch (error) {
@@ -434,7 +451,7 @@ export class CodexGeneratedMediaProjection {
   }) {
     const pendingMedia = new Map<string, boolean>();
     const projectedUrlBySource = new Map<string, string>();
-    for (const { mediaUrl, savedPath, generated } of this.mediaByItemId.values()) {
+    for (const { mediaUrl, savedPath, contentKey, generated } of this.mediaByItemId.values()) {
       if (!mediaUrl) {
         continue;
       }
@@ -442,6 +459,11 @@ export class CodexGeneratedMediaProjection {
       projectedUrlBySource.set(normalizeMediaReferenceForComparison(mediaUrl), mediaUrl);
       if (savedPath) {
         projectedUrlBySource.set(normalizeMediaReferenceForComparison(savedPath), mediaUrl);
+      }
+      if (generated && contentKey) {
+        // A confirmed send of a same-bytes copy at another path is this generated image;
+        // an inspected image with the same bytes must not take over that match.
+        projectedUrlBySource.set(contentKey, mediaUrl);
       }
     }
     const sentMediaUrls = new Set(params.messagingToolSentMediaUrls);
