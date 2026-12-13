@@ -191,6 +191,56 @@ struct ChatViewModelOlderHistoryTests {
         #expect(await log.cursors == ["page-1"])
     }
 
+    @Test @MainActor
+    func `paged history keeps row identities across empty delta and repeated out of order delivery`() async throws {
+        let initial = OpenClawChatHistoryPayload(
+            sessionKey: "main",
+            sessionId: "sess-main",
+            messages: [historyRow("two", id: "m2", seq: 2)],
+            thinkingLevel: nil,
+            deltaCursor: "c0",
+            olderCursor: "older")
+        let empty = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: nil, messages: [], thinkingLevel: nil, kind: "delta", deltaCursor: "c1")
+        let catchUp = OpenClawChatHistoryPayload(
+            sessionKey: "main",
+            sessionId: nil,
+            messages: [
+                AnyCodable(["message": historyRow("three", id: "m3", seq: 3).value]),
+                AnyCodable(["message": historyRow("four", id: "m4", seq: 4).value]),
+            ],
+            thinkingLevel: nil,
+            kind: "delta",
+            deltaCursor: "c2")
+        let (log, model) = self.fixture(
+            newest: [initial],
+            older: ["older": historyPage([historyRow("one", id: "m1", seq: 1)]), "c0": empty, "c1": catchUp])
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(await model.loadOlderHistory())
+        let ids = model.messages.map(\.id)
+        #expect(Self.texts(model) == ["one", "two"])
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(model.messages.map(\.id) == ids)
+        #expect(model.historyDeltaCursor == "c1")
+
+        let live = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "text", text: "four")], timestamp: 4000)
+        for _ in 0..<2 {
+            model.handleTransportEvent(.sessionMessage(.init(
+                sessionKey: "main", message: live, messageId: "m4", messageSeq: 4)))
+        }
+        #expect(Self.texts(model) == ["one", "two", "four"])
+        let liveID = try #require(model.messages.last?.id)
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(Self.texts(model) == ["one", "two", "three", "four"])
+        #expect(model.messages.prefix(2).map(\.id) == ids)
+        #expect(model.messages.last?.id == liveID)
+        #expect(Set(model.messages.map(\.id)).count == 4)
+        #expect(model.historyDeltaCursor == "c2")
+        #expect(await log.cursors == ["older", "c0", "c1"])
+    }
+
     @Test(arguments: [false, true], [false, true]) @MainActor
     func `an appended delta cannot borrow a loaded row identity`(prepend: Bool, live: Bool) async {
         let echo = historyRow("echo", seq: 1, timestamp: 1000)
