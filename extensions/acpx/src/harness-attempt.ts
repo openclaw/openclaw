@@ -95,6 +95,7 @@ const PART_SEPARATOR = "\n\n";
 const CONTEXT_HEADER = "Conversation context before this turn:\n";
 const HISTORY_OMITTED = "[Earlier conversation omitted to fit the prompt limit]";
 const MIN_SEED_TOKENS = 1_024;
+const ATTACHMENT_EXCERPT = "[Attachment excerpt: the rest was omitted to fit the prompt limit]";
 
 function isSummaryMessage(message: AgentMessage) {
   return message.role === "compactionSummary" || message.role === "branchSummary";
@@ -698,30 +699,41 @@ export async function runAcpHarnessAttempt(params: {
               separatorBytes,
           ),
         });
-        let mediaText = media.text ? `${mediaHeader}${media.text}` : undefined;
-        let textSize = mediaText ? Buffer.byteLength(mediaText) + separatorBytes : 0;
-        let textTokens = mediaText ? estimateTextTokens(`${PART_SEPARATOR}${mediaText}`) : 0;
-        if (textSize > textBytes || textTokens > remainingTokens) {
-          mediaText = undefined;
-          textSize = 0;
-          textTokens = 0;
-          mediaOmitted = true;
-        }
         const imageSize = media.images.reduce(
           (sum, image) =>
             sum + Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(JSON.stringify(image))),
           0,
         );
         const imageTokens = Math.ceil(imageSize / 4);
-        if (textSize + imageSize > remainingBytes || textTokens + imageTokens > remainingTokens) {
+        const imagesFit = imageSize <= remainingBytes && imageTokens <= remainingTokens;
+        if (media.images.length && !imagesFit) {
           mediaOmitted = true;
-          continue;
         }
-        remainingBytes -= textSize + imageSize;
-        remainingTokens -= textTokens + imageTokens;
+        const textByteRoom = Math.min(textBytes, remainingBytes - (imagesFit ? imageSize : 0));
+        const textTokenRoom = remainingTokens - (imagesFit ? imageTokens : 0);
+        const textFits = (text: string) =>
+          Buffer.byteLength(text) + separatorBytes <= textByteRoom &&
+          estimateTextTokens(`${PART_SEPARATOR}${text}`) <= textTokenRoom;
+        let mediaText = media.text ? `${mediaHeader}${media.text}` : undefined;
+        if (media.text && mediaText && !textFits(mediaText)) {
+          const sourceText = media.text;
+          const excerpt = (size: number) =>
+            `${mediaHeader}${truncateUtf8Prefix(sourceText, size)}\n${ATTACHMENT_EXCERPT}`;
+          const excerptBytes = largestFitting(Buffer.byteLength(sourceText), (size) =>
+            textFits(excerpt(size)),
+          );
+          mediaText = excerptBytes > 0 ? excerpt(excerptBytes) : undefined;
+          mediaOmitted ||= mediaText === undefined;
+        }
+        const textSize = mediaText ? Buffer.byteLength(mediaText) + separatorBytes : 0;
+        const textTokens = mediaText ? estimateTextTokens(`${PART_SEPARATOR}${mediaText}`) : 0;
+        const admittedImages = imagesFit ? media.images : [];
+        const admittedSize = admittedImages.length ? imageSize : 0;
+        remainingBytes -= textSize + admittedSize;
+        remainingTokens -= textTokens + (admittedImages.length ? imageTokens : 0);
         textBytes -= textSize;
         promptParts.splice(historyIndex, 0, ...(mediaText ? [mediaText] : []));
-        images.unshift(...media.images);
+        images.unshift(...admittedImages);
       }
       if (
         mediaOmitted &&

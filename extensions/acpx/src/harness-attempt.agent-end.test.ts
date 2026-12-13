@@ -2143,6 +2143,7 @@ it("shows native tool calls live and records each call and result before the rep
 
 describe("runAcpHarnessAttempt replayed history budget", () => {
   const omitted = "[Earlier conversation omitted to fit the prompt limit]";
+  const excerptMark = "[Attachment excerpt: the rest was omitted to fit the prompt limit]";
   const brokenText =
     /\uFFFD|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
   const usage = {
@@ -2434,7 +2435,8 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     await runAttempt(input, runtime, ["fixture"], "fixture", 40_000);
     const text = sent();
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(40_000);
-    expect(text).toContain("[Earlier attachment contents omitted to fit the model context]");
+    expect(text).toContain(excerptMark);
+    expect(text).not.toContain("F".repeat(50_000));
     expect(text).toContain("NEWEST-TURN");
   });
 
@@ -2478,8 +2480,8 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     await runAttempt(input, runtime);
     const text = sent();
     expect(tokens(text)).toBeLessThanOrEqual(4_000);
-    expect(text).not.toContain("附件内容");
-    expect(text).toContain("[Earlier attachment contents omitted to fit the model context]");
+    expect(text).not.toContain("附件内容".repeat(1_250));
+    expect(text).toContain(excerptMark);
     expect(text).toContain("short missed turn");
   });
 
@@ -2529,6 +2531,58 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     const text = sent();
     expect(tokens(text)).toBeLessThanOrEqual(4_000);
     expect(text).toContain("Earlier attachment context:");
+    expect(text.endsWith("Current turn:\nhello")).toBe(true);
+  });
+
+  it("reserves a fitting screenshot before sizing its document text", async () => {
+    const runtime = missed(
+      [{ role: "user", content: "document and screenshot turn", timestamp: 10 }],
+      12_000,
+    );
+    const image = { type: "image" as const, mimeType: "image/png", data: "s".repeat(8_000) };
+    const imageTokens = Math.ceil(Buffer.byteLength(JSON.stringify(image)) / 4);
+    const input = makeInput({ contextTokenBudget: 16_000 });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareContextMedia: async () => ({
+        text: `DOC-START ${"document words ".repeat(700)} DOC-END`,
+        images: [image],
+      }),
+    };
+    await runAttempt(input, runtime);
+    const turn = streamMock.consume.mock.calls[0]?.[0]?.turn as {
+      text: string;
+      attachments?: unknown[];
+    };
+    expect(turn.attachments).toHaveLength(1);
+    expect(turn.text).toContain("DOC-START");
+    expect(turn.text).toContain(excerptMark);
+    expect(turn.text).not.toContain("DOC-END");
+    expect(tokens(turn.text) + imageTokens).toBeLessThanOrEqual(4_000);
+    expect(turn.text).not.toMatch(brokenText);
+  });
+
+  it("keeps a marked excerpt of cached attachment text that outgrows the prompt limit", async () => {
+    const input = makeInput({ contextTokenBudget: 1_000_000 });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareBoundedSeed: async () => [
+        { role: "user", content: `${"seeded words ".repeat(800)} SEEDED-NEWEST`, timestamp: 1 },
+      ],
+      prepareContextMedia: async () => ({
+        text: `DOC-START ${"日本語の文書🎉 ".repeat(3_000)} DOC-END`,
+        images: [],
+      }),
+    };
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    await runAttempt(input, makeRuntime(), ["fixture"], "fixture", 20_000);
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(20_000);
+    expect(text).toContain("SEEDED-NEWEST");
+    expect(text).toContain("DOC-START");
+    expect(text).toContain(excerptMark);
+    expect(text).not.toContain("DOC-END");
+    expect(text).not.toMatch(brokenText);
     expect(text.endsWith("Current turn:\nhello")).toBe(true);
   });
 });
