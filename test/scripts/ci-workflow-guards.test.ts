@@ -4564,6 +4564,45 @@ server.listen(0, "127.0.0.1", () => {
     }
   });
 
+  it("keeps full ancestry and checks out only Mantis and QA ref-validation inputs", () => {
+    const validator = ".github/actions/mantis-validate-trusted-ref/action.yml";
+    const cases = [
+      ["mantis-discord-smoke", "validate_selected_ref", []],
+      ["mantis-discord-status-reactions", "validate_refs", [validator]],
+      ["mantis-discord-thread-attachment", "validate_candidate", [validator]],
+      ["mantis-slack-desktop-smoke", "validate_ref", [validator]],
+      [
+        "mantis-telegram-bot-e2e-proof",
+        "admit_request",
+        [validator, "scripts/mantis/request-workflow-admission.mjs"],
+      ],
+      ["mantis-web-ui-chat-proof", "validate_candidate", [validator]],
+      ["qa-live-transports-convex", "validate_selected_ref", []],
+      ["qa-profile-evidence", "validate_selected_ref", []],
+    ] as const;
+    for (const [name, job, files] of cases) {
+      const workflow = readWorkflow(`.github/workflows/${name}.yml`);
+      const steps: WorkflowStep[] = workflow.jobs[job].steps;
+      const inputs = steps.find((step) => step.uses === CHECKOUT_V6)?.with;
+      expect(inputs, name).toMatchObject({
+        "fetch-depth": 0,
+        "persist-credentials": false,
+        "sparse-checkout": expect.stringMatching(/\S/u),
+        "sparse-checkout-cone-mode": false,
+        filter: "tree:0",
+      });
+      const patterns = String(inputs?.["sparse-checkout"]).trim().split("\n");
+      expect(patterns, name).toEqual(files.length ? files.map((file) => `/${file}`) : ["!/*"]);
+      const matches = runGit(process.cwd(), [
+        "ls-files",
+        "--cached",
+        "--ignored",
+        ...patterns.map((pattern) => `--exclude=${pattern}`),
+      ]);
+      expect(matches, name).toBe(files.join("\n"));
+    }
+  });
+
   it("keeps shared Mantis reaction ownership stable", () => {
     const resolveWorkflowPath = ".github/workflows/mantis-resolve-request.yml";
     const cleanupWorkflowPath = ".github/workflows/mantis-clear-reaction.yml";
