@@ -11,6 +11,11 @@ import {
 } from "../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as pluginLifecycleLease from "../plugins/plugin-lifecycle-lease.js";
+import {
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+  runWithGatewayIndependentRootWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
 import {
   OpenClawStateLeaseAcquisitionError,
@@ -21,6 +26,7 @@ import {
   createConfigReloadTestClock,
   createReloaderHarness,
   flushReload,
+  flushWatcherChange,
   getOnlyHotReloadCall,
   makeSnapshot,
   makeZeroDebounceHookWrite,
@@ -38,6 +44,7 @@ beforeEach((context) => {
 
 afterEach(async () => {
   await closeTestConfigReloaders();
+  resetGatewayWorkAdmission();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -132,6 +139,34 @@ it("settles the saved write if the lease expires before reload starts", async ()
   await flushReload(harness.reloader);
   expect(harness.onHotReload).toHaveBeenCalledOnce();
   expect(harness.settled).toHaveBeenCalledExactlyOnceWith("failed");
+});
+
+it("finishes a delayed write receipt when restart drain starts inside its reload", async () => {
+  let drainOnRead = false;
+  const harness = await readyHarness("watcher-applied", {
+    runTransaction: runWithGatewayIndependentRootWorkAdmission,
+    readPluginInstallRecords: async () => {
+      if (drainOnRead) {
+        markGatewayRestartDraining();
+      }
+      return {};
+    },
+  });
+  await flushWatcherChange(harness);
+  expect(harness.onHotReload).toHaveBeenCalledOnce();
+
+  drainOnRead = true;
+  const application = harness.admit();
+  await flushReload(harness.reloader);
+  await expect(application.result).resolves.toBe("applied");
+  expect(harness.onHotReload).toHaveBeenCalledOnce();
+  expect(harness.onConfigAccepted).toHaveBeenCalledTimes(2);
+  expect(harness.log.error).not.toHaveBeenCalled();
+
+  await flushWatcherChange(harness);
+  expect(harness.onConfigAccepted).toHaveBeenCalledTimes(2);
+  expect(harness.onHotReload).toHaveBeenCalledOnce();
+  expect(harness.log.error).toHaveBeenCalledWith(expect.stringContaining("GatewayDrainingError"));
 });
 
 it("rejects a lease that expires during observation before applying the config", async () => {
