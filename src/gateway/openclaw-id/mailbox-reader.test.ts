@@ -8,10 +8,17 @@ import {
   randomBytes,
   ROOT_EPOCH,
   signStatement,
+  verifyDiscoveryRequest,
   type MailboxMessage,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { createOpenClawIdAuthority } from "./authority.js";
-import { applyMailboxMessage, startMailboxReader, type MailboxSink } from "./mailbox-reader.js";
+import { createDiscoveryClient } from "./discovery-client.js";
+import {
+  applyMailboxMessage,
+  createMailboxSink,
+  startMailboxReader,
+  type MailboxSink,
+} from "./mailbox-reader.js";
 import {
   linkedClaw,
   memoryStore,
@@ -41,6 +48,68 @@ describe("mailbox reader callbacks", () => {
   afterEach(() => {
     reader?.stop();
     vi.useRealTimers();
+  });
+
+  it("acknowledges the wrong email even after the invited person submits", async () => {
+    const claw = await linkedClaw();
+    const invite = await ownerInvite(claw, { email: "invited@example.test" });
+    await claw.authority.registerInvite({ cap: invite.cap, proofKey: invite.proofKey }, "tunnel");
+    const sink = createMailboxSink(claw.authority, claw.clawId);
+    const intended = await redemptionMail({
+      ...invite,
+      clawId: claw.clawId,
+      accountId: "invited",
+      email: "invited@example.test",
+    });
+    expect(await applyMailboxMessage(intended.message, sink)).toMatchObject([
+      { status: "pending" },
+    ]);
+    const reservation = structuredClone(
+      claw.authority.current()?.authority?.invites[invite.inviteId],
+    );
+    const { message } = await redemptionMail({
+      ...invite,
+      clawId: claw.clawId,
+      accountId: "other",
+      email: "other@example.test",
+    });
+    const signer = await generateEd25519Signer();
+    const ack = Promise.withResolvers<Request>();
+    reader = startMailboxReader({
+      clawId: claw.clawId,
+      cursor: null,
+      sink,
+      client: createDiscoveryClient({
+        baseUrl: "https://discovery.example.test",
+        signer,
+        fetchImpl: async (input, init) => {
+          const request = new Request(input, init);
+          const url = new URL(request.url);
+          if (url.pathname.endsWith("/ack")) {
+            ack.resolve(request);
+            return new Response(null, { status: 204 });
+          }
+          return url.searchParams.has("after")
+            ? new Promise<Response>(() => {})
+            : Response.json({ messages: [message], cursor: "1" });
+        },
+      }),
+      onEffects: vi.fn(),
+      log: { info: vi.fn(), warn: vi.fn() },
+    });
+    const acknowledgment = await ack.promise;
+    const url = new URL(acknowledgment.url);
+    expect(url.searchParams.getAll("incorrect_email")).toEqual([message.message_id]);
+    const body = new Uint8Array(await acknowledgment.arrayBuffer());
+    expect(JSON.parse(new TextDecoder().decode(body))).toEqual({ cursor: "1" });
+    expect(
+      await verifyDiscoveryRequest(
+        { method: "POST", path: url.pathname + url.search, body },
+        acknowledgment.headers.get("openclaw-signature"),
+        Math.floor(Date.now() / 1000),
+      ),
+    ).toEqual({ ok: true, keyid: formatEd25519PublicKey(signer.publicKey) });
+    expect(claw.authority.current()?.authority?.invites[invite.inviteId]).toEqual(reservation);
   });
 
   it("reports the first read and each recovery as connected, and refusals with their message", async () => {
@@ -82,7 +151,7 @@ describe("mailbox reader callbacks", () => {
       code: "seq_conflict",
       detail: "expected seq 3",
     });
-    expect(client.ackMail).toHaveBeenCalledWith("c1", "2");
+    expect(client.ackMail).toHaveBeenCalledWith("c1", "2", []);
   });
 
   it("quietly accepts an approved browser replay after reload and diagnoses new keys", async () => {
@@ -160,7 +229,7 @@ describe("mailbox reader callbacks", () => {
     );
     expect(write).not.toHaveBeenCalled();
     expect(authority.current()).toBe(before);
-    expect(ackMail).toHaveBeenCalledExactlyOnceWith(claw.clawId, "replayed");
+    expect(ackMail).toHaveBeenCalledExactlyOnceWith(claw.clawId, "replayed", []);
     expect(log.warn).toHaveBeenCalledTimes(1);
     const warning = log.warn.mock.calls[0]?.[0];
     expect(warning).toContain(`invite_id=${invite.inviteId}`);
