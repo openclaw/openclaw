@@ -265,6 +265,27 @@ describe("runCapability provider options", () => {
     });
   });
 
+  it.each([
+    ["keeps a configured detection list", ["en", "es"], { detect_language: ["en", "es"] }],
+    ["drops disabled detection", false, undefined],
+  ] satisfies [string, boolean | string[], AudioTranscriptionRequest["query"]][])(
+    "%s for a per-file auto Deepgram language",
+    async (_name, detectLanguage, query) => {
+      const transcribeAudio = vi.fn<NonNullable<MediaUnderstandingProvider["transcribeAudio"]>>();
+      transcribeAudio.mockResolvedValue({ text: "ok" });
+      await runAudio({
+        cfg: mediaConfig({
+          audio: { providerOptions: { deepgram: { language: "fr", detectLanguage } } },
+          models: [{ provider: "deepgram", model: "nova-3", capabilities: ["audio"] }],
+        }),
+        providerRegistry: registry({ deepgram: { transcribeAudio } }),
+        request: { language: "auto" },
+      });
+      expect(transcribeAudio.mock.calls[0]?.[0].language).toBe("auto");
+      expect(transcribeAudio.mock.calls[0]?.[0].query).toEqual(query);
+    },
+  );
+
   it("uses the proxy bearer and keeps the per-file Deepgram model and language", async () => {
     resolveAuth.mockResolvedValueOnce({ source: "fixture", mode: "api-key" });
     const transcribeAudio = vi.fn<NonNullable<MediaUnderstandingProvider["transcribeAudio"]>>();
