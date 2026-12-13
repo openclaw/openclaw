@@ -3,6 +3,7 @@ import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
+  loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
@@ -147,3 +148,68 @@ it("ends a stopped partial's model content with the interruption tag, never empt
       });
     }
   }));
+
+it.each([
+  { label: "counts a display-only attachment append as unread activity", heartbeat: false },
+  {
+    label: "keeps a bare heartbeat acknowledgement out of unread activity",
+    heartbeat: true,
+  },
+])("$label", ({ heartbeat }, test) =>
+  withOpenClawTestState(
+    {
+      label: heartbeat ? "chat-inject-heartbeat" : "chat-inject-attachment",
+      scenario: "minimal",
+    },
+    async (state) => {
+      const fixture = {
+        dir: state.stateDir,
+        agentId: "main",
+        sessionKey: "main",
+        sessionId: "inject-session",
+        storePath: state.statePath("sessions.json"),
+      };
+      setRuntimeConfigSnapshot({});
+      const settled = Date.now() - 60_000;
+      await replaceSessionEntry(fixture, {
+        sessionId: fixture.sessionId,
+        updatedAt: settled,
+        lastActivityAt: settled,
+      });
+      const content = heartbeat
+        ? [{ type: "text", text: "HEARTBEAT_OK" }]
+        : await createManagedOutgoingMediaBlocks({
+            sessionKey: fixture.sessionKey,
+            agentId: fixture.agentId,
+            stateDir: fixture.dir,
+            items: [
+              {
+                url: `data:image/png;base64,${createSolidPngBuffer(1, 1, { r: 7, g: 8, b: 9 }).toString("base64")}`,
+                trustedLocal: false,
+              },
+            ],
+          });
+      expect(
+        await appendInjectedAssistantMessageToTranscript({
+          ...fixture,
+          message: heartbeat ? "HEARTBEAT_OK" : "",
+          content,
+          config: {},
+          idempotencyKey: `${fixture.sessionId}:activity`,
+        }),
+      ).toMatchObject({ ok: true });
+      const entry = loadSessionEntry({
+        agentId: fixture.agentId,
+        sessionKey: fixture.sessionKey,
+        storePath: fixture.storePath,
+        readConsistency: "latest",
+      });
+      expect(entry?.updatedAt).toBeGreaterThan(settled);
+      if (heartbeat) {
+        expect(entry?.lastActivityAt).toBe(settled);
+      } else {
+        expect(entry?.lastActivityAt).toBeGreaterThan(settled);
+      }
+    },
+  ),
+);
