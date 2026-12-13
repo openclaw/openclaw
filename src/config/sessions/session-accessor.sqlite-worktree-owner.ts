@@ -41,7 +41,6 @@ function readWorktree(value: string): NonNullable<SessionEntry["worktree"]> {
   };
 }
 
-/** Certified node columns own GC activity; only the small cleanup identity remains in JSON. */
 export function readSessionWorktreeOwnerFactsInDatabase(
   database: Pick<OpenClawAgentReadOnlyDatabase, "db">,
   sessionKeys: readonly string[],
@@ -75,7 +74,6 @@ export function readSessionWorktreeOwnerFactsInDatabase(
       ])
       .select((eb) => [
         eb("node.entry_json", "=", "{}").as("placeholder"),
-        // Scan original text so unselected deep JSON cannot disappear during dialect projection.
         "node.entry_json as metadata_json",
       ])
       .where("node.session_key", "in", sqliteStringSet(sessionKeys)),
@@ -121,7 +119,6 @@ export function readSessionWorktreeOwnerFactsInDatabase(
         `invalid persisted session row requires repair for ${row.session_key}`,
       );
     }
-    // The raw token retains opaque UTF-16 code units that SQLite scalar extraction replaces.
     const lifecycleRevision = readJsonPredicateScalar(revision);
     const status = readJsonPredicateScalar(fields.first.get("status"));
     if (lifecycleRevision !== undefined && typeof lifecycleRevision !== "string") {
