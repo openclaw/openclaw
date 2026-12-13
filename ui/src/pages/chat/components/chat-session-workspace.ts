@@ -165,7 +165,7 @@ export function openSessionWorkspaceFile(
   const source = document?.sessionFileSource;
   const documentPath = document?.absolutePath ?? document?.path;
   const path =
-    documentPath && /^(?:[a-z]:[\\/]|\\\\)/i.test(documentPath)
+    document?.root && documentPath && /^(?:[a-z]:[\\/]|\\\\)/i.test(documentPath)
       ? documentPath.replaceAll("\\", "/")
       : documentPath;
   const folder = path ? path.slice(0, path.lastIndexOf("/") + 1) : "";

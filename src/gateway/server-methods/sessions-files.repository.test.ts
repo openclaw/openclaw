@@ -864,18 +864,19 @@ it("opens home-relative files in a device folder below an @ directory", async ()
   const currentReader = run.getMockImplementation()!;
   run.mockImplementation(async (command) => {
     const input = JSON.parse(command.input!);
-    const home = "~/@team/project/";
+    const home = /^~\/+@team\/project\//;
     return currentReader(
-      typeof input.path === "string" && input.path.startsWith(home)
+      typeof input.path === "string" && home.test(input.path)
         ? {
             ...command,
-            input: JSON.stringify({ ...input, path: `./${input.path.slice(home.length)}` }),
+            input: JSON.stringify({ ...input, path: input.path.replace(home, "./") }),
           }
         : command,
     );
   });
   expect((await files.ok("get", "~/@team/project/notes.txt")).file.content).toBe("device notes\n");
   expect((await files.ok("get", "~/@team/project/@report.txt")).file.content).toBe("literal at\n");
+  expect((await files.ok("get", "~//@team/project/@report.txt")).file.content).toBe("literal at\n");
   const download = await files.ok("download", "~/@team/project/notes.txt", undefined, connection);
   expect(Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString()).toBe(
     "device notes\n",

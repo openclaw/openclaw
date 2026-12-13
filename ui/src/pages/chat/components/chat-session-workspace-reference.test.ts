@@ -321,16 +321,35 @@ describe("session workspace file reference resolution", () => {
   );
 
   it.each([
-    { label: "rootless", root: undefined, prefix: "./" },
-    { label: "POSIX-rooted", root: "/work", prefix: "/work/" },
+    {
+      label: "rootless",
+      root: undefined,
+      document: "./docs\\archive/index.md",
+      expected: "./docs\\archive/report.md",
+      sibling: "./docs/archive/report.md",
+    },
+    {
+      label: "rootless UNC-like",
+      root: undefined,
+      document: "\\\\archive/index.md",
+      expected: "./\\\\archive/report.md",
+      sibling: "./archive/report.md",
+    },
+    {
+      label: "POSIX-rooted",
+      root: "/work",
+      document: "/work/docs\\archive/index.md",
+      expected: "/work/docs\\archive/report.md",
+      sibling: "/work/docs/archive/report.md",
+    },
   ])(
     "follows a relative link inside a literal backslash folder of a $label document",
-    async ({ root, prefix }) => {
+    async ({ root, document: documentPath, expected, sibling }) => {
       const source = { workspaceId: "device-folder", root: root ?? null, fileRoot: root ?? null };
       const files: Record<string, string> = {
-        [`${prefix}docs\\archive/index.md`]: "[Report](report.md)",
-        [`${prefix}docs\\archive/report.md`]: "# Literal folder report",
-        [`${prefix}docs/archive/report.md`]: "# Nested folder report",
+        [documentPath]: "[Report](report.md)",
+        [expected]: "# Literal folder report",
+        [sibling]: "# Nested folder report",
       };
       const getFile = vi.fn<SessionWorkspaceHost["sessions"]["getFile"]>(
         async (sessionKey, path) => {
@@ -338,17 +357,17 @@ describe("session workspace file reference resolution", () => {
           if (content === undefined) {
             throw missingFileError();
           }
-          const relative = path.slice(prefix.length);
+          const relative = root ? path.slice(root.length + 1) : path;
           return {
             sessionKey,
             root,
             source,
-            file: textFile(relative, content, { workspacePath: root ? relative : path }),
+            file: textFile(relative.replace(/^\.\//, ""), content, { workspacePath: relative }),
           };
         },
       );
       const state = createReferenceState(createSessionCapabilityFixture({ getFile }));
-      await openSessionWorkspaceFile(state, { path: `${prefix}docs\\archive/index.md` });
+      await openSessionWorkspaceFile(state, { path: documentPath });
       const document = await loadedSidebarContent(state);
       if (document.kind !== "file") {
         throw new Error("expected the source Markdown document");
@@ -356,11 +375,7 @@ describe("session workspace file reference resolution", () => {
 
       await openSessionWorkspaceFile(state, { path: "report.md", relativeTo: document });
 
-      expect(getFile).toHaveBeenLastCalledWith(
-        "agent:main:current",
-        `${prefix}docs\\archive/report.md`,
-        expect.anything(),
-      );
+      expect(getFile).toHaveBeenLastCalledWith("agent:main:current", expected, expect.anything());
       expect(await loadedSidebarContent(state)).toMatchObject({
         rawText: "# Literal folder report",
       });
