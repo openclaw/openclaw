@@ -118,9 +118,22 @@ describeLive("agent exec clean-install Code Mode with environment authentication
       final: "DONE",
     });
     expect(result.toolSummary?.tools).toEqual(expect.arrayContaining(["read", "write"]));
-    expect(result.toolSummary?.failures).toBe(0);
-    await expect(fs.readFile(path.join(workspace, "output.txt"), "utf8")).resolves.toBe(
-      `${input}processed\n`,
-    );
+
+    // Capture the final write before the historical failure check can stop the test.
+    const output = await fs.readFile(path.join(workspace, "output.txt"), "utf8").catch(() => null);
+    const outputExactMatch = output === `${input}processed\n`;
+    const summary = result.toolSummary;
+    const failures = typeof summary?.failures === "number" ? summary.failures : undefined;
+    const unresolvedTool = summary?.unresolvedError?.toolName;
+    const diagnostic = `Code Mode filesystem smoke: ${JSON.stringify({
+      calls: Number.isSafeInteger(summary?.calls) ? summary?.calls : undefined,
+      failures,
+      outputReadable: output !== null,
+      outputExactMatch,
+      unresolvedTool:
+        unresolvedTool === "read" || unresolvedTool === "write" ? unresolvedTool : undefined,
+    })}`;
+    expect(failures, diagnostic).toBe(0);
+    expect(outputExactMatch, diagnostic).toBe(true);
   }, 330_000);
 });
