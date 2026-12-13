@@ -45,6 +45,7 @@ const SESSION_INSPECTION_BATCH_SIZE = 32;
 const ARCHIVE_LIST_BATCH_SIZE = 256;
 const MAX_PENDING_ARCHIVES = 4 * ARCHIVE_LIST_BATCH_SIZE;
 const ARCHIVE_LIST_RETRY_MS = 250;
+const MAX_ARCHIVE_LIST_ATTEMPTS = 2;
 const log = createSubsystemLogger("memory");
 
 type MemorySessionTranscriptUpdate = Parameters<
@@ -165,10 +166,12 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         this.scheduleSessionIndexPass();
       });
     });
-    let pendingFiles = new Set<string>();
+    type ArchiveAttempt = { failures: number; revision?: string };
+    const attempts = new Map<string, ArchiveAttempt>();
+    const pendingFiles = new Set<string>();
+    let recoveryAt = this.sessionRecoveryAt;
     let flushing = false;
     let stopped = false;
-    let retried = false;
     let retryTimer: NodeJS.Timeout | undefined;
     const inactive = () => stopped || this.closing || this.closed;
     const reportFailure = (err: unknown) => {
@@ -179,31 +182,41 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       try {
         await Promise.resolve();
         while (pendingFiles.size && !inactive()) {
-          const files: string[] = [];
+          const batch = new Map<string, ArchiveAttempt>();
           for (const file of pendingFiles) {
-            files.push(file);
             pendingFiles.delete(file);
-            if (files.length === ARCHIVE_LIST_BATCH_SIZE) {
+            batch.set(file, attempts.get(file)!);
+            if (batch.size === ARCHIVE_LIST_BATCH_SIZE) {
               break;
             }
           }
+          let failure: { error: unknown } | undefined;
           try {
-            const dirty = await this.findDirtyCorpusSessionFiles(files);
+            const dirty = await this.findDirtyCorpusSessionFiles([...batch.keys()]);
             if (!inactive() && dirty.length) {
               this.scheduleSessionDirty(dirty);
             }
-            retried = false;
-          } catch (err) {
-            if (inactive()) {
-              return;
-            }
-            if (retried) {
-              reportFailure(err);
-              retried = false;
+          } catch (error) {
+            failure = { error };
+          }
+          if (inactive()) {
+            return;
+          }
+          let retry = false;
+          for (const [file, attempt] of batch) {
+            if (attempts.get(file) !== attempt) {
               continue;
             }
-            retried = true;
-            pendingFiles = new Set([...files, ...pendingFiles]);
+            if (!failure) {
+              attempts.delete(file);
+            } else if (++attempt.failures === MAX_ARCHIVE_LIST_ATTEMPTS) {
+              reportFailure(failure.error);
+            } else {
+              pendingFiles.add(file);
+              retry = true;
+            }
+          }
+          if (retry) {
             retryTimer = setTimeout(
               () => void retryFlush().catch(reportFailure),
               ARCHIVE_LIST_RETRY_MS,
@@ -239,11 +252,28 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         ) {
           return;
         }
-        retried = false;
-        const file = path.resolve(update.sessionFile);
-        if (pendingFiles.size < MAX_PENDING_ARCHIVES) {
-          pendingFiles.add(file);
+        const agentId = update.target?.agentId || update.agentId;
+        if (agentId && normalizeAgentId(agentId) !== normalizeAgentId(this.agentId)) {
+          return;
         }
+        if (recoveryAt !== this.sessionRecoveryAt) {
+          recoveryAt = this.sessionRecoveryAt;
+          for (const [file, attempt] of attempts) {
+            if (attempt.failures === MAX_ARCHIVE_LIST_ATTEMPTS) {
+              attempts.delete(file);
+            }
+          }
+        }
+        const file = path.resolve(update.sessionFile);
+        const prior = attempts.get(file);
+        const revision = update.lifecycleRevision;
+        if (
+          prior ? !revision || revision === prior.revision : attempts.size >= MAX_PENDING_ARCHIVES
+        ) {
+          return;
+        }
+        attempts.set(file, { failures: 0, revision });
+        pendingFiles.add(file);
         return !flushing && !retryTimer ? startFlush() : undefined;
       });
     });
@@ -251,6 +281,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       stopped = true;
       clearTimeout(retryTimer);
       pendingFiles.clear();
+      attempts.clear();
       unsubscribeActivity();
       unsubscribeTranscripts();
     };

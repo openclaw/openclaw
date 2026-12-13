@@ -663,7 +663,7 @@ describe("session startup catch-up", () => {
       held.resolve([]);
       await harness.waitForSessionSync();
       expect(list.mock.calls.map(([targets]) => targets?.archiveFiles?.length)).toEqual([
-        1, 256, 256, 256, 256,
+        1, 256, 256, 256, 255,
       ]);
       await flushSessionSync(harness, 5 * 60_000 + 1);
       expect(harness.indexedContents).toEqual(["User: overflow memory"]);
