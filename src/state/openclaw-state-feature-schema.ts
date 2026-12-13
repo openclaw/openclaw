@@ -90,8 +90,7 @@ export function getOpenClawStateFeatureSchemaSql(table: string, options?: Schema
   }
   if (table === "skill_library_entries" && options === undefined) {
     return extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, table, {
-      endMarker: "-- End profile-owned skill library.",
-      includeEndMarker: false,
+      endMarker: extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "skill_library_uploads"),
       errorMessage: "Canonical skill library schema missing.",
     });
   }
