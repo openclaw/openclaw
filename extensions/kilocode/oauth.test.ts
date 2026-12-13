@@ -1600,7 +1600,11 @@ describe("plugin wiring", () => {
     expect(guardedFetch).not.toHaveBeenCalled();
   });
 
-  it("rejects an incompatible starter model even when primary selects another row", async () => {
+  it("allows an incompatible starter when plain login retains a compatible Kilo primary", async () => {
+    reply(DEVICE_PAYLOAD);
+    reply(issuedTokens());
+    reply(profilePayload());
+
     const provider = await registerSingleProviderPlugin(plugin);
     const method = provider.auth!.find((entry) => entry.id === "oauth")!;
     const { ctx } = authContext({
@@ -1623,13 +1627,12 @@ describe("plugin wiring", () => {
         },
       },
     });
-    const error = await method.run(ctx).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(ProviderAuthFailure);
-    expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
-    expect((error as ProviderAuthFailure).providerDetail).toMatch(
-      /default Kilo model.*OrganizationId.*open Models/u,
-    );
-    expect(guardedFetch).not.toHaveBeenCalled();
+    const pending = method.run(ctx);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await pending;
+    expect(result.profiles).toHaveLength(1);
+    expect(guardedFetch).toHaveBeenCalled();
   });
 
   it("allows an incompatible starter on credential-only login with a Kilo primary", async () => {

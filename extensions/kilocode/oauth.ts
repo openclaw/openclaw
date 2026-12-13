@@ -1042,14 +1042,20 @@ export function assertCompatibleKilocodeOAuthConfig(
     }
   }
   const modelsToValidate = new Map<string, string>();
-  if (!options.credentialOnly) {
-    modelsToValidate.set(starterModelId, "default Kilo model");
-  }
   if (primaryModelId !== undefined) {
     modelsToValidate.set(primaryModelId, "selected model");
+  } else if (!options.credentialOnly) {
+    modelsToValidate.set(starterModelId, "default Kilo model");
   }
   for (const [modelId, label] of modelsToValidate) {
-    const model = provider.models?.find((candidate) => candidate.id === modelId);
+    const model = provider.models?.find((candidate) => {
+      const id = candidate.id.trim();
+      if (id === modelId) {
+        return true;
+      }
+      const lower = id.toLowerCase();
+      return lower.startsWith("kilocode/") && id.slice(id.indexOf("/") + 1) === modelId;
+    });
     const effectiveBaseUrl = model?.baseUrl ?? provider.baseUrl;
     if (effectiveBaseUrl) {
       try {
