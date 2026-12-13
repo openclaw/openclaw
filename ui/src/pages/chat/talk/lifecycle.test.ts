@@ -27,12 +27,18 @@ const { WebRtc, Relay, start, relayActivate } = vi.hoisted(() => {
   };
 });
 
-// mock-isolation: Control relay activation failures without opening a live audio stream.
-vi.mock("./gateway-relay.ts", () => ({ GatewayRelayRealtimeTalkTransport: Relay }));
-// mock-isolation: The transport loader also imports Google Live; keep browser SDK state out of Node.
-vi.mock("./google-live.ts", () => ({ GoogleLiveRealtimeTalkTransport: vi.fn() }));
-// mock-isolation: Hold startup and replay late callbacks without a browser peer connection.
-vi.mock("./webrtc.ts", () => ({ WebRtcSdpRealtimeTalkTransport: WebRtc }));
+vi.mock("./gateway-relay.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./gateway-relay.ts")>()),
+  GatewayRelayRealtimeTalkTransport: Relay,
+}));
+vi.mock("./google-live.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./google-live.ts")>()),
+  GoogleLiveRealtimeTalkTransport: vi.fn(),
+}));
+vi.mock("./webrtc.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./webrtc.ts")>()),
+  WebRtcSdpRealtimeTalkTransport: WebRtc,
+}));
 
 import { RealtimeTalkSession } from "./session.ts";
 
