@@ -8,7 +8,6 @@ export function normalizeWorkspaceDir(workspaceDir?: string): string | null {
   }
   const expanded = trimmed.startsWith("~") ? resolveUserPath(trimmed) : trimmed;
   const resolved = path.resolve(expanded);
-  // Refuse filesystem roots as "workspace" (too broad; almost always a bug).
   if (resolved === path.parse(resolved).root) {
     return null;
   }

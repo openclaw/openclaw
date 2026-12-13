@@ -1,11 +1,9 @@
-/** One-shot occurrence ownership across manual runs and scheduling. */
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { parseAbsoluteTimeMs } from "../parse.js";
 import { computeNextRunAtMs } from "../schedule.js";
 import { resolveCronSessionTargetSessionKey } from "../session-target.js";
 import type { CronJob, CronRunStatus } from "../types.js";
 
-/** Only explicit conversation continuations can rearm a one-shot through next_check. */
 export function isCronOneShotContinuationJob(
   job: Pick<CronJob, "schedule" | "payload" | "sessionTarget">,
 ): boolean {
@@ -16,7 +14,6 @@ export function isCronOneShotContinuationJob(
   );
 }
 
-/** A finished one-shot can leave a separate retry or an explicit next check pending. */
 export function pendingOneShotFollowUpAtMs(job: CronJob, lastRunStatus: CronRunStatus | undefined) {
   const { lastRunAtMs, nextRunAtMs, pacedNextRunAtMs } = job.state;
   return job.schedule.kind === "at" &&
@@ -29,7 +26,6 @@ export function pendingOneShotFollowUpAtMs(job: CronJob, lastRunStatus: CronRunS
     : undefined;
 }
 
-/** A retained one-shot owns its occurrence until consumption or a schedule edit. */
 export function resolveForcePreservedOneShotAtMs(job: CronJob): number | undefined {
   if (job.schedule.kind !== "at") {
     return undefined;
@@ -43,7 +39,6 @@ export function resolveForcePreservedOneShotAtMs(job: CronJob): number | undefin
     : undefined;
 }
 
-/** Only future occurrences are borrowed; retry or pacing slots take precedence. */
 export function resolveManualOneShotOccurrenceAtMs(job: CronJob, ownershipAtMs: number) {
   const occurrenceAtMs =
     job.schedule.kind === "at"
@@ -56,12 +51,10 @@ export function resolveManualOneShotOccurrenceAtMs(job: CronJob, ownershipAtMs: 
     : undefined;
 }
 
-/** Reservation owns this provenance before an enablement edit can make completion stale. */
 export function retainManualOneShotOccurrence(job: CronJob, ownershipAtMs: number): void {
   job.state.forcePreservedNextRunAtMs = resolveManualOneShotOccurrenceAtMs(job, ownershipAtMs);
 }
 
-/** Retained occurrences can restore a missing runnable slot after enablement. */
 export function clearInvalidForcePreservedNextRun(job: CronJob): boolean {
   const preserved = job.state.forcePreservedNextRunAtMs;
   const retainsOccurrence =
@@ -83,7 +76,6 @@ export function computeOneShotNextRunAtMs(job: CronJob, lastRunStatus: CronRunSt
     return preserved;
   }
   const atMs = job.schedule.kind === "at" ? parseAbsoluteTimeMs(job.schedule.at) : null;
-  // A consumed occurrence stays ended unless the schedule was moved past the last run.
   if (job.state.oneShotEnded || lastRunStatus === "ok") {
     const startedAt = job.state.oneShotEnded
       ? (job.state.runningAtMs ?? job.state.lastRunAtMs)

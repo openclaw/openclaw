@@ -14,7 +14,6 @@ afterEach(() => vi.restoreAllMocks());
 test.skipIf(process.platform !== "linux").each([false, true])(
   "kills a memory-hog descendant and preserves the background diagnostic (PTY=%s)",
   async (usePty) => {
-    // Scale the real host-derived default, never allocate the machine's actual budget.
     vi.spyOn(os, "totalmem").mockReturnValue(512 * 1024 ** 2);
     vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
     vi.spyOn(process.memoryUsage, "rss").mockReturnValue(64 * 1024 ** 2);

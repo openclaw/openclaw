@@ -68,7 +68,6 @@ it.each(["cancel", "cancel-on-entry", "idle", "timeout", "failure"] as const)(
     }
     await vi.advanceTimersByTimeAsync(0);
     const flushed = sessionManager.flushPendingToolResultsAsync.mock.calls.length;
-    // A provider may reject its old idle promise after cancellation won the wait.
     if (outcome === "cancel" || outcome === "cancel-on-entry") {
       idle.reject(new Error("late idle failure"));
     } else {

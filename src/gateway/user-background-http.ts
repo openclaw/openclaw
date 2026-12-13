@@ -7,7 +7,6 @@ import { authorizeControlUiReadRequestOrReply } from "./http-auth-utils.js";
 import { sendJson, sendMethodNotAllowed } from "./http-common.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
 
-/** Private bytes are never authorized by an asset ID, avatar visibility, or a query token. */
 export async function handleUserBackgroundHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -54,8 +53,6 @@ export async function handleUserBackgroundHttpRequest(
   if (!auth) {
     return true;
   }
-  // CORS is separate from explicit-credential authorization. Reapply the live
-  // origin grant after attribution; revoked browser origins must not inherit ACAO.
   setControlUiImageCorsHeaders(req, res, options.getRuntimeConfig?.() ?? getRuntimeConfig());
   const profileId = auth.authenticatedUserProfile?.profileId;
   if (!profileId || !parsed.assetId) {
@@ -66,7 +63,6 @@ export async function handleUserBackgroundHttpRequest(
     const prepared = await getUserBackgroundImage(profileId, parsed.assetId, {
       includeBytes: req.method !== "HEAD",
     });
-    // The image may be replaced or removed while the read yields.
     if (!prepared.isCurrent()) {
       continue;
     }

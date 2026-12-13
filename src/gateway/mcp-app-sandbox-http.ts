@@ -47,13 +47,10 @@ function handleMcpAppSandboxHttpRequest(req: IncomingMessage, res: ServerRespons
   for (const [name, value] of Object.entries(headers)) {
     res.setHeader(name, value);
   }
-  // A mismatched URL can come from another Gateway version sharing this host.
-  // Serve the current shell, but never retain it under a different content hash.
   res.setHeader(
     "Cache-Control",
     url.searchParams.get("v") === version ? "public, max-age=31536000, immutable" : "no-store",
   );
-  // Keep GET and HEAD representation metadata aligned while suppressing the HEAD body.
   res.setHeader("Content-Length", String(Buffer.byteLength(html)));
   res.end(req.method === "HEAD" ? undefined : html);
   return true;
@@ -61,7 +58,6 @@ function handleMcpAppSandboxHttpRequest(req: IncomingMessage, res: ServerRespons
 
 type SandboxHostOptions = { clients: ReadonlySet<GatewayClient> };
 
-/** Isolated shell and explicitly granted file resources, never arbitrary Gateway data. */
 export function createSandboxHostHttpServer(
   tlsOptions?: TlsOptions,
   options?: SandboxHostOptions,
@@ -73,7 +69,6 @@ export function createSandboxHostHttpServer(
   return tlsOptions ? createHttpsServer(tlsOptions, listener) : createHttpServer(listener);
 }
 
-/** Shared dedicated-surface owner for listener and virtual ingress transports. */
 export function createSandboxHostHttpRequestHandler(
   options?: SandboxHostOptions,
 ): (req: IncomingMessage, res: ServerResponse) => Promise<void> {

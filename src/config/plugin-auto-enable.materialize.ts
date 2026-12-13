@@ -1,4 +1,3 @@
-// Applies existing activation policy to already prepared candidates.
 import {
   asOptionalObjectRecord,
   asOptionalRecord,
@@ -41,7 +40,6 @@ import { ensurePluginAllowlisted } from "./plugins-allowlist.js";
 import { copyConfigResolutionFactsThroughRewrite } from "./resolution-facts.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
-/** Maximum bytes to read from an external catalog file before rejecting it. */
 const MAX_EXTERNAL_CATALOG_BYTES = 16 * 1024 * 1024;
 const log = createSubsystemLogger("config/plugin-catalog");
 
@@ -52,9 +50,6 @@ function resolveExternalCatalogPreferOver(channelId: string, env: NodeJS.Process
       continue;
     }
     try {
-      // Resolve symlinks so a catalog file that points to a regular file
-      // keeps working while the bounded regular-file read still rejects
-      // directories, FIFOs, and oversized targets.
       const resolvedRealPath = pluginCacheRealpathSync(resolved);
       if (!resolvedRealPath) {
         continue;
@@ -75,9 +70,6 @@ function resolveExternalCatalogPreferOver(channelId: string, env: NodeJS.Process
           : [];
       }
     } catch (err) {
-      // Surface oversized catalogs so operators know a configured file was
-      // skipped — unlike parse or permission errors which mean the file is
-      // genuinely unusable.
       if (err instanceof Error && err.message.startsWith("File exceeds")) {
         log.warn(
           `skipping oversized external catalog file (max ${MAX_EXTERNAL_CATALOG_BYTES} bytes): ${resolved}`,
@@ -159,7 +151,6 @@ function isPluginExplicitlyDisabled(
       return true;
     }
   }
-  // Policy lives under the canonical lowercase key, not the manifest spelling.
   return policy.entries[normalizePluginId(pluginId)]?.enabled === false;
 }
 
@@ -169,7 +160,6 @@ export function needsPluginAllowlistRepair(
   policyId: string,
 ): boolean {
   const allow = cfg.plugins?.allow;
-  // A nonempty configured list is restrictive even if normalization removed every id.
   return Array.isArray(allow) && allow.length > 0 && !policy.allow.includes(policyId);
 }
 
@@ -182,7 +172,6 @@ function isPluginExplicitlySelected(
   if (policy.allow.includes(policyId)) {
     return true;
   }
-  // Read raw entries: the normalized view drops apiKey and env. Any spelling of the id counts.
   return Object.entries(cfg.plugins?.entries ?? {}).some(
     ([key, entry]) => normalizePluginId(key) === policyId && hasMaterialPluginEntryConfig(entry),
   );
@@ -198,11 +187,6 @@ function disableImplicitPreferredOverPlugin(params: {
   if (isPluginExplicitlySelected(params.originalConfig, params.originalPolicy, params.pluginId)) {
     return params.config;
   }
-  // A built-in channel id can remain in the static channel catalog after its
-  // bundled plugin has been externalized. Do not synthesize a disabled entry
-  // for that owner unless it is still present in the runtime manifest set.
-  // Otherwise registry alias normalization can fold the stale channel id back
-  // onto the external owner and override its explicit enabled entry.
   if (!params.manifestRegistry.plugins.some((plugin) => plugin.id === params.pluginId)) {
     return params.config;
   }
@@ -264,8 +248,6 @@ export function hasMaterialPluginEntryConfig(entry: unknown): boolean {
   }
   return (
     entry.enabled === true ||
-    // Validation materializes `{}` defaults for enabled plugins; an empty object carries
-    // no operator configuration and must not widen a restrictive plugins.allow.
     (isRecord(entry.config) && Object.keys(entry.config).length > 0) ||
     isRecord(entry.hooks) ||
     isRecord(entry.subagent) ||
@@ -322,7 +304,6 @@ export function materializePluginAutoEnableCandidatesInternal(params: {
   );
   const originalPolicy = normalizePluginsConfig(next.plugins);
   let normalizedConfig = originalPolicy;
-  // Rewrites own a new policy snapshot; candidate reads share the current one.
   const updateConfig = (config: OpenClawConfig) => {
     if (config.plugins !== next.plugins) {
       normalizedConfig = normalizePluginsConfig(config.plugins);
@@ -348,7 +329,6 @@ export function materializePluginAutoEnableCandidatesInternal(params: {
       if (entry.kind === "configured-plugin-repaired") {
         return null;
       }
-      // An admitted manifest already establishes that a provider/tool owns no channels.
       if (plugin?.channels.length === 0) {
         return null;
       }
@@ -405,7 +385,6 @@ export function materializePluginAutoEnableCandidatesInternal(params: {
       builtInChannelId != null
         ? asOptionalRecord(next.channels?.[builtInChannelId])?.enabled === true
         : normalizedConfig.entries[policyId]?.enabled === true ||
-          // Selecting credentials or a model for an active provider is not a plugin toggle.
           ((entry.kind === "provider-auth-configured" ||
             entry.kind === "provider-model-configured") &&
             plugin?.origin === "bundled" &&
@@ -463,10 +442,6 @@ export function materializePluginAutoEnableCandidatesInternal(params: {
   }
 
   if (next !== params.config) {
-    // Auto-enable rebuilds the touched config sections, so the result reaches callers
-    // without the loader's unresolved-reference facts. Credential consumers (for example
-    // A2A peer tokens on the message CLI path) read those facts to tell an unset `${VAR}`
-    // from literal text, so carry them over for every path the rewrite left untouched.
     copyConfigResolutionFactsThroughRewrite(params.config, next);
   }
 

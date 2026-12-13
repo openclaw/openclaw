@@ -61,8 +61,6 @@ export function createGatewayConfiguredDatabaseMatcher(
   if (paths !== cached?.paths && isDeeplyFrozenPlainData(cfg)) {
     configuredAdmissionPaths.set(cfg, { admission, registryToken, context, paths });
   }
-  // Exact configured claims need no disk evidence. Alias evidence belongs to this read so
-  // replacing or retargeting a file cannot reuse an earlier filesystem observation.
   let physical: { key: (pathname: string) => string; paths: Set<string> } | undefined;
   const candidates = paths.values();
   return (pathname: string): boolean => {
@@ -90,9 +88,7 @@ export function createGatewayConfiguredDatabaseMatcher(
         if (candidateKey === requestedKey) {
           return true;
         }
-      } catch {
-        // Startup owns sibling inspection refusals; they cannot block a healthy alias.
-      }
+      } catch {}
     }
     return false;
   };
@@ -102,7 +98,6 @@ export function storeTargetKey(target: SessionStoreTarget): string {
   return `${target.agentId}\0${target.storePath}`;
 }
 
-// Template-backed stores need per-agent scans before they can be merged for Gateway views.
 export function isStorePathTemplate(store?: string): boolean {
   return typeof store === "string" && store.includes("{agentId}");
 }
@@ -142,7 +137,6 @@ function discoveryReadOptions(discovery?: GatewaySessionStoreDiscovery) {
     : {};
 }
 
-/** Exclude retired discovery targets before resolution can open their databases. */
 export function gatewayDiscoveryReadOptions(
   cfg: OpenClawConfig,
   discovery?: GatewaySessionStoreDiscovery,
@@ -173,8 +167,6 @@ export function resolveSharedStoreRowOwner(
     agentId: resolveSessionStoreCompatibilityAgentId(cfg),
     env,
   });
-  // Registry aliases do not turn legacy selectors into shared stores. Reuse the
-  // configured selector's own classification from the physical dedupe pass.
   if (!sharedStorePaths.has(configuredPath)) {
     return undefined;
   }
@@ -216,7 +208,6 @@ export function createGatewayRetainedStoreMatcher(
       "Session discovery requires worker preparation; await the asynchronous session store loader.",
     );
   }
-  // The shipped synchronous SDK also supports offline one-shot callers without a Gateway.
   return discovery || snapshot
     ? createRetainedAgentDatabaseMatcherFromSnapshot(
         env,

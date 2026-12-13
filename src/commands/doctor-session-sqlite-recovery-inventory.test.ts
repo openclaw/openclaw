@@ -193,7 +193,6 @@ it.skipIf(process.platform === "win32").each(["import", "publication"] as const)
 it("preserves the latest failed run's rollback when duplicate references are coalesced", async () => {
   await withOpenClawTestState({ label: "doctor-duplicate-restore-first" }, async (state) => {
     const { bytes, moves, recordRun, doctor, inventory } = createRetainedDuplicateArchives(state);
-    // This run owns only the later copy; another manifest retains the equivalent survivor.
     const failed = recordRun([moves[1]!], true);
 
     const recovered = await doctor("recover");
@@ -321,7 +320,6 @@ it.each([0, 1])(
     await withOpenClawTestState({ label: "doctor-missing-duplicate" }, async (state) => {
       const { archives, bytes, doctor, inventory } = createRetainedDuplicateArchives(state);
       const before = inventory();
-      // Exercise either ordering in the persisted inventory, not filesystem creation order.
       const ordered = [...before.references.keys()].filter((file) => archives.includes(file));
       const missing = ordered[index]!;
       const survivor = ordered[1 - index]!;
@@ -353,8 +351,6 @@ it("protects a large historical index and all siblings within the inventory budg
   const elapsed = performance.now() - start;
   expect(artifacts.filter((item) => item.outcome === "protected")).toHaveLength(10_000);
   expect(artifacts.at(-1)?.outcome).toBe("blocked");
-  // Ten thousand originals previously took seconds of quadratic graph rebuilding;
-  // this allowance remains orders of magnitude above the linear traversal.
   expect(elapsed).toBeLessThan(5_000);
 });
 

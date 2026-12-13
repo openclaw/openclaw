@@ -94,7 +94,6 @@ it.each([true, false])(
       const observedEmailChecks: boolean[] = [];
       const value = {
         get endpoint() {
-          // A caller's validation can run while the plugin reads a property.
           observedEmailChecks.push(Format.Get("email")?.("not an email") ?? false);
           return "https://example.com";
         },

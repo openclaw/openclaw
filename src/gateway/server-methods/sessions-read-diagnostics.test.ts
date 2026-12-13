@@ -98,9 +98,7 @@ async function prepareListFixture() {
   await initializeSessionReadContext(context);
   const projection = getSessionRowProjection(context)!;
   const request = { agentId: "main", limit: 1 };
-  // Reuse metrics require actual display demand, not only catalog readiness.
   await listSessions({ context, client, request });
-  // Observe the exercised operations, even when fixture warm-up itself logs a slow read.
   records = [];
   vi.mocked(sessionLog.warn).mockClear();
   return { context, client, projection, list: () => listSessions({ context, client, request }) };
@@ -205,7 +203,6 @@ function controlProjectionClock(afterRow?: () => void) {
     } finally {
       cpu.user += 1_250;
       cpu.system += 250;
-      // Readiness can repeat selection; each trace must account for all of its injected work.
       const trace = getActiveDiagnosticTraceContext()?.traceId;
       preparationCpuByTrace.set(trace, (preparationCpuByTrace.get(trace) ?? 0) + 1.5);
     }

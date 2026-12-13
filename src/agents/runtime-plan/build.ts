@@ -124,15 +124,12 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
     ? { metadataSnapshot: toolPlanningMetadataSnapshot }
     : undefined;
   const providerRuntimeHandleForPlugins = resolvePreparedProviderRuntimeHandle(params);
-  // The profile and its lowering policy share one captured owner; absent policy is final too.
   const profilePolicy = params.preparedModelProfile
     ? params.preparedModelProfile.policy
     : resolveProviderModelProfilePolicy({
         provider: params.provider,
         runtimeHandle: providerRuntimeHandleForPlugins,
       });
-  // Native startup may defer its prompt profile; the original selected transport
-  // still needs its own defaults before native prompt selection can change owners.
   const transportProfile =
     params.preparedModelProfile?.modelProfile ??
     params.modelProfile ??
@@ -310,7 +307,6 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       },
     },
     transcript: {
-      // Default getters memoize; override resolvers intentionally remain fresh.
       get policy() {
         return (memoizedTranscriptPolicy ??= resolveTranscriptRuntimePolicy());
       },

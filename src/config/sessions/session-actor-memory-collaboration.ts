@@ -67,7 +67,6 @@ export function mutateSessionActorMemoryCollaboration(
       : "expectedSessionId" in command.input
         ? command.input.expectedSessionId
         : undefined;
-  // This binds an actual write to the requested transcript, not a bookkeeping revision.
   if (expectedSessionId !== undefined && entry?.sessionId !== expectedSessionId) {
     throw new SessionWorkStartInvalidatedError("session changed before collaboration mutation");
   }

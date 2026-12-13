@@ -41,7 +41,6 @@ it.each([
   closeOpenClawStateDatabaseForTest();
   renameSync(pathname, `${pathname}.seed`);
   copyFileSync(`${pathname}.seed`, pathname);
-  // Exercise Linux's provenance contract on every host without a subprocess fixture.
   const fileProvenance = `fixture:${statSync(pathname).ino}`;
   vi.spyOn(provenance, "readAgentDatabaseLeaseProvenance").mockReturnValue(
     name === "unavailable provenance" ? null : fileProvenance,
@@ -75,7 +74,6 @@ it.each([
       }),
     );
   }
-  // Remove this process's seed admission and seal, as in a separate cold opener.
   revokeSqliteDatabaseAdmissionsForPath(pathname);
   const check = vi.spyOn(integrity, "assertSqliteIntegrity");
 
