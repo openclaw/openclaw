@@ -2,6 +2,7 @@
 /* @vitest-environment-options {"url":"http://chat-pane-stop.test/"} */
 
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { SESSION_ABORT_KEEPS_QUEUE } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
@@ -18,6 +19,11 @@ function sessionsWith(...sessions: GatewaySessionRow[]) {
 }
 
 function createStopFixture(scopes = ["operator.write"], useSessionOwner = false) {
+  const gatewayHello = (nextScopes = scopes) => {
+    const hello = sessionMutationGatewayHello(nextScopes);
+    hello.features = { ...hello.features, capabilities: [SESSION_ABORT_KEEPS_QUEUE] };
+    return hello;
+  };
   const request = vi.fn(async (_method: string, _params?: unknown): Promise<unknown> => ({
     aborted: true,
   }));
@@ -49,7 +55,7 @@ function createStopFixture(scopes = ["operator.write"], useSessionOwner = false)
   state.sessionsResult = sessionsWith(session);
   let snapshot: ApplicationGatewaySnapshot = {
     ...pane.context.gateway.snapshot,
-    hello: sessionMutationGatewayHello(scopes),
+    hello: gatewayHello(),
   };
   state.hello = snapshot.hello;
   const onDenied = vi.fn();
@@ -68,7 +74,7 @@ function createStopFixture(scopes = ["operator.write"], useSessionOwner = false)
     pane.applyGatewaySnapshot(snapshot);
   };
   const reconnect = (nextScopes = scopes, methods?: string[], recoveryScope?: string) => {
-    const hello = sessionMutationGatewayHello(nextScopes);
+    const hello = gatewayHello(nextScopes);
     if (hello.auth && recoveryScope !== undefined) {
       hello.auth.recoveryScope = recoveryScope;
     }
@@ -134,6 +140,22 @@ describe("chat pane Stop intent", () => {
     stop?.();
     expect(fixture.request).not.toHaveBeenCalled();
     expect(fixture.onDenied).toHaveBeenCalledOnce();
+  });
+
+  it("keeps exact Stop when a reconnect loses the queue-preservation guarantee", () => {
+    const fixture = createStopFixture();
+    const stop = fixture.callbacks().onAbort;
+    fixture.reconnect();
+    if (!fixture.state.hello?.features) {
+      throw new Error("Expected reconnected Gateway features");
+    }
+    fixture.state.hello.features.capabilities = [];
+    stop?.();
+    expect(fixture.request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
+      sessionKey: fixture.session.key,
+      runId: "original-run",
+      userInitiated: true,
+    });
   });
 
   it.each(["operator.sessions.read", "operator.write"])(
