@@ -24,6 +24,7 @@ import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
 import {
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
+  importLanceDbMemories,
   listDailyMemoryPaths,
   resolveMemoryImportFile,
   selectedMemoryFilePage,
@@ -380,6 +381,20 @@ export function createKnowledgeService(
           tool.sandbox?.workspaceDir ??
           (!tool.sandboxed && workspace ? resolve(workspace) : undefined);
         const selection = tool.toolBindings?.knowledge_scribe;
+        const savedMemories = tool.toolBindings?.knowledge_memory_import_expects_lancedb === true;
+        if (input.operation === "import_lancedb") {
+          if (!hasMemorySourceSelection(selection) || !selection.sources.includes("lancedb")) {
+            throw new Error("Saved memories were not selected for this import.");
+          }
+          const result = await withStore(
+            context,
+            "write",
+            (runtime, access) => importLanceDbMemories(tool, runtime, access, context.signal),
+            { requiredVisibility: "private" },
+          );
+          const next = typeof observe === "function" ? await observe(result) : undefined;
+          return typeof next === "string" ? { ...result, nextAction: next } : result;
+        }
         const finishing =
           input.operation === "complete" || input.operation === "save" ? input : undefined;
         const decision = finishing?.result;
@@ -522,7 +537,7 @@ export function createKnowledgeService(
         );
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
-            { ...result, sourceRoot },
+            { ...result, sourceRoot, expectsLanceDb: savedMemories },
             input.operation === "complete" ? input.file : undefined,
             requestedFiles?.map((file) => file.path),
             listDaily,
