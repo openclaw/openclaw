@@ -14,7 +14,10 @@ import {
 } from "../../utils/delivery-context.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { ConversationRouteContext } from "./conversation-route-context.js";
-import { canonicalTelegramGeneralTopicAddress } from "./telegram-general-topic-identity.js";
+import {
+  canonicalTelegramGeneralTopicAddress,
+  isTelegramGroupDeliveryAddress,
+} from "./telegram-general-topic-identity.js";
 import type { SessionEntry } from "./types.js";
 
 export type ConversationKind = ChatType;
@@ -44,6 +47,21 @@ function normalizeThreadId(value: unknown): string | undefined {
 
 function normalizeKind(value: unknown): ConversationKind {
   return normalizeChatType(typeof value === "string" ? value : undefined) ?? "direct";
+}
+
+export function resolveDeliveryConversationKind(
+  kind: ConversationKind,
+  channel: string | undefined,
+  target: string | undefined,
+): ConversationKind {
+  return kind === "direct" && isTelegramGroupDeliveryAddress(channel, target) ? "group" : kind;
+}
+
+export function isInheritedGroupAddress(
+  entry: SessionEntry,
+  identity: ConversationIdentity,
+): boolean {
+  return identity.kind === "group" && normalizeKind(entry.chatType) === "direct";
 }
 
 function resolvePairedOriginPeerId(params: {
@@ -160,12 +178,13 @@ export function conversationIdentityFromSessionEntry(
 ): ConversationIdentity | null {
   const deliveryContext = deliveryContextFromSession(entry);
   const origin = sessionDeliveryOrigin(entry);
-  const kind = normalizeKind(entry.chatType);
+  const sessionKind = normalizeKind(entry.chatType);
   const routeTarget = normalizeText(deliveryContext?.to);
   const deliveryTarget =
-    routeTarget ?? (kind === "direct" ? normalizeText(origin?.from) : undefined);
+    routeTarget ?? (sessionKind === "direct" ? normalizeText(origin?.from) : undefined);
   const routeOwnsTarget = Boolean(routeTarget);
   const channel = routeOwnsTarget ? deliveryContext?.channel : normalizeText(origin?.provider);
+  const kind = resolveDeliveryConversationKind(sessionKind, channel, deliveryTarget);
   // Outbound routes can use an alias for delivery while `origin.from` carries
   // the canonical peer. Trust it only when both snapshots are fully paired.
   const pairedOriginPeerId = routeTarget

@@ -68,6 +68,7 @@ export async function runWithScopedSessionAccess<T>(params: {
       },
     );
   const admission = await beginSessionEffect({
+    producer: "session-tool",
     target: captureSessionTarget({
       storeScope: storePath,
       sessionKey: params.targetSessionKey,

@@ -87,6 +87,7 @@ struct LiveActivitySettingsScreen: View {
 struct LiveActivityFeaturePreview: View {
     var avatar: UIImage?
     var badge: String
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var beat = Beat.tool
     @State private var expanded = false
@@ -158,7 +159,7 @@ struct LiveActivityFeaturePreview: View {
             Text(
                 // swiftlint:disable:next line_length
                 "Preview: the Dynamic Island and Lock Screen show the agent thinking, running a command, asking for approval, and finishing."))
-        .task(id: self.reduceMotion) { await self.run() }
+        .task(id: self.reduceMotion ? nil : self.scenePhase) { await self.run() }
     }
 
     private func screen(_ presentation: OpenClawActivityPresentation) -> some View {
@@ -292,23 +293,22 @@ struct LiveActivityFeaturePreview: View {
             self.expanded = false
             return
         }
-        let script: [(Beat, Bool, Double)] = [
-            (.thinking, false, 1.8), (.search, false, 1.6), (.tool, false, 1.8),
-            (.approval, true, 3.0), (.tool, false, 1.6), (.finished, true, 2.6), (.finished, false, 1.8),
+        guard self.scenePhase == .active else { return }
+        let script: [(Beat, Bool, Int)] = [
+            (.thinking, false, 1800), (.search, false, 1500), (.tool, false, 1800),
+            (.approval, true, 3000), (.tool, false, 1500), (.finished, true, 2700), (.finished, false, 1800),
         ]
         while !Task.isCancelled {
-            for (beat, expanded, seconds) in script {
+            for (beat, expanded, duration) in script {
                 withAnimation(.spring(response: 0.5, dampingFraction: 0.82)) {
                     self.beat = beat
                     self.expanded = expanded
                 }
-                // The dots hop in a wave as each step starts, then every 1.5 s while it runs.
-                let works = !expanded && (beat.state.phase == .working || beat.state.phase == .thinking)
-                let ticks = Int((seconds / 0.3).rounded())
-                for tick in 0..<ticks {
-                    if works, tick.isMultiple(of: 5) { self.wave &+= 1 }
-                    try? await Task.sleep(for: .seconds(0.3))
-                    guard !Task.isCancelled else { return }
+                let works = beat == .thinking || beat == .search || beat == .tool
+                let interval = works ? 1500 : duration
+                for elapsed in stride(from: 0, to: duration, by: interval) {
+                    if works { self.wave &+= 1 }
+                    do { try await Task.sleep(for: .milliseconds(min(interval, duration - elapsed))) } catch { return }
                 }
             }
         }

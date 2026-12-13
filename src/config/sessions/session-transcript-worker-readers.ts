@@ -343,6 +343,10 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "transcript-watermark", ...input }),
     (value) => value.watermark,
   ),
+  readLatestReport: reader(
+    (input) => ({ kind: "transcript-report", ...input }),
+    (value) => value.result,
+  ),
   readStats: reader(
     (input) => ({ kind: "transcript-stats", ...input }),
     (value) => value.stats,

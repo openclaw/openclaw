@@ -861,45 +861,60 @@ it("keeps a cursor reset across failed hydration until authoritative retry commi
 });
 
 it.each([
-  { empty: false, exhausted: false },
-  { empty: false, exhausted: true },
-  { empty: true, exhausted: false },
-  { empty: true, exhausted: true },
+  { name: "visible tail", empty: false },
+  { name: "visible tail, exhausted", empty: false, exhausted: true },
+  { name: "empty tail", empty: true },
+  { name: "empty tail, exhausted", empty: true, exhausted: true },
+  { name: "raw gap", empty: true, replacement: { totalMessages: 10 } },
+  { name: "smaller source", empty: true, replacement: { totalMessages: 4 } },
+  { name: "source reset", empty: true, replacement: { totalMessages: 6, windowReset: true } },
+  { name: "full visible tail", empty: false, full: true },
+  { name: "full empty tail", empty: true, full: true },
 ])(
-  "keeps hidden traversal across a tail refresh (empty=$empty, exhausted=$exhausted)",
-  async ({ empty, exhausted }) => {
+  "reconciles hidden traversal after refresh: $name",
+  async ({ empty, exhausted, replacement, full }) => {
     const messages = empty ? [] : [nativeHistoryMessage(5), nativeHistoryMessage(6)];
-    const tail = {
-      messages,
-      sessionId: "current",
-      hasMore: true,
-      olderCursor: "older-A",
-      nextOffset: 2,
-      totalMessages: 6,
-    };
+    const tail = { messages, sessionId: "current", totalMessages: 6 };
+    const opening = { ...tail, hasMore: true, olderCursor: "older-A", nextOffset: 2 };
     const { pane, state } = historyPane(
-      tail,
+      opening,
       { messages: [], sessionId: "current", ...(exhausted ? {} : { olderCursor: "older-B" }) },
-      tail,
+      full ? { ...tail, hasMore: false } : { ...opening, ...replacement },
     );
     await loadChatHistory(state, { deferBranches: true });
     const held = state.chatMessages;
     await pane.loadOlderMessages(false);
     const accepted = state.chatHistoryPagination;
-    expect(accepted).toEqual(
-      exhausted
-        ? { hasMore: false, totalMessages: 6 }
-        : { hasMore: true, olderCursor: "older-B", totalMessages: 6 },
-    );
+    if (!replacement && !full) {
+      expect(accepted).toEqual(
+        exhausted
+          ? { hasMore: false, totalMessages: 6 }
+          : { hasMore: true, olderCursor: "older-B", totalMessages: 6 },
+      );
+    }
 
     await loadChatHistory(state, { deferBranches: true });
 
-    expect(state.chatMessages).toEqual(held);
-    expect(state.chatHistoryPagination).toEqual(accepted);
-    expect(
-      readChatSessionSnapshot(state.chatMessagesBySession, state, { sessionKey: state.sessionKey })
-        ?.pagination,
-    ).toEqual(accepted);
+    if (full) {
+      expect(state.chatMessages).toEqual(messages);
+      expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 6 });
+    } else if (replacement) {
+      expect(state.chatMessages).toEqual([]);
+      expect(state.chatHistoryPagination).toEqual({
+        hasMore: true,
+        olderCursor: "older-A",
+        nextOffset: 2,
+        totalMessages: replacement.totalMessages,
+      });
+    } else {
+      expect(state.chatMessages).toEqual(held);
+      expect(state.chatHistoryPagination).toEqual(accepted);
+      expect(
+        readChatSessionSnapshot(state.chatMessagesBySession, state, {
+          sessionKey: state.sessionKey,
+        })?.pagination,
+      ).toEqual(accepted);
+    }
   },
 );
 
@@ -913,61 +928,6 @@ it.each([false, true])("silently stops unanchored history (trimmed=%s)", async (
   expect(request).not.toHaveBeenCalled();
   expect(pane.history.olderError).toBeNull();
   expect(pane.hasOlderMessages()).toBe(false);
-});
-
-it.each([
-  { name: "raw gap", totalMessages: 10 },
-  { name: "smaller source", totalMessages: 4 },
-  { name: "source reset", totalMessages: 6, windowReset: true },
-])("replaces all-hidden traversal after $name", async ({ name: _name, ...replacement }) => {
-  const tail = {
-    messages: [],
-    sessionId: "current",
-    hasMore: true,
-    olderCursor: "older-A",
-    nextOffset: 2,
-    totalMessages: 6,
-  };
-  const { pane, state } = historyPane(
-    tail,
-    { messages: [], sessionId: "current", olderCursor: "older-B" },
-    { ...tail, ...replacement },
-  );
-  await loadChatHistory(state, { deferBranches: true });
-  await pane.loadOlderMessages(false);
-
-  await loadChatHistory(state, { deferBranches: true });
-
-  expect(state.chatMessages).toEqual([]);
-  expect(state.chatHistoryPagination).toEqual({
-    hasMore: true,
-    olderCursor: "older-A",
-    nextOffset: 2,
-    totalMessages: replacement.totalMessages,
-  });
-});
-
-it.each([false, true])("adopts authoritative full exhaustion (empty=%s)", async (empty) => {
-  const messages = empty ? [] : [nativeHistoryMessage(5), nativeHistoryMessage(6)];
-  const { pane, state } = historyPane(
-    {
-      messages,
-      sessionId: "current",
-      hasMore: true,
-      olderCursor: "older-A",
-      nextOffset: 2,
-      totalMessages: 6,
-    },
-    { messages: [], sessionId: "current", olderCursor: "older-B" },
-    { messages, sessionId: "current", hasMore: false, totalMessages: 6 },
-  );
-  await loadChatHistory(state, { deferBranches: true });
-  await pane.loadOlderMessages(false);
-
-  await loadChatHistory(state, { deferBranches: true });
-
-  expect(state.chatMessages).toEqual(messages);
-  expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 6 });
 });
 
 it.each([

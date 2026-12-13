@@ -17,6 +17,8 @@ import type { CronService } from "../../cron/service.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { cronStoreKey } from "../../cron/store/key.js";
 import type { CronRunHistoryWrite } from "../../cron/store/run-history.types.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureUserProfilesSchema } from "../../state/user-profiles-schema.js";
@@ -575,11 +577,21 @@ describe("cron.runs session visibility", () => {
 
   it.each([
     ["a cyber access program", { cyberAccessProgram: "standard" }],
-    ["an event schedule", { schedule: { kind: "event", source: "mcp-events", options: {} } }],
+    ["an event schedule", { schedule: { kind: "event", source: "fixture-events", options: {} } }],
   ] as const)("makes no script offer for a job with %s", (_label, patch) =>
     withCronHistory(async (fixture) => {
       await recordDiskCheckRuns(fixture);
-      await fixture.cron.update(fixture.jobId, patch);
+      const registry = createEmptyPluginRegistry();
+      registry.services.push({
+        id: "fixture-events",
+        pluginId: "fixture-events",
+        source: "test",
+        origin: "workspace",
+        service: { id: "fixture-events", start() {} },
+      });
+      await withPluginRuntimeRegistryScope(registry, () =>
+        fixture.cron.update(fixture.jobId, patch),
+      );
       await expectNoOffer(fixture.query, fixture.jobId);
     }),
   );
