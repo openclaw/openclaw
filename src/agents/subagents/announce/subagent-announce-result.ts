@@ -186,7 +186,11 @@ async function readSubagentRunFinalMessageUsing(
             ...(metadata?.turnTainted === true ? { turnTainted: true as const } : {}),
           }
         : undefined;
-    if (message?.display === true || readTerminalSourceReplyDeliveryMirror(message)) {
+    if (
+      message?.display === true ||
+      isRecord(message?.openclawDeliveryMirror) ||
+      readTerminalSourceReplyDeliveryMirror(message)
+    ) {
       return { answer: final(extractStoredAssistantText(message)) };
     }
     const assistant = message && {

@@ -3422,6 +3422,130 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       });
       expect(costCapOutcome).toBe("election_unresolved");
       expect(costCapUnresolved).toBe(1);
+
+      // Mirrors WITHOUT sourceTurnId (message-tool-source-reply) and channel-final mirrors
+      // must NEVER supply continuationParts or clear a pending bracket election.
+      for (const mirrorSpec of [
+        {
+          label: "message-tool-source-reply-no-turn-id",
+          mirror: { kind: "message-tool-source-reply", final: true },
+        },
+        {
+          label: "channel-final",
+          mirror: { kind: "channel-final" },
+        },
+      ]) {
+        const mRun = await spawnRun();
+        const mEndedAt = await markRunEnd();
+        await writeRealRunTranscript(mRun, mEndedAt, [
+          `Done. [[CONTINUE_DELEGATE: QR-MIRROR-${mirrorSpec.label}]]`,
+        ]);
+        const mStorePath = resolveSessionStorePathCore(undefined, { agentId: mRun.childAgentId });
+        const mSessionId = (await loadSessionEntryByKey(mRun.childSessionKey))!.sessionId;
+        const mManager = await SessionManager.openAsync({
+          agentId: mRun.childAgentId,
+          sessionKey: mRun.childSessionKey,
+          sessionId: mSessionId,
+          storePath: mStorePath,
+        });
+        await mManager.appendMessageAsync({
+          ...makeAgentAssistantMessage({
+            content: [{ type: "text", text: `Mirror ${mirrorSpec.label}` }],
+            stopReason: "stop",
+            timestamp: mEndedAt + 1,
+          }),
+          openclawDeliveryMirror: mirrorSpec.mirror,
+          __openclaw: { runId: mRun.runId, runTerminal: true },
+        } as never);
+        const mEntry = {
+          ...getSubagentRunByRunId(mRun.runId)!,
+          continuationElectionPending: true as const,
+          execution: {
+            ...getSubagentRunByRunId(mRun.runId)!.execution,
+            status: "terminal" as const,
+            endedAt: mEndedAt,
+            outcome: { status: "ok" as const },
+          },
+          completion: {
+            required: true,
+            resultText: "Done.",
+            terminalReply: { disposition: "visible" as const, text: "Done." },
+          },
+        };
+        subagentRuns.set(mRun.runId, mEntry);
+        const mRead = await readSubagentRunAnnounceResult(mEntry, () => mEntry);
+        expect(mRead.continuationParts, mirrorSpec.label).toBeUndefined();
+
+        let mResolved = 0;
+        let mUnresolved = 0;
+        const mOutcome = await runSubagentAnnounceFlow({
+          childSessionKey: mRun.childSessionKey,
+          childAgentId: mRun.childAgentId,
+          childRunId: mRun.runId,
+          requesterSessionKey: rootRequester.sessionKey,
+          requesterAgentId: rootRequester.agentId,
+          requesterDisplayKey: "root",
+          task: mRun.task,
+          timeoutMs: 30_000,
+          cleanup: "keep",
+          endedAt: mEndedAt,
+          outcome: { status: "ok" },
+          hasPendingContinuationElection: true,
+          suppressRequesterPost: true,
+          terminalReply: { disposition: "visible", text: "Done." },
+          onContinuationElectionResolved: () => {
+            mResolved += 1;
+          },
+          onContinuationElectionUnresolved: () => {
+            mUnresolved += 1;
+          },
+        });
+        expect(mOutcome, mirrorSpec.label).toBe("election_unresolved");
+        expect(mResolved, mirrorSpec.label).toBe(0);
+        expect(mUnresolved, mirrorSpec.label).toBe(1);
+      }
+
+      // Late-append invariant (Option A): once a run's cleanup is completed, the real transcript
+      // writer refuses to append a same-run raw delegate bracket (both in-memory and from SQLite).
+      const completedRun = await spawnRun();
+      const completedEndedAt = await markRunEnd();
+      await writeRealRunTranscript(completedRun, completedEndedAt, ["Plain completed reply."]);
+      await closeOpenClawStateDatabaseAsync();
+      const completedDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      const completedRow = completedDb
+        .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+        .get(completedRun.runId) as { payload_json: string } | undefined;
+      const completedParsed = JSON.parse(completedRow!.payload_json) as Record<string, unknown>;
+      completedParsed.execution = {
+        ...(completedParsed.execution as Record<string, unknown>),
+        status: "terminal",
+        endedAt: completedEndedAt,
+        outcome: { status: "ok" },
+      };
+      completedParsed.cleanupHandled = true;
+      completedParsed.cleanupCompletedAt = completedEndedAt + 1;
+      completedDb
+        .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+        .run(JSON.stringify(completedParsed), completedRun.runId);
+      completedDb.close();
+      await resetSubagentRegistryForTests({ persist: false });
+      initSubagentRegistry();
+      await waitFor(
+        () => getSubagentRunByRunId(completedRun.runId)?.cleanupCompletedAt !== undefined,
+        5_000,
+      );
+      await expect(
+        writeRealRunTranscript(completedRun, completedEndedAt + 5, [
+          "[[CONTINUE_DELEGATE: QR-LATE-APPEND-REFUSED]]",
+        ]),
+      ).rejects.toThrow(/completed subagent run/);
+      // Even when in-memory subagentRuns is empty (cold process), SQLite fallback still refuses.
+      await resetSubagentRegistryForTests({ persist: false });
+      await expect(
+        writeRealRunTranscript(completedRun, completedEndedAt + 6, [
+          "[[CONTINUE_DELEGATE: QR-LATE-APPEND-REFUSED-COLD]]",
+        ]),
+      ).rejects.toThrow(/completed subagent run/);
     },
   );
 
