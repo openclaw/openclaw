@@ -467,12 +467,12 @@ export function createGatewayCronTargetResolver(
               durableKey: id,
               markExposure:
                 notice.custody?.kind === "scheduled" && notice.custody.pendingHandoff
-                  ? (keys, assertCurrent) =>
+                  ? (keys, runAtMs, assertCurrent) =>
                       turns.enqueue(key, () =>
                         patchCorePluginStateEntries<Notice>(
                           store,
                           keys,
-                          { custody: { kind: "scheduled" } },
+                          { custody: { kind: "scheduled" }, notBeforeRunAtMs: runAtMs },
                           assertCurrent,
                         ),
                       )

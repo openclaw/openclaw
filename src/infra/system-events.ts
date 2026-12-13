@@ -89,7 +89,11 @@ type AutomationNoticeOwner = {
   receiverKey?: string;
   notBeforeRunAtMs?: number;
   durableKey?: string;
-  markExposure?: (keys: readonly string[], assertCurrent: () => void) => Promise<void>;
+  markExposure?: (
+    keys: readonly string[],
+    runAtMs: number,
+    assertCurrent: () => void,
+  ) => Promise<void>;
   onSettled?: (adopted: boolean) => void;
   assertCurrent: () => void;
   prepare?: () => Promise<PreparedAutomationNotice>;
@@ -605,17 +609,19 @@ export async function prepareAutomationSystemEvents(
   const first = pending[0];
   return {
     events: selected.map(cloneSystemEvent),
-    markExposure: first
-      ? async (assertOccurrenceCurrent: () => void) => {
-          if (pending.some((notice) => notice.receiver !== first.receiver)) {
-            throw new Error("Scheduled notices belong to different inboxes");
+    markExposure:
+      first && runAtMs !== undefined
+        ? async (assertOccurrenceCurrent: () => void) => {
+            if (pending.some((notice) => notice.receiver !== first.receiver)) {
+              throw new Error("Scheduled notices belong to different inboxes");
+            }
+            await first.write(
+              pending.map((notice) => notice.key),
+              runAtMs,
+              assertOccurrenceCurrent,
+            );
           }
-          await first.write(
-            pending.map((notice) => notice.key),
-            assertOccurrenceCurrent,
-          );
-        }
-      : undefined,
+        : undefined,
     assertCurrent,
     release,
     bindCreation(operation: SessionEntryCreationOperation) {

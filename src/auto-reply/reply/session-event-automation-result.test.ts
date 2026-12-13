@@ -51,6 +51,7 @@ import {
   type DeferredCronNotifications,
 } from "../../cron/service/state.js";
 import { applyJobResult } from "../../cron/service/timer-outcomes.js";
+import { resolveDeferredReceiverRunAt } from "../../cron/service/wake.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { createChatAbortSignalReason } from "../../gateway/chat-abort.js";
@@ -239,7 +240,7 @@ it.for(["closed window", "cancelled mailbox"] as const)(
     }),
 );
 
-it.for(["before staging", "snapshot failure", "hook read"])(
+it.for(["before staging", "snapshot failure, next webhook during retry", "hook read"])(
   "recovers an edited one-shot notice only if unread (%s)",
   (phase, { signal, onTestFinished }) =>
     runEventFixture("edited-notice", onTestFinished, async (state) => {
@@ -322,8 +323,20 @@ it.for(["before staging", "snapshot failure", "hook read"])(
         job.id,
         retry.state.runningAtMs,
       );
+      let next: number | undefined;
+      if (phase === "snapshot failure, next webhook during retry") {
+        next = resolveDeferredReceiverRunAt(retry, retry.state.runningAtMs);
+        await notices.markExposure!(notices.assertCurrent);
+        expect(next).toBeGreaterThan(retry.state.runningAtMs);
+        await restored.deferSessionEvent("Next import", retry, undefined, () => {}, next!);
+      }
       notices.start();
       expect(notices.events.map((event) => event.text)).toEqual(read ? [] : [text]);
+      if (next !== undefined) {
+        const later = await prepareAutomationSystemEvents(scope.sessionKey, job.id, next);
+        later.start();
+        expect(later.events.map((event) => event.text)).toEqual(["Next import"]);
+      }
     }),
 );
 
