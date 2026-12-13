@@ -746,7 +746,6 @@ describe("prepared status", () => {
         resolvedHarness: "fixture-native",
       });
     await expectText(reply(), ["Context: 45k/128k"]);
-    // Include all status consumers, with headroom for the selected/active model lookups.
     expect(normalize.mock.calls.length).toBeLessThan(entries.length * 10);
     policy.mockImplementation((provider) =>
       provider === "fixture"
@@ -914,7 +913,6 @@ describe("prepared status", () => {
       expect(mocks.usage).toHaveBeenCalledTimes(1);
       expect(mocks.cost).toHaveBeenCalledTimes(1);
     });
-    // A pending transcript publication must not hold the reply for the full cost timeout.
     expect(mocks.cost.mock.calls[0]?.[0]).toMatchObject({
       requestRefresh: false,
       maxPublicationWaitMs: 1_000,

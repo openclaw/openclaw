@@ -96,21 +96,34 @@ const USAGE_OAUTH_ONLY_PROVIDERS = new Set([
   "openai",
 ]);
 
-// Status loaders keep the lazy-promise eviction default: a transient module-load
-// failure on one /status request self-heals on the next instead of poisoning
-// every reply. Deliberately not createLazyRuntimeModule, whose sticky rejection
-// cache would pin the failure for the process lifetime.
-const loadStatusMessageRuntime = createLazyPromise(() =>
-  import("./status-message.runtime.js").then((module) => module.loadStatusMessageRuntimeModule()),
-);
-const loadAgentThinkingRuntime = createLazyPromise(() => import("../agents/thinking-runtime.js"));
-const loadThinkingLevelRuntime = createLazyPromise(() => import("../auto-reply/thinking.js"));
-const loadStatusSubagentsRuntime = createLazyPromise(() => import("./status-subagents.runtime.js"));
+const statusRuntimeLoadOptions = { cacheRejections: false };
 
-const loadStatusQueueRuntime = createLazyPromise(() => import("./status-queue.runtime.js"));
+const loadStatusMessageRuntime = createLazyPromise(
+  () =>
+    import("./status-message.runtime.js").then((module) => module.loadStatusMessageRuntimeModule()),
+  statusRuntimeLoadOptions,
+);
+const loadAgentThinkingRuntime = createLazyPromise(
+  () => import("../agents/thinking-runtime.js"),
+  statusRuntimeLoadOptions,
+);
+const loadThinkingLevelRuntime = createLazyPromise(
+  () => import("../auto-reply/thinking.js"),
+  statusRuntimeLoadOptions,
+);
+const loadStatusSubagentsRuntime = createLazyPromise(
+  () => import("./status-subagents.runtime.js"),
+  statusRuntimeLoadOptions,
+);
+
+const loadStatusQueueRuntime = createLazyPromise(
+  () => import("./status-queue.runtime.js"),
+  statusRuntimeLoadOptions,
+);
 
 const loadStatusPluginHealthRuntime = createLazyPromise(
   () => import("./status-plugin-health.runtime.js"),
+  statusRuntimeLoadOptions,
 );
 
 async function resolveRuntimePluginHealthLine(): Promise<string | undefined> {
@@ -123,9 +136,6 @@ async function resolveRuntimePluginHealthLine(): Promise<string | undefined> {
 }
 
 const STATUS_SESSION_COST_TIMEOUT_MS = 3_500;
-// A session with a pending transcript publication would otherwise hold the reply until the
-// refresh owner rescans its transcript. Past this budget the committed projection answers;
-// an unfinished refresh leaves it stale, so the optional cost line is omitted.
 const STATUS_SESSION_COST_PUBLICATION_WAIT_MS = 1_000;
 
 async function loadStatusSessionCostLine(params: {
@@ -175,7 +185,6 @@ async function loadStatusSessionCostLine(params: {
     const tokens = `${formatTokenCount(summary.totalTokens)} tok`;
     return `💵 ${cost ? `${cost} · ` : ""}${tokens} (today)`;
   } catch {
-    // Optional session cost must not hide the provider usage line.
     return null;
   }
 }
@@ -184,8 +193,6 @@ export async function buildStatusText(params: BuildStatusTextParams): Promise<st
   return (await buildStatusReplyParts(params)).text;
 }
 
-// Status body plus its structured presentation mirror, for chat replies whose
-// channel can render native tables; plain channels keep the text verbatim.
 export async function buildStatusReplyParts(
   params: BuildStatusTextParams,
 ): Promise<StatusMessageParts> {
@@ -215,8 +222,6 @@ export async function buildStatusReplyParts(
     params.workspaceDir ??
     sessionEntry?.spawnedWorkspaceDir ??
     resolveAgentWorkspaceDir(cfg, statusAgentId);
-  // Optional cost and quota lines are independent reads; start them before the rest of
-  // the reply so their waits overlap instead of adding up.
   const sessionCostLine = loadStatusSessionCostLine({
     cfg,
     agentId: statusAgentId,
@@ -286,8 +291,6 @@ export async function buildStatusReplyParts(
       });
       return normalizeOptionalLowercaseString(id) || undefined;
     } catch {
-      // Harness selection is nice-to-have for display. Status should still render
-      // if dynamic harness modules are unavailable.
       return undefined;
     }
   };
@@ -302,7 +305,6 @@ export async function buildStatusReplyParts(
     readOnly: true,
   });
   const owner = preparedOwner ? materializePreparedModelCatalogOwner(preparedOwner) : undefined;
-  // This lookup borrows existing facts; status never starts inventory discovery.
   const resolveModel = createStatusModelResolver({
     cfg,
     agentId: statusAgentId,
@@ -337,8 +339,6 @@ export async function buildStatusReplyParts(
       ? { authLabelOverride: params.modelAuthOverride }
       : {}),
   });
-  // The run's own record of its last request, never a second rule: only an OpenAI-style
-  // request to the selected model that went out without prompt_cache_key is named.
   const lastCacheKeyFact = sessionKey ? readLastPromptCacheKeyFact(sessionKey) : undefined;
   const selectedCacheKey =
     lastCacheKeyFact &&
@@ -382,8 +382,6 @@ export async function buildStatusReplyParts(
       activeAuthLabel: activeModelAuth,
     })
   ) {
-    // Runtime aliases can make selected/active model refs equivalent while auth
-    // labels differ; prefer the active auth label so status matches execution.
     selectedModelAuth = activeModelAuth;
   }
   const activeRuntimeIsAuthoritative =
@@ -402,7 +400,6 @@ export async function buildStatusReplyParts(
     shouldUseCodexSyntheticUsageForRuntime({
       provider: usageStatusProvider,
       effectiveHarness,
-      // A runtime fallback does not erase the session's Codex binding or its rate limits.
       sessionHarnessId: sessionEntry?.agentHarnessId,
     });
   const resolveCodexSyntheticUsageAuthProfileId = async (): Promise<string | undefined> => {
@@ -439,7 +436,6 @@ export async function buildStatusReplyParts(
   const { requiredAuthProfileId } = activeRuntimeIsAuthoritative
     ? activeResolution
     : selectedResolution;
-  // OAuth-only endpoints cannot report usage for API-key sessions.
   const providerUsageLine: Promise<string | null> =
     currentUsageProvider &&
     (usageStatusProvider !== "claude-cli" || requiredAuthProfileId) &&
@@ -451,8 +447,6 @@ export async function buildStatusReplyParts(
       normalizedUsageAuth?.startsWith("token"))
       ? (async () => {
           try {
-            // Usage summary is optional operator context. Bound it tightly so a slow
-            // provider usage probe cannot delay the status command.
             const usageSummaryTimeoutMs = useCodexSyntheticUsage ? 8000 : 3500;
             const usageSummary = await loadProviderUsageSummary({
               timeoutMs: usageSummaryTimeoutMs,
@@ -645,7 +639,6 @@ export async function buildStatusReplyParts(
             : { providerPolicySource: nativeThinkingRegistry ?? "active" }),
         })
       : undefined;
-  // Only the native owner can replace the existing status default for its selected row.
   const profileThinkingSelection =
     effectiveHarness === "openclaw" || statusThinkingSelection?.requestedProfileDefault === true
       ? statusThinkingSelection
@@ -661,8 +654,6 @@ export async function buildStatusReplyParts(
       agentRuntime: effectiveHarness,
     })) ??
     "off";
-  // Active profiles can forbid `off` (for example, always-thinking models). Absence means
-  // there is no prepared policy fact, so status must not fall back to manifest discovery.
   const activeThinkingProfile =
     !profileThinkingSelection && requestedThinkLevel === "off"
       ? resolveActiveProviderThinkingProfile({
@@ -688,7 +679,6 @@ export async function buildStatusReplyParts(
           level: requestedThinkLevel,
           catalog: thinkingCatalog,
           agentRuntime: effectiveHarness,
-          // Status uses loaded provider facts unless Codex needs OpenAI's static thinking contract.
           providerPolicySource:
             normalizeOptionalLowercaseString(effectiveHarness) === "codex" &&
             ["codex", "openai"].includes(
@@ -816,8 +806,6 @@ export async function buildStatusReplyParts(
           allowPluginNormalization: false,
         }),
     }));
-  // Status keeps its established trimmed display identity. It uses the same pure
-  // profile and owner lowering as requests without constructing a runtime plan.
   const verbosityProvider = preparedUsage.activeProvider?.trim();
   const verbosityModel = preparedUsage.activeModel?.trim();
   let preparedTextVerbosity: ReturnType<typeof resolveOpenAITextVerbosity>;
