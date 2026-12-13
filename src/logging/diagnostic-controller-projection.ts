@@ -3,6 +3,7 @@ import type {
   SessionControllerEntry,
   SessionControllerInput,
 } from "../sessions/session-controller.contracts.js";
+import { inputMatchesSessionId } from "../sessions/session-controller.lifecycle-projections.js";
 import {
   findSessionControllerEntries,
   getSessionControllerEntryForOperation,
@@ -57,7 +58,7 @@ export function describeMailboxWait(
   now: number,
 ): string | undefined {
   const owned = (input: SessionControllerInput) =>
-    !sessionId || input.source?.run.sessionId === sessionId;
+    !sessionId || (input.source !== undefined && inputMatchesSessionId(input, sessionId));
   let oldest: { input: SessionControllerInput; enqueuedAt: number } | undefined;
   for (const input of entry?.mailbox?.entries ?? []) {
     const enqueuedAt = input.source?.enqueuedAt;

@@ -12,6 +12,7 @@ import { captureSessionTarget } from "../sessions/session-controller.lifecycle.j
 import {
   claimSessionControllerInput,
   holdSessionControllerSourceWithdrawal,
+  reserveSessionControllerSource,
   submitSessionControllerInput,
 } from "../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
@@ -295,10 +296,10 @@ describe("stuck session diagnostics threshold", () => {
     },
   );
 
-  it("names the selector's own refusal when admission would pass", () => {
+  it("names the selector's own refusal even when the bound run uses the incarnation alias", () => {
     const source = createQueueTestRun(
       { prompt: "held" },
-      { sessionKey: session.sessionKey, sessionId: session.sessionId },
+      { sessionKey: session.sessionId, sessionId: session.sessionId },
     );
     const hold = holdSessionControllerSourceWithdrawal(
       submitSessionControllerInput(session.sessionKey, source, { mode: "followup" }),
@@ -316,6 +317,30 @@ describe("stuck session diagnostics threshold", () => {
       expect(lines[0]).not.toContain("activeOperation");
     } finally {
       hold.release();
+      sessionControllerTesting.resetSessionControllerForTest();
+    }
+  });
+
+  it("does not attribute an unbound reservation's refusal to its target incarnation", () => {
+    const storePath = "/stores/unbound.sqlite";
+    reserveSessionControllerSource(session.sessionKey, {
+      target: captureSessionTarget({
+        storeScope: storePath,
+        sessionKey: session.sessionKey,
+        incarnation: session.sessionId,
+        agentId: "agent",
+      }),
+      policy: { mode: "followup" },
+    });
+    const source = createQueueTestRun({ prompt: "waiting" }, { sessionId: session.sessionId });
+    submitSessionControllerInput(session.sessionKey, source, { mode: "followup" }, { storePath });
+    try {
+      void claimSessionControllerInput(source).catch(() => {});
+      startSession({}, false);
+      vi.advanceTimersByTime(61_000);
+
+      expectLoggerMessageContaining(warnSpy, "mailboxWait=60s mailboxBlocker=other-input");
+    } finally {
       sessionControllerTesting.resetSessionControllerForTest();
     }
   });
@@ -338,10 +363,7 @@ describe("stuck session diagnostics threshold", () => {
       resetTriggered: false,
       target: target("/stores/b.sqlite", "s2"),
     });
-    const source = createQueueTestRun(
-      { prompt: "later" },
-      { sessionKey: session.sessionKey, sessionId: "s2" },
-    );
+    const source = createQueueTestRun({ prompt: "later" }, { sessionId: "s2" });
     submitSessionControllerInput(
       session.sessionKey,
       source,
