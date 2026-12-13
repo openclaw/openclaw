@@ -24,6 +24,7 @@ import {
   type CronServiceDeps,
 } from "./service/state.js";
 import { isRunnableJob } from "./service/timer-runnable.js";
+import { onTimer } from "./service/timer.test-support.js";
 import { loadCronStore } from "./store.js";
 import { cronStoreKey } from "./store/key.js";
 import { inspectActiveCronRunReceipt } from "./store/run-receipt-store.test-support.js";
@@ -697,6 +698,7 @@ describe("cron trigger evaluation", () => {
   it.each([
     { save: "attach with edit", run: undefined, grants: ["device"], armed: false },
     { save: "attach separately", run: undefined, grants: [undefined, "device"], armed: true },
+    { save: "attach session", run: null, grants: ["device"], armed: true },
     { save: "same session run", run: "create", grants: ["device"], armed: false },
     { save: "new session run", run: "save-0", grants: ["device"], armed: true },
     { save: "replace grant", run: "create", grants: ["device", "other"], armed: true },
@@ -714,7 +716,7 @@ describe("cron trigger evaluation", () => {
       { schedule: originalCron, owner: session ? { sessionKey, accountId: "work" } : undefined },
       session
         ? {
-            operatorSource: source("create", "device"),
+            operatorSource: run ? source("create", "device") : undefined,
             sourceConversation: { sessionKey, sessionId: "parent" },
             scheduledToolPolicy: {
               version: 1,
@@ -727,13 +729,13 @@ describe("cron trigger evaluation", () => {
     );
     const { h, jobId } = pending;
     const current = h.cron.getJob(jobId)!;
-    expect(current.operatorSource?.source.sourceRunId).toBe(session ? "create" : undefined);
+    expect(current.operatorSource?.source.sourceRunId).toBe(run ? "create" : undefined);
     const operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision({
       ...current,
       schedule: editedCron,
     });
     for (const [index, grant] of grants.entries()) {
-      const runId = run ?? "browser-save";
+      const runId = run ?? "save";
       const saved = await h.cron.update(
         jobId,
         index === 0 ? { schedule: editedCron } : { enabled: true },
@@ -768,7 +770,7 @@ describe("cron trigger evaluation", () => {
     },
   );
 
-  it.each(["delivery", "provider", "early provider"])("checks reset on %s edit", async (edit) => {
+  it.each(["delivery", "provider", "early", "timer"])("checks reset on %s edit", async (edit) => {
     const reset = Date.now() + 3_600_000;
     let nextCheck: number | undefined;
     const h = await createHarness({
@@ -791,7 +793,10 @@ describe("cron trigger evaluation", () => {
         delivery: { mode: "announce", channel: "matrix", to: "old-room" },
       }),
     );
-    if (edit === "early provider") {
+    if (edit === "timer") {
+      vi.setSystemTime(job.state.nextRunAtMs!);
+      await onTimer(h.state);
+    } else if (edit === "early") {
       await h.cron.run(job.id, "if-enabled");
     } else {
       await runWhenDue(h.cron, job.id);
@@ -804,12 +809,15 @@ describe("cron trigger evaluation", () => {
     } else {
       expect(saved.payload).toMatchObject({ model: "second/test" });
       expect(nextCheck).toBeLessThan(reset);
-      if (edit === "early provider") {
+      if (edit === "early") {
         expect(nextCheck).toBeGreaterThan(Date.now());
         expect(saved.state.nextRunAtMs).toBe(nextCheck);
       } else {
         expect(nextCheck).toBe(Date.now());
         expect(saved.state.nextRunAtMs).toBe(Date.now() + 30_000);
+        expect(h.events.find((event) => event.action === "finished")?.nextRunAtMs).toBe(
+          saved.state.nextRunAtMs,
+        );
       }
     }
   });

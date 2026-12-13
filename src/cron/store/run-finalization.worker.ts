@@ -213,7 +213,12 @@ export function finalizeCronRunsInWorker(
                     job,
                     {
                       nowMs: policy.nowMs,
-                      recomputeExpired: Boolean(completed.request),
+                      recomputeExpired:
+                        Boolean(completed.request) ||
+                        (completed.status === "error" &&
+                          completed.activeJobMarker?.scheduleMutated === true &&
+                          job.trigger?.once === true &&
+                          job.state.runningScheduleChangeId === undefined),
                       deferredNotifications: outcome.notifications,
                     },
                     { reservations: new Map(), isJobActive: () => false },

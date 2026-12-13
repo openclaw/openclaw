@@ -153,7 +153,7 @@ export async function persistUpdatedJob(params: {
                 ? { ...newSource, sourceRunId: oldSource.sourceRunId }
                 : newSource,
             )
-          : !newSource || cadenceEdit;
+          : !newSource || (cadenceEdit && isDirectGatewaySource(newSource));
         const sameDirectOperator =
           oldSource &&
           newSource &&
