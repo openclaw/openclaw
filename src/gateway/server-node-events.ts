@@ -83,7 +83,10 @@ function normalizeFiniteInteger(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : null;
 }
 
-function resolveVoiceTranscriptFingerprint(obj: Record<string, unknown>, text: string): string {
+export function resolveVoiceTranscriptFingerprint(
+  obj: Record<string, unknown>,
+  text: string,
+): string {
   const eventId =
     normalizeOptionalString(obj.eventId) ??
     normalizeOptionalString(obj.providerEventId) ??
@@ -113,7 +116,7 @@ function resolveVoiceTranscriptFingerprint(obj: Record<string, unknown>, text: s
   return `text:${text}`;
 }
 
-function shouldDropDuplicateVoiceTranscript(params: {
+export function shouldDropDuplicateVoiceTranscript(params: {
   sessionKey: string;
   fingerprint: string;
   now: number;

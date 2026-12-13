@@ -74,3 +74,18 @@ it("forwards a personal node agent link's thinking and timeout to chat.send", as
     },
   ]);
 });
+
+it("sends a replayed personal node voice transcript only once", async () => {
+  forwarded.length = 0;
+  const { send } = personalNode();
+  const transcript = { text: "turn on the lights", sessionKey: "agent:main:voice", eventId: "e-1" };
+  const first = await send("voice.transcript", transcript, "voice-1");
+  const replay = await send("voice.transcript", transcript, "voice-2");
+  expect(forwarded.map((entry) => entry.method)).toEqual(["chat.send"]);
+  expect(first).toHaveBeenCalledWith(true, expect.objectContaining({ handled: true }), undefined);
+  expect(replay).toHaveBeenCalledWith(
+    true,
+    expect.objectContaining({ handled: true, reason: "dedupe" }),
+    undefined,
+  );
+});

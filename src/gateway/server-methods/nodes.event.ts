@@ -128,6 +128,20 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
           );
           return;
         }
+        if (p.event === "voice.transcript" && typeof payload.text === "string") {
+          const { resolveVoiceTranscriptFingerprint, shouldDropDuplicateVoiceTranscript } =
+            await import("../server-node-events.js");
+          if (
+            shouldDropDuplicateVoiceTranscript({
+              sessionKey: payload.sessionKey,
+              fingerprint: resolveVoiceTranscriptFingerprint(payload, payload.text),
+              now: Date.now(),
+            })
+          ) {
+            respond(true, { ok: true, event: p.event, handled: true, reason: "dedupe" }, undefined);
+            return;
+          }
+        }
         const subscription = p.event === "chat.subscribe" || p.event === "chat.unsubscribe";
         const link = p.event === "agent.request";
         const requestParams = subscription
