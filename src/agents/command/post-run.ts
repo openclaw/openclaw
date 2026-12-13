@@ -130,8 +130,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
   const { skillsSnapshot, runContext } = params.embeddedSessionState;
   const effectiveCwd = cwd ?? workspaceDir;
   let sessionEntry = params.sessionEntry;
-  // Return the same producer-owned facts published to agent.wait. Payloads and
-  // display history cannot reconstruct a yielded or intentionally empty result.
   const { terminalReply, terminalReceipt } = terminal.metadata;
   const result = {
     ...params.attempt.result,
@@ -228,8 +226,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
           skipAssistantTurn: assistantTranscriptOwned,
           skipUserTurn:
             suppressUserTurnPersistence ||
-            // A supplied recorder owns input admission; the terminal mirror must
-            // not synthesize an unkeyed copy when that input never reached execution.
             params.opts.userTurnTranscriptRecorder !== undefined ||
             userTurnTranscriptRecorder.hasPersisted() ||
             userTurnTranscriptRecorder.isBlocked(),
@@ -272,7 +268,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
     const payloads = result.payloads ?? [];
     let deliverySource = compactionFact?.target ?? params.admittedDeliverySource;
     const pendingFinalDeliveryMarker = await persistPendingFinalDeliveryMarker({
-      // The runner fact already names the committed writer and accepted successor.
       admittedSource: deliverySource,
       assertCurrent: () => {
         assertSourceCurrent?.();
@@ -369,8 +364,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
           })
         : undefined;
 
-    // Generic CLI backends may rely on this sole host-compaction path. Keep its
-    // existing foreground custody until runtime preparation can own preflight.
     if (
       persistedCliTurnTranscript &&
       !params.suppressVisibleSessionEffects &&
@@ -550,7 +543,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
       if (!entry) {
         throw new Error("Cannot clear pending delivery without a session entry");
       }
-      // Durable delivery IDs retain custody even when this run has no final payload.
       const clearStaleTransportOnly =
         params.opts.deliver === true &&
         !pendingFinalDeliveryMarker.hasSendableFinalPayload &&
@@ -603,8 +595,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
     await deferredLifecycle.complete();
   }
 
-  // Cancellation can arrive while delivery or deferred cleanup still owns the run.
-  // Record the final fact on the projected reply without changing its JSON output.
   const outcome = deferredLifecycle.signal.aborted
     ? mergeAgentRunTerminalOutcome(
         terminal.outcome,
