@@ -40,8 +40,8 @@ import { listMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
 import { registerSessionBackfillGatewayMethods } from "./session-backfill-gateway.js";
 import {
+  createRetainedSessionBackfillChecker,
   markSessionBackfillRewindBaseline,
-  readRetainedSessionBackfillHashes,
   resetSessionBackfillIngestionState,
   rewindSessionBackfillIngestionState,
 } from "./session-backfill-lifecycle.js";
@@ -1036,6 +1036,11 @@ describe("runSessionBackfill", () => {
       workspaceDir: legacyWs,
       key: "complete-baseline:main",
     });
+    const legacyDreamsPath = path.join(legacyWs, "DREAMS.md");
+    const legacyDreamsBefore = await fs.readFile(legacyDreamsPath, "utf8");
+    const copiedMarkerNote =
+      "\n## Operator Notes\n\n<!-- openclaw:dreaming:backfill-entry day=2026-10-05 source=memory/.dreams/session-corpus/2026-10-05.txt -->\n";
+    await fs.writeFile(legacyDreamsPath, `${legacyDreamsBefore}${copiedMarkerNote}`, "utf8");
     const legacyState = await dreamingTestState.readSessionIngestionState(legacyWs);
     const strippedFiles = Object.fromEntries(
       Object.entries(legacyState.files).map(([k, f]) => {
@@ -1044,7 +1049,13 @@ describe("runSessionBackfill", () => {
       }),
     );
     await writeSessionIngestionState(legacyWs, { ...legacyState, files: strippedFiles });
-    await runSessionBackfill({ agentId: "main", workspaceDir: legacyWs, rollback: true });
+    const legacyRb = await runSessionBackfill({
+      agentId: "main",
+      workspaceDir: legacyWs,
+      rollback: true,
+    });
+    expect(legacyRb.rollback).toEqual({ removedDiaryEntries: 1, removedStagedEntries: 1 });
+    expect(await fs.readFile(legacyDreamsPath, "utf8")).toContain("## Operator Notes");
     const afterRbState = await dreamingTestState.readSessionIngestionState(legacyWs);
     expect(afterRbState.files["main:sessions/main/legacy-rb"]?.lastContentLine).toBe(2);
     expect(afterRbState.files["main:sessions/main/legacy-rb"]?.backfillContentLine).toBeUndefined();
@@ -1136,8 +1147,58 @@ describe("runSessionBackfill", () => {
         candidates: [candidateFor("hash-disputed-2", 4, outputFor(lineDisputed))],
       },
     });
-    const retained = await readRetainedSessionBackfillHashes(ownershipWs);
-    expect([...retained].toSorted()).toEqual(["hash-applied", "hash-sole"]);
+    await fs.mkdir(path.join(ownershipCorpusDir, "2026-10-05.txt"), { recursive: true });
+    await writeMemoryCoreWorkspaceEntry({
+      namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
+      workspaceDir: ownershipWs,
+      key: "batch-oct-unreadable",
+      value: {
+        version: 1,
+        candidates: [
+          candidateFor(
+            "hash-oct-unreadable",
+            5,
+            `2026-10-05.${createHash("sha256")
+              .update(JSON.stringify(["oct", 0]))
+              .digest("base64url")}`,
+          ),
+        ],
+      },
+    });
+    const checker = createRetainedSessionBackfillChecker(ownershipWs);
+    expect(await checker.isRetained("hash-sole")).toBe(true);
+    expect(await checker.isRetained("hash-applied")).toBe(true);
+    expect(await checker.isRetained("hash-interrupted")).toBe(false);
+    expect(await checker.isRetained("hash-disputed-1")).toBe(false);
+    expect(await checker.isRetained("hash-disputed-2")).toBe(false);
+    expect(await checker.isRetained("hash-unrelated")).toBe(false);
+    const cfgOwnership = { agents: { entries: { main: { workspace: ownershipWs } } } };
+    await seedCanonicalTranscript("dec-unrelated", [
+      ownerMessage(
+        "New December turn unaffected by unreadable October corpus.",
+        "2026-12-04T12:00:00.000Z",
+      ),
+    ]);
+    expect(
+      (
+        await runDreamingSweepPhases({
+          agentId: "main",
+          workspaceDir: ownershipWs,
+          pluginConfig,
+          cfg: cfgOwnership,
+          nowMs: sweepAt,
+          logger,
+        })
+      ).failed,
+    ).toBe(false);
+    expect(await fs.readFile(path.join(ownershipCorpusDir, "2026-12-04.txt"), "utf8")).toContain(
+      "New December turn unaffected by unreadable October corpus.",
+    );
+    expect(
+      (await dreamingTestState.readSessionIngestionState(ownershipWs)).files[
+        "main:sessions/main/dec-unrelated"
+      ]?.lastContentLine,
+    ).toBe(1);
 
     const replaceWs = await createIsolatedWorkspace("replace-same-ordinal-");
     const cfgReplace = { agents: { entries: { main: { workspace: replaceWs } } } };

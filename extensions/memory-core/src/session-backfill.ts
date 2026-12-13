@@ -453,31 +453,6 @@ async function executeSessionBackfillBatchCore(
   const workspaceDir = params.workspaceDir;
   const nowMs = Number.isFinite(params.nowMs) ? (params.nowMs as number) : Date.now();
   if (params.rollback) {
-    const [existingStaged, dreamsPath] = await Promise.all([
-      readShortTermRecallEntries({ workspaceDir, nowMs }),
-      resolveDreamsPath(workspaceDir),
-    ]);
-    const existingDreams = await readDreamsFile(dreamsPath, workspaceDir);
-    const diarySources = [
-      ...existingDreams.matchAll(/<!--\s*openclaw:dreaming:backfill-entry\b([^>]*)-->/g),
-    ].map((match) => {
-      const attrs = match[1] ?? "";
-      const source = /\bsource=(\S+)/.exec(attrs)?.[1];
-      if (source) {
-        return source;
-      }
-      const day = /\bday=(\d{4}-\d{2}-\d{2})\b/.exec(attrs)?.[1];
-      return day ? `memory/.dreams/session-corpus/${day}.txt` : "";
-    });
-    const stagedLines = existingStaged
-      .filter(
-        (entry) => entry.groundedCount > 0 && entry.recallCount === 0 && entry.dailyCount === 0,
-      )
-      .map((entry) => ({
-        path: entry.path,
-        startLine: entry.startLine,
-        endLine: entry.endLine,
-      }));
     // Backfill diary markers and grounded-only candidates are a shared artifact
     // class with rem-backfill; the stable removal APIs intentionally clear both.
     const removals = [
@@ -490,10 +465,8 @@ async function executeSessionBackfillBatchCore(
         workspaceDir,
         agentId: params.agentId,
         removedArtifacts: {
-          diaryRemoved: diary.removed,
-          diarySources,
-          stagedRemoved: staged.removed,
-          stagedLines,
+          diarySources: diary.removedSources,
+          stagedLines: staged.removedRanges,
         },
       });
       if (!rewind.completeCoverage && (diary.removed > 0 || staged.removed > 0)) {

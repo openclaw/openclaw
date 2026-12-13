@@ -253,34 +253,43 @@ function candidateCorpusDays(candidate: SessionIngestionCandidate): string[] {
   return [...days];
 }
 
-export async function readRetainedSessionBackfillHashes(
+export type RetainedSessionBackfillChecker = {
+  isRetained: (hash: string) => Promise<boolean>;
+  getAppliedHashes: () => Promise<ReadonlySet<string>>;
+};
+
+export function createRetainedSessionBackfillChecker(
   workspaceDir: string,
-): Promise<Set<string>> {
-  const history = await readBackfillHistory(workspaceDir);
-  const retained = new Set(history.applied);
-  const verifiedPending: Array<{ hash: string; output: string }> = [];
-  for (const [hash, items] of history.pending) {
-    if (retained.has(hash)) {
-      continue;
-    }
-    for (const { output } of items) {
-      if (
-        !history.written.has(output) &&
-        (history.owners.get(output) ?? []).every((owner) => owner.hash === hash)
-      ) {
-        verifiedPending.push({ hash, output });
+): RetainedSessionBackfillChecker {
+  let history: Promise<Awaited<ReturnType<typeof readBackfillHistory>>> | undefined;
+  let corpus: ReturnType<typeof openSessionCorpusLookup> | undefined;
+  const loadHistory = () => (history ??= readBackfillHistory(workspaceDir));
+  return {
+    async getAppliedHashes() {
+      return (await loadHistory()).applied;
+    },
+    async isRetained(hash: string) {
+      const prior = await loadHistory();
+      if (prior.applied.has(hash)) {
+        return true;
       }
-    }
-  }
-  if (verifiedPending.length > 0) {
-    const { corpusDay } = openSessionCorpusLookup(workspaceDir);
-    for (const { hash, output } of verifiedPending) {
-      if ((await corpusDay(output.slice(0, 10))).findOutput(output) !== undefined) {
-        retained.add(hash);
+      const pending = prior.pending.get(hash);
+      if (!pending?.length) {
+        return false;
       }
-    }
-  }
-  return retained;
+      corpus ??= openSessionCorpusLookup(workspaceDir);
+      for (const { output } of pending) {
+        if (
+          !prior.written.has(output) &&
+          (prior.owners.get(output) ?? []).every((owner) => owner.hash === hash) &&
+          (await corpus.corpusDay(output.slice(0, 10))).findOutput(output) !== undefined
+        ) {
+          return true;
+        }
+      }
+      return false;
+    },
+  };
 }
 
 function openSessionCorpusLookup(workspaceDir: string) {
@@ -508,9 +517,7 @@ export async function rewindSessionBackfillIngestionState(params: {
   workspaceDir: string;
   agentId: string;
   removedArtifacts?: {
-    diaryRemoved: number;
     diarySources: readonly string[];
-    stagedRemoved: number;
     stagedLines: ReadonlyArray<{ path: string; startLine: number; endLine: number }>;
   };
 }): Promise<{
@@ -537,8 +544,8 @@ export async function rewindSessionBackfillIngestionState(params: {
   if (
     !completeCoverage &&
     params.removedArtifacts &&
-    params.removedArtifacts.diaryRemoved === params.removedArtifacts.diarySources.length &&
-    params.removedArtifacts.stagedRemoved === params.removedArtifacts.stagedLines.length
+    (params.removedArtifacts.diarySources.length > 0 ||
+      params.removedArtifacts.stagedLines.length > 0)
   ) {
     const appliedAgentOutputs = batchEntries.flatMap((entry) =>
       isSessionBackfillRewindBatch(entry.value) && entry.value.applied

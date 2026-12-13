@@ -333,10 +333,29 @@ function filterDiaryContent(existing: string, filter: (blocks: string[]) => stri
   };
 }
 
+function extractBackfillDiarySource(block: string): string {
+  const match = /<!--\s*openclaw:dreaming:backfill-entry\b([^>]*)-->/.exec(block);
+  const attrs = match?.[1] ?? "";
+  const source = /\bsource=(\S+)/.exec(attrs)?.[1];
+  if (source) {
+    return source;
+  }
+  const day = /\bday=(\d{4}-\d{2}-\d{2})\b/.exec(attrs)?.[1];
+  return day ? `memory/.dreams/session-corpus/${day}.txt` : "";
+}
+
 function stripBackfillDiaryBlocks(existing: string) {
-  return filterDiaryContent(existing, (blocks) =>
-    blocks.filter((block) => !block.includes(BACKFILL_ENTRY_MARKER)),
+  const removedBlocks: string[] = [];
+  const result = filterDiaryContent(existing, (blocks) =>
+    blocks.filter((block) => {
+      if (block.includes(BACKFILL_ENTRY_MARKER)) {
+        removedBlocks.push(block);
+        return false;
+      }
+      return true;
+    }),
   );
+  return { ...result, removedBlocks };
 }
 
 function formatBackfillDiaryDate(isoDay: string): string {
@@ -411,7 +430,7 @@ export async function writeBackfillDiaryEntries(params: {
 
 export async function removeBackfillDiaryEntries(params: {
   workspaceDir: string;
-}): Promise<{ dreamsPath: string; removed: number }> {
+}): Promise<{ dreamsPath: string; removed: number; removedSources: string[] }> {
   return await updateDreamsFile({
     workspaceDir: params.workspaceDir,
     updater: (existing, dreamsPath) => {
@@ -421,6 +440,7 @@ export async function removeBackfillDiaryEntries(params: {
         result: {
           dreamsPath,
           removed: stripped.removed,
+          removedSources: stripped.removedBlocks.map(extractBackfillDiarySource),
         },
         shouldWrite: stripped.removed > 0 || existing.length > 0,
       };

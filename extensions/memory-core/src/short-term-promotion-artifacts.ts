@@ -231,13 +231,16 @@ export async function repairShortTermPromotionArtifacts(params: {
   };
 }
 
-export async function removeGroundedShortTermCandidates(params: {
-  workspaceDir: string;
-}): Promise<{ removed: number; storePath: string }> {
+export async function removeGroundedShortTermCandidates(params: { workspaceDir: string }): Promise<{
+  removed: number;
+  storePath: string;
+  removedRanges: Array<{ path: string; startLine: number; endLine: number }>;
+}> {
   const workspaceDir = params.workspaceDir.trim();
   const storePath = resolveStorePath(workspaceDir);
   const nowIso = new Date().toISOString();
   let removed = 0;
+  const removedRanges: Array<{ path: string; startLine: number; endLine: number }> = [];
 
   await withMemoryWorkspaceLock(workspaceDir, async () => {
     const [store, phaseSignals] = await Promise.all([
@@ -247,6 +250,11 @@ export async function removeGroundedShortTermCandidates(params: {
 
     for (const [key, entry] of Object.entries(store.entries)) {
       if (entry.groundedCount > 0 && entry.recallCount === 0 && entry.dailyCount === 0) {
+        removedRanges.push({
+          path: entry.path,
+          startLine: entry.startLine,
+          endLine: entry.endLine,
+        });
         delete store.entries[key];
         removed += 1;
       }
@@ -274,5 +282,5 @@ export async function removeGroundedShortTermCandidates(params: {
     }
   });
 
-  return { removed, storePath };
+  return { removed, storePath, removedRanges };
 }

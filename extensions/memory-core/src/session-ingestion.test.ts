@@ -225,18 +225,42 @@ describe("session ingestion", () => {
     expect(dreamed.candidates.map((c) => c.day)).toEqual(["2026-12-04"]);
     expect(cursors(afterDream)).toEqual([2, undefined]);
 
-    let extraHashLoads = 0;
+    let extraHashChecks = 0;
+    const retainedBackfill = {
+      isRetained: async () => {
+        extraHashChecks++;
+        return false;
+      },
+      getAppliedHashes: async () => {
+        extraHashChecks++;
+        return new Set<string>();
+      },
+    };
     const idle = await scan({
       previous: afterDream,
       verifyContent: false,
-      loadExtraSeenHashes: async () => {
-        extraHashLoads++;
-        return new Set();
-      },
+      retainedBackfill,
       classifyDay: dreamingDay,
     });
     expect(idle.status).toBe("unchanged");
-    expect(extraHashLoads).toBe(0);
+    expect(extraHashChecks).toBe(0);
+
+    await fs.writeFile(
+      archiveFile,
+      older +
+        recent("Confirm weekly failover drill.") +
+        recordLine("recent-2", "Confirm active sweep skips journal.", "2026-12-04T10:30:00.000Z"),
+    );
+    const activeTurn = await scan({
+      previous: afterDream,
+      verifyContent: false,
+      retainedBackfill,
+      classifyDay: dreamingDay,
+    });
+    expect(activeTurn.status).toBe("scanned");
+    expect(activeTurn.candidates.map((c) => c.day)).toEqual(["2026-12-04"]);
+    expect(extraHashChecks).toBe(0);
+    await fs.writeFile(archiveFile, older + recent("Confirm weekly failover drill."));
 
     const seen = [dreamed.candidates[0]!.hash];
     const backfill = (previous: ReturnType<typeof checkpoint>) =>

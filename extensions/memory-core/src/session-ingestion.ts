@@ -338,7 +338,10 @@ export async function scanSessionIngestionSource(params: {
   previous?: SessionIngestionFileState;
   cursor?: "dreaming" | "backfill";
   seenMessages: Record<string, string[]>;
-  loadExtraSeenHashes?: () => Promise<ReadonlySet<string>>;
+  retainedBackfill?: {
+    isRetained: (hash: string) => Promise<boolean>;
+    getAppliedHashes: () => Promise<ReadonlySet<string>>;
+  };
   timezone?: string;
   maxCandidates?: number;
   verifyContent?: boolean;
@@ -384,8 +387,7 @@ export async function scanSessionIngestionSource(params: {
     (previous.size !== fingerprint.size || previous.mtimeMs !== fingerprint.mtimeMs)
       ? 0
       : Math.max(0, previousCursor);
-  const extraSeenHashes = await params.loadExtraSeenHashes?.();
-  const first = await scanSessionEntryLines(params, startIndex, previous, extraSeenHashes);
+  const first = await scanSessionEntryLines(params, startIndex, previous);
   if (!first) {
     // Tolerant readers collapse transient failures to null. The stat boundary
     // above owns absence, so retain any prior checkpoint here.
@@ -426,7 +428,7 @@ export async function scanSessionIngestionSource(params: {
   let scan = first;
   let actualStartIndex = startIndex;
   if (!previousSnapshotMatches && previous && startIndex > 0 && summary.lineCount > 0) {
-    const rescan = await scanSessionEntryLines(params, 0, undefined, extraSeenHashes);
+    const rescan = await scanSessionEntryLines(params, 0, undefined);
     // A transcript that changed between both reads retries from its checkpoint next sweep.
     if (
       !rescan ||
@@ -437,6 +439,53 @@ export async function scanSessionIngestionSource(params: {
     }
     scan = rescan;
     actualStartIndex = 0;
+  }
+  const mayOverlapBackfill =
+    !previous ||
+    !previousSnapshotMatches ||
+    previous.backfillContentLine !== undefined ||
+    previous.lastContentLine < previous.lineCount;
+  if (params.retainedBackfill && mayOverlapBackfill && scan.candidates.length > 0) {
+    const filterRetained = async (items: SessionIngestionCandidate[]) => {
+      const kept: SessionIngestionCandidate[] = [];
+      const dropped: string[] = [];
+      for (const candidate of items) {
+        if (await params.retainedBackfill!.isRetained(candidate.hash)) {
+          dropped.push(candidate.hash);
+        } else {
+          kept.push(candidate);
+        }
+      }
+      return { kept, dropped };
+    };
+    let filtered = await filterRetained(scan.candidates);
+    if (
+      params.maxCandidates !== undefined &&
+      scan.candidates.length >= params.maxCandidates &&
+      filtered.dropped.length > 0 &&
+      scan.scannedEndIndex < summary.lineCount
+    ) {
+      const skip = new Set<string>([
+        ...(await params.retainedBackfill.getAppliedHashes()),
+        ...filtered.dropped,
+      ]);
+      const continued = await scanSessionEntryLines(
+        params,
+        actualStartIndex,
+        actualStartIndex === startIndex ? previous : undefined,
+        skip,
+      );
+      if (
+        !continued ||
+        continued.summary.hash !== summary.hash ||
+        continued.entryIdsHash !== first.entryIdsHash
+      ) {
+        return emptyScan("unavailable", params.previous);
+      }
+      scan = continued;
+      filtered = await filterRetained(scan.candidates);
+    }
+    scan = { ...scan, candidates: filtered.kept };
   }
   const nextCursor = Math.min(scan.scannedEndIndex, scan.progressBlockIndex ?? Infinity);
   const preservedBackfill =
