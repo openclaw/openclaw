@@ -211,6 +211,7 @@ function scanEntryForOwner(params: {
   owner: DoctorSessionRouteStateOwner;
   route: DoctorSessionRouteState;
   effectivePrimary?: ModelRef;
+  effectiveRuntime: string;
   hasChannelOverride: boolean;
   staleAutoFallback: boolean;
 }): DoctorSessionRouteEntryScan {
@@ -221,7 +222,7 @@ function scanEntryForOwner(params: {
   const runtimeIds = normalizeIdSet(params.owner.runtimeIds);
   const cliSessionKeys = [...normalizeIdSet(params.owner.cliSessionKeys)];
   const authProfilePrefixes = normalizeStringEntriesLower(params.owner.authProfilePrefixes);
-  const routeAllowsOwnerRuntime = runtimeIds.has(normalizeProviderId(params.route.runtime));
+  const routeAllowsOwnerRuntime = runtimeIds.has(normalizeProviderId(params.effectiveRuntime));
   const routeAllowsOwner =
     routeAllowsOwnerRuntime ||
     (params.effectivePrimary !== undefined &&
@@ -258,21 +259,23 @@ function scanEntryForOwner(params: {
         : params.entry.modelOverride
           ? "legacy"
           : undefined;
-  const staleLegacyAutoFallback = params.staleAutoFallback && directOverrideSource === "legacy";
+  const activeFallback =
+    (directOverrideSource === "auto" || directOverrideSource === "legacy") &&
+    hasSessionActiveAutoModelFallback({
+      providerOverride: normalizeString(params.entry.providerOverride),
+      modelOverride: normalizeString(params.entry.modelOverride),
+      modelOverrideSource: "auto",
+      modelOverrideFallbackOriginProvider: normalizeString(
+        params.entry.modelOverrideFallbackOriginProvider,
+      ),
+      modelOverrideFallbackOriginModel: normalizeString(
+        params.entry.modelOverrideFallbackOriginModel,
+      ),
+    });
+  const legacyAutoFallback = directOverrideSource === "legacy" && activeFallback;
 
   if (directOverrideIsOwned && !directOverrideIsConfigured) {
     if (directOverrideSource === "auto") {
-      const activeFallback = hasSessionActiveAutoModelFallback({
-        providerOverride: normalizeString(params.entry.providerOverride),
-        modelOverride: normalizeString(params.entry.modelOverride),
-        modelOverrideSource: "auto",
-        modelOverrideFallbackOriginProvider: normalizeString(
-          params.entry.modelOverrideFallbackOriginProvider,
-        ),
-        modelOverrideFallbackOriginModel: normalizeString(
-          params.entry.modelOverrideFallbackOriginModel,
-        ),
-      });
       const matchingChannelFallback =
         params.hasChannelOverride && activeFallback && !params.staleAutoFallback;
       if (
@@ -281,7 +284,7 @@ function scanEntryForOwner(params: {
       ) {
         addReason(reasons, "auto model override");
       }
-    } else if (!staleLegacyAutoFallback && !routeAllowsOwner) {
+    } else if (!legacyAutoFallback && !routeAllowsOwner) {
       return {
         manualReview: {
           ownerLabel: params.owner.label,
@@ -297,7 +300,7 @@ function scanEntryForOwner(params: {
     directOverrideIsOwned &&
     directOverrideSource !== undefined &&
     directOverrideSource !== "auto" &&
-    !staleLegacyAutoFallback;
+    !legacyAutoFallback;
   if (!routeAllowsOwnerRuntime && !explicitOwnedOverride) {
     for (const key of ["agentHarnessId", "agentRuntimeOverride"]) {
       if (
@@ -481,6 +484,16 @@ export function createPluginSessionStateDoctorScanner(params: {
           entry,
           route,
         });
+      const effectiveRuntime =
+        hasChannelOverride && effectivePrimary
+          ? resolveAgentHarnessPolicy({
+              provider: effectivePrimary.provider,
+              modelId: effectivePrimary.model,
+              config: params.cfg,
+              agentId,
+              sessionKey: key,
+            }).runtime
+          : route.runtime;
       const staleAutoFallback = hasStaleAutoFallbackPin(entry, effectivePrimary);
       let hasOwnerAutoModelRepair = false;
       let hasOwnerManualReview = false;
@@ -510,6 +523,7 @@ export function createPluginSessionStateDoctorScanner(params: {
             owner,
             route,
             effectivePrimary,
+            effectiveRuntime,
             hasChannelOverride,
             staleAutoFallback,
           });

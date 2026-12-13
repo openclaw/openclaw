@@ -628,7 +628,11 @@ it("repairs source-less stale fallback pins, preserves channel auth and matching
     },
     anthropicOwner,
   ];
-  const cfg = modelConfig("ollama/qwen3:8b");
+  const cfg = modelConfig("anthropic/claude-sonnet-4-6");
+  cfg.agents!.defaults!.models = {
+    "anthropic/claude-sonnet-4-6": { agentRuntime: { id: "claude-cli" } },
+    "anthropic/claude-opus-4-6": { agentRuntime: { id: "openclaw" } },
+  };
   cfg.channels = {
     modelByChannel: {
       discord: {
@@ -672,13 +676,16 @@ it("repairs source-less stale fallback pins, preserves channel auth and matching
     modelOverride: "gpt-fallback",
     modelOverrideFallbackOriginProvider: "ollama",
     modelOverrideFallbackOriginModel: "gemma4:26b",
+    authProfileOverride: "openai:stale",
+    authProfileOverrideSource: "auto",
+    authProfileOverrideCompactionCount: 1,
   });
   const markedAutoChannelOllamaMatching = entry({
     sessionId: "session-channel-ollama-marked-auto",
     channel: "discord",
     groupId: "chan-ollama",
     providerOverride: "anthropic",
-    modelOverride: "claude-sonnet-4-6",
+    modelOverride: "claude-haiku-4-5",
     modelOverrideSource: "auto",
     modelOverrideFallbackOriginProvider: "ollama",
     modelOverrideFallbackOriginModel: "gemma4:26b",
@@ -734,17 +741,12 @@ it("repairs source-less stale fallback pins, preserves channel auth and matching
     },
   });
 
-  const explicitWarning = result.warnings.find((line) =>
-    line.includes("Found explicit OpenAI model overrides"),
-  );
-  expect(explicitWarning).toContain("agent:main:channel-ollama-matching");
-  expect(explicitWarning).not.toContain("agent:main:sourceless");
-  expect(explicitWarning).not.toContain("agent:main:channel-openai-auth");
-  expect(explicitWarning).not.toContain("agent:main:locked-auto");
+  expect(result.warnings.join("\n")).not.toContain("Found explicit OpenAI model overrides");
   expect(result.warnings.join("\n")).not.toContain("agent:main:locked-auto");
   expect(result.changes).toContain(
     "- Cleared stale automatic fallback session routing state for 4 sessions.",
   );
+  expect(result.changes).toContain("- Cleared stale OpenAI session routing state for 1 session.");
   expect(result.changes).toContain(
     "- Cleared stale Anthropic session routing state for 2 sessions.",
   );
@@ -773,12 +775,20 @@ it("repairs source-less stale fallback pins, preserves channel auth and matching
     authProfileOverrideSource: "auto",
     authProfileOverrideCompactionCount: 2,
   });
-  const { updatedAt: _omitMatching, ...expectedMatching } = sourcelessChannelOllamaMatching;
-  expect(result.store["agent:main:channel-ollama-matching"]).toMatchObject(expectedMatching);
+  const repairedSourcelessMatching = result.store["agent:main:channel-ollama-matching"];
+  expect(repairedSourcelessMatching).toMatchObject({
+    providerOverride: "openai",
+    modelOverride: "gpt-fallback",
+    modelOverrideFallbackOriginProvider: "ollama",
+    modelOverrideFallbackOriginModel: "gemma4:26b",
+  });
+  expect(repairedSourcelessMatching).not.toHaveProperty("authProfileOverride");
+  expect(repairedSourcelessMatching).not.toHaveProperty("authProfileOverrideSource");
+  expect(repairedSourcelessMatching).not.toHaveProperty("authProfileOverrideCompactionCount");
   const repairedMarkedMatching = result.store["agent:main:channel-ollama-marked-auto"];
   expect(repairedMarkedMatching).toMatchObject({
     providerOverride: "anthropic",
-    modelOverride: "claude-sonnet-4-6",
+    modelOverride: "claude-haiku-4-5",
     modelOverrideSource: "auto",
     modelOverrideFallbackOriginProvider: "ollama",
     modelOverrideFallbackOriginModel: "gemma4:26b",
