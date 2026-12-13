@@ -362,10 +362,15 @@ export function parseOpenAICompletionsUsage(
   model: Model,
   options?: { includeReasoningTokens?: boolean },
 ): MutableAssistantOutput["usage"] {
-  const reportedCacheRead =
+  const rawCacheRead =
     rawUsage.prompt_tokens_details?.cached_tokens ??
     rawUsage.prompt_cache_hit_tokens ??
     rawUsage.cached_tokens;
+  // Only a valid read count enters the billed buckets; anything else leaves the read unmeasured.
+  const reportedCacheRead =
+    typeof rawCacheRead === "number" && Number.isFinite(rawCacheRead) && rawCacheRead >= 0
+      ? rawCacheRead
+      : undefined;
   const reportedCacheWrite =
     rawUsage.prompt_tokens_details?.cache_write_tokens ??
     rawUsage.prompt_tokens_details?.cache_creation_input_tokens ??
@@ -385,11 +390,6 @@ export function parseOpenAICompletionsUsage(
     ].every((value) => typeof value === "number" && Number.isFinite(value) && value >= 0) &&
     rawUsage.prompt_tokens >= cacheRead + cacheWrite &&
     rawUsage.total_tokens >= rawUsage.prompt_tokens + rawUsage.completion_tokens;
-  // A write does not show that nothing was read; only a valid reported read count measures reuse.
-  const hasReportedRead =
-    typeof reportedCacheRead === "number" &&
-    Number.isFinite(reportedCacheRead) &&
-    reportedCacheRead >= 0;
   // A split larger than the reported prompt keeps its billed buckets but does not measure reuse.
   const splitExceedsPrompt =
     typeof rawUsage.prompt_tokens === "number" && rawUsage.prompt_tokens < cacheRead + cacheWrite;
@@ -398,7 +398,8 @@ export function parseOpenAICompletionsUsage(
     output,
     cacheRead,
     cacheWrite,
-    ...(!hasReportedRead
+    // A write does not show that nothing was read; only a valid reported read count measures reuse.
+    ...(reportedCacheRead === undefined
       ? { cacheTelemetry: { state: "unavailable" } }
       : splitExceedsPrompt
         ? {}

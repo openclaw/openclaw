@@ -383,14 +383,22 @@ describe.each(["package", "managed"])("%s Chat Completions cache split", (name) 
     expect(result.usage.cost.cacheWrite).toBeCloseTo((60 * 0.5) / 1_000_000, 12);
   });
 
-  it("marks an invalid read count unavailable", async () => {
+  it.each([
+    ["null", null],
+    ["negative", -1],
+    ["non-numeric", "25"],
+  ])("leaves a %s read count out of the billed buckets", async (_label, cachedTokens) => {
     installUsageChunk({
       usage: wireUsage(100, 20, {
-        prompt_tokens_details: { cached_tokens: null, cache_write_tokens: 60 },
+        prompt_tokens_details: { cached_tokens: cachedTokens, cache_write_tokens: 60 },
       }),
     });
     const result = await createFixtureStream(model, name === "managed").result();
-    expect(result.usage.cacheTelemetry).toEqual({ state: "unavailable" });
-    expect(result.usage).toMatchObject({ cacheWrite: 60 });
+    expect(result.usage).toMatchObject({
+      ...tokenBuckets(40, 20, 0, 60),
+      cacheTelemetry: { state: "unavailable" },
+      contextUsage: { state: "available", promptTokens: 100, totalTokens: 120 },
+    });
+    expect(result.usage.cost.total).toBeCloseTo(0.00011, 10);
   });
 });
