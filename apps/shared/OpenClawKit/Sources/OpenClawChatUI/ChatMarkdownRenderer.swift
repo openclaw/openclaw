@@ -464,7 +464,7 @@ struct ChatMarkdownRenderer: View {
                     favicon: favicon)
             }, withFavicons: fileLabels != nil && prose.containsLinks)
             #if os(iOS)
-            if prose.containsInlineCode {
+            if prose.needsInlineBackgrounds(resources: fileLabels != nil) {
                 text.textRenderer(ChatInlineCodeRenderer())
             } else {
                 text
@@ -979,13 +979,16 @@ struct ChatMarkdownProse {
         }
     }
 
-    var containsInlineCode: Bool {
-        func hasCode(_ attributed: AttributedString) -> Bool {
-            attributed.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true && $0.link == nil }
+    func needsInlineBackgrounds(resources: Bool) -> Bool {
+        func needsFill(_ attributed: AttributedString) -> Bool {
+            attributed.runs.contains { run in
+                (run.inlinePresentationIntent?.contains(.code) == true && run.link == nil) ||
+                    (resources && (run.link != nil || run[ChatInlineFileReferenceAttribute.self] != nil))
+            }
         }
-        guard let inlineContent else { return hasCode(self.attributed) }
+        guard let inlineContent else { return needsFill(self.attributed) }
         return inlineContent.contains { content in
-            if case let .text(attributed) = content { return hasCode(attributed) }
+            if case let .text(attributed) = content { return needsFill(attributed) }
             return false
         }
     }
@@ -1318,13 +1321,42 @@ struct ChatInlineCodeMark: TextAttribute {
     let inset: CGFloat
 }
 
-/// Draws the fill behind inline code; the kerning set with the mark leaves room for it on both sides.
+struct ChatInlineResourceMark: TextAttribute, Equatable {
+    let link: URL
+    let isGitHub: Bool
+}
+
 struct ChatInlineCodeRenderer: TextRenderer {
     func draw(layout: SwiftUI.Text.Layout, in context: inout GraphicsContext) {
         Self.fillCode(in: layout, context: &context)
         for line in layout {
+            var mark: ChatInlineResourceMark?
+            var bounds = CGRect.null
+            for run in line {
+                let next = run[ChatInlineResourceMark.self]
+                if let mark, mark != next {
+                    Self.fillResource(bounds, mark: mark, in: &context)
+                    bounds = .null
+                }
+                mark = next
+                if next != nil { bounds = bounds.union(run.typographicBounds.rect) }
+            }
+            if let mark { Self.fillResource(bounds, mark: mark, in: &context) }
             context.draw(line)
         }
+    }
+
+    private static func fillResource(
+        _ bounds: CGRect,
+        mark: ChatInlineResourceMark,
+        in context: inout GraphicsContext)
+    {
+        context.fill(
+            Path(
+                roundedRect: bounds.union(bounds.offsetBy(dx: -2, dy: 0)),
+                cornerRadius: OpenClawChatTypography.Reading.inlineCodeRadius,
+                style: .continuous),
+            with: .color(mark.isGitHub ? OpenClawChatTheme.resourceAccentSurface : OpenClawChatTheme.assistantBubble))
     }
 
     static func fillCode(
