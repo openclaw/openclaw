@@ -380,6 +380,44 @@ describe("Sign in with Google (AI Ultra)", () => {
     await closed.promise;
   });
 
+  function signInContext(
+    onPrompt: (authorizeUrl: URL, signal?: AbortSignal) => Promise<string>,
+    isRemote = true,
+  ) {
+    let authorizeUrl: URL | undefined;
+    return {
+      config: {},
+      isRemote,
+      openUrl: async () => {},
+      runtime: { log: () => {} },
+      prompter: {
+        note: async () => {},
+        progress: () => ({ update: () => {}, stop: () => {} }),
+        // Like the real prompt: an address its validator refuses never returns.
+        text: async (params: {
+          validate?: (value: string) => string | undefined;
+          signal?: AbortSignal;
+        }) => {
+          const value = await onPrompt(authorizeUrl!, params.signal);
+          const problem = params.validate?.(value);
+          if (problem) {
+            throw new Error(`The prompt stays open: ${problem}`);
+          }
+          return value;
+        },
+      },
+      existingProfiles: [],
+      oauth: {
+        createVpsAwareHandlers: () => ({
+          onAuth: async ({ url }: { url: string }) => {
+            authorizeUrl = new URL(url);
+          },
+          onPrompt: (_prompt: unknown, signal?: AbortSignal) => onPrompt(authorizeUrl!, signal),
+        }),
+      },
+    } as unknown as ProviderAuthContext;
+  }
+
   // Sign-ins in a row against one token endpoint; the first returns `shortGrant`, later ones a full grant.
   function planSignIns(shortGrant: Record<string, unknown>) {
     pluginState.entries.clear();

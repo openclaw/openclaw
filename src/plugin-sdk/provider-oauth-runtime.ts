@@ -7,7 +7,10 @@ import {
 } from "../../packages/normalization-core/src/number-coercion.js";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import type { Model } from "../llm/types.js";
-import { ProviderAuthFailure, providerAuthFailureFromOAuthError } from "../plugins/provider-auth-failure.js";
+import {
+  ProviderAuthFailure,
+  providerAuthFailureFromOAuthError,
+} from "../plugins/provider-auth-failure.js";
 import { generatePkceVerifierChallenge } from "./oauth-utils.js";
 export { oauthErrorHtml, oauthSuccessHtml } from "../shared/oauth-page.js";
 export {

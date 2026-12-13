@@ -31,8 +31,8 @@ import {
   readOAuthRefreshErrorReason,
   withOAuthLoginAbort,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
-import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
+import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { waitForGooglePlanChatPaste } from "./plan-chat-paste.js";
@@ -476,7 +476,10 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
     }
     const input = await handlers.onPrompt({ message: PASTE_PROMPT });
     const page = URL.parse(input.trim().replace(/^["'\x60]|["'\x60]$/g, ""));
-    if (page?.origin === "https://accounts.google.com" && page.pathname.startsWith("/signin/oauth/error")) {
+    if (
+      page?.origin === "https://accounts.google.com" &&
+      page.pathname.startsWith("/signin/oauth/error")
+    ) {
       throw new ProviderAuthFailure("grant_rejected", { providerDetail: ACCESS_BLOCKED_NOTE });
     }
     return parseOAuthAuthorizationInput(input, { state, signInUrl: url }).code;
@@ -518,8 +521,10 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
       // person's cancel at the prompt ends every wait at once; other paste failures leave the
       // listener and the relay answering.
       const paste = pasted().catch((error: unknown) => {
-        if (error instanceof WizardCancelledError ||
-          (error instanceof ProviderAuthFailure && error.providerDetail === ACCESS_BLOCKED_NOTE)) {
+        if (
+          error instanceof WizardCancelledError ||
+          (error instanceof ProviderAuthFailure && error.providerDetail === ACCESS_BLOCKED_NOTE)
+        ) {
           pasteAbort.abort(error);
         }
         throw error;

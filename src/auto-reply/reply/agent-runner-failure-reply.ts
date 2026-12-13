@@ -374,11 +374,15 @@ export function buildExternalRunFailureReply(
   }
   if (
     isFailoverError(error) &&
-    error.providerAuthoredUserMessage &&
-    error.userMessage &&
+    error.provider === "google" &&
+    error.code === "google_plan_allowance_exhausted" &&
+    message.startsWith("You've used your Google AI Ultra plan allowance for Gemini in OpenClaw.") &&
     (error.attempts?.length ?? 0) < 2
   ) {
-    return { text: error.userMessage, isGenericRunnerFailure: false, summaryAsTitle: true };
+    return {
+      text: sanitizeUserFacingText(message, { errorContext: true }),
+      isGenericRunnerFailure: false,
+    };
   }
   if (
     (isFailoverError(error) && error.rateLimitRetriesExhausted !== undefined) ||
