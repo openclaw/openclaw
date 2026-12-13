@@ -111,26 +111,35 @@ function payloadHasStructuredDeliveryContent(payload: DeliveryPayload | null | u
   );
 }
 
-function wouldDiscardDeliveryDirective(payloads: DeliveryPayload[], finalText: string): boolean {
-  return payloads.some(({ text }, index) => {
+function selectFinalDeliveryPayloads(
+  payloads: DeliveryPayload[],
+  finalPayload: { text: string },
+): DeliveryPayload[] {
+  const selected: DeliveryPayload[] = [];
+  for (const [index, payload] of payloads.entries()) {
+    const { text } = payload;
     if (!text) {
-      return false;
+      continue;
     }
-    // Cron selects text before the delivery and speech owners parse raw directives.
-    const omitted =
-      index === payloads.length - 1 && text.endsWith(finalText)
-        ? text.slice(0, -finalText.length)
-        : text;
+    const includesFinal = index === payloads.length - 1 && text.endsWith(finalPayload.text);
+    const omitted = includesFinal ? text.slice(0, -finalPayload.text.length) : text;
     if (!omitted) {
-      return false;
+      continue;
     }
     const parsed = parseReplyDirectives(omitted);
-    return Boolean(
+    if (
       parsed.mediaUrls?.length ||
       parsed.mediaFailures?.length ||
-      extractTtsDirectiveFacts(omitted).facts,
-    );
-  });
+      extractTtsDirectiveFacts(omitted).facts
+    ) {
+      selected.push(payload);
+      if (includesFinal) {
+        return selected;
+      }
+    }
+  }
+  selected.push(finalPayload);
+  return selected;
 }
 
 function payloadHasNonTextDeliveryContent(payload: DeliveryPayload): boolean {
@@ -256,11 +265,9 @@ export function resolveCronPayloadOutcome(params: {
     ? normalizedFinalAssistantVisibleText
     : fallbackOutputText;
   const synthesizedText = normalizeOptionalString(outputText) ?? normalizeOptionalString(summary);
-  const finalDeliveryPayload =
-    shouldUseFinalAssistantVisibleText &&
-    !wouldDiscardDeliveryDirective(selectedDeliveryPayloads, normalizedFinalAssistantVisibleText)
-      ? { text: normalizedFinalAssistantVisibleText }
-      : undefined;
+  const finalDeliveryPayload = shouldUseFinalAssistantVisibleText
+    ? { text: normalizedFinalAssistantVisibleText }
+    : undefined;
   if (
     finalDeliveryPayload &&
     deliveryPayload &&
@@ -273,7 +280,7 @@ export function resolveCronPayloadOutcome(params: {
     }
   }
   const resolvedDeliveryPayloads = finalDeliveryPayload
-    ? [finalDeliveryPayload]
+    ? selectFinalDeliveryPayloads(successfulDeliveryPayloads, finalDeliveryPayload)
     : selectedDeliveryPayloads.length > 0
       ? selectedDeliveryPayloads
       : synthesizedText

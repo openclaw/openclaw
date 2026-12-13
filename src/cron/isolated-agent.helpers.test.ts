@@ -204,7 +204,7 @@ it.each([
 ])("keeps %s for delivery before a preferred final message", (directive) => {
   const payloads = [{ text: `${directive}\n\nDone.` }];
   expectOutcome(
-    finalOutput(payloads, "Done."),
+    finalOutput([{ text: "Reading back." }, ...payloads], "Done."),
     { summary: "Done.", outputText: "Done.", synthesizedText: "Done." },
     payloads,
   );
@@ -217,7 +217,7 @@ it("keeps authored speech but omits the recovered exec warning on a default rout
     { toolErrorWarning: { toolName: "exec" } },
   );
   expectOutcome(
-    { payloads: [report, warning], finalAssistantVisibleText: "Done." },
+    { payloads: [{ text: "Reading back." }, report, warning], finalAssistantVisibleText: "Done." },
     {
       summary: "Done.",
       outputText: "Done.",
@@ -228,12 +228,19 @@ it("keeps authored speech but omits the recovered exec warning on a default rout
   );
 });
 
-it("preserves an earlier speech payload without copying it onto the final message", () => {
-  const payloads = [{ text: "[[tts:Three orders are due today.]]" }, { text: "Done." }];
-  expect(resolveCronPayloadOutcome(finalOutput(payloads, "Done.")).deliveryPayloads).toEqual(
-    payloads,
-  );
-});
+it.each(["[[tts:Three orders are due today.]]", "MEDIA:https://example.com/orders.png"])(
+  "keeps a separate %s and the preferred answer without unrelated progress",
+  (text) => {
+    const directive = { text };
+    const final = { text: "Done." };
+    const payloads = [{ text: "Reading back." }, directive, final];
+    expectOutcome(finalOutput(payloads, final.text), { summary: final.text }, [directive, final]);
+    expect(
+      resolveCronPayloadOutcome({ payloads, finalAssistantVisibleText: final.text })
+        .deliveryPayloads,
+    ).toEqual(payloads);
+  },
+);
 
 it.each([
   ["Reading back.", "Three orders are due today."],
@@ -247,4 +254,16 @@ it.each([
   expect(
     resolveCronPayloadOutcome({ payloads, finalAssistantVisibleText: final }).deliveryPayloads,
   ).toEqual(payloads);
+});
+
+it("does not restore directives from a recovered warning", () => {
+  const warning = setReplyPayloadMetadata(
+    { text: "Exec failed: [[tts:diagnostic]]", isError: true },
+    { toolErrorWarning: { toolName: "exec" } },
+  );
+  expectOutcome(
+    { payloads: [warning], finalAssistantVisibleText: "Done." },
+    { summary: "Done.", hasFatalErrorPayload: false },
+    [{ text: "Done." }],
+  );
 });
