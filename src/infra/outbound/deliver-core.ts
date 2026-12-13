@@ -727,8 +727,9 @@ export async function deliverOutboundPayloadsCore(
               }
               acceptedByReceipt = true;
               mediaResults = resolved.media;
-              if (replaced)
+              if (replaced) {
                 mediaResults.unshift(...Array<MediaSendResult>(replaced).fill("rejected"));
+              }
               captionPages = resolved.captionPages;
               if (permanent) {
                 while (mediaResults.length < attempted) {

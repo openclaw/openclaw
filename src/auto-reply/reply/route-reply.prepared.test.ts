@@ -482,7 +482,9 @@ describe("prepared reply routing", () => {
       deliveryCapabilities: { durableFinal: { payload: true } },
       sendText: async () => caption,
       sendMedia: async ({ mediaUrl }) => {
-        if (mediaUrl?.endsWith("/b.png")) throw refused();
+        if (mediaUrl?.endsWith("/b.png")) {
+          throw refused();
+        }
         return { ...photo, receipt };
       },
       sendPayload: async ({ onDeliveryResult }) => {
