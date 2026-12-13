@@ -16,6 +16,7 @@ import {
 import { reduceSessionBookkeeping } from "../../config/sessions/session-entry-patch-operation.js";
 import type { AutomationResult } from "../../infra/agent-run-registry.types.js";
 import { resolveSourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.js";
+import { isSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { readSessionWatchdogFailure } from "../../sessions/session-controller.watchdog-error.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
@@ -246,7 +247,9 @@ export async function finalizeCronRun(params: {
     ttsDirectiveMode:
       replyDisposition === "visible" &&
       prepared.resolvedDelivery.ok &&
-      payloads.some((payload) => payload.text?.includes("[["))
+      payloads.some((payload) => payload.text?.includes("[[")) &&
+      // The lazy speech runtime returns raw payloads before parsing directives when cold.
+      isSecretOwnerAvailable("capability", "tts")
         ? await resolveTtsDirectiveAutoMode({
             cfg: prepared.cfgWithAgentDefaults,
             preparedTtsPreferences: await prepareTtsPreferences(),
