@@ -47,7 +47,6 @@ export function resolveSessionWorkspaceDiff(
   const uncommittedLoads = new Map<boolean, Promise<SessionsDiffResult>>();
   const content: Extract<SidebarContent, { kind: "session-diff" }> = {
     kind: "session-diff",
-    // Checkout retirement replaces this identity; ordinary refreshes retain it.
     owner: workspace,
     load: (scope, options) => {
       const currentReason = state.sessionWorkspaceReadDisabledReason;
@@ -61,7 +60,6 @@ export function resolveSessionWorkspaceDiff(
       ) {
         return Promise.reject(new Error(t("chat.detailPanel.unavailable")));
       }
-      // Counts and patch readers share only matching work; refresh revalidates native state.
       const summaryOnly = options?.summaryOnly === true;
       const pending = scope.scope === "uncommitted" && uncommittedLoads.get(summaryOnly);
       if (pending && !options?.refresh) {
@@ -114,9 +112,7 @@ export function resolveSessionWorkspaceDiff(
           if (active && result.computing) {
             timer = setTimeout(() => void refresh(), 500);
           }
-        } catch {
-          // A later visible demand retries errors; only computing responses poll.
-        }
+        } catch {}
       };
       void refresh();
       return () => {

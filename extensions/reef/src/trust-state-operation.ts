@@ -47,7 +47,6 @@ type ReefPeerMutations = {
   beginRequest: { input: PeerKey & { requestId: string; requestedAt: number }; output: void };
   removeRequest: { input: PeerKey & { requestId?: string }; output: boolean };
 };
-/** Shared policy; native and worker adapters own their respective atomic writes. */
 function transitionReefPeer(
   command: PluginStateOperationCommand<ReefPeerMutations>,
   current: ReefPeerStateSnapshot,
@@ -353,7 +352,6 @@ export function runReefTrustStateOperation(
       if (!reservation) {
         return { kind: "unavailable" };
       }
-      // Reservation renews retention; duplicate receipt processing above does not.
       tx.set(1, deliveryKey, reservation.delivery);
       return reservation.outcome;
     }

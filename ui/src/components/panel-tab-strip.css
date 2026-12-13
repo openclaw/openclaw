@@ -9,8 +9,6 @@
 .tabstrip {
   display: flex;
   align-items: center;
-  /* Allow the strip to shrink inside a flex header so wide tab rows scroll
-   here instead of squeezing out sibling header controls. */
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -88,7 +86,6 @@
   padding: 0 5px;
   text-transform: uppercase;
 }
-/* Keep close actions visually inside each tab without nesting buttons. */
 .tabstrip-tab__close {
   flex: 0 0 auto;
   align-self: center;
@@ -131,8 +128,6 @@
   }
 }
 
-/* Desktop tabs use the theme's selection surface; the close target stays
-   inside its reserved space without adding a separate outline. */
 .tabstrip.tabstrip--desktop {
   display: flex;
   min-width: 0;
@@ -163,7 +158,6 @@
     padding-inline-end: 8px;
   }
 
-  /* The close action is a sibling overlaid inside this same tab. */
   .tabstrip-tab:is(:hover, [active]),
   .tabstrip-tab:has(+ .tabstrip-tab__close:hover) {
     color: var(--text);

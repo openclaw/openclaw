@@ -1,4 +1,3 @@
-// Tests diagnostics command output and runtime diagnostic toggles.
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";

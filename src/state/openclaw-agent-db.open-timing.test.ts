@@ -43,7 +43,6 @@ function createTimedOpen(indexRepairMs = 0) {
   };
   vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
 
-  // Real operations advance a controlled clock at their existing owner boundaries.
   const open = sqlite.openNodeSqliteDatabase;
   vi.spyOn(sqlite, "openNodeSqliteDatabase").mockImplementation((...args) => {
     const database = open(...args);

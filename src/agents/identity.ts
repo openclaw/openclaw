@@ -6,16 +6,13 @@ import { resolveAgentEntry } from "./agent-scope-config.js";
 
 const DEFAULT_ACK_REACTION = "👀";
 
-/** Resolve the configured identity block for one agent. */
 export function resolveAgentIdentity(
   cfg: OpenClawConfig,
   agentId: string,
 ): IdentityConfig | undefined {
-  // Keep merged-config request normalization for raw Plugin SDK agent ids.
   return resolveAgentEntry(cfg, normalizeAgentId(agentId))?.identity;
 }
 
-/** Resolve the acknowledgement reaction using account, channel, global, then identity fallback. */
 export function resolveAckReaction(
   cfg: OpenClawConfig,
   agentId: string,
@@ -30,7 +27,6 @@ export function resolveAckReaction(
   return emoji || DEFAULT_ACK_REACTION;
 }
 
-/** Build the automatic `[name]` prefix for an agent identity. */
 export function resolveIdentityNamePrefix(
   cfg: OpenClawConfig,
   agentId: string,
@@ -53,7 +49,6 @@ function getChannelConfig(
     : undefined;
 }
 
-/** Preserve explicit empty settings through account, channel, and global precedence. */
 function resolveChannelMessageSetting(
   cfg: OpenClawConfig,
   key: "ackReaction" | "responsePrefix",
@@ -78,11 +73,9 @@ function resolveChannelMessageSetting(
       return channelValue;
     }
   }
-  // Implicit and custom channels may have no block to migrate.
   return cfg.messages?.[key];
 }
 
-/** Resolve the optional response prefix, expanding `auto` to the identity name prefix. */
 export function resolveResponsePrefix(
   cfg: OpenClawConfig,
   agentId: string,
@@ -92,7 +85,6 @@ export function resolveResponsePrefix(
   return configured === "auto" ? resolveIdentityNamePrefix(cfg, agentId) : configured;
 }
 
-/** Resolve message and response prefix values together for channel delivery. */
 export function resolveEffectiveMessagesConfig(
   cfg: OpenClawConfig,
   agentId: string,
@@ -112,7 +104,6 @@ export function resolveEffectiveMessagesConfig(
   };
 }
 
-/** Resolve per-agent human-delay settings over global agent defaults. */
 export function resolveHumanDelayConfig(
   cfg: OpenClawConfig,
   agentId: string,

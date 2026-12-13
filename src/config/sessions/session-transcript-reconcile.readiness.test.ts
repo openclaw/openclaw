@@ -87,7 +87,6 @@ it("observes foreground traversal completion while foreign writes continue", asy
           }
           return receipt;
         };
-        // Return one genuine incomplete batch first; its remaining work must precede planning.
         if (preflightBatches === 0) {
           const first = await next();
           const { traversal, ...status } = first;

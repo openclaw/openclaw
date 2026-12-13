@@ -21,7 +21,6 @@ import { loadNewSessionPreference, replaceBrowserPreference } from "./preference
 const luna = { id: "gpt-5.6-luna", name: "GPT-5.6 Luna", provider: "openai" };
 const sol = { id: "gpt-5.6-sol", name: "GPT-5.6 Sol", provider: "openai", reasoning: true };
 
-// The trigger shows the OpenAI mark, so its visible name drops "GPT"; its accessible name stays full.
 function expectCompactTrigger(trigger: Element | null | undefined, full: string, visible: string) {
   expect(trigger?.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
   expect(trigger?.querySelector(".chat-controls__inline-select-label")?.textContent?.trim()).toBe(
@@ -50,7 +49,6 @@ function setup(
   const find = (attribute: string, value?: string) => controlElement(draw(), attribute, value);
   return { ...state, control, changed, targetSelected, draw, find };
 }
-// Keep cold picker compilation outside the interaction readiness checks.
 beforeAll(() =>
   Promise.all([
     import("../chat/components/chat-model-picker-panel.tsx"),
@@ -133,6 +131,24 @@ it.each([
   },
 );
 
+it("keeps last-used thinking when only another provider lists the default model ID", async () => {
+  const { context, control, changed } = setup([
+    testModel("two", "fast-model", { reasoning: false }),
+  ]);
+  context.config.current.newSessionModelDefaults = "last-used";
+  const defaults = context.sessions.state.result!.defaults!;
+  defaults.modelProvider = "one";
+  defaults.model = "fast-model";
+
+  control.load(context, "main", true, {
+    agent: { id: "main" },
+    preference: { thinkingLevel: "high" },
+  });
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  expect(control.thinkingLevel).toBe("high");
+  expect(changed).not.toHaveBeenCalled();
+});
+
 it("reuses runtime resolution until model inputs change, including mutable defaults", async () => {
   const local = { id: "local", source: "model" as const };
   const hosted = { id: "hosted", source: "model" as const };
@@ -173,7 +189,6 @@ it("reuses runtime resolution until model inputs change, including mutable defau
 });
 
 it("does not borrow a provider for an ambiguous draft target", async () => {
-  // The model view test covers the first open of the lazy panel.
   await import("../chat/components/chat-model-picker-panel.tsx");
   const { control, context, changed } = setup([
     testModel("openai", "model", {
@@ -211,7 +226,6 @@ it("waits for selected-agent defaults after catalog hydration", async () => {
   expect(controlElement(ready, "model-default", "true")?.textContent).toContain(sol.name);
   expectCompactTrigger(controlElement(ready, "model-select"), sol.name, "5.6 Sol");
   expect(controlElement(ready, "thinking-select")?.textContent).toContain("High");
-  // The effort panel is lazy; its first chunk load can land after the synchronous draw.
   await vi.waitFor(() =>
     expect(
       controlElement(draw(effortAgent), "thinking-slider")?.dataset.chatThinkingValues,
@@ -626,6 +640,33 @@ it.each(["auto", "ultrafast"] as const)(
   },
 );
 
+it("keeps a saved Fast preference without offering it on a route that excludes priority", async () => {
+  const { context, control, draw, find } = setup([
+    {
+      ...luna,
+      reasoning: true,
+      available: true,
+      supportsFastMode: true,
+      supportsServiceTierRecovery: true,
+      serviceTiers: ["default", "ultrafast"],
+    },
+  ]);
+  control.load(context, "main", true, { preference: { fastMode: true } });
+  await waitForFast(() => expect(control.fastMode).toBe(true));
+  draw();
+  expect(find("speed-option", "on")).toBeNull();
+  expect(find("speed-option", "off")?.getAttribute("aria-checked")).toBe("true");
+  expect(find("speed-option", "ultrafast")?.getAttribute("aria-checked")).toBe("false");
+  expect(control.fastMode).toBe(true);
+  find("speed-option", "ultrafast")!.click();
+  draw();
+  expect(control.fastMode).toBe("ultrafast");
+  expect(find("speed-option", "on")).toBeNull();
+  expect(find("speed-option", "ultrafast")?.getAttribute("aria-checked")).toBe("true");
+  find("speed-option", "off")!.click();
+  expect(control.fastMode).toBe(false);
+});
+
 it("clears speed when switching to a provider without a wire mapping", async () => {
   const { context, control, find } = setup([
     { ...luna, reasoning: true },
@@ -680,7 +721,9 @@ it.each(["blue", "red"])(
     if (color === "blue") {
       expect(find("speed-option", "on")?.getAttribute("aria-checked")).toBe("true");
     } else {
-      expect(find("speed-option")).toBeNull();
+      expect(control.fastMode).toBeUndefined();
+      expect(find("speed-option", "off")?.getAttribute("aria-checked")).toBe("false");
+      expect(find("speed-option", "on")).toBeNull();
     }
     expect(find("speed-option", "ultrafast")).toBeNull();
     expect(container.querySelector("[data-chat-speed-option]:disabled")).toBeNull();

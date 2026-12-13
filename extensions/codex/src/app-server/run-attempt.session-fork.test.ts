@@ -182,7 +182,6 @@ it.each(cases)("forks %j", async ({ completeParent, rebuilt }) => {
     );
     expect(() => route.context.prepare(parentRequest)).toThrow("current admitted");
   }
-  // A separately prepared side credential must not replace the bound physical owner.
   const start = vi
     .spyOn(CodexAppServerClient, "start")
     .mockClear()

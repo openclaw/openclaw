@@ -24,7 +24,6 @@ const temps = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     vi.restoreAllMocks();
     let pending = Promise.resolve();
-    // A failed finalizer must not strand the remaining resources.
     for (const release of [...releases.splice(0).toReversed(), cleanup]) {
       pending = pending.finally(release);
     }
@@ -215,7 +214,6 @@ it("recreates stable session paths and prompt bytes independent of delivery orde
   expect(second.rewriteReferences(gatewayPrompt)).toBe(previousRewrittenPrompt);
   expect(second.rewriteReferences(support)).toBe(previousReference);
   expect(await read(previousReference)).toBe("original reference");
-  // A retained cleanup handle must never delete a later turn's files.
   await first.cleanup();
   expect(await read(previousReference)).toBe("original reference");
   await second.cleanup();
@@ -264,8 +262,6 @@ it("rewrites catalog locations in a full system prompt that names the catalog ta
   const materialized = await materialize((await prepare(snapshot))!);
   const source = snapshot.resolvedSkills![0]!;
   const target = materialized.snapshot.resolvedSkills[0]!;
-  // Worker and node-host turns pass the whole system prompt; its Skills section names the tag.
-  // A `~/`-compact location moves only through the catalog's by-name map, not a path rewrite.
   const catalog = formatSkillsCompactForPrompt([
     { ...source, filePath: "~/gateway/skills/guide/SKILL.md" },
   ]);
@@ -278,9 +274,6 @@ it("rewrites catalog locations in a full system prompt that names the catalog ta
   const moved = materialized.rewriteReferences(prompt);
   expect(moved).toContain(`<location>${escapeSkillXml(target.filePath)}</location>`);
   expect(moved).not.toContain("~/gateway/");
-  // User text reaches the same rewriter and is never refused. With a pasted second catalog the
-  // prompt has no single catalog: raw host paths still move, while `~/`-compact or escaped
-  // locations stay as written (accepted). A location-shaped line outside it is a raw path too.
   const rawCatalog = formatSkillsCompactForPrompt([source]);
   const hostLocation = /<location>(.*)<\/location>/.exec(rawCatalog)?.[1];
   expect(hostLocation).not.toBe(escapeSkillXml(target.filePath));
@@ -292,13 +285,11 @@ it("rewrites catalog locations in a full system prompt that names the catalog ta
     expect(materialized.rewriteReferences(`${rawCatalog}\n${rawCatalog}`)).not.toContain(
       `<location>${hostLocation}</location>`,
     );
-    // The give-up is visible: one warning naming the cause and next step, never the text.
     expect(warn).toHaveBeenCalledOnce();
     const warning = warn.mock.calls.flat().map(String).join("\n");
     expect(warning).toContain("more than one <available_skills> block");
     expect(warning).not.toContain(String(hostLocation));
     warn.mockClear();
-    // User messages normally hold no catalog block; they never warn.
     const userLine = `    <location>${path.join(path.dirname(source.filePath), "check.sh")}</location>`;
     for (const text of [userLine, `${prompt}\n${userLine}`]) {
       expect(materialized.rewriteReferences(text)).toContain(
@@ -526,7 +517,6 @@ it.runIf(process.platform !== "win32").each([
       await fs.mkdir(path.dirname(baseDir), { recursive: true });
       await fs.symlink(directory, baseDir);
     }
-    // Bundled-plugin discovery supplies its trusted-origin hardlink decision.
     const entries = loadSkillRootRecords({
       dir: baseDir,
       source,

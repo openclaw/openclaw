@@ -179,7 +179,9 @@ describe("MCP loopback grant tools", () => {
   it("lists one tool set for every grant of a session and refuses what a grant omits", async () => {
     const cfg = {};
     const admittedRunContext = createTestAdmittedRunContext("run-session-grants");
-    resolveGatewayScopedTools.mockReturnValue(scopedToolFixture(["memory_search", "exec"]));
+    const fixture = scopedToolFixture(["memory_search", "exec"]);
+    const offline = gateAgentToolExecution(createComputerTool(), "Unavailable on this turn");
+    resolveGatewayScopedTools.mockReturnValue({ ...fixture, tools: [...fixture.tools, offline] });
     const unrestricted = await resolveExact({ ...scopeParams({ cfg }), admittedRunContext });
     const restricted = await resolveExact({
       ...scopeParams({ cfg, toolsAllow: ["memory_search", "bash"] }),
@@ -195,10 +197,10 @@ describe("MCP loopback grant tools", () => {
         .filter((tool) => isAgentToolExecutionAvailable(tool))
         .map((tool) => tool.name),
     ).toEqual(["memory_search"]);
-    // A CLI runner mints its grant from the listed names; grant refusals must stay distinguishable.
     expect(
       restricted.tools.filter((tool) => isAgentToolRunPolicyDenied(tool)).map((tool) => tool.name),
     ).toEqual(toolNames(unrestricted).filter((name) => name !== "memory_search"));
+    expect(unrestricted.tools.filter(isAgentToolRunPolicyDenied)).toEqual([]);
   });
 
   it("carries only a grant's allowed tools into automation authority", async () => {
@@ -211,7 +213,6 @@ describe("MCP loopback grant tools", () => {
       ...scopeParams({ cfg: {}, toolsAllow: ["automations"] }),
       admittedRunContext: createTestAdmittedRunContext("run-automation-carry"),
     });
-    // web_fetch stays listed and refused; an automation created here cannot request it.
     expect(toolNames(resolved)).toEqual(["automations", "web_fetch"]);
     expect(captured.map((names) => Array.from(names))).toEqual([["automations"]]);
   });
@@ -251,7 +252,6 @@ describe("MCP loopback grant tools", () => {
     const scopedRead = vi.fn(async () => ({ content: [], details: { read: true } }));
     resolveGatewayScopedTools.mockImplementation(() => {
       const fixture = scopedToolFixture(["automations", "exec"]);
-      // A host-system scoped-read split: unavailable, yet its executor still runs reads.
       markAgentToolExecutionUnavailable(Object.assign(fixture.tools[0]!, { execute: scopedRead }));
       return fixture;
     });

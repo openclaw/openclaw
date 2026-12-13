@@ -27,8 +27,6 @@ import type { DecisionBatch } from "./types.js";
 
 const routes = [
   {
-    // Only the injected Platform key is eligible: no desktop subscription/profile
-    // discovery or endpoint override.
     plugin: "openai",
     model: "gpt-6-luna",
     keyEnv: "OPENAI_API_KEY",
@@ -47,8 +45,6 @@ const routes = [
 );
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// Unlike adapter mocks, this covers discovery, registration, tool dispatch, scoped auth,
-// guarded HTTPS, wire translation, and host validation.
 describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
   it.each(routes)(
     "evaluates text and each image MIME through $plugin decision_evaluate",
@@ -176,7 +172,6 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
               expect(urgency.probabilities).toHaveLength(3);
               expect(usage?.inputTokens).toBeGreaterThan(0);
               expect(usage?.outputTokens).toBe(0);
-              // Synthetic evidence only; never print credentials or provider request headers.
               console.log(JSON.stringify({ scenario: scenario.route, model, answers, usage }));
             }
             const png = Buffer.from(renderSolidColorPngBase64({ r: 255, g: 0, b: 0 }), "base64");

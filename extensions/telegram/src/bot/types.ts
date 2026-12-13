@@ -10,11 +10,6 @@ export type TelegramChatDetails = {
 };
 export type TelegramGetChat = (chatId: number | string) => Promise<TelegramChatDetails>;
 
-/**
- * Minimal context projection from Grammy's Context class.
- * Decouples the message processing pipeline from Grammy's full Context,
- * and allows constructing synthetic contexts for debounced/combined messages.
- */
 export type TelegramContext = {
   message: Message;
   update?: Update;
@@ -25,10 +20,7 @@ export type TelegramContext = {
 export interface StickerMetadata {
   emoji?: string;
   setName?: string;
-  /** Telegram file_id for sending the sticker back. */
   fileId?: string;
-  /** Stable file_unique_id for cache deduplication. */
   fileUniqueId?: string;
-  /** Cached description from previous vision processing (skip re-processing if present). */
   cachedDescription?: string;
 }

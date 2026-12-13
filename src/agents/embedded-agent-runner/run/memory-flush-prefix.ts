@@ -9,7 +9,6 @@ import {
 } from "../session-tool-checkpoint.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
-/** Use declarations from the admitted source branch, never its executors. Recovery needs the smaller request. */
 export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agentId: string) {
   const manager = attempt.sessionManager;
   if (!manager || attempt.sessionPersistence !== "detached" || attempt.compactionForbidden) {
@@ -61,7 +60,6 @@ export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agen
   const instructions = [attempt.extraSystemPrompt, attempt.prompt].filter(Boolean).join("\n\n");
   return {
     memoryFlushPin: { prefix: pin.prefix, tools: pin.tools, dispatcher },
-    // A custom plan can rely on the old writer's description to name the destination.
     prompt:
       target && !instructions.includes(target)
         ? `${instructions}\n\nAppend to ${target}.`

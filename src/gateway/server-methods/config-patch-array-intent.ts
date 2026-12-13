@@ -11,8 +11,6 @@ import { isPlainObject } from "../../infra/plain-object.js";
 import { respondError } from "./response.js";
 import type { RespondFn } from "./types.js";
 
-// config.patch intent checks for arrays: a merge patch replaces arrays whole, so removals
-// and duplicate ids must be confirmed or refused before the write.
 function collectDestructiveArrayPatchPaths(params: {
   base: unknown;
   patch: unknown;
@@ -97,8 +95,6 @@ export function assertNoDuplicateConfigPatchIds(params: {
     ) {
       return;
     }
-    // ID-keyed merge is sequential and would silently let the last duplicate win.
-    // Reject only arrays using that merge contract; explicit replacements may contain duplicates.
     const currentIds = new Set<string>();
     for (const entry of params.current) {
       if (currentIds.has(entry.id)) {

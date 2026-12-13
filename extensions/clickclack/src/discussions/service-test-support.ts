@@ -21,7 +21,6 @@ import { ClickClackDiscussionService } from "./service.js";
 const { reservedGenerations } = vi.hoisted(() => ({
   reservedGenerations: new WeakMap<PluginRuntime, Map<string, string>>(),
 }));
-// Observe actual owner decisions without supplying generations or persistence outcomes.
 vi.mock("./binding-generation.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./binding-generation.js")>();
   return {
@@ -313,7 +312,6 @@ function testBindingGeneration(runtime: PluginRuntime, sessionKey: string): stri
   return generation;
 }
 
-// A supplied runtime observes real reservation; omitted runtime describes seeded rows only.
 export function testExternalRef(sessionKey: string, runtime?: PluginRuntime): string {
   return discussionExternalRef(
     TEST_INSTALLATION_ID,
