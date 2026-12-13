@@ -12,7 +12,6 @@ import { resolveRelativeBundledPluginPublicModuleId } from "../../../../test-uti
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../../", import.meta.url));
 
-/** Installs plugin-owned transport mocks before loading a public source artifact. */
 export async function importBundledChannelContractSourceArtifact<T extends object>(
   pluginId: string,
   artifactBasename: string,
@@ -24,8 +23,6 @@ export async function importBundledChannelContractSourceArtifact<T extends objec
     artifactBasename,
   });
   const requirePlugin = createRequire(new URL(moduleId, import.meta.url));
-  // Lazy transport imports still need these mocks after this loader returns;
-  // the test runner clears the mock registry between files.
   for (const [dependency, factory] of Object.entries(mockFactories)) {
     vi.doMock(requirePlugin.resolve(dependency), factory);
   }
