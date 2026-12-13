@@ -173,6 +173,62 @@ it.each([
   }
 });
 
+const capacityRefusals = [
+  "429 Model capacity reached for test-model. Priority: None, Rate limit type: requests, Model TPM: not configured, Model RPM: 1, Remaining: -1",
+  "429 Priority-based rate limit exceeded. Model: test-model, Priority: low, Rate limit type: tokens, Model TPM: 100, Model RPM: 1, Remaining: -1, Model saturation: 100.0%",
+  "429 Model test-model is at 85% of its capacity, at or above the saturation threshold of 80%, trying fallbacks first. Priority: low",
+  "429 Team model_rpm_limit reached for test-model and the model is saturated, so there is no idle capacity to borrow. Team: test-team, Rate limit type: requests, Team model_rpm_limit: 1, Remaining: -1, Model saturation: 100.0%",
+  "429 Customer organization model_tpm_limit borrow cap reached for test-model: the customer organization may use at most 2.0x its model_tpm_limit while borrowing idle capacity. Customer organization: test-org, Rate limit type: tokens, Customer organization model_tpm_limit: 100, Borrow cap: 200, Remaining: -1, Model saturation: 50.0%",
+  "429 Priority class share reached for test-model and the model is saturated. Key: test-key, Priority: low, Active callers in class: 2, Active classes: 1, Rate limit type: requests, Share: 1, Remaining: -1, Model saturation: 100.0%",
+];
+
+it.each(
+  capacityRefusals.flatMap((message) => [[30_000, message] as const, [120_000, message] as const]),
+)("keeps the %i ms LiteLLM capacity window: %s", async (windowMs, errorMessage) => {
+  vi.useFakeTimers();
+  try {
+    await withSnapshot(async () => {
+      const managed = model("litellm");
+      const options = { apiKey: `sk-${windowMs}-${errorMessage}`, maxRetryDelayMs: 100 };
+      createProviderRateLimitRequest(managed, options).observe?.(
+        rateLimited(errorMessage, windowMs),
+      );
+
+      await expect(createProviderRateLimitRequest(managed, options).wait()).rejects.toMatchObject({
+        reason: "rate_limit",
+        rateLimitResetAt: Date.now() + windowMs,
+      });
+      await vi.advanceTimersByTimeAsync(windowMs);
+      const admitted = createProviderRateLimitRequest(managed, options).wait();
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(admitted).resolves.toBeUndefined();
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["TPM", "RPM"])(
+  "keeps a short floor for the LiteLLM dynamic limiter %s refusal without Retry-After",
+  async (unit) => {
+    await withSnapshot(async () => {
+      const managed = model("litellm");
+      const options = { apiKey: `sk-dynamic-${unit}`, maxRetryDelayMs: 100 };
+      createProviderRateLimitRequest(managed, options).observe?.(
+        makeAgentAssistantMessage({
+          content: [],
+          stopReason: "error",
+          errorMessage: `429 Key=test-key over available ${unit}=0. Model ${unit}=10, Active keys=2`,
+        }),
+      );
+
+      await expect(createProviderRateLimitRequest(managed, options).wait()).rejects.toMatchObject({
+        reason: "rate_limit",
+      });
+    });
+  },
+);
+
 it("keeps the shared gate for providers without an availability declaration", async () => {
   await withSnapshot(async () => {
     const direct = model("direct");

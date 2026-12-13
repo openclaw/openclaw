@@ -222,6 +222,9 @@ export function hasSharedRateLimitEvidence(message: string | undefined): boolean
       /\b(?:litellm rate limit handler for rate limit type =|max parallel request limit reached\b)/i.test(
         message,
       ) ||
+      /\b(?:model capacity reached for [^\r\n]*?\. priority: |priority-based rate limit exceeded\b|of its capacity, at or above the saturation threshold of |model_(?:rpm|tpm)_limit (?:borrow cap )?reached for |priority class share reached for |over available (?:tpm|rpm)=\d)/i.test(
+        message,
+      ) ||
       /\b(?:(?:organization|workspace|project)(?:['’]s|[- ]wide)?|provider[- ]wide)\s+(?:quota\b|(?:rate|usage|spend|token|request)\s*limit)/i.test(
         message,
       )),
