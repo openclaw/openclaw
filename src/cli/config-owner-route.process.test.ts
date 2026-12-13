@@ -376,6 +376,36 @@ describe("config mutations against a running Gateway", () => {
     const result = await run(env, [...args, "--replace"]);
     expect(result.code, result.stderr).toBe(0);
     expect((await gatewayConfig()).broadcast["slack:C0456"]).toEqual(group);
+
+    const stagesPath = "agents.entries.main.params.stages";
+    const seed = await run(env, [
+      "config",
+      "set",
+      stagesPath,
+      '[{"id":"one","rules":["x"]}]',
+      "--strict-json",
+    ]);
+    expect(seed.code, seed.stderr).toBe(0);
+    const nestedArgs = [
+      "config",
+      "set",
+      `${stagesPath}[0].rules`,
+      '{"mode":"all"}',
+      "--strict-json",
+    ];
+    const nestedRefused = await run(env, nestedArgs);
+    expect(nestedRefused.code).toBe(1);
+    expect(nestedRefused.stderr).toContain(`${stagesPath}[].rules`);
+    expect((await readConfig()).agents.entries.main.params.stages).toEqual([
+      { id: "one", rules: ["x"] },
+    ]);
+
+    const nestedReplaced = await run(env, [...nestedArgs, "--replace"]);
+    expect(nestedReplaced.code, nestedReplaced.stderr).toBe(0);
+    expect((await gatewayConfig()).agents.entries.main.params.stages).toEqual([
+      { id: "one", rules: { mode: "all" } },
+    ]);
+    expect((await run(env, ["config", "unset", "agents.entries.main.params"])).code).toBe(0);
   });
 
   it("replaces a strict JSON array value", async () => {

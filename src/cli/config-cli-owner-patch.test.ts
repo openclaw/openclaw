@@ -97,21 +97,45 @@ describe("bindConfigOwner", () => {
     ).rejects.toThrow("cannot be expressed as a Gateway config patch");
   });
 
-  it("deduplicates object replace paths after checking final values and segments", async () => {
+  it("normalizes and deduplicates object replace paths after checking final values", async () => {
     const cfg = (params: Record<string, unknown>): OpenClawConfig => ({
       agents: { entries: { main: { params } } },
     });
     const base = ["agents", "entries", "main", "params"];
+    const prefix = base.join(".");
     const p1 = [...base, "a.b", "c"];
     const request = await commitThroughOwner(
       {
-        previous: cfg({ "a.b": { c: ["x"] }, kept: ["a"] }),
-        next: cfg({ "a.b": { c: { ok: true } }, a: { "b.c": { ok: true } }, kept: ["b"] }),
+        previous: cfg({
+          "a.b": { c: ["x"] },
+          same: ["z"],
+          stages: [{ id: "one", rules: ["x"] }],
+          items: { "0": { rules: ["y"] } },
+        }),
+        next: cfg({
+          "a.b": { c: { ok: true } },
+          a: { "b.c": { ok: true } },
+          same: ["z"],
+          stages: [{ id: "one", rules: { mode: "all" } }],
+          items: { "0": { rules: { mode: "any" } } },
+        }),
       },
       {},
       {},
-      [p1, p1, [...base, "a", "b.c"], [...base, "kept"]],
+      [
+        p1,
+        p1,
+        [...base, "a", "b.c"],
+        [...base, "same"],
+        [...base, "stages", "0", "rules"],
+        [...base, "items", "0", "rules"],
+      ],
     );
-    expect(request.replacePaths).toEqual([`${base.join(".")}.kept`, `${base.join(".")}.a.b.c`]);
+    expect(request.replacePaths).toEqual([
+      `${prefix}.stages`,
+      `${prefix}.a.b.c`,
+      `${prefix}.stages[].rules`,
+      `${prefix}.items.0.rules`,
+    ]);
   });
 });
