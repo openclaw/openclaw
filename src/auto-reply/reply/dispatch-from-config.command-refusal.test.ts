@@ -106,7 +106,6 @@ async function persistConfig(allowMember = false) {
   configSnapshot.setRuntimeConfigSnapshot(cfg);
 }
 
-// Ingress has admitted the member; command authorization is the boundary under test.
 async function send(
   sender: string,
   body: string,

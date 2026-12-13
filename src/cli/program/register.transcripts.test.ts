@@ -108,7 +108,6 @@ describe("transcripts CLI", () => {
     recordUpdateRunStep(run.runId, warningStep);
     finishUpdateRun(run.runId, { status: "succeeded" });
     const snapshot = createDoctorConfigSnapshot();
-    // Keep real note emission and guard suppression; state migration is outside this output test.
     vi.spyOn(startupConfigPreflight, "runStartupConfigPreflight").mockImplementation(async () => {
       await noteStaleUpdateRuns();
       return { snapshot, baseConfig: snapshot.sourceConfig };

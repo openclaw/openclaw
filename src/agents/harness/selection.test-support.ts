@@ -78,7 +78,6 @@ export async function withOwnedHarnessGeneration<Registered, Result>(
   }
   try {
     const registered = withPluginRuntimeGenerationScope(generation.preparedModelRuntime, register);
-    // The caller stays outside registration scope to exercise production generation binding.
     return await run(registered);
   } finally {
     await release();

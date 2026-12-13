@@ -105,7 +105,6 @@ vi.mock("../state/openclaw-state-worker-store.js", () => ({
 }));
 vi.mock("../infra/push-web.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/push-web.js")>()),
-  // Keep every store operation real; only the prepared provider is deferred.
   prepareWebPushNotificationSender: async () => {
     await mocks.prepareSender();
     return mocks.preparedSend;
@@ -594,7 +593,6 @@ it.each(["read rejection", "preparation exception"] as const)(
 
 it("canonical close seals retained and new admissions and joins the held binding read", async () => {
   const { selected, releaseReply } = prepareQueuedRead();
-  // Identity capture inspects missing-path ancestors; this test never creates the directory or DB.
   const stateDir = path.join(os.tmpdir(), `openclaw-webpush-close-${randomUUID()}`);
   const databasePath = path.join(stateDir, "state.sqlite");
   mocks.captureContext.mockImplementation((): OpenClawStateWorkerContext => ({

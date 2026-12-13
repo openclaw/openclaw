@@ -37,8 +37,6 @@ export type ApprovalDecisionEvent = Readonly<{
   >;
 }>;
 
-// Neither the request payload nor its public broadcast may carry reviewer identity.
-// Only the exact live record that won settlement can release it to its policy.
 const state = resolveGlobalSingleton(
   Symbol.for("openclaw.approvalDecisionEvents"),
   () => ({
@@ -72,7 +70,6 @@ export function getApprovalReviewerId(record: object): string | undefined {
   return state.reviewers.get(record);
 }
 
-/** Local-only observation. No prompt text, command arguments or transport metadata. */
 export function onApprovalDecision(listener: (event: ApprovalDecisionEvent) => void): () => void {
   return registerListener(state.listeners, listener);
 }
@@ -106,7 +103,6 @@ export function publishApprovalDecision(
       resolvedAtMs,
     }),
   });
-  // Invoke observers synchronously. Discard failures without logging private metadata.
   const listenersAtSettlement = [...state.listeners];
   for (const listener of listenersAtSettlement) {
     if (!state.listeners.has(listener)) {
@@ -114,8 +110,6 @@ export function publishApprovalDecision(
     }
     try {
       void Promise.resolve(listener(event)).catch(() => undefined);
-    } catch {
-      // A synchronous failure cannot suppress delivery to the remaining observers.
-    }
+    } catch {}
   }
 }

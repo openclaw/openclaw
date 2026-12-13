@@ -267,8 +267,6 @@ describe("Twilio SMS helpers", () => {
   });
 
   it("verifies Twilio signatures over sorted form fields", () => {
-    // Twilio's published vector independently checks the shared signer and verifier.
-    // https://www.twilio.com/docs/usage/security#explore-the-algorithm-yourself
     const account = createAccount({
       publicWebhookUrl: "https://example.com/myapp.php?foo=1&bar=2",
       authToken: "12345",

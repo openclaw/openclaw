@@ -423,7 +423,6 @@ describe("monitorLineProvider lifecycle", () => {
         { from: `line:${directUserId}`, sessionKey: `line:${directUserId}`, userId: directUserId },
         { channels: { line: { channelAccessToken: "token" } } },
       );
-      // Core starts typing only for an admitted reply, so a denied send stays silent.
       expect(loading).not.toHaveBeenCalled();
       const typing = expectDefined(resolvedTurn()?.replyPipeline?.typing, "LINE reply typing");
       await typing.start();
@@ -572,7 +571,6 @@ describe("monitorLineProvider lifecycle", () => {
           expect(message).not.toContain("[object Object]");
           expect(message).not.toContain(bearerToken);
 
-          // Keep the HTTP receipt tied to the real queue, including deliberate non-admission.
           await withQueue(async (queue) => {
             const delivered: webhook.Event[] = [];
             const spool = createLineWebhookSpool({

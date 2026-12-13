@@ -6,10 +6,6 @@ const DEFAULT_ENDPOINT = "https://telemetry.openclaw.ai/api/latest-version";
 const REQUEST_TIMEOUT_MS = 3000;
 const USER_AGENT = "openclaw-update-result/1";
 
-/**
- * Host-only automatic update-request policy. Unlike the daily check, a custom
- * endpoint does not lift CI suppression. Unreadable or invalid config fails closed.
- */
 export async function readUpdateResultPolicy(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
@@ -21,7 +17,6 @@ export async function readUpdateResultPolicy(
     return false;
   }
   try {
-    // Loaded lazily so update writers and their recovery entries stay light.
     const { readCurrentConfigForPolicyCheck } = await import("../config/io.js");
     const config = readCurrentConfigForPolicyCheck({ configPath: resolveConfigPath(env), env });
     return config.update?.checkOnStart !== false;
@@ -30,10 +25,6 @@ export async function readUpdateResultPolicy(
   }
 }
 
-/**
- * Dispatch a claimed outcome after its terminal write committed. Independent of
- * the daily-check cache and never awaited by update, recovery, or startup.
- */
 export async function sendUpdateResultTelemetry(
   payload: UpdateResultPayload,
   options: { env?: NodeJS.ProcessEnv } = {},
@@ -45,7 +36,6 @@ export async function sendUpdateResultTelemetry(
     }
     const endpoint = env.OPENCLAW_TELEMETRY_ENDPOINT?.trim() || DEFAULT_ENDPOINT;
     const url = new URL(endpoint);
-    // No embedded credentials, redirects, cookies, or version-bearing headers.
     if (url.username || url.password || !["https:", "http:"].includes(url.protocol)) {
       return;
     }
@@ -54,8 +44,6 @@ export async function sendUpdateResultTelemetry(
       return;
     }
     const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-    // Legacy receivers reject HEAD without recording it. Never send outcome data
-    // until this exact endpoint advertises the separately configured receiver.
     const capability = await fetch(endpoint, {
       method: "HEAD",
       redirect: "error",
@@ -82,7 +70,5 @@ export async function sendUpdateResultTelemetry(
       signal,
     });
     await response.body?.cancel();
-  } catch {
-    // No retry, raw payload/error logging, or recursive telemetry on failure.
-  }
+  } catch {}
 }

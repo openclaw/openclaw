@@ -1,4 +1,3 @@
-// Scenario-owned proof for composed preview App SDK Gateway contracts.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -70,8 +69,6 @@ function assertSchema(schema: TSchema, value: unknown, label: string): void {
   }
 }
 
-// Generic agent/event/artifact wire behavior lives in packages/sdk/src/index.e2e.test.ts.
-// Retain this real handler composition for the worker-create schema and projection.
 async function proveWorkerCreation(): Promise<void> {
   const dateNow = vi.spyOn(Date, "now").mockReturnValue(10_000);
   const gateway = await createSdkWebSocketServer();
@@ -229,9 +226,6 @@ async function proveRealGatewayContracts(): Promise<void> {
 
     const token = "sdk-real-gateway-token";
     started = await startServer(token, { controlUiEnabled: false });
-    // The minimal test Gateway skips the post-ready sidecar that prewarms history workers,
-    // and backend SDK clients do not trigger the operator connect prewarm. Join the same
-    // owner so request budgets measure warm reads, not first worker boot.
     {
       using _ = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
       await prewarmGatewaySessionHistory(getRuntimeConfig());
@@ -318,7 +312,6 @@ async function proveRealGatewayContracts(): Promise<void> {
       error: { message: "provider timed out" },
     });
 
-    // run.wait can precede acceptance, and accepted writes may still wait in the owner queue.
     await lifecycleWritesAccepted.promise;
     await lifecycleWrites.drain();
     expect(loadSessionEntry({ storePath: testState.sessionStorePath, sessionKey })).toMatchObject({
