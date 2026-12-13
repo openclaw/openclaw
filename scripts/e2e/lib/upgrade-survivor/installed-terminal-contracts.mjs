@@ -1,6 +1,3 @@
-// Source-bound admission for the three intentionally uninstrumented helper modes.
-// Keep tooling imports inside the host preparation function: the bare preload has
-// no application dependencies and must not initialize a second product runtime.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -17,8 +14,6 @@ const references = {
   historical: "5f2cc18f26292c6bcaf0cdaad22e25a872814865540d7e3a1311287b6812bca2",
 };
 
-// The host uses the canonical serializer; bare consumers hash those exact
-// bytes, without loading lockfile tooling or trusting a freshly generated set.
 export function readInstalledTerminalReference(role, encoded) {
   assert(Object.hasOwn(references, role));
   assert(typeof encoded === "string" && Buffer.byteLength(encoded) <= fileLimit);
@@ -26,9 +21,6 @@ export function readInstalledTerminalReference(role, encoded) {
   return JSON.parse(encoded);
 }
 
-// Reviewed emitted initialization and selected-call closures. These hashes are
-// independent of carrier commits, fixture versions and unrelated UI/doc changes.
-// A changed closure requires its source/dependency contract to be reviewed again.
 const applications = {
   "sqlite-session": {
     entry: "dist/infra/sqlite-readonly-location.worker.js",
@@ -122,8 +114,6 @@ const applications = {
     entry: "dist/state/openclaw-state-lease-heartbeat.worker.js",
     entrySha256: "a068f87cf96505f8fcf3bf7f114400da69fc044f4232dfd045bacc3fb665317b",
     sha256: "923760e3e28f74f1e672a3712e414451368a137cab263ce9f3f1ae8486685762",
-    // The observed clone-safe SQLite selection excludes the PostgreSQL loader.
-    // No nested Worker initiates the GC-profile request/response callback.
     dynamic: {},
   },
 };
@@ -136,7 +126,6 @@ const schemas = {
   state: "ba14bfc01da973b6282a55b6dde7cc5465f5fe1b8b9f0ad8c4b44240849ae4fb",
 };
 
-/** Rebind host-prepared code identities to each stamped application's inventory. */
 export function assertInstalledTerminalApplication(identity, prepared) {
   const roles = {};
   for (const [role, contract] of Object.entries(applications)) {
@@ -159,7 +148,6 @@ export function assertInstalledTerminalApplication(identity, prepared) {
   return { roles, assetsSha256: digest(JSON.stringify(prepared.assets)) };
 }
 
-/** Compare independent installs by content; physical custody stays in the receipt. */
 export function readInstalledTerminalDependencyTree(root) {
   assert.equal(fs.realpathSync(root), root, "Dependency root must be physical");
   assert(fs.lstatSync(root).isDirectory(), "Dependency root must be a directory");
@@ -180,7 +168,6 @@ export function readInstalledTerminalDependencyTree(root) {
   return { identity, entries: rows.length, sha256: digest(JSON.stringify(content)) };
 }
 
-/** First-main checkpoint: a separately reified stage must match qualified bytes. */
 export function assertInstalledTerminalDependencyTree(root, expected) {
   const actual = readInstalledTerminalDependencyTree(path.join(root, "node_modules"));
   assert.equal(actual.entries, expected.entries, "Staged dependency tree changed");
@@ -188,12 +175,9 @@ export function assertInstalledTerminalDependencyTree(root, expected) {
   return actual;
 }
 
-/** Package metadata is consumed during VERSION initialization, not omitted code. */
 export function readInstalledTerminalMetadata(root, identity) {
   const files = {};
   const contents = {};
-  // Exact VERSION and loaded-commit candidates in the three emitted root depths.
-  // An earlier foreign candidate must not override the tarball's provenance.
   for (const relative of [
     "package.json",
     "dist/package.json",
@@ -242,7 +226,6 @@ export function readInstalledTerminalMetadata(root, identity) {
   return { version: manifest.version, build, files };
 }
 
-/** Host-only: the established packaging parser supplies edges, never a new resolver. */
 export async function prepareInstalledTerminalApplication(root, identity) {
   const { collectPackageDistImports } = await import("../../../lib/package-dist-imports.mjs");
   let bytesRead = 0;

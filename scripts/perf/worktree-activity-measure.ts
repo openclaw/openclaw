@@ -1,21 +1,3 @@
-/**
- * Synthetic run-boundary activity proof. First seed the existing agent fixture:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-startup-inspection.ts \
- *   seed --state-dir <new-root>/state --gib 35
- * Then run this script with --prepare <root> [--files 62000], followed by <root> <new-result.json>.
- * OPENCLAW_BENCH_BASELINE_DIR selects frozen registry, run-lease and workspace-sandbox owners.
- * Run two baseline A/A controls then five serial alternating baseline/candidate pairs.
- * Acceptance: admission records recent activity, repeated short runs do not write again;
- * report the cost of the first durable write separately from coalesced boundaries.
- * CPU covers this process (including threads), allocation only the main isolate; Git and
- * the state broker are child processes and excluded. Filesystem caches are warm. A large
- * agent DB is present, but run leases only use the state registry; workspace preparation
- * also reads its exact session. Report the actual filesystem, never infer btrfs.
- * --restore measures explicit restoration after real snapshot removal,
- * then 20 warm preparations. Before the timed window, wait for paced deletion to
- * finish. Both baseline and candidate must restore the exact saved files.
- * Run A/A and five serial A/B pairs on the same owned fixture, using unique report paths.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";

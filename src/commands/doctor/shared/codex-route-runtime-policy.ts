@@ -243,8 +243,6 @@ function preRepairLegacyModelPolicyExplicitNonDefaultRuntimePin(params: {
   if (!runtimeId || runtimeId === "auto" || runtimeId === "default" || runtimeId === "codex") {
     return undefined;
   }
-  // Resolver source "model" covers agent model maps and provider catalog entries;
-  // only provider-owned policy needs an eager canonical policy write.
   if (resolved.source === "model") {
     const providerModelRuntimeId = providerModelExplicitNonDefaultRuntimeId({
       cfg: params.cfg,

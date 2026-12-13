@@ -9,9 +9,7 @@ export async function continueChatAfterPluginInstall(
   target: NonNullable<SessionMutationAuthorization["admittedTarget"]>,
   plugin: { name: string; id: string },
 ): Promise<void> {
-  // The install RPC selected the old registry. Keep the Gateway caller, not that generation.
   await runOutsidePluginRuntimeGenerationScope(async () => {
-    // Use the same stored sign-in state as the card, without fetching its catalog listing.
     const config = invocation.context.getRuntimeConfig();
     const accounts = await readPluginMcpAuthStatus({
       config,

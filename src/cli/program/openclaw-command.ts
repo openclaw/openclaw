@@ -1,4 +1,3 @@
-// Commander subclass that preserves the exact failing command for parse-error guidance.
 import { Command, CommanderError, type ErrorOptions } from "commander";
 import { withoutFileLogging } from "../../logging/state.js";
 import { inheritOptionFromParent } from "../command-options.js";
@@ -13,9 +12,6 @@ import {
 import { createCliParseError } from "./error-output.js";
 import { isCommandJsonOutputMode } from "./json-mode.js";
 
-// Commander 15 declares this help hook only in its runtime class, not its types.
-// Declaring it here lets the subclass override and delegate through `super`
-// instead of re-binding a captured prototype method.
 declare module "commander" {
   interface Command {
     _outputHelpIfRequested(args: string[]): void;
@@ -65,8 +61,6 @@ export class OpenClawCommand extends Command {
     }
   }
 
-  // Commander 15 checks this internal hook before dispatching actions.
-  // Defer only marked lazy placeholders so their real command tree can decide.
   override _outputHelpIfRequested(args: string[]): void {
     const subcommandFact = getCommanderSubcommandFact(this, args);
     if (subcommandFact?.kind === "defer") {

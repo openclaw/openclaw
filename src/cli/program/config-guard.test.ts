@@ -261,7 +261,6 @@ describe("ensureConfigReady", () => {
       expect(preflightMock).toHaveBeenCalledTimes(6);
       expectNoCalls(readSnapshotMock, runtime.exit);
       resetConfigGuardStateForTests();
-      // Startup may reacquire maintenance between the ownership check and the config read.
       preflightMock
         .mockRejectedValueOnce(held)
         .mockRejectedValueOnce(held)
@@ -382,7 +381,6 @@ describe("ensureConfigReady", () => {
     });
     expect(getProcessPluginCache() === cache).toBe(true);
     expect(retired.aborted).toBe(false);
-    // Cache reuse must not freeze the Gateway inventory before its final config read.
     expect(getGatewayPluginMetadataSnapshot()).toBeUndefined();
   });
 

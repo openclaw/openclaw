@@ -3,7 +3,6 @@ import { readStyles, styleDocument, styleFixture } from "./style-fixture.test-su
 
 const fixture = styleFixture("page-toolbar-rhythm-", { ignoreCloseErrors: true });
 
-// Header action buttons share the control height of the refresh icon beside them.
 const css = readStyles(
   "styles/base",
   "styles/components",
@@ -24,7 +23,6 @@ const markup = `<main class="content content--logs-page"><section class="content
 const HEADER_ACTIONS = ".page-header-actions > *, .transcripts-actions > *";
 
 fixture.describe("page toolbar control height", () => {
-  // Dashboards keeps 32px at every width; the header buttons follow the touch height.
   it.each([
     ["desktop", 1280, `${HEADER_ACTIONS}, .dashboards-tools > *`, [32, 32, 32, 32, 32, 32]],
     ["phone", 600, HEADER_ACTIONS, [38, 38, 38, 38]],

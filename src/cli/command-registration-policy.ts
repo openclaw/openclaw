@@ -12,7 +12,6 @@ export function shouldSkipPluginCommandRegistration(params: {
   primary: string | null;
   hasBuiltinPrimary: boolean;
 }): boolean {
-  // Help/version invocations can skip plugin registration when built-ins can answer directly.
   const invocation = resolveCliArgvInvocation(params.argv);
   if (params.primary === "help") {
     return invocation.hasHelpOrVersion && invocation.commandPath.length <= 1;

@@ -329,7 +329,6 @@ it("bounds an unfinished response by the existing deadline and releases the conn
     return response;
   });
   const controller = new AbortController();
-  // Keep HTTP and body reads native while advancing the unchanged search deadline.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const pending = execute({}, controller.signal);
   try {

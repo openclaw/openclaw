@@ -129,7 +129,6 @@ describe("memory session delta publication", () => {
     const sessionId = "growing-session";
     const sessionKey = `agent:main:chat:${sessionId}`;
     const sessionPath = `sessions/main/${sessionId}.jsonl`;
-    // Each long turn fills its own chunk, so appends leave earlier chunks unchanged.
     const turn = (index: number) => ({
       role: "user" as const,
       timestamp: Date.now(),
@@ -160,7 +159,6 @@ describe("memory session delta publication", () => {
     const after = readPublishedSessionIndex(database, sessionPath, "turnmarker14");
     expect(after.search).not.toEqual([]);
     const kept = before.filter((row) => after.chunks.some((next) => next.id === row.id));
-    // Only the trailing chunk may change; every earlier row stays untouched.
     expect(kept.length).toBeGreaterThanOrEqual(before.length - 1);
     expect(after.chunks).toEqual(expect.arrayContaining(kept));
     expect(readPublishedSessionIndex(database, sessionPath, "turnmarker1").search).toEqual(

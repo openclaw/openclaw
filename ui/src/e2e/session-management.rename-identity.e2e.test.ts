@@ -50,8 +50,6 @@ suite.define(() => {
         await input.press("Enter");
         const request = await waitForPatch(gateway, (params) => params.label === "Stale rename");
         const params = requireRecord(request.params);
-        // Replay the Gateway's existing metadata CAS contract, covered by
-        // server.sessions.patch-expected-identity.test.ts, without a new mock seam.
         if (params.expectedSessionId && params.expectedSessionId !== replacement.sessionId) {
           await gateway.rejectDeferred("sessions.patch", {
             code: "INVALID_REQUEST",

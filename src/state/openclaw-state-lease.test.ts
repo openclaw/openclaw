@@ -127,7 +127,6 @@ it(
 
       const childResult = await runChild(
         [...resolveRuntimeWorkerArgv(leaseModuleUrl).slice(0, -1), childScript, state.stateDir],
-        // Keep console logging enabled despite the inherited VITEST env.
         { env: { ...process.env, OPENCLAW_TEST_CONSOLE: "1" } },
       );
 
@@ -319,7 +318,6 @@ it("keeps a verified lease handle through idle expiry until its owner releases i
       expect(verification).toBeDefined();
       verification!.verify();
       await database.walMaintenance.stop();
-      // Only timeout scheduling advances; the persisted lease's real clock stays live.
       vi.advanceTimersByTime(SQLITE_IDLE_HANDLE_TTL_MS + 1);
       expect(database.db.isOpen).toBe(true);
       verification!.verify();
@@ -355,7 +353,6 @@ it("records expiry and timer lateness when the native owner cannot run its heart
         if (!row || row.expiresAt === null) {
           throw new Error("Expected acquired lease");
         }
-        // No timer can run while synchronous work holds the event loop.
         clock.mockReturnValue(row.expiresAt + 2_000);
         lease.assertOwned();
       },

@@ -23,7 +23,6 @@ export type SkillUploadDatabase = Pick<
   OpenClawStateDatabase,
   "skill_upload_chunks" | "skill_uploads" | "state_leases"
 >;
-// Archive bytes belong to the authoritative install claim, not metadata retries.
 export function selectSkillUploadMetadata(kysely: Kysely<SkillUploadDatabase>) {
   return kysely
     .selectFrom("skill_uploads")

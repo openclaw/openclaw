@@ -1,6 +1,5 @@
 import type { CronStoredJob } from "../cron/types.js";
 
-// The declaration (not the job name or prompt) identifies existing built-in conversation Scribes.
 export const KNOWLEDGE_CONVERSATION_SCRIBE = "knowledge:scribe:conversations";
 
 export type MemoryScribeSource = "memory-md" | "daily-notes" | "dreams";
@@ -35,7 +34,6 @@ export function isKnowledgeScribeScope(
   return value === "conversations" || value === "memory" || isMemoryScribeSelection(value);
 }
 
-/** Both detached and in-session scheduled runs carry this binding, without altering their cap. */
 export function scheduledKnowledgeScribeBindings(
   job?: Pick<CronStoredJob, "declarationKey" | "payload">,
 ) {

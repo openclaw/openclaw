@@ -57,7 +57,6 @@ function trackSummaryUpdates() {
 }
 async function settleSummaryUpdates(updates: ReturnType<typeof trackSummaryUpdates>) {
   await Promise.all(updates.mock.results.map(({ value }) => value));
-  // The capture owner rearms its timer in the continuation after detached work settles.
   await vi.advanceTimersByTimeAsync(0);
 }
 async function advanceSummaryInterval(updates: ReturnType<typeof trackSummaryUpdates>) {
@@ -140,7 +139,6 @@ async function expectLibraryState(
 }
 
 describe("live meeting summaries", () => {
-  // Inner cleanup releases held inference before the shared capture fixture retires it.
   afterEach(() => {
     for (const settle of pendingCompletions) {
       settle();
@@ -280,7 +278,6 @@ describe("live meeting summaries", () => {
     expect(fixture.ctx.logger.warn).toHaveBeenCalledWith(
       expect.stringContaining("Snapshot unavailable"),
     );
-    // The fixture must not rejoin the already-observed rejected interval.
     vi.mocked(gatewayWorkAdmission.runWithGatewayDetachedWorkAdmission).mockClear();
     await fixture.advance();
     await fixture.expectSummary({ source: "model", transcript: ["Saved speech"] }, 1);

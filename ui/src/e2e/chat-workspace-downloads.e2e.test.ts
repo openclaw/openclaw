@@ -67,8 +67,6 @@ suite.define(() => {
     let selected = files[0]!;
     let releaseBody = createDeferredCore();
     let transferFinished = false;
-    // Native browser downloads bypass Playwright route interception. Serve a real
-    // same-origin response and proxy the unchanged production UI to that origin.
     const server = await reserveTestPortListener({
       offsets: [0],
       createListener: () =>
@@ -109,7 +107,6 @@ suite.define(() => {
       releaseBody = createDeferredCore();
       transferFinished = false;
       const [download] = await Promise.all([page.waitForEvent("download"), start()]);
-      // Saving begins while the body is deliberately held. A fetch/blob path cannot do this.
       expect(transferFinished).toBe(false);
       expect(download.url()).toBe(new URL(downloadPath, baseUrl).href);
       releaseBody.resolve();
@@ -172,7 +169,6 @@ suite.define(() => {
           .locator(".chat-files-panel__page:visible")
           .filter({ has: downloadButton(page) });
         await preview.waitFor();
-        // Oversized files expose the primary action in their unavailable-preview state.
         const button = downloadButton(
           file === files[0]
             ? preview.locator(".sidebar-file-view__path-bar")
@@ -202,8 +198,6 @@ suite.define(() => {
       expect(await gateway.getRequests("sessions.files.get")).toHaveLength(2);
       expect(page.url()).toBe(originalUrl);
 
-      // A direct download does not select its row. Only the active operation
-      // should retain it when scroll/focus moves the rendered window elsewhere.
       const filename = (index: number) => `file-${String(index).padStart(3, "0")}.md`;
       const catalog = {
         catalogId: "claude",
@@ -222,7 +216,6 @@ suite.define(() => {
           })),
         },
       });
-      // Catalog sessions select the native undefined-presentation Files owner.
       await expandCodingSection(page);
       await page
         .locator('[data-catalog-session-key^="catalog:claude:"]')
@@ -234,7 +227,6 @@ suite.define(() => {
         ),
         visible: true,
       });
-      // The retained old pane can still expose Files while the new route loads.
       await catalogPane
         .locator('.chat-pane__session-title[title="Native Claude terminal"]')
         .waitFor();
@@ -242,7 +234,6 @@ suite.define(() => {
         .locator(".workspace-desktop--default")
         .filter({ visible: true });
       if (!(await catalogRail.isVisible())) {
-        // The Files shortcut opens its slot even when the native side is empty.
         await page.keyboard.press("ControlOrMeta+Shift+B");
       }
       await catalogRail.waitFor();
@@ -293,7 +284,6 @@ suite.define(() => {
           await denied.waitFor();
           await denied.getByRole("button", { name: "Dismiss", exact: true }).click();
         }
-        // Save/error settlement releases the pin; unrelated rows stay windowed.
         await row.waitFor({ state: "detached" });
       }
       expect(await gateway.getRequests("sessions.files.download")).toHaveLength(5);

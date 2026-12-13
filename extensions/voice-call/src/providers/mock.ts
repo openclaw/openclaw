@@ -19,13 +19,6 @@ import type {
 import { createWebhookReplayCache, reserveWebhookReplay } from "../webhook-replay.js";
 import type { VoiceCallProvider } from "./base.js";
 
-/**
- * Mock voice call provider for local testing.
- *
- * Events are driven via webhook POST with JSON body:
- * - { events: NormalizedEvent[] } for bulk events
- * - { event: NormalizedEvent } for single event
- */
 export class MockProvider implements VoiceCallProvider {
   readonly name = "mock" as const;
   private readonly replayCache = createWebhookReplayCache();

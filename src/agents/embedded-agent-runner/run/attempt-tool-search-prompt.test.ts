@@ -24,7 +24,6 @@ vi.mock("../../../plugins/providers.runtime-core.js", () => ({
     },
   }),
 }));
-// The phase harness stubs observability; this test retains the real policy owner.
 const { createPromptBuildToolPolicy } = await vi.importActual<
   typeof import("./attempt-prompt-support.js")
 >("./attempt-prompt-support.js");

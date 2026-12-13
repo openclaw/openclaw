@@ -4,7 +4,6 @@ import { createMemoryWikiTestHarness } from "./test-helpers.js";
 
 const { createVault } = createMemoryWikiTestHarness();
 
-// Several 64-page scan segments, with the best pages spread across them.
 const PAGE_COUNT = 200;
 const isBoosted = (index: number) => index % 50 === 37;
 const pagePath = (index: number) => `sources/page-${String(index).padStart(4, "0")}.md`;
@@ -28,7 +27,6 @@ async function createSegmentedVault() {
   return vault;
 }
 
-// Built from the fixture alone: title matches rank first; equal pages keep listing order.
 function expectedTopPaths(maxResults: number): string[] {
   const indexes = Array.from({ length: PAGE_COUNT }, (_, index) => index);
   return [...indexes.filter(isBoosted), ...indexes.filter((index) => !isBoosted(index))]
@@ -42,8 +40,6 @@ describe("memory wiki whole-vault scans", () => {
     const search = (maxResults: number) =>
       searchMemoryWiki({ config, query: "cobalt lantern ledger", maxResults });
 
-    // More scans than the pool has workers, so running scans yield at their checkpoints
-    // and are resubmitted for the pages they have not read yet.
     const [few, many, fewAgain, manyAgain, first, last, miss] = await Promise.all([
       search(5),
       search(70),

@@ -1,4 +1,3 @@
-// Checkpoints stable outbound policy preparation without persisting payload content.
 import {
   captureDeliveryQueueStateContext,
   type DeliveryQueueStateContext,

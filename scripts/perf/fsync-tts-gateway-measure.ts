@@ -1,4 +1,3 @@
-// Synthetic TTS persistence over real Gateway WebSocket RPCs; approved benchmark hosts only.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
@@ -75,7 +74,6 @@ process.env = createGatewayBenchEnv(path.join(directory, "home"), configPath, {
     OPENCLAW_SKIP_CHANNELS: "1",
   },
 });
-// Materialize these two baseline files alongside their originals with `git show <base>:<path>`.
 const baselineLoads = new Set<string>();
 if (values.baseline) {
   const replacements = new Map(
@@ -102,7 +100,6 @@ const profilePath = path.join(directory, "main-isolate");
 writeGatewayGcTraceMarker("identify-start", profilePath);
 global.gc();
 writeGatewayGcTraceMarker("identify-stop", profilePath);
-// Give every isolate the same injected storage delay; counts stay in this fixture's buffer.
 const workerProbe = new Int32Array(new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT));
 workerThreads.setEnvironmentData("openclaw.synthetic-tts-fsync", {
   control: workerProbe.buffer,
@@ -177,7 +174,6 @@ fs.fsyncSync = (fd) => {
   }
 };
 syncBuiltinESMExports();
-// Calibrate the probe through the real RPC before accepting a relocated-worker comparison.
 measuring = true;
 Atomics.store(workerProbe, 0, 1);
 await run(-1);
@@ -211,7 +207,6 @@ function distribution(samples: number[]) {
     p99Ms: sorted[Math.ceil(sorted.length * 0.99) - 1] ?? null,
   };
 }
-// Include worker collection cost so moving writes off main cannot hide their GC work.
 function processGcTrace(logPath: string) {
   let capturing = false;
   const processCollections: Array<{ kind: string; ms: number; promoted: number }> = [];
@@ -265,7 +260,6 @@ try {
   console.log("FSYNC_READY", JSON.stringify({ startAt, pid: process.pid }));
   if (startAt) {
     assert.ok(Date.now() < startAt, "Missed --start-at after warmup");
-    // Keep the candidate's idle-retiring writer warm while both sides await placement.
     while (Date.now() + 10_000 < startAt) {
       await delay(10_000);
       await run(-1);
