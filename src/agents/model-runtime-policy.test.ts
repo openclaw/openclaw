@@ -213,7 +213,6 @@ describe("resolveModelRuntimePolicy", () => {
       ).toEqual(modelPolicy("openclaw"));
     }
 
-    // Projection must not parse the full provider inventory again for every model.
     expect(parse.mock.calls.length).toBeLessThanOrEqual(models.length * 2);
   });
 
