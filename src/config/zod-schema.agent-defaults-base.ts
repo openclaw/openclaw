@@ -183,7 +183,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
         .number()
         .int()
         .min(1)
-        .max(20)
+        .max(100)
         .optional()
         .describe(
           "Maximum number of active children a single agent session can spawn (default: 5).",
