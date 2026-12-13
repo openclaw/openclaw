@@ -561,6 +561,45 @@ it("offers no tool server to an agent that does not advertise HTTP MCP", async (
   ]);
 });
 
+it.each(["claude", "codex", "gemini"])(
+  "attaches the turn's tool server to %s only when it advertises HTTP MCP",
+  async (agent) => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const silent = Object.assign(makeRuntime(), { close: vi.fn(async () => {}) });
+    expect((await runAttempt(withTools(), silent, [agent], agent)).terminal.kind).toBe("ok");
+    expect(toolsMock.open).not.toHaveBeenCalled();
+    expect(silent.ensureSession.mock.calls.at(-1)?.[0]?.bridgeSession?.mcpServers ?? []).toEqual(
+      [],
+    );
+
+    toolsMock.open.mockResolvedValueOnce(loopback(agent));
+    const advertising = toolsRuntime();
+    expect((await runAttempt(withTools(), advertising, [agent], agent)).terminal.kind).toBe("ok");
+    expect(toolsMock.open).toHaveBeenCalledTimes(1);
+    expect(advertising.ensureSession.mock.calls.at(-1)?.[0]).toMatchObject({
+      bridgeSession: { mcpServers: [expect.objectContaining({ type: "http", name: "openclaw" })] },
+    });
+  },
+);
+
+it.each([
+  [["message", "read"], true],
+  [["read"], false],
+])(
+  "offers message delivery from the authorized tools behind the catalog controls (%j)",
+  async (targetToolNames, available) => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    toolsMock.open.mockResolvedValueOnce({
+      ...loopback(),
+      toolNames: ["tool_search", "tool_describe", "dispatch_action"],
+      targetToolNames,
+    });
+    expect((await runToolsTurn()).terminal.kind).toBe("ok");
+    const promptText = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
+    expect(promptText.includes("`send`: `target` + `message`")).toBe(available);
+  },
+);
+
 it("gives Antigravity the turn's tool server although it does not advertise HTTP MCP", async () => {
   streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
   toolsMock.open.mockResolvedValueOnce(loopback("agy"));
@@ -1475,6 +1514,31 @@ describe("runAcpHarnessAttempt contained turns", () => {
     ]);
     expect(requestApproval).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["accepts a matching", ["read", "message"], "ok"],
+    ["refuses a narrower", ["read"], "failed"],
+  ])(
+    "%s prompt-hook restriction by the authorized tools behind the catalog controls",
+    async (_label, toolsAllow, kind) => {
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          { hookName: "before_prompt_build", handler: () => ({ toolsAllow }) },
+        ]),
+      );
+      streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+      toolsMock.open.mockResolvedValueOnce({
+        ...loopback(),
+        toolNames: ["tool_search", "tool_describe", "dispatch_action"],
+        targetToolNames: ["read", "message"],
+      });
+      const result = await runContained(
+        makeInput({ pluginHarnessToolPolicyRestricted: true }),
+        containedRuntime(["default"]),
+      );
+      expect(result.terminal.kind).toBe(kind);
+    },
+  );
 
   it("refuses a prompt-hook restriction it cannot check behind the catalog controls", async () => {
     initializeGlobalHookRunner(

@@ -499,7 +499,9 @@ export async function runAcpHarnessAttempt(params: {
         loopback?.toolNames.length
           ? buildHarnessVisibleReplyGuidance({
               sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
-              messageToolAvailable: loopback.toolNames.includes("message"),
+              messageToolAvailable: (loopback.targetToolNames ?? loopback.toolNames).includes(
+                "message",
+              ),
               currentConversation: {
                 agentSessionKey: sessionKey,
                 currentChannelProvider: input.messageChannel ?? input.messageProvider,
@@ -535,7 +537,12 @@ export async function runAcpHarnessAttempt(params: {
       : undefined;
     if (
       promptToolsAllowed &&
-      !(contained && (loopback?.toolNames ?? []).every((name) => promptToolsAllowed(name)))
+      !(
+        contained &&
+        (loopback?.targetToolNames ?? loopback?.toolNames ?? []).every((name) =>
+          promptToolsAllowed(name),
+        )
+      )
     ) {
       throw new Error("ACP cannot enforce this prompt-hook tool restriction");
     }

@@ -243,6 +243,7 @@ describe("openHarnessToolLoopback", () => {
     expect(first.loopback.url).toBe("http://127.0.0.1:4321/mcp");
     expect(first.loopback.headers["x-openclaw-cli-capture-key"]).toMatch(/^[0-9a-f]{64}$/u);
     expect(first.loopback.toolNames).toEqual([...CONTROLS, "message"]);
+    expect(first.loopback.targetToolNames).toEqual(["message", "web_fetch"]);
     expect(state.grantToolsAllow).toEqual(["message", "web_fetch"]);
     expect(resolveGrant(first.loopback)).toBeDefined();
     await first.loopback.close();
@@ -268,6 +269,7 @@ describe("openHarnessToolLoopback", () => {
   it("serves no message tool to a run whose own delivery owns the reply", async () => {
     const { loopback } = await open({}, { disableMessageTool: true });
     expect(loopback.toolNames).not.toContain("message");
+    expect(loopback.targetToolNames ?? []).not.toContain("message");
   });
 
   it("keeps a host-owned coding tool named by an alias", async () => {
@@ -307,6 +309,7 @@ describe("openHarnessToolLoopback", () => {
     });
     expect(state.grantContext?.toolSurfacePresentation).toBeUndefined();
     expect(direct.loopback.toolNames).toEqual(["message", "web_fetch"]);
+    expect(direct.loopback.targetToolNames).toBeUndefined();
   });
 
   it.each([
@@ -600,6 +603,8 @@ describe("openHarnessToolLoopback", () => {
       },
     );
     expect(loopback.toolNames).toEqual([...CONTROLS, "message"]);
+    expect(loopback.targetToolNames).toContain("demo__echo_marker");
+    expect(loopback.targetToolNames).not.toContain("demo__denied_tool");
     expect(state.grantToolsAllow).toContain("demo__echo_marker");
     expect(state.grantToolsAllow).not.toContain("demo__denied_tool");
     expect(state.projectionBundledTools).toEqual([mcpTool, deniedMcpTool]);

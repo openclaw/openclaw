@@ -91,6 +91,7 @@ export function createMcpLoopbackToolSearchSurface(params: {
     return {
       tools: projected.tools,
       toolSchema: buildMcpToolSchema(projected.tools),
+      targetToolNames: [...served.keys()],
       instructions: projected.toolSchemaDirectoryPrompt,
       cleanup: runtime.cleanup,
     };

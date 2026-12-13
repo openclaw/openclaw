@@ -2,6 +2,7 @@ import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { attachInternalToolResultAcknowledgement } from "../../packages/agent-core/src/internal-hooks.js";
 import { prepareAgentRunAdmission } from "../agents/admitted-run-context.js";
+import { gateToolsByClientCaps } from "../agents/openclaw-tools.client-caps.js";
 import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { prepareAgentToolSurfacePresentation } from "../agents/tool-surface-model-plan.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
@@ -26,11 +27,13 @@ vi.mock("../config/io.js", async (importOriginal) => ({
 
 const runtime = mcp.useLoopbackServerForTest();
 const executed: string[] = [];
+let withoutInlineCaps = false;
 const acknowledged: string[] = [];
 const closers: Array<() => void> = [];
 
 afterEach(() => {
   executed.length = 0;
+  withoutInlineCaps = false;
   acknowledged.length = 0;
   closers.splice(0).forEach((close) => close());
 });
@@ -50,25 +53,38 @@ function servedTool(name: string, description: string): AnyAgentTool {
 
 resolveTools.mockImplementation(async () =>
   mcp.scopedToolFixture(
-    [
-      servedTool("show_widget", "Render an inline HTML or SVG widget in the chat."),
-      servedTool("message", "Send a message to a channel."),
-      servedTool("nodes", "Control paired nodes."),
-      {
-        ...servedTool("process", "Poll a background command."),
-        execute: async () => {
-          executed.push("process");
-          return attachInternalToolResultAcknowledgement(
-            { content: [{ type: "text" as const, text: "exited 0" }], details: {} },
-            () => acknowledged.push("process"),
-          );
+    gateToolsByClientCaps(
+      [
+        {
+          ...servedTool("show_widget", "Render an inline HTML or SVG widget in the chat."),
+          requiredClientCaps: ["inline-widgets"],
         },
-      },
-      {
-        ...servedTool("session_filter", "Filter sessions by a search string."),
-        parameters: Type.Object({ search: Type.String({ minLength: 1 }) }),
-      },
-    ],
+        {
+          ...servedTool("message", "Send a message to a channel."),
+          parameters: Type.Object({
+            action: Type.String(),
+            target: Type.Optional(Type.String()),
+            message: Type.Optional(Type.String()),
+          }),
+        },
+        servedTool("nodes", "Control paired nodes."),
+        {
+          ...servedTool("process", "Poll a background command."),
+          execute: async () => {
+            executed.push("process");
+            return attachInternalToolResultAcknowledgement(
+              { content: [{ type: "text" as const, text: "exited 0" }], details: {} },
+              () => acknowledged.push("process"),
+            );
+          },
+        },
+        {
+          ...servedTool("session_filter", "Filter sessions by a search string."),
+          parameters: Type.Object({ search: Type.String({ minLength: 1 }) }),
+        },
+      ],
+      withoutInlineCaps ? undefined : ["inline-widgets"],
+    ),
     "/tmp/mcp-tool-search",
   ),
 );
@@ -109,15 +125,20 @@ async function mintGrant(
   });
   const captureKey = `capture-${runId}`;
   const captured: string[] = [];
+  const capturedCalls: Array<{ toolName: string; args: unknown; outcome: string }> = [];
   beginMcpLoopbackToolCallCapture({
     captureKey,
-    onToolCallResult: ({ toolName }) => captured.push(toolName),
+    onToolCallResult: ({ toolName, args, outcome }) => {
+      captured.push(toolName);
+      capturedCalls.push({ toolName, args, outcome });
+    },
   });
   mcp.captureGrant(grant.token, captureKey, runtime().ownerToken);
   const headers = { "x-openclaw-cli-capture-key": captureKey };
   return {
     grant,
     captured,
+    capturedCalls,
     list: async () =>
       await mcp.readOkMcpPayload(
         await mcp.sendRaw({
@@ -247,5 +268,97 @@ it("keeps listing every tool for grants without a Tool Search presentation", asy
     "process",
     "session_filter",
     "show_widget",
+  ]);
+});
+
+it("keeps show_widget discoverable but refuses it on a turn without inline-widget caps", async () => {
+  withoutInlineCaps = true;
+  const turn = await mintGrant({ sessionKey: "agent:main:main", toolsAllow: ["show_widget"] });
+  const search = await mcp.readOkMcpPayload(await turn.call("tool_search", { query: "widget" }));
+  expect(resultText(search)).toContain("show_widget");
+  const refused = await mcp.readOkMcpPayload(
+    await turn.call("dispatch_action", { id: "show_widget", args: { title: "Red circle" } }),
+  );
+  expect(resultText(refused)).toContain(
+    "requires a connected requesting client with inline-widgets",
+  );
+  expect(executed).toEqual([]);
+});
+
+it("reports a channel message to the host capture under its own name and arguments", async () => {
+  const turn = await mintGrant({ sessionKey: "agent:main:main", toolsAllow: ["message"] });
+  const args = { action: "send", target: "channel:test", message: "hello" };
+  const direct = await mcp.readOkMcpPayload(await turn.call("message", args));
+  expect(direct.result?.isError).not.toBe(true);
+  const dispatched = await mcp.readOkMcpPayload(
+    await turn.call("dispatch_action", { id: "message", args }),
+  );
+  expect(dispatched.result?.isError).not.toBe(true);
+  expect(executed).toEqual(["message", "message"]);
+  expect(turn.capturedCalls).toEqual([
+    { toolName: "message", args, outcome: "completed" },
+    { toolName: "message", args, outcome: "completed" },
+  ]);
+});
+
+it("discovers no more than the direct list and refuses what the grant omits, even after a wider grant", async () => {
+  const wide = await mintGrant({
+    sessionKey: "agent:main:main",
+    toolsAllow: ["show_widget", "message"],
+  });
+  const described = await mcp.readOkMcpPayload(
+    await wide.call("tool_describe", { id: "show_widget" }),
+  );
+  expect(described.result?.isError).not.toBe(true);
+
+  const narrow = await mintGrant({ sessionKey: "agent:main:main", toolsAllow: ["message"] });
+  const direct = await mintGrant(
+    { sessionKey: "agent:main:main", toolsAllow: ["message"] },
+    { catalog: false },
+  );
+  const directNames = listedNames(await direct.list());
+  const ids = (text: string) =>
+    [...text.matchAll(/openclaw:core:([a-z_]+)/g)].map(([, name]) => name);
+  const discovered = new Set<string>();
+  for (const query of ["widget", "message", "nodes", "process", "session", "computer"]) {
+    const found = await mcp.readOkMcpPayload(await narrow.call("tool_search", { query }));
+    ids(resultText(found)).forEach((name) => discovered.add(name));
+  }
+  expect(discovered.size).toBeGreaterThan(0);
+  expect([...discovered].filter((name) => !directNames.includes(name))).toEqual([]);
+  expect(discovered.has("computer")).toBe(false);
+
+  const dispatch = await mcp.readOkMcpPayload(
+    await narrow.call("dispatch_action", { id: "show_widget", args: {} }),
+  );
+  expect(resultText(dispatch)).toContain("outside the tools this run's grant allows");
+  expect(executed).toEqual([]);
+  expect(narrow.capturedCalls.filter((call) => call.outcome === "completed")).toEqual([]);
+});
+
+it("keeps interleaved turns in different chats on their own grant and capture", async () => {
+  const [widgetChat, messageChat] = await Promise.all([
+    mintGrant({ sessionKey: "agent:main:chat-a", toolsAllow: ["show_widget"] }),
+    mintGrant({ sessionKey: "agent:main:chat-b", toolsAllow: ["message"] }),
+  ]);
+  const args = { action: "send", target: "channel:b", message: "b" };
+  const [widgetCall, crossCall, messageCall] = await Promise.all([
+    widgetChat
+      .call("dispatch_action", { id: "show_widget", args: { title: "a" } })
+      .then(mcp.readOkMcpPayload),
+    messageChat
+      .call("dispatch_action", { id: "show_widget", args: { title: "b" } })
+      .then(mcp.readOkMcpPayload),
+    messageChat.call("dispatch_action", { id: "message", args }).then(mcp.readOkMcpPayload),
+  ]);
+  expect(widgetCall.result?.isError).not.toBe(true);
+  expect(resultText(crossCall)).toContain("outside the tools this run's grant allows");
+  expect(messageCall.result?.isError).not.toBe(true);
+  expect(executed.toSorted()).toEqual(["message", "show_widget"]);
+  expect(widgetChat.capturedCalls).toEqual([
+    { toolName: "show_widget", args: { title: "a" }, outcome: "completed" },
+  ]);
+  expect(messageChat.capturedCalls.filter((call) => call.outcome === "completed")).toEqual([
+    { toolName: "message", args, outcome: "completed" },
   ]);
 });

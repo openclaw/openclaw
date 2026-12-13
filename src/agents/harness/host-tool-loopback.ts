@@ -95,7 +95,10 @@ export type HarnessToolLoopbackOptions = Readonly<{
 export type HarnessToolLoopback = Readonly<{
   url: string;
   headers: Readonly<Record<string, string>>;
+  /** Names the agent can call on this server, including Tool Search controls. */
   toolNames: readonly string[];
+  /** Concrete authorized tools behind Tool Search controls; absent when tools are listed directly. */
+  targetToolNames?: readonly string[];
   finalSourceReplySignal?: AbortSignal;
   close: () => Promise<HarnessToolLoopbackFacts>;
 }>;
@@ -398,7 +401,7 @@ export async function openHarnessToolLoopback(params: {
       clearMcpLoopbackToolCallCapture(captureKey);
       throw new Error("Harness MCP grant is no longer valid for this Gateway runtime");
     }
-    const toolNames = listCallableLoopbackToolNames({
+    const { toolNames, targetToolNames } = listLoopbackToolNames({
       tools,
       config,
       context,
@@ -414,6 +417,7 @@ export async function openHarnessToolLoopback(params: {
         "x-openclaw-cli-capture-key": captureKey,
       }),
       toolNames,
+      ...(targetToolNames ? { targetToolNames } : {}),
       finalSourceReplySignal: finalSourceReply.signal,
       close: () =>
         (closed ??= (async () => {
@@ -456,8 +460,8 @@ export async function openHarnessToolLoopback(params: {
   }
 }
 
-/** Names the agent can call: the Gateway's served list, including Tool Search controls. */
-function listCallableLoopbackToolNames(params: {
+/** The Gateway's served names and, behind Tool Search, the authorized tools they reach. */
+function listLoopbackToolNames(params: {
   tools: Parameters<typeof buildMcpToolSchema>[0];
   config: OpenClawConfig;
   context: ReturnType<typeof buildCliMcpGrantContext>;
@@ -466,7 +470,7 @@ function listCallableLoopbackToolNames(params: {
   const toolSchema = buildMcpToolSchema(params.tools);
   const presentation = params.context.toolSurfacePresentation;
   if (!presentation) {
-    return toolSchema.map((tool) => tool.name);
+    return { toolNames: toolSchema.map((tool) => tool.name) };
   }
   const surface = createMcpLoopbackToolSearchSurface({
     presentation,
@@ -478,7 +482,10 @@ function listCallableLoopbackToolNames(params: {
     execute: () => Promise.reject(new Error("A tool inventory cannot run tools")),
   });
   try {
-    return surface.toolSchema.map((tool) => tool.name);
+    return {
+      toolNames: surface.toolSchema.map((tool) => tool.name),
+      targetToolNames: surface.targetToolNames,
+    };
   } finally {
     surface.cleanup();
   }
