@@ -14,12 +14,7 @@ import {
   extnameFromAnyPath,
   nameFromAnyPath,
 } from "@openclaw/media-core/file-name";
-import {
-  detectMime,
-  extensionForMime,
-  getFileExtension,
-  normalizeMimeType,
-} from "@openclaw/media-core/mime";
+import { detectMime } from "@openclaw/media-core/mime";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { DEFAULT_WORKER_PENDING_BYTES, WorkerTaskError } from "@openclaw/worker-runtime";
@@ -34,6 +29,10 @@ import { createWorkerMutationAuthority } from "../infra/worker-mutation-authorit
 import { captureChannelReadScope } from "../shared/channel-read-authority.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { pruneGeneratedHtmlProvenance } from "./generated-html-provenance.js";
+import {
+  extensionForAuthoritativeHeaderMime,
+  resolveSavedMediaExtension,
+} from "./store-extension.js";
 import { getMediaDir } from "./store-path.js";
 import { MEDIA_FILE_MODE, SaveMediaSourceError } from "./store.shared.js";
 
@@ -351,55 +350,6 @@ function buildSavedMediaId(params: {
   return sanitized
     ? `${sanitized}---${params.baseId}${params.ext}`
     : `${params.baseId}${params.ext}`;
-}
-
-function safeOriginalFilenameExtension(originalFilename?: string): string | undefined {
-  if (!originalFilename) {
-    return undefined;
-  }
-  const ext = extnameFromAnyPath(originalFilename);
-  return /^\.[a-z0-9]{1,16}$/i.test(ext) ? ext : undefined;
-}
-
-function extensionForAuthoritativeHeaderMime(contentType?: string): string | undefined {
-  const mime = normalizeMimeType(contentType);
-  if (!mime || mime === "application/octet-stream" || mime === "binary/octet-stream") {
-    return undefined;
-  }
-  if (mime === "application/zip") {
-    return undefined;
-  }
-  return extensionForMime(mime);
-}
-
-function isGenericContainerMime(mime?: string): boolean {
-  return mime === "application/zip" || mime === "application/octet-stream";
-}
-
-function isImageHeaderMime(contentType?: string): boolean {
-  return normalizeMimeType(contentType)?.startsWith("image/") === true;
-}
-
-function resolveSavedMediaExtension(params: {
-  detectedMime?: string;
-  headerExt?: string;
-  contentType?: string;
-  originalFilename?: string;
-  detectionFilePathHint?: string;
-}): string {
-  const trustedHeaderExt =
-    params.headerExt &&
-    isGenericContainerMime(params.detectedMime) &&
-    isImageHeaderMime(params.contentType)
-      ? undefined
-      : params.headerExt;
-  return (
-    trustedHeaderExt ??
-    extensionForMime(params.detectedMime) ??
-    safeOriginalFilenameExtension(params.originalFilename) ??
-    getFileExtension(params.detectionFilePathHint) ??
-    ""
-  );
 }
 
 function toSaveMediaSourceError(

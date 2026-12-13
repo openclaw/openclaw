@@ -50,6 +50,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   let cfg = params.getConfig?.() ?? params.cfg;
   const getPolicyConfig = () => params.getPolicyConfig?.() ?? params.getConfig?.() ?? cfg;
   const rows = new Map<string, records.Row>();
+  const isCurrent = (row: records.Row) => records.isCurrentSessionRow(row, rows);
   const childRows = createSessionRowChildProjection({
     context: () => metadata.current,
     matching: (...args) => matching(...args),
@@ -523,11 +524,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     mark,
     mutateGeneration: generationMutations.mutate,
   });
-  function isCurrent(row: records.Row) {
-    return row.privateSource
-      ? records.isPrivateSourceCurrent(row.privateSource)
-      : records.isCurrentGeneration(row, rows.get(records.identity(row)));
-  }
   function prepareRead() {
     if (topologyDirty || !profiles.isUserProfileCatalogReady(profileCatalogPath)) {
       return false;

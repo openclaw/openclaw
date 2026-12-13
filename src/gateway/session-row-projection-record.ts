@@ -543,15 +543,6 @@ export function snapshot(
     : { row: null };
 }
 
-export function isPrivateSourceCurrent(source: NonNullable<Row["privateSource"]>): boolean {
-  try {
-    source.assertCurrent();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export function isCurrentGeneration(row: Row, current: Row | undefined): boolean {
   return (
     current?.generation === row.generation &&
@@ -559,6 +550,18 @@ export function isCurrentGeneration(row: Row, current: Row | undefined): boolean
       current.entry?.lifecycleRevision === row.entry?.lifecycleRevision) ||
       !isIncognitoSessionKey(row.key))
   );
+}
+
+export function isCurrentSessionRow(row: Row, rows: ReadonlyMap<string, Row>): boolean {
+  if (!row.privateSource) {
+    return isCurrentGeneration(row, rows.get(identity(row)));
+  }
+  try {
+    row.privateSource.assertCurrent();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function parentReference(

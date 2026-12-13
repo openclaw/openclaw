@@ -8,9 +8,12 @@ import {
   readGatewayOperatorAccessClose,
   shouldPauseGatewayReconnect,
   type ErrorShape,
+  type EventFrame,
   type GatewayProtocolCloseContext,
 } from "@openclaw/gateway-client/browser";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth.ts";
+import { formatConnectionErrorSummary } from "../lib/connection-error.ts";
 import { isLoopbackHostname } from "../lib/gateway-locality.ts";
 import {
   BROWSER_WEBSOCKET_SECURITY_ERROR_CODE,
@@ -35,6 +38,68 @@ export class GatewayRequestError extends GatewayProtocolRequestError {
     });
     this.name = "GatewayRequestError";
   }
+}
+
+export function createBrowserGatewayRequestError(error: Partial<ErrorShape>): GatewayRequestError {
+  return new GatewayRequestError({
+    code: error.code ?? "UNAVAILABLE",
+    message: error.message ?? "request failed",
+    details: error.details,
+    retryable: error.retryable,
+    retryAfterMs: error.retryAfterMs,
+  });
+}
+
+export function resolveBrowserNativeAuthError(error: unknown): GatewayRequestError {
+  return error instanceof GatewayRequestError
+    ? error
+    : new GatewayRequestError({
+        code: "UNAVAILABLE",
+        message: formatConnectionErrorSummary(error),
+        retryable: error instanceof NativeGatewayAuthUnavailableError,
+      });
+}
+
+export type PendingBrowserPairing = { requestId: string; deviceId: string };
+
+export function resolveBrowserPairingEvent(
+  event: EventFrame,
+  pending: PendingBrowserPairing | null,
+) {
+  if (event.event !== "device.pair.resolved" || !pending) {
+    return;
+  }
+  const payload = event.payload;
+  if (
+    !isRecord(payload) ||
+    payload.requestId !== pending.requestId ||
+    payload.deviceId !== pending.deviceId
+  ) {
+    return;
+  }
+  const decision = payload.decision;
+  if (decision !== "approved" && decision !== "rejected" && decision !== "expired") {
+    return;
+  }
+  const failure =
+    decision === "rejected" || decision === "expired"
+      ? new GatewayRequestError({
+          code: "NOT_PAIRED",
+          message:
+            decision === "rejected"
+              ? "This browser’s access request was declined."
+              : "This browser’s access request expired.",
+          details: {
+            code:
+              decision === "rejected"
+                ? ConnectErrorDetailCodes.PAIRING_REJECTED
+                : ConnectErrorDetailCodes.PAIRING_EXPIRED,
+            ...pending,
+            pauseReconnect: true,
+          },
+        })
+      : undefined;
+  return { decision, failure };
 }
 
 export function toGatewayErrorInfo(error: GatewayRequestError): ErrorShape {

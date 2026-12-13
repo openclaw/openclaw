@@ -14,25 +14,26 @@ import type {
   GatewayScopeUpgrade,
   ScopeUpgradeBinding,
 } from "@openclaw/gateway-client/scope-upgrade";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { CONTROL_UI_OPERATOR_SCOPES } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { reportBrowserAccessDenied } from "../app/browser-http.ts";
 import { trackForegroundActivity } from "../app/foreground-activity.ts";
-import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth.ts";
 import { isRemoteControlUiIngress } from "../app/remote-ingress.ts";
-import { formatConnectionErrorSummary } from "../lib/connection-error.ts";
 import { clearDeviceAuthToken, storeDeviceAuthToken } from "../lib/nodes/index.ts";
 import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-key.ts";
 import { generateUUID } from "../lib/uuid.ts";
 import { createBrowserGatewaySocket, probeGatewayReachability } from "./gateway-browser-socket.ts";
 import { GatewayChatEvents } from "./gateway-chat-events.ts";
 import {
+  createBrowserGatewayRequestError,
   GatewayRequestError,
   isTrustedRetryEndpoint,
   notifyBrowserWebSocketError,
   resolveBrowserGatewayClose,
+  resolveBrowserNativeAuthError,
+  resolveBrowserPairingEvent,
   resolveGatewayErrorDetailCode,
   toGatewayErrorInfo,
+  type PendingBrowserPairing,
 } from "./gateway-connect-errors.ts";
 import {
   buildBrowserGatewayConnectPlan,
@@ -96,7 +97,7 @@ export class GatewayBrowserClient {
   private recovery = { value: "", resolved: false, generation: 0 };
   private scopeUpgradeBinding: ScopeUpgradeBinding | null = null;
   private reachabilityProbe: AbortController | null = null;
-  private pendingPairing: { requestId: string; deviceId: string } | null = null;
+  private pendingPairing: PendingBrowserPairing | null = null;
   private pairingFailure: GatewayRequestError | null = null;
   private catalogRetryAbort = new AbortController();
   private openingStartedAtMs = 0;
@@ -130,27 +131,13 @@ export class GatewayBrowserClient {
         return createBrowserGatewaySocket(this.opts.url, handlers);
       },
       createRequestId: generateUUID,
-      createRequestError: (error) =>
-        new GatewayRequestError({
-          code: error.code ?? "UNAVAILABLE",
-          message: error.message ?? "request failed",
-          details: error.details,
-          retryable: error.retryable,
-          retryAfterMs: error.retryAfterMs,
-        }),
+      createRequestError: createBrowserGatewayRequestError,
       buildConnectPlan: ({ nonce, challengeTs, generation, serverCapabilities, assertCurrent }) =>
         this.buildConnectPlan(nonce, challengeTs, generation, serverCapabilities, assertCurrent),
       buildConnectParams: (plan) => plan.params,
       onConnectPlanError: (error) => {
         if (this.opts.nativeConnectAuth) {
-          this.nativeAuthError =
-            error instanceof GatewayRequestError
-              ? error
-              : new GatewayRequestError({
-                  code: "UNAVAILABLE",
-                  message: formatConnectionErrorSummary(error),
-                  retryable: error instanceof NativeGatewayAuthUnavailableError,
-                });
+          this.nativeAuthError = resolveBrowserNativeAuthError(error);
           return {
             closeCode: CONNECT_FAILED_CLOSE_CODE,
             closeReason: "native authorization unavailable",
@@ -694,39 +681,13 @@ export class GatewayBrowserClient {
   }
 
   private handlePairingResolution(event: EventFrame): void {
-    if (event.event !== "device.pair.resolved" || !this.pendingPairing) {
-      return;
+    const resolution = resolveBrowserPairingEvent(event, this.pendingPairing);
+    if (resolution) {
+      if (resolution.failure) {
+        this.pairingFailure = resolution.failure;
+      }
+      this.client.closeSocket(CONNECT_FAILED_CLOSE_CODE, `pairing ${resolution.decision}`);
     }
-    const payload = event.payload;
-    if (
-      !isRecord(payload) ||
-      payload.requestId !== this.pendingPairing.requestId ||
-      payload.deviceId !== this.pendingPairing.deviceId
-    ) {
-      return;
-    }
-    const decision = payload.decision;
-    if (decision !== "approved" && decision !== "rejected" && decision !== "expired") {
-      return;
-    }
-    if (decision === "rejected" || decision === "expired") {
-      this.pairingFailure = new GatewayRequestError({
-        code: "NOT_PAIRED",
-        message:
-          decision === "rejected"
-            ? "This browser’s access request was declined."
-            : "This browser’s access request expired.",
-        details: {
-          code:
-            decision === "rejected"
-              ? ConnectErrorDetailCodes.PAIRING_REJECTED
-              : ConnectErrorDetailCodes.PAIRING_EXPIRED,
-          ...this.pendingPairing,
-          pauseReconnect: true,
-        },
-      });
-    }
-    this.client.closeSocket(CONNECT_FAILED_CLOSE_CODE, `pairing ${decision}`);
   }
 
   request<T = unknown>(
