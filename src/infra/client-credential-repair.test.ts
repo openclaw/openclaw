@@ -168,6 +168,24 @@ describe("client credential store repair", () => {
     expect(fs.readFileSync(storePath)).toEqual(before);
   });
 
+  it("refuses a symlinked credential directory before quarantining another profile", async () => {
+    const root = dirs.make("client-credential-repair-symlink-");
+    const env = { OPENCLAW_STATE_DIR: root };
+    createSharedState(root);
+    const otherRoot = dirs.make("client-credential-repair-other-");
+    const otherEnv = { OPENCLAW_STATE_DIR: otherRoot };
+    createCredentialStore(otherEnv, createSharedState(otherRoot));
+    const otherStorePath = resolveClientCredentialStorePath(otherEnv);
+    const damagedBytes = damageCredentialStore(otherStorePath);
+    fs.symlinkSync(path.join(otherRoot, "client"), path.join(root, "client"), "dir");
+
+    expect(inspectClientCredentialStoreHealth(env)).toMatchObject({ status: "unsafe" });
+    const result = await repairDamagedClientCredentialStore({ env });
+    expect(result).toMatchObject({ status: "not-needed" });
+    expect(fs.readFileSync(otherStorePath)).toEqual(damagedBytes);
+    expect(fs.readdirSync(path.dirname(otherStorePath))).toEqual(["credentials.sqlite"]);
+  });
+
   it("preserves the damaged bytes and creates a fresh bound store", async () => {
     const { env, storePath } = fixture();
     const damagedBytes = damageCredentialStore(storePath);

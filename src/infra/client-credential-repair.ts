@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
@@ -20,6 +21,7 @@ import {
   CLIENT_CREDENTIAL_SCHEMA_VERSION,
 } from "./client-credential-schema.js";
 import {
+  inspectClientCredentialDirectoryAdmission,
   openClientCredentialCustody,
   type ClientCredentialCustody,
 } from "./client-credential-store.js";
@@ -125,6 +127,11 @@ export function inspectClientCredentialStoreHealth(
   env: NodeJS.ProcessEnv,
 ): ClientCredentialStoreHealth {
   const pathname = resolveClientCredentialStorePath(env);
+  try {
+    inspectClientCredentialDirectoryAdmission(path.dirname(pathname));
+  } catch (error) {
+    return { status: "unsafe", path: pathname, reason: formatDamageReason(error) };
+  }
   let stat: fs.BigIntStats | undefined;
   try {
     stat = readStoreStat(pathname);
@@ -209,6 +216,18 @@ export async function repairDamagedClientCredentialStore(options: {
     return { status: "not-needed", health };
   }
   const assertCurrent = options.assertCurrent ?? (() => {});
+  const assertAdmissibleDirectory = (): void => {
+    inspectClientCredentialDirectoryAdmission(path.dirname(health.path));
+  };
+  try {
+    assertAdmissibleDirectory();
+  } catch (error) {
+    return {
+      status: "refused",
+      path: health.path,
+      reason: `the credential directory is not admitted for repair (${formatDamageReason(error)})`,
+    };
+  }
   let source: SharedCredentialSource | undefined;
   try {
     source = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
@@ -252,7 +271,10 @@ export async function repairDamagedClientCredentialStore(options: {
   assertCurrent();
   let quarantinedFiles: string[];
   try {
-    quarantinedFiles = moveSqliteFilesAside(health.path, assertCurrent).movedFiles;
+    quarantinedFiles = moveSqliteFilesAside(health.path, () => {
+      assertCurrent();
+      assertAdmissibleDirectory();
+    }).movedFiles;
   } catch (error) {
     return {
       status: "refused",

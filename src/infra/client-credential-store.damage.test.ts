@@ -1,12 +1,26 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
 import {
   openClientCredentialCustody,
   runClientCredentialOperation,
 } from "./client-credential-store.js";
+
+const sqliteOpenState = vi.hoisted(() => ({ fail: false }));
+vi.mock("./node-sqlite.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./node-sqlite.js")>();
+  return {
+    ...actual,
+    openNodeSqliteDatabase: (...args: Parameters<typeof actual.openNodeSqliteDatabase>) => {
+      if (sqliteOpenState.fail) {
+        throw new Error("SQLITE_FULL: simulated initialization failure");
+      }
+      return actual.openNodeSqliteDatabase(...args);
+    },
+  };
+});
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -42,6 +56,26 @@ function captureError(run: () => unknown): unknown {
   }
   throw new Error("expected the operation to fail");
 }
+
+it("keeps sidecars that predate a failed store initialization", () => {
+  const root = dirs.make("client-credential-sidecars-");
+  const env = { OPENCLAW_STATE_DIR: root };
+  const storePath = resolveClientCredentialStorePath(env);
+  fs.mkdirSync(path.dirname(storePath), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(`${storePath}-journal`, "pre-existing journal bytes");
+
+  sqliteOpenState.fail = true;
+  try {
+    expect(() =>
+      openClientCredentialCustody(env, { createIfMissing: true, migration: true }),
+    ).toThrow("SQLITE_FULL");
+  } finally {
+    sqliteOpenState.fail = false;
+  }
+
+  expect(fs.existsSync(storePath)).toBe(false);
+  expect(fs.readFileSync(`${storePath}-journal`, "utf8")).toBe("pre-existing journal bytes");
+});
 
 it("reports a damaged credential store without exposing raw SQLite text on every request", () => {
   const { env, storePath } = createDamagedStore();

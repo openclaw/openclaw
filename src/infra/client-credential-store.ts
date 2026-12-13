@@ -129,6 +129,27 @@ function assertPrivateAcl(pathname: string): void {
 }
 
 /**
+ * The private-directory boundary custody admits before it opens a credential file: a real
+ * owner-only directory without ACL entries. Returns undefined when the directory is missing.
+ * Refuses symlinks because lstat does not follow the immediate credential directory.
+ */
+export function inspectClientCredentialDirectoryAdmission(directory: string): fs.Stats | undefined {
+  const parent = fs.lstatSync(directory, { throwIfNoEntry: false });
+  if (
+    parent &&
+    (!parent.isDirectory() ||
+      (process.getuid && parent.uid !== process.getuid()) ||
+      (process.platform !== "win32" && (parent.mode & 0o077) !== 0))
+  ) {
+    throw new Error("Client credential directory is unsafe.");
+  }
+  if (parent) {
+    assertPrivateAcl(directory);
+  }
+  return parent;
+}
+
+/**
  * Read-only: whether opening the existing store for migration custody would refuse it (an
  * unsafe directory or file, a missing store, a wrong journal mode, schema or version, or
  * failed integrity), the checks the custody below runs before admitting it. When it would
@@ -280,21 +301,17 @@ function* openClientCredentialCustodySteps(
   if (!options.migration && !fs.existsSync(pathname)) {
     assertMissingClientCredentialStoreReady(env);
   }
-  const parent = fs.lstatSync(directory, { throwIfNoEntry: false });
-  if (
-    parent &&
-    (!parent.isDirectory() ||
-      (process.getuid && parent.uid !== process.getuid()) ||
-      (process.platform !== "win32" && (parent.mode & 0o077) !== 0))
-  ) {
-    throw new Error("Client credential directory is unsafe.");
-  }
+  const parent = inspectClientCredentialDirectoryAdmission(directory);
   if (!parent && !createIfMissing) {
     return undefined;
   }
-  if (parent) {
-    assertPrivateAcl(directory);
-  }
+  const preexistingRecoveryFiles = createIfMissing
+    ? new Set(
+        resolveSqliteDatabaseFilePaths(pathname).filter((candidate) =>
+          Boolean(fs.lstatSync(candidate, { throwIfNoEntry: false })),
+        ),
+      )
+    : new Set<string>();
   let created = false;
   if (createIfMissing) {
     created = preparePrivateStoreFileSync(pathname, Boolean(parent));
@@ -511,6 +528,9 @@ function* openClientCredentialCustodySteps(
     if (created) {
       try {
         for (const candidate of resolveSqliteDatabaseFilePaths(pathname)) {
+          if (preexistingRecoveryFiles.has(candidate)) {
+            continue;
+          }
           fs.rmSync(candidate, { force: true });
         }
       } catch (cleanupError) {
