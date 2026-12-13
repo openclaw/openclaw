@@ -4,9 +4,10 @@ import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayAgentRow } from "../../api/types.ts";
 import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
-import type { DraftCloudProfile } from "./discovery.ts";
+import type { DraftCloudProfile, DraftEnvironment } from "./discovery.ts";
 import { DraftCloudMachineState } from "./draft-cloud-machine-state.ts";
 import { buildSelectedSessionCreateParams } from "./draft-create-params.ts";
+import { DraftEnvironmentInventory } from "./draft-environment-inventory.ts";
 import { createRepositoryFixture } from "./draft-place-state.test-support.ts";
 import { createNewSessionRouteData } from "./location.test-support.ts";
 import type { NewSessionRouteData } from "./location.ts";
@@ -923,5 +924,294 @@ describe("device folder selection", () => {
     expect(f.state.deviceFolder).toEqual({ deviceId: "desktop", path: "/srv/project" });
     f.state.selectNewWorkspace();
     expect(f.state).toMatchObject({ deviceFolder: undefined, freshWorkspace: true });
+  });
+});
+
+describe("stale deleted device preference recovery", () => {
+  const localEnvironment: DraftEnvironment = {
+    id: "gateway",
+    type: "local",
+    status: "available",
+    sessionHost: true,
+  };
+
+  async function verifiedInventoryFixture(options: {
+    deviceId: string;
+    environments?: DraftEnvironment[];
+    canVerifyPairedDevice?: boolean;
+    nodeList?: () => Promise<unknown>;
+  }) {
+    const f = createRepositoryFixture();
+    const inventoryRequest = vi.fn(async (method: string, _params?: unknown) => {
+      if (method === "environments.list") {
+        return { environments: options.environments ?? [localEnvironment], profiles: [] };
+      }
+      if (method === "node.list") {
+        return options.nodeList ? await options.nodeList() : { nodes: [] };
+      }
+      return {};
+    });
+    const inventory = new DraftEnvironmentInventory(
+      () => ({
+        client: {
+          request: <T = unknown>(method: string, params?: unknown) =>
+            inventoryRequest(method, params) as Promise<T>,
+        },
+        runtimeId: undefined,
+        skip: false,
+        canVerifyPairedDevice: options.canVerifyPairedDevice ?? true,
+      }),
+      () => {
+        f.changed();
+        f.state.restorePreferenceSelections();
+      },
+    );
+    Object.defineProperty(f.gateway, "inventory", { value: inventory, configurable: true });
+    Object.defineProperty(f.gateway, "environments", {
+      get: () => inventory.environments,
+      configurable: true,
+    });
+    f.readPreference.mockReturnValue({
+      workspace: "/workspace",
+      folder: "/workspace",
+      where: { kind: "device", id: options.deviceId },
+      worktree: true,
+      freshWorkspace: true,
+    });
+    f.state.adoptAgentDefaults();
+    await inventory.start();
+    return { ...f, inventory, inventoryRequest };
+  }
+
+  it("falls back to Local without overwriting saved preferences when node.list confirms a missing device was deleted", async () => {
+    const f = await verifiedInventoryFixture({
+      deviceId: "deleted-mac",
+      nodeList: async () => ({
+        nodes: [{ nodeId: "active-mac", paired: true, connected: true }],
+      }),
+    });
+
+    await vi.waitFor(() => expect(f.state.placementPreferenceReady).toBe(true));
+    expect(f.inventoryRequest).toHaveBeenCalledWith("node.list", {});
+    expect(f.inventoryRequest.mock.calls.filter(([method]) => method === "node.list")).toHaveLength(
+      1,
+    );
+    expect(f.state).toMatchObject({
+      deviceId: "",
+      autoDevice: false,
+      remotePlacement: false,
+      freshWorkspace: false,
+    });
+    expect(f.persistPreference).not.toHaveBeenCalled();
+  });
+
+  it("keeps an offline paired device present in environments.list without calling node.list", async () => {
+    const f = await verifiedInventoryFixture({
+      deviceId: "offline-mac",
+      environments: [
+        localEnvironment,
+        { id: "node:offline-mac", type: "node", status: "unavailable", sessionHost: true },
+      ],
+    });
+
+    expect(f.state.placementPreferenceReady).toBe(true);
+    expect(f.state.deviceId).toBe("offline-mac");
+    expect(f.persistPreference).not.toHaveBeenCalled();
+    expect(f.inventoryRequest).not.toHaveBeenCalledWith("node.list", expect.anything());
+  });
+
+  it("preserves a still-paired device omitted from an incomplete environments.list", async () => {
+    const f = await verifiedInventoryFixture({
+      deviceId: "hidden-mac",
+      nodeList: async () => ({
+        nodes: [{ nodeId: "hidden-mac", paired: true, connected: false }],
+      }),
+    });
+
+    await vi.waitFor(() => expect(f.state.placementPreferenceReady).toBe(true));
+    expect(f.state.deviceId).toBe("hidden-mac");
+    expect(f.persistPreference).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "unadvertised", canVerifyPairedDevice: false, nodeList: undefined },
+    {
+      label: "rejected",
+      canVerifyPairedDevice: true,
+      nodeList: async () => {
+        throw new Error("node.list failed");
+      },
+    },
+    {
+      label: "malformed",
+      canVerifyPairedDevice: true,
+      nodeList: async () => ({ nodes: null }),
+    },
+  ])(
+    "keeps saved device selected without overwriting when node.list is $label",
+    async ({ canVerifyPairedDevice, nodeList }) => {
+      const f = await verifiedInventoryFixture({
+        deviceId: "maybe-paired",
+        canVerifyPairedDevice,
+        nodeList,
+      });
+
+      await vi.waitFor(() => expect(f.state.placementPreferenceReady).toBe(true));
+      expect(f.state.deviceId).toBe("maybe-paired");
+      expect(f.persistPreference).not.toHaveBeenCalled();
+      if (!canVerifyPairedDevice) {
+        expect(f.inventoryRequest).not.toHaveBeenCalledWith("node.list", expect.anything());
+      }
+    },
+  );
+
+  it("does not overwrite a manual user choice made while node.list verification is pending", async () => {
+    const nodeList = createDeferred<{ nodes: Array<{ nodeId: string; paired: boolean }> }>();
+    const f = await verifiedInventoryFixture({
+      deviceId: "deleted-mac",
+      environments: [
+        localEnvironment,
+        {
+          id: "node:replacement-mac",
+          type: "node",
+          status: "available",
+          sessionHost: true,
+          workerSlots: { total: 2, available: 2 },
+        },
+      ],
+      nodeList: () => nodeList.promise,
+    });
+
+    expect(f.state.placementPreferenceReady).toBe(false);
+    f.state.selectDevice("replacement-mac");
+    expect(f.state.deviceId).toBe("replacement-mac");
+    f.persistPreference.mockClear();
+
+    nodeList.resolve({ nodes: [{ nodeId: "replacement-mac", paired: true }] });
+    await vi.waitFor(() => expect(f.inventory.verifyMissingDevice("deleted-mac")).toBe("deleted"));
+
+    expect(f.state.deviceId).toBe("replacement-mac");
+    expect(f.persistPreference).not.toHaveBeenCalled();
+  });
+
+  it("reconciles an open draft from a restored offline device back to Local on external preference reset", async () => {
+    const f = await verifiedInventoryFixture({
+      deviceId: "offline-mac",
+      environments: [
+        localEnvironment,
+        { id: "node:offline-mac", type: "node", status: "unavailable", sessionHost: true },
+      ],
+    });
+    expect(f.state.deviceId).toBe("offline-mac");
+
+    f.readPreference.mockReturnValue({
+      workspace: "/workspace",
+      folder: "/workspace",
+      where: { kind: "local" },
+      worktree: true,
+      freshWorkspace: true,
+    });
+    f.state.reconcileExternalPreferences();
+
+    expect(f.state).toMatchObject({
+      deviceId: "",
+      autoDevice: false,
+      remotePlacement: false,
+    });
+    expect(f.persistPreference).not.toHaveBeenCalled();
+  });
+
+  it("preserves an explicit user device selection during external preference reconciliation", async () => {
+    const f = await verifiedInventoryFixture({
+      deviceId: "offline-mac",
+      environments: [
+        localEnvironment,
+        {
+          id: "node:offline-mac",
+          type: "node",
+          status: "unavailable",
+          sessionHost: true,
+        },
+        {
+          id: "node:manual-mac",
+          type: "node",
+          status: "available",
+          sessionHost: true,
+          workerSlots: { total: 2, available: 2 },
+        },
+      ],
+    });
+    f.state.selectDevice("manual-mac");
+    f.persistPreference.mockClear();
+
+    f.readPreference.mockReturnValue({
+      workspace: "/workspace",
+      folder: "/workspace",
+      where: { kind: "local" },
+    });
+    f.state.reconcileExternalPreferences();
+
+    expect(f.state.deviceId).toBe("manual-mac");
+    expect(f.persistPreference).not.toHaveBeenCalled();
+  });
+
+  it("clears deviceFolder when external preference reconciliation switches to another device", async () => {
+    const deferred = createDeferred<{ nodes: Array<{ nodeId: string; paired: boolean }> }>();
+    const f = await verifiedInventoryFixture({
+      deviceId: "mac-a",
+      environments: [
+        localEnvironment,
+        {
+          id: "node:mac-a",
+          type: "node",
+          status: "available",
+          sessionHost: true,
+          workerHost: { deviceFolders: true },
+          workerSlots: { total: 2, available: 2 },
+        },
+        {
+          id: "node:mac-b",
+          type: "node",
+          status: "available",
+          sessionHost: true,
+          workerHost: { deviceFolders: true },
+          workerSlots: { total: 2, available: 2 },
+        },
+      ],
+      nodeList: () => deferred.promise,
+    });
+    f.context.agents.state.agentsList!.agents[0]!.agentRuntime = {
+      id: "openclaw",
+      cloudPlacementExecutionMode: "worker-turn",
+      devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+      source: "model",
+    };
+    expect(f.state.deviceId).toBe("mac-a");
+    f.state.selectDeviceFolder("/Users/alice/app-a");
+    expect(f.state.deviceFolder).toEqual({ deviceId: "mac-a", path: "/Users/alice/app-a" });
+
+    f.readPreference.mockReturnValue({
+      workspace: "/workspace",
+      folder: "/workspace",
+      where: { kind: "device", id: "mac-b" },
+    });
+    f.state.reconcileExternalPreferences();
+    expect(f.state.deviceId).toBe("mac-b");
+    expect(f.state.deviceFolder).toBeUndefined();
+
+    f.state.selectDeviceFolder("/Users/alice/app-b");
+    expect(f.state.deviceFolder).toEqual({ deviceId: "mac-b", path: "/Users/alice/app-b" });
+
+    f.readPreference.mockReturnValue({
+      workspace: "/workspace",
+      folder: "/workspace",
+      where: { kind: "device", id: "mac-c" },
+    });
+    f.state.reconcileExternalPreferences();
+    expect(f.state.deviceId).toBe("mac-b");
+
+    deferred.resolve({ nodes: [{ nodeId: "mac-c", paired: true }] });
+    await vi.waitFor(() => expect(f.state.deviceId).toBe("mac-c"));
+    expect(f.state.deviceFolder).toBeUndefined();
   });
 });

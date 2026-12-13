@@ -142,6 +142,8 @@ describe("DraftPlaceState configured repository defaults", () => {
       ready = true;
       f.state.restorePreferenceSelections();
       expect(f.state.cloudProfileId).toBe("aws");
+      f.state.reconcileExternalPreferences();
+      expect(f.state.cloudProfileId).toBe("aws");
       if (legacy) {
         expect(f.browser.remoteProject?.cloneUrl).toBe(repository.cloneUrl);
         expect(f.state.remoteRepository).toEqual({ url: repository.cloneUrl, ref: "topic/saved" });

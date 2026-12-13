@@ -58,7 +58,13 @@ export const sqliteTestSingletonPublications: ReadonlyMap<string, readonly symbo
     source("src/infra/sqlite-wal-checkpoint.ts"),
     [Symbol.for("openclaw.sqliteWalCheckpointListeners")],
   ],
-  [source("src/infra/device-pairing-worker.ts"), [Symbol.for("openclaw.devicePairSetupChanges")]],
+  [
+    source("src/infra/device-pairing-worker.ts"),
+    [
+      Symbol.for("openclaw.devicePairSetupChanges"),
+      Symbol.for("openclaw.devicePairPreferenceChanges"),
+    ],
+  ],
   [
     source("src/state/user-model-account-authority.ts"),
     [

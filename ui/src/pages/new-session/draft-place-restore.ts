@@ -87,6 +87,33 @@ export function markDraftPlaceProjectChoice(state: DraftPlaceRestoreState, optOu
   state.configuredDefaultRepositoryOptOut = optOut;
 }
 
+export function reconcileDraftPlacePreferredWhere(
+  state: DraftPlaceRestoreState,
+  where: NewSessionWhere | undefined,
+): boolean {
+  if (state.whereSelectedByUser) {
+    return false;
+  }
+  if (!where || where.kind === "local") {
+    const changed =
+      state.preferredWhereRestore !== null ||
+      state.deviceId !== "" ||
+      state.autoDevice ||
+      state.cloudProfileId !== "";
+    state.preferredWhereRestore = null;
+    state.deviceId = "";
+    state.autoDevice = false;
+    state.cloudProfileId = "";
+    return changed;
+  }
+  const current = state.preferredWhereRestore ?? resolveNewSessionWhere(state);
+  if (JSON.stringify(current) === JSON.stringify(where)) {
+    return false;
+  }
+  state.preferredWhereRestore = where;
+  return true;
+}
+
 export function adoptDraftPlaceRestorePreference(
   state: DraftPlaceRestoreState,
   preference: NewSessionPreference | null | undefined,
@@ -94,10 +121,7 @@ export function adoptDraftPlaceRestorePreference(
   catalogTarget: boolean,
 ) {
   const localTarget = groupTarget || catalogTarget;
-  if (!state.whereSelectedByUser) {
-    const where = localTarget ? undefined : preference?.where;
-    state.preferredWhereRestore = where?.kind === "local" ? null : (where ?? null);
-  }
+  reconcileDraftPlacePreferredWhere(state, localTarget ? undefined : preference?.where);
   state.preferredProjectRestore = localTarget ? "" : (preference?.projectId ?? "");
   state.preferredRemoteProjectRestore = localTarget ? null : (preference?.remoteProject ?? null);
   state.configuredDefaultRepositoryOptOut = preference?.defaultRepositoryOptOut === true;
@@ -137,6 +161,7 @@ export function restoreDraftPlacePreferences(params: {
   repositoryState: DraftRepositoryStateOwner;
   isAdmin: () => boolean;
   persistPreference: (patch: Parameters<DraftGatewayState["persistPreference"]>[2]) => void;
+  onDeviceChanged: () => void;
   changed: () => void;
   requiredPlacement: boolean;
   loadConfiguredDefaults: (configuredDefaults: boolean) => void;
@@ -165,6 +190,7 @@ export function restoreDraftPlacePreferences(params: {
     return;
   }
   let changed = false;
+  const previousDeviceId = state.deviceId;
   const preferredWhere = state.whereSelectedByUser ? null : state.preferredWhereRestore;
   const preferredProject = state.projectSelectedByUser ? "" : state.preferredProjectRestore;
   const savedRemote = state.preferredRemoteProjectRestore;
@@ -283,29 +309,45 @@ export function restoreDraftPlacePreferences(params: {
     preferredWhere.kind !== "local" &&
     (preferredWhere.kind === "cloud" ? gateway.cloudProfilesReady : gateway.inventory.ready)
   ) {
-    if (preferredWhere.kind === "cloud") {
-      const preferredProfile = gateway.cloudProfiles.find(
-        (profile) => profile.id === preferredWhere.id,
-      );
-      if (
-        isAdmin() &&
-        preferredProfile &&
-        !modelControl.cloudRuntimeUnsupportedReason(preferredProfile)
-      ) {
-        state.deviceId = "";
+    const deviceVerification =
+      preferredWhere.kind === "device"
+        ? gateway.inventory.verifyMissingDevice(preferredWhere.id)
+        : undefined;
+    if (deviceVerification !== "pending") {
+      if (preferredWhere.kind === "cloud") {
+        const preferredProfile = gateway.cloudProfiles.find(
+          (profile) => profile.id === preferredWhere.id,
+        );
+        if (
+          isAdmin() &&
+          preferredProfile &&
+          !modelControl.cloudRuntimeUnsupportedReason(preferredProfile)
+        ) {
+          state.deviceId = "";
+          state.autoDevice = false;
+          state.cloudProfileId = preferredWhere.id;
+        } else {
+          state.deviceId = "";
+          state.autoDevice = false;
+          state.cloudProfileId = "";
+          persistPreference({ where: { kind: "local" } });
+        }
+      } else if (preferredWhere.kind === "device") {
         state.autoDevice = false;
-        state.cloudProfileId = preferredWhere.id;
-      } else {
         state.cloudProfileId = "";
-        persistPreference({ where: { kind: "local" } });
+        state.deviceId = deviceVerification === "deleted" ? "" : preferredWhere.id;
+      } else {
+        state.autoDevice = preferredWhere.kind === "auto-device";
+        state.deviceId = "";
+        state.cloudProfileId = "";
       }
-    } else {
-      state.autoDevice = preferredWhere.kind === "auto-device";
-      state.deviceId = preferredWhere.kind === "device" ? preferredWhere.id : "";
-      state.cloudProfileId = "";
+      state.preferredWhereRestore = null;
+      changed = true;
     }
-    state.preferredWhereRestore = null;
-    changed = true;
+  }
+
+  if (state.deviceId !== previousDeviceId) {
+    params.onDeviceChanged();
   }
 
   if (changed) {

@@ -466,9 +466,19 @@ describe("PaletteSessionDraft", () => {
   });
 });
 
-async function mountPreferences(initial: Record<string, unknown> = {}) {
+async function mountPreferences(
+  initial: Record<string, unknown> = {},
+  options: {
+    environments?: unknown[];
+    nodes?: unknown[];
+    extraMethods?: string[];
+    waitForWorktree?: boolean;
+  } = {},
+) {
   const entries: Record<string, unknown> = { [PREFS_MIGRATION_KEY]: true, ...initial };
   const writes: Record<string, unknown>[] = [];
+  const nodeListCalls: unknown[] = [];
+  let prefsGetCalls = 0;
   let reject = false;
   let beforeSave = async (_patch: Record<string, unknown>) => {};
   const fixture = await mount({
@@ -485,9 +495,18 @@ async function mountPreferences(initial: Record<string, unknown> = {}) {
       "users.prefs.set",
       "worktrees.branches",
       "projects.list",
+      ...(options.extraMethods ?? []),
     ],
     request: async (method, params) => {
+      if (method === "environments.list" && options.environments) {
+        return { environments: options.environments, profiles: [] };
+      }
+      if (method === "node.list") {
+        nodeListCalls.push(params);
+        return { nodes: options.nodes ?? [] };
+      }
       if (method === "users.prefs.get") {
+        prefsGetCalls += 1;
         return { status: "ok", entries: structuredClone(entries) };
       }
       if (method === "users.prefs.set") {
@@ -535,15 +554,23 @@ async function mountPreferences(initial: Record<string, unknown> = {}) {
   const select = () => agent(host);
   const worktree = () =>
     expectDefined(host.querySelector<HTMLButtonElement>('[role="switch"]'), "worktree");
-  await fixture.host.settingsReady.promise;
-  await waitForSolid(() => {
-    expect(remember().disabled).toBe(false);
-    expect(worktree().disabled).toBe(false);
-  });
+  if (options.waitForWorktree === false) {
+    await waitForSolid(() => {
+      expect(remember().disabled).toBe(false);
+    });
+  } else {
+    await fixture.host.settingsReady.promise;
+    await waitForSolid(() => {
+      expect(remember().disabled).toBe(false);
+      expect(worktree().disabled).toBe(false);
+    });
+  }
   return {
     ...fixture,
     entries,
     writes,
+    nodeListCalls,
+    prefsGetCalls: () => prefsGetCalls,
     remember,
     footer,
     select,
@@ -867,4 +894,328 @@ describe("palette-only remembered settings", () => {
       }
     },
   );
+
+  it.each([
+    {
+      label: "ordinary default with Remember unchecked",
+      initial: {
+        "new-session.v1:main": {
+          workspace: "/workspace",
+          folder: "/workspace",
+          where: { kind: "device", id: "deleted-mac" },
+          worktree: true,
+          freshWorkspace: true,
+        },
+      },
+      expectRemember: false,
+    },
+    {
+      label: "remembered palette preference with Remember checked",
+      initial: {
+        [PALETTE_PREFERENCE_KEY]: {
+          agentId: "main",
+          selection: {
+            workspace: "/workspace",
+            folder: "/workspace",
+            where: { kind: "device", id: "deleted-mac" },
+            worktree: true,
+            freshWorkspace: true,
+          },
+        },
+      },
+      expectRemember: true,
+    },
+  ])(
+    "recovers to Local in Compose when $label points to a deleted device",
+    async ({ initial, expectRemember }) => {
+      const fixture = await mountPreferences(initial, {
+        environments: [{ id: "gateway", type: "local", status: "available", sessionHost: true }],
+        nodes: [{ nodeId: "active-mac", paired: true, connected: true }],
+        extraMethods: ["environments.list", "node.list"],
+      });
+      const palettePlace = () =>
+        expectDefined(fixture.host.draft.settingsView()?.options.draft.place, "palette place");
+      await vi.waitFor(() => {
+        expect(fixture.nodeListCalls).toHaveLength(1);
+        expect(palettePlace().deviceId).toBe("");
+        expect(palettePlace().placementPreferenceReady).toBe(true);
+      });
+      expect(fixture.remember().checked).toBe(expectRemember);
+      expect(fixture.writes).toEqual([]);
+
+      await submit(fixture.host, "Run locally after deleting the old device");
+      expect(fixture.create).toHaveBeenCalledOnce();
+      expect(fixture.create.mock.calls[0]?.[0]).toMatchObject({
+        agentId: "main",
+        message: "Run locally after deleting the old device",
+      });
+      expect(fixture.create.mock.calls[0]?.[0]).not.toHaveProperty("execNode");
+      expect(fixture.writes).toEqual([]);
+
+      reopen(fixture.host);
+      await vi.waitFor(() => {
+        expect(palettePlace().deviceId).toBe("");
+        expect(palettePlace().placementPreferenceReady).toBe(true);
+      });
+    },
+  );
+
+  it.each([
+    {
+      label: "ordinary default with Remember unchecked",
+      key: "new-session.v1:main",
+      initial: {
+        "new-session.v1:main": {
+          workspace: "/workspace",
+          folder: "/workspace",
+          where: { kind: "device", id: "deleted-mac" },
+          worktree: true,
+          freshWorkspace: true,
+        },
+      },
+      resetValue: {
+        workspace: "/workspace",
+        folder: "/workspace",
+        where: { kind: "local" },
+        worktree: true,
+        freshWorkspace: true,
+      },
+      expectRemember: false,
+    },
+    {
+      label: "remembered palette preference with Remember checked",
+      key: PALETTE_PREFERENCE_KEY,
+      initial: {
+        [PALETTE_PREFERENCE_KEY]: {
+          agentId: "main",
+          selection: {
+            workspace: "/workspace",
+            folder: "/workspace",
+            where: { kind: "device", id: "deleted-mac" },
+            worktree: true,
+            freshWorkspace: true,
+          },
+        },
+      },
+      resetValue: {
+        agentId: "main",
+        selection: {
+          workspace: "/workspace",
+          folder: "/workspace",
+          where: { kind: "local" },
+          worktree: true,
+          freshWorkspace: true,
+        },
+      },
+      expectRemember: true,
+    },
+  ])(
+    "reconciles an open Compose draft to Local on users.prefs.changed when $label loses its offline device",
+    async ({ key, initial, resetValue, expectRemember }) => {
+      const environments = [
+        { id: "gateway", type: "local", status: "available", sessionHost: true },
+        { id: "node:deleted-mac", type: "node", status: "unavailable", sessionHost: true },
+      ];
+      const fixture = await mountPreferences(initial, {
+        environments,
+        nodes: [{ nodeId: "active-mac", paired: true, connected: true }],
+        extraMethods: ["environments.list", "node.list"],
+        waitForWorktree: false,
+      });
+      const palettePlace = () =>
+        expectDefined(fixture.host.draft.settingsView()?.options.draft.place, "palette place");
+      await vi.waitFor(() => {
+        expect(palettePlace().deviceId).toBe("deleted-mac");
+        expect(palettePlace().placementPreferenceReady).toBe(true);
+      });
+      fixture.host.draft.setMessage("Keep my typed prompt");
+      expect(fixture.host.draft.canSubmit).toBe(false);
+
+      environments.splice(1, 1);
+      fixture.entries[key] = resetValue;
+      fixture.emitEvent("users.prefs.changed", { profileId: "alice", keys: [key] });
+
+      await vi.waitFor(() => {
+        expect(palettePlace().deviceId).toBe("");
+        expect(fixture.host.draft.canSubmit).toBe(true);
+      });
+      expect(fixture.host.draft.message).toBe("Keep my typed prompt");
+      expect(fixture.remember().checked).toBe(expectRemember);
+      expect(fixture.writes).toEqual([]);
+
+      await fixture.host.draft.submit();
+      expect(fixture.create).toHaveBeenCalledOnce();
+      expect(fixture.create.mock.calls[0]?.[0]).toMatchObject({
+        agentId: "main",
+        message: "Keep my typed prompt",
+      });
+      expect(fixture.create.mock.calls[0]?.[0]).not.toHaveProperty("execNode");
+    },
+  );
+
+  it.each([false, true])(
+    "reconciles an agent-switched open Compose draft to Local when the agent's offline device is deleted (remember=%s)",
+    async (remember) => {
+      const environments = [
+        { id: "gateway", type: "local", status: "available", sessionHost: true },
+        { id: "node:deleted-mac", type: "node", status: "unavailable", sessionHost: true },
+      ];
+      const initial: Record<string, unknown> = {
+        "new-session.v1:other": {
+          workspace: "/other",
+          folder: "/other",
+          where: { kind: "device", id: "deleted-mac" },
+          worktree: true,
+          freshWorkspace: true,
+        },
+        ...(remember
+          ? {
+              [PALETTE_PREFERENCE_KEY]: {
+                agentId: "main",
+                selection: {
+                  workspace: "/workspace",
+                  folder: "/workspace",
+                  where: { kind: "local" },
+                  worktree: true,
+                  freshWorkspace: true,
+                },
+              },
+            }
+          : {}),
+      };
+      const fixture = await mountPreferences(initial, {
+        environments,
+        nodes: [{ nodeId: "active-mac", paired: true, connected: true }],
+        extraMethods: ["environments.list", "node.list"],
+        waitForWorktree: false,
+      });
+      const palettePlace = () =>
+        expectDefined(fixture.host.draft.settingsView()?.options.draft.place, "palette place");
+
+      await fixture.choose("other");
+      await vi.waitFor(() => {
+        expect(palettePlace().agentId).toBe("other");
+        expect(palettePlace().deviceId).toBe("deleted-mac");
+        expect(palettePlace().placementPreferenceReady).toBe(true);
+      });
+      if (remember) {
+        await vi.waitFor(() =>
+          expect(fixture.entries[PALETTE_PREFERENCE_KEY]).toMatchObject({
+            agentId: "other",
+            selection: { where: { kind: "device", id: "deleted-mac" } },
+          }),
+        );
+        await fixture.busy(false);
+      }
+
+      fixture.host.draft.setMessage("Keep my agent-switched prompt");
+      expect(fixture.host.draft.canSubmit).toBe(false);
+
+      const writesBefore = fixture.writes.length;
+      const prefsGetsBefore = fixture.prefsGetCalls();
+      environments.splice(1, 1);
+      fixture.entries["new-session.v1:other"] = {
+        workspace: "/other",
+        folder: "/other",
+        where: { kind: "local" },
+        worktree: true,
+        freshWorkspace: true,
+      };
+      if (remember) {
+        fixture.entries[PALETTE_PREFERENCE_KEY] = {
+          agentId: "other",
+          selection: {
+            workspace: "/other",
+            folder: "/other",
+            where: { kind: "local" },
+            worktree: true,
+            freshWorkspace: true,
+          },
+        };
+      }
+      fixture.emitEvent("users.prefs.changed", {
+        profileId: "alice",
+        keys: remember
+          ? [PALETTE_PREFERENCE_KEY, "new-session.v1:other"]
+          : ["new-session.v1:other"],
+      });
+
+      await vi.waitFor(() => {
+        expect(palettePlace().deviceId).toBe("");
+        expect(fixture.host.draft.canSubmit).toBe(true);
+      });
+      expect(palettePlace().agentId).toBe("other");
+      expect(fixture.host.draft.message).toBe("Keep my agent-switched prompt");
+      expect(fixture.remember().checked).toBe(remember);
+      expect(fixture.writes).toHaveLength(writesBefore);
+      expect(fixture.prefsGetCalls() - prefsGetsBefore).toBe(1);
+    },
+  );
+
+  it("preserves an explicit manual device selection in Compose during external users.prefs.changed", async () => {
+    const environments = [
+      { id: "gateway", type: "local", status: "available", sessionHost: true },
+      { id: "node:deleted-mac", type: "node", status: "unavailable", sessionHost: true },
+      {
+        id: "node:active-mac",
+        type: "node",
+        status: "available",
+        sessionHost: true,
+        workerSlots: { total: 2, available: 2 },
+      },
+    ];
+    const fixture = await mountPreferences(
+      {
+        [PALETTE_PREFERENCE_KEY]: {
+          agentId: "main",
+          selection: {
+            workspace: "/workspace",
+            folder: "/workspace",
+            where: { kind: "device", id: "deleted-mac" },
+            worktree: true,
+            freshWorkspace: true,
+          },
+        },
+      },
+      {
+        environments,
+        nodes: [{ nodeId: "active-mac", paired: true, connected: true }],
+        extraMethods: ["environments.list", "node.list"],
+        waitForWorktree: false,
+      },
+    );
+    const palettePlace = () =>
+      expectDefined(fixture.host.draft.settingsView()?.options.draft.place, "palette place");
+    await vi.waitFor(() => expect(palettePlace().deviceId).toBe("deleted-mac"));
+
+    palettePlace().selectDevice("active-mac");
+    fixture.host.draft.settingsView()?.options.onChange();
+    await vi.waitFor(() =>
+      expect(fixture.entries[PALETTE_PREFERENCE_KEY]).toMatchObject({
+        agentId: "main",
+        selection: { where: { kind: "device", id: "active-mac" } },
+      }),
+    );
+    await fixture.busy(false);
+
+    fixture.entries[PALETTE_PREFERENCE_KEY] = {
+      agentId: "main",
+      selection: {
+        workspace: "/workspace",
+        folder: "/workspace",
+        where: { kind: "local" },
+        worktree: true,
+        freshWorkspace: true,
+      },
+    };
+    fixture.emitEvent("users.prefs.changed", {
+      profileId: "alice",
+      keys: [PALETTE_PREFERENCE_KEY],
+    });
+    await fixture.host.updateComplete;
+    await vi.waitFor(() => expect(fixture.prefsGetCalls()).toBeGreaterThanOrEqual(2));
+    await fixture.host.updateComplete;
+
+    expect(palettePlace().deviceId).toBe("active-mac");
+  });
 });

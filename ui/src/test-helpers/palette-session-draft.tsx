@@ -109,10 +109,17 @@ export async function mount(options: Parameters<typeof createDraftFixture>[0] = 
   const fixture = createDraftFixture(options);
   const { context } = fixture;
   const changes = createChangeListeners();
+  const eventListeners = new Set<Parameters<ApplicationContext["gateway"]["subscribeEvents"]>[0]>();
   Object.assign(context.gateway, {
     connectionRevision: 1,
     subscribe: (listener: Parameters<ApplicationContext["gateway"]["subscribe"]>[0]) =>
       changes.subscribe(() => listener(context.gateway.snapshot)),
+    subscribeEvents: (
+      listener: Parameters<ApplicationContext["gateway"]["subscribeEvents"]>[0],
+    ) => {
+      eventListeners.add(listener);
+      return () => eventListeners.delete(listener);
+    },
   });
   Object.assign(context.agents.state, { connected: true, client: context.gateway.snapshot.client });
   Object.assign(context, {
@@ -128,5 +135,14 @@ export async function mount(options: Parameters<typeof createDraftFixture>[0] = 
   host.draft.open();
   await host.updateComplete;
   await host.updateComplete;
-  return { ...fixture, host, publish: changes.publish };
+  return {
+    ...fixture,
+    host,
+    publish: changes.publish,
+    emitEvent: (event: string, payload?: unknown) => {
+      for (const listener of eventListeners) {
+        listener({ type: "event", event, payload });
+      }
+    },
+  };
 }

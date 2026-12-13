@@ -22,6 +22,7 @@ import {
   createDraftPlaceRestoreState,
   draftPlacePreferenceReady,
   markDraftPlaceProjectChoice,
+  reconcileDraftPlacePreferredWhere,
   restoreDraftPlacePreferences,
   resolveDraftPlacePreferenceSelection,
 } from "./draft-place-restore.ts";
@@ -734,6 +735,41 @@ export class DraftPlaceState {
     return this.repositoryState.captureSubmittedName(params, { agentId, recovered });
   }
 
+  get whereSelectedByUser(): boolean {
+    return this.selection.whereSelectedByUser;
+  }
+
+  reconcileExternalPreferences() {
+    const snapshot = this.read();
+    if (
+      snapshot.submitting ||
+      snapshot.pendingPlacementSessionKey ||
+      !this.agentIdValue ||
+      catalog.isTarget(snapshot.data) ||
+      snapshot.data?.group
+    ) {
+      return;
+    }
+    const preference = this.gateway.readPreference(this.agentIdValue);
+    const previousDeviceId = this.selection.deviceId;
+    if (
+      !previousDeviceId &&
+      this.selection.preferredWhereRestore?.kind !== "device" &&
+      preference?.where?.kind !== "device"
+    ) {
+      return;
+    }
+    if (!reconcileDraftPlacePreferredWhere(this.selection, preference?.where)) {
+      return;
+    }
+    if (this.selection.deviceId !== previousDeviceId) {
+      this.deviceFolderValue = null;
+    }
+    this.repositoryState.synchronize();
+    this.restorePreferenceSelections();
+    this.callbacks.changed();
+  }
+
   restorePreferenceSelections() {
     if (this.hostedEnvironment) {
       return;
@@ -747,6 +783,9 @@ export class DraftPlaceState {
       repositoryState: this.repositoryState,
       isAdmin: () => this.isAdmin(),
       persistPreference: (patch) => this.persistPreference(patch),
+      onDeviceChanged: () => {
+        this.deviceFolderValue = null;
+      },
       changed: this.callbacks.changed,
       requiredPlacement: this.requiredPlacement,
       loadConfiguredDefaults: (configuredDefaults) => {

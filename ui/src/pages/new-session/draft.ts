@@ -178,6 +178,7 @@ export class NewSessionDraft {
             preserveSelectedAgent: true,
             preserveSelectedFolder: true,
           }),
+        onExternalPreferencesChanged: () => this.place.reconcileExternalPreferences(),
       },
     );
     this.browser = new DraftPlaceBrowser(
@@ -270,6 +271,10 @@ export class NewSessionDraft {
         );
         const stopEvents = gateway.subscribeEvents((event) => {
           if (this.read().context?.gateway !== gateway) {
+            return;
+          }
+          if (event.event === "users.prefs.changed") {
+            this.gateway.handlePreferencesChanged(event.payload);
             return;
           }
           const next = event.event === "presence" ? readPresenceEntries(event.payload) : null;

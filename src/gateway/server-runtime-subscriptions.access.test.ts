@@ -15,6 +15,8 @@ import {
   addSessionMember,
   readSessionMembersInWorker,
 } from "../config/sessions/session-sharing-store.js";
+import { approveDevicePairing } from "../infra/device-pairing-approval.js";
+import { removePairedDevice, requestDevicePairing } from "../infra/device-pairing.js";
 import { heartbeatNotifications } from "../infra/heartbeat-events.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import { requestRpcSourceCancellation } from "../sessions/session-controller.rpc-sources.js";
@@ -24,6 +26,9 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
+import { setCanonicalUserPreferences } from "../state/user-preferences.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { forgetActiveSessionForShutdown } from "./active-sessions-shutdown-tracker.js";
 import { readGatewayAccessRevision } from "./gateway-access-revision.js";
@@ -359,5 +364,65 @@ it("retires the identity listener with the Gateway lifecycle and installs one on
     first.lifecycleUnsub();
     replaceSessionEntrySync(scope, { sessionId: "restarted", updatedAt: 4 });
     expect(readGatewayAccessRevision()).toBe(stopped + 1);
+  });
+});
+
+it("broadcasts users.prefs.changed to affected profile clients when device removal resets preferences", async () => {
+  await withAccessFixture(async ({ params, start }) => {
+    const alice = ensureProfileForEmail("alice@example.test").id;
+    const bob = ensureProfileForEmail("bob@example.test").id;
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+
+    const broadcastToConnIds = vi.fn();
+    const clients = [
+      { connId: "conn-alice", authenticatedUserProfile: { profileId: alice } },
+      { connId: "conn-bob", authenticatedUserProfile: { profileId: bob } },
+    ];
+    params.resolveGatewayContext = () =>
+      ({
+        broadcastToConnIds,
+        getClientConnIds: (
+          predicate: (client: { authenticatedUserProfile?: { profileId: string } }) => boolean,
+        ) => new Set(clients.filter(predicate).map((client) => client.connId)),
+      }) as unknown as GatewayRequestContext;
+
+    const first = await requestDevicePairing({
+      deviceId: "deleted-mac",
+      publicKey: "pk-deleted-mac",
+      role: "node",
+    });
+    await approveDevicePairing(first.request.requestId, { callerScopes: ["operator.pairing"] });
+    const second = await requestDevicePairing({
+      deviceId: "after-stop-mac",
+      publicKey: "pk-after-stop-mac",
+      role: "node",
+    });
+    await approveDevicePairing(second.request.requestId, { callerScopes: ["operator.pairing"] });
+
+    await setCanonicalUserPreferences(alice, {
+      "new-session.v1:main": { where: { kind: "device", id: "deleted-mac" } },
+      "new-session.palette.v1": {
+        agentId: "main",
+        selection: { where: { kind: "device", id: "deleted-mac" } },
+      },
+      "new-session.v1:later": { where: { kind: "device", id: "after-stop-mac" } },
+    });
+
+    const subscription = start();
+    await removePairedDevice("deleted-mac");
+    expect(broadcastToConnIds).toHaveBeenCalledTimes(1);
+    expect(broadcastToConnIds).toHaveBeenCalledWith(
+      "users.prefs.changed",
+      {
+        profileId: alice,
+        keys: ["new-session.palette.v1", "new-session.v1:main"],
+      },
+      new Set(["conn-alice"]),
+    );
+
+    subscription.lifecycleUnsub();
+    broadcastToConnIds.mockClear();
+    await removePairedDevice("after-stop-mac");
+    expect(broadcastToConnIds).not.toHaveBeenCalled();
   });
 });

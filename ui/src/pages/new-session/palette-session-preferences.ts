@@ -1,4 +1,5 @@
 import type { ApplicationContext } from "../../app/context.ts";
+import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import type { NewSessionDraft } from "./draft.ts";
 import type { PaletteIdentityPreferences } from "./palette-identity-preferences.ts";
 import type { PaletteSessionPreference } from "./preferences.ts";
@@ -100,11 +101,35 @@ export class PaletteSessionPreferences {
     }
     this.observed = preference;
     if (
-      this.edited ||
       draft.submission.submitting ||
       draft.submission.pendingPlacement.sessionKey ||
       draft.submission.submissionOutcomeUnknown
     ) {
+      return;
+    }
+    if (this.edited) {
+      if (
+        this.remember &&
+        !this.saving &&
+        !this.failed &&
+        !draft.place.whereSelectedByUser &&
+        this.selection &&
+        preference &&
+        normalizeAgentId(this.selection.agentId) === normalizeAgentId(preference.agentId) &&
+        normalizeAgentId(draft.place.agentId) === normalizeAgentId(preference.agentId) &&
+        JSON.stringify(this.selection.selection.where) !==
+          JSON.stringify(preference.selection.where)
+      ) {
+        this.selection = {
+          ...this.selection,
+          selection: {
+            ...this.selection.selection,
+            where: preference.selection.where,
+          },
+        };
+        draft.place.reconcileExternalPreferences();
+        this.notify();
+      }
       return;
     }
     this.selection = preference;
@@ -115,7 +140,8 @@ export class PaletteSessionPreferences {
 
   changed() {
     this.edited = true;
-    this.selection = this.capture();
+    const active = this.remember || ((this.saving || this.failed) && this.pending !== null);
+    this.selection = active ? this.capture() : null;
     if (this.failed && this.pending) {
       this.pending = this.selection;
     }
