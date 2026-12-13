@@ -110,6 +110,10 @@ actor GatewayConnection: Observable {
                 key: activationBindingKey)
         }
 
+        func hasSameConfiguredIdentity(as other: Route) -> Bool {
+            self.generation == other.generation && self.authority == other.authority && self.url == other.url
+        }
+
         func matches(config: Config) -> Bool {
             self.url == config.url && self.token == config.token && self.password == config.password
         }
@@ -925,10 +929,7 @@ extension GatewayConnection {
     }
 
     nonisolated func serverLeaseMatchesCurrentState(_ lease: ServerLease, on route: Route) -> Bool {
-        lease.route.generation == route.generation &&
-            lease.route.authority == route.authority &&
-            lease.route.url == route.url &&
-            self.serverLeaseMatchesCurrentState(lease)
+        lease.route.hasSameConfiguredIdentity(as: route) && self.serverLeaseMatchesCurrentState(lease)
     }
 
     /// Durable intents survive socket reconnects, but not configured-client retirement.
