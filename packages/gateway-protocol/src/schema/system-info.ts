@@ -8,7 +8,6 @@ export const SystemInfoParamsSchema = closedObject({
   includeSessionHealth: Type.Optional(Type.Boolean()),
 });
 
-/** Where utility completions execute; absent when no owner can serve them. */
 const UtilityModelRuntimeSchema = Type.Optional(GatewayCompletionRouteSchema);
 
 const UtilityModelStatusSchema = Type.Union([
@@ -43,7 +42,6 @@ const SessionHealthSchema = closedObject({
   pendingQueue: closedObject({ depth: nonnegativeInteger, maxWaitMs: nonnegativeInteger }),
 });
 
-/** Gateway host identity and resource snapshot. */
 export const SystemInfoResultSchema = closedObject({
   machineName: Type.String(),
   hostname: Type.String(),
@@ -55,7 +53,6 @@ export const SystemInfoResultSchema = closedObject({
   port: Type.Optional(Type.Integer()),
   nodeVersion: Type.String(),
   pid: Type.Integer(),
-  /** Process-start identity for invalidating work that cannot survive a Gateway restart. */
   processInstanceId: Type.Optional(Type.String({ minLength: 1 })),
   uptimeMs: Type.Integer(),
   cpuCount: Type.Integer(),
@@ -78,11 +75,8 @@ export const SystemInfoResultSchema = closedObject({
       }),
     ),
   ),
-  /** Resolved utility model for the configured default agent. */
   defaultAgentUtilityModel: Type.Optional(UtilityModelStatusSchema),
 });
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type SystemInfoParams = Static<typeof SystemInfoParamsSchema>;
 export type SystemInfoResult = Static<typeof SystemInfoResultSchema>;

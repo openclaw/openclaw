@@ -28,11 +28,26 @@ enum CommandCenterTab {
     /// Session lists show what a person can open. Hidden subagent runs are never rows; like the Control UI's
     /// tree (`app-sidebar-session-tree.ts:142`, `summarizeChildren`), a running one folds into its nearest
     /// listed ancestor, which then reads as working through `hasActiveSubagentRun`.
-    nonisolated static func listedSessions(_ rows: [OpenClawChatSessionEntry]) -> [OpenClawChatSessionEntry] {
+    nonisolated static func listedSessions(
+        _ rows: [OpenClawChatSessionEntry],
+        onHidden: (String, Bool) -> Void = { _, _ in }) -> [OpenClawChatSessionEntry]
+    {
+        var runningKeys: [String] = []
+        var listed = rows.filter { row in
+            guard self.isSubagentSessionKey(row.key) else { return true }
+            let active = row.hasActiveRun == true || row.hasActiveSubagentRun == true
+            onHidden(row.key, active)
+            if active { runningKeys.append(row.key) }
+            return false
+        }
+        guard !runningKeys.isEmpty else { return listed }
+
         func normalized(_ key: String) -> String {
             key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         }
-        let byKey = Dictionary(rows.map { (normalized($0.key), $0) }, uniquingKeysWith: { first, _ in first })
+        let indexByKey = Dictionary(
+            rows.indices.lazy.map { (normalized(rows[$0].key), $0) },
+            uniquingKeysWith: { first, _ in first })
         var listedParent: [String: String] = [:]
         for row in rows {
             for child in row.childSessions ?? [] where listedParent[normalized(child)] == nil {
@@ -41,15 +56,13 @@ enum CommandCenterTab {
         }
         // `resolveUiSessionNavigationParentKey`: the child's own backref wins over the parent's list.
         func parent(of key: String) -> String? {
-            let row = byKey[key]
+            let row = indexByKey[key].map { rows[$0] }
             return (row?.parentSessionKey?.trimmedNonEmpty ?? row?.spawnedBy?.trimmedNonEmpty)
                 .map(normalized) ?? listedParent[key]
         }
         var workingAncestors = Set<String>()
-        for row in rows where self.isSubagentSessionKey(row.key) &&
-            (row.hasActiveRun == true || row.hasActiveSubagentRun == true)
-        {
-            var cursor = parent(of: normalized(row.key))
+        for key in runningKeys {
+            var cursor = parent(of: normalized(key))
             var seen = Set<String>()
             while let key = cursor, seen.insert(key).inserted {
                 if !self.isSubagentSessionKey(key) {
@@ -59,13 +72,10 @@ enum CommandCenterTab {
                 cursor = parent(of: key)
             }
         }
-        return rows.compactMap { row in
-            guard !self.isSubagentSessionKey(row.key) else { return nil }
-            guard workingAncestors.contains(normalized(row.key)), row.hasActiveSubagentRun != true else { return row }
-            var folded = row
-            folded.hasActiveSubagentRun = true
-            return folded
+        for index in listed.indices where workingAncestors.contains(normalized(listed[index].key)) {
+            listed[index].hasActiveSubagentRun = true
         }
+        return listed
     }
 
     /// All Sessions includes the resolved main row alongside other visible sessions.
@@ -175,8 +185,7 @@ struct CommandSessionsScreen: View {
     @State private var archiveLoadFailed = false
     /// Notice for a partially loaded archive; rendered alongside the retained rows, never instead of them.
     @State private var partialLoadText: String?
-    /// Bumped by the partial-load retry button; part of `refreshID` so `.task(id:)` refetches.
-    @State private var refreshNonce = 0
+    @State private var archiveRefreshNonce = 0
     @State private var statusScope: SessionStatusScope = .active
     @State private var scrollAnchor = RootSidebarScrollAnchor()
     /// Where each row stood when a finger landed on the list; moves wait until it lifts.
@@ -715,8 +724,9 @@ struct CommandSessionsScreen: View {
 
     /// Reloads whichever list is on screen: the archive here, the live roster through its owner.
     private func retry() {
-        self.refreshNonce += 1
-        if self.statusScope != .archived {
+        if self.statusScope == .archived {
+            self.archiveRefreshNonce += 1
+        } else {
             Task { await self.sidebarModel.refreshSessions(appModel: self.appModel) }
         }
     }
@@ -784,7 +794,7 @@ struct CommandSessionsScreen: View {
     }
 
     private var refreshID: String {
-        "\(self.appModel.chatViewModelIdentityID):\(self.statusScope.rawValue):\(self.refreshNonce)"
+        "\(self.appModel.chatViewModelIdentityID):\(self.statusScope.rawValue):\(self.archiveRefreshNonce)"
     }
 
     private func openSessionKey(_ key: String, preview: OpenClawChatSessionEntry? = nil) {

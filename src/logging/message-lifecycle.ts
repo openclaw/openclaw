@@ -37,7 +37,6 @@ export function createDiagnosticMessageLifecycle(
     )
       ? "processing"
       : inactive;
-  // Processed events still matter without a session ref; queue-depth/state events do not.
   const canTrackSessionState = (ref: MessageLifecycleRef): boolean =>
     params.enabled && params.trackSessionState && Boolean(ref.sessionId || ref.sessionKey);
 
