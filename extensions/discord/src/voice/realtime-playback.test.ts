@@ -571,7 +571,6 @@ defineDiscordVoiceTests(
 
     it("drains a complete 6.8-second provider burst in order after backpressure and response completion", async () => {
       const { bridgeParams, manager, player } = await createJoinedAgentProxyFixture();
-      // Real provider chunks are 400 ms; Discord's consumer has not drained any yet.
       const source = Array.from({ length: 17 }, (_, index) => Buffer.alloc(19_200, index));
       for (const chunk of source) {
         bridgeParams.audioSink.sendAudio(chunk);

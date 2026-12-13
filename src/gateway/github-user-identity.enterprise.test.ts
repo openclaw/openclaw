@@ -163,7 +163,6 @@ it.each(["ghe.example.test", "code.example.test"])(
       expect(respond).toHaveBeenCalledWith(true, {
         profile: expect.objectContaining({
           id: profile.id,
-          // Authentication principals are retained as aliases, not presented as email addresses.
           emails: [],
           githubIdentity: {
             host,
@@ -265,7 +264,6 @@ it.each([1, 2])(
       const finalTarget = ensureProfileForEmail("final-survivor@example.test");
       await mergeCanonicalUserProfiles(target.id, finalTarget.id);
       expect(getUserPreferences(finalTarget.id, [CREDIT_KEY])).toEqual(optedOut);
-      // Merging preserves consent, but never makes the transferred credit proof current.
       expect(await enterpriseAttribution(scope)).toBeUndefined();
       expect((await enterpriseSync("ada@enterprise.example")()).profileId).toBe(finalTarget.id);
       expect(await enterpriseAttribution(scope)).toBeUndefined();

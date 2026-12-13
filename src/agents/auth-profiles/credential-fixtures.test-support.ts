@@ -47,7 +47,6 @@ export function createAuthProfileUsageStore(
   };
 }
 
-/** Stored claims stand in for an ID token verified by the provider before persistence. */
 export function oidcIdentity(claims: Record<string, unknown> = {}) {
   const issuer = "https://issuer.example.test";
   const clientId = "client-test";

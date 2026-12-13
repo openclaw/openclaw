@@ -145,9 +145,6 @@ export const msTeamsApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
       pendingPayload,
     }) => {
       log.error(`msteams approvals: failed to deliver request ${request.id}: ${String(error)}`);
-      // The active native route suppressed the local text prompt, so a failed
-      // card send must still surface a visible approval path (#130040 tracks
-      // the shared-boundary fix); losing both prompts is a silent failure.
       const decisions = pendingPayload.allowedDecisions.join("|");
       void sendMessageMSTeams({
         cfg,

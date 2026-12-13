@@ -195,7 +195,6 @@ describe("requester MCP connect runtime", () => {
         },
       },
     };
-    // A web fetch earlier in the turn already tainted it.
     const taint = createAgentTurnTaintState(true);
     const turn = await materializeBundleMcpToolsForRun({
       ...(await manager.acquire({ sessionId: "shared-retry", workspaceDir: "/workspace", cfg })),

@@ -56,7 +56,6 @@ type PreparedCliBundleMcpConfig = {
   mcpConfigHash?: string;
   mcpResumeHash?: string;
   env?: Record<string, string>;
-  /** Render a new live Claude process file from the already-resolved server configuration. */
   renderRecoveryOverlay?: (token: string) => Promise<PreparedCliBundleMcpConfig>;
   prepareCaptureAttempt?: (
     captureKey: string,
@@ -68,7 +67,6 @@ type PreparedCliBundleMcpConfig = {
   ) => Promise<{ env: Record<string, string>; cleanup: () => Promise<void> } | undefined>;
 };
 
-/** A managed provider pin replaces native search without disabling OpenClaw's MCP tool. */
 export function resolveCliNativeWebSearchEnabled(
   params: { config?: OpenClawConfig; toolOverrides?: SessionToolOverrides },
   backend: Pick<CliBackendPlugin, "bundleMcp" | "bundleMcpMode">,
@@ -133,8 +131,6 @@ function canonicalizeSystemAgentTurnStateForResume(
   if (!isRecord(server.env) || server.env[OPENCLAW_TOOLS_MCP_TOOLS_ENV] !== "openclaw") {
     return server;
   }
-  // The host reissues approval authority through a fresh stdio server each turn.
-  // Its values may change while tool topology and the native transcript stay safe to resume.
   return {
     ...server,
     env: {
@@ -146,10 +142,6 @@ function canonicalizeSystemAgentTurnStateForResume(
 }
 
 function canonicalizeBundleMcpConfigForResume(config: BundleMcpConfig): BundleMcpConfig {
-  // The OpenClaw loopback MCP port changes across runs. Replace it before
-  // hashing so resume compatibility tracks config shape, not ephemeral ports.
-  // ToolSearch deferral only flips Claude's upfront-loading hint for the same
-  // tools, and the prompt hash carries discovery, so keep stored bindings' value.
   const canonical = mapMcpServers(config, (server, name) => {
     const canonicalServer = canonicalizeSystemAgentTurnStateForResume(server);
     if (name !== "openclaw") {
@@ -349,7 +341,6 @@ async function prepareCliWebSearchDisabled(params: {
   return { backend, env: params.env, mcpConfigHash: fingerprint, mcpResumeHash: fingerprint };
 }
 
-/** Prepare backend args/env/cleanup for bundle MCP injection into a CLI run. */
 export async function prepareCliBundleMcpConfig(params: {
   enabled: boolean;
   mode?: CliBundleMcpMode;
@@ -359,11 +350,6 @@ export async function prepareCliBundleMcpConfig(params: {
   toolOverrides?: SessionToolOverrides;
   agentDir?: string;
   additionalConfig?: BundleMcpConfig;
-  /**
-   * Serve exactly these servers, skipping user/plugin/additional merges.
-   * Ring-zero OpenClaw runs use this so the CLI harness sees only the
-   * openclaw MCP server instead of the normal openclaw tool surface.
-   */
   exclusiveConfig?: BundleMcpConfig;
   env?: Record<string, string>;
   warn?: (message: string) => void;
@@ -414,8 +400,6 @@ export async function prepareCliBundleMcpConfig(params: {
   let mergedConfig: BundleMcpConfig = { mcpServers: {} };
 
   for (const existingMcpConfigPath of existingMcpConfigPaths) {
-    // Merge any user-provided Claude MCP config first so bundle/plugin config can
-    // override intentionally managed server entries.
     const resolvedExistingPath = path.isAbsolute(existingMcpConfigPath)
       ? existingMcpConfigPath
       : path.resolve(params.workspaceDir, existingMcpConfigPath);
@@ -472,8 +456,6 @@ export async function prepareCliBundleMcpConfig(params: {
     (name) => !additionalServerNames.has(name),
   );
   if (params.nativeMcpPolicy && Object.keys(policyConfig.mcpServers).length > 0) {
-    // Native policy discovery runs in-process and owns OAuth refresh. Restrict it
-    // to projected survivors without passing external-runtime bearer placeholders.
     const nativePolicyConfig = selectBundleMcpServers(mergedConfig, policyConfig);
     const runtimeConfig: OpenClawConfig = {
       ...params.config,
@@ -518,8 +500,6 @@ export async function prepareCliBundleMcpConfig(params: {
       };
       effectiveDenials = Object.keys(combinedDenials).length > 0 ? combinedDenials : undefined;
 
-      // Policy discovery can refresh OAuth. Reproject the final survivors afterward
-      // so the external runtime receives the same current credential.
       const refreshedBearerConfig = await resolveBearerConfig(
         selectBundleMcpServers(mergedConfig, effectiveConfig),
       );
@@ -541,7 +521,6 @@ export async function prepareCliBundleMcpConfig(params: {
   });
 }
 
-/** Prepares a per-attempt capture token without changing resume compatibility hashes. */
 export async function prepareCliBundleMcpCaptureAttempt(params: {
   preparedBackend: PreparedCliBundleMcpConfig;
   captureKey?: string;

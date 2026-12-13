@@ -18,7 +18,6 @@ type RetentionOptions = {
   keepRunId?: string;
 };
 
-/** Shared policy for automatic Doctor retention and explicit update cleanup. */
 export function collectStandaloneDoctorCaptures(params: RetentionOptions) {
   const captures = new Map<string, { createdAt: number; eligible: boolean; reason: string }>();
   const warnings: string[] = [];
@@ -31,8 +30,6 @@ export function collectStandaloneDoctorCaptures(params: RetentionOptions) {
       return { captures, warnings };
     }
     const names = fs.readdirSync(root);
-    // Inspect the selected state's ledger even for captures beside a pre-migration root.
-    // Unknown/corrupt recovery rows throw, retaining every capture rather than guessing.
     const recoveryPaths = inspectUpdateRecoveries(options)
       .filter(({ record }) => isUpdateRecoveryPending(record))
       .flatMap(({ record }) =>
@@ -112,8 +109,6 @@ export function collectStandaloneDoctorCaptures(params: RetentionOptions) {
       );
     }
   }
-  // Keep only the newest sealed original, whatever its age: each copy is the size of
-  // the whole state store. Recovery references and the caller's capture stay protected.
   const [newest] = [...captures.values()].toSorted((a, b) => b.createdAt - a.createdAt);
   if (newest) {
     newest.eligible = false;

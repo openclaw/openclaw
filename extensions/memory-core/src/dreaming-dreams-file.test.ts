@@ -459,7 +459,6 @@ describe("dream narrative publication", () => {
           expect(forgotten.artifacts.sessionCorpusLines).toBe(1);
           expect(await readDiary()).not.toContain(claim);
         } else {
-          // Unrelated appends must not invalidate older context.
           await appendDiary(
             Array.from({ length: 4 }, (_, index) => `Another retained diary entry ${index}.`),
           );

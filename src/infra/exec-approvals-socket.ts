@@ -18,7 +18,6 @@ export async function readExecApprovalsSocket(
   return result.socket;
 }
 
-/** Local credential changes never mutate the shared approval policy or its hash. */
 export async function ensureExecApprovalsSocket(
   env: NodeJS.ProcessEnv = process.env,
   options?: SocketOperationOptions,
