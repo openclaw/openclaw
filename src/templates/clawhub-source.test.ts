@@ -605,6 +605,23 @@ describe("public ClawHub Template catalog", () => {
     expect((await detail).security?.auditUrl).toBe(matchingSecurity.securityAuditUrl);
   });
 
+  it("overlaps preview metadata but waits for the public publisher before download", async () => {
+    const metadata = Promise.withResolvers<Awaited<ReturnType<typeof mocks.detail>>>();
+    mocks.detail.mockReturnValueOnce(metadata.promise);
+    const pending = expectCode(
+      previewContent("instruction", "USER.md"),
+      "clawhub_identity_mismatch",
+    );
+    try {
+      expect(mocks.artifact).toHaveBeenCalledOnce();
+      expect(mocks.download).not.toHaveBeenCalled();
+    } finally {
+      metadata.resolve({ package: officialPackage(), owner: { handle: "other" } });
+      await pending;
+    }
+    expect(mocks.download).not.toHaveBeenCalled();
+  });
+
   it("starts exact-release reads together and reuses their artifact metadata", async () => {
     const gate = Promise.withResolvers<Awaited<ReturnType<typeof mocks.detail>>>();
     mocks.detail.mockReturnValueOnce(gate.promise);

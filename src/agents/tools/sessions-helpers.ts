@@ -7,6 +7,7 @@ import {
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { SessionActivityFields } from "../../gateway/session-utils-core.js";
 import type { GatewaySessionRow } from "../../gateway/session-utils.types.js";
 import {
   isPrivateSessionAudience,
@@ -84,8 +85,12 @@ export const SessionListRowSchema = Type.Object(
       "contextTokens",
       "totalTokens",
       "status",
+      "backgroundProcessCount",
+      "waitingForBackgroundProcess",
+      "yieldWaitReasons",
       "childSessions",
     ]).properties,
+    subagentRunState: Type.Optional(Type.Literal("paused")),
     agentId: Type.String(),
     kind: stringEnum(SESSION_LIST_KINDS),
     channel: Type.String(),
@@ -119,6 +124,18 @@ export type GatewaySessionListRow = Omit<
 };
 
 export type SessionListRow = Static<typeof SessionListRowSchema>;
+
+export function sessionToolActivity(row: SessionActivityFields): SessionActivityFields {
+  return {
+    ...(row.backgroundProcessCount !== undefined
+      ? { backgroundProcessCount: row.backgroundProcessCount }
+      : {}),
+    ...(row.waitingForBackgroundProcess !== undefined
+      ? { waitingForBackgroundProcess: row.waitingForBackgroundProcess }
+      : {}),
+    ...(row.yieldWaitReasons !== undefined ? { yieldWaitReasons: row.yieldWaitReasons } : {}),
+  };
+}
 
 export function resolveSessionToolContext(opts?: {
   agentId?: string;

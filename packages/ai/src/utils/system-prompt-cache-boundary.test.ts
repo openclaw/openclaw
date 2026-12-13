@@ -1,6 +1,6 @@
 // System prompt cache-boundary tests cover the internal marker that separates
 // stable prompt text from dynamic per-turn additions.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createSystemPromptCacheBoundaryStripper,
   ensureSystemPromptCacheBoundary,
@@ -69,6 +69,32 @@ describe("ensureSystemPromptCacheBoundary", () => {
       dynamicSuffix: "\n",
     });
   });
+});
+
+it("rerenders old large prompts after the stripped prompt byte budget fills", () => {
+  const prompt = (label: string) =>
+    `${label}${"x".repeat(850_000)}${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic guidance`;
+  const oldest = prompt("oldest");
+  const middle = prompt("middle");
+  const newest = prompt("newest");
+  const oldestWire = stripSystemPromptCacheBoundary(oldest);
+  stripSystemPromptCacheBoundary(middle);
+  const newestWire = stripSystemPromptCacheBoundary(newest);
+
+  const replaceAll = vi.spyOn(String.prototype, "replaceAll");
+  try {
+    const cached = stripSystemPromptCacheBoundary(newest);
+    const hotReplacements = replaceAll.mock.calls.length;
+    const reread = stripSystemPromptCacheBoundary(oldest);
+    const oldReplacements = replaceAll.mock.calls.length - hotReplacements;
+
+    expect(cached).toBe(newestWire);
+    expect(hotReplacements).toBe(0);
+    expect(reread).toBe(oldestWire);
+    expect(oldReplacements).toBeGreaterThan(0);
+  } finally {
+    replaceAll.mockRestore();
+  }
 });
 
 describe("relocatable region splitting", () => {

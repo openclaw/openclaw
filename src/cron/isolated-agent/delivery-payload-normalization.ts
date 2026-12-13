@@ -2,6 +2,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { NormalizeReplyOutcome } from "../../auto-reply/reply/normalize-reply.js";
+import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 
 type CronChannelTransform = {
@@ -26,10 +27,19 @@ export function normalizeDirectCronDeliveryPayloads(params: {
     normalizeOptionalString(params.outputText) ??
     normalizeOptionalString(params.summary) ??
     normalizeOptionalString(params.synthesizedText);
-  const candidates = params.deliveryPayloads.filter((payload) =>
-    hasReplyPayloadContent(payload, { trimText: true }),
-  );
-  if (candidates.length === 0 && fallbackText) {
+  const hasContent = (payload: ReplyPayload) => {
+    const parsed = payload.text ? parseReplyDirectives(payload.text) : undefined;
+    return hasReplyPayloadContent(
+      {
+        ...payload,
+        text: parsed ? parsed.text : payload.text,
+        mediaUrls: [...(payload.mediaUrls ?? []), ...(parsed?.mediaUrls ?? [])],
+      },
+      { trimText: true },
+    );
+  };
+  const candidates = params.deliveryPayloads.filter(hasContent);
+  if (candidates.length === 0 && fallbackText && hasContent({ text: fallbackText })) {
     candidates.push({ text: fallbackText });
   }
   const fallbackIndex = fallbackText
@@ -93,6 +103,42 @@ export function normalizeDirectCronDeliveryPayloads(params: {
   });
 
   return { kind: "deliver", payload: payloads };
+}
+
+/**
+ * Heads the first text payload with the job's name (id when unnamed) so an announced
+ * result says which automation produced it. A payload without text stays unlabeled:
+ * a label alone must never count as the delivered report.
+ */
+export function labelCronDeliveryPayloads(
+  payloads: ReplyPayload[],
+  job: { id: string; name?: string },
+): ReplyPayload[] {
+  const index = payloads.findIndex(
+    (payload) =>
+      Boolean(payload.text && parseReplyDirectives(payload.text).text.trim()) &&
+      hasReplyPayloadContent(payload, { trimText: true }),
+  );
+  if (index < 0) {
+    return payloads;
+  }
+  const payload = payloads[index]!;
+  const directives = /^(?:\s*\[\[[^\]]*\]\])*/.exec(payload.text ?? "")?.[0] ?? "";
+  const body = (payload.text ?? "").slice(directives.length).trimStart();
+  const text = `${directives}[${normalizeOptionalString(job.name) ?? job.id}]\n${body}`;
+  const labeled = copyReplyPayloadMetadata(payload, { ...payload, text });
+  return payloads.map((entry, at) => {
+    if (at === index) {
+      return labeled;
+    }
+    if (entry.fallbackText?.replacesPayloadIndex !== index) {
+      return entry;
+    }
+    return copyReplyPayloadMetadata(entry, {
+      ...entry,
+      fallbackText: { ...entry.fallbackText, text },
+    });
+  });
 }
 
 /**

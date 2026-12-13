@@ -74,7 +74,7 @@ export async function invokeNodeClaudeCliRun(params: {
       argv: params.argv,
       stdin: params.stdin,
       ...(params.cwd ? { cwd: params.cwd } : {}),
-      ...(params.env ? { env: params.env } : {}),
+      env: { ...params.env, CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" },
       ...(params.clearEnv ? { clearEnv: params.clearEnv } : {}),
       ...(params.systemPrompt !== undefined ? { systemPrompt: params.systemPrompt } : {}),
       ...(params.agentId ? { agentId: params.agentId } : {}),
@@ -95,7 +95,7 @@ export async function invokeNodeClaudeCliRun(params: {
       return true;
     },
   };
-  return params.skillRuntime
+  const result = params.skillRuntime
     ? await invokeNodeClaudeSkillRuntime({
         registry: context.nodeRegistry,
         invocation,
@@ -103,4 +103,19 @@ export async function invokeNodeClaudeCliRun(params: {
         onProgress: params.onProgress,
       })
     : await context.nodeRegistry.invoke(invocation);
+  if (
+    !result.ok &&
+    result.error?.message?.includes(
+      "environment key is not allowed: CLAUDE_CODE_DISABLE_FILE_MENTIONS",
+    )
+  ) {
+    return {
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message: "Upgrade and restart this node host for managed Claude input.",
+      },
+    };
+  }
+  return result;
 }

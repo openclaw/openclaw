@@ -8,6 +8,7 @@ import {
 } from "../agents/cli-image-turn-correlation.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../agents/transcript-sanitize.js";
+import { projectChatDisplayMessages } from "./chat-display-projection.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import { mergeCliHistoryWithLookupStats } from "./cli-session-history-lookup.test-support.js";
@@ -645,6 +646,58 @@ describe("cli session history", () => {
       }
     },
   );
+
+  it("keeps command activity on an anchored page when only the canonical run records delivery", () => {
+    const local = [
+      user("Check status", 1, { idempotencyKey: "run-1:user" }),
+      {
+        role: "assistant",
+        timestamp: 4,
+        content: "Delivered answer",
+        provider: "openclaw",
+        model: "delivery-mirror",
+        __openclaw: { id: "delivery", runId: "run-1" },
+      },
+    ];
+    const native = [
+      user("Check status", 1, cliMeta("prompt")),
+      {
+        role: "assistant",
+        timestamp: 2,
+        stopReason: "toolUse",
+        content: [
+          { type: "toolcall", id: "cmd", name: "exec", arguments: { command: "git status" } },
+        ],
+        __openclaw: { ...cliMeta("cmd"), turnExternalId: "prompt" },
+      },
+      {
+        role: "assistant",
+        timestamp: 3,
+        stopReason: "end_turn",
+        content: "NO_REPLY",
+        __openclaw: { ...cliMeta("end"), turnExternalId: "prompt" },
+      },
+    ];
+    for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
+      const merged = mergeImportedChatHistoryMessages(
+        { localMessages: local, importedMessages: native },
+        new Index(),
+      );
+      const command = merged.find(
+        (row) => asOptionalRecord(readRecord(row)["__openclaw"])?.externalId === "cmd",
+      );
+      expect(command).not.toHaveProperty("__openclaw.silentTurnActivity");
+      for (const page of [[command], merged]) {
+        expect(projectChatDisplayMessages(page)).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              __openclaw: expect.objectContaining({ externalId: "cmd", runId: "run-1" }),
+            }),
+          ]),
+        );
+      }
+    }
+  });
 
   it("gives native rows the run of the local turn whose prompt they answer", async () => {
     const toolTurn = (id: string) => [
