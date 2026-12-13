@@ -1,14 +1,3 @@
-/**
- * Guarded response-body owner benchmark: 10 MiB in 640 preallocated 16 KiB chunks per stream.
- * Run from each revision with Node and the repo loader:
- *   node --import ./scripts/tsx.mjs scripts/perf/guarded-body-stream-measure.ts cpu
- *   node --import ./scripts/tsx.mjs scripts/perf/guarded-body-stream-measure.ts allocation
- *   node --import ./scripts/tsx.mjs scripts/perf/guarded-body-stream-measure.ts promises
- * Optional second argument: owner module URL (for isolated compiled source comparisons).
- * Optional third argument: measured stream count (default 2,000; promise mode 10).
- * CPU runs are untraced; allocation sampling and promise counts are separate passes.
- * Compare at least five counterbalanced base/candidate runs, with identical Node versions.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
