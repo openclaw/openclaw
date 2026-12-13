@@ -21,6 +21,7 @@ import {
 } from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveMaxActiveTranscriptBytes } from "../context-engine/transcript-byte-limit.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
@@ -37,12 +38,15 @@ import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-sett
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
 import { resolveContextWindowInfo } from "./context-window-guard.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
-import { resolvePromptCacheLifetimeMs } from "./embedded-agent-runner/cache-ttl.js";
+import {
+  resolvePromptCacheLifetimeMs,
+  resolveReplayCacheLifetimeMs,
+} from "./embedded-agent-runner/cache-ttl.js";
 import { resolveCompactionTimeoutMs } from "./embedded-agent-runner/compaction-safety-timeout.js";
 import { resolveExtraParams } from "./embedded-agent-runner/extra-params.js";
 import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
 import { resolveFastModeState } from "./fast-mode.js";
-import { mayUseSwitchView } from "./harness/context-handoff.js";
+import { handoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
 import {
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
@@ -137,6 +141,8 @@ type Series = {
   interactive: boolean;
   /** An operator copied this chat; a prewarm cannot rebuild its switch view. */
   copiedChat: boolean;
+  /** Whether this route's next request replays these messages whole, not a switch view. */
+  replaysWhole: (messages: readonly AgentMessage[]) => boolean;
 };
 
 // Omit tool result bodies: the plan reads usage and timestamps only.
@@ -373,22 +379,36 @@ async function readPlan(
   // The plan reads a bounded suffix. Where a switch view it missed would make every ping
   // ineligible (a copied chat's, or an automation session's on its way to a summary), the
   // whole history is checked before the first ping.
-  const routeKey = `${route.provider}/${route.model}`;
+  const replayModel = resolved.model;
+  const replaysWhole = (messages: readonly AgentMessage[]) =>
+    replaysWholeHistory({
+      messages,
+      route: `${route.provider}/${route.model}`,
+      maxBytes: handoffMaxBytes(contextWindow, resolveMaxActiveTranscriptBytes(cfg)),
+      now: Date.now(),
+      cacheLifetimeMs: (history) =>
+        resolveReplayCacheLifetimeMs({
+          model: replayModel,
+          route,
+          history,
+          retention: parseCacheRetention(extraParams?.cacheRetention),
+          promptCacheTtl: extraParams?.promptCacheTtl,
+        }),
+    });
   const switchView =
-    mayUseSwitchView(manager.buildSessionContext().messages, routeKey) ||
+    !replaysWhole(manager.buildSessionContext().messages) ||
     ((copiedChat || (!interactive && summaryCandidate)) &&
-      mayUseSwitchView(
+      !replaysWhole(
         (await SessionManager.openModelContextAsync(scope, { signal })).buildSessionContext()
           .messages,
-        routeKey,
       ));
   if (copiedChat && switchView) {
     return "copied chat fork with a switch view";
   }
   // With `compaction.idle` on, large sessions of every kind keep-warm admits end with an idle
   // summary, unless compaction is off or a selected context engine may own it.
-  // A session another model answered may send this route a bounded switch view. Its pings warm
-  // that view, but an idle summary needs the whole history, so such a session only pings.
+  // A session whose next request on this route is a bounded switch view only pings: the pings
+  // warm that view, and an idle summary would read the whole history instead.
   let compaction: Series["compaction"];
   if (summaryCandidate && !switchView) {
     const settings = createPreparedEmbeddedAgentSettingsManager({
@@ -419,6 +439,7 @@ async function readPlan(
     ...(compaction ? { compaction } : {}),
     interactive,
     copiedChat,
+    replaysWhole,
   };
   const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: last.id }, signal);
   return { series, touchAt: Math.max(anchorAt, pingedAt), source };
@@ -462,16 +483,14 @@ async function summarizeIdleSession(params: {
   workspaceDir: string;
   compaction: NonNullable<Series["compaction"]>;
   expiresAt: number;
-  series: Pick<Series, "promptTokens" | "ttlMs">;
+  series: Pick<Series, "promptTokens" | "ttlMs" | "replaysWhole">;
   signal: AbortSignal;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
   const manager = await SessionManager.openModelContextAsync(source, { through: source, signal });
   // The plan reads a bounded suffix; another model's reply before it still makes this route's
   // requests a switch view, which a whole-history summary request would not reuse.
-  if (
-    mayUseSwitchView(manager.buildSessionContext().messages, `${model.provider}/${model.model}`)
-  ) {
+  if (!params.series.replaysWhole(manager.buildSessionContext().messages)) {
     return {
       ok: false,
       error: "the history uses a switch view",

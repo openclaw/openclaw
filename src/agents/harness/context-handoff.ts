@@ -5,6 +5,7 @@ import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { BOUNDED_CONTEXT_NOTICE } from "../../context-engine/transcript-byte-limit.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { log } from "../embedded-agent-runner/logger.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 
@@ -130,6 +131,28 @@ export function mayUseSwitchView(
   return firstReply !== route;
 }
 
+/**
+ * Whether the next request on `route` replays `messages` whole, the decision `selectSwitchView`
+ * makes: a history this route read from its start, one it returned to warm, or one that fits.
+ */
+export function replaysWholeHistory(params: {
+  messages: readonly AgentMessage[];
+  route: string;
+  maxBytes: number;
+  now: number;
+  cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined;
+}): boolean {
+  return (
+    !mayUseSwitchView(params.messages, params.route) ||
+    selectSwitchView({
+      ...params,
+      pendingStart: params.messages.length,
+      pointer: () => ({ sessionKey: "", historyTool: false }),
+      entryId: () => undefined,
+    }) === undefined
+  );
+}
+
 /** The model that wrote the newest assistant reply, as `provider/model`. */
 function previousHandoffModel(messages: readonly AgentMessage[]): string | undefined {
   for (let index = messages.length - 1; index >= 0; index--) {
@@ -145,12 +168,13 @@ function previousHandoffModel(messages: readonly AgentMessage[]): string | undef
 const RENDERED_MESSAGE_OVERHEAD_BYTES = 128;
 
 /**
- * Text size of one history message: its text, tool-call names and arguments and tool-result
- * text. Signatures, usage and routing metadata do not spend the cap.
+ * Text size of one history message as the model reads it: its text (a user turn's recorded
+ * model prompt, when it has one), tool-call names and arguments and tool-result text.
+ * Signatures, usage and routing metadata do not spend the cap.
  */
 export function handoffMessageBytes(message: AgentMessage): number {
   const summary = Reflect.get(message, "summary");
-  const content = Reflect.get(message, "content");
+  const content = Reflect.get(projectRecordedModelPrompt(message), "content");
   const parts = Array.isArray(content)
     ? content.map((part) => {
         const type = part && typeof part === "object" ? Reflect.get(part, "type") : undefined;

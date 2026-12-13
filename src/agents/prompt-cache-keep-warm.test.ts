@@ -237,6 +237,8 @@ describe("keep-warm eligibility", () => {
     earlierProvider?: string;
     /** The first earlier answer comes from another provider and is this large. */
     firstAnswer?: { provider: string; bytes: number };
+    /** Provider of the middle earlier answer only: a brief switch away and a warm return. */
+    middleProvider?: string;
     /** An operator copied this chat from another session. */
     copiedFork?: true;
   }) {
@@ -297,7 +299,9 @@ describe("keep-warm eligibility", () => {
         provider:
           turn === 0 && params.firstAnswer
             ? params.firstAnswer.provider
-            : (params.earlierProvider ?? "openai"),
+            : turn === 1 && params.middleProvider
+              ? params.middleProvider
+              : (params.earlierProvider ?? "openai"),
         model: "gpt-5.6",
         usage: {
           input: 10,
@@ -539,14 +543,22 @@ describe("keep-warm eligibility", () => {
       heldOther: true,
       slot: "ping",
     },
-    // Another model answered earlier, so this route may get a bounded switch view: pings warm
-    // that view, and no summary is built from the whole history.
+    // Another model answered earlier, but the history fits the switch cap: this route replays it
+    // whole, so the idle summary reuses its prefix.
     {
-      name: "a large session another model answered earlier",
+      name: "a large session another model answered earlier, whose history fits whole",
       promptTokens: 160_000,
       pings: 2,
       earlier: "anthropic",
-      slot: "ping",
+      slot: "summary",
+    },
+    // A warm return replays the whole history, so the idle summary stays eligible.
+    {
+      name: "a large session that returned warm from another model",
+      promptTokens: 160_000,
+      pings: 2,
+      middleProvider: "anthropic",
+      slot: "summary",
     },
     // The same, when that answer lies before the bounded suffix the plan reads: the summary
     // refuses on the full source and the slot pings instead.
@@ -603,14 +615,14 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "none",
     },
-    // A prewarm cannot rebuild a copied chat's working-context projection.
+    // A copied chat whose history fits replays it whole, with no switch view to rebuild.
     {
-      name: "a copied chat another model answered earlier",
+      name: "a copied chat another model answered earlier, whose history fits whole",
       promptTokens: 100_000,
       pings: 2,
       earlier: "anthropic",
       copiedFork: true,
-      slot: "none",
+      slot: "ping",
     },
     // Turning idle summaries off retires another model's summary too.
     {
@@ -718,6 +730,7 @@ describe("keep-warm eligibility", () => {
           ...("nativeMemory" in row && !("group" in row) ? { direct: true as const } : {}),
           ...("earlier" in row ? { earlierProvider: row.earlier } : {}),
           ...("firstAnswer" in row ? { firstAnswer: row.firstAnswer } : {}),
+          ...("middleProvider" in row ? { middleProvider: row.middleProvider } : {}),
           ...("copiedFork" in row ? { copiedFork: true as const } : {}),
         });
         if ("nativeMemory" in row) {

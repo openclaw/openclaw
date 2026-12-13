@@ -4,7 +4,9 @@ import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
   handoffMaxBytes,
+  handoffMessageBytes,
   mayUseSwitchView,
+  replaysWholeHistory,
   selectHandoff,
   selectSwitchView,
   stubHandoffToolResult,
@@ -459,6 +461,41 @@ it("measures nothing while this route has answered the whole history", () => {
   // A history another route answered is still measured and bounded.
   const switched = Array.from({ length: 40 }, (_, index) => exchange(A, index)).flat();
   expect(viewOf(switched, B)).toBeDefined();
+});
+
+it("measures a user turn's recorded model prompt, not its shorter visible text", () => {
+  const recalled = (index: number): AgentMessage =>
+    Object.assign(userTurn(`question ${index}`), {
+      __openclaw: {
+        modelPromptProjection: { version: 1, text: `question ${index} ${"r".repeat(4_000)}` },
+      },
+    });
+  const history = Array.from({ length: 8 }, (_, index) => [
+    recalled(index),
+    reply(A, `answer ${index}`),
+  ]).flat();
+  expect(handoffMessageBytes(history[0]!)).toBeGreaterThan(4_000);
+  // The visible text fits 20 KB; the model-facing text does not.
+  const view = viewOf(history, B);
+  expect(view?.switched).toBe(true);
+});
+
+it("shares the whole-or-bounded decision with maintenance", () => {
+  const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  const backOnA = [...history, ...exchange(B, 40), ...exchange(A, 41)];
+  const decide = (messages: AgentMessage[], route: string) =>
+    replaysWholeHistory({
+      messages,
+      route,
+      maxBytes: 20_000,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+    });
+  // A returned warm and replays everything, though B answered in between.
+  expect(mayUseSwitchView(backOnA, A)).toBe(true);
+  expect(decide(backOnA, A)).toBe(true);
+  expect(decide(backOnA, B)).toBe(false);
+  expect(decide(history, A)).toBe(true);
 });
 
 it("does not count a host-authored greeting as another model's reply", () => {
