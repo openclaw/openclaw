@@ -18,6 +18,7 @@ import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 // Shared external-plugin fixture for the reload continuation product entries.
 export const PLUGIN = "send-continuation-proof";
 export const TOOL = "send_continuation_probe";
+export const RELOAD_PRODUCT_FIXTURE_URL = new URL(import.meta.url);
 export const RELOAD_SEND_CONTINUATION_SCENARIOS = ["resume", "followup", "failed-reload"] as const;
 
 export type InputItem = {
