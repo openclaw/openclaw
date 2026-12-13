@@ -55,7 +55,6 @@ it.each([
         yield outputItem("done", item, 0);
         yield completed("resp_idless", [item]);
       }
-      // The parity fixture normalizes generated ids; compare the actual identities here.
       await processResponsesStream(
         source(),
         output,
