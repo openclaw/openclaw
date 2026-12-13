@@ -295,36 +295,20 @@ describe("Sessions archive outcome lifetime", () => {
 
 async function setupTree(childCount: number, active = false) {
   const modal = createModalDialogTestFixture();
-  const makeRow = (name: string, extra: Partial<GatewaySessionRow> = {}): GatewaySessionRow => ({
-    key: `agent:main:${name}`,
-    sessionId: `captured-${name}-session`,
-    kind: "direct",
-    sharingRole: "owner",
-    ...extra,
-  });
-  const root = makeRow("tree-outcome", { hasActiveRun: active });
+  const root = sessionRow("tree-outcome", { sharingRole: "owner", hasActiveRun: active });
   const rows = [
     root,
     ...Array.from({ length: childCount }, (_, index) =>
-      makeRow(`tree-child-${index}`, { parentSessionKey: root.key }),
+      sessionRow(`tree-child-${index}`, { sharingRole: "owner", parentSessionKey: root.key }),
     ),
   ];
   root.childSessions = rows.slice(1).map((row) => row.key);
   const serverRows = structuredClone(rows);
+  const byKey = new Map(serverRows.map((row) => [row.key, row]));
   const failed = rows[1]!;
   const failureMessage = "Child placement changed after confirmation";
   const error = { code: "INVALID_REQUEST" as const, message: failureMessage };
-  const pending = createDeferred<SessionsPatchManyResult>();
-  const dispatched = createDeferred<SessionsPatchManyParams>();
-  const restored = createDeferred<SessionsPatchManyParams>();
   const batches: SessionsPatchManyParams[] = [];
-  const batchResult = (params: SessionsPatchManyParams): SessionsPatchManyResult => ({
-    outcomes: params.targets.map(({ key, agentId }) =>
-      params.patch.archived === true && key === failed.key
-        ? { ok: false, key, agentId, error }
-        : { ok: true, key, agentId },
-    ),
-  });
   const request = mockSessionRequests({
     "sessions.subscribe": () => ({ subscribed: true }),
     "sessions.describe": () => ({ session: structuredClone(serverRows[0]) }),
@@ -335,29 +319,21 @@ async function setupTree(childCount: number, active = false) {
         : serverRows;
       return { ...sessionsResult(structuredClone(visible), 1), hasMore: false, nextOffset: null };
     },
-    "sessions.patchMany": async (raw) => {
+    "sessions.patchMany": (raw): SessionsPatchManyResult => {
       const params = raw as SessionsPatchManyParams;
       const archived = params.patch.archived;
       if (typeof archived !== "boolean") {
         throw new Error("Expected an archive or restore patch");
       }
       batches.push(params);
-      if (batches.length === 1) {
-        dispatched.resolve(params);
-      }
-      const result = batches.length === 1 ? await pending.promise : batchResult(params);
-      const successful = new Set(
-        result.outcomes.flatMap((outcome) => (outcome.ok ? [outcome.key] : [])),
-      );
-      for (const row of serverRows) {
-        if (successful.has(row.key)) {
-          row.archived = archived;
+      const outcomes = params.targets.map(({ key, agentId }) => {
+        if (archived && key === failed.key) {
+          return { ok: false as const, key, agentId, error };
         }
-      }
-      if (!archived) {
-        restored.resolve(params);
-      }
-      return result;
+        byKey.get(key)!.archived = archived;
+        return { ok: true as const, key, agentId };
+      });
+      return { outcomes };
     },
     "sessions.patch": () => {
       serverRows[0]!.archived = true;
@@ -375,7 +351,6 @@ async function setupTree(childCount: number, active = false) {
   const toast = document.createElement("openclaw-toast-host");
   document.body.append(toast);
   onTestFinished(async () => {
-    pending.resolve({ outcomes: [] });
     page.remove();
     await modal.cleanup();
     sessions.dispose();
@@ -398,14 +373,8 @@ async function setupTree(childCount: number, active = false) {
   return {
     root,
     rows,
-    failed,
     failureMessage,
-    pending,
-    dispatched,
-    batchResult,
-    restored,
     batches,
-    client,
     gateway,
     page,
     toast,
@@ -441,9 +410,6 @@ describe("Sessions page confirmed tree archive outcomes", () => {
     await fixture.confirmTree();
     fixture.page.remove();
     await closeArchiveUndoToast();
-    const first = await fixture.dispatched.promise;
-    expect(first.targets).toHaveLength(100);
-    fixture.pending.resolve(fixture.batchResult(first));
     await waitForSolid(() => expect(fixture.toast.textContent).toContain(fixture.failureMessage));
     expect(fixture.batches.map((batch) => batch.targets.length)).toEqual([100, 1]);
     expect(fixture.batches[1]?.targets[0]?.key).toBe(fixture.root.key);

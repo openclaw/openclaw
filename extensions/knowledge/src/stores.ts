@@ -3,6 +3,7 @@ import type { Worker } from "node:worker_threads";
 import { listAgentIds, tryResolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import {
   maintenancePrincipal,
   pinPrincipal,
@@ -14,6 +15,7 @@ import { RegistryClient } from "./registry-client.js";
 import { KnowledgeRestartError } from "./restart-error.js";
 import { createStorageWorker } from "./storage-client.js";
 import type { StorageOperations } from "./storage-host.js";
+import { scopeKey } from "./storage-types.js";
 import { bindingState, type RegistrySnapshot } from "./store-registry.js";
 import { StoreRuntime } from "./store-runtime.js";
 import {
@@ -71,6 +73,7 @@ export class Stores {
   private readonly fenced = new Set<string>();
   private memo?: Membership;
   private grantsMemo?: { revision: string; section: ConversationGrants };
+  private loading?: Promise<RegistrySnapshot>;
   private syncing?: Promise<void>;
   // Revisions config.current() may report until the host publishes our write.
   private readonly lagging = new Set<string>();
@@ -171,13 +174,20 @@ export class Stores {
   /** Load the registry and apply any configuration it has not reconciled.
    * Callers await this before resolving; affected agents wait, then resolve
    * against the new assignment. */
-  async ensure(): Promise<RegistrySnapshot> {
-    this.assertLive(this.epoch);
+  async ensure(signal?: AbortSignal): Promise<RegistrySnapshot> {
+    const epoch = this.epoch;
+    this.assertLive(epoch);
+    signal?.throwIfAborted();
     const firstUse = this.onFirstUse;
     this.onFirstUse = undefined;
     firstUse?.();
     if (!this.registry.current) {
-      await this.registry.load();
+      this.loading ??= this.registry.load().finally(() => {
+        this.loading = undefined;
+      });
+      await racePromiseWithAbortSignal(this.loading, signal, (aborted) => aborted.reason);
+      signal?.throwIfAborted();
+      this.assertLive(epoch);
     }
     if (this.activeChange) {
       return this.registry.current!;
@@ -192,7 +202,8 @@ export class Stores {
     this.syncing ??= this.reconcile(raw, revision).finally(() => {
       this.syncing = undefined;
     });
-    await this.syncing;
+    await racePromiseWithAbortSignal(this.syncing, signal, (aborted) => aborted.reason);
+    this.assertLive(epoch);
     return this.registry.current!;
   }
 
@@ -463,11 +474,24 @@ export class Stores {
   ) {
     caller.assertCurrent();
     const owner = this.openMaintenance(vaultId, caller.scope);
-    try {
-      return await owner.runtime.client.call(op, owner.access, ...input);
-    } finally {
-      caller.assertCurrent();
-    }
+    return owner.runtime.read(
+      JSON.stringify([scopeKey(caller.scope), op, input]),
+      caller.assertCurrent,
+      (checkWaiters, seal) =>
+        owner.runtime.client.call(
+          op,
+          {
+            ...owner.access,
+            onWorkerCheck: seal,
+            assertCurrent() {
+              checkWaiters();
+              owner.access.assertCurrent();
+            },
+          },
+          ...input,
+        ),
+      caller.signal,
+    );
   }
   // Concurrent first uses of one binding share one provisioning attempt.
   private provision(binding: string): Promise<RegistrySnapshot> {

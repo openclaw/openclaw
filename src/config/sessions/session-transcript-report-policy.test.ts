@@ -23,7 +23,6 @@ it("folds each historical store snapshot before reading the next payload", () =>
   let read = 0;
   let folded = 0;
   const entries = navigation.readCustomBranch("store-2", CODE_MODE_STORE_CUSTOM_TYPE, (seq) => {
-    // Eagerly retaining all decoded snapshots can exhaust a long session's worker.
     expect(folded).toBe(read);
     read++;
     return {

@@ -506,7 +506,6 @@ it.each([
         expectCommitted(f.mutate(command)),
         before,
       );
-      // The final grant needs custody evidence; the committed receipt carries the large result.
       expect(grants).toMatchObject([{ kind: "session-turn" }]);
       expect(serialize(grants[0]).byteLength).toBeLessThan(1024);
       expect(committed.receipt.postimage).toEqual(f.read(target));

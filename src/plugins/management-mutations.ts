@@ -205,7 +205,7 @@ export async function installManagedPlugin(
         beforePersistentApply,
         request,
         enable: params.request.enable,
-        replaceUninstallMarker: !params.templateManaged && params.request.mode !== "update",
+        replaceUninstallMarker: !params.templateManaged,
         snapshot,
         env,
         logger: {

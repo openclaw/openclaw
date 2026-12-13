@@ -1,6 +1,5 @@
 import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-coercion";
 
-/** Collect presented speech across pages or chunks without changing append cursors. */
 export function createTranscriptSpeechOrder<T>() {
   const ordered: T[] = [];
   const timed: { start: number; turn: T }[] = [];
@@ -13,13 +12,11 @@ export function createTranscriptSpeechOrder<T>() {
   }
   return {
     add(turn: T, startedAt: string | null | undefined) {
-      // A local wall time can denote different instants on the Gateway and in a browser.
       const start =
         startedAt && /(?:z|gmt|utc|[+-]\d{2}:?\d{2})$/iu.test(startedAt.trim())
           ? parseDateStringTimestampMs(startedAt.trim())
           : undefined;
       if (start === undefined) {
-        // Without a speech time the recorded position is the only ordering evidence.
         flushTimed();
         ordered.push(turn);
       } else {
