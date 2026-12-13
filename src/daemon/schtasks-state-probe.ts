@@ -1,4 +1,3 @@
-/** Locale-independent Task Scheduler registration and runtime facts. */
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import fs from "node:fs/promises";
 import { resolvePositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
@@ -69,14 +68,11 @@ function queryTaskScheduler(
       diagnostic: { kind: "timeout", timeoutMs: 0 },
     };
   }
-  // spawnSync requires an integer; rounding up or using zero would extend the allowance.
   const probeTimeoutMs = Math.min(
     resolvePositiveTimerTimeoutMs(timeoutMs, WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS),
     WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
   );
   const encodedTaskName = Buffer.from(taskName ?? "", "utf8").toString("base64");
-  // Observe the actual principal and token; token filtering alone says nothing
-  // about permission to manage the caller's per-user task.
   const readTask = checkUpdateAccess
     ? [
         "$identity=[Security.Principal.WindowsIdentity]::GetCurrent()",
@@ -113,7 +109,6 @@ function queryTaskScheduler(
         env: resolveServiceManagerEnv(),
         encoding: "utf8",
         timeout: probeTimeoutMs,
-        // CREATE_NO_WINDOW makes Windows PowerShell 5.1 fail without output on some hosts.
         windowsHide: false,
       },
     );
@@ -151,7 +146,6 @@ function queryTaskScheduler(
     };
   }
   const hresult = Number(probe.stdout.trim());
-  // Only a missing task/folder during lookup proves absence, not a failed COM connection.
   return probe.status === 1 && (hresult === -2147024894 || hresult === -2147024893)
     ? { status: "missing" }
     : {
@@ -170,7 +164,6 @@ function queryTaskScheduler(
       };
 }
 
-/** Read-only admission; lifecycle owners still revalidate before each mutation. */
 export function probeScheduledTaskUpdateAccess(
   taskName: string,
   timeoutMs?: number,
@@ -197,8 +190,6 @@ export function probeScheduledTaskUpdateAccess(
       diagnostic: { kind: "invalid-response" },
     };
   }
-  // Group principals and unresolved accounts do not establish a different user.
-  // Their actual control permissions remain with Task Scheduler.
   return !callerElevated &&
     (taskRunLevel === 1 || (taskUserSid !== null && taskUserSid !== callerSid))
     ? { status: "elevation-required" }
@@ -277,7 +268,6 @@ export async function isScheduledTaskDefinitionAbsent({
   if (expired()) {
     return false;
   }
-  // A missing script can still belong to a registered task or Startup login item.
   const probe = probeScheduledTaskState(taskName, remainingTimeout());
   if (probe.status === "unknown") {
     throw new ScheduledTaskInspectionError(probe);
@@ -334,7 +324,6 @@ export function probeScheduledTaskExists(taskName: string, timeoutMs?: number): 
   return probe.status === "found" ? true : probe.status === "missing" ? false : null;
 }
 
-/** Freeze the task run before stop so failed inspection cannot imply replacement. */
 export function prepareScheduledTaskSettlement(taskName: string) {
   const initial = probeScheduledTaskState(taskName);
   const runTime = initial.status === "found" ? initial.lastRunTime : undefined;
@@ -362,7 +351,6 @@ export function prepareScheduledTaskSettlement(taskName: string) {
         if ((state === 1 || state === 3) && lastRunResult !== undefined) {
           return { status: "settled", taskName, lastRunResult, ended };
         }
-        // Reserve 60s for query, 15s for /End, and 60s to confirm the observed task run.
         if (
           (state === 2 || state === 4) &&
           remainingMonotonicMs(deadline) <= (ended ? 0 : 135_000)

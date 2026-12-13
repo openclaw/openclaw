@@ -75,7 +75,6 @@ export function createDirListTool(): AnyAgentTool {
             nextPageToken: continuation,
           });
           const listing = `${header},"displayedCount":${visible.length},"entries":[${visible.join(",")}],${tail.slice(1)}`;
-          // Keep normal continuation guidance the same size on the last page.
           const note =
             limited && visible.length === 0
               ? "No entries displayed: the next complete entry or directory metadata exceeds the text budget. Pagination cannot advance; use available node-local directory capabilities."

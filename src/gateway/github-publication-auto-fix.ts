@@ -22,12 +22,10 @@ import { readSharedGitHubPublication } from "./github-publication-shared-read.js
 import { resolveLeastPrivilegeOperatorScopesForMethod } from "./method-scopes.js";
 import { withInProcessGatewayDispatch } from "./server-plugin-in-process-dispatch.js";
 
-/** What auto-fix already reported: the failing-check set it last named and the newest comment time. */
 type AutoFixState = { checks?: string[]; since?: string };
 type Comment = { author: string; body: string; updatedAt: string; path?: string; url?: string };
 
 const MAX_COMMENTS = 10;
-// 130 bodies of 300 four-byte characters, plus metadata, stay under the 256 KiB command output budget.
 const MAX_BODY = 300;
 const MAX_CHECK_PAGES = 10;
 const MAX_FAILED_KEYS = 200;
@@ -46,7 +44,6 @@ const FEEDBACK_QUERY =
   `comments(last: 15) { nodes { ${commentFields} } } ` +
   `reviews(last: 15) { nodes { state ${commentFields} } } ` +
   `reviewThreads(last: 50) { nodes { isResolved comments(last: 2) { nodes { ${commentFields} path } } } } } } }`;
-// Bodies are cut before output so the publication command's output budget holds.
 const BODY_JQ = `walk(if type == "object" and (.body | type) == "string" then .body |= .[0:${MAX_BODY + 1}] else . end)`;
 const CHECKS_QUERY =
   "query($owner: String!, $repo: String!, $number: Int!, $cursor: String) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { " +
@@ -67,10 +64,6 @@ const nodes = (value: unknown) =>
   isRecord(value) && Array.isArray(value.nodes) ? value.nodes.filter(isRecord) : [];
 const sha256 = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-/**
- * Read the selected PR once and turn new CI failures or review comments into one plain
- * message for the session agent. The agent decides what, if anything, to change.
- */
 export async function readSessionPrAutoFixObservation(params: {
   job: CronJob;
   assertCurrent: () => void;
@@ -103,7 +96,6 @@ export async function readSessionPrAutoFixObservation(params: {
   };
   const binding = loaded.entry.worktree?.githubPullRequest;
   const latest = await readSharedGitHubPublication(session, {}, selected.readCurrent);
-  // A publication in flight moves the head; report against the head it lands.
   if (latest?.status === "requested" || latest?.status === "publishing") {
     return { state: previous };
   }
@@ -228,7 +220,6 @@ export async function readSessionPrAutoFixObservation(params: {
             throw unavailable();
           }
           const commit = nodes(checksPr.commits)[0]?.commit;
-          // A push between reads must not attribute the new commit's checks to this head.
           if (!isRecord(commit) || commit.oid !== head) {
             throw unavailable();
           }
@@ -247,14 +238,11 @@ export async function readSessionPrAutoFixObservation(params: {
             ? check.status === "COMPLETED" && FAILED_CONCLUSIONS.has(String(check.conclusion))
             : check.state === "ERROR" || check.state === "FAILURE",
         );
-        // Each failed run is reported once. A re-run gets a new check id, so a repeated
-        // failure on the same head is reported again; a sibling recovering is not news.
         const checks = failed
           .map((check) => sha256([head, String(check.id)]).slice(0, 16))
           .slice(0, MAX_FAILED_KEYS);
         const prAuthor = raw.user.login;
         const prAuthorIsBot = raw.user.type === "Bot";
-        // An App check on this repository and head is evidence of an installed integration.
         const apps = new Set(
           contexts.flatMap((check) =>
             isRecord(check.checkSuite) &&
@@ -269,7 +257,6 @@ export async function readSessionPrAutoFixObservation(params: {
         );
         const comments = [
           ...nodes(pr.comments),
-          // Approvals and dismissed reviews ask for nothing.
           ...nodes(pr.reviews).filter(
             (review) => review.state !== "APPROVED" && review.state !== "DISMISSED",
           ),
@@ -282,8 +269,6 @@ export async function readSessionPrAutoFixObservation(params: {
           const body = typeof item.body === "string" ? item.body.trim() : "";
           const updatedAt = typeof item.updatedAt === "string" ? item.updatedAt : "";
           const bot = author?.__typename === "Bot";
-          // Repository members, Apps with a check on this head and the PR's own human author
-          // count; drive-by commenters and the publishing bot itself do not.
           const trusted =
             !(bot && prAuthorIsBot && login === prAuthor) &&
             (TRUSTED_ASSOCIATIONS.has(String(item.authorAssociation)) ||
@@ -306,8 +291,6 @@ export async function readSessionPrAutoFixObservation(params: {
           ];
         });
         comments.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
-        // Send the oldest batch and advance the cursor only past what was sent. Comments that
-        // share the last sent timestamp go together, because the cursor compares by time.
         let count = Math.min(comments.length, MAX_COMMENTS);
         while (
           count < comments.length &&
@@ -355,7 +338,6 @@ export async function readSessionPrAutoFixObservation(params: {
   );
 }
 
-/** A merged or closed PR ends its own auto-fix job through the public cron handler. */
 async function removeOwnJob(
   job: CronJob,
   target: { agentId: string; sessionKey: string },
@@ -374,7 +356,6 @@ async function removeOwnJob(
         callGatewayTool("cron.remove", {}, { id: job.id }, { requireAgentRuntimeIdentity: true }),
     );
   } catch (error) {
-    // Self-removal can cancel its own caller after the removal committed; the job decides.
     cause = error;
   }
   if (cron.getJob(job.id)) {

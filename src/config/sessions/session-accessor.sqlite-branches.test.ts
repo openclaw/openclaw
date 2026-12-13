@@ -237,7 +237,6 @@ describe("SQLite session branches", () => {
     const database = openOpenClawAgentDatabase({ agentId, env });
     expect((await listSessionBranches({ agentId, env, sessionKey })).status).toBe("ok");
 
-    // Canonical close drains readers and checkpoints WAL before copying the complete database.
     await closeOpenClawAgentDatabaseByPathAsync(database.path, agentId);
     const replacement = `${database.path}.replacement`;
     fs.copyFileSync(database.path, replacement);
@@ -461,8 +460,6 @@ describe("SQLite session branches", () => {
     const sessionId = "large-branches-source";
     const scope = { agentId, env, sessionId, sessionKey };
     await upsertSessionEntryCore(scope, { sessionId, updatedAt: Date.now() });
-    // Match replacement's resident writer so warmup and measurement use the maintenance reader.
-    // Replacement below still forces a fresh graph scan.
     openOpenClawAgentDatabase({ agentId, env });
     await expectBranchList(scope, []);
     const events: Parameters<typeof replaceTranscriptEvents>[1] = [

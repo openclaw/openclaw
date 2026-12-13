@@ -33,8 +33,6 @@ export function createAccountListHelpers<
   },
 ) {
   function hasImplicitDefaultAccount(cfg: OpenClawConfig): boolean {
-    // Legacy single-account configs and env-only setup imply the default account even when
-    // channels.<id>.accounts is absent.
     const channel = cfg.channels?.[channelKey] as Record<string, unknown> | undefined;
     return Boolean(
       options?.hasImplicitDefaultAccount?.(cfg) ||
@@ -49,7 +47,6 @@ export function createAccountListHelpers<
 
   function resolveConfiguredDefaultAccountId(cfg: OpenClawConfig): string | undefined {
     const channel = cfg.channels?.[channelKey] as Record<string, unknown> | undefined;
-    // The canonical default resolver validates this preference against the same listed ids.
     return normalizeOptionalAccountId(
       typeof channel?.defaultAccount === "string" ? channel.defaultAccount : undefined,
     );
@@ -97,7 +94,6 @@ export function createAccountListHelpers<
     listConfiguredAccountIds,
     listAccountIds,
     resolveDefaultAccountId,
-    // Channel owners destructure this resolver; an arrow keeps it independent of `this`.
     resolveAccountConfig: (cfg: OpenClawConfig, accountId: string): TConfig => {
       const channelConfig = cfg.channels?.[channelKey] as TConfig | undefined;
       const accounts = (

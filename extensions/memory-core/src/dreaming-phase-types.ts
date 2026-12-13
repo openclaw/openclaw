@@ -9,15 +9,11 @@ import type { WorkspaceFileMode } from "./workspace-file-mode.js";
 
 export type NarrativePhaseData = {
   phase: "light" | "deep" | "rem";
-  /** Short memory snippets the phase processed. */
   snippets: string[];
-  /** Concept tags / themes that surfaced (REM and light). */
   themes?: string[];
-  /** Snippets that were promoted to durable memory (deep). */
   promotions?: string[];
   currentDate?: string;
   recentDiaryEntries?: string[];
-  /** Tracked inputs that must still exist when generated text is published. */
   sourceEntryKeys?: readonly string[];
 };
 

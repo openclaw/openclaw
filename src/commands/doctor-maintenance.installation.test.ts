@@ -70,7 +70,6 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("../daemon/service-process-membership.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/service-process-membership.js")>()),
-  // This in-memory service places Doctor outside its synthetic process scope.
   inspectServiceProcessMembershipSync: (pid: number) =>
     pid === mocks.gatewayPid ? "outside" : "unknown",
 }));
@@ -131,7 +130,6 @@ vi.mock("./daemon-install-helpers.js", () => ({
     };
   },
 }));
-// Installation consent owns the launcher drift; runtime capability is a separate probe.
 vi.mock("../daemon/runtime-paths.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/runtime-paths.js")>()),
   resolveNodeRuntimeInfo: async () => ({
@@ -167,7 +165,6 @@ const ttyMock = createCliTtyMock([process.stdin]);
 beforeEach(() => {
   handoffBinding.assertPath(resolveManagedUpdateLeaseDatabasePath());
   vi.clearAllMocks();
-  // Synthetic service platforms cannot inspect the host's native process ancestry.
   vi.spyOn(processAncestry, "inspectSelfAndAncestorPidsSync").mockReturnValue({
     pids: new Set([process.pid, process.ppid, 1]),
     complete: true,
@@ -714,8 +711,6 @@ async function runInstallationCase(params: {
       const maintenance = await admission;
       if (params.inspectionScenario) {
         vi.spyOn(performance, "now").mockImplementation(() => inspectionClock);
-        // Charge every update-ledger read (fresh byte validation and fallback
-        // snapshots) made while native inspection runs.
         const readVersion = sqliteSnapshotSource.readSqliteSourceContentVersionSync;
         vi.spyOn(sqliteSnapshotSource, "readSqliteSourceContentVersionSync").mockImplementation(
           (pathname) => {
@@ -772,7 +767,6 @@ async function runInstallationCase(params: {
         }
         if (params.nativePolicy) {
           if (params.nativePolicy === "disabled-before" && params.platform === "win32") {
-            // A disabled Scheduled Task cannot run; Doctor names the start command instead.
             expect(finishError).toBeUndefined();
             expectOriginal(["stop", "repair-state"], false);
             expect(runtime.log).toHaveBeenCalledWith(
@@ -909,8 +903,6 @@ async function runInstallationCase(params: {
           return;
         }
         if (params.inspectionScenario === "slow-admission") {
-          // Slow update-ledger reads stay out of native inspection: admission is
-          // reread before each native mutation, not at every inspection boundary.
           expect(installationInspectionElapsedMs.length).toBeGreaterThan(0);
           expect(installationInspectionElapsedMs.every((elapsed) => elapsed === 0)).toBe(true);
         }

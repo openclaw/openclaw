@@ -33,7 +33,6 @@ export function resolveAuthLabel(cfg: OpenClawPluginApi["config"]): ResolveAuthL
   if (password) {
     return { label: "password" };
   }
-  // Issuer authorization and bootstrap grants stay separate from ingress auth.
   if (mode === "trusted-proxy") {
     return { label: "trusted-proxy" };
   }

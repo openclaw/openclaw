@@ -77,11 +77,7 @@ export function assertSupportedCodexAppServerVersion(response: CodexInitializeRe
   return detectedVersion;
 }
 
-/** Reads the Codex version from an initialize `userAgent` such as `openclaw/0.160.0 (...)`. */
 export function readCodexVersionFromUserAgent(userAgent: string | undefined): string | undefined {
-  // Codex returns `<originator>/<codex-version> ...`; the originator can be
-  // OpenClaw, Codex Desktop, or an env override, so only the slash-delimited
-  // version in the leading product field is stable.
   const match = userAgent?.match(
     /^[^/]+\/(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?:[\s(]|$)/,
   );

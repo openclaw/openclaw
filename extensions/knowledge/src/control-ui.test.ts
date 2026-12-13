@@ -6,7 +6,6 @@ import plugin from "./control-ui.js";
 import type { MaintenanceStatus } from "./maintenance-contract.js";
 import type { StoresSnapshot } from "./stores-contract.js";
 
-// Knowledge answers for the default agent's ready store.
 const answers: Record<string, unknown> = {
   stores_snapshot: { defaultAgent: "main", agents: [], stores: [] },
   status: { agent: "main", vault: "vault-1", scope: "private", store: "ready", snapshot: "s1" },
@@ -19,8 +18,6 @@ const answers: Record<string, unknown> = {
   records_detail: { records: [], total: 0, offset: 0, nextOffset: null },
 };
 
-// Mounts the page on a fake host. Each `held` answer ("scribes" is the Scribes count's job
-// list) waits until the test releases it; each `failing` action is refused.
 function mount(
   held: string[] = [],
   failing: string[] = [],
@@ -199,7 +196,6 @@ it("explains the available actions when a shared store name is already taken", a
   await vi.waitFor(() =>
     expect($(".knowledge-menu-item")?.textContent).toContain("Share this store…"),
   );
-  // jsdom has no native popover or modal methods. The bundled browser proof exercises both.
   const item = $(".knowledge-menu-item")!;
   Object.assign(item.parentElement!, { hidePopover: () => {} });
   if (!HTMLDialogElement.prototype.showModal) {
@@ -313,7 +309,6 @@ it.each([true, false])(
     const picker = panel.querySelector<HTMLSelectElement>('select[aria-label="Session"]')!;
     expect([...picker.options].map(({ value }) => value)).toEqual(["", candidate]);
     expect(roster).toHaveBeenCalledTimes(hasMore ? 1 : 0);
-    // Scribes uses separate search queries for its tab count, not for grant names.
     expect(
       request.mock.calls.filter(
         ([method, params]) =>

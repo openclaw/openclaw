@@ -152,7 +152,6 @@ describe("computer Gateway and node targets", () => {
     ]);
     listNodesMock.mockImplementation(nodes.listNodes);
     gatewayComputerStatusMock.mockImplementation(computer.loadGatewayComputerStatus);
-    // v2026.9.4 exposes these paired-node methods, but no computer.status/invoke.
     callGatewayToolMock.mockImplementation(async (method, _options, request) => {
       if (method === "node.list") {
         return { nodes: [macComputerNode()] };

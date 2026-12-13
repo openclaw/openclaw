@@ -1,4 +1,3 @@
-/** Loads plugin CLI registrations lazily for the command tree and plugin-owned subcommands. */
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
@@ -46,7 +45,6 @@ import type { OpenClawPluginCliContext, OpenClawPluginCliRootCommandDescriptor }
 
 export type PluginCliLoaderOptions = Pick<PluginLoadOptions, "pluginSdkResolution">;
 
-/** Public CLI loader options passed from command bootstrap surfaces. */
 export type PluginCliPublicLoadParams = {
   cfg?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -76,7 +74,6 @@ type PreparedPluginCliLoad = {
 
 export type PluginCliLoadSession = ReturnType<typeof createPluginCliLoadSession>;
 
-/** Invocation authority closes before actions; its package generation lives through them. */
 export function createPluginCliLoadSession(
   cache = createPluginCache(),
   ownership: { resources?: CliPluginInvocationResources } = {
@@ -128,7 +125,6 @@ export function createPluginCliLoadSession(
           params.primaryCommand,
         ]);
         const sdk = params.loaderOptions?.pluginSdkResolution;
-        // Equal values permit package reuse, but raw/source identities retain private provenance.
         if (
           current?.key === key &&
           current.env === env &&
@@ -140,8 +136,6 @@ export function createPluginCliLoadSession(
         }
         const preparedEnv = cloneEnvWithPlatformSemantics(env);
         const { workspaceDir } = resolvePluginControlPlaneWorkspace({ config, env: preparedEnv });
-        // An omitted execution owner means shared roots, not the validation union. Supplying
-        // this original snapshot also keeps runtime/load-context's Gateway default unchanged.
         const metadataSnapshot = resolvePluginMetadataSnapshot({
           config,
           env: preparedEnv,
@@ -159,7 +153,6 @@ export function createPluginCliLoadSession(
           context,
           withCache,
           resources,
-          // Metadata stays captured for this preparation; invocation closure still gates use.
           assertCurrent: assertOpen,
         };
         current = { key, sdk, env, prepared };
@@ -237,7 +230,6 @@ async function loadPluginCliMetadataRegistryWithContext(
 ): Promise<PluginRegistry> {
   let onlyPluginIds = resolvePrimaryCommandManifestPluginIds(prepared.context, primaryCommand);
   if (onlyPluginIds?.length === 0) {
-    // Declared CLI roots are complete; only undeclared legacy registrars need discovery.
     onlyPluginIds = (prepared.context.manifestRegistry?.plugins ?? [])
       .filter((plugin) => plugin.cliCommands === undefined)
       .map((plugin) => plugin.id);
@@ -249,7 +241,6 @@ async function loadPluginCliMetadataRegistryWithContext(
   const registry = await (prepared.metadataRegistry ??= prepared.withCache(() => {
     const options = buildPluginRuntimeLoadOptions(prepared.context, {
       ...loaderOptions,
-      // The prepared record owns reuse; process caching can retain another generation's registrars.
       cache: false,
       ...(onlyPluginIds && onlyPluginIds.length > 0 ? { onlyPluginIds } : {}),
     });
@@ -262,7 +253,6 @@ async function loadPluginCliMetadataRegistryWithContext(
   return prepared.withCache(() => appendPluginRecoveryCliRegistrars(prepared, registry));
 }
 
-/** Recovery uses Doctor's selected source, never the withheld runtime or metadata entrypoint. */
 async function appendPluginRecoveryCliRegistrars(
   prepared: PreparedPluginCliLoad,
   registry: PluginRegistry,
@@ -288,7 +278,6 @@ async function appendPluginRecoveryCliRegistrars(
     if (!manifest || !paths?.length) {
       continue;
     }
-    // The migration gate precedes quarantine in runtime loading; recovery must honor both.
     const degraded = findActiveDegradedPlugin(record.id);
     if (degraded && degradedPluginMatchesRoot(degraded, manifest.rootDir)) {
       continue;
@@ -383,8 +372,6 @@ async function loadPluginCliCommandRegistryWithContext(params: {
   if (onlyPluginIds && onlyPluginIds.length === 0) {
     return createEmptyPluginRegistry();
   }
-  // Database families need their boot choice before registration can open a store.
-  // Unrelated CLI commands retain their independent credential requirements.
   if (
     !getDatabaseEngineSelection() &&
     listDatabaseEngineStores().some(
@@ -429,7 +416,6 @@ export async function loadPluginCliDescriptors(
         .map((entry) => entry.descriptors),
     );
   } catch (error) {
-    // A total load failure removes plugin commands from help/dispatch; keep it visible.
     log.warn(`plugin CLI descriptor load failed: ${String(error)}`);
     return [];
   }
@@ -442,7 +428,6 @@ export async function loadPluginCliRegistrationEntriesWithDefaults(
   const prepared = resolvePreparedPluginCliLoad(params);
   const buildEntries = (registry: PluginRegistry): PluginCliCommandGroupEntry[] => {
     const primary = mode === "metadata" && normalizeLowercaseStringOrEmpty(params.primaryCommand);
-    // Metadata discovery can include unrelated legacy roots without manifest ownership.
     const registrars = primary
       ? registry.cliRegistrars.filter((entry) => pluginCliRegistrarOwnsRoot(entry, primary))
       : registry.cliRegistrars;

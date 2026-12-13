@@ -203,9 +203,9 @@ suite.define(() => {
       const aborts = () =>
         sent.filter(
           (frame) =>
-            frame.method === "chat.abort" &&
-            frame.params?.sessionKey === sessionKey &&
-            frame.params?.runId === runId,
+            frame.method === "sessions.abort" &&
+            frame.params?.key === sessionKey &&
+            frame.params?.runId === undefined,
         );
       await expect.poll(() => aborts().length).toBe(1);
       await expect.poll(() => response(aborts()[0]?.id)).toMatchObject(ack);

@@ -398,14 +398,16 @@ it("blocks unsupported sends until editing removes the selected mention binding"
   expect(view.send).toHaveBeenCalledWith({ draft: "Alex", mentions: [] });
 });
 
+const invitable: UsersMentionableResult["users"][number] = {
+  ...peter,
+  inviteAccessOptions: ["read", "suggest"],
+};
+
 it.each(["chat", "new-session"] as const)(
   "%s defaults ceiling invitations to read and preserves a selected level",
   async (kind) => {
     const view = composerFixture(kind, "", [], undefined, true);
-    view.request.mockResolvedValue({
-      users: [{ ...peter, inviteAccessOptions: ["read", "suggest"] }],
-      truncated: false,
-    });
+    view.request.mockResolvedValue({ users: [invitable], truncated: false });
     await view.search("@Peter");
     view.key("Enter");
     await vi.dynamicImportSettled();
@@ -468,48 +470,30 @@ it.each(["new-session"] as const)(
 );
 
 it.each([
-  { advertised: true, user: peter },
-  { advertised: false, user: { ...peter, inviteAccessOptions: ["read", "suggest"] } },
+  { advertised: true, user: peter, members: undefined, invite: false },
+  { advertised: false, user: invitable, members: undefined, invite: false },
+  { advertised: true, user: invitable, members: [{ identityId: peter.profileId }], invite: false },
+  { advertised: true, user: invitable, members: [], invite: true },
 ])(
-  "keeps ordinary mentions unextended with advertisement=$advertised",
-  async ({ advertised, user }) => {
+  "shows invitation=$invite with advertisement=$advertised and members=$members",
+  async ({ advertised, user, members, invite }) => {
     const view = composerFixture("chat", "", [], undefined, advertised);
+    if (members) {
+      view.setMembers(members);
+    }
     view.request.mockResolvedValue({ users: [user], truncated: false });
     await view.search("@Peter");
     view.key("Enter");
     await vi.dynamicImportSettled();
     await vi.advanceTimersByTimeAsync(0);
-    expect(view.query(".chat-invite-access")).toBeNull();
-    expect(view.value().mentions).toEqual([{ profileId: peter.profileId, start: 0, end: 18 }]);
-    view.key("Enter");
-    expect(view.send).toHaveBeenCalledWith(view.value());
-  },
-);
-
-it.each([true, false, undefined])(
-  "offers an invitation only for a non-member (member evidence: %s)",
-  async (member) => {
-    const view = composerFixture("chat", "", [], undefined, true);
-    view.setMembers(
-      member === undefined ? undefined : member ? [{ identityId: peter.profileId }] : [],
-    );
-    view.request.mockResolvedValue({
-      users: [{ ...peter, inviteAccessOptions: ["read", "suggest"] }],
-      truncated: false,
-    });
-    await view.search("@Peter");
-    view.key("Enter");
-    await vi.dynamicImportSettled();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(Boolean(view.query(".chat-invite-access"))).toBe(member !== true);
+    expect(Boolean(view.query(".chat-invite-access"))).toBe(invite);
     expect(view.value().mentions).toEqual([
-      {
-        profileId: peter.profileId,
-        start: 0,
-        end: 18,
-        ...(member === true ? {} : { access: "read" }),
-      },
+      { ...mention(peter.profileId, 0, 18), ...(invite ? { access: "read" } : {}) },
     ]);
+    if (!members) {
+      view.key("Enter");
+      expect(view.send).toHaveBeenCalledWith(view.value());
+    }
   },
 );
 
