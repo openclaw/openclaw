@@ -208,7 +208,6 @@ describe("system-scope effective command", () => {
           refusal: { reason: row.reason },
         });
       } else {
-        // Refusing manual start must not prevent inspection for an explicit stop.
         await expect(command).resolves.toMatchObject({
           programArguments: ["/usr/bin/openclaw", "gateway"],
         });

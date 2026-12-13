@@ -97,7 +97,6 @@ export type SessionsUsageAggregates = {
 };
 
 export type SessionsUsageResult = {
-  /** Unix epoch milliseconds for when this report was generated. */
   updatedAt: number;
   startDate: string;
   endDate: string;

@@ -400,8 +400,6 @@ describe("delivery-queue recovery", () => {
       await params.onDeliveryResult?.(deliveryResult);
       return [deliveryResult];
     });
-    // Exercise settlement, not deadline expiry under host load. The pacing test
-    // covers real recovery budget deferral with a controlled clock.
     using _ = vi.spyOn(Date, "now").mockReturnValue(Date.now());
     const { result, log } = await recover({ deliver });
     expect(result.recovered, JSON.stringify(log.warn.mock.calls)).toBe(1);
@@ -1296,7 +1294,6 @@ describe("delivery-queue recovery", () => {
     await recover({ deliver });
     const deliverInput = mockCallRecord(deliver);
     expect(deliverInput).toEqual(expect.objectContaining(storedOptions));
-    // Retained legacy mirror metadata never selects destination history on replay.
     expect(deliverInput).not.toHaveProperty("mirror");
   });
   it("continues past high-backoff entries and recovers ready entries behind them", async () => {

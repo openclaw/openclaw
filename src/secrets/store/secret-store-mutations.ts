@@ -94,7 +94,6 @@ export async function deleteSecretStoreEntry(
   );
 }
 
-/** Compensation stays bound to the original physical store and exact writer. */
 export async function writeSecretStoreEntryWithRollback(params: SecretStoreWriteParams) {
   const { scope, database, updatedBy, inheritExistingKind, assertCurrent, ...entry } = params;
   const capturedScope = { ...scope };
@@ -133,7 +132,6 @@ export async function writeSecretStoreEntryWithRollback(params: SecretStoreWrite
                 now,
               },
             }),
-          // Exact-write compensation retains cleanup authority after the requester ends.
           admission(pending.context),
         ),
         pending.context.admission.databasePath,
@@ -143,12 +141,6 @@ export async function writeSecretStoreEntryWithRollback(params: SecretStoreWrite
   };
 }
 
-/**
- * Saves a secret for one config key in a fresh team-store entry through the
- * state worker and returns the entry name. `assertCurrent` is the requester's
- * live authority; the worker checks it again at transaction and commit
- * admission, so a revoked request writes nothing.
- */
 export async function writeSecretStoreEntryForConfigRef(params: {
   baseName: string;
   value: string;
