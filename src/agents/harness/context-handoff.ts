@@ -121,8 +121,9 @@ function messageRoute(message: AgentMessage): string | undefined {
 }
 
 /**
- * Whether a request on `route` can get a switch view of `messages[start, end)`: another route
- * answered in it, or this route did not answer first (and so has not read all of it).
+ * Whether a request on `route` can get a switch view of `messages[start, end)`: a reply another
+ * route recorded is in it. Without one (no replies, or only silent replies replay dropped) the
+ * request is not a switch.
  */
 export function mayUseSwitchView(
   messages: readonly AgentMessage[],
@@ -130,35 +131,18 @@ export function mayUseSwitchView(
   start = 0,
   end = messages.length,
 ): boolean {
-  let firstReply: string | undefined;
   for (let index = start; index < end; index++) {
-    const replyRoute = messageRoute(messages[index]!);
-    if (replyRoute !== undefined && replyRoute !== route) {
-      return true;
-    }
-    const message = messages[index]!;
-    // Host-authored rows (such as an onboarding greeting) are not a model's reply.
-    const modelReply =
-      message.role === "assistant" &&
-      !(message.provider && isTranscriptArtifactProvider(message.provider));
-    firstReply ??= modelReply ? (replyRoute ?? "") : undefined;
-  }
-  return firstReply !== route;
-}
-
-/** Another model answered in `messages` before `end`: the next request on `route` is a switch. */
-export function answeredByAnotherRoute(
-  messages: readonly AgentMessage[],
-  route: string,
-  end = messages.length,
-): boolean {
-  for (let index = 0; index < end; index++) {
     const replyRoute = messageRoute(messages[index]!);
     if (replyRoute !== undefined && replyRoute !== route) {
       return true;
     }
   }
   return false;
+}
+
+function admissionKey(message: AgentMessage | undefined): string | undefined {
+  const key = message?.role === "user" ? Reflect.get(message, "idempotencyKey") : undefined;
+  return typeof key === "string" && key ? key : undefined;
 }
 
 /**
@@ -529,11 +513,15 @@ export function selectSwitchView(params: {
   const turns: ReplayTurn[] = [];
   for (let index = first; index < pendingStart; index++) {
     const message = messages[index]!;
-    // Steering recorded into a running turn continues it; any other user row opens a turn.
+    // Steering recorded into a running turn continues it. Any other user row after a reply, or
+    // one admitted separately from the user row before it (whose reply replay may have dropped),
+    // opens a turn; segments of one admitted input stay together.
+    const previous = messages[index - 1];
+    const key = admissionKey(message);
     const opens =
       !turns.length ||
       (message.role === "user" &&
-        messages[index - 1]?.role !== "user" &&
+        (previous?.role !== "user" || (key !== undefined && key !== admissionKey(previous))) &&
         !isSteeredTurnInput(message) &&
         !insidePair(index));
     if (opens) {

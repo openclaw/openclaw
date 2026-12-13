@@ -833,6 +833,58 @@ it("bounds a warm return to the first model that outgrows the transcript limit",
   expect(decide(limit)).toBe(false);
 });
 
+it("opens a turn at each admitted input, keeping segments of one input together", () => {
+  const admitted = (text: string, key: string) =>
+    Object.assign(userTurn(text), { idempotencyKey: `${key}:user` });
+  const history = [...exchange(A, 0), ...exchange(A, 1)];
+  const large = "R".repeat(40_000);
+  // A dropped silent reply left A's large request beside B's first turn: it stays A's history.
+  const separate = [
+    ...history,
+    admitted(large, "request"),
+    admitted("next", "turn"),
+    reply(B, "ok"),
+  ];
+  expect(viewOf([...separate, admitted("later", "later")], B)).toBeDefined();
+  // Two segments of one admitted input are one turn, which B answered whole.
+  const segments = [...history, admitted(large, "turn"), admitted("next", "turn"), reply(B, "ok")];
+  expect(viewOf([...segments, admitted("later", "later")], B)).toBeUndefined();
+  // Keep-warm shares the decision on B's later turns.
+  const decide = (messages: AgentMessage[]) =>
+    replaysWholeHistory({
+      messages,
+      route: B,
+      maxBytes: 20_000,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+    });
+  const later = [admitted("hello", "hello"), reply(B, "hi")];
+  expect(decide([...separate, ...later])).toBe(false);
+  expect(decide([...segments, ...later])).toBe(true);
+});
+
+it("needs a surviving reply from another model to bound a history", () => {
+  // Replay dropped every silent reply: nothing shows another model answered.
+  const history = Array.from({ length: 30 }, (_, index) =>
+    userTurn(`q ${index} ${"q".repeat(3_000)}`),
+  );
+  expect(mayUseSwitchView(history, B)).toBe(false);
+  expect(viewOf([...history, userTurn("pending")], B, history.length)).toBeUndefined();
+  expect(
+    replaysWholeHistory({
+      messages: history,
+      route: B,
+      maxBytes: 20_000,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+    }),
+  ).toBe(true);
+  // One surviving reply from A is evidence of a switch, and the history is bounded.
+  const switched = [...history.slice(0, 2), reply(A, "answer"), ...history.slice(2)];
+  expect(mayUseSwitchView(switched, B)).toBe(true);
+  expect(viewOf([...switched, userTurn("pending")], B, switched.length)).toBeDefined();
+});
+
 it("does not count a host-authored greeting as another model's reply", () => {
   // Onboarding saves the first assistant row from the transcript artifact provider.
   const history = [

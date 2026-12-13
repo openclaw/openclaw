@@ -652,6 +652,120 @@ it.each([
   },
 );
 
+async function prepareSanitizedTurn(engine: "legacy" | "none", transcript: AgentMessage[]) {
+  mocks.realReplay.on = true;
+  const fixture = createFixture();
+  mocks.readEntry.mockResolvedValue(undefined);
+  fixture.messages.splice(0, fixture.messages.length, ...transcript);
+  if (engine === "legacy") {
+    Object.assign(fixture.input, {
+      activeContextEngine: new LegacyContextEngine(),
+      resolveActiveContextEnginePluginId: () => "legacy",
+      agentDir: "/tmp/s11-hierarchy/agent",
+    });
+    Object.assign(fixture.input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
+  }
+  const idempotencyKey = Reflect.get(transcript.at(-1)!, "idempotencyKey");
+  Object.assign(fixture.input.attempt, {
+    replayCurrentTranscript: true,
+    userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey }) },
+    contextTokenBudget: 64_000,
+  });
+  Object.assign(fixture.input.prepared.sessionRuntime, {
+    sessionManager: SessionManager.inMemory("/tmp/s11-hierarchy"),
+  });
+  Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+    capabilityToolNames: new Set(["sessions_history"]),
+    replayAllowedToolNames: new Set(["sessions_history"]),
+  });
+  await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  return fixture.agent.state.messages;
+}
+
+it.each(["legacy", "none"] as const)(
+  "keeps a request a silent reply answered out of the switched model's later turns (%s engine)",
+  async (engine) => {
+    const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    const current = { ...anthropicModel, provider: "test-provider", id: "test-model" };
+    const answer = (writer: typeof previous, text: string) =>
+      Object.assign(createAssistantOutput(writer), { content: [{ type: "text", text }] });
+    const ask = (key: string, content: string, timestamp: number) => ({
+      role: "user" as const,
+      content,
+      idempotencyKey: `${key}:user`,
+      timestamp,
+    });
+    const request = ask("request", "R".repeat(80_000), 3);
+    const transcript: AgentMessage[] = [
+      ask("goal", "GOAL: ship the handoff", 1),
+      answer(previous, "earlier answer"),
+      request,
+      // Replay drops the silent reply, which leaves the request beside the switched turn.
+      answer(previous, "NO_REPLY"),
+      ask("turn-1", "First request after the switch", 5),
+    ];
+    const sent: AgentMessage[][] = [];
+    for (const turn of [2, 3, 4]) {
+      if (turn > 2) {
+        transcript.push(
+          answer(current, `answer ${turn - 1}`),
+          ask(`turn-${turn - 1}`, `Request ${turn - 1}`, turn * 10),
+        );
+      }
+      sent.push(await prepareSanitizedTurn(engine, transcript));
+    }
+    for (const [index, messages] of sent.entries()) {
+      const texts = messages.map((message) => JSON.stringify(message));
+      expect(texts[0]).toContain("[OpenClaw context handoff]");
+      expect(texts.some((text) => text.includes(request.content))).toBe(false);
+      expect(texts.some((text) => text.includes("NO_REPLY"))).toBe(false);
+      expect(messages.at(-1)).toEqual(transcript.filter((m) => m.role === "user")[2 + index]);
+      if (index > 0) {
+        // Each later turn sends the previous request's messages as its prefix.
+        expect(messages.slice(0, sent[index - 1]!.length)).toEqual(sent[index - 1]);
+      }
+    }
+  },
+);
+
+it.each(["legacy", "none"] as const)(
+  "replays a same-model session whose replies were all silent whole (%s engine)",
+  async (engine) => {
+    const current = { ...anthropicModel, provider: "test-provider", id: "test-model" };
+    const silent = () =>
+      Object.assign(createAssistantOutput(current), {
+        content: [{ type: "text", text: "NO_REPLY" }],
+      });
+    const request = {
+      role: "user" as const,
+      content: "R".repeat(80_000),
+      idempotencyKey: "request:user",
+      timestamp: 3,
+    };
+    const user = {
+      role: "user" as const,
+      content: "Next request",
+      idempotencyKey: "turn:user",
+      timestamp: 5,
+    };
+    const transcript: AgentMessage[] = [
+      { role: "user", content: "GOAL: ship the handoff", timestamp: 1 },
+      silent(),
+      request,
+      silent(),
+      user,
+    ];
+    const sent = await prepareSanitizedTurn(engine, transcript);
+    const texts = sent.map((message) => JSON.stringify(message));
+    expect(texts.some((text) => text.includes("[OpenClaw context handoff]"))).toBe(false);
+    expect(sent.flatMap((message) => (message.role === "user" ? [message.content] : []))).toEqual([
+      "GOAL: ship the handoff",
+      request.content,
+      user.content,
+    ]);
+  },
+);
+
 it("names each parallel tool result's own entry in its switch-view stub", async () => {
   mocks.rewriteCallIds.on = true;
   const fixture = createFixture();

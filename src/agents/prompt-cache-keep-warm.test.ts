@@ -1629,9 +1629,9 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 200_000 },
       slot: "ping",
     },
-    // Replay drops another model's silent reply, so its large request joins this route's next
-    // turn: the foreground replays the history whole and the idle summary reuses its prefix. An
-    // automation session checks the full source before its summary.
+    // Replay drops another model's only reply, which was silent: no other model's reply
+    // survives, so the foreground replays the history whole and the idle summary reuses its
+    // prefix. An automation session checks the full source before its summary.
     {
       name: "a large automation session whose only other-model reply was silent",
       promptTokens: 160_000,

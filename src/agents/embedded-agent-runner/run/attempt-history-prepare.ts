@@ -22,9 +22,9 @@ import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import {
-  answeredByAnotherRoute,
   emitBoundedContextNotice,
   handoffMaxBytes,
+  mayUseSwitchView,
   selectSwitchView,
 } from "../../harness/context-handoff.js";
 import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
@@ -324,7 +324,7 @@ export async function prepareEmbeddedAttemptHistory(
         heartbeatFiltered,
         activeContextEngine &&
           (attempt.resumeAfterEngineCompaction ||
-            (switchViewEligible && answeredByAnotherRoute(heartbeatFiltered, route)))
+            (switchViewEligible && mayUseSwitchView(heartbeatFiltered, route)))
           ? admission?.idempotencyKey
           : undefined,
       );
