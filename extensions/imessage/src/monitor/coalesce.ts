@@ -6,6 +6,12 @@ const MAX_COALESCED_TEXT_CHARS = 4000;
 const MAX_COALESCED_ATTACHMENTS = 20;
 const MAX_COALESCED_ENTRIES = 10;
 
+const parts = new WeakMap<IMessagePayload, IMessagePayload[]>();
+
+export function iMessageHistoryParts(message: IMessagePayload) {
+  return parts.get(message) ?? [{ id: message.id, guid: message.guid, text: message.text }];
+}
+
 export function combineIMessagePayloads(payloads: IMessagePayload[]): IMessagePayload {
   if (payloads.length === 0) {
     throw new Error("combineIMessagePayloads: cannot combine empty payloads");
@@ -17,6 +23,7 @@ export function combineIMessagePayloads(payloads: IMessagePayload[]): IMessagePa
 
   const seenTexts = new Set<string>();
   const textParts: string[] = [];
+  const historyParts: IMessagePayload[] = [];
   const allAttachments: IMessageAttachment[] = [];
   let textLength = 0;
   let latestCreatedAt: string | undefined;
@@ -38,6 +45,11 @@ export function combineIMessagePayloads(payloads: IMessagePayload[]): IMessagePa
       continue;
     }
     const text = textLength <= MAX_COALESCED_TEXT_CHARS ? (payload.text ?? "").trim() : "";
+    historyParts.push({
+      id: payload.id,
+      guid: payload.guid,
+      text: text.slice(0, MAX_COALESCED_TEXT_CHARS + 1),
+    });
     if (text) {
       const normalized = seenTexts.size > 0 ? text.toLowerCase() : undefined;
       if (normalized === undefined || !seenTexts.has(normalized)) {
@@ -65,7 +77,7 @@ export function combineIMessagePayloads(payloads: IMessagePayload[]): IMessagePa
   }
   reply ??= first;
 
-  return {
+  const combined = {
     ...first,
     text: combinedText,
     attachments: allAttachments.length > 0 ? allAttachments : null,
@@ -75,4 +87,6 @@ export function combineIMessagePayloads(payloads: IMessagePayload[]): IMessagePa
     reply_to_text: reply.reply_to_text ?? null,
     reply_to_sender: reply.reply_to_sender ?? null,
   };
+  parts.set(combined, historyParts);
+  return combined;
 }

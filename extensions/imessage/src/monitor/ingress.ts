@@ -143,6 +143,7 @@ export function createIMessageDurableIngress(options: {
   accountId: string;
   queue?: ChannelIngressQueue<IMessageIngressPayload>;
   dispatch: IMessageIngressDispatch;
+  onEdit?: (message: IMessagePayload) => void;
   dispatchPriority?: IMessageIngressDispatch;
   runtime: Pick<RuntimeEnv, "error" | "log">;
   onDurableEnqueue?: (facts: IMessageIngressFacts) => void | Promise<void>;
@@ -243,6 +244,13 @@ export function createIMessageDurableIngress(options: {
 
   return {
     receive: async (raw: unknown, receiveOpts?: { catchup?: boolean }) => {
+      if (rawMessageRecord(raw)?.type === "edited") {
+        const message = parseIMessageNotification(raw);
+        if (message && !receiveOpts?.catchup) {
+          options.onEdit?.(message);
+        }
+        return;
+      }
       await monitor.admit({ raw, ...(receiveOpts?.catchup ? { catchup: true } : {}) });
     },
     start: monitor.start,
