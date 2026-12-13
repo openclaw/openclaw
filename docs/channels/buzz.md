@@ -279,6 +279,8 @@ the directory, and closes its subscription. Replies in other rooms continue on
 the same connection. When you restore the room, OpenClaw checks the relay's
 signed roster for the Bot role before subscribing again. If the previous
 subscription is still loading history, the new one waits for it to close.
+If the roster is missing or older than the last one, OpenClaw retries up to
+four times, then logs a warning and leaves the room offline.
 A missing end-of-history signal still triggers the 10-second connection timeout.
 
 Each configured room uses one room-scoped relay subscription. OpenClaw reserves
@@ -353,9 +355,10 @@ Membership does not require per-message relay queries or Gateway polling.
 Removing a sender does not cancel a room turn already admitted for that sender.
 Losing the bot's own Bot role or stopping its connection still fences output.
 
-Startup and reconnect recover eligible messages from the last 24 hours, but
-never from before that room's first activation by this Buzz account. That
-activation floor survives restarts. Sender-supplied timestamps do not advance it.
+At startup, on reconnect, and when you restore a room, OpenClaw recovers eligible
+messages from the last 24 hours. Recovery never goes back further than the room's
+first activation by this Buzz account. That activation floor survives restarts.
+Sender-supplied timestamps do not advance it.
 Replay deduplication prevents completed messages from running again.
 
 A relay rate limit during history recovery pauses only the affected room and

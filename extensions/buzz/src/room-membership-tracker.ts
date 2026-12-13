@@ -10,6 +10,7 @@ import {
   queryBuzzRelaySnapshot,
 } from "./relay-subscription.js";
 import {
+  BUZZ_RECOVERY_LOOKBACK_SECONDS,
   BUZZ_REPLAY_DISPATCH_MAX_PENDING,
   type BuzzReplayDispatchReservation,
 } from "./replay-dispatch.js";
@@ -67,6 +68,7 @@ export async function createBuzzRoomMembershipTracker(params: {
     phase: "history" | "confirming" | "replaying";
     changes: Map<string, ExpectedMembership>;
     generation: number;
+    since: number;
     until?: number;
   };
   type RecoveryRange = { since?: number; until?: number };
@@ -444,7 +446,7 @@ export async function createBuzzRoomMembershipTracker(params: {
         {
           kinds: [...BUZZ_INBOUND_MESSAGE_KINDS],
           "#h": [channelId],
-          since: params.messageSince(channelId),
+          since: room.restoring?.since ?? params.messageSince(channelId),
           limit: params.messageLimit,
         },
       ];
@@ -744,6 +746,7 @@ export async function createBuzzRoomMembershipTracker(params: {
     if (retiring) {
       await retiring;
     }
+    let attempt = 0;
     while (!signal.aborted) {
       const generation = state.generation;
       const refreshed = await queryMembership(room);
@@ -753,7 +756,15 @@ export async function createBuzzRoomMembershipTracker(params: {
       }
       const current = memberships.get(channelId);
       if (!refreshed || (current && isNewerBuzzRevision(current, refreshed))) {
-        return;
+        const delayMs = MEMBERSHIP_REFRESH_DELAYS_MS[attempt++];
+        if (delayMs === undefined) {
+          params.onRoomUnavailable?.(
+            new Error(`Could not confirm a current Buzz roster for room ${channelId}`),
+          );
+          return;
+        }
+        await sleepWithAbort(delayMs, signal);
+        continue;
       }
       if (!pendingMemberships.get(channelId)?.has(params.botPublicKey)) {
         blockedRooms.delete(channelId);
@@ -769,6 +780,10 @@ export async function createBuzzRoomMembershipTracker(params: {
         phase: "history",
         changes: new Map(pendingMemberships.get(channelId)),
         generation: 0,
+        since: Math.max(
+          params.messageSince(channelId),
+          Math.floor(Date.now() / 1000) - BUZZ_RECOVERY_LOOKBACK_SECONDS,
+        ),
       };
       for (const change of restoring.changes.values()) {
         change.restored = true;
@@ -808,7 +823,7 @@ export async function createBuzzRoomMembershipTracker(params: {
           resumePendingRefresh(room);
         }
         restoring.phase = "replaying";
-        await catchUpHistory([room], { until: restoring.until });
+        await catchUpHistory([room], { since: restoring.since, until: restoring.until });
         room.restoring = undefined;
         return;
       }

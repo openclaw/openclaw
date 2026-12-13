@@ -288,7 +288,7 @@ it("discards a grant query superseded by removal and accepts a later signed gran
   expect(fatal).toEqual([]);
 });
 
-it("retains a newer non-Bot roster when a later grant query returns an older Bot roster", async () => {
+it("retains a newer non-Bot roster and retries a stale restore without another grant", async () => {
   const bus = await startBus();
   const healthySubscriptions = roomSubscriptionIds(fixture.roomId);
   const newerDenial = roomRoster(skipped.roomId, "member", skipped.createdAt + 3, false);
@@ -323,7 +323,6 @@ it("retains a newer non-Bot roster when a later grant query returns an older Bot
   expect(hasSender(bus)).toBe(false);
 
   publishBotRole(skipped.roomId, "bot", skipped.createdAt + 5);
-  notifyBotMembership(skipped.roomId, 44100, skipped.createdAt + 5);
   await vi.waitFor(() => expect(roomSubscriptionIds(skipped.roomId)).toHaveLength(1));
   fixture.sendMessage("restored by newer Bot roster", undefined, skipped.roomId);
   await vi.waitFor(() => expect(messages).toContain("restored by newer Bot roster"));
@@ -397,6 +396,28 @@ it.each(["before", "after"] as const)(
     expect(fatal).toEqual([]);
   },
 );
+
+it("keeps the same 24-hour window through restored subscription and history replay", async () => {
+  const { roomId } = fixture;
+  const day = 24 * 60 * 60;
+  const cutoff = skipped.createdAt + day;
+  const bus = await startBus();
+  publishArchive(roomId);
+  await bus.refreshDirectory();
+  fixture.sendMessage("expired", cutoff - 1);
+  fixture.sendMessage("at cutoff", cutoff);
+  const clock = vi.spyOn(Date, "now").mockReturnValue((cutoff + day) * 1000);
+  const snapshot = await restoreToReconciliation(bus);
+  clock.mockReturnValue((cutoff + day + 1) * 1000);
+  snapshot.release();
+  await vi.waitFor(() => expect(messages).toContain("at cutoff"));
+  const history = fixture.requests
+    .flatMap(({ filters }) => filters)
+    .filter((filter) => filter.kinds?.includes(9) && filter["#h"]?.includes(roomId));
+  expect(history.slice(-2).map((filter) => filter.since)).toEqual([cutoff, cutoff]);
+  expect(messages).toEqual(["at cutoff"]);
+  expect(fatal).toEqual([]);
+});
 
 it("keeps a restored removal when two delayed rosters disagree about the sender", async () => {
   const { roomId, senderPublicKey, relayPublicKey: peer } = fixture;
