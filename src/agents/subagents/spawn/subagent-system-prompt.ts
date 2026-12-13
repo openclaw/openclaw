@@ -3,9 +3,7 @@ import {
   DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH,
   isSubagentSpawnDepthAllowed,
 } from "../../../config/agent-limits.js";
-import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { isCronSessionKey, isSubagentSessionKey } from "../../../routing/session-key.js";
-import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
+import { isCronSessionKey } from "../../../routing/session-key.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
 import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
@@ -66,35 +64,6 @@ export function buildSubagentStandingInstructions(params: {
   }
 
   return lines.join("\n");
-}
-
-export async function withSubagentStandingInstructions(params: {
-  sessionKey?: string;
-  agentId?: string;
-  config?: OpenClawConfig;
-  spawnDepth?: number;
-  persistent?: string;
-}): Promise<string | undefined> {
-  const { sessionKey, persistent } = params;
-  if (!sessionKey || !isSubagentSessionKey(sessionKey)) {
-    return persistent;
-  }
-  const { getSubagentDepthFromSessionStoreInWorker } = await import("./subagent-depth.js");
-  const instructions = buildSubagentStandingInstructions({
-    childDepth:
-      params.spawnDepth ??
-      (await getSubagentDepthFromSessionStoreInWorker(sessionKey, {
-        cfg: params.config,
-        agentId: params.agentId,
-      })),
-    maxSpawnDepth: params.config?.agents?.defaults?.subagents?.maxSpawnDepth,
-  }).trimEnd();
-  const supplied =
-    persistent?.trimEnd() === instructions || persistent?.startsWith(`${instructions}\n\n`);
-  return joinPresentTextSegments([
-    instructions,
-    supplied ? persistent?.slice(instructions.length).trim() : persistent,
-  ]);
 }
 
 export function buildSubagentTaskMessage(params: {
