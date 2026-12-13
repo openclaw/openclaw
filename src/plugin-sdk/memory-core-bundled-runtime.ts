@@ -1,4 +1,3 @@
-// Manual facade. Keep loader boundary explicit.
 import { createConfiguredProviderLocalServiceAcquirer } from "../agents/provider-local-service.js";
 import { getRuntimeConfig } from "../config/config.js";
 import type {
@@ -8,7 +7,6 @@ import type {
 import { createPluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import { getPluginValueInstance } from "../plugins/plugin-instance-scope.js";
 import { capturePluginStateOperationModuleSource } from "../plugins/plugin-state-operation-source.js";
-// Memory core bundled runtime helpers load the internal memory plugin through SDK facades.
 import { loadBundledPluginPublicSurfaceModuleSyncCore } from "./facade-loader.js";
 import type {
   MemoryEmbeddingProvider,
@@ -126,14 +124,12 @@ function loadFacadeModule<Artifact extends keyof FacadeModules>(
 const loadApiFacadeModule = () => loadFacadeModule("api.js");
 const loadRuntimeFacadeModule = () => loadFacadeModule("runtime-api.js");
 
-/** Returns the memory-core-owned recovery message for an absent local provider plugin. */
 export function getMissingLocalMemoryEmbeddingProviderMessage(): string {
   return loadApiFacadeModule().MISSING_LOCAL_MEMORY_EMBEDDING_PROVIDER_MESSAGE;
 }
 
 const acquireLocalService = createConfiguredProviderLocalServiceAcquirer(getRuntimeConfig);
 
-/** Create a memory embedding provider with built-in fallback metadata. */
 export const createEmbeddingProvider: RuntimeFacadeModule["createEmbeddingProvider"] = (
   options,
 ) => {
@@ -144,30 +140,23 @@ export const createEmbeddingProvider: RuntimeFacadeModule["createEmbeddingProvid
   return loadRuntimeFacadeModule().createEmbeddingProvider(createOptions);
 };
 
-/** Remove short-term recall candidates already grounded into durable memory. */
 export const removeGroundedShortTermCandidates: RuntimeFacadeModule["removeGroundedShortTermCandidates"] =
   (...args) => loadRuntimeFacadeModule().removeGroundedShortTermCandidates(...args);
-/** Audit short-term promotion artifacts through the bundled runtime facade. */
 export const auditShortTermPromotionArtifacts: RuntimeFacadeModule["auditShortTermPromotionArtifacts"] =
   (...args) => loadRuntimeFacadeModule().auditShortTermPromotionArtifacts(...args);
-/** Repair short-term promotion artifacts through the bundled runtime facade. */
 export const repairShortTermPromotionArtifacts: RuntimeFacadeModule["repairShortTermPromotionArtifacts"] =
   (...args) => loadRuntimeFacadeModule().repairShortTermPromotionArtifacts(...args);
 
-/** Preview grounded REM markdown facts and candidates for selected input files. */
 export const previewGroundedRemMarkdown: ApiFacadeModule["previewGroundedRemMarkdown"] = (
   ...args
 ) => loadApiFacadeModule().previewGroundedRemMarkdown(...args);
 
-/** Remove duplicate dreaming diary entries while preserving canonical records. */
 export const dedupeDreamDiaryEntries: ApiFacadeModule["dedupeDreamDiaryEntries"] = (...args) =>
   loadApiFacadeModule().dedupeDreamDiaryEntries(...args);
 
-/** Write synthetic/backfill dreaming diary entries for harness or migration use. */
 export const writeBackfillDiaryEntries: ApiFacadeModule["writeBackfillDiaryEntries"] = (...args) =>
   loadApiFacadeModule().writeBackfillDiaryEntries(...args);
 
-/** Remove dreaming diary entries previously written by the backfill helper. */
 export const removeBackfillDiaryEntries: ApiFacadeModule["removeBackfillDiaryEntries"] = (
   ...args
 ) => loadApiFacadeModule().removeBackfillDiaryEntries(...args);
