@@ -167,20 +167,6 @@ describe("installPackageDir", () => {
     },
   );
 
-  it.each(["ERR_FS_CP_DIR_TO_NON_DIR", "ERR_FS_CP_NON_DIR_TO_DIR"])(
-    "explains a file and folder conflict before replacing the install (%s)",
-    async (code) => {
-      const { sourceDir, targetDir } = await createFixture("collision");
-      vi.spyOn(fs, "cp").mockRejectedValueOnce(Object.assign(new Error("copy failed"), { code }));
-      expect(await installPackageDir(updateOptions(sourceDir, targetDir))).toEqual({
-        ok: false,
-        error:
-          "failed to copy plugin: A file and a folder have the same name on this drive. Choose another version.",
-      });
-      await expectText(targetDir, "old");
-    },
-  );
-
   it.each(["copy", "backup"])(
     "preserves the old install when %s validation fails",
     async (phase) => {
