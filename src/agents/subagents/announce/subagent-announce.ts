@@ -343,12 +343,28 @@ async function runSubagentAnnounceFlowBound(
       const candidateText = prepared.reply;
       if (
         cfg.agents?.defaults?.continuation?.enabled === true &&
-        candidateOwnResult?.authoritativeSourceUnavailable &&
-        initialChildRun?.continuationBracketPresence !== "absent"
+        candidateOwnResult?.authoritativeSourceUnavailable
       ) {
         shouldDeleteChildSession = false;
         await params.onContinuationElectionUnresolved?.();
         return { kind: "unavailable" as const };
+      }
+      if (
+        initialChildRun?.continuationBracketPresence === "absent" &&
+        !params.hasPendingContinuationElection &&
+        (params.terminalReply?.disposition === "silent" ||
+          params.terminalReply?.disposition === "empty")
+      ) {
+        return {
+          kind: "coordinated" as const,
+          continuation: {
+            findings: candidateText || "(no output)",
+            skipAnnounceDelivery: prepared.skipAnnounceDelivery,
+            continuationEnabled: false,
+            isContinuationChainDelegate: false,
+            ownerAgentId: params.childAgentId ?? "main",
+          },
+        };
       }
       const continuationRuntime = await loadSubagentContinuationRuntime();
       failureStage = "terminal-token-admission";
@@ -427,8 +443,12 @@ async function runSubagentAnnounceFlowBound(
           if (preWakeContinuation.continuation.bracketElectionResolved) {
             continuationCoordinated = true;
             params.onContinuationElectionResolved?.();
-          } else if (params.hasPendingContinuationElection) {
+          } else if (
+            params.hasPendingContinuationElection ||
+            initialChildRun?.continuationBracketPresence === "present"
+          ) {
             shouldDeleteChildSession = false;
+            await params.onContinuationElectionUnresolved?.();
             return "election_unresolved";
           }
         }
@@ -845,6 +865,8 @@ async function prepareChildAnnounceReply(
 
   const childRun = subagentRuns.get(params.childRunId);
   if (
+    params.terminalReply?.disposition !== "silent" &&
+    params.terminalReply?.disposition !== "empty" &&
     childRun?.childSessionKey === params.childSessionKey &&
     (completionDeliveryAllowed() ||
       params.hasPendingContinuationElection ||
@@ -852,6 +874,16 @@ async function prepareChildAnnounceReply(
   ) {
     ownResult = await readSubagentRunAnnounceResult(childRun);
     reply = ownResult.text;
+  } else if (
+    (!childRun || childRun.childSessionKey !== params.childSessionKey) &&
+    params.terminalReply?.disposition === "visible" &&
+    outcome.status === "ok"
+  ) {
+    ownResult = {
+      text: reply,
+      isCurrent: () => false,
+      authoritativeSourceUnavailable: true,
+    };
   }
 
   if (params.terminalReply?.disposition === "silent") {
