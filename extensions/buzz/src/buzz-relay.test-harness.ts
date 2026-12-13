@@ -13,6 +13,7 @@ import {
   type Event,
   type Filter,
 } from "nostr-tools";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
@@ -131,7 +132,7 @@ export async function createBuzzRelayFixture() {
     (respond: (reason?: string) => void) => void
   >();
   function pauseNextSnapshot(matches: (filters: Filter[]) => boolean) {
-    const started = Promise.withResolvers<void>();
+    const started = createDeferred();
     let finish: ((reason?: string) => void) | undefined;
     pauses.set(matches, (respond) => {
       finish = respond;

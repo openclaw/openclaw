@@ -1,5 +1,5 @@
 import type { Event, Filter, Relay } from "nostr-tools";
-import { createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
+import { createDeferred, createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { BUZZ_RELAY_MAX_CONCURRENT_QUERY_SUBSCRIPTIONS } from "./subscription-budget.js";
 
@@ -19,6 +19,12 @@ export class BuzzRelayRateLimitError extends Error {
     const delay = Number(hint?.[1] ?? 2) * (unit === "ms" ? 1 : unit === "m" ? 60_000 : 1_000);
     this.retryAfterMs = Math.min(2_147_483_647, Math.max(1, delay));
   }
+}
+
+export function buzzRelayCloseError(message: string, reason: string): Error {
+  return /^rate-limited:/i.test(reason.trim())
+    ? new BuzzRelayRateLimitError(message, reason)
+    : new Error(message);
 }
 
 type BuzzRelaySnapshotParams<TResult> = {
@@ -84,7 +90,7 @@ async function queryBuzzRelaySnapshotNow<TResult>(
   params: BuzzRelaySnapshotParams<TResult>,
 ): Promise<void> {
   params.signal?.throwIfAborted();
-  const completed = Promise.withResolvers<void>();
+  const completed = createDeferred();
   const subscription = openBuzzRelaySubscription(params.relay, params.filters, {
     onevent: (event) => {
       if (!params.signal?.aborted) {
@@ -99,12 +105,7 @@ async function queryBuzzRelaySnapshotNow<TResult>(
       if (reason === params.closeReason && subscription.eosed) {
         return;
       }
-      const message = params.closeMessage(reason);
-      completed.reject(
-        /^rate-limited:/i.test(reason.trim())
-          ? new BuzzRelayRateLimitError(message, reason)
-          : new Error(message),
-      );
+      completed.reject(buzzRelayCloseError(params.closeMessage(reason), reason));
     },
   });
   const timeout = setTimeout(() => {

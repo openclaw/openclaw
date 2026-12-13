@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { expect, it, vi } from "vitest";
 import { createBuzzRelayFixture, useBuzzRelayTestHarness } from "./buzz-relay.test-harness.js";
 
@@ -53,8 +54,8 @@ function publishBotRole(...params: Parameters<typeof roomRoster>) {
   fixture.broadcast(roomRoster(...params));
 }
 
-function publishArchive(roomId: string) {
-  const edit = { created_at: skipped.createdAt + 1, content: "" };
+function publishArchive(roomId: string, offset = 1) {
+  const edit = { created_at: skipped.createdAt + offset, content: "" };
   fixture.broadcast(
     fixture.signRelay({
       ...edit,
@@ -68,11 +69,15 @@ function publishArchive(roomId: string) {
   fixture.broadcast(fixture.signRelay({ ...edit, kind: 9002, tags: [["h", roomId]] }));
 }
 
-async function restoreDirectoryRoom(bus: Awaited<ReturnType<typeof startBus>>, roomId: string) {
+async function restoreDirectoryRoom(
+  bus: Awaited<ReturnType<typeof startBus>>,
+  roomId: string,
+  offset = 2,
+) {
   fixture.events.push(
     fixture.signRelay({
       kind: 39000,
-      created_at: skipped.createdAt + 2,
+      created_at: skipped.createdAt + offset,
       content: "",
       tags: [["d", roomId]],
     }),
@@ -117,9 +122,9 @@ it("delivers a running reply when another Buzz room is archived", async () => {
   const healthy = randomUUID();
   const archived = fixture.roomId;
   publishBotRole(healthy, "bot", skipped.createdAt);
-  const running = Promise.withResolvers<void>();
-  const stopped = Promise.withResolvers<void>();
-  const delivered = Promise.withResolvers<void>();
+  const running = createDeferred();
+  const stopped = createDeferred();
+  const delivered = createDeferred();
   const bus = await startBus({
     channelIds: [healthy, archived],
     onMessage: async (message, activeBus, signal) => {
@@ -160,8 +165,8 @@ it("retires an archived room while another room is still loading history", async
   const other = randomUUID();
   publishBotRole(other, "bot", skipped.createdAt);
   const history = fixture.pauseNextRoomHistory();
-  const started = Promise.withResolvers<AbortSignal>();
-  const changed = Promise.withResolvers<void>();
+  const started = createDeferred<AbortSignal>();
+  const changed = createDeferred();
   fixture.sendMessage("retained", skipped.createdAt);
   const starting = startBus({
     channelIds: [other, fixture.roomId],
@@ -424,7 +429,7 @@ it.each(["delayed grant", "sender removal"] as const)(
     const unavailable = vi.fn<(error: Error) => void>();
     const healthy = randomUUID();
     publishBotRole(healthy, "bot", skipped.createdAt);
-    const delivered = Promise.withResolvers<void>();
+    const delivered = createDeferred();
     const bus = await startBus({
       channelIds: [healthy, roomId],
       onRoomUnavailable: unavailable,
@@ -477,29 +482,61 @@ it.each(["delayed grant", "sender removal"] as const)(
   },
 );
 
-it("honors a roster rate limit without disconnecting other rooms", async () => {
+it.each(["roster", "subscription"])(
+  "honors a %s rate limit without disconnecting other rooms",
+  async (step) => {
+    const { roomId } = fixture;
+    const healthy = randomUUID();
+    publishBotRole(healthy, "bot", skipped.createdAt);
+    const bus = await startBus({ channelIds: [healthy, roomId] });
+    publishArchive(roomId);
+    await bus.refreshDirectory();
+    fixture.sendMessage("held", skipped.createdAt + 2);
+    const pause =
+      step === "roster" ? fixture.pauseNextMembershipQuery : fixture.pauseNextRoomHistory;
+    const snapshot = step === "roster" ? await restoreToReconciliation(bus) : pause();
+    if (step === "subscription") {
+      await restoreDirectoryRoom(bus, roomId);
+      await snapshot.started;
+    }
+    const retry = pause();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    snapshot.close("rate-limited: retry after 250ms");
+    await bus.refreshDirectory();
+    expect(fatal).toEqual([]);
+    await vi.advanceTimersByTimeAsync(249);
+    await bus.sendText({ channelId: healthy, text: "still online" });
+    expect(await Promise.race([retry.started, Promise.resolve("waiting")])).toBe("waiting");
+    await vi.advanceTimersByTimeAsync(1);
+    await retry.started;
+    vi.useRealTimers();
+    retry.release();
+    await vi.waitFor(() => expect(messages).toEqual(["held"]));
+    expect(fixture.authenticatedSessions()).toBe(1);
+  },
+);
+
+it("keeps the rejoin cutoff if another archive interrupts the history page", async () => {
   const { roomId } = fixture;
-  const healthy = randomUUID();
-  publishBotRole(healthy, "bot", skipped.createdAt);
-  const bus = await startBus({ channelIds: [healthy, roomId] });
+  const bus = await startBus();
   publishArchive(roomId);
   await bus.refreshDirectory();
-  fixture.sendMessage("held", skipped.createdAt + 2);
-  const snapshot = await restoreToReconciliation(bus);
-  const retry = fixture.pauseNextMembershipQuery();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  snapshot.close("rate-limited: retry after 250ms");
+  fixture.sendMessage("before removal", skipped.createdAt + 1);
+  memberChange("member_removed", 2);
+  memberChange("member_joined", 3);
+  publishBotRole(roomId, "bot", skipped.createdAt + 3);
+  fixture.sendMessage("after rejoin", skipped.createdAt + 4);
+  const page = fixture.pauseNextHistoryPage();
+  await restoreDirectoryRoom(bus, roomId);
+  await page.started;
+  publishArchive(roomId, 5);
   await bus.refreshDirectory();
+  page.release();
+  await restoreDirectoryRoom(bus, roomId, 6);
+  await vi.waitFor(() => expect(messages).toContain("after rejoin"));
+  await bus.refreshDirectory();
+  expect(messages).toEqual(["after rejoin"]);
   expect(fatal).toEqual([]);
-  await vi.advanceTimersByTimeAsync(249);
-  await bus.sendText({ channelId: healthy, text: "still online" });
-  expect(await Promise.race([retry.started, Promise.resolve("waiting")])).toBe("waiting");
-  await vi.advanceTimersByTimeAsync(1);
-  await retry.started;
-  vi.useRealTimers();
-  retry.release();
-  await vi.waitFor(() => expect(messages).toEqual(["held"]));
-  expect(fixture.authenticatedSessions()).toBe(1);
 });
 
 it("admits live messages from a reinstated sender while filtering old history", async () => {
