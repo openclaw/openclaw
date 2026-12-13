@@ -507,7 +507,7 @@ describe("sqlite WAL maintenance", () => {
       expect(prepare).not.toHaveBeenCalled();
       expect(write).toHaveBeenCalledWith(
         2,
-        expect.stringContaining(`"sidecarPath":"${sidecarPath}"`),
+        expect.stringContaining(`"sidecarPath":${JSON.stringify(sidecarPath)}`),
       );
     },
   );
