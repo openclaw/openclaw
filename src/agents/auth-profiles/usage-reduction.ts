@@ -71,6 +71,7 @@ function applyWhamCooldownResult(params: {
       cooldownClassification: undefined,
       cooldownModel: undefined,
       rateLimitReset: undefined,
+      otherRateLimits: undefined,
     };
   }
   const { cooldownClassification } = params.whamResult;
@@ -100,6 +101,7 @@ function applyWhamCooldownResult(params: {
     cooldownClassification,
     cooldownModel: cooldownClassification ? undefined : params.computed.cooldownModel,
     rateLimitReset: undefined,
+    otherRateLimits: undefined,
   };
 }
 
@@ -131,6 +133,7 @@ export function reconcileWhamBlock(
           cooldownClassification: undefined,
           cooldownModel: undefined,
           rateLimitReset: undefined,
+          otherRateLimits: undefined,
         }
       : {}),
   };
@@ -202,9 +205,17 @@ export function reduceAuthProfileFailure(
     currentWhamResult?.available && stored?.blockedReason === "subscription_limit"
       ? reconcileWhamBlock(stored, currentWhamResult, now)
       : (stored ?? {});
-  const computed = computeNextProfileUsageStats({ existing, now, reason, modelId, retryAfterMs });
+  const computed = computeNextProfileUsageStats({
+    existing,
+    now,
+    reason,
+    modelId,
+    retryAfterMs,
+    sharedRateLimit: input.sharedRateLimit,
+  });
   const previous = existing.rateLimitReset;
   if (
+    !computed.otherRateLimits &&
     input.sharedRateLimit !== undefined &&
     computed !== existing &&
     computed.rateLimitReset?.model &&

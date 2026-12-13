@@ -644,6 +644,7 @@ export async function markAuthProfileBlockedUntil(params: {
         cooldownClassification: undefined,
         cooldownModel: undefined,
         rateLimitReset: undefined,
+        otherRateLimits: undefined,
         lastFailureAt: now,
         lastRateLimitAt: now,
       };

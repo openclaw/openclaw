@@ -5,6 +5,8 @@ import {
   isBlockedWindowActiveForModel,
   isModelScopedCooldownReason,
   resolveProfileUnusableUntil,
+  modelRateLimits,
+  rateLimitFields,
 } from "./usage-state.js";
 
 export function resolveUsageWindowUntil(now: number, durationMs: number): number {
@@ -83,6 +85,7 @@ function computeRateLimitUsageStats(params: {
   now: number;
   modelId?: string;
   retryAfterMs?: number;
+  sharedRateLimit?: boolean;
 }): ProfileUsageStats {
   const { existing, now } = params;
   const providerUntil = resolveUsageWindowUntil(now, params.retryAfterMs ?? 0);
@@ -92,8 +95,27 @@ function computeRateLimitUsageStats(params: {
   const activeUntil = isActiveUnusableWindow(existing.cooldownUntil, now)
     ? (existing.cooldownUntil ?? 0)
     : 0;
+  const model = params.modelId;
+  if (activeUntil && model && (existing.cooldownModel !== model || existing.otherRateLimits)) {
+    const limits = modelRateLimits(existing).filter((limit) => limit.at > now);
+    if (limits.length) {
+      const current = limits.find((limit) => limit.model === model);
+      const next = limits.filter((limit) => limit.model !== model);
+      next.push({
+        model,
+        at: Math.max(current?.at ?? 0, providerUntil),
+        ...(current?.shared || params.sharedRateLimit ? { shared: true } : {}),
+      });
+      return {
+        ...existing,
+        lastRateLimitAt: now,
+        ...rateLimitFields(next.toSorted((a, b) => b.at - a.at)),
+      };
+    }
+  }
   return {
     ...existing,
+    otherRateLimits: undefined,
     lastRateLimitAt: now,
     cooldownUntil: Math.max(activeUntil, providerUntil),
     cooldownReason: "rate_limit",
@@ -112,6 +134,7 @@ export function computeNextProfileUsageStats(params: {
   reason: AuthProfileFailureReason;
   modelId?: string;
   retryAfterMs?: number;
+  sharedRateLimit?: boolean;
 }): ProfileUsageStats {
   if (params.reason === "rate_limit") {
     return params.existing.blockedReason === "subscription_limit" &&
@@ -162,6 +185,7 @@ export function computeNextProfileUsageStats(params: {
     if (updatedStats.cooldownUntil !== existingUntil) {
       updatedStats.rateLimitReset = undefined;
     }
+    updatedStats.otherRateLimits = undefined;
     updatedStats.cooldownReason = params.reason;
     updatedStats.cooldownModel = resolveNextCooldownModel(
       params.existing,

@@ -1,4 +1,4 @@
-import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { asDateTimestampMs, asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isStringOption } from "../../utils/string-readers.js";
@@ -80,6 +80,34 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
       setStat("rateLimitReset", { at, model });
     }
   }
+  if (
+    stats.cooldownReason === "rate_limit" &&
+    stats.cooldownModel &&
+    stats.cooldownUntil &&
+    stats.rateLimitReset?.at === stats.cooldownUntil &&
+    (!stats.rateLimitReset.model || stats.rateLimitReset.model === stats.cooldownModel) &&
+    Array.isArray(raw.otherRateLimits)
+  ) {
+    const seen = new Set([stats.cooldownModel]);
+    for (const item of raw.otherRateLimits) {
+      if (!isRecord(item)) {
+        continue;
+      }
+      const model = normalizeOptionalString(item.model);
+      const at = asDateTimestampMs(item.at);
+      if (model && at && at > 0 && at <= stats.cooldownUntil && !seen.has(model)) {
+        seen.add(model);
+        (stats.otherRateLimits ??= []).push({
+          model,
+          at,
+          ...(item.shared === true ? { shared: true } : {}),
+        });
+      }
+    }
+  }
+  if (stats.otherRateLimits) {
+    stats.otherRateLimits = stats.otherRateLimits.toSorted((left, right) => right.at - left.at);
+  }
   setStat("disabledUntil", asFiniteNumber(raw.disabledUntil));
   setStat("disabledReason", normalizeEnumValue(raw.disabledReason, AUTH_PROFILE_FAILURE_REASONS));
   setStat("errorCount", asFiniteNumber(raw.errorCount));
@@ -103,6 +131,7 @@ function releaseRetiredRateLimitBackoff(stats: ProfileUsageStats, rawCounts: unk
     delete stats.cooldownClassification;
     delete stats.cooldownModel;
     delete stats.rateLimitReset;
+    delete stats.otherRateLimits;
     delete stats.errorCount;
   }
 }
