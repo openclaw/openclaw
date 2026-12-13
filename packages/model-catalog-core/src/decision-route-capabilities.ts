@@ -27,7 +27,6 @@ const billing = z.discriminatedUnion("unit", [
   z.object({
     unit: z.literal("tokens"),
     source: billingSource,
-    /** Omitted rates are unknown; explicit zero is a published free token bucket. */
     usdPerMillion: z
       .object({
         input: z.number().nonnegative().finite().optional(),
@@ -38,14 +37,11 @@ const billing = z.discriminatedUnion("unit", [
   z.object({
     unit: z.enum(["decision-units", "requests"]),
     source: billingSource,
-    // Token-shaped catalog pricing cannot silently become per-decision pricing.
     usdPerMillion: z.never().optional(),
   }),
 ]);
 
-/** Declared route support; execution and grounding still require host authority. */
 export const DecisionRouteCapabilitiesSchema = DecisionAnswerCapabilitiesSchema.extend({
-  /** Provider-owned wire adapter identifier, not an endpoint or credential identity. */
   protocol: z
     .string()
     .max(64)
@@ -56,7 +52,6 @@ export const DecisionRouteCapabilitiesSchema = DecisionAnswerCapabilitiesSchema.
     .max(2)
     .refine((values) => new Set(values).size === values.length),
   reasoning: reasoning.optional(),
-  /** Support only. A request still needs explicit shared policy for extra egress/billing. */
   grounding: z
     .object({
       webSearch: z.boolean(),
