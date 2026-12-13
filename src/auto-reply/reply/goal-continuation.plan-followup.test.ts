@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setExitWakeRecorder } from "../../agents/bash-process-registry.js";
+import { addSession, deleteSession, markExited } from "../../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
@@ -150,19 +151,22 @@ describe("Plan follow-up after a delivered answer", () => {
     expect(enqueueFollowupRun).not.toHaveBeenCalled();
   });
 
-  it("leaves an armed command exit to wake its own chat", async () => {
+  it.each([
+    { origin: "current", expected: false },
+    { origin: "earlier", expected: true },
+  ])("checks a plan with an armed command from the $origin run", async ({ origin, expected }) => {
     const { params } = planFixture();
-    setExitWakeRecorder({
-      backgrounded: vi.fn(),
-      exited: vi.fn(),
-      hasPendingWake: ({ sessionKey, agentId }) =>
-        sessionKey === params.sessionKey && agentId === params.base.run.agentId,
-    });
+    const command = createProcessSessionFixture({ id: "plan-command", backgrounded: true });
+    command.agentId = params.base.run.agentId;
+    command.sessionKey = params.sessionKey;
+    command.startedByRunId = origin === "current" ? params.sourceRunId : "earlier-run";
+    addSession(command);
     try {
-      expect(await enqueueTurnSuccessor({ ...params, goalActive: false })).toBe(false);
-      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      expect(await enqueueTurnSuccessor({ ...params, goalActive: false })).toBe(expected);
+      expect(enqueueFollowupRun).toHaveBeenCalledTimes(expected ? 1 : 0);
     } finally {
-      setExitWakeRecorder(undefined);
+      markExited(command, 0, null, "completed");
+      deleteSession(command.id);
     }
   });
 

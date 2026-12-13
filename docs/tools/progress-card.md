@@ -36,7 +36,11 @@ For batch work with a known total, prefer a leading progress bar:
 
 ```json
 {
-  "markdown": "<progress aria-label=\"PRs reviewed · 12/30\" value=\"12\" max=\"30\"></progress>\n\nTwo obsolete PRs closed. Verifying the next fix."
+  "markdown": "<progress aria-label=\"PRs reviewed · 12/30\" value=\"12\" max=\"30\"></progress>\n\nTwo obsolete PRs closed.",
+  "plan": [
+    { "step": "Review the remaining PRs", "status": "in_progress" },
+    { "step": "Verify the fixes", "status": "pending" }
+  ]
 }
 ```
 
@@ -77,8 +81,9 @@ authority again when it starts. A follow-up turn never queues another one.
 The follow-up is skipped when the person sends a new message first, stops the
 session, or resets it, and when the session has an active Goal (the Goal's own
 continuation takes the next turn). Scheduled and cron turns, `openclaw agent`,
-session forks, Talk, and subagent runs do not queue a follow-up. A pending child result or an armed command exit takes precedence over a plan check. Old cards do not
-restart idle work. Completed, cleared, and note-only replacements do not request a
+session forks, Talk, and subagent runs do not queue a follow-up. A pending child
+result or a command from this run that will wake the chat on exit takes precedence
+instead. Old cards do not restart idle work. Completed, cleared, and note-only replacements do not request a
 follow-up. Other agent harnesses retain their own finalization policies.
 
 ## Pause without marking work complete
@@ -104,7 +109,7 @@ proceed; keep any other unresolved dependencies in the note.
 
 For eligible multi-step work with a known total, prefer a leading progress bar using observed completed/total counts: PRs reviewed, tests finished, files processed, or other meaningful work units. Prefer those counts over coarse phase counts such as "1 of 3 steps." Label exactly what the count measures: reviewed PRs are not merged PRs, and finished tests are not necessarily passing tests. Never invent percentages or infer completion from elapsed time. When the total is unknown, use a compact status note instead.
 
-Follow the bar with a short result, blocker, or next action. Use a checklist only when the work is genuinely sequential. Omit the checklist when a bar or sentence says it better, and do not repeat the same facts across the plan and Markdown. Update after meaningful batches or state changes, keeping the bar and its label current in every replacement. Markdown accepts ordinary formatting, links, and progress bars:
+Follow the bar with a short result, blocker, or next action. Keep actionable steps in the checklist alongside the bar. Use Markdown for context rather than repeating those steps. Update after meaningful batches or state changes, keeping the bar and its label current in every replacement. Markdown accepts ordinary formatting, links, and progress bars:
 
 ```md
 <progress aria-label="Checks finished · 3/7" value="3" max="7"></progress>
