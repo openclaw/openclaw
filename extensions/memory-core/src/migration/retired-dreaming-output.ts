@@ -205,7 +205,7 @@ function extractOutput(original: string) {
   const markers = original.matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)|<!--/gm);
   let codeFence: string | undefined;
   const fence = /<!-- openclaw:dreaming:(light|rem|deep|diary):(start|end) -->/y;
-  let pending: RegExpMatchArray | undefined;
+  let pending: RegExpExecArray | undefined;
   let cursor = 0;
   let remaining = "";
   for (const candidate of markers) {
