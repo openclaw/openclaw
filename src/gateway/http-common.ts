@@ -21,12 +21,6 @@ import {
 } from "./http-authorization-contract.js";
 import { PROXY_ATTRIBUTION_REQUIRED_REASON } from "./ingress-attribution.js";
 
-/**
- * Apply baseline security headers that are safe for all response types (API JSON,
- * HTML pages, static assets, SSE streams). Headers that restrict framing or set a
- * Content-Security-Policy are intentionally omitted here because some handlers
- * (canvas host) serve content that may be loaded inside frames.
- */
 export function setDefaultSecurityHeaders(
   res: ServerResponse,
   opts?: { strictTransportSecurity?: string | false },
@@ -43,7 +37,6 @@ export function setDefaultSecurityHeaders(
   }
 }
 
-/** Prepare an unsent error response; committed responses can only be closed. */
 export function prepareGatewayHttpErrorResponse(
   res: ServerResponse,
   statusMessage: string,
@@ -52,7 +45,6 @@ export function prepareGatewayHttpErrorResponse(
     return false;
   }
   if (res.headersSent) {
-    // Ending would frame a partial chunked body as a complete successful response.
     res.destroy();
     return false;
   }
@@ -63,14 +55,12 @@ export function prepareGatewayHttpErrorResponse(
   return true;
 }
 
-/** Finish a failed request without rewriting committed headers or orphaning its transport. */
 export function finishFailedGatewayHttpResponse(res: ServerResponse): void {
   if (prepareGatewayHttpErrorResponse(res, "Internal Server Error")) {
     respondPlainText(res, 500, res.statusMessage);
   }
 }
 
-/** The listener can serve requests before background agent preparation finishes. */
 export function finishGatewayHttpDatabaseAdmissionError(
   res: ServerResponse,
   error: unknown,
@@ -201,7 +191,6 @@ export function sendMissingScopeForbidden(res: ServerResponse, missingScope: str
   });
 }
 
-/** The session exists but is not visible to the authenticated profile. */
 export function sendSessionReadForbidden(res: ServerResponse) {
   res.setHeader("cache-control", "no-store");
   sendJson(res, 403, {
@@ -263,7 +252,6 @@ export function setSseHeaders(res: ServerResponse) {
   res.flushHeaders?.();
 }
 
-/** Deferred delivery retains request admission independently of agent settlement. */
 export function retainGatewayHttpResponseWork(res: ServerResponse): () => void {
   const releaseRootWork = retainGatewayRootWorkAdmissionContinuation();
   const release = () => {
@@ -273,14 +261,12 @@ export function retainGatewayHttpResponseWork(res: ServerResponse): () => void {
   };
   res.once("finish", release);
   res.once("close", release);
-  // Input preparation can outlive a response that already closed or finished.
   if (res.destroyed || res.writableFinished) {
     release();
   }
   return release;
 }
 
-/** Abort reason used when the HTTP client disconnects before delivery. */
 class ClientDisconnectError extends Error {
   constructor() {
     super("HTTP client disconnected");
@@ -320,9 +306,6 @@ export function watchClientDisconnect(
     }
     stopWatchingDisconnect();
   };
-  // Completed responses release socket watchers; keep response errors handled
-  // until close so a failed flush cannot become process-fatal. Some compatible
-  // runtimes publish only the response close when a client disconnects.
   res.on("error", handleClose);
   res.once("close", handleResponseClose);
   res.once("finish", stopWatchingDisconnect);

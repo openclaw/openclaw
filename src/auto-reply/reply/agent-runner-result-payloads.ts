@@ -47,7 +47,6 @@ import {
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
-import { appendCyberAccessProgramNotice } from "./access-program-notice.js";
 import {
   buildSilentFallbackFailurePayload,
   hasSuccessfulSourceReplyDelivery,
@@ -148,7 +147,6 @@ export async function prepareReplyAgentPayloads(state: {
     trigger: resolveReplyRunTrigger(context),
     currentInboundEventKind: followupRun.currentInboundEventKind,
   } satisfies Parameters<typeof shouldDeliverMissingReplyNotice>[0];
-  // A person who steered into this automatic turn turns its optional policy into an owed answer.
   const terminalReplyExpectation = resolveReplyExpectation(replyPolicy);
   const missingReplyNoticeAllowed = shouldDeliverMissingReplyNotice(replyPolicy);
   const backgroundMissingReply =
@@ -171,7 +169,6 @@ export async function prepareReplyAgentPayloads(state: {
     runResult.meta.terminalReply.code === "message-tool-not-called" &&
     followupRun.strandedReplyRetry !== true;
   const implicitContinuation = runResult.meta?.continuationPending === true;
-  // Completion-message children own their continuation; detached media retains its own run owner.
   const continuationOwner =
     implicitContinuation && hasCompletionMessageSessionSpawn(runResult.acceptedSessionSpawns)
       ? {
@@ -193,8 +190,6 @@ export async function prepareReplyAgentPayloads(state: {
   const committedMessagingToolSourceReplyDelivery =
     hasCommittedSourceReplyDeliveryEvidence(runResult);
   const completedSourceReplyDelivery = hasCompletedSourceReplyDeliveryEvidence(runResult);
-  // A terminal payload can confirm an earlier progress send as its final answer.
-  // Explicit delivery custody and unfinished/failed turns remain authoritative.
   const canCompleteFromMessagingToolDuplicate =
     runResult.sourceReplyDeliveryState === undefined &&
     (resolveExplicitFinalSourceReplyDeliveryEvidence(runResult) === undefined ||
@@ -242,8 +237,6 @@ export async function prepareReplyAgentPayloads(state: {
         }
       }
     : undefined;
-  // Compaction notices are progress, not a terminal reply. Dispatcher-backed
-  // delivery settles after this run returns, so it cannot prove turn completion here.
   const shouldDeliverTerminalFailure = Boolean(
     terminalFailurePayload &&
     completion.outcome !== "delivered" &&
@@ -262,7 +255,6 @@ export async function prepareReplyAgentPayloads(state: {
           continuationPending: implicitContinuation,
           mediaContinuation: implicitContinuation && !continuationOwner,
           yieldAcknowledgment: runResult.meta?.yieldAcknowledgment,
-          // Child spawns do not suppress a model-authored acknowledgment.
           hasVisibleMessageDelivery:
             successfulSourceReplyDelivery ||
             committedMessagingToolSourceReplyDelivery ||
@@ -296,8 +288,6 @@ export async function prepareReplyAgentPayloads(state: {
       runtimePolicySessionKey,
       opts,
     });
-    // The guard above limits this to a one-shot recovery turn. A second miss
-    // always gets a diagnostic, even when the retry produced no final text.
     const recovery = resolveStrandedReplyRecovery({
       base: followupRun,
       replyOperation,
@@ -314,15 +304,11 @@ export async function prepareReplyAgentPayloads(state: {
   if (sourceReplyDelivery === "delivered") {
     await opts?.onObservedReplyDelivery?.();
   }
-  // WebChat links resolve against saved transcript entries, not RPC run IDs.
   const recorder = followupRun.userTurnTranscriptRecorder;
   const currentMessageId =
     isInternalMessageChannel(replyToChannel) && recorder
       ? recorder.getAdmissionReceipt()?.entryId
       : (sessionCtx.MessageSidFull ?? sessionCtx.MessageSid);
-  // A terminal fallback is built separately after normal payload filtering.
-  // Share this state across deliverable lanes so replyToMode=first still threads
-  // at most one visible payload without hidden reasoning/commentary consuming it.
   const applyDeliveredReplyToMode = createReplyToModeFilterForChannel(replyToMode, replyToChannel);
   const isGeneratedToolWarning = (payload: ReplyPayload) =>
     getReplyPayloadMetadata(payload)?.toolErrorWarning !== undefined;
@@ -460,6 +446,7 @@ export async function prepareReplyAgentPayloads(state: {
     selectedModel,
     activeProvider: sessionModel.provider,
     activeModel: sessionModel.model,
+    requestedFastMode: runResult.meta.agentMeta?.requestedFastMode,
   };
   if (fallbackNoticeChanged && fallbackTransition.fallbackTransitioned) {
     emitAgentEvent({
@@ -500,10 +487,6 @@ export async function prepareReplyAgentPayloads(state: {
         previousActiveModel: fallbackTransition.previousState.activeModel,
       });
     }
-  }
-  // Silent finals drop notices, so leave the one-time claim for a visible reply.
-  if (!authoredSilence && !automationNoChange) {
-    fallbackNoticeText = appendCyberAccessProgramNotice(fallbackNoticeText, context, accounting);
   }
   const fallbackNoticePayloads: ReplyPayload[] = fallbackNoticeText
     ? [
@@ -557,7 +540,6 @@ export async function prepareReplyAgentPayloads(state: {
     });
   }
 
-  // Dispatch installs onRawLlmResponse only when output capture is enabled.
   if (opts?.onRawLlmResponse) {
     const finalDiagnosticResponse = resolveDiagnosticModelResponse(runResult);
     if (finalDiagnosticResponse !== undefined) {
@@ -565,7 +547,6 @@ export async function prepareReplyAgentPayloads(state: {
     }
   }
 
-  // An authored NO_REPLY or no-change ending is no answer to a person who is owed one.
   const quietFinal = (authoredSilence || automationNoChange) && completion.outcome !== "missing";
   const sourcePayloads = selectAutomationReplyPayloads(
     payloadArray,
@@ -667,8 +648,6 @@ export async function prepareReplyAgentPayloads(state: {
   }
 
   const successfulCronAdds = runResult.successfulCronAdds ?? 0;
-  // The built-in harness omits its summary when no tools ran. Other harnesses may
-  // not report tool use. A winning fallback may omit earlier calendar or shell calls.
   const checkCompletion =
     fallbackAttempts.length === 0 &&
     runResult.meta?.executionTrace?.fallbackUsed !== true &&
@@ -682,8 +661,6 @@ export async function prepareReplyAgentPayloads(state: {
       typeof payload.text === "string" &&
       hasUnbackedReminderCommitment(payload.text, checkCompletion),
   );
-  // Suppress the guard note when an existing cron job (created in a prior
-  // turn) already covers the commitment — avoids false positives.
   const coveredByExistingCron =
     hasReminderCommitment && successfulCronAdds === 0
       ? await hasSessionRelatedCronJobs(sessionKey)
@@ -723,8 +700,6 @@ export async function prepareReplyAgentPayloads(state: {
     replyUsageState,
   });
 
-  // Refresh inherited verbosity even when it started off: session preferences
-  // and plugin diagnostics may change while the model runs.
   if (followupRun.run.verboseLevelOverride !== "off" || followupRun.run.traceAuthorized === true) {
     activeSessionEntry = context.completion
       ? await context.completion.refresh()

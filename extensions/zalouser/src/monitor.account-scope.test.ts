@@ -22,7 +22,9 @@ import {
 
 type ListenerParams = Parameters<typeof import("./zalo-js.js").startZaloListener>[0];
 
-it("publishes ready and scopes DM pairing-store reads and requests to accountId", async () => {
+it("publishes ready and scopes DM pairing-store reads and requests to accountId", async ({
+  signal,
+}) => {
   const readAllowFromStore = vi.fn(async ({ accountId }: { accountId?: string }) =>
     accountId === "beta" ? [] : ["attacker"],
   );
@@ -90,7 +92,7 @@ it("publishes ready and scopes DM pairing-store reads and requests to accountId"
           terminalDisconnect: undefined,
         });
       });
-      const terminal = observeZalouserIngressVerdict(ingressQueue, msgId, "completed");
+      const terminal = observeZalouserIngressVerdict(ingressQueue, msgId, "completed", signal);
       await listenerParams.onMessage(createRawZalouserMessageFromNormalized(message));
       await terminal;
     } finally {

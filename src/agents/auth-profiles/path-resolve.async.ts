@@ -12,7 +12,6 @@ import {
 } from "./path-resolve.js";
 import type { SharedAuthStoreOwnership } from "./types.js";
 
-/** Fill the same process-stable owner cache without reading SQLite on the caller. */
 export async function resolveSharedAuthStoreOwnershipAsync(
   context: OpenClawStateWorkerContext,
 ): Promise<SharedAuthStoreOwnership> {
@@ -27,7 +26,6 @@ export async function resolveSharedAuthStoreOwnershipAsync(
     { artifactPreservingReadOnly: isArtifactPreservingStateRead() },
   );
   context.admission.assertCurrent();
-  // An explicit commit/reload while this read waited remains the authoritative owner.
   const current = getSharedAuthStoreOwnershipAtPath(databasePath);
   if (current) {
     return current;
@@ -35,18 +33,15 @@ export async function resolveSharedAuthStoreOwnershipAsync(
   return cacheSharedAuthStoreOwnershipAtPath(databasePath, value);
 }
 
-/** Prepare cold ownership once; warm lifecycle entries consume the published fact directly. */
 export async function prepareSharedAuthStoreOwnership(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<SharedAuthStoreOwnership> {
-  // Capture before the first await so preparation retains its caller's admitted generation.
   return (
     getPreparedSharedAuthStoreOwnership(env) ??
     resolveSharedAuthStoreOwnershipAsync(captureOpenClawStateWorkerContext({ env }))
   );
 }
 
-/** Reload shared auth ownership after an explicitly joined auth child mutation. */
 export async function reloadSharedAuthStoreOwnership(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<SharedAuthStoreOwnership> {

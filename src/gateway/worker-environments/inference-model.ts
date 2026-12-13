@@ -12,7 +12,6 @@ import {
   createModelVisibilityPolicy,
   RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
 } from "../../agents/model-visibility-policy.js";
-import { resolveModelCatalogIdentityKey } from "../../agents/openai-model-routes.js";
 import type { PreparedModelRuntimeSnapshot } from "../../agents/prepared-model-runtime.js";
 import { projectProviderModelRouteConfig } from "../../agents/provider-model-route.js";
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
@@ -68,14 +67,7 @@ async function resolveApprovedWorkerModelSelection(params: ResolveApprovedWorker
   ) {
     return undefined;
   }
-  const resolvedKey = resolveModelCatalogIdentityKey({
-    provider: resolved.ref.provider,
-    id: resolved.ref.model,
-  });
-  const known =
-    policy.allowedCatalog.some((entry) => resolvedKey === resolveModelCatalogIdentityKey(entry)) ||
-    policy.retainedKeys.has(resolvedKey);
-  if (!known || !policy.allows(resolved.ref)) {
+  if (!policy.allows(resolved.ref)) {
     return undefined;
   }
   const harnessPolicy = resolveAgentHarnessPolicy({
@@ -165,19 +157,13 @@ export async function resolveApprovedWorkerModel(params: ResolveApprovedWorkerMo
         ? routeResolution.routes.find((candidate) => candidate.authRequirement === routeRequirement)
         : undefined;
     if (route) {
-      // Worker placement owns the agent harness, while the gateway-owned profile
-      // owns the provider route. Keep those decisions separate or OAuth can be
-      // materialized as a public API-key endpoint and fail before the first token.
       modelConfig = projectProviderModelRouteConfig({
         provider: resolved.ref.provider,
         config: lifecycleConfig,
         route,
       });
     }
-    // Route projection and credential selection are one decision. Pin even an
-    // automatic profile so generic auth fallback cannot cross to another route.
     const prepared = await prepareSimpleCompletionModel({
-      // This session-bound worker owner revalidates the exact live turn after awaited work.
       workerInferenceAuthority: { assertCurrent: params.assertCurrent },
       cfg: modelConfig,
       transport: "provider-stream",

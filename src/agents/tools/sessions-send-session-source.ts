@@ -24,7 +24,6 @@ export function withSessionsSendRequesterSource<T>(
     : consume();
 }
 
-/** Incognito requesters read the selected memory owner; durable targets use the worker. */
 export function createSessionsSendSessionReaders(cfg: OpenClawConfig) {
   const readTarget = (key: string, agentId: string) =>
     resolveGatewaySessionStoreTargetInWorker({

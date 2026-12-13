@@ -1,4 +1,3 @@
-// Byte snapshots and budgets of the whole system prompt for the two measured install shapes.
 import { describe, expect, it } from "vitest";
 import { PROMPT_BUDGET_BYTES, SYSTEM_PROMPT_SECTIONS } from "./system-prompt-manifest.js";
 import {

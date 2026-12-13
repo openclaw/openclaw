@@ -11,7 +11,6 @@ import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.
 import { matchesAgentDatabaseReadCandidatePath } from "../state/openclaw-agent-db-resources.js";
 import type { SessionSharingTarget } from "./session-sharing-policy.js";
 
-/** Capture the complete selector family before resolving its physical owner. */
 export function captureSessionSharingStore(
   target: Pick<SessionSharingTarget, "agentId" | "storePath" | "readSource">,
   env: NodeJS.ProcessEnv,
@@ -31,7 +30,6 @@ export function captureSessionSharingStore(
     ) {
       throw new Error("Session sharing source changed");
     }
-    // Listing may fail even while the admitted exact file remains accessible.
     candidates.push(known);
   }
   const identities = captureSessionStoreCandidateIdentities(candidates);

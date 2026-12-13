@@ -29,8 +29,6 @@ const DEFAULT_MODEL_RUN_PRUNE_AFTER_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_SESSION_MAX_ENTRIES = 5000;
 const DEFAULT_SESSION_MAINTENANCE_MODE: SessionMaintenanceMode = "enforce";
 const DEFAULT_SESSION_DISK_BUDGET_HIGH_WATER_RATIO = 0.8;
-// Conversation history stays in SQLite until physical main-file + WAL + artifact usage crosses
-// this budget. Cleanup then extracts historical sessions oldest-first before reclaiming rows.
 const DEFAULT_SESSION_MAX_DISK_BYTES = 10 * 1024 * 1024 * 1024;
 const STRICT_ENTRY_MAINTENANCE_MAX_ENTRIES = 49;
 const MIN_BATCHED_ENTRY_MAINTENANCE_SLACK = 25;
@@ -90,15 +88,11 @@ function resolveMaxDiskBytes(maintenance?: SessionMaintenanceConfig): number | n
   }
   try {
     const bytes = parseByteSize(normalized);
-    // A zero or negative budget is not a usable cap; treat it the same as an
-    // explicit disable so maintenance does not delete every session artifact.
     if (bytes <= 0) {
       return null;
     }
     return bytes;
   } catch {
-    // A malformed explicit value must not opt the user into destructive
-    // budget cleanup they never chose; disable the budget instead.
     return null;
   }
 }
@@ -121,8 +115,6 @@ function resolveHighWaterBytes(
   }
   try {
     const parsed = parseByteSize(normalized);
-    // A zero target cannot stop cleanup while any bytes remain, so use the
-    // default instead of evicting every unprotected session and archive.
     return parsed > 0 ? Math.min(parsed, maxDiskBytes) : defaultHighWaterBytes;
   } catch {
     return defaultHighWaterBytes;
@@ -133,6 +125,7 @@ export function resolveSessionColdStorageConfig(maintenance?: SessionMaintenance
   return {
     enabled: maintenance?.coldStorage?.enabled ?? true,
     afterDays: maintenance?.coldStorage?.afterDays ?? 30,
+    detachArchivedAfterDays: maintenance?.coldStorage?.detachArchivedAfterDays,
   };
 }
 
@@ -150,7 +143,6 @@ export function resolveMaintenanceConfigFromInput(
     maxEntries: maintenance?.maxEntries ?? DEFAULT_SESSION_MAX_ENTRIES,
     modelRunPruneAfterMs: DEFAULT_MODEL_RUN_PRUNE_AFTER_MS,
     preserveRecentMs: resolveMaintenanceDuration(maintenance?.preserveRecent, null),
-    // Missing or invalid retention keeps extracted transcripts until disk-budget pressure.
     resetArchiveRetentionMs: resolveMaintenanceDuration(maintenance?.resetArchiveRetention, null),
     maxDiskBytes,
     highWaterBytes: resolveHighWaterBytes(maintenance, maxDiskBytes),
@@ -176,7 +168,6 @@ function resolveSessionEntryMaintenanceHighWater(maxEntries: number): number {
     return 1;
   }
   if (maxEntries <= STRICT_ENTRY_MAINTENANCE_MAX_ENTRIES) {
-    // Small caps run strictly so operator-configured tiny stores do not drift far past the limit.
     return maxEntries + 1;
   }
   const slack = Math.max(
@@ -200,16 +191,8 @@ export function shouldRunSessionEntryMaintenance(params: {
 export function shouldRunModelRunPrune(params: {
   maintenance: Pick<ResolvedSessionMaintenanceConfig, "maxEntries">;
   entryCount: number;
-  /**
-   * True when the caller caps immediately to `maxEntries` in the same pass (forced
-   * maintenance / `sessions cleanup`) rather than using the batched high-water trigger.
-   */
   force?: boolean;
 }): boolean {
-  // Model-run cleanup is pressure-gated, and must align with whichever cap step runs alongside it.
-  // Forced maintenance caps immediately down to `maxEntries`, so prune stale probes first whenever
-  // that cap would actually evict; otherwise stale probes would survive while real sessions get
-  // capped. Batched runtime writes instead use the high-water trigger.
   if (params.force) {
     return params.entryCount > params.maintenance.maxEntries;
   }
@@ -219,11 +202,6 @@ export function shouldRunModelRunPrune(params: {
   });
 }
 
-/**
- * Archive stale durable entries in place; remove only disposable runtime entries.
- * Entries without `updatedAt` are kept (cannot determine staleness).
- * Mutates `store` in-place.
- */
 export function pruneStaleEntries(
   store: Record<string, SessionEntry>,
   overrideMaxAgeMs?: number,
@@ -267,11 +245,6 @@ export function pruneStaleEntries(
   return pruned;
 }
 
-/**
- * Remove stale one-shot gateway model-run probe sessions before normal retention/capping.
- * Existing polluted stores may not carry modelRun metadata, so this intentionally keys off the
- * strict explicit model-run UUID session shape created by the gateway probe CLI path.
- */
 export function pruneStaleModelRunEntries(
   store: Record<string, SessionEntry>,
   overrideMaxAgeMs?: number | null,
@@ -312,11 +285,6 @@ export function pruneStaleModelRunEntries(
 
 const DEFAULT_QUOTA_SUSPENSION_TTL_MS = 30 * 60 * 1000;
 
-/**
- * Resolves the TTL maintenance patch for one session entry without reading or
- * mutating the whole store. Attempt hot paths use this before entry-scoped
- * accessor writes so unrelated sessions stay out of the request path.
- */
 export function resolveQuotaSuspensionEntryMaintenance(params: {
   entry: SessionEntry;
   now: number;
@@ -337,7 +305,6 @@ export function resolveQuotaSuspensionEntryMaintenance(params: {
   return null;
 }
 
-/** Archive inactive dashboard sessions while retaining runtime-owned or explicitly active keys. */
 export function archiveStaleDashboardEntries(
   store: Record<string, SessionEntry>,
   archiveAfterMs: number | null,
@@ -402,12 +369,9 @@ function isProtectedSessionMaintenanceEntry(
   sessionKey: string,
   entry: SessionEntry | undefined,
 ): boolean {
-  // Human conversation surfaces are protected; synthetic automation sessions are disposable.
   if (isSyntheticSessionMaintenanceKey(sessionKey)) {
     return false;
   }
-  // Primary sessions are operator-facing and must survive maintenance even without an active
-  // admission. Global scope uses the literal `global` key instead of `agent:<id>:main`.
   if (isPrimarySessionMaintenanceKey(sessionKey)) {
     return true;
   }
@@ -429,7 +393,6 @@ function isProtectedSessionMaintenanceEntry(
 type SessionMaintenanceEntryParams = {
   key: string;
   entry: SessionEntry | undefined;
-  /** Keep every durable row unarchived while a preserve provider is still loading. */
   deferArchiving?: boolean;
   preserveKeys?: ReadonlySet<string>;
   preserveRecentMs?: number | null;
@@ -440,10 +403,6 @@ function shouldPreserveNonArchivedMaintenanceEntry(params: SessionMaintenanceEnt
   if (params.entry?.pinnedAt !== undefined && isPinnableSessionEntry(params.key, params.entry)) {
     return true;
   }
-  // A model lock is durable harness ownership, not merely a UI restriction.
-  // Evicting the row can strand its native runtime binding and later recreate
-  // the same conversation under an incompatible model, so pressure may exceed
-  // configured retention limits while the lock remains.
   return (
     params.entry?.resumeAfterRestart !== undefined ||
     params.entry?.pendingFinalDelivery?.kind === "transport-only" ||
@@ -455,8 +414,6 @@ function shouldPreserveNonArchivedMaintenanceEntry(params: SessionMaintenanceEnt
 }
 
 export function shouldPreserveMaintenanceEntry(params: SessionMaintenanceEntryParams): boolean {
-  // Ordinary age/count maintenance never deletes an archived session. Disk-budget cleanup has a
-  // separate positive eligibility check for rows that this product automatically archived.
   return (
     params.entry?.archivedAt !== undefined ||
     (params.deferArchiving === true && !isSyntheticSessionMaintenanceKey(params.key)) ||
@@ -488,9 +445,6 @@ function selectSessionEntryCapVictims(
     return [];
   }
 
-  // Only unarchived rows consume the browsing cap. Protected rows are never victims. If protected
-  // rows alone exceed the cap, maintenance archives or removes every eligible row and leaves the
-  // excess intact.
   const eligibleKeys = keys.filter(
     (key) =>
       !shouldPreserveMaintenanceEntry({
@@ -502,9 +456,6 @@ function selectSessionEntryCapVictims(
         deferArchiving,
       }),
   );
-  // Rank the whole eligible roster by its latest activity signal so the sessions untouched for
-  // longest are handled first. Reversing first preserves the prior stable-sort behavior: later
-  // inserted entries win timestamp ties.
   return eligibleKeys
     .toReversed()
     .toSorted(
@@ -514,13 +465,6 @@ function selectSessionEntryCapVictims(
     .slice(0, overflow);
 }
 
-/**
- * Cap the unarchived store to N entries. Ordinary sessions are archived; synthetic runtime rows
- * remain disposable and are removed. Protected rows count toward the cap but are never changed,
- * so a store whose protected rows alone exceed the cap remains above it until protection is
- * released.
- * Mutates `store` in-place.
- */
 export function capEntryCount(
   store: Record<string, SessionEntry>,
   maxEntries: number,

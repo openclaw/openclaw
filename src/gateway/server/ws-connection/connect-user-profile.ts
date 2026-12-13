@@ -30,6 +30,7 @@ import {
   bindGatewayConnectOperatorAccess,
   prepareGatewayConnectOperatorAccess,
 } from "./connect-operator-access.js";
+import { isPersonalCredentialUi } from "./connect-policy.js";
 import type {
   DeviceAuthorizedGatewayConnect,
   GatewayConnectPhaseContext,
@@ -37,7 +38,6 @@ import type {
 
 type PreparedConnectProfile = Awaited<ReturnType<typeof resolveAuthenticatedProfile>>;
 
-/** Provider identity enrichment remains owned by the admitted profile lifecycle. */
 export function scheduleGatewayConnectProfileSync(params: {
   context: GatewayConnectPhaseContext;
   state: DeviceAuthorizedGatewayConnect;
@@ -94,7 +94,6 @@ export function scheduleGatewayConnectProfileSync(params: {
   }
 }
 
-/** One connection retains its profile authority through admission and later identity refreshes. */
 export function createGatewayConnectProfileLifecycle(
   context: GatewayConnectPhaseContext,
   state: DeviceAuthorizedGatewayConnect,
@@ -143,7 +142,6 @@ export function createGatewayConnectProfileLifecycle(
       } else {
         registered.authenticatedUserProfile = profile;
       }
-      // Deferred attachment must prepare access without replacing an admitted grant.
       if (registered.internal?.operatorAccessAuthority === undefined) {
         prepareGatewayConnectOperatorAccess(registered);
         if (!bindGatewayConnectOperatorAccess(context, registered)) {
@@ -189,7 +187,6 @@ async function resolveAuthenticatedProfile(
   return prepared;
 }
 
-/** Role and access policies need verified identity before admission; attribution alone may defer it. */
 export async function resolveGatewayConnectProfileAdmission(params: {
   context: Pick<
     GatewayConnectPhaseContext,
@@ -198,11 +195,12 @@ export async function resolveGatewayConnectProfileAdmission(params: {
     Parameters<typeof rejectUnavailableProfileConnect>[0] & {
       handler: Pick<GatewayConnectPhaseContext["handler"], "connId" | "logWsControl">;
     };
-  state: Pick<DeviceAuthorizedGatewayConnect, "authResult" | "role" | "authMethod">;
+  state: Pick<DeviceAuthorizedGatewayConnect, "authResult" | "role" | "authMethod"> &
+    Partial<
+      Pick<DeviceAuthorizedGatewayConnect, "isBrowserOperatorUi" | "isWebchat" | "isNativeAppUi">
+    >;
   ownerProfileExpected: boolean;
-  /** Effective connection scopes; hello publishes the activity viewer they imply. */
   connectionScopes: readonly string[];
-  /** The profile an OpenClaw ID owner device's linked account names (OCF-510). */
   linkedOwnerProfile?: { profileId: string; updatedAt: number } | null;
   authenticatedUserId: string | undefined;
   requestHeaders?: IncomingHttpHeaders;
@@ -210,9 +208,24 @@ export async function resolveGatewayConnectProfileAdmission(params: {
   assertCurrent?: () => void;
 }): Promise<{ ok: true; prepared?: PreparedConnectProfile } | { ok: false }> {
   const { context, state, ownerProfileExpected, authenticatedUserId } = params;
+  if (state.authResult.deviceTokenPerson) {
+    try {
+      const prepared = await resolveAuthenticatedProfile(
+        state.authResult.deviceTokenPerson.profileId,
+        0,
+        params.assertCurrent,
+        context.recordAttachTiming,
+      );
+      if (prepared.profile.profileId !== state.authResult.deviceTokenPerson.profileId) {
+        throw new Error("Personal device credential identity changed");
+      }
+      return { ok: true, prepared };
+    } catch (error) {
+      await rejectUnavailableProfileConnect(context, error);
+      return { ok: false };
+    }
+  }
   if (params.linkedOwnerProfile) {
-    // Attribution only: a profile that vanished since the lookup returns the owner device
-    // to the shared owner rather than refusing its certificate.
     try {
       const prepared = await resolveAuthenticatedProfile(
         params.linkedOwnerProfile.profileId,
@@ -235,15 +248,13 @@ export async function resolveGatewayConnectProfileAdmission(params: {
   }
   const profileRequired =
     Boolean(state.authResult.delegation) ||
+    Boolean(state.role === "operator" && isPersonalCredentialUi(state) && authenticatedUserId) ||
     isNamedOperatorRoleEnforcementEnabled(context.configSnapshot) ||
     Boolean(context.configSnapshot.gateway?.openclawId?.enabled) ||
     hasGatewayOperatorAccessPolicies(context.configSnapshot, {
       openclawIdPrincipal:
         state.authMethod === "trusted-proxy" ? state.authResult.openclawId : undefined,
     });
-  // Without operator.read, hello publishes the caller's own profile as its activity viewer
-  // (resolveProfileActivityViewerId). Attaching that profile after hello would change the
-  // published viewer and retire the connection, so it resolves before hello.
   const helloNamesActivityViewer =
     state.role === "operator" &&
     !roleScopesAllow({

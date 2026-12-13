@@ -312,6 +312,8 @@ function Standup(props: { model: LogbookModel; actions: LogbookActions }) {
 
 function Ask(props: { model: LogbookModel; actions: LogbookActions }) {
   const [question, setQuestion] = createSignal("");
+  const [submitFocused, setSubmitFocused] = createSignal(false);
+  const pending = () => props.actions.askPending() || props.model.state.askLoading;
   return (
     <section class="card logbook-side__card">
       <div class="card-title">{t("logbook.ask.title")}</div>
@@ -333,13 +335,13 @@ function Ask(props: { model: LogbookModel; actions: LogbookActions }) {
         />
         <ActionButton
           type="submit"
-          disabled={
-            !question().trim() || props.actions.askPending() || props.model.state.askLoading
-          }
+          disabled={!question().trim() || (pending() && !submitFocused())}
+          aria-disabled={pending() ? "true" : undefined}
+          aria-busy={pending() ? "true" : undefined}
+          onFocus={() => setSubmitFocused(true)}
+          onBlur={() => setSubmitFocused(false)}
         >
-          {props.actions.askPending() || props.model.state.askLoading
-            ? t("common.loading")
-            : t("logbook.ask.submit")}
+          {pending() ? t("common.loading") : t("logbook.ask.submit")}
         </ActionButton>
       </form>
       <Show when={props.actions.answer()}>
@@ -382,8 +384,20 @@ export function Logbook(props: LogbookProps) {
           >
             ›
           </ActionButton>
-          <Show when={!isToday()}>
-            <ActionButton onClick={() => void load({ today: true })}>
+          <Show when={!isToday() || state().todayPending}>
+            <ActionButton
+              onClick={() => void load({ today: true })}
+              disabled={state().todayPending}
+              aria-busy={state().todayPending ? "true" : undefined}
+            >
+              <span
+                class="btn__spinner"
+                aria-hidden="true"
+                style={{
+                  visibility: state().todayPending ? "visible" : "hidden",
+                  "animation-play-state": state().todayPending ? "running" : "paused",
+                }}
+              />
               {t("logbook.nav.today")}
             </ActionButton>
           </Show>
@@ -410,8 +424,17 @@ export function Logbook(props: LogbookProps) {
               </ActionButton>
             )}
           </Show>
-          <ActionButton onClick={() => void model.analyze()} disabled={state().analysisPending}>
+          <ActionButton
+            onClick={() => void model.analyze()}
+            aria-disabled={state().analysisPending ? "true" : undefined}
+            aria-busy={state().analysisPending ? "true" : undefined}
+            aria-describedby={state().analysisError ? "logbook-analysis-error" : undefined}
+          >
             {t("logbook.actions.analyzeNow")}
+            <span
+              class={["btn__spinner", { logbook__idle: !state().analysisPending }]}
+              aria-hidden="true"
+            />
           </ActionButton>
           <RefreshButton
             label={t("common.refresh")}
@@ -420,6 +443,11 @@ export function Logbook(props: LogbookProps) {
           />
         </div>
       </header>
+      <Show when={state().analysisError}>
+        <InlineAlert tone="danger" id="logbook-analysis-error">
+          {state().analysisError}
+        </InlineAlert>
+      </Show>
       <Show when={state().error}>
         <InlineAlert tone="danger" role="alert">
           {state().error}

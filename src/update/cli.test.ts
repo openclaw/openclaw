@@ -17,7 +17,9 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import * as stateDatabaseCache from "../state/openclaw-state-db-cache.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
+import { splitShellArgs } from "../utils/shell-argv.js";
 import { VERSION } from "../version.js";
+import { markForwarding } from "./attach-launcher.js";
 import { registerReleaseUpdateGatewayTests } from "./cli.gateway.test-support.js";
 import {
   runReleaseUpdateCli,
@@ -25,7 +27,7 @@ import {
   waitForReleaseUpdateFailure,
 } from "./cli.js";
 import * as installationIdentity from "./installation-identity.js";
-import { TRIAL_BUDGET_MS } from "./launcher.js";
+import { TRIAL_BUDGET_MS, writeLauncher } from "./launcher.js";
 import type { prepareUpdate } from "./run.js";
 import { createTrialPending, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as releaseStore from "./store.js";
@@ -929,21 +931,31 @@ it("prepares locally when the local Gateway has no usable credentials", async ()
   expect(process.exitCode).toBe(0);
 });
 
+const newerBunPackage = {
+  manager: "bun",
+  version: "2026.11.10",
+  target: true,
+  pending: false,
+} as const;
+
 it.each([
-  { version: "2026.11.10", target: true, action: undefined, pending: false },
-  { version: "2026.11.7", target: false, action: undefined, pending: false },
-  { version: "2026.11.10", target: true, action: "restart", pending: false },
-  { version: "2026.11.10", target: false, action: "start", pending: true },
+  { manager: "npm", version: "2026.11.10", target: true, action: undefined, pending: false },
+  { manager: "npm", version: "2026.11.7", target: false, action: undefined, pending: false },
+  { manager: "npm", version: "2026.11.10", target: true, action: "restart", pending: false },
+  { manager: "npm", version: "2026.11.10", target: false, action: "start", pending: true },
+  { ...newerBunPackage, action: "restart", failedBuild: "different-build" },
+  { ...newerBunPackage, action: undefined, failedBuild: "installed" },
+  { manager: "bun", version: "2026.11.7", target: false, action: "restart", pending: false },
 ] as const)(
-  "lets the resident update from npm $version without an implicit downgrade ($action, pending=$pending)",
-  async ({ version, target, action, pending }) => {
+  "lets the resident update from $manager $version without an implicit downgrade ($action, pending=$pending)",
+  async (scenario) => {
+    const { manager, version, target, action, pending } = scenario;
     const npmPrefix = path.join(home.home, "npm");
-    const frontend = path.join(
-      npmPrefix,
-      ...(process.platform === "win32" ? [] : ["lib"]),
-      "node_modules",
-      "openclaw",
-    );
+    const globalDir =
+      manager === "bun"
+        ? path.join(home.home, ".bun", "install", "global")
+        : path.join(npmPrefix, ...(process.platform === "win32" ? [] : ["lib"]));
+    const frontend = path.join(globalDir, "node_modules", "openclaw");
     const npmBin = process.platform === "win32" ? npmPrefix : path.join(npmPrefix, "bin");
     const resident = path.join(resolvePrefix(), "releases", "resident", "openclaw");
     await fs.mkdir(frontend, { recursive: true });
@@ -960,18 +972,59 @@ it.each([
     );
     await switchLink(resident);
     const receipt = path.join(home.home, "resident-update.json");
+    const launcher = await writeLauncher(resolvePrefix());
+    await fs.mkdir(path.join(resident, "dist"));
     await fs.writeFile(
-      path.join(resolvePrefix(), "openclaw-launcher.mjs"),
+      path.join(resident, "dist", "entry.js"),
       `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(process.argv.slice(2))); if (process.argv.includes("--json")) console.log(JSON.stringify({status:"running",runId:"fixture",phase:"activating"}));`,
     );
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
-    if (pending) {
-      await createTrialPending({
+    const failedBuild = "failedBuild" in scenario ? scenario.failedBuild : undefined;
+    if (pending || failedBuild) {
+      const trial = await createTrialPending({
         runId: "prepared-without-forwarding",
         target: "releases/prepared/openclaw",
         previous: resident,
         version,
+        buildId: failedBuild,
       });
+      if (failedBuild) {
+        await fs.mkdir(path.join(frontend, "dist"));
+        await fs.writeFile(path.join(frontend, "dist/build-info.json"), '{"buildId":"installed"}');
+        await writeTrial({ ...trial, phase: "rolled-back" });
+      }
+    }
+    if (failedBuild === "installed") {
+      vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(frontend);
+      await tryAdoptInstalledPackageForGateway({ json: false, action: "restart" });
+      await expect(
+        fs.stat(receipt),
+        "ordinary restart must leave the rolled-back build alone",
+      ).rejects.toMatchObject({ code: "ENOENT" });
+      await markForwarding(frontend, launcher, resolvePrefix());
+      const failure = await waitForReleaseUpdateFailure();
+      const retry = failure?.match(/Run (.+) to retry this build\./u)?.[1];
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining(`Run ${retry} to retry this build.`),
+      );
+      const [command, ...args] = splitShellArgs(retry ?? "") ?? [];
+      expect(command).toBe("openclaw");
+      const entry = path.join(frontend, "openclaw.mjs");
+      const forwarder = new URL("../../release-launcher-forward.mjs", import.meta.url).href;
+      await fs.writeFile(
+        entry,
+        `import {forwardToReleaseLauncher} from ${JSON.stringify(forwarder)}; await forwardToReleaseLauncher(new URL("./", import.meta.url));`,
+      );
+      const forwarded = await runCommandWithTimeout([process.execPath, entry, ...args], {
+        timeoutMs: 10_000,
+      });
+      expect(forwarded.code, forwarded.stderr).toBe(0);
+      expect(JSON.parse(await fs.readFile(receipt, "utf8"))).toEqual([
+        "update",
+        "--tag",
+        `file:${frontend}`,
+      ]);
+      return;
     }
     if (action) {
       vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(frontend);
@@ -980,6 +1033,13 @@ it.each([
         pending ? "prepared-without-forwarding" : undefined,
       );
       expect(stdout).not.toHaveBeenCalled();
+      if (!target && !pending) {
+        await expect(fs.stat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await fs.readFile(path.join(frontend, ".openclaw-launcher"), "utf8")).toBe(
+          `${launcher}\n`,
+        );
+        return;
+      }
     } else {
       await runReleaseUpdateCli({ json: false, restart: true, runningRoot: frontend });
     }

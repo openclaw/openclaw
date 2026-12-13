@@ -12,7 +12,6 @@ import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { resolveModelExtraParamSources } from "./model-extra-params.js";
 import { resolveProviderFastModeRequestCapabilities } from "./provider-attribution.js";
 
-/** Capture light policy with the private catalog owner; published row reads cannot load plugins. */
 export function createModelSpeedPolicyResolver(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -85,6 +84,7 @@ export function createModelSpeedPolicyResolver(params: {
       baseUrl: route.baseUrl,
       authMode: evaluation.selectedAuthMode,
       runtimeId: runtimeId ?? entry.nativeRuntime,
+      supportedServiceTiers: entry.compat?.supportedServiceTiers,
       modelParams: entry.params,
       params: Object.assign({}, defaultParams, modelParams, agentModelParams, agentParams),
       requestCapabilities: resolveProviderFastModeRequestCapabilities({
@@ -106,8 +106,6 @@ export function createModelSpeedPolicyResolver(params: {
         }),
     };
   };
-  // These are local request-mapping facts, not account readiness or service-tier observations.
-  // The catalog owner retires this resolver with its config, metadata and auth generation.
   const prepared = new WeakMap<
     ModelCatalogEntry,
     Array<{

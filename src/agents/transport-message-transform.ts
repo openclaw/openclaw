@@ -1,8 +1,3 @@
-/**
- * Normalizes transcript messages before provider transport replay. It drops
- * unsafe failed turns, maps tool-call ids across model boundaries, and fills
- * strict provider tool-result gaps when supported.
- */
 import { getAiTransportHost, type AiTransformTransportMessages } from "@openclaw/ai";
 import {
   prepareModelBoundThinkingReplay,
@@ -21,6 +16,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   isSyntheticMissingToolResult,
   isToolUseResultPairingCanonical,
+  isStoppedRunToolResultText,
   SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY,
 } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { Context } from "../llm/types.js";
@@ -35,7 +31,6 @@ const SYNTHETIC_TOOL_RESULT_APIS = new Set<string>([
   ...OPENAI_RESPONSES_APIS,
 ]);
 
-// Responses-family APIs retain their inherited "aborted" synthetic-result convention.
 export function transformTransportMessages(
   messages: Parameters<AiTransformTransportMessages>[0],
   model: Parameters<AiTransformTransportMessages>[1],
@@ -51,19 +46,16 @@ export function transformTransportMessages(
   let hasCrossModelAsyncCalls = false;
   const transformed = messages.map((msg) => {
     if (msg.role === "toolResult") {
-      // Earlier history repair may already have paired this call. Apply the same
-      // transport placeholder without rewriting persisted diagnostics or real output.
       const normalizeRepairText =
         isSyntheticMissingToolResult(msg) &&
         (msg.content.length !== 1 ||
           msg.content[0]?.type !== "text" ||
-          msg.content[0].text !== syntheticToolResultText);
+          (msg.content[0].text !== syntheticToolResultText &&
+            !isStoppedRunToolResultText(msg.content[0].text)));
       const result = normalizeRepairText
         ? {
             ...msg,
             content: [{ type: "text" as const, text: syntheticToolResultText }],
-            // Legacy placeholders were identified by prose alone. Preserve their
-            // provenance so pairing can still replace them with a later real result.
             details: {
               ...(isRecord(msg.details) ? msg.details : {}),
               [SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY]: true,
@@ -153,7 +145,6 @@ export function transformTransportMessages(
       }
       content.push(normalizedToolCall);
     }
-    // Mutable replay callers still own a detached shell and content array.
     return Array.isArray(msg.content) &&
       Object.isFrozen(msg) &&
       Object.isFrozen(msg.content) &&
@@ -162,9 +153,6 @@ export function transformTransportMessages(
       ? msg
       : { ...msg, content };
   });
-  // Pairing-aware transports must let shared repair see errored tool-call frames and
-  // their adjacent results together; pre-filtering the call can misattribute its result
-  // to an older turn that reused the same provider id.
   const requiresPairing = SYNTHETIC_TOOL_RESULT_APIS.has(model.api) || hasCrossModelAsyncCalls;
   let replayLength = 0;
   transformed.forEach((msg, index) => {
@@ -188,9 +176,6 @@ export function transformTransportMessages(
     return transformed;
   }
 
-  // The local transport transform can synthesize missing results, but it does not move
-  // displaced real results back before an intervening user turn. Shared repair
-  // handles both and drops aborted/error turns together with their owned results.
   return sanitizeToolUseResultPairing(transformed, {
     erroredAssistantResultPolicy: "drop",
     missingToolResultText: syntheticToolResultText,

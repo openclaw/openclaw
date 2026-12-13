@@ -81,19 +81,16 @@ for (const stopMethod of ["button", "slash"] as const) {
         await composer.press("Enter");
       }
       const stopped = await wire.waitFor(
-        (rpc) => rpc.request.method === (stopMethod === "slash" ? "sessions.abort" : "chat.abort"),
+        (rpc) => rpc.request.method === "sessions.abort",
         beforeStop,
       );
       expect(stopped).toMatchObject({
         request: {
-          params:
-            stopMethod === "slash"
-              ? { key: fixture.key }
-              : { sessionKey: fixture.key, runId: expect.any(String) },
+          params: { key: fixture.key, userInitiated: true },
         },
         response: {
           ok: true,
-          payload: stopMethod === "slash" ? { status: "aborted" } : { ok: true, aborted: true },
+          payload: { status: "aborted" },
         },
       });
       await provider.wait(provider.parentClosed, signal);

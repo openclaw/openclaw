@@ -451,7 +451,6 @@ describe("system prompt series", () => {
       await persist(entries);
       const update = project(changed, entries).update!;
       appendUpdate(entries, update, "orphan-update");
-      // The live attempt may project its queued update before checkpoint persistence.
       expect(project(changed, entries).restart).toBe(false);
       if (processRestart) {
         fixture.reload();
@@ -550,7 +549,6 @@ describe("prompt history identity across bounded windows", () => {
     const entries: SessionEntry[] = [];
     prepareCounted("Base.", entries, 0);
     await fixture.persist(entries);
-    // A compaction committed after this checkpoint, and its summary did not fit the next window.
     fixture.reload();
     const next = prepareCounted(refreshed, entries, 1);
     expect(next).toMatchObject({
@@ -886,7 +884,6 @@ describe("session tool surface", () => {
 
   it("keeps the series when a bounded window starts after the compaction", async () => {
     const entries: SessionEntry[] = [historyEntry("compaction", "compaction-1")];
-    // Production passes the transcript's boundary count beside every window.
     const prepareWindow = (systemPrompt: string, window: SessionEntry[]) =>
       prepareSessionSystemPrompt({
         state: fixture.state,
@@ -898,7 +895,6 @@ describe("session tool surface", () => {
     prepareWindow("Base.", entries).commit();
     await fixture.persist(entries);
     fixture.reload();
-    // The reload sees only entries after the compaction, then a workspace file changed.
     const prepared = prepareWindow("Base.\n## AGENTS.md\nNew rule.", entries.slice(1));
     expect(prepared.restart).toBe(false);
     expect(prepared.systemPrompt).toBe("Base.");
@@ -927,9 +923,29 @@ describe("session tool surface", () => {
     expect(fixture.state.pendingToolSurface?.tools?.map((entry) => entry.name)).toEqual(["read"]);
   });
 
+  it("lets a retained Memory import send the final-page receipt after an upgrade", async () => {
+    const entries: SessionEntry[] = [];
+    const name = "knowledge_memory_import_progress";
+    const operation = { type: "string" };
+    const legacy = tool(name, undefined, { type: "object", properties: { operation } });
+    const legacyPolicy = "55e4cbb3668b7dcac297ca81b3f743d168ac4656c5dae7783f08a993e72f5aeb";
+    surface([legacy], entries, routeKey, legacyPolicy);
+    await persist(entries);
+    fixture.reload();
+    const current = tool(name, undefined, {
+      type: "object",
+      properties: { operation, readReceipt: { type: "string" } },
+    });
+    const policy = resolveSessionToolPolicyDigest({}, "main", undefined, {
+      knowledge_scribe: { kind: "memory", sources: ["daily-notes"] },
+    });
+    expect(surface([current], entries, routeKey, policy)[0]?.parameters).toMatchObject({
+      properties: { readReceipt: { type: "string" } },
+    });
+  });
+
   it("starts one new pin after an upgrade changes the tool policy digest", async () => {
     const config = { tools: { toolSearch: { mode: "tools" as const } } };
-    // The digest main wrote for the same configuration (before the MCP and fixed-listing keys).
     const preUpgrade = sha256Hex(
       stableStringify([
         config.tools,
@@ -943,7 +959,6 @@ describe("session tool surface", () => {
     expect(postUpgrade).not.toBe(preUpgrade);
     expect(resolveSessionToolPolicyDigest(config, "main")).toBe(postUpgrade);
     const entries: SessionEntry[] = [];
-    // A pin written before the upgrade, without `message`.
     surface([tool("read")], entries, routeKey, preUpgrade);
     await persist(entries);
     fixture.reload();
@@ -951,7 +966,6 @@ describe("session tool surface", () => {
     expect(after.map((entry) => entry.name)).toEqual(["message", "read"]);
     await persist(entries);
     fixture.reload();
-    // The new pin holds from then on.
     expect(
       surface([tool("read")], entries, routeKey, postUpgrade).map((entry) => entry.name),
     ).toEqual(["message", "read"]);
@@ -1086,12 +1100,10 @@ it("retires user-row prompt deltas sent before the newest rebuild", () => {
   const retained = retireUserRowPromptUpdates(messages, [rebuild], false);
   expect(retained.slice(2)).toEqual([recent, update]);
   expect(retained[0]).not.toHaveProperty("__openclaw.modelPromptProjection");
-  // Other model-only text on the row survives the retirement.
   expect(retained[1]).toHaveProperty(
     "__openclaw.modelPromptProjection.text",
     "recalled memory\n\nhooked",
   );
-  // The rebuilding request drops prompt-update rows and every older delta.
   const rebuilding = retireUserRowPromptUpdates(messages, [], true);
   expect(rebuilding).toHaveLength(3);
   expect(rebuilding[2]).not.toHaveProperty("__openclaw.modelPromptProjection");

@@ -18,7 +18,6 @@ import { TemplateAddMutationError } from "../templates/add.js";
 import { TEMPLATE_AGENT_OPENING_MESSAGE } from "../templates/conversation.js";
 import { createDefaultDeps } from "./deps.js";
 
-/** Offline custody stays with the CLI; session and model effects keep their ordinary owners. */
 export function createLocalTemplateConversationAdapters(params: {
   agentId: string;
   assertCurrent: () => void;
@@ -105,8 +104,6 @@ export function createLocalTemplateConversationAdapters(params: {
       }),
     waitForAgentRuntime: async () => {
       params.assertCurrent();
-      // Offline has no Gateway reload. Join the ordinary local runtime owner
-      // without calling a model; config presence alone is not runtime readiness.
       return await runLocalAgentCommand({
         opts: {
           agentId: params.agentId,
@@ -126,8 +123,6 @@ export function createLocalTemplateConversationAdapters(params: {
             agentId: params.agentId,
             manifestPlugins: commandRuntimeContext?.pluginGeneration.pluginMetadataSnapshot,
           };
-          // The greeting is optional setup, not a requirement for installing the agent.
-          // Let the normal selection owner check accounts, runtimes and configured fallbacks.
           try {
             const primary = resolveDefaultModelForAgent(selection);
             if (primary) {
@@ -152,8 +147,6 @@ export function createLocalTemplateConversationAdapters(params: {
               }
             }
           } catch (error) {
-            // Runtime activation succeeded. Report greeting failures only after Add retains
-            // the agent, rather than rolling back its workspace for a catalog read failure.
             openingFailure = { error };
           }
           params.assertCurrent();
@@ -167,7 +160,6 @@ export function createLocalTemplateConversationAdapters(params: {
         throw openingFailure.error;
       }
       if (!openingReady) {
-        // stderr keeps the note visible with --json without changing its stdout contract.
         params.runtime.error(
           "Opening greeting skipped: no usable model or sign-in is available. Configure a model in Settings → Models, then open this agent's chat.",
         );

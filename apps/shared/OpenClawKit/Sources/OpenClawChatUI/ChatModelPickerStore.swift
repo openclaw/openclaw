@@ -104,17 +104,17 @@ public final class ChatModelPickerStore {
             providers: self.providerSections(remaining, defaultProvider: defaultProvider))
     }
 
+    static func choicesByID(_ choices: [OpenClawChatModelChoice]) -> [String: OpenClawChatModelChoice] {
+        Dictionary(choices.lazy.map { ($0.selectionID, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
     private static func pinnedAndRecent(
         choices: [OpenClawChatModelChoice],
         favorites: [String],
         recents: [String],
         included: inout Set<String>) -> (pinned: [OpenClawChatModelChoice], recent: [OpenClawChatModelChoice])
     {
-        var choicesByID: [String: OpenClawChatModelChoice] = [:]
-        for choice in choices where choicesByID[choice.selectionID] == nil {
-            choicesByID[choice.selectionID] = choice
-        }
-
+        let choicesByID = self.choicesByID(choices)
         let pinned = favorites.compactMap { selectionID -> OpenClawChatModelChoice? in
             guard included.insert(selectionID).inserted else { return nil }
             return choicesByID[selectionID]

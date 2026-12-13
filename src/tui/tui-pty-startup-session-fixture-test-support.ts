@@ -39,7 +39,6 @@ export function createTuiStartupRelease(tempDir: string, opts: TuiStartupFixture
     wrapDispose(run: { dispose: () => Promise<void> }) {
       if (startupReleasePath) {
         const dispose = run.dispose;
-        // Suite cleanup must release held initialization even when its test never runs.
         run.dispose = async () => {
           try {
             await releaseStartup();
@@ -52,7 +51,6 @@ export function createTuiStartupRelease(tempDir: string, opts: TuiStartupFixture
   };
 }
 
-// Injects delayed session restore and history controls into the real-runTui PTY fixture.
 export const TUI_PTY_STARTUP_SESSION_FIXTURE = {
   returnedState: `
         const returnStateKey = process.env.OPENCLAW_TUI_PTY_RETURN_STATE_KEY;

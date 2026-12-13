@@ -115,8 +115,6 @@ function assemble(allow: string[], deny: string[] = []) {
     const api = registry.createApi(record, { config });
     if (manifest.id === "browser") {
       const registerTool = api.registerTool;
-      // Exercise the plugin's real registration and tool metadata while isolating
-      // browser I/O at the public registration boundary, not its private modules.
       api.registerTool = (factory, options) => {
         if (typeof factory !== "function") {
           throw new Error("Expected browser tool factory");

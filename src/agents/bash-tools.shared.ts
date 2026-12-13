@@ -15,7 +15,6 @@ export type BashSandboxConfig = {
   validateWorkdir?: SandboxBackendHandle["validateWorkdir"];
   discardPreparedWorkdir?: SandboxBackendHandle["discardPreparedWorkdir"];
   workdirRoots?: readonly string[];
-  /** Approved read-only skill mounts that may be selected as an exec workdir. */
   readOnlyWorkspaceSkillMounts?: readonly ReadOnlyWorkspaceSkillMount[];
   env?: Record<string, string>;
   prepareProcessCleanup?: SandboxBackendHandle["prepareProcessCleanup"];
@@ -23,7 +22,6 @@ export type BashSandboxConfig = {
   finalizeExec?: SandboxBackendHandle["finalizeExec"];
 };
 
-/** Exec placement inside a provisioned session sandbox. */
 export function createBashSandboxConfig(
   sandbox: SandboxContext,
   readOnlyWorkspaceSkillMounts?: readonly ReadOnlyWorkspaceSkillMount[],
@@ -58,7 +56,6 @@ export function buildSandboxEnv(params: {
   );
 }
 
-/** Coerces process/env-like records to string-only environment variables. */
 export function coerceEnv(env?: NodeJS.ProcessEnv | Record<string, string>) {
   const record: Record<string, string> = {};
   if (!env) {
@@ -72,9 +69,6 @@ export function coerceEnv(env?: NodeJS.ProcessEnv | Record<string, string>) {
   return record;
 }
 
-/**
- * Clamp a number within min/max bounds, using defaultValue if undefined or NaN.
- */
 export function clampWithDefault(
   value: number | undefined,
   defaultValue: number,
@@ -87,13 +81,11 @@ export function clampWithDefault(
   return Math.min(Math.max(value, min), max);
 }
 
-/** Reads a strict integer from the preferred env var or one legacy alias. */
 export function readEnvInt(key: string, legacyKey?: string) {
   const raw = process.env[key] || (legacyKey ? process.env[legacyKey] : undefined);
   return parseStrictInteger(raw);
 }
 
-/** Splits output into bounded chunks without splitting UTF-16 surrogate pairs. */
 export function chunkString(input: string) {
   const chunks: string[] = [];
   let i = 0;
@@ -105,8 +97,7 @@ export function chunkString(input: string) {
   return chunks;
 }
 
-/** Truncates long labels in the middle while preserving UTF-16 boundaries. */
-export function truncateMiddle(str: string, max: number) {
+function truncateMiddle(str: string, max: number) {
   if (str.length <= max) {
     return str;
   }
@@ -142,7 +133,6 @@ export function sliceLogLines(
   return { slice: lines.slice(start, end).join("\n"), totalLines, totalChars };
 }
 
-/** Derives a compact human label from a shell command. */
 export function deriveSessionName(command: string): string | undefined {
   const tokens = tokenizeCommand(command);
   const verb = tokens[0];
@@ -158,6 +148,12 @@ export function deriveSessionName(command: string): string | undefined {
   }
   const cleaned = truncateMiddle(stripQuotes(target), 48);
   return `${stripQuotes(verb)} ${cleaned}`;
+}
+
+export function formatProcessListLabel(command: string): string {
+  const oneLine = command.replace(/\s+/g, " ").trim();
+  const name = deriveSessionName(oneLine);
+  return name ? truncateMiddle(name, 80) : truncateMiddle(oneLine, 120);
 }
 
 function tokenizeCommand(command: string): string[] {

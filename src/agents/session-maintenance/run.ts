@@ -63,9 +63,9 @@ export type SessionMaintenanceRequest = {
   lifecycleGeneration: string;
   startedAt: number;
   oneShotCliRun?: boolean;
+  compactionPending?: true;
 };
 
-/** Prepare the original complete source cohort before handing data to the synchronous scheduler. */
 export async function prepareSessionMaintenanceRequest(
   request: Omit<SessionMaintenanceRequest, "sourceTarget" | "sourceIdentities">,
 ): Promise<SessionMaintenanceRequest | undefined> {
@@ -109,7 +109,6 @@ export async function prepareSessionMaintenanceRequest(
   }
 }
 
-/** Copy data only: turn callbacks, tool grants, delivery context and writer custody stay behind. */
 export function createSessionMaintenanceFollowup(params: {
   run: Pick<
     FollowupRun["run"],
@@ -186,12 +185,10 @@ export function createSessionMaintenanceFollowup(params: {
       timeoutMs: run.timeoutMs,
       senderIsOwner: false,
     },
-    // A pre-compaction flush resolves the source turn's audience from this, not the run's grant.
     memoryAudienceSenderIsOwner: run.senderIsOwner === true,
   };
 }
 
-/** Optional work has a fresh root and writer admission after the foreground owner closes. */
 export function scheduleSessionMaintenance(
   request: SessionMaintenanceRequest,
   afterOwnerSettles?: Promise<boolean>,
@@ -239,8 +236,6 @@ export function scheduleSessionMaintenance(
     }
     readSource?.assertSourceCurrent();
   };
-  // Maintenance leaves the completed turn's controller and plugin custody.
-  // Its original Gateway selects the generation when this work becomes eligible.
   const run = runOutsidePreparedModelRuntimePluginGenerationScope(() =>
     runOutsidePluginRuntimeGenerationScope(() =>
       runWithSessionControllerCleanup(async () => {
@@ -275,7 +270,6 @@ export function scheduleSessionMaintenance(
                         sessionId: request.sessionId,
                         agentId: followupRun.run.agentId,
                         abortSignal: owner.signal,
-                        // Post-turn upkeep must not look like the finished turn restarting.
                         projectSessionActive: false,
                       },
                       async (operation, operationSignal) => {
@@ -295,6 +289,7 @@ export function scheduleSessionMaintenance(
                           } = await loadSessionStoreRuntime();
                           let entry: SessionEntry | undefined;
                           const admission = await beginSessionEffect({
+                            producer: "agent-session-maintenance",
                             agentId: followupRun.run.agentId,
                             scope: prepared.storePath,
                             identities: [sessionKey, request.sessionId],
@@ -380,6 +375,7 @@ export function scheduleSessionMaintenance(
                                 cfg: prepared.cfg,
                                 followupRun,
                                 promptForEstimate: "",
+                                compactionPending: request.compactionPending,
                                 defaultModel: followupRun.run.model,
                                 resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
                                 sessionEntry: entry,
@@ -391,7 +387,6 @@ export function scheduleSessionMaintenance(
                                 replyOperation: operation,
                                 abortSignal: operationSignal,
                               });
-                              // Flush reports aborted attempts as failed outcomes; cancellation still applies.
                               assertTurnCurrent();
                             });
                           } finally {

@@ -1,4 +1,3 @@
-/** Projects the canonical conversation tool policy into raw native MCP identities. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BundleMcpConfig } from "../plugins/bundle-mcp.types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -11,8 +10,6 @@ import { applyFinalEffectiveToolPolicy } from "./embedded-agent-runner/effective
 import { applyEmbeddedAttemptToolsAllow } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
 
 function buildPolicyProjectionTools(catalog: McpToolCatalog) {
-  // Callable names are policy identities. Reserve them before hidden inventory
-  // so catalog-only rows cannot retarget an existing allow or deny entry.
   const callableTools = buildBundleMcpToolsFromCatalog({ catalog }).filter(
     (tool) => getPluginToolMeta(tool)?.mcp?.operation === "tool",
   );
@@ -95,7 +92,6 @@ export async function prepareNativeMcpPolicy(params: {
   };
 }
 
-/** Applies one prepared policy to the provider-neutral MCP config shape. */
 export function applyPreparedNativeMcpPolicy(
   config: BundleMcpConfig,
   policy: PreparedNativeMcpPolicy,
@@ -126,7 +122,6 @@ export function applyPreparedNativeMcpPolicy(
   };
 }
 
-/** Returns raw per-server denials for backends that enforce a deny list. */
 export function preparedNativeMcpDenials(
   policy: PreparedNativeMcpPolicy,
 ): Record<string, string[]> | undefined {

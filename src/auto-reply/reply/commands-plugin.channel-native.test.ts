@@ -64,7 +64,6 @@ vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
   ...(await importOriginal<typeof EmbeddedAgent>()),
   runEmbeddedAgent: vi.fn(),
 }));
-// Children never launch; the isolated fixture has no provider catalog.
 const modelChoice = vi.hoisted(() => ({ stub: false }));
 vi.mock("../../agents/model-runtime-choice.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../agents/model-runtime-choice.js")>();
@@ -104,7 +103,6 @@ type Fixture = {
   holdChildCapacity: () => { release: () => void; expectQueued: (runId: string) => void };
 };
 
-// Only the disk-loaded plugin handler is test-owned; ingress, persistence and policy are real.
 async function withChannelCommandPlugin(
   run: (fixture: Fixture) => Promise<void>,
   options: {
@@ -201,7 +199,6 @@ async function withChannelCommandPlugin(
           load: { paths: [pluginFile] },
           entries: { [pluginId]: { enabled: true } },
         },
-        // One slot keeps capacity holds deterministic.
         ...(options.nativeChildren ? { tools: { swarm: { maxConcurrent: 1 } } } : {}),
       };
       Object.assign(cfg, nextConfig);
@@ -286,7 +283,6 @@ async function withChannelCommandPlugin(
               replies.push(payload);
             },
           });
-          // Match startChannel's resolver without inheriting a request-local client.
           await withPluginRuntimeGatewayContextResolver(
             resolveGatewayContext,
             () =>
@@ -669,14 +665,12 @@ describe("queued native child custody", () => {
     await withChannelCommandPlugin(
       async (fixture) => {
         const { child, capacity } = await queueChild(fixture);
-        // Another person's committed change rechecks this sender without revoking it.
         await setCanonicalUserProfileRole(fixture.otherAdminProfileId, "member", {
           onCommitted: invalidateOperatorRolePolicy,
         });
         await delay(50);
         capacity.expectQueued(child.runId);
         expect(subagentRuns.get(child.runId)?.execution.status).toBe("queued");
-        // Permission publications do not settle a queued owner's custody.
         await fixture.changeAuthority("demotion");
         expectWaiting(child);
         capacity.release();

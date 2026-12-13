@@ -8,8 +8,15 @@ import { visibleParentInputProvenance } from "../../agents/subagents/spawn/subag
 import { executionIdentitySpawnAdmission } from "../../audit/execution-identity-spawn-admission.js";
 import { reportCreatedVisibleWorkSession } from "../../auto-reply/reply/visible-work-sessions.js";
 import { resolveControlUiSessionUrl } from "../../config/control-ui-link-base.js";
+import type { TranscriptPin } from "../../config/sessions/session-delivery-generation.types.js";
+import {
+  acquireTranscriptLease,
+  type TranscriptLease,
+} from "../../config/sessions/transcript-lease.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
 import { captureAgentTurnPrincipal } from "../agent-turn/principal.js";
 import {
   attachGatewayLocalUserIngress,
@@ -18,9 +25,52 @@ import {
 import type { createGatewaySession } from "../session-create-service.js";
 import type { CreatedGatewaySession } from "../session-create-service.types.js";
 import type { TrustedSessionCreation } from "../session-creation-provenance.js";
+import { sessionLog } from "./sessions-shared.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
-/** Opening input keeps its selected person while recording the agent that actually sent it. */
+export async function rollBackUnstartedSpawnChild(params: {
+  client: GatewayClient | null;
+  context: GatewayRequestContext;
+  assertCurrent: () => void;
+  chat: ChatRef;
+  pin: TranscriptPin;
+}): Promise<boolean> {
+  let lease: TranscriptLease | undefined;
+  try {
+    lease = await acquireTranscriptLease(params.chat, params.pin);
+    const held = lease;
+    const { deleteGatewaySession } = await import("./sessions-delete.js");
+    const result = await deleteGatewaySession({
+      params: {
+        key: params.chat.sessionKey,
+        agentId: params.chat.agentId,
+        deleteTranscript: true,
+        emitLifecycleHooks: false,
+      },
+      client: params.client,
+      context: params.context,
+      assertCurrent: () => {
+        params.assertCurrent();
+        held.assertCurrent();
+      },
+    });
+    if (!result.ok) {
+      sessionLog.warn(
+        `unstarted spawn child ${params.chat.sessionKey} kept: ${result.error.message}`,
+      );
+      return false;
+    }
+    return result.result.deleted;
+  } catch (error) {
+    sessionLog.warn(
+      `unstarted spawn child ${params.chat.sessionKey} kept: ${formatErrorMessage(error)}`,
+    );
+    return false;
+  } finally {
+    lease?.release();
+  }
+}
+
 export function prepareSessionCreateOpening(params: {
   client: GatewayClient | null;
   context: Pick<GatewayRequestContext, "validateAgentRuntimeApprovalAuthority">;
@@ -91,7 +141,6 @@ export function prepareSessionCreateOpening(params: {
       spawnAdmission,
     }),
   );
-  // Creator/access identity stays with the person; their agent wrote the opening message.
   principal.internal = {
     ...principal.internal,
     senderAttribution: { id: "agent:" + caller.agentId },
@@ -246,8 +295,6 @@ export function resolveSessionCreateSpawnContext(params: {
     }
     return { spawnToolPolicy };
   }
-  // Permission policy belongs to the live caller even for a different target
-  // agent. Model inheritance and active transcript forks still require the same agent.
   const preparedPermissionSelection = params.creation.inheritedPermissionMode
     ? { mode: params.creation.inheritedPermissionMode, assertCurrent: requester.assertCurrent }
     : undefined;

@@ -434,7 +434,11 @@ checkout_git_openclaw_ref() {
         fi
         installer_step "Fetching requested version" git -C "$repo_dir" fetch --no-tags origin "refs/heads/main:refs/remotes/origin/main"
         local checkout_args=(main)
-        [[ -z "$branch_worktree" ]] || checkout_args=(--detach refs/heads/main)
+        if [[ -n "$branch_worktree" ]]; then
+            checkout_args=(--detach refs/heads/main)
+        elif ! git -C "$repo_dir" show-ref --verify --quiet refs/heads/main; then
+            checkout_args=(-b main refs/remotes/origin/main)
+        fi
         installer_step "Checking out main" git -C "$repo_dir" checkout "${checkout_args[@]}"
         if [[ "$GIT_UPDATE" == "1" ]]; then
             if ! original_head="$(git -C "$repo_dir" rev-parse --verify HEAD 2>/dev/null)" ||

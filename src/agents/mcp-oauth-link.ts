@@ -55,7 +55,6 @@ function resolveConnection(params: ConnectionParams, resolved?: SharedConnection
   );
 }
 
-/** Start or reuse a shared sign-in. The existing OAuth owner holds the credential lease. */
 export async function startOperatorMcpOAuthLink(
   params: ConnectionParams & { assertCurrent?: () => void },
   connection?: SharedConnection,
@@ -92,7 +91,6 @@ export async function startOperatorMcpOAuthLink(
   }
 }
 
-/** Complete only a link-flow callback for this shared identity, never a Settings attempt. */
 export async function completeOperatorMcpOAuthLink(
   params: ConnectionParams & { callbackUrl: string },
   connection?: SharedConnection,

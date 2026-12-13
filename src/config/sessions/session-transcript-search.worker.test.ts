@@ -230,7 +230,6 @@ it("reuses completed readiness after idle writer eviction and observes a later t
       const nativeWriter = await openWriter.mock.results[0]!.value;
       const closeWriter = vi.spyOn(nativeWriter!, "close");
       try {
-        // Five stores exceed the idle writer limit; the first store retains only its reader.
         for (const peer of peers) {
           expect(await projectionWriter.readSessionTranscriptIndexStatus(peer.database)).toBe(
             false,
@@ -466,7 +465,6 @@ describe("search reader concurrency", () => {
               return worker;
             });
           let ownedLane: typeof historyLane | undefined;
-          // The pool captures its clock when constructed; no global lane is replaced.
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
           try {
             const lane = registerSessionTranscriptReaderLane("Surplus history fixture", (closed) =>
@@ -502,7 +500,6 @@ describe("search reader concurrency", () => {
               expect(terminate).toHaveBeenCalledOnce();
               await withinTest(exited, context.signal);
               expect(lane.pool.getSnapshot()).toMatchObject({ workers: 1, activeTasks: 1 });
-              // The primary is still occupied, so this retained reader must reopen on a new worker.
               expect(await read()).toMatchObject(expected);
               expect(lane.pool.getSnapshot()).toMatchObject({ workers: 2, workersCreated: 3 });
             } finally {
@@ -513,7 +510,6 @@ describe("search reader concurrency", () => {
           } finally {
             release.resolve();
             try {
-              // Closing cancels unfinished requests even when their fake deadlines have not fired.
               const closed = await Promise.allSettled(ownedLane ? [ownedLane.pool.close()] : []);
               await Promise.allSettled(pending);
               for (const reader of readers) {
@@ -577,7 +573,6 @@ it("keeps a one-shot CLI search open while its sibling endpoint retires", async 
           },
         },
       );
-      // Retirement must overlap the native database claim held across the host exchange.
       await withinTest(
         awaitGateBeforeSettlement(entered.promise, search, "Search ended before its host exchange"),
         signal,
@@ -620,7 +615,6 @@ it.each(["cache pressure", "a sibling error"])(
             }),
           ).rejects.toThrow("failed sibling");
         } else {
-          // Fill the 64-entry history cache while its oldest scope has an outstanding claim.
           let oldestIdle: typeof held.database | undefined;
           for (let index = 0; index < 64; index++) {
             const peerPath = state.statePath(`reader-${index}.sqlite`);
@@ -719,7 +713,6 @@ it("keeps a lean lane's read open while an idle sibling lane of the shared host 
           .getTrackedWorkerPoolSnapshot()
           .workerCensus.find((row) => row.kind === "shared-worker-host.worker.js"),
       ).toMatchObject({ count: 1, hostedEndpoints: 2 });
-      // The search holds its database scope across the host's candidate filter.
       const search = reading.run(
         { kind: "transcript-search", database, params: { ...request, filterCandidates: true } },
         {

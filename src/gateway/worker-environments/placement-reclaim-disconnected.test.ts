@@ -187,7 +187,6 @@ async function disconnectedWorker() {
 
 it("retires a disconnected cloud worker despite active inspection and releases reclaim custody", async () => {
   const f = await disconnectedWorker();
-  // Cross-thread SQLite deadlines keep their real monotonic clock.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   const reclaim = f.harness.service.reclaim(REQUEST).catch((error: unknown) => error);
   try {

@@ -1,9 +1,3 @@
-/**
- * Config-aware system prompt builder.
- *
- * This module gathers agent/config knobs before rendering the canonical system
- * prompt so callers do not duplicate owner, TTS, alias, memory, or FS policy.
- */
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { shouldHandleTextCommands } from "../auto-reply/commands-text-routing.js";
 import { isRestartEnabled } from "../config/commands.flags.js";
@@ -36,7 +30,6 @@ function buildModelAliasLines(owner: ConfiguredAgentSystemPromptParams["prepared
     .map(({ alias, provider, model }) => `- ${alias}: ${provider}/${model}`);
 }
 
-/** Builds the agent system prompt after applying config-derived prompt fields. */
 export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSystemPromptParams) {
   const {
     config,
@@ -51,11 +44,6 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
   if (tools) {
     renderParams.toolNames = tools.map((tool) => tool.name);
     renderParams.messageTool = tools.find((tool) => tool.name.trim().toLowerCase() === "message");
-    /**
-     * Server-level MCP guidance for the servers that still back at least one tool in this
-     * prompt. Deriving it from the effective tool set keeps servers whose tools were all
-     * filtered out, denied, or catalog-hidden from contributing guidance.
-     */
     const byServer = new Map<string, string>();
     for (const tool of tools) {
       const mcp = classifyAgentToolSource(tool).mcp;

@@ -117,8 +117,6 @@ function matchesAbandonment(
 function clearEmbeddedRunAbandonment(owner: AbandonmentOwner, params: AbandonmentQuery): void {
   const query = { ...params, sessionFile: normalizeSessionFileRegistryKey(params.sessionFile) };
   for (const [previousOwner, abandoned] of ABANDONED_EMBEDDED_RUNS) {
-    // Idle entries are pruned. A successor may have a new entry and session ID,
-    // but only the same store/agent and logical key or file clears its timeout.
     const sameScope =
       typeof owner === "string"
         ? typeof previousOwner === "string"
@@ -187,14 +185,11 @@ function clearEmbeddedRunAbortability(handle: EmbeddedAgentQueueHandle): void {
   ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.delete(handle.runId);
 }
 
-/** Interrupt aborts the exact turn and keeps its waiting inputs and children. */
 function interruptSessionTurn(operation: ReplyOperation, reason?: "restart"): boolean {
   return stopSession({
     source: "interrupt",
     capture: captureSessionControllerStop({ operations: [operation] }),
-    // Without a restart, the "interrupt" source supplies the typed direct abort it records.
     reason: reason === "restart" ? createAgentRunRestartAbortError() : undefined,
-    // The controller result distinguishes a committed abort from an observer failure.
     onError: () => "continue",
   }).aborted;
 }
@@ -227,7 +222,6 @@ function revokeCompletionClaim(sessionId: string, runId?: string, target?: Sessi
   }
 }
 
-/** Cancellation uses physical custody, even when an idle alias hides its ID projection. */
 function isCurrentDetachedCancellationTarget(registration: ActiveEmbeddedRunAttachment): boolean {
   return (
     !registration.operation &&
@@ -259,12 +253,6 @@ function abortCapturedDetachedNativeAttempt(
   return true;
 }
 
-/**
- * Abort embedded OpenClaw runs.
- *
- * - With a sessionId, aborts that single run.
- * - With no sessionId, supports targeted abort modes (for example, compacting runs only).
- */
 export function abortEmbeddedAgentRun(sessionId: string, opts?: { reason?: "restart" }): boolean;
 export function abortEmbeddedAgentRun(
   sessionId: undefined,
@@ -283,7 +271,6 @@ export function abortEmbeddedAgentRun(
     if (!registration) {
       return false;
     }
-    // Detached runtimes have no session turn; their exact handle owns cancellation.
     return abortCapturedDetachedNativeAttempt(
       registration,
       () => isCurrentDetachedCancellationTarget(registration),
@@ -429,9 +416,7 @@ export type ActiveEmbeddedRunOwner = {
   agentId?: string;
   startedAtMs?: number;
   abort: () => boolean;
-  /** Stops this captured owner and distinguishes a frozen writer from a stale target. */
   stop: () => "aborted" | "finalizing" | "unchanged";
-  /** Joins this captured native attempt and its producer, never a same-ID successor. */
   waitForSettlement: () => Promise<void>;
 };
 
@@ -475,7 +460,6 @@ function projectActiveEmbeddedRunOwner(
       );
       return "aborted";
     } catch {
-      // A throwing backend cannot undo cancellation already committed by its owner.
       return registration.operation?.result?.kind === "aborted" ? "aborted" : "unchanged";
     }
   };
@@ -486,8 +470,6 @@ function projectActiveEmbeddedRunOwner(
     ...(registration.agentId ? { agentId: registration.agentId } : {}),
     ...(handle.startedAtMs === undefined ? {} : { startedAtMs: handle.startedAtMs }),
     waitForSettlement: () => waitForEmbeddedRunOwnerSettlement(registration),
-    // A recovered run ID is correlation only. Recheck the captured owner before
-    // Stop so a stale UI action cannot abort replacement work in the session.
     stop,
     abort: () => stop() === "aborted",
   };
@@ -527,7 +509,6 @@ export function resolveActiveEmbeddedRunOwnerByRunId(
 
 export type EmbeddedRunDrainTarget = NonNullable<ReturnType<typeof captureEmbeddedRunDrainTarget>>;
 
-/** Lifecycle drains join the captured producer even after its registration is retired. */
 export function captureEmbeddedRunDrainTarget(
   target: string | ActiveEmbeddedRunAttachment,
   owner: { agentId?: string; defaultAgentId?: string },
@@ -597,7 +578,6 @@ export function isActiveEmbeddedRunId(runId: string): boolean {
   );
 }
 
-/** Exact transcript ownership is independent of ambiguous session-ID projections. */
 export function resolveActiveEmbeddedRunBySessionFile(
   sessionFile: string,
 ): ActiveEmbeddedRunAttachment | undefined {
@@ -648,7 +628,6 @@ type AbortAndDrainEmbeddedAgentRunParams = {
 export async function abortAndDrainEmbeddedAgentRun(
   params: AbortAndDrainEmbeddedAgentRunParams,
 ): Promise<AbortAndDrainEmbeddedAgentRunResult> {
-  // Capture both owners before cancellation can reenter and install a successor.
   const operation = resolveActiveReplyOperationForSessionId(params.sessionId);
   const registration = operation
     ? getControllerEmbeddedAttachment(operation)
@@ -656,7 +635,6 @@ export async function abortAndDrainEmbeddedAgentRun(
   return await abortAndDrainCapturedEmbeddedAgentRun(params, operation, registration);
 }
 
-/** A known invocation selects its registered owner even when session IDs overlap. */
 export async function abortAndDrainEmbeddedAgentRunByRunId(
   params: AbortAndDrainEmbeddedAgentRunParams & { runId: string },
 ): Promise<AbortAndDrainEmbeddedAgentRunResult | undefined> {
@@ -682,7 +660,6 @@ async function abortAndDrainCapturedEmbeddedAgentRun(
     if (decision.action === "observe" && decision.reason === "model_recovery") {
       return { aborted: true, drained: false, forceCleared: false, recoveringModelAttempt: true };
     }
-    // A committed Stop may tick as cleanup-blocked; report it as accepted, not settled.
     aborted =
       (!wasAborted && operation.abortSignal.aborted) ||
       decision.action === "stop" ||
@@ -723,7 +700,6 @@ async function abortAndDrainCapturedEmbeddedAgentRun(
   const ownerSettlement = operation
     ? waitForReplyOperationOwnerSettlement(operation, remainingMs)
     : Promise.resolve(true);
-  // Detached cleanup cannot prove writer revocation or raw backend completion.
   if (params.forceClear && handle && !operation) {
     const cleanup = EMBEDDED_RUN_FORCED_TERMINAL_SETTLEMENTS.get(handle);
     if (cleanup && getEmbeddedRunAttachment(handle) === registration) {
@@ -742,7 +718,6 @@ async function abortAndDrainCapturedEmbeddedAgentRun(
           handle ? EMBEDDED_RUN_FORCED_TERMINAL_SETTLEMENTS.get(handle) : undefined,
         )
       : false;
-  // Fenced admission may retire while the exact native attachment still owns raw cleanup.
   return { aborted, drained, forceCleared: forceCleared === true };
 }
 
@@ -767,8 +742,6 @@ export function attachActiveEmbeddedRun(
     : undefined;
   const incomingLifecycleGeneration =
     handle[embeddedRunCleanupAttachment]?.lifecycleGeneration ?? lifecycleGeneration;
-  // The immutable handle generation rejects delayed stale registration even
-  // when rotation left no replacement owner in the session slot.
   if (!isAgentEventLifecycleGenerationCurrent(incomingLifecycleGeneration)) {
     revokeCompletionClaim(sessionId, handle.runId, completionTarget);
     try {
@@ -817,7 +790,6 @@ export function attachActiveEmbeddedRun(
       throw new Error("Native registration does not match the exact admitted session turn");
     }
   } else if (sessionKey && toolAuthority?.detached === true) {
-    // A prepared detached attempt can carry a policy key without owning that session.
     toolAuthority.assertActive();
   } else if (sessionKey) {
     throw new SessionControllerAdmissionRequiredError();
@@ -861,8 +833,6 @@ export function attachActiveEmbeddedRun(
       });
     }
   }
-  // The dispatch scope carries the admitted instance across both core and
-  // plugin attempts. A handle's public runId alone cannot confer wait authority.
   const operationalRunInstance = caller?.operationalRunInstance;
   const runContext = handle.runId ? getAgentRunContext(handle.runId) : undefined;
   const watchdogAttempt = handle.diagnosticOwner?.watchdogAttempt ?? toolAuthority?.watchdogAttempt;
@@ -881,7 +851,6 @@ export function attachActiveEmbeddedRun(
     toolAuthority,
     operationalRunInstance,
     sessionId,
-    // Legacy SDK callers may omit this; a matching live binding proves the captured owner.
     agentId: agentId ?? (toolAuthority ? caller?.agentId : undefined),
     ...(sessionKey ? { sessionKey } : {}),
     delegatedAuthority:
@@ -893,8 +862,6 @@ export function attachActiveEmbeddedRun(
         operation.recordActivity();
       }
       markDiagnosticRunProgress({ sessionId, sessionKey, reason: "human_input:resolved" });
-      // A real resolution resumes work and invalidates recovery queued before it.
-      // This does not refresh progress while waiting or extend any run deadline.
       logSessionStateChange({
         ...sessionIdentity,
         state: "processing",
@@ -930,7 +897,6 @@ export function attachActiveEmbeddedRun(
   }
   if (operation) {
     if (toolAuthority?.sourceTurnId) {
-      // Native attempts may carry an execution ID; durable admission owns the logical source.
       getSessionControllerEntryForOperation(operation).sourceTurnId ??= toolAuthority.sourceTurnId;
     }
     markReplyOperationExecutionStarted(operation);
@@ -963,8 +929,6 @@ export function attachActiveEmbeddedRun(
   });
   for (const completionClaim of EMBEDDED_RUN_COMPLETION_CLAIMS) {
     const owner = completionClaimTarget(completionClaim);
-    // Pending two-argument claims have no physical owner until admission.
-    // Promoted claims follow their operation, including compaction successors.
     const matchesOwner = owner
       ? completionTarget && completionTargetsMatch(owner, completionTarget)
       : completionClaim.sessionId === sessionId;
@@ -1039,7 +1003,6 @@ export function detachActiveEmbeddedRun(
   if (operation && backend) {
     operation.detachBackend(backend.handle);
   }
-  // Generation-fenced: closing cannot retire a successor's diagnostic owner.
   handle.closeDiagnostics?.();
   if (ownsSessionProjection) {
     if (!handle.diagnosticOwner) {
@@ -1054,7 +1017,6 @@ export function detachActiveEmbeddedRun(
     });
   }
   EMBEDDED_RUN_FORCED_TERMINAL_SETTLEMENTS.delete(handle);
-  // Exact attachment waiters own teardown even after another run takes the session slot.
   registration.settled = true;
   registration.settlement.resolve();
 }

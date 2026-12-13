@@ -3,17 +3,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import { formatCompactionModelRef } from "./compaction-notice.js";
 
-/**
- * Bounds a reply's private memory flush by the same progress window as compaction.
- * Output deltas reset it. Expiry aborts only the optional flush, which then fails
- * non-fatally like any other flush failure, so the reply continues.
- */
 export function startMemoryFlushStallGuard(
   { cfg, replyOperation }: { cfg: OpenClawConfig; replyOperation?: ReplyOperation },
   model: { provider?: string; model?: string },
   abortSignal: AbortSignal | undefined,
 ) {
-  // Only a waiting reply needs its silent flush bounded; detached maintenance keeps its owner's limits.
   if (!replyOperation) {
     return undefined;
   }

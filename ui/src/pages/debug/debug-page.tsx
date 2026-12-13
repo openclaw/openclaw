@@ -92,6 +92,7 @@ export function DebugPage() {
     callMethod: string;
     callParams: string;
     callOutcomeMethod: string;
+    callPending: boolean;
     callResult: string | null;
     callError: string | null;
   } = {
@@ -101,6 +102,7 @@ export function DebugPage() {
     callMethod: "",
     callParams: "{}",
     callOutcomeMethod: "",
+    callPending: false,
     callResult: null,
     callError: null,
   };
@@ -108,7 +110,6 @@ export function DebugPage() {
   let agent = context.settingsAgentSelection.state.selectedId;
   let client = context.gateway.snapshot.client;
   let needsRefresh = true;
-  let disposed = false;
   const polling = useVisiblePoll(3000, () => void loadLiveDiagnostics());
   const diagnostics = createPageRequest(publish, {
     task: ([source, selectedAgent]: Parameters<typeof loadGatewayDiagnostics>, { signal }) =>
@@ -172,6 +173,7 @@ export function DebugPage() {
     live.cancel();
     needsRefresh = true;
     callEpoch += 1;
+    state.callPending = false;
   }
 
   async function loadDiagnostics() {
@@ -244,7 +246,6 @@ export function DebugPage() {
     syncPolling();
     void loadDiagnostics();
     return () => {
-      disposed = true;
       invalidate();
       stopSelection();
       stopGateway();
@@ -254,11 +255,12 @@ export function DebugPage() {
 
   async function callDebugMethod() {
     const scope = lifecycle.capture();
-    if (!scope) {
+    if (!scope || state.callPending) {
       return;
     }
     const epoch = ++callEpoch;
     const method = state.callMethod.trim();
+    state.callPending = true;
     state.callOutcomeMethod = method;
     state.callError = state.callResult = null;
     publish();
@@ -272,9 +274,11 @@ export function DebugPage() {
       if (lifecycle.isCurrent(scope) && epoch === callEpoch) {
         state.callError = formatUiError(error);
       }
-    }
-    if (!disposed) {
-      publish();
+    } finally {
+      if (epoch === callEpoch) {
+        state.callPending = false;
+        publish();
+      }
     }
   }
 
@@ -442,13 +446,23 @@ export function DebugPage() {
             control={
               <>
                 <button
-                  class="btn primary"
+                  class="btn primary debug-call"
+                  aria-busy={read("callPending") ? "true" : "false"}
                   disabled={
-                    gateway.read().snapshot.phase !== "connected" || !read("callMethod").trim()
+                    read("callPending") ||
+                    gateway.read().snapshot.phase !== "connected" ||
+                    !read("callMethod").trim()
                   }
                   onClick={() => void callDebugMethod()}
                 >
                   {t("common.call")}
+                  <span
+                    class="btn__spinner"
+                    aria-hidden="true"
+                    style={
+                      read("callPending") ? undefined : { visibility: "hidden", animation: "none" }
+                    }
+                  />
                 </button>
               </>
             }

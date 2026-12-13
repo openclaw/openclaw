@@ -27,8 +27,6 @@ export function createCompactionSessionIdReporter(
       }
     },
     reportCommitted: () => {
-      // Compaction can commit before abort or maintenance fails. The command's
-      // finally reports it outside commit bookkeeping so cleanup targets its row.
       if (
         pendingCompactionSessionId !== undefined &&
         pendingCompactionSessionId !== notifiedSessionId
@@ -45,7 +43,6 @@ export function createCompactionSessionIdReporter(
 
 type DurableCompactionFact = Extract<CompactionAccountingFact, { kind: "durable" }>;
 
-/** Keeps command context observations and completed counts on their original writer. */
 export function createCommandCompactionAccounting(params: {
   sessionStore?: Record<string, SessionEntry>;
   persistCounts: boolean;
@@ -59,7 +56,6 @@ export function createCommandCompactionAccounting(params: {
     },
     beginCandidate() {
       if (accounting?.currentContextSnapshot) {
-        // Only an ordered fact from this candidate can restore current context.
         accounting = { ...accounting, currentContextSnapshot: { tokens: undefined } };
       }
       let candidateFact: CompactionAccountingFact | undefined;
@@ -75,7 +71,6 @@ export function createCommandCompactionAccounting(params: {
           }
           candidateFact = fact;
           if (fact?.kind === "durable") {
-            // The first writer fact binds finalization; later unrelated zeros cannot rebind it.
             params.onDurableFact(fact);
           }
         },

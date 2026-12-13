@@ -1,4 +1,3 @@
-/** Static manifest rows for setup flows before a runtime owner exists. */
 import { normalizeModelCatalogProviderId } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { NormalizedModelCatalogRow } from "@openclaw/model-catalog-core/model-catalog-types";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -8,7 +7,6 @@ import { loadManifestMetadataSnapshot } from "../../plugins/manifest-contract-el
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { resolvePluginContributionOwners } from "../../plugins/plugin-registry-contributions.js";
 
-/** Loads authoritative static rows without importing provider runtimes. */
 export function loadStaticManifestCatalogRowsForList(params: {
   cfg: OpenClawConfig;
   providerFilter?: string;

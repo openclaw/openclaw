@@ -1,4 +1,3 @@
-// Subagent registry SQLite store tests cover canonical snapshot and exact-row persistence.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -153,7 +152,6 @@ describe("subagent registry sqlite store", () => {
     } finally {
       old.close();
     }
-    // Legacy bytes represent a previous process, not this process's admitted file generation.
     const legacyPath = `${original.path}.legacy`;
     await fs.copyFile(original.path, legacyPath);
     await fs.rename(legacyPath, original.path);
@@ -322,7 +320,6 @@ describe("subagent registry sqlite store", () => {
       stateDb.selectFrom("subagent_runs").selectAll().where(releasedSubagentPayloadFilter()),
     ).rows;
     expect(releasedRows.map((row) => row.run_id)).toEqual([publicRun.runId]);
-    // The released full reader feeds both mixed settle and nested summaries.
     const releasedRuns = new Map(
       releasedRows.flatMap((row) => {
         const payload: unknown = JSON.parse(row.payload_json);
@@ -330,8 +327,6 @@ describe("subagent registry sqlite store", () => {
       }),
     );
     expect(JSON.stringify([...releasedRuns.values()])).not.toContain("private marker");
-    // An old full-snapshot write can discard the unavailable private feature;
-    // it must never promote its nested payload into public completion state.
     saveSubagentRegistryToSqlite(releasedRuns);
     expect(loadSubagentRegistryFromSqlite().has(run.runId)).toBe(false);
     expect(loadSubagentRegistryFromSqlite().get(publicRun.runId)?.completion).toEqual(
@@ -466,7 +461,6 @@ describe("subagent registry sqlite store", () => {
       requesterTurnRunId: "requester-turn",
     });
     saveRuns(fromWake, fromTurn);
-    // v2026.11.10 kept the intent on the wake or on the row; the current type has neither.
     const writeReleasedShape = (runId: string, edit: (payload: ReleasedRetireShape) => void) => {
       const stored = readPayload(runId) as { payload_json: string };
       const payload = JSON.parse(stored.payload_json);

@@ -27,7 +27,6 @@ import {
 import { bindSwarmRunReservation, ownsSwarmRunReservation } from "../swarm/swarm-scheduler.js";
 import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
-import { bindSubagentExecRequestOwners } from "./subagent-exec-request-ownership.js";
 import {
   getCurrentSubagentRunOwner,
   subagentRuns,
@@ -236,7 +235,6 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
         }
       };
       assertCurrent();
-      // Restart re-admits this source for the woken parent turn, preserving unavailable custody.
       const requesterOperatorSource = captureQueuedOperatorRecoverySource(
         authority?.operatorAuthority,
       );
@@ -358,7 +356,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
             );
             try {
               options.assertPublicationCurrent?.();
-              bindSubagentExecRequestOwners(entry, readExecRequestOwners(options), {
+              subagentRuns.bindExecRequestOwners(entry, readExecRequestOwners(options), {
                 controllerSessionKey,
                 controllerAgentId: resolveAgentIdFromSessionKey(
                   controllerSessionKey,
@@ -374,7 +372,6 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
                   options.requesterRunInstance
                     ? { runId: options.requesterRunInstance.runId }
                     : undefined,
-                  // In memory only: after a Gateway restart the completion runs on the agent default.
                   getGatewayToolCallerIdentity()?.sessionEventModel,
                 );
                 custodyTransferred = true;
@@ -463,7 +460,6 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
       if (!registerParams.queued && registered && !activated) {
         subagentRuns.retireCompletionAuthority(registered);
         if (registryCurrent() && currentEntry()) {
-          // A committed child still needs terminal observation after its caller retires.
           activate();
         }
       }
@@ -602,7 +598,6 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
     if (!selected?.collect) {
       return false;
     }
-    // Usage preparation can outlive completion; retain the phase selected for this attempt.
     const wasQueued = typeof selected.execution.endedAt !== "number";
     const context = captureOpenClawStateWorkerContext();
     const prepared = await prepareSwarmCollectorCompletion(

@@ -3,7 +3,6 @@ import type { PluginRegistry } from "../plugins/registry-types.js";
 import type { PluginServicesHandle } from "../plugins/services.js";
 import type { GatewayPluginReloadStatus } from "./server-plugin-reload-status.types.js";
 
-/** Plugin service publication and operator-visible reload diagnostics. */
 export function createGatewayPluginRuntimeGeneration(params: {
   getServices: () => PluginServicesHandle | null;
   setServices: (services: PluginServicesHandle | null) => void;
@@ -28,7 +27,6 @@ export function createGatewayPluginRuntimeGeneration(params: {
         reloadStatus = previousReloadStatus;
         return;
       }
-      // Recovery can omit previously retired owners whose captured code is gone.
       const restoredIds =
         outcome === "restored"
           ? new Set(

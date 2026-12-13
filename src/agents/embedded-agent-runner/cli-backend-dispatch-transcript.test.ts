@@ -111,7 +111,6 @@ it.each(recallCases)("mirrors %s recall and its provenance", async (shape) => {
   ]);
 });
 
-// Later turns replay the mirrored row, so it is bounded like a live result.
 it("bounds a long CLI tool result and saves its full text", async () => {
   const huge = `${"cli row\n".repeat(20_000)}CLI-END`;
   const recorder = createRecorder();

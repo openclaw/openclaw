@@ -1,7 +1,3 @@
-/**
- * Locates expected old lines with tolerant matching, applies chunks in order,
- * and retains source bytes that the patch does not change.
- */
 import { formatErrorMessage } from "../infra/errors.js";
 import { ToolInputError } from "./tool-input-error.js";
 
@@ -101,8 +97,6 @@ function computeReplacements(
     let search = seekSequence(originalLines, pattern, lineIndex, chunk.isEndOfFile);
 
     if (search.kind === "missing" && pattern[pattern.length - 1] === "") {
-      // Parsed hunks may carry an EOF sentinel as a blank trailing line. Retry
-      // without it so equivalent file contents still match.
       pattern = pattern.slice(0, -1);
       if (newSlice.length > 0 && newSlice[newSlice.length - 1] === "") {
         newSlice = newSlice.slice(0, -1);
@@ -128,8 +122,6 @@ function computeReplacements(
     let oldStart = 0;
     let newStart = 0;
 
-    // Tolerant matching may ignore whitespace or punctuation. Reuse matched
-    // context records so bytes outside each explicit change stay untouched.
     for (const [newContext, oldContext] of contextOldIndexes.entries()) {
       if (
         oldContext === undefined ||
@@ -171,7 +163,6 @@ function computeReplacements(
   return replacements;
 }
 
-// Spreading a large hunk into push() exceeds the engine's call argument limit.
 function appendLines(target: SourceLine[], items: SourceLine[]) {
   for (const item of items) {
     target.push(item);
@@ -207,8 +198,6 @@ function buildChangedLines(params: {
 
 function applyReplacements(lines: SourceLine[], replacements: Replacement[]): SourceLine[] {
   let result = lines;
-  // Apply from the end of the file backward so earlier replacement indexes stay
-  // stable while later replacements rebuild the array.
   for (const [startIndex, oldLen, newLines] of replacements.toReversed()) {
     result = result.slice(0, startIndex).concat(newLines, result.slice(startIndex + oldLen));
   }
@@ -242,8 +231,6 @@ function ensureInteriorEndings(
   lines: SourceLine[],
   preferredEnding: Exclude<LineEnding, "">,
 ): void {
-  // An insertion can move an unterminated line inward. Only that interior
-  // boundary needs a terminator; the final record already owns EOF state.
   for (const line of lines.slice(0, -1)) {
     line.ending ||= preferredEnding;
   }
@@ -273,9 +260,6 @@ function seekSequence(
     return { kind: "missing" };
   }
 
-  // Fall back through increasingly tolerant comparisons. This preserves normal
-  // exact matching while accepting whitespace/punctuation differences common in
-  // generated patch text.
   const normalizers = [
     (value: string) => value,
     (value: string) => value.trimEnd(),
@@ -292,7 +276,6 @@ function seekSequence(
       }
     }
     if (index !== null) {
-      // Later tiers are broader, so only the first tier with any matches decides.
       return occurrences === 1 ? { kind: "found", index } : { kind: "ambiguous", occurrences };
     }
   }

@@ -479,6 +479,29 @@ export function resolveInitialDoctorHealthContributions(params: {
         await noteProjectCloneShape(ctx.cfg, { repair: ctx.options.repair, env: ctx.env });
       },
     }),
+    createDoctorHealthContribution(
+      "doctor:session-maintenance-limits",
+      "Session maintenance limits",
+      {
+        pending: "diagnostic-only",
+        placement: "after-restart",
+        updateWork: { kind: "standalone" },
+        healthChecks: {
+          description: "Report warn-mode SQLite session stores above their configured limits.",
+          async detect(ctx) {
+            const { readSessionMaintenanceWarnings } =
+              await import("../config/sessions/session-maintenance-warnings.js");
+            const warnings = await readSessionMaintenanceWarnings(ctx.cfg);
+            return (warnings ?? []).map((message) => ({
+              checkId: "core/doctor/session-maintenance-limits",
+              severity: "warning" as const,
+              message,
+              path: "session.maintenance",
+            }));
+          },
+        },
+      },
+    ),
     createDoctorHealthContribution("doctor:db-bloat", "SQLite database size", {
       pending: "diagnostic-only",
       placement: "after-restart",

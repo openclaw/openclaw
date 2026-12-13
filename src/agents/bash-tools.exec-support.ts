@@ -26,14 +26,12 @@ export function attachExecApprovalReview(
   return result;
 }
 
-/** Report process ownership only when the foreground wait actually yielded. */
 export function buildExecRunningResult(
   run: Pick<ExecProcessHandle, "session" | "startedAt">,
   yieldMs: number | undefined,
   warnings: readonly string[],
 ): AgentToolResult<ExecToolDetails> {
   const { session, startedAt } = run;
-  // A waiter started during this turn is absent from the turn-start snapshot.
   const otherRunning = listActiveProcessSessionReferences({
     scopeKey: session.scopeKey,
     exclude: session,
@@ -87,8 +85,6 @@ export function buildExecForegroundResult(params: {
     noOutputTimedOut: outcome.noOutputTimedOut,
     cwd: params.cwd,
     ...(warning ? { warningText: warning } : {}),
-    // Record-time truncation keeps this path visible when it cuts the result; a file cut at
-    // its limit stays marked partial through history elision.
     ...(file
       ? { spill: { path: file.path, ...(file.limitReached ? { truncated: true } : {}) } }
       : {}),

@@ -130,7 +130,6 @@ async function forkChildTranscript(
   return forked.transcript;
 }
 
-// Forking writes transcript rows; opening the child also needs its logical entry.
 async function openForkedChildSession(
   storePath: string,
   fork: { sessionId: string; sessionFile: string },
@@ -389,7 +388,6 @@ it("branches the current parent CLI session and preserves writes made during pre
 
   expect(result.status).toBe("forked");
   const childEntry = loadSessionEntry(scope(childKey));
-  // Non-forkable backends start fresh rather than sharing the parent thread.
   const binding = cliBinding("current-parent", "current-checkpoint");
   expect(childEntry).toMatchObject({
     label: "concurrent child",

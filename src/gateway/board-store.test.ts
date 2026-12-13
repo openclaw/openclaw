@@ -293,7 +293,6 @@ it("reopens separate boards and progress cards in a shared database owned by ano
   };
   setRuntimeConfigSnapshot(cfg, cfg);
   openOpenClawAgentDatabase({ agentId: "alpha", path: storePath });
-  // An older canonical registration must not replace the configured store's physical owner.
   openOpenClawAgentDatabase({ agentId: "beta" });
 
   for (const agentId of ["alpha", "beta"]) {

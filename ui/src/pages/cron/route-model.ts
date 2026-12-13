@@ -12,6 +12,8 @@ export function resolveCronRouteData(search: string): {
   jobId: string | null;
   runId: string | null;
   settings?: true;
+  /** Opens a prefilled draft. Nothing is created until Save. */
+  clone?: true;
   /** `?new` opens the create panel, as the sidebar's New automation does. */
   create?: true;
   /** `?activity` opens every automation's run history, as the sidebar's Activity does. */
@@ -22,6 +24,7 @@ export function resolveCronRouteData(search: string): {
   return {
     jobId,
     runId: jobId ? params.get("run")?.trim() || null : null,
+    ...(jobId && !params.has("run") && params.has("clone") ? { clone: true as const } : {}),
     ...(jobId && !params.has("run") && params.get("tab") === "settings"
       ? { settings: true as const }
       : {}),

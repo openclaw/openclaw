@@ -5,6 +5,7 @@ import type { ImageLightboxItem } from "../../../components/image-lightbox.types
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { AssistantAttachments } from "./chat-message-attachments-solid.tsx";
+import { managedSource } from "./chat-message-media.test-helpers.ts";
 import {
   releaseChatMediaResourceOwner,
   type AttachmentItem,
@@ -82,7 +83,7 @@ async function open(
 
 it("renews a selected video's ticket without interrupting playback and releases renewal on close", async () => {
   vi.useFakeTimers();
-  const source = "/api/chat/media/outgoing/agent%3Amain%3Amain/" + crypto.randomUUID() + "/full";
+  const source = managedSource();
   const resolve = vi
     .fn()
     .mockResolvedValueOnce({
@@ -158,17 +159,9 @@ it("aborts selected rendition preparation and never assigns a late source after 
       playback: "transcode",
     },
   });
-  let complete: ((response: Response) => void) | undefined;
-  let signal: AbortSignal | null | undefined;
-  vi.stubGlobal(
-    "fetch",
-    vi.fn((_url: unknown, init?: RequestInit) => {
-      signal = init?.signal;
-      return new Promise<Response>((resolve) => {
-        complete = resolve;
-      });
-    }),
-  );
+  const pending = Promise.withResolvers<Response>();
+  const fetch = vi.fn<typeof globalThis.fetch>().mockReturnValueOnce(pending.promise);
+  vi.stubGlobal("fetch", fetch);
   const media = document.createElement("video");
   const notify = vi.fn();
   disconnect = item.connectVideo!(media, notify);
@@ -176,8 +169,8 @@ it("aborts selected rendition preparation and never assigns a late source after 
   expect(media.hasAttribute("src")).toBe(false);
   disconnect();
   disconnect = undefined;
-  expect(signal?.aborted).toBe(true);
-  complete?.(new Response(null, { status: 200 }));
+  expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  pending.resolve(new Response(null, { status: 200 }));
   await Promise.resolve();
   await Promise.resolve();
   expect(media.hasAttribute("src")).toBe(false);
@@ -185,7 +178,7 @@ it("aborts selected rendition preparation and never assigns a late source after 
 });
 
 it("explicit retry clears a cached recoverable neighbor failure through its source owner", async () => {
-  const url = "/api/chat/media/outgoing/agent%3Amain%3Amain/" + crypto.randomUUID() + "/full";
+  const url = managedSource();
   const next: AttachmentItem = {
     type: "attachment",
     attachment: { kind: "video", url, artifactId: "synthetic-retry", label: "Next", ...native },
@@ -199,16 +192,14 @@ it("explicit retry clears a cached recoverable neighbor failure through its sour
     });
   const opened = await open(first, resolve, [first, next]);
   const background = vi.fn();
-  const backgroundContainer = document.body.appendChild(document.createElement("div"));
   const options = { resolveArtifactDownload: resolve, mediaOwner: background };
-  const backgroundView = mountSolid(
-    () => createComponent(AssistantAttachments, { attachments: [next], options }),
-    { container: backgroundContainer },
+  const backgroundView = mountSolid(() =>
+    createComponent(AssistantAttachments, { attachments: [next], options }),
   );
   try {
     await vi.waitFor(() =>
       expect(
-        backgroundContainer.querySelector(".chat-assistant-attachment-card__retry"),
+        backgroundView.container.querySelector(".chat-assistant-attachment-card__retry"),
       ).not.toBeNull(),
     );
     const item = await opened.gallery!.items[1]!();
@@ -223,7 +214,6 @@ it("explicit retry clears a cached recoverable neighbor failure through its sour
     expect(resolve).toHaveBeenCalledTimes(2);
   } finally {
     backgroundView.unmount();
-    backgroundContainer.remove();
     releaseChatMediaResourceOwner(background);
   }
 });

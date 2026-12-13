@@ -244,17 +244,6 @@ export function registerQaLabCli(program: Command) {
     }),
   );
 
-  qa.command("installed-beta")
-    .description("Check a published beta in a fresh home and through a lived-in upgrade")
-    .option("--version <version>", "Exact npm version (default: resolve beta once)")
-    .option("--output-dir <path>", "Empty repository-relative directory for evidence")
-    .action(
-      qaCliAction(async (opts: { version?: string; outputDir?: string }) => {
-        const { runInstalledBeta } = await import("./installed-beta.runtime.js");
-        await runInstalledBeta(opts);
-      }),
-    );
-
   qa.command("differential")
     .description("Compare packaged update, onboarding, and Doctor behavior with the last release")
     .requiredOption("--candidate <tarball>", "Packed OpenClaw build to test")
@@ -455,6 +444,18 @@ export function registerQaLabCli(program: Command) {
     .option("--output-dir <path>", "Artifact directory for the JSONL replay report")
     .action(
       qaCliAction(async (opts) => (await loadQaLabCliRuntime()).runQaJsonlReplayCommand(opts)),
+    );
+
+  qa.command("knowledge-eval")
+    .description("Compare saved corrections and fresh-chat answers on two OpenClaw builds")
+    .requiredOption("--baseline <checkout>", "Built baseline checkout")
+    .requiredOption("--candidate <checkout>", "Built candidate checkout")
+    .option("--output-dir <path>", "Repository-relative directory for trial results")
+    .action(
+      qaCliAction(async (opts: { baseline: string; candidate: string; outputDir?: string }) => {
+        const { runKnowledgeEval } = await import("./knowledge-eval.js");
+        await runKnowledgeEval(opts);
+      }),
     );
 
   qa.command("character-eval")

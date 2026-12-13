@@ -312,6 +312,9 @@ openclaw_live_link_runtime_tree() {
   elif [ -d /app/dist/extensions ]; then
     export OPENCLAW_BUNDLED_PLUGINS_DIR=/app/dist/extensions
   fi
+  if [ -f "$dest_dir/scripts/prepare-protocol-validators.mjs" ]; then
+    node "$dest_dir/scripts/prepare-protocol-validators.mjs"
+  fi
 }
 
 openclaw_live_stage_node_modules() {

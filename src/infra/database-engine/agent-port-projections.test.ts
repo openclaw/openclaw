@@ -31,7 +31,6 @@ function transcriptEvents(count: number): TranscriptEventRow[] {
   });
 }
 
-/** A recording stand-in for the network connection; the batching contract is its query count. */
 function recordingPostgres(eventsBySession: Record<string, TranscriptEventRow[]>) {
   const queries: Recorded[] = [];
   const client = {
@@ -95,7 +94,6 @@ describe("rebuildAgentPortProjections on PostgreSQL", () => {
       Array.from({ length: 76 }, (_, index) => `m-${TRANSCRIPT_INSERT_BATCH_SIZE * 2 + index}`),
     ]);
     for (const { sql, values } of writes) {
-      // Every row's content travels with its identity, and ids are allocated in message order.
       expect(sql).toContain("nextval");
       expect(sql).toContain('order by "position"');
       expect(values).toContain("session-a");

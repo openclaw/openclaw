@@ -531,7 +531,7 @@ suite.define(() => {
       ...rememberedTarget("device", "paired-runner"),
       status: "unavailable",
       availableSlots: 1,
-      reason: /Device unavailable/,
+      reason: /This device isn’t connected./,
     },
     {
       name: "automatic device without worker capacity",

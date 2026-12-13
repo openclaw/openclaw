@@ -55,7 +55,6 @@ afterEach(() => {
 beforeEach(() => {
   callGateway.mockReset();
   startOperatorLink.mockReset();
-  // Default: the delegated commit is already the applied runtime revision.
   readCommittedConfig.mockReset();
   readCommittedConfig.mockResolvedValue(committedSnapshot({}));
   setRuntimeConfigAppliedHash(hashRuntimeConfigValue({}));
@@ -99,8 +98,6 @@ it("returns the sign-in link only after the Gateway applies the committed server
   const authorizationUrl = "https://linear.example/authorize?state=opaque";
   setRuntimeConfigSnapshot(cfg);
   setRuntimeConfigAppliedHash(hashRuntimeConfigValue(cfg));
-  // The delegated write returns once the file commits; hot reload applies it only
-  // after the delegate has already observed the unapplied commit once.
   let reads = 0;
   callGateway.mockImplementation(async () => {
     readCommittedConfig.mockImplementation(async () => {
@@ -545,7 +542,6 @@ it("retains admitted live policy across config replacement and rechecks revocati
   }
 });
 
-// Mandatory: the bypass must consume a deliberate selection for this exact incarnation.
 it.each([
   { selected: true, runSessionId: "selected-session", consent: true },
   { selected: false, runSessionId: "selected-session", consent: false },

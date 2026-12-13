@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs/promises";
+import { createInterface } from "node:readline";
 import { it, vi } from "vitest";
 import { stopChild } from "../../scripts/lib/gateway-bench-child.js";
-import { getFreePort } from "../../scripts/lib/gateway-bench-probes.js";
 import { inspectManagedProcessGroup } from "../../scripts/lib/managed-child-process.mts";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
 import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
@@ -36,7 +37,6 @@ import { createWorkerSessionPlacementStore } from "./worker-environments/placeme
 import { seedAttachedPlacementEnvironment } from "./worker-environments/placement-test-fixtures.js";
 import { createWorkerEnvironmentStore } from "./worker-environments/store.js";
 
-// Never capture a previous case's spy after a test timeout.
 const createTunnel = nodeTunnel.createNodeWorkerTunnelManager;
 let fixtureActive = false;
 
@@ -71,7 +71,6 @@ it.for(cases)(
   "$name",
   { timeout: 90_000 },
   async ({ persisted, failed, queueIsolation }, { expect, onTestFinished, signal }) => {
-    // Timeout cleanup must release HOME, SQLite, and the spy before another case.
     if (fixtureActive) {
       throw new Error("Previous placement abandonment fixture has not released its state");
     }
@@ -97,7 +96,6 @@ it.for(cases)(
           verifyCleanup: fixture.verifyCleanup,
           env: {
             OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-            // The configured loopback provider uses the built-in Responses adapter.
             OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
             OPENCLAW_SKIP_CHANNELS: "1",
             OPENCLAW_SKIP_GMAIL_WATCHER: "1",
@@ -128,7 +126,6 @@ it.for(cases)(
         if (queueIsolation) {
           await fs.writeFile(responseControl, JSON.stringify(scriptedResponses));
         }
-        const mockPort = await getFreePort();
         const firstProviderRequest = createDeferred();
         const queuedProviderRequest = createDeferred();
         signal.throwIfAborted();
@@ -137,7 +134,7 @@ it.for(cases)(
           stdio: ["ignore", "pipe", "pipe", "ipc"],
           env: {
             PATH: process.env.PATH,
-            MOCK_PORT: String(mockPort),
+            MOCK_PORT: "0",
             SUCCESS_MARKER: reply,
             MOCK_REQUEST_LOG: requestLog,
             ...(queueIsolation ? { MOCK_RESPONSE_CONTROL: responseControl } : {}),
@@ -164,8 +161,38 @@ it.for(cases)(
           ).toBe("dead");
           childStopped = true;
         });
-        mock.stdout?.resume();
         mock.stderr?.resume();
+        if (!mock.stdout) {
+          throw new Error("Mock OpenAI provider requires piped stdout");
+        }
+        const readiness = new AbortController();
+        const readinessSignal = AbortSignal.any([signal, readiness.signal]);
+        const lines = createInterface({ input: mock.stdout });
+        let mockPort: number;
+        try {
+          const [ready] = await awaitGateBeforeSettlement(
+            once(lines, "line", { signal: readinessSignal }),
+            once(mock, "exit", { signal: readinessSignal }),
+            "Mock OpenAI provider exited before listening",
+          );
+          const match =
+            typeof ready === "string"
+              ? /^mock-openai listening on ([1-9]\d{0,4})$/u.exec(ready)
+              : null;
+          if (!match) {
+            throw new Error("Mock OpenAI provider did not announce its listening port");
+          }
+          mockPort = Number(match[1]);
+          expect(mockPort).toBeLessThanOrEqual(65_535);
+        } finally {
+          readiness.abort();
+          lines.close();
+          mock.stdout.resume();
+        }
+        signal.throwIfAborted();
+        const health = await fetch(`http://127.0.0.1:${mockPort}/health`, { signal });
+        expect(health.status).toBe(200);
+        await health.body?.cancel();
         let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
         const probeRunId = "research-global-probe";
         const queuedRunId = "research-global-queued";
@@ -201,7 +228,6 @@ it.for(cases)(
           await runQaGatewayFixture(
             () => disconnectGatewayClient(client),
             async () => {
-              // Only teardown acknowledges this offline device; the real manager drains it.
               cleaningUp = true;
               await server.close({ reason: "placement abandonment test cleanup" });
               gatewayStopped = true;
@@ -220,9 +246,6 @@ it.for(cases)(
             },
           );
         });
-        await expect
-          .poll(async () => (await fetch(`http://127.0.0.1:${mockPort}/health`, { signal })).status)
-          .toBe(200);
         signal.throwIfAborted();
         const provider = buildMockOpenAiResponsesProvider(
           `http://127.0.0.1:${mockPort}/v1`,

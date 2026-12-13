@@ -1,15 +1,126 @@
+import { Value } from "typebox/value";
 import { expect, test } from "vitest";
-import { startControlUiServerWithClient } from "./server.auth.control-ui.fixtures.test-support.js";
+import { readConnectErrorDetailCode } from "../../packages/gateway-protocol/src/connect-error-details.js";
+import { HelloOkSchema } from "../../packages/gateway-protocol/src/schema/frames.js";
+import {
+  createOperatorIdentityFixture,
+  startControlUiServerWithClient,
+  startProxiedControlUiServer,
+} from "./server.auth.control-ui.fixtures.test-support.js";
 import {
   connectReq,
+  CONTROL_UI_CLIENT,
   ConnectErrorDetailCodes,
   ensurePairedDeviceTokenForCurrentIdentity,
   openWs,
   restoreGatewayToken,
   startRateLimitedTokenServerWithPairedDeviceToken,
+  testState,
 } from "./server.auth.test-helpers.js";
 
 export function registerControlUiDeviceTokenSuite(): void {
+  test.each(["token", "password"] as const)(
+    "refuses stale browser tokens after %s rotation without charging failed guesses",
+    async (mode) => {
+      const { issueDeviceBootstrapToken } = await import("../infra/device-bootstrap.js");
+      const { CONTROL_UI_OWNER_BOOTSTRAP_PROFILE, CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES } =
+        await import("../shared/device-bootstrap-profile.js");
+      const { identityPath } = await createOperatorIdentityFixture("rotated-browser-");
+      testState.gatewayControlUi = { allowedOrigins: ["https://localhost"] };
+      testState.gatewayAuth = { mode, [mode]: "secret" };
+      const initial = await startProxiedControlUiServer();
+      let server = initial.server;
+      let port = initial.port;
+      const connect = async (auth: {
+        bootstrapToken?: string;
+        deviceToken?: string;
+        token?: string;
+        password?: string;
+      }) => {
+        const ws = await openWs(port, {
+          origin: "https://localhost",
+          "x-forwarded-for": "203.0.113.50",
+        });
+        try {
+          return await connectReq(ws, {
+            skipDefaultAuth: true,
+            ...auth,
+            role: "operator",
+            scopes: [...CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES],
+            client: CONTROL_UI_CLIENT,
+            deviceIdentityPath: identityPath,
+          });
+        } finally {
+          ws.close();
+        }
+      };
+      try {
+        const bootstrap = await issueDeviceBootstrapToken({
+          profile: CONTROL_UI_OWNER_BOOTSTRAP_PROFILE,
+        });
+        const paired = await connect({ bootstrapToken: bootstrap.token });
+        expect(paired.ok).toBe(true);
+        if (!Value.Check(HelloOkSchema, paired.payload) || !paired.payload.auth.deviceToken) {
+          throw new Error("expected paired browser device token");
+        }
+        const deviceToken = paired.payload.auth.deviceToken;
+        expect((await connect({ deviceToken })).ok).toBe(true);
+        await server.close();
+        testState.gatewayAuth = { mode, [mode]: "rotated-secret" };
+        ({ server, port } = await startProxiedControlUiServer());
+
+        const stale = [];
+        for (let attempt = 0; attempt < 11; attempt++) {
+          stale.push(await connect({ deviceToken }));
+        }
+        expect.soft(stale).toEqual(
+          Array.from({ length: 11 }, () =>
+            expect.objectContaining({
+              ok: false,
+              error: expect.objectContaining({
+                message: "The Gateway secret changed. Pair this browser again.",
+                details: expect.objectContaining({ code: "AUTH_DEVICE_TOKEN_STALE" }),
+              }),
+            }),
+          ),
+        );
+        for (let attempt = 0; attempt < 11; attempt++) {
+          expect(await connect({ token: deviceToken })).toMatchObject({
+            ok: false,
+            error: { details: { code: "AUTH_DEVICE_TOKEN_STALE" } },
+          });
+        }
+        if (mode === "password") {
+          for (let attempt = 0; attempt < 10; attempt++) {
+            expect(await connect({ token: deviceToken, password: "wrong-password" })).toMatchObject(
+              {
+                ok: false,
+                error: { details: { code: "AUTH_DEVICE_TOKEN_STALE" } },
+              },
+            );
+          }
+          expect(await connect({ password: "rotated-secret" })).toMatchObject({
+            ok: false,
+            error: { details: { code: "AUTH_RATE_LIMITED" } },
+          });
+        }
+        const garbage = [];
+        for (let attempt = 0; attempt < 11; attempt++) {
+          const response = await connect({ deviceToken: "garbage-device-token" });
+          expect(response.ok).toBe(false);
+          garbage.push(readConnectErrorDetailCode(response.error?.details));
+        }
+        expect(garbage).toEqual([
+          ...Array.from({ length: 10 }, () => "AUTH_DEVICE_TOKEN_MISMATCH"),
+          "AUTH_RATE_LIMITED",
+        ]);
+      } finally {
+        await server.close();
+        restoreGatewayToken(initial.prevToken);
+      }
+    },
+  );
+
   test("device token auth matrix", async () => {
     const { server, ws, port, prevToken } = await startControlUiServerWithClient("secret");
     const { identity, deviceToken, deviceIdentityPath } =

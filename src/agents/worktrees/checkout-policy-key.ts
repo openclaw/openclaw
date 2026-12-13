@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { normalizeGitPathForFilesystem, type GitCommandOptions } from "../../infra/git-exec.js";
-import type { WorktreeGitPolicy } from "./checkout-git-config.js";
+import { worktreeHasGitlinks, type WorktreeGitPolicy } from "./checkout-git-config.js";
 import { requireGit, worktreePathExists } from "./git.js";
 import {
   recordWorktreeTemplateProbeFailure,
@@ -19,6 +19,10 @@ export async function validateWorktreeTemplateStatus(
   git: WorktreeGitPolicy,
   options: GitCommandOptions,
 ): Promise<boolean> {
+  if (git.sourceOnly && (await worktreeHasGitlinks(git, record.path, options))) {
+    setWorktreePreparationTemplate(undefined, { validationFailure: "checkout-policy" });
+    return false;
+  }
   const status = await git.run(
     record.path,
     ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignored"],
@@ -73,6 +77,13 @@ export async function resolveWorktreeCheckoutKey(
   if (environment) {
     return reject("git-environment", environment);
   }
+  if (
+    git.sourceOnly &&
+    scope === "template" &&
+    (await worktreeHasGitlinks(git, options.destination, options.gitOptions, commit))
+  ) {
+    return reject("nested-repository");
+  }
   const config = (
     await git.require(options.destination, ["config", "--null", "--list"], options.gitOptions)
   ).split("\0");
@@ -105,8 +116,6 @@ export async function resolveWorktreeCheckoutKey(
   ) {
     return reject("repository-attributes");
   }
-  // Join both probes before returning or throwing, including cancellation, so
-  // checkout cleanup cannot race an admitted Git process.
   const attributePaths = await Promise.allSettled(
     ["GIT_ATTR_GLOBAL", "GIT_ATTR_SYSTEM"].map((variable) =>
       git.run(options.destination, ["var", variable], options.gitOptions).then((result) => ({
@@ -120,8 +129,6 @@ export async function resolveWorktreeCheckoutKey(
       throw probe.reason;
     }
     const { variable, result } = probe.value;
-    // git var exits 1 without output for a known but disabled path (for example
-    // GIT_ATTR_NOSYSTEM=1). Unknown variables on older Git still report an error.
     if (
       result.termination === "exit" &&
       result.code === 1 &&

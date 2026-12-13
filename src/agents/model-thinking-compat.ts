@@ -6,10 +6,6 @@ import {
 } from "../plugins/provider-manifest-defaults.js";
 import { modelTransportRoutesMatch, type ModelTransportRoute } from "./model-compat-catalog.js";
 
-/**
- * Configured effort facts (list, map or support flag) replace a profile the catalog row owns,
- * unless config states its own ladder or default, so the provider derives the ladder from them.
- */
 export function withoutOverriddenThinkingProfile(
   catalogCompat: ModelCompatConfig | undefined,
   configuredCompat: ModelCompatConfig | undefined,
@@ -25,7 +21,6 @@ export function withoutOverriddenThinkingProfile(
   return copyProfileDefaultOrigin(rest, undefined);
 }
 
-/** Catalogs own route defaults; operator reasoning declarations take precedence. */
 export function resolveCatalogOwnedModelCompat(params: {
   catalogRoute?: ModelTransportRoute;
   catalogCompat?: ModelCompatConfig;
@@ -39,7 +34,6 @@ export function resolveCatalogOwnedModelCompat(params: {
     return params.configuredCompat;
   }
   const configured = params.configuredCompat;
-  // Thinking-profile settings a config states explicitly win over the catalog's.
   const thinkingOverrides = Object.fromEntries(
     (
       [

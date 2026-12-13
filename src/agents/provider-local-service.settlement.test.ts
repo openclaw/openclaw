@@ -175,7 +175,6 @@ it.each([
           child.emit("close", 0, null);
         });
       } else {
-        // An unforced taskkill refuses a Node console process without stopping it.
         queueMicrotask(() => helper.emit("close", 1));
       }
       return helper;
@@ -196,8 +195,6 @@ it.each([
     });
     void stopped.catch(() => {});
     try {
-      // Two-second grace + two-second exit observation must not outrun the
-      // real taskkill owner's three-second completion contract.
       await vi.advanceTimersByTimeAsync(4_000);
       expect(child.exitCode).toBe(0);
       expect(settled).toBe(false);
