@@ -1025,6 +1025,7 @@ export function assertCompatibleKilocodeOAuthConfig(
     typeof configuredModel === "string" ? configuredModel : configuredModel?.primary;
   const starterModelId = resolveKilocodeOAuthDefaultModelId(config, provider);
   let selectedModelId = starterModelId;
+  let primaryModelId: string | undefined;
   if (primaryRef?.trim()) {
     const resolved = resolveModelRefFromString({
       raw: primaryRef,
@@ -1034,12 +1035,14 @@ export function assertCompatibleKilocodeOAuthConfig(
     });
     if (resolved && resolved.ref.provider.toLowerCase() === "kilocode") {
       selectedModelId = resolved.ref.model;
+      primaryModelId = resolved.ref.model;
     }
   }
-  const modelsToValidate = new Map<string, string>([
-    [starterModelId, "default Kilo model"],
-    [selectedModelId, "selected model"],
-  ]);
+  const modelsToValidate = new Map<string, string>();
+  if (!(options.credentialOnly && primaryModelId !== undefined)) {
+    modelsToValidate.set(starterModelId, "default Kilo model");
+  }
+  modelsToValidate.set(selectedModelId, "selected model");
   for (const [modelId, label] of modelsToValidate) {
     const model = provider.models?.find((candidate) => candidate.id === modelId);
     if (!model) {
@@ -1095,16 +1098,9 @@ export async function prepareKilocodeRuntimeAuth(ctx: {
     );
   }
   const normalizedBaseUrl = assertKilocodeOAuthGatewayBase(ctx.model.baseUrl);
-  const request =
-    ctx.model.api === "anthropic-messages"
-      ? { auth: { mode: "authorization-bearer" as const, token: ctx.apiKey } }
-      : undefined;
+  const request = { auth: { mode: "authorization-bearer" as const, token: ctx.apiKey } };
   if (normalizedBaseUrl === LEGACY_GATEWAY_BASE_URL) {
-    return {
-      apiKey: ctx.apiKey,
-      baseUrl: OAUTH_GATEWAY_BASE_URL,
-      ...(request ? { request } : {}),
-    };
+    return { apiKey: ctx.apiKey, baseUrl: OAUTH_GATEWAY_BASE_URL, request };
   }
-  return request ? { apiKey: ctx.apiKey, request } : undefined;
+  return { apiKey: ctx.apiKey, request };
 }

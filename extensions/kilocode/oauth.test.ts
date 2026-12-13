@@ -881,6 +881,7 @@ describe("revoke", () => {
 describe("gateway guard", () => {
   it("allows only approved HTTPS gateway bases on the OAuth path", async () => {
     const base = { apiKey: "inference-access" };
+    const bearerRequest = { auth: { mode: "authorization-bearer", token: "inference-access" } };
     await expect(
       prepareKilocodeRuntimeAuth({
         ...base,
@@ -889,6 +890,7 @@ describe("gateway guard", () => {
     ).resolves.toEqual({
       apiKey: "inference-access",
       baseUrl: "https://ai-gateway.kilo.ai/api/v1",
+      request: bearerRequest,
     });
     await expect(
       prepareKilocodeRuntimeAuth({
@@ -898,13 +900,14 @@ describe("gateway guard", () => {
     ).resolves.toEqual({
       apiKey: "inference-access",
       baseUrl: "https://ai-gateway.kilo.ai/api/v1",
+      request: bearerRequest,
     });
     await expect(
       prepareKilocodeRuntimeAuth({
         ...base,
         model: { baseUrl: "https://ai-gateway.kilo.ai/api/v1" },
       }),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({ apiKey: "inference-access", request: bearerRequest });
     const orgHeaderError = await prepareKilocodeRuntimeAuth({
       ...base,
       model: {
@@ -952,16 +955,14 @@ describe("gateway guard", () => {
     ).rejects.toThrow(/OrganizationId/u);
   });
 
-  it("sends Bearer auth for anthropic-messages OAuth models only", async () => {
+  it("sends Bearer auth for every OAuth model API", async () => {
+    const bearerRequest = { auth: { mode: "authorization-bearer", token: "inference-access" } };
     await expect(
       prepareKilocodeRuntimeAuth({
         apiKey: "inference-access",
         model: { api: "anthropic-messages", baseUrl: "https://ai-gateway.kilo.ai/api/v1" },
       }),
-    ).resolves.toEqual({
-      apiKey: "inference-access",
-      request: { auth: { mode: "authorization-bearer", token: "inference-access" } },
-    });
+    ).resolves.toEqual({ apiKey: "inference-access", request: bearerRequest });
     await expect(
       prepareKilocodeRuntimeAuth({
         apiKey: "inference-access",
@@ -970,14 +971,20 @@ describe("gateway guard", () => {
     ).resolves.toEqual({
       apiKey: "inference-access",
       baseUrl: "https://ai-gateway.kilo.ai/api/v1",
-      request: { auth: { mode: "authorization-bearer", token: "inference-access" } },
+      request: bearerRequest,
     });
     await expect(
       prepareKilocodeRuntimeAuth({
         apiKey: "inference-access",
         model: { api: "openai-completions", baseUrl: "https://ai-gateway.kilo.ai/api/v1" },
       }),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({ apiKey: "inference-access", request: bearerRequest });
+    await expect(
+      prepareKilocodeRuntimeAuth({
+        apiKey: "inference-access",
+        model: { api: "openai-responses", baseUrl: "https://ai-gateway.kilo.ai/api/v1" },
+      }),
+    ).resolves.toEqual({ apiKey: "inference-access", request: bearerRequest });
   });
 });
 
@@ -1623,6 +1630,40 @@ describe("plugin wiring", () => {
       /default Kilo model.*OrganizationId.*open Models/u,
     );
     expect(guardedFetch).not.toHaveBeenCalled();
+  });
+
+  it("allows an incompatible starter on credential-only login with a Kilo primary", async () => {
+    reply(DEVICE_PAYLOAD);
+    reply(issuedTokens());
+    reply(profilePayload());
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      credentialOnly: true,
+      config: {
+        agents: { defaults: { model: { primary: "kilocode/compatible-model" } } },
+        models: {
+          mode: "replace",
+          providers: {
+            kilocode: {
+              models: [
+                {
+                  ...CATALOG_MODEL_ROW,
+                  id: "team-starter",
+                  headers: { "X-KiloCode-OrganizationId": "org-123" },
+                },
+                { ...CATALOG_MODEL_ROW, id: "compatible-model", headers: {} },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const pending = method.run(ctx);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await pending;
+    expect(result.profiles).toHaveLength(1);
   });
 
   it("does not match an Organization credential to a Personal credential with the same subject", async () => {
