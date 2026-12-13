@@ -76,7 +76,10 @@ export function collectChannelDmPolicyDependencyWarnings(
     const openDmRequiresAllowFromWildcard = metadata?.openDmRequiresAllowFromWildcard !== false;
     const nested = mode === "nestedOnly";
     const policyKey = nested ? "dm.policy" : "dmPolicy";
-    const allowFromKey = nested ? "dm.allowFrom" : "allowFrom";
+    const customAllowFromKey = !nested ? metadata?.dmAllowFromKey : undefined;
+    const allowFromKey = customAllowFromKey ?? (nested ? "dm.allowFrom" : "allowFrom");
+    const policyAlternatives =
+      metadata?.dmSupportsPairing === false ? '"allowlist"' : '"pairing"/"allowlist"';
     const appendWarning = (account: Record<string, unknown>, accountId?: string) => {
       const parent = accountId === undefined ? undefined : channelValue;
       const accountDm = isRecord(account.dm) ? account.dm : undefined;
@@ -89,9 +92,24 @@ export function collectChannelDmPolicyDependencyWarnings(
         parent: nested ? { dm: parentDm } : parent,
         mode,
       };
+      const configured = customAllowFromKey ? account[customAllowFromKey] : undefined;
+      const rawAllowFrom = customAllowFromKey
+        ? (configured ?? parent?.[customAllowFromKey])
+        : undefined;
       const violation = evaluateDmPolicyAllowFromDependency({
         policy: resolveChannelDmPolicy(access),
-        allowFrom: resolveChannelDmAllowFrom(access),
+        allowFrom: customAllowFromKey
+          ? typeof rawAllowFrom === "string"
+            ? rawAllowFrom
+                .split(",")
+                .map((entry) => entry.trim())
+                .filter(Boolean)
+            : Array.isArray(rawAllowFrom)
+              ? rawAllowFrom.filter(
+                  (entry) => typeof entry === "string" || typeof entry === "number",
+                )
+              : undefined
+          : resolveChannelDmAllowFrom(access),
       });
       if (
         violation &&
@@ -102,7 +120,9 @@ export function collectChannelDmPolicyDependencyWarnings(
         const allowFromPath = `${scope}.${allowFromKey}`;
         const channelAllowFromPath = `${channelBase}.${allowFromKey}`;
         const policyPath = `${scope}.${policyKey}`;
-        const inherited = Boolean(accountId) && !hasConfiguredDmAllowFrom(access.account);
+        const inherited =
+          Boolean(accountId) &&
+          !(customAllowFromKey ? configured != null : hasConfiguredDmAllowFrom(access.account));
         const allowFromSubject = inherited
           ? `${allowFromPath} is unset and ${channelAllowFromPath}`
           : allowFromPath;
@@ -113,7 +133,7 @@ export function collectChannelDmPolicyDependencyWarnings(
             : "";
         const message =
           violation === "open_requires_wildcard"
-            ? `${policyPath}="open" but ${allowFromSubject} does not include "*"; DMs from unlisted senders will be dropped. Add "*" to ${allowFromPath}${accountInheritedTarget}${accountOverrideFix} or set ${policyPath} to "pairing"/"allowlist".`
+            ? `${policyPath}="open" but ${allowFromSubject} does not include "*"; DMs from unlisted senders will be dropped. Add "*" to ${allowFromPath}${accountInheritedTarget}${accountOverrideFix} or set ${policyPath} to ${policyAlternatives}.`
             : `${policyPath}="allowlist" but ${allowFromSubject} is empty; all DMs will be dropped. Add at least one sender ID to ${allowFromPath}${accountInheritedTarget}${accountOverrideFix} or change ${policyPath}.`;
         warnings.push({ path: allowFromPath, message });
       }

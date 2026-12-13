@@ -88,6 +88,7 @@ const resolveSynologyChatDmPolicy = createScopedDmSecurityResolver<ResolvedSynol
   resolvePolicy: (account) => account.dmPolicy,
   resolveAllowFrom: (account) => account.allowedUserIds,
   policyPathSuffix: "dmPolicy",
+  allowFromPathSuffix: "allowedUserIds",
   defaultPolicy: "allowlist",
   approveHint: SYNOLOGY_CHAT_ALLOWLIST_GUIDANCE,
   normalizeEntry: (raw) => normalizeLowercaseStringOrEmpty(raw),

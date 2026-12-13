@@ -206,7 +206,13 @@ export async function collectChannelSecurityFindingsCore(params: {
     const { hasWildcard } = auditState;
 
     if (input.dmPolicy === "open") {
-      const allowFromKey = `${input.allowFromPath}allowFrom`;
+      const policyScope = input.policyPath?.slice(0, input.policyPath.lastIndexOf(".") + 1);
+      const allowFromKey =
+        policyScope &&
+        input.allowFromPath.startsWith(policyScope) &&
+        !input.allowFromPath.endsWith(".")
+          ? input.allowFromPath
+          : `${input.allowFromPath}allowFrom`;
       findings.push({
         checkId: `channels.${input.provider}.dm.open`,
         severity: "critical",
