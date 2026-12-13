@@ -160,6 +160,24 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         this.scheduleSessionIndexPass();
       });
     });
+    const pendingFiles = new Set<string>();
+    let flushing = false;
+    const reportFailure = (err: unknown) => {
+      log.warn(`memory session corpus update failed: ${String(err)}`);
+    };
+    const flush = async () => {
+      flushing = true;
+      try {
+        await Promise.resolve();
+        while (pendingFiles.size && !this.closing && !this.closed) {
+          const files = Array.from(pendingFiles);
+          pendingFiles.clear();
+          await this.scheduleCorpusSessionFilesDirty(files).catch(reportFailure);
+        }
+      } finally {
+        flushing = false;
+      }
+    };
     const unsubscribeTranscripts = onInternalSessionTranscriptUpdate((update) => {
       this.runInBackgroundContext(() => {
         if (this.closing || this.closed) {
@@ -171,33 +189,35 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
           return;
         }
         if (update.sessionFile) {
-          const sessionFile = update.sessionFile;
-          void this.runInBackgroundContext(() =>
-            this.withManagerOperation(() => this.scheduleCorpusSessionFileDirty(sessionFile)),
-          ).catch((err: unknown) => {
-            log.warn(`memory session corpus update failed: ${String(err)}`);
-          });
+          pendingFiles.add(path.resolve(update.sessionFile));
+          if (!flushing) {
+            void this.runInBackgroundContext(() => this.withManagerOperation(flush)).catch(
+              reportFailure,
+            );
+          }
         }
       });
     });
     this.sessionUnsubscribe = () => {
       unsubscribeActivity();
       unsubscribeTranscripts();
+      pendingFiles.clear();
     };
   }
 
-  private async scheduleCorpusSessionFileDirty(sessionFile: string): Promise<void> {
-    const resolvedSessionFile = path.resolve(sessionFile);
-    const corpusEntries = await this.listSessionCorpusEntries({
-      archiveFiles: [resolvedSessionFile],
-    });
-    if (
-      corpusEntries.length > 0 ||
-      this.reindexProgress?.corpusEntries?.some(
-        (entry) => entry.sessionFile === resolvedSessionFile,
-      )
-    ) {
-      this.scheduleSessionDirty(resolvedSessionFile);
+  private async scheduleCorpusSessionFilesDirty(archiveFiles: string[]): Promise<void> {
+    const entries = await this.listSessionCorpusEntries({ archiveFiles });
+    const knownFiles = new Set(
+      entries
+        .filter((entry) => entry.transcriptSource !== "sqlite")
+        .map((entry) => path.resolve(entry.sessionFile)),
+    );
+    for (const entry of this.reindexProgress?.corpusEntries ?? []) {
+      knownFiles.add(entry.sessionFile);
+    }
+    const dirty = archiveFiles.filter((file) => knownFiles.has(file));
+    if (dirty.length) {
+      this.scheduleSessionDirty(dirty);
     }
   }
 
@@ -354,13 +374,15 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     return dirtyFiles;
   }
 
-  private scheduleSessionDirty(target: string | MemorySessionSyncTarget) {
+  private scheduleSessionDirty(target: string[] | MemorySessionSyncTarget) {
     if (this.closing || this.closed) {
       return;
     }
-    if (typeof target === "string") {
-      this.sessionPendingFiles.add(target);
-      this.reindexProgress?.changedSessionFiles.add(target);
+    if (Array.isArray(target)) {
+      for (const file of target) {
+        this.sessionPendingFiles.add(file);
+        this.reindexProgress?.changedSessionFiles.add(file);
+      }
     } else {
       this.sessionPendingTargets.set(memorySessionSyncTargetKey(target), target);
       this.reindexProgress?.changedSessionTargets.set(memorySessionSyncTargetKey(target), target);

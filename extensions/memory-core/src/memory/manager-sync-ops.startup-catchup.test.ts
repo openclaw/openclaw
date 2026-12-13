@@ -484,7 +484,6 @@ describe("session startup catch-up", () => {
       expect(timerContexts).toEqual([{ turn: undefined, pendingInput: undefined }]);
 
       await vi.advanceTimersByTimeAsync(31_000);
-      await harness.waitForCorpusList();
       await harness.waitForSessionSync();
 
       expect(harness.indexedPaths).toEqual([session.corpusPath]);
@@ -535,7 +534,7 @@ describe("session startup catch-up", () => {
           storePath: session.storePath,
         }),
       ).resolves.toBe(true);
-      await harness.waitForCorpusList();
+      await harness.waitForSessionSync();
       expect(harness.getPendingArchiveFiles()).toHaveLength(1);
 
       await flushSessionSync(harness, 31_000);
@@ -547,6 +546,74 @@ describe("session startup catch-up", () => {
       expect(harness.indexedContents).toEqual(["User: lifecycle archive memory"]);
     } finally {
       harness.stopTranscriptListener();
+    }
+  });
+
+  it("coalesces a burst of archive updates and serializes arrivals during discovery", async () => {
+    const harness = await Harness.create([]);
+    const subscription = vi.spyOn(memoryFoundation, "onInternalSessionTranscriptUpdate");
+    const entries = Array.from({ length: 200 }, (_, i) => ({
+      agentId: "main",
+      sessionId: String(i),
+      sessionFile: path.join(stateDir, `archive-${i}.jsonl`),
+      artifactKind: "archive-artifact" as const,
+    }));
+    const held = Promise.withResolvers<typeof entries>();
+    const list = vi
+      .spyOn(memorySessions, "listSessionTranscriptCorpusEntriesForAgent")
+      .mockReturnValue(held.promise);
+    try {
+      harness.startTranscriptListener();
+      const notify = subscription.mock.calls[0]![0];
+      const burst = entries.slice(0, 198).map((entry) => entry.sessionFile);
+      for (const sessionFile of [...burst, burst[0]!, path.join(stateDir, "unknown.jsonl")]) {
+        notify({ sessionFile });
+      }
+      await Promise.resolve();
+      expect(list).toHaveBeenCalledTimes(1);
+      notify({ sessionFile: entries[198]!.sessionFile });
+      await Promise.resolve();
+      expect(list).toHaveBeenCalledTimes(1);
+      held.resolve(entries);
+      await harness.waitForSessionSync();
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(harness.getPendingArchiveFiles()).toEqual(
+        entries.slice(0, 199).map((e) => e.sessionFile),
+      );
+
+      notify({ sessionFile: entries[199]!.sessionFile });
+      await harness.waitForSessionSync();
+      expect(list).toHaveBeenCalledTimes(3);
+      expect(harness.getPendingArchiveFiles()).toEqual(entries.map((e) => e.sessionFile));
+    } finally {
+      held.resolve([]);
+      await harness.waitForSessionSync();
+      harness.stopTranscriptListener();
+      list.mockRestore();
+      subscription.mockRestore();
+    }
+  });
+
+  it("schedules new archive updates after a failed corpus listing", async () => {
+    const archive = await writeSessionFile("thread.jsonl.deleted.2026-08-01T11-00-00.000Z");
+    const harness = await Harness.create([]);
+    const subscription = vi.spyOn(memoryFoundation, "onInternalSessionTranscriptUpdate");
+    const list = vi
+      .spyOn(memorySessions, "listSessionTranscriptCorpusEntriesForAgent")
+      .mockRejectedValueOnce(new Error("controlled discovery failure"));
+    try {
+      harness.startTranscriptListener();
+      const notify = subscription.mock.calls[0]![0];
+      notify({ sessionFile: archive.filePath });
+      await harness.waitForSessionSync();
+      notify({ sessionFile: archive.filePath });
+      await harness.waitForSessionSync();
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(harness.getPendingArchiveFiles()).toEqual([archive.filePath]);
+    } finally {
+      harness.stopTranscriptListener();
+      list.mockRestore();
+      subscription.mockRestore();
     }
   });
 
@@ -569,7 +636,7 @@ describe("session startup catch-up", () => {
         harness.startTranscriptListener();
         assert.isDefined(listener);
         listener({ sessionFile: session.filePath });
-        await harness.waitForCorpusList();
+        await harness.waitForSessionSync();
         await flushSessionSync(harness, 31_000);
 
         expect([harness.getPendingArchiveFiles(), harness.getDirtyArchiveFiles()]).toEqual([

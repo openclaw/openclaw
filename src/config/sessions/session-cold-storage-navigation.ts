@@ -25,7 +25,6 @@ import {
 
 type ColdDatabase = Pick<OpenClawAgentDatabase, "db" | "path">;
 
-/** Archival keeps the SQL selector's identities and active path while dropping eligible bodies. */
 export function retainSessionColdNavigationInTransaction(
   database: ColdDatabase,
   sessionId: string,
@@ -109,7 +108,6 @@ export function retainSessionColdNavigationInTransaction(
   return { rows: rows.length, afterSeq: lastSeq };
 }
 
-/** Doctor commits each verified archive independently; rollback leaves it eligible for retry. */
 export function backfillSessionColdNavigationInTransaction(
   database: ColdDatabase,
   archive: Omit<SessionColdArchive, "archive_blob">,
@@ -124,7 +122,6 @@ export function backfillSessionColdNavigationInTransaction(
     "navigation",
   );
   if (sessionTranscriptIndexNeedsReconcile(database.db, archive.session_id)) {
-    // Older archives can lack a qualified index. Only that repair needs the canonical bodies.
     const db = getNodeSqliteKysely<DB>(database.db);
     const hydrate = prepareSqliteQuerySync<{ seq: number; event_json: string }>(
       database.db,
