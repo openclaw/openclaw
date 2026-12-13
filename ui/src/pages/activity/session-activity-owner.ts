@@ -381,7 +381,8 @@ export function createSessionActivity(notify: () => void) {
 
   /** Retries only the active source; Recent and accepted running rows stay meanwhile. */
   function retryRunning(): Promise<void> {
-    if (pendingRequest) {
+    // A failed Running read retries alone, even while Recent is still being read.
+    if (pendingRequest && !runningUnavailable) {
       return pendingRequest.completion.promise;
     }
     if (runningRequest) {

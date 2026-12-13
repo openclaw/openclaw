@@ -862,3 +862,34 @@ it("does not let a Running read restore rows after Recent is denied, or Recent a
   expect(controller.result).toBeUndefined();
   expect(controller.denied).toBe(true);
 });
+
+it("retries only a failed Running read while Recent is still pending after a reconnect", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  const other = { ...active, key: "agent:work:other", sessionId: "other", hasActiveRun: false };
+  let running: () => Promise<unknown> = () => Promise.resolve(sessionActivityListing([older]));
+  const runningReads = vi.fn(() => running());
+  routeRunningReads(client, request, runningReads);
+  request.mockResolvedValueOnce(sessionActivityListing([other], { hasMore: false }));
+  await controller.load(client, filters);
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  await controller.load(client, filters, "query", false, false);
+  const recent = createDeferred<SessionsListResult>();
+  request.mockReturnValueOnce(recent.promise);
+  running = () => Promise.reject(new Error("Request timed out"));
+  const reconnect = controller.load(client, filters, "reconnect");
+  await vi.waitFor(() => expect(controller.runningUnavailable).toBe(true));
+  const historyReads = request.mock.calls.length;
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  running = () => Promise.resolve(sessionActivityListing([older]));
+  await controller.retryRunning();
+  expect(runningReads).toHaveBeenCalledTimes(3);
+  expect(request.mock.calls.length).toBe(historyReads);
+  expect(controller.runningUnavailable).toBe(false);
+  expect(controller.loading).toBe(true);
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  recent.resolve(sessionActivityListing([other], { hasMore: false }));
+  await reconnect;
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  expect(request.mock.calls.length).toBe(historyReads);
+});
