@@ -231,35 +231,16 @@ an ambiguous dispatch. Evidence is retained for 90 days.
 
 ## Approve automated Windows Store requests
 
-Tideclaw (`tideclaw-bot`, a `release-managers-openclaw` member) approves
-automated Windows Store requests without asking again: Gateway and Companion,
-Production and Development. These are `openclaw/releases`
-`windows-store-publish.yml` runs that a packaging or `openclaw-windows-node`
-completion adapter dispatched with `automatic: true`; the run name reads
-`Store approval · <product> · <channel> · source run <id>`. The
-`microsoft-store-gateway` or `microsoft-store-companion` environment approval is
-the remaining gate. npm or GitHub release authority is neither required nor
-consumed.
-
-Approve promptly. Each product has one serialized queue: a waiting run blocks
-every later request, and GitHub cancels all but the newest pending one, so an
-unapproved Store run silently drops releases. Check for waiting runs whenever a
-Gateway or Companion release publishes, during closeout, and in any Windows
-status report:
+Tideclaw approves every automated (`automatic: true`) `windows-store-publish.yml`
+run in `openclaw/releases`, for Gateway and Companion, without asking. Approve
+promptly: GitHub keeps only the newest pending run per product, so a run left
+waiting drops later releases. Check after each Windows release:
 
 ```bash
 gh run list --repo openclaw/releases --workflow windows-store-publish.yml --status waiting
 ```
 
-Before approving, confirm the source run is the canonical build of a published
-release whose channel matches: stable to Production; Gateway beta or Companion
-alpha to Development. When a newer automated request for the same product is
-pending, cancel the older waiting run instead of approving it so the newest
-release ships. Partner Center refuses a submission while another is pending
-certification; record that failure as non-delivery and request again after
-certification rather than retrying blindly. Manual requests (`automatic: false`)
-and initial-draft bootstrap submissions still need operator direction. Record
-each approval and its Store receipt in the release retrospective.
+Manual requests (`automatic: false`) still need operator direction.
 
 ## Windows Hub
 
