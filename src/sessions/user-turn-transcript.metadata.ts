@@ -104,6 +104,7 @@ export function buildPersistedUserTurnMetadata(
       ? { humanMentions: input.mentions.map((mention) => ({ ...mention })) }
       : {}),
     ...(input.humanAddressed ? { humanAddressed: true } : {}),
+    ...(input.repliesToSource ? { repliesToSource: true } : {}),
     ...(replyToId ? { replyToId } : {}),
     ...(replyPreviewText
       ? {
@@ -214,6 +215,10 @@ export function restorePreparedUserTurnOperationalMetaForRuntime<
   if (preparedMeta?.humanAddressed === true) {
     runtimeMeta.humanAddressed = true;
   }
+  delete runtimeMeta.repliesToSource;
+  if (preparedMeta?.repliesToSource === true) {
+    runtimeMeta.repliesToSource = true;
+  }
   delete nextMessage["__openclaw"];
   if (Object.keys(runtimeMeta).length > 0) {
     nextMessage["__openclaw"] = runtimeMeta;
@@ -295,6 +300,7 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   const originalTransport = originalMeta?.transport;
   const steerTargetRunId = normalizePersistedSteerTargetRunId(originalMeta?.steerTargetRunId);
   const humanAddressed = originalMeta?.humanAddressed === true;
+  const repliesToSource = originalMeta?.repliesToSource === true;
   const lateMedia = originalMeta?.lateMedia === true;
   const originalMedia = originalMeta?.media;
   const media = Array.isArray(originalMedia) ? structuredClone(originalMedia) : undefined;
@@ -359,6 +365,10 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   delete protectedMeta.humanAddressed;
   if (humanAddressed) {
     protectedMeta.humanAddressed = true;
+  }
+  delete protectedMeta.repliesToSource;
+  if (repliesToSource) {
+    protectedMeta.repliesToSource = true;
   }
   const protectedMessage: PersistedUserTurnMessage = {
     ...nextUserMessage,

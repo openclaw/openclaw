@@ -385,6 +385,7 @@ export type MessageGroup = {
   role: string;
   senderLabel?: string | null;
   senderSession?: { sessionKey?: string; agentId?: string; label?: string } | null;
+  recipientSession?: MessageGroup["senderSession"];
   sender?: SenderIdentity;
   suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];

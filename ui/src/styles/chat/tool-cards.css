@@ -991,6 +991,10 @@
   margin-block-end: var(--chat-activity-row-gap);
 }
 
+.chat-virtual-row--leads-reply > .chat-group {
+  margin-block-end: 0;
+}
+
 .chat-activity-group__body {
   --chat-run-block-gap: var(--space-2);
   --chat-prose-inset: initial;

@@ -7,6 +7,7 @@ import {
 import type { SessionEntry } from "../../config/sessions.js";
 import type { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import { withSessionSendDelivery } from "../session-send-delivery.js";
 import { prepareAgentRunUserTurn } from "./agent-run-user-turn.js";
 import type { AgentTurnContext } from "./types.js";
 
@@ -248,6 +249,52 @@ it.each([
       }
     } finally {
       cleanup.mockRestore();
+    }
+  },
+);
+
+it.each([
+  ["a peer request", true, "main", "agent:main:requester", true],
+  ["another agent's request on a shared key", true, "other", "agent:main:worker-child", true],
+  ["a self-send", true, "main", "agent:main:worker-child", false],
+  ["an input without a peer receipt", false, "main", "agent:main:requester", false],
+] as const)(
+  "records whether %s returns its reply to the source session",
+  async (_case, receipt, sourceAgentId, sourceSessionKey, repliesToSource) => {
+    const turn = () =>
+      prepareTurn(sessionEntry, {
+        inputProvenance: { kind: "inter_session", sourceSessionKey, sourceTool: "sessions_send" },
+      });
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:worker-child",
+      sessionId: "admitted-session",
+    };
+    await (receipt
+      ? withSessionSendDelivery(
+          {
+            delivery: {
+              version: 1,
+              runId: "admitted-session-run",
+              source: {
+                agentId: sourceAgentId,
+                sessionKey: sourceSessionKey,
+                sessionId: "source-session",
+              },
+              target,
+              sandboxed: false,
+              message: "Check the release notes draft.",
+            },
+          },
+          turn,
+        )
+      : turn());
+
+    expect(mocks.persistedMessages).toHaveLength(1);
+    if (repliesToSource) {
+      expect(mocks.persistedMessages[0]).toHaveProperty("__openclaw.repliesToSource", true);
+    } else {
+      expect(mocks.persistedMessages[0]).not.toHaveProperty("__openclaw.repliesToSource");
     }
   },
 );

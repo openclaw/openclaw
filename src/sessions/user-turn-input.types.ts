@@ -42,6 +42,7 @@ export type PersistedUserTurnMessage = Extract<AgentMessage, { role: "user" }> &
     humanMentions?: readonly HumanMention[];
     humanAddressed?: true;
     widgetPrompt?: true;
+    repliesToSource?: true;
     chatSendDelivery?: {
       deliver?: boolean;
       originatingChannel?: string;
@@ -67,6 +68,7 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
   workContext?: AttachedChatWorkContext;
   mentions?: readonly HumanMention[];
   humanAddressed?: true;
+  repliesToSource?: true;
   suggestedBy?: { id: string; name?: string };
   media?: readonly PersistedUserTurnMediaInput[] | null;
   mediaImageLayout?: {

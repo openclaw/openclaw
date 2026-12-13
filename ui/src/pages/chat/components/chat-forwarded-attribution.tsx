@@ -20,6 +20,7 @@ type ForwardedAttributionOptions = ForwardedAvatarOptions & {
   updateCount?: number;
   sourceOnly?: boolean;
   displayFacts?: ChatDisplayFacts;
+  reply?: true;
 };
 
 type ForwardedGroup = Pick<MessageGroup, "senderSession"> & Partial<Pick<MessageGroup, "messages">>;
@@ -132,18 +133,20 @@ export function ForwardedAttribution(props: {
     );
   };
   const from = () =>
-    props.options.updateCount === undefined
-      ? t("chat.messages.forwardedFrom")
-      : t(
-          props.options.updateCount === 1
-            ? "chat.messages.interSessionUpdateFrom"
-            : "chat.messages.interSessionUpdatesFrom",
-          { count: String(props.options.updateCount) },
-        );
+    props.options.reply
+      ? t("chat.messages.repliedTo")
+      : props.options.updateCount === undefined
+        ? t("chat.messages.forwardedFrom")
+        : t(
+            props.options.updateCount === 1
+              ? "chat.messages.interSessionUpdateFrom"
+              : "chat.messages.interSessionUpdatesFrom",
+            { count: String(props.options.updateCount) },
+          );
   return (
     <span class="chat-reply-attribution chat-reply-attribution--forwarded">
       <span class="chat-reply-attribution__icon" aria-hidden="true">
-        <Icon name="forward" />
+        <Icon name={props.options.reply ? "cornerUpLeft" : "forward"} />
       </span>{" "}
       <Show
         when={source().linkableSourceKey}

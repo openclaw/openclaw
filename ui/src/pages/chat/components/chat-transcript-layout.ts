@@ -11,6 +11,7 @@ export type TranscriptContent = GuardedTranscriptItem | JSX.Element;
 
 export type TranscriptRow<T = unknown> = {
   compactActivity?: true;
+  leadsSessionReply?: true;
   estimatedSize?: number;
   retainDom?: boolean;
   prewarm?: boolean;

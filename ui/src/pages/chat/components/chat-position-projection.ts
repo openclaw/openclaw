@@ -4,8 +4,9 @@ import { resolveAssistantReplyPhase } from "../chat-assistant-reply.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import {
-  isSessionActivityGroup,
   isInterSessionMessage,
+  isSessionReplyGroup,
+  isSessionActivityGroup,
   readInterSessionSummary,
 } from "../chat-turn-boundary.ts";
 import { prepareChatStreamRender } from "./chat-message-markdown-view.tsx";
@@ -67,8 +68,8 @@ export function projectChatPositions(
   };
   const group = (item: MessageGroup, rowKey: string) => {
     if (
-      isSessionActivityGroup(item) &&
-      !isInterSessionMessage(item.messages[0]?.message) &&
+      ((isSessionActivityGroup(item) && !isInterSessionMessage(item.messages[0]?.message)) ||
+        isSessionReplyGroup(item)) &&
       !searchActive &&
       !expandedWork.get("session-activity:" + item.key)
     ) {

@@ -15,6 +15,7 @@ import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import {
   hasForwardedSource,
   isInterSessionMessage,
+  isSessionReplyGroup,
   isSessionActivityGroup,
   readInterSessionSummary,
 } from "../chat-turn-boundary.ts";
@@ -676,7 +677,7 @@ function SessionActivityGroup(props: {
               prepared={prepared()}
               options={{
                 ...options(),
-                isForwarded: true,
+                isForwarded: !props.group.recipientSession,
                 onToggleUserMessageExpanded:
                   isInterSessionMessage(item().message) &&
                   !readInterSessionSummary(item().message) &&
@@ -717,7 +718,7 @@ export function MessageGroup(props: {
   const options = createMemo(() => resolveFileLinkOwnerOptions(props.group, props.options));
   return (
     <Show
-      when={!isSessionActivityGroup(props.group)}
+      when={!isSessionActivityGroup(props.group) && !isSessionReplyGroup(props.group)}
       fallback={<SessionActivityGroup group={props.group} options={props.options} />}
     >
       <Show

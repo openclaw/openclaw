@@ -13,6 +13,7 @@ import {
   chatItemStartsUserTurn,
   hasForwardedSource,
   assistantGroupIsIndependentBoundary,
+  isSessionReplyGroup,
   readProjectedContinuation,
 } from "./chat-turn-boundary.ts";
 import {
@@ -349,6 +350,11 @@ export function coalesceAgentRunFrames(
         boundaryId = undefined;
         segmentId = item.key;
       }
+      continue;
+    }
+    if (item.kind === "group" && isSessionReplyGroup(item)) {
+      flush();
+      result.push(item);
       continue;
     }
     const failed =

@@ -74,6 +74,10 @@ export function assistantGroupIsIndependentBoundary(group: MessageGroup): boolea
   );
 }
 
+export function isSessionReplyGroup(group: MessageGroup): boolean {
+  return Boolean(group.recipientSession) && !group.isStreaming;
+}
+
 export function isInterSessionMessage(message: unknown): boolean {
   const provenance = asRecord(asRecord(message)?.provenance);
   return provenance?.kind === "inter_session";
