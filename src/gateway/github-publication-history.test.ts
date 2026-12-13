@@ -445,6 +445,27 @@ describe("GitHub publication branch history", () => {
     await verify(f.remote, head);
   });
 
+  it.each([true, false])(
+    "checks exact SSH-signed credit under a non-UTF-8 Git log encoding (match: %s)",
+    async (match) => {
+      const required = "Co-authored-by: José <jose@example.test>";
+      mocks.attribution.mockReturnValue({ trailers: [required], logins: ["jose"], prompt: "" });
+      await f.git("config", "i18n.logOutputEncoding", "ISO-8859-1");
+      const credit = match ? required : required.replace("José", "Jose");
+      const verify = await signHead(`Reviewed change\n\n${credit}`);
+      const head = await f.head();
+      if (!match) {
+        await f.rejected("missing-accent", "identity_changed", "unpublished commit");
+        return;
+      }
+      await f.published("accented-credit", { headCommit: head });
+      expect(await f.head()).toBe(head);
+      expect(await f.remoteHead()).toBe(head);
+      expect(f.pr.headSha).toBe(head);
+      await verify(f.remote, head);
+    },
+  );
+
   it("recognizes mixed-case co-author keys on an SSH-signed head without changing contributor values", async () => {
     const credit = human.replace("Co-authored-by:", "Co-Authored-By:");
     const verify = await signHead(`Reviewed change

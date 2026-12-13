@@ -279,6 +279,7 @@ export async function publishGitHubWorktree(params: {
         "log",
         "-1",
         "--no-show-signature",
+        "--encoding=UTF-8",
         "--format=%(trailers:key=Co-authored-by,valueonly,separator=%x00)",
         headCommit,
       ]);
