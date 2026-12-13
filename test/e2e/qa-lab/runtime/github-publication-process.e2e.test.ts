@@ -380,10 +380,27 @@ for (const scenario of ["allowed", "revoked"] as const) {
             );
             expect(reopened.requestId).toBe(requestId);
             await vi.waitFor(
-              async () =>
-                expect(await observe()).toMatchObject({
+              async () => {
+                const observed = await observe();
+                const receipt =
+                  observed.request.kind === "observed" ? observed.request.receipt : undefined;
+                expect(
+                  observed,
+                  JSON.stringify({
+                    status: receipt?.status,
+                    ...(receipt?.status === "failed"
+                      ? {
+                          code: receipt.code,
+                          nextAction: (await publicationProcessReceipt(instance.env, requestId))
+                            ?.next_action,
+                        }
+                      : {}),
+                    effects: github.effects,
+                  }),
+                ).toMatchObject({
                   request: { receipt: { requestId, status: "published" } },
-                }),
+                });
+              },
               { timeout: 60_000, interval: 100 },
             );
             const final = await publicationProcessReceipt(instance.env, requestId);

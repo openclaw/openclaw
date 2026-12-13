@@ -66,7 +66,6 @@ export class DiscordVoiceMembershipTracker {
       if (lines.join("\n") === initialLines.join("\n")) {
         return;
       }
-      // A newer roster update already replaced this startup snapshot.
       if (
         !state.active ||
         state.revision !== activationRevision ||

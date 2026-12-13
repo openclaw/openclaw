@@ -1,4 +1,3 @@
-/** MCP OAuth credential provider, flow coordinator, and login helpers. */
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
@@ -93,7 +92,6 @@ type ResolveMcpOAuthAccessTokenParams = {
   signal?: AbortSignal;
 };
 
-/** Returns a current MCP-native OAuth token; refreshes run under one cross-process flow lease. */
 export function resolveMcpOAuthAccessToken(
   params: ResolveMcpOAuthAccessTokenParams & { allowMissingToken: true },
 ): Promise<string | undefined>;
@@ -106,7 +104,6 @@ export async function resolveMcpOAuthAccessToken(
   const storeKey = params.identity.storeKey;
   const caller = params.signal;
   caller?.throwIfAborted();
-  // Reusable credentials need no flow lease; mutations still re-read under the lease.
   if (params.authorizationChallenge !== true) {
     const store = await readMcpOAuthStoreReadOnly(storeKey);
     caller?.throwIfAborted();
@@ -118,8 +115,6 @@ export async function resolveMcpOAuthAccessToken(
       return store.tokens?.access_token;
     }
   }
-  // Lease waiting follows the caller; once admitted, a caller abort detaches instead of
-  // interrupting a possibly rotating exchange that must settle under its lease.
   const waiting = new AbortController();
   const detached = new AbortController();
   let admitted = false;
@@ -230,7 +225,6 @@ export async function resolveMcpOAuthAccessToken(
   }
 }
 
-/** Persist a terminal resource rejection without overwriting newer credentials. */
 export async function recordMcpOAuthAuthorizationRequired(params: {
   identity: McpOAuthIdentity;
   rejectedAccessToken: string;
@@ -263,10 +257,6 @@ export async function recordMcpOAuthAuthorizationRequired(params: {
   );
 }
 
-/**
- * Deletes one OAuth session without racing an in-flight refresh or login. Callers acting for
- * a requester pass its live authority; the lease wait can outlast that authority.
- */
 export async function clearMcpOAuthCredentials(
   identity: McpOAuthIdentity,
   authority?: OpenClawStateLeaseWorkerAuthority,
@@ -290,7 +280,6 @@ async function clearMcpOAuthStoreKey(
   );
 }
 
-/** Clear operator and requester credentials bound to one configured server URL. */
 export async function clearMcpOAuthServer(
   identity: McpOAuthIdentity,
   authority?: OpenClawStateLeaseWorkerAuthority,
@@ -300,7 +289,6 @@ export async function clearMcpOAuthServer(
   await clearMcpOAuthRequesters(identity, context, authority);
 }
 
-/** Clear requester credentials without changing the operator row for this server URL. */
 export async function clearMcpOAuthRequesters(
   identity: McpOAuthIdentity,
   context: OpenClawStateWorkerContext = captureOpenClawStateWorkerContext(),
@@ -315,21 +303,18 @@ export async function clearMcpOAuthRequesters(
   await deleteMcpOAuthPendingAuthorizationsByPrefix(prefix, context);
 }
 
-/** Count authorized requester principals for one configured server URL. */
 export async function countMcpOAuthPrincipals(identity: McpOAuthIdentity): Promise<number> {
   return countMcpOAuthStorePrincipals(
     requesterMcpOAuthStoreKeyPrefix(identity.serverName, identity.serverUrl),
   );
 }
 
-/** Read one ordered requester set within a single current storage lifetime. */
 export async function readMcpOAuthCredentialsStatuses(
   identities: readonly McpOAuthIdentity[],
 ): Promise<McpOAuthPrincipalStatus[]> {
   return readMcpOAuthStoreStatuses(identities.map((identity) => identity.storeKey));
 }
 
-/** Reads stored OAuth credential presence without exposing values or creating state. */
 export async function readMcpOAuthCredentialsStatus(
   identity: McpOAuthIdentity,
   preparedStore?: McpOAuthStore,
@@ -407,7 +392,6 @@ export async function startMcpOAuthAuthorization(
       await lease.assertOwned();
       opts.login?.assertCurrent();
       const tokenUsable = isStoredMcpOAuthAccessTokenUsable(store, { acceptUnknownExpiry: true });
-      // A fenced refresh claim blocks every token use, so only a new sign-in can clear it.
       if (
         opts.login &&
         !store.refreshClaim &&
@@ -433,8 +417,6 @@ export async function startMcpOAuthAuthorization(
           ? new URL(pendingChallenge.resourceMetadataUrl)
           : undefined,
         scope: normalizeOptionalString(pendingChallenge?.scope),
-        // The SDK may save an unstamped token with its issuer before redirecting. Do not
-        // let that metadata write restart an unusable, nonrenewable token's expiry.
         suppressStoredTokens:
           pendingChallenge?.requiresAuthorization === true ||
           (store.tokens !== undefined && !store.tokens.refresh_token && !tokenUsable),
@@ -557,7 +539,6 @@ async function completeMcpOAuthAuthorizationUnderLease(
   return "authorized";
 }
 
-/** Claims one callback state and completes its exchange under the same store lease. */
 export async function completeOAuthCallback(
   identity: McpOAuthIdentity,
   config: ResolvedHttpMcpTransportConfig,

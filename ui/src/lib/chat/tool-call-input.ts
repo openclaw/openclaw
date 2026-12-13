@@ -59,14 +59,12 @@ function resolveToolCallKind(
       return kind;
     }
   }
-  // Arg-shape fallback for harness-specific command tools.
   if (args && typeof args.command === "string" && Object.keys(args).length <= 3) {
     return "command";
   }
   return "generic";
 }
 
-/** File identity and tool kind are available before detailed output rendering loads. */
 export function resolveToolCallInput(name: string, args: Record<string, unknown> | null) {
   const key = name.trim().toLowerCase();
   const editorCommand = TEXT_EDITOR_TOOL_NAMES.has(key)

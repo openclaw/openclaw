@@ -11,7 +11,6 @@ export type GoogleMeetOAuthRuntime = {
 };
 type OAuthConfig = GoogleMeetConfig["oauth"];
 type Credential = { accessToken?: string; refreshToken: string; expiresAt?: number };
-// Google documents refresh grants as reusable while valid; retain one across a crashed claim.
 type State = { lineage: string } & ({ credential: Credential; claim?: string } | { claim: string });
 const tasks = new WeakMap<
   GoogleMeetOAuthRuntime,
@@ -26,13 +25,9 @@ function lineageOf(oauth: OAuthConfig): string {
     oauth.accessToken,
     oauth.expiresAt,
   ]);
-  // The lineage detects a changed configured grant; it is not password storage
-  // or credential verification. It is persisted with the owned credential, so it
-  // must stay stable across restarts.
   return createHash("sha256").update(grant).digest("hex");
 }
 
-/** Config identifies the grant; this plugin-owned row owns all later rotations. */
 export async function resolveManagedGoogleMeetAccessToken(
   oauth: OAuthConfig,
   runtime: GoogleMeetOAuthRuntime,
@@ -133,7 +128,6 @@ export async function resolveManagedGoogleMeetAccessToken(
         refreshToken: credential.refreshToken,
       });
     } catch (error) {
-      // Terminal rejection fences the grant; interrupted reusable exchanges retain a recovery path.
       if (isRecoverableOAuthRefreshFailure(error)) {
         await settle(credential);
       } else {

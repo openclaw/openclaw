@@ -1,4 +1,3 @@
-// Valid local records let entry-limit tests reach the physical central-directory scan.
 export function createZipCentralDirectoryArchive(params: {
   actualEntryCount: number;
   declaredEntryCount?: number;

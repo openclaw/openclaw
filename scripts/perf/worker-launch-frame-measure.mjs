@@ -1,10 +1,3 @@
-// Run from the checkout with an isolated OPENCLAW_STATE_DIR:
-// node --import ./scripts/tsx.mjs scripts/perf/worker-launch-frame-measure.mjs
-// --baseline-resources <base resources.ts> --baseline-payload <base worker-turn-payload.ts>
-// Acceptance: same decoded artifacts and prompt, smaller frame and injected transit;
-// no repeated first-fit preparation. Five warm AB/BA pairs after ordered first-use samples.
-// This exercises real resource preparation, launch fitting and node frame serialization.
-// It does not reproduce Gateway dispatch/admission or a real proxy/network connection.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
@@ -190,7 +183,6 @@ async function sample(resources, payload) {
   const serializeStart = performance.now();
   const wire = frame(result.plan);
   const serializeMs = performance.now() - serializeStart;
-  // Inject a byte-clock sink: deterministic network service time, no timers/sleeps.
   let transitMs = latencyMs;
   const wireBytes = Buffer.from(wire);
   for (let offset = 0; offset < wireBytes.length; offset += 16384) {

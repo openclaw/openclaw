@@ -196,7 +196,6 @@ async function startGateway(scope: Scenario, fixture = createContext()) {
 
 afterEach(async () => {
   const scopes = scenarios.splice(0);
-  // Retirement releases held gates; ordinary account abort must keep them held.
   const retired = await Promise.allSettled(scopes.map((scope) => scope.retire()));
   const drained = await Promise.allSettled(scopes.map((scope) => scope.lifetime.cleanup()));
   const cleaned = await Promise.allSettled(
@@ -224,7 +223,6 @@ it.each(["claim", "commit"] as const)(
       const { controller, run, wakeDedupe } = fixture;
       const pending = createDeferred<void>();
       const reached = createDeferred<void>();
-      // Release the barrier before account cleanup joins its blocked task.
       scope.onRetire(() => pending.resolve());
       const pause = async <T>(result: T) => {
         reached.resolve();
@@ -272,7 +270,6 @@ it("keeps a disabled account quiescent until shutdown", () =>
 it("keeps delivering 413 for an over-limit wake payload and closing the connection", () =>
   runScenario(async (scope) => {
     const { endpoint, token, run } = await startGateway(scope);
-    // Declared and sent in one write: the shape whose rejection used to race the flush.
     const result = await scope.lifetime.track(
       postRawWebhook({
         url: endpoint,
