@@ -212,6 +212,10 @@ export async function deliverOutboundPayloadsCore(
       accountId,
       abortSignal,
       deliveryQueueId: params.deliveryQueueId,
+      ...(params.deliveryCompletion?.kind === "conversation" &&
+      params.deliveryCompletion.roomHandoff
+        ? { roomHandoff: true as const }
+        : {}),
       onPlatformSendStart: async (route) => {
         payloadSendStarted = true;
         await params.onPlatformSendStart?.(route, activeSourceIndex);

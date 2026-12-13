@@ -205,6 +205,7 @@ function createPluginHandler(
     gatewayClientScopes: params.gatewayClientScopes,
     conversationReadOrigin: params.conversationReadOrigin,
     deliveryQueueId: params.deliveryQueueId,
+    ...(params.roomHandoff ? { roomHandoff: true as const } : {}),
     preparedMessageId: params.preparedMessageId,
     assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
     onPlatformSendDispatch: params.onPlatformSendDispatch,

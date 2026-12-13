@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import { deliverAgentCommandResult } from "../agents/command/delivery.js";
 import type { AgentCommandOpts } from "../agents/command/types.js";
@@ -76,6 +77,8 @@ it("completes a claimed handoff across a neutral config reload and source capabi
     answer = "The fixture agenda is ready.";
   const rejectedText = "Reject this synthetic post.";
   let rejectedAttempts = 0;
+  let lostAttempts = 0;
+  const lostText = "Lose this acknowledgment.";
   let verified = true;
   const writes: Array<{ to: string; text: string }> = [];
   const { nextcloudTalkPlugin } = await loadBundledPluginFacade<{
@@ -96,7 +99,20 @@ it("completes a claimed handoff across a neutral config reload and source capabi
     },
     outbound: {
       deliveryMode: "direct" as const,
-      sendText: async ({ to, text }: { to: string; text: string }) => {
+      sendText: async ({
+        to,
+        text,
+        roomHandoff,
+      }: {
+        to: string;
+        text: string;
+        roomHandoff?: true;
+      }) => {
+        expect(roomHandoff).toBe(text === answer ? undefined : true);
+        if (text === lostText) {
+          lostAttempts += 1;
+          throw new Error("connection closed after dispatch");
+        }
         if (text === rejectedText) {
           rejectedAttempts += 1;
           throw new PlatformMessageNotDispatchedError("permanent fixture refusal", {
@@ -153,6 +169,8 @@ it("completes a claimed handoff across a neutral config reload and source capabi
     message: question,
   });
   await markConversationDeliverySent(scope, operationId, "ordinary");
+  const pending = createDeferred<void>();
+  const finish = createDeferred<void>();
   let targetRunId: string | undefined;
   agentCommandMock.mockReset();
   agentCommandMock.mockImplementationOnce(async (input) => {
@@ -163,6 +181,8 @@ it("completes a claimed handoff across a neutral config reload and source capabi
     expect(opts.message).toContain(question);
     await opts.onExecutionStarted?.();
     await expectDefined(opts.userTurnTranscriptRecorder, "target turn recorder").persistApproved();
+    pending.resolve();
+    await finish.promise;
     return await deliverAgentCommandResult({
       cfg,
       opts,
@@ -227,6 +247,12 @@ it("completes a claimed handoff across a neutral config reload and source capabi
     );
   try {
     expect(await invoke()).toMatchObject({ post: "confirmed", turn: "accepted", final: "pending" });
+    await pending.promise;
+    expect(await invoke()).toMatchObject({ post: "not_attempted", turn: "not_started" });
+    token = mint();
+    expect(await invoke()).toMatchObject({ post: "confirmed", turn: "accepted", final: "pending" });
+    expect(writes).toHaveLength(1);
+    finish.resolve();
     await vi.waitFor(
       () =>
         expect(writes).toEqual([
@@ -250,8 +276,7 @@ it("completes a claimed handoff across a neutral config reload and source capabi
         target,
       },
     });
-    expect(await invoke()).toMatchObject({ post: "not_attempted", turn: "not_started" });
-    token = mint();
+
     expect(await invoke()).toEqual({
       requestId: "agenda-1",
       post: "confirmed",
@@ -277,9 +302,18 @@ it("completes a claimed handoff across a neutral config reload and source capabi
     });
     expect(await invoke(rejectedText, "rejected")).toMatchObject(rejected);
     expect(rejectedAttempts).toBe(1);
+    const lost = {
+      post: "unknown",
+      turn: "not_started",
+      nextStep: expect.stringContaining("Do not create a new ID"),
+    };
+    expect(await invoke(lostText, "lost")).toMatchObject(lost);
+    expect(await invoke(lostText, "lost")).toMatchObject(lost);
+    expect(lostAttempts).toBe(1);
     expect(agentCommandMock).toHaveBeenCalledTimes(1);
     expect(writes).toHaveLength(2);
   } finally {
+    finish.resolve();
     revokeMessageActionTurnCapability(token);
     releaseAgentRunDelegatedAuthority(grant);
   }

@@ -97,6 +97,7 @@ function sendNextcloudTalkMessage(
     silent: ctx.silent,
     cfg: ctx.cfg,
     onPlatformSendDispatch: ctx.onPlatformSendDispatch,
+    roomHandoff: ctx.roomHandoff,
     assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
   });
 }

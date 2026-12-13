@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ConversationDeliveryRecord } from "../../config/sessions/conversation-delivery-store.js";
 import { readSessionSubmittedInput } from "../../config/sessions/session-pending-input-source.js";
+import { isAcceptedAgentDedupePayload } from "../../gateway/agent-turn/agent-dedupe.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
 
@@ -19,6 +20,9 @@ export type RoomHandoffReceipt = {
   reason?: string;
   nextStep?: string;
 };
+
+export const uncertainPostNextStep =
+  "Inspect the destination or observe the same request ID, target and text. Do not create a new ID to force a resend.";
 
 function recordedPost(record: ConversationDeliveryRecord): RoomHandoffReceipt["post"] {
   switch (record.status) {
@@ -66,7 +70,13 @@ export async function observeRoomHandoff(params: {
   const post = recordedPost(params.record);
   const base = { requestId: params.requestId, post };
   if (post !== "confirmed") {
-    return { ...base, turn: "not_started", final: "not_started", reason: "post_not_confirmed" };
+    return {
+      ...base,
+      turn: "not_started",
+      final: "not_started",
+      reason: "post_not_confirmed",
+      ...(post === "unknown" || post === "queued" ? { nextStep: uncertainPostNextStep } : {}),
+    };
   }
   const input = await readSessionSubmittedInput(
     params.scope,
@@ -80,6 +90,14 @@ export async function observeRoomHandoff(params: {
     return { ...base, turn: "unknown", final: "unknown", reason: "admission_unconfirmed" };
   }
   const result = params.context.dedupe.get(`agent:${params.runId}`);
-  const final = result || input.completion ? finalDeliveryFact(result?.payload) : "unknown";
+  const payload = result?.payload;
+  const final =
+    result?.ok &&
+    isAcceptedAgentDedupePayload(payload) &&
+    payload.runId === params.runId &&
+    payload.sessionKey === params.scope.sessionKey &&
+    !input.completion
+      ? "pending"
+      : finalDeliveryFact(payload);
   return { ...base, turn: "accepted", final };
 }

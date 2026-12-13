@@ -34,7 +34,11 @@ import type { MessageToolOptions } from "./message-tool-execution.types.js";
 import { enforceSourceReplyOnlyTextDirectives } from "./message-tool-source-policy.js";
 import type { createMessageToolTurnAuthority } from "./message-tool-turn-authority.js";
 import { sanitizeMessageToolVisiblePayload } from "./message-tool-visible-content.js";
-import { observeRoomHandoff, type RoomHandoffReceipt } from "./room-handoff-receipt.js";
+import {
+  observeRoomHandoff,
+  uncertainPostNextStep,
+  type RoomHandoffReceipt,
+} from "./room-handoff-receipt.js";
 import { readSessionCommunicationEndpoint } from "./sessions-send-communication-endpoint.js";
 import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
 
@@ -57,6 +61,7 @@ export async function executeRoomHandoff(params: {
   const reject = (reason: string): RoomHandoffReceipt => ({
     ...receipt,
     reason,
+    ...(reason === "post_unconfirmed" ? { nextStep: uncertainPostNextStep } : {}),
     ...(reason === "room_group_unverified"
       ? {
           nextStep:

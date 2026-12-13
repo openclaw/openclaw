@@ -21,7 +21,7 @@ function observe(pending: Promise<unknown>) {
   return state;
 }
 
-function send(operation: Operation, baseUrl: string) {
+function send(operation: Operation, baseUrl: string, roomHandoff?: true) {
   const account = {
     baseUrl,
     botSecret: "test-secret",
@@ -31,7 +31,7 @@ function send(operation: Operation, baseUrl: string) {
     network: { dangerouslyAllowPrivateNetwork: true },
   };
   const cfg: CoreConfig = { channels: { "nextcloud-talk": account } };
-  const opts = { cfg };
+  const opts = { cfg, roomHandoff };
   return operation === "preflight"
     ? probeNextcloudTalkBotResponseFeature({ account: resolveNextcloudTalkAccount({ cfg }) })
     : operation === "message"
@@ -202,9 +202,12 @@ it.each([400, 401, 403, 404])(
         response.end();
       },
       async (baseUrl) => {
-        const error = await observe(send("message", baseUrl)).result;
+        const error = await observe(send("message", baseUrl, true)).result;
         expect(error).toBeInstanceOf(PlatformMessageNotDispatchedError);
         expect(error).toMatchObject({ retryable: false });
+        const ordinary = await observe(send("message", baseUrl)).result;
+        expect(ordinary).toBeInstanceOf(Error);
+        expect(ordinary).not.toBeInstanceOf(PlatformMessageNotDispatchedError);
       },
     );
   },
@@ -217,7 +220,7 @@ it("does not turn a lost response into a definitive refusal", async () => {
       response.destroy();
     },
     async (baseUrl) => {
-      const error = await observe(send("message", baseUrl)).result;
+      const error = await observe(send("message", baseUrl, true)).result;
       expect(error).toBeInstanceOf(Error);
       expect(error).not.toBeInstanceOf(PlatformMessageNotDispatchedError);
     },
@@ -235,10 +238,9 @@ it("keeps send error body snippets UTF-16 safe", async () => {
       response.end(`${prefix}\u{1F600}tail`);
     },
     (baseUrl) =>
-      expect(send("message", baseUrl)).rejects.toMatchObject({
-        message: `Nextcloud Talk: bad request - ${prefix}…`,
-        retryable: false,
-      }),
+      expect(send("message", baseUrl)).rejects.toThrow(
+        new Error(`Nextcloud Talk: bad request - ${prefix}…`),
+      ),
   );
 });
 it.each(["message", "reaction"] as const)(

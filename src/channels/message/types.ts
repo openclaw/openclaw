@@ -156,6 +156,7 @@ export type MessageSendContext<TPayload = unknown, TSendResult = unknown> = {
 };
 
 export type ChannelMessageSendTextContext<TConfig = OpenClawConfig> = {
+  roomHandoff?: true;
   cfg: TConfig;
   to: string;
   text: string;
