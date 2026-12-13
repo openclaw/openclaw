@@ -84,6 +84,15 @@ export async function deliverOutboundPayloadsCore(
     placement: ReturnType<typeof createDeliveryPlacementEvidenceRecorder>;
     suppressionReason?: "adapter_returned_no_send" | "adapter_returned_no_identity";
   } = { placement: createDeliveryPlacementEvidenceRecorder(channel) };
+  const observePartialReceipt = (
+    error: unknown,
+    recorder: ReturnType<typeof createDeliveryPlacementEvidenceRecorder>,
+  ) => {
+    const receipt = isChannelPartialDeliveryError(error) ? error.deliveryResult.receipt : undefined;
+    if (receipt) {
+      recorder.observe({ channel, messageId: receipt.primaryPlatformMessageId ?? "", receipt });
+    }
+  };
   const observeDeliveryResult = (delivery: OutboundDeliveryResult): boolean => {
     payloadEvidence.placement.observe(delivery);
     mediaPlacement?.observe(delivery);
@@ -582,6 +591,7 @@ export async function deliverOutboundPayloadsCore(
             );
           } catch (error) {
             if (mediaPlacement && mediaResults) {
+              observePartialReceipt(error, mediaPlacement);
               if (
                 results.length === resultIndex &&
                 resolveDeliveryNotSentRetryability(error) === false
@@ -672,46 +682,34 @@ export async function deliverOutboundPayloadsCore(
       const failedPayloadResults = results.slice(payloadResultStartIndex);
       adoptSuccessfulResultsSince(payloadResultStartIndex);
       if (isChannelPartialDeliveryError(err) && payloadSummary.mediaUrls.length) {
+        observePartialReceipt(err, payloadEvidence.placement);
         let failure = err.cause;
         while (isChannelPartialDeliveryError(failure)) {
           failure = failure.cause;
         }
         const permanent = resolveDeliveryNotSentRetryability(failure) === false;
         if (permanent || isRetryableDeliveryNotSentError(failure)) {
-          const { receipt, attemptedMediaCount, content } = err.deliveryResult;
+          const { receipt, mediaProgress, content } = err.deliveryResult;
           if (content === "") {
             caption = permanent ? "rejected" : "missing";
           }
-          const media = receipt?.parts.filter((part) => part.kind === "media");
-          if (
-            !mediaResults &&
-            receipt &&
-            media?.[0] &&
-            media.length <= payloadSummary.mediaUrls.length &&
-            (!permanent ||
-              (attemptedMediaCount !== undefined &&
-                Number.isSafeInteger(attemptedMediaCount) &&
-                attemptedMediaCount >= media.length &&
-                (attemptedMediaCount > media.length || caption === "rejected") &&
-                attemptedMediaCount <= payloadSummary.mediaUrls.length)) &&
-            receipt.parts.every(
-              (part, index) =>
-                (part.kind === "media" || part.kind === "text") &&
-                part.index === index &&
-                isConcreteDeliveryMessageId(part.platformMessageId),
-            )
-          ) {
-            payloadEvidence.placement.observe({
-              channel,
-              messageId: media[0].platformMessageId,
-              receipt,
-            });
-            const placement = payloadEvidence.placement.snapshot(preparedTarget.threadId);
-            mediaResults = media.map(() => placement);
-            if (permanent && attemptedMediaCount !== undefined) {
-              while (mediaResults.length < attemptedMediaCount) {
-                mediaResults.push("rejected");
+          if (!mediaResults && mediaProgress && receipt?.parts.length) {
+            const { accepted, attempted } = mediaProgress;
+            if (
+              Number.isSafeInteger(accepted) &&
+              Number.isSafeInteger(attempted) &&
+              accepted > 0 &&
+              accepted <= attempted &&
+              attempted <= payloadSummary.mediaUrls.length &&
+              receipt.parts.every((part) => isConcreteDeliveryMessageId(part.platformMessageId))
+            ) {
+              if (permanent && accepted === attempted) {
+                caption = "rejected";
               }
+              const placement = payloadEvidence.placement.snapshot(preparedTarget.threadId);
+              mediaResults = Array.from({ length: permanent ? attempted : accepted }, (_, index) =>
+                index < accepted ? placement : "rejected",
+              );
             }
           }
         }

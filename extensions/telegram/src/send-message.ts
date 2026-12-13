@@ -88,7 +88,7 @@ export async function sendMessageTelegram(
     });
     const deliveryResults: TelegramSendResult[] = [];
     let finalMediaBatch = true;
-    let attemptedMediaCount: number | undefined;
+    let mediaProgress: { accepted: number; attempted: number } | undefined;
     const reportDelivery: TelegramDeliveryReporter = (params) =>
       reportTelegramProviderDelivery({
         ...params,
@@ -314,8 +314,9 @@ export async function sendMessageTelegram(
       const first = batch[0];
       const { media, mediaPlan, mediaSender, documentSender } = first;
       const batchReplyMarkup = first.index === 0 ? replyMarkup : undefined;
-      attemptedMediaCount = first.index + batch.length;
-      finalMediaBatch = attemptedMediaCount === mediaUrls.length;
+      const attempted = first.index + batch.length;
+      mediaProgress = { accepted: first.index, attempted };
+      finalMediaBatch = attempted === mediaUrls.length;
       const { htmlCaption, plainCaption, followUpText } = mediaPlan;
       // If text exceeds Telegram's caption limit, send media without caption
       // then send text as a separate follow-up message.
@@ -392,6 +393,7 @@ export async function sendMessageTelegram(
         opts.promptContextProjectionPlan?.cursor.invalidate();
         throw error;
       }
+      mediaProgress = { accepted: attempted, attempted };
       const lastMedia = mediaParts.reduce((_previous, part) => part);
       let mediaDeliveryResult: TelegramSendResult | undefined;
       const recordedMedia = new Set<Message>();
@@ -555,7 +557,7 @@ export async function sendMessageTelegram(
           canGroup: (item) => !replyMarkup && item.mediaSender.label === "photo",
         })) {
           const result = await sendMediaBatch(batch);
-          attemptedMediaCount = undefined;
+          mediaProgress = undefined;
           if (batch[0].index + batch.length === mediaUrls.length) {
             if (mediaUrls.length === 1) {
               return result;
@@ -571,7 +573,7 @@ export async function sendMessageTelegram(
         opts.promptContextProjectionPlan?.cursor.invalidate();
         return sender.fail(error, 0, {
           receipt: buildMediaReceipt(),
-          attemptedMediaCount,
+          mediaProgress,
         });
       }
     }

@@ -11,7 +11,7 @@ type ChannelPartialDeliveryEnvelope = {
   code: typeof CHANNEL_PARTIAL_DELIVERY_ERROR_CODE;
   deliveryResult: ChannelDeliveryOutcome & {
     visibleReplySent: true;
-    attemptedMediaCount?: number;
+    mediaProgress?: { accepted: number; attempted: number };
   };
 };
 

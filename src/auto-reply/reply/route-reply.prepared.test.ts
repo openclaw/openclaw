@@ -198,6 +198,8 @@ describe("prepared reply routing", () => {
     "refused-album",
     "refused-caption",
     "receipt-other-room",
+    "gallery",
+    "single-other-room",
     "accepted-caption",
     "album-caption",
     "no-id-other",
@@ -234,27 +236,31 @@ describe("prepared reply routing", () => {
       }
       const receipt = createMessageReceiptFromOutboundResults({
         results:
-          mode === "receipt-other-room"
+          mode === "receipt-other-room" || mode === "single-other-room"
             ? [{ ...accepted, roomId: "!other:example.invalid" }]
             : results,
         kind: "media",
       });
-      if (mode === "accepted-caption" || mode === "refused-album") {
+      if (mode === "accepted-caption" || mode === "refused-album" || mode === "refused-caption") {
         receipt.parts.push({ kind: "text", platformMessageId: "caption", index: 1 });
         receipt.platformMessageIds.push("caption");
       }
       throw createChannelPartialDeliveryError(refused(), {
         messageIds: receipt.platformMessageIds,
         visibleReplySent: true,
-        content: mode === "split-caption" || mode === "refused-caption" || album ? "" : caption,
-        attemptedMediaCount:
-          mode === "refused-caption"
-            ? 1
-            : mode === "refused-album"
-              ? 3
-              : mode === "permanent-group"
-                ? 2
-                : undefined,
+        content: mode === "split-caption" || album ? "" : caption,
+        mediaProgress:
+          mode === "unknown-scope" || mode === "gallery"
+            ? undefined
+            : {
+                accepted: album ? 2 : 1,
+                attempted:
+                  mode === "refused-caption"
+                    ? 1
+                    : mode === "refused-album" || mode === "accepted-caption"
+                      ? 3
+                      : 2,
+              },
         receipt: mode === "opaque-group" ? undefined : receipt,
       });
     };
@@ -284,6 +290,7 @@ describe("prepared reply routing", () => {
       },
       sendPayload:
         mode === "group" ||
+        mode === "gallery" ||
         mode === "accepted-caption" ||
         mode === "receipt-other-room" ||
         album ||
@@ -295,7 +302,7 @@ describe("prepared reply routing", () => {
           ? undefined
           : async ({ mediaUrl, onDeliveryResult }) => {
               sent.push(mediaUrl!);
-              if (mode === "split-caption") {
+              if (mode === "split-caption" || mode === "single-other-room") {
                 return first(onDeliveryResult);
               }
               if (sent.length === 2) {
@@ -345,6 +352,10 @@ describe("prepared reply routing", () => {
         return;
       }
       expect(result.ok).toBe(false);
+      if (mode === "gallery") {
+        expect(evidence).toEqual({ status: "pending", route: room });
+        return;
+      }
       if (mode === "opaque-group" || mode === "unknown-scope") {
         expect(evidence).toEqual({ status: "rejected" });
         return;
@@ -353,6 +364,7 @@ describe("prepared reply routing", () => {
         "split-caption": [room],
         "album-caption": [room, room],
         "receipt-other-room": [undefined, undefined],
+        "single-other-room": [undefined, undefined],
         "accepted-caption": [room, undefined, undefined],
         fallback: [],
         reorder: [undefined, room],
@@ -365,7 +377,10 @@ describe("prepared reply routing", () => {
         route:
           mode === "refused-caption"
             ? "rejected"
-            : mode === "split-caption" || mode === "receipt-other-room" || album
+            : mode === "split-caption" ||
+                mode === "receipt-other-room" ||
+                mode === "single-other-room" ||
+                album
               ? undefined
               : room,
         mediaRoutes: expected[mode],
