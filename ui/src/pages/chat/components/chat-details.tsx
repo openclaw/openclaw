@@ -287,8 +287,8 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   const destinationLayout = {};
   const measurePosition = (
     layout: ReturnType<typeof readLayout>,
+    phase?: "opening" | "side-transition",
     entries?: ResizeObserverEntry[],
-    sideTransition = false,
   ): (() => void) | void => {
     const [
       currentPresentation,
@@ -315,7 +315,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       props.emptySidebar &&
       pane &&
       frame &&
-      !sideTransition &&
+      phase !== "side-transition" &&
       !frame.style.getPropertyValue("--chat-details-frame-width")
     ) {
       const size = entries?.find((entry) => entry.target === pane)?.borderBoxSize[0];
@@ -333,7 +333,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       return;
     }
     const { bounds, dockingWidth, applyFrameWidth } = geometry;
-    if (applyFrameWidth) {
+    if (applyFrameWidth && phase !== "opening") {
       return () => {
         applyFrameWidth();
         publishDockingWidth(dockingWidth, presented, isDesktop);
@@ -343,6 +343,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
         }
       };
     }
+    applyFrameWidth?.();
     const staticPanelWrite = open
       ? measureChatDetailsPosition(
           panel,
@@ -361,9 +362,9 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     };
   };
   const position = (layout: ReturnType<typeof readLayout>, entries?: ResizeObserverEntry[]) =>
-    measurePosition(layout, entries)?.();
+    measurePosition(layout, undefined, entries)?.();
   const measureDestination = (sideTransition = false) =>
-    measurePosition(readLayout(), undefined, sideTransition);
+    measurePosition(readLayout(), sideTransition ? "side-transition" : undefined);
   const hide = () => {
     progressMenu?.overlay.request(false);
     if (panel?.matches(":popover-open")) {
@@ -508,7 +509,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       dock ? `${DETAILS_WIDTH + (isDesktop ? DETAILS_DESKTOP_INLINE_INSET : 0)}px` : "0px",
     );
     if (open && (isDesktop || (!dock && !mobileHost))) {
-      position(layout);
+      measurePosition(layout, "opening")?.();
     }
     if (open && (!isDesktop || !conversationVisible) && !dock && !mobileHost) {
       if (!panel.matches(":popover-open")) {
