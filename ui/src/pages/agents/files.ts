@@ -139,9 +139,7 @@ async function requestAgentFile(
   const { version, workspace } = editor ?? {};
   const resolution = operation.kind === "read" ? operation.resolution : undefined;
   const isCurrent = () =>
-    isConnected() &&
-    (saving || state.agentFileWriteRevisions.get(name) === revision) &&
-    (resolution !== "draft" || state.agentFileEditors[name] === editor);
+    isConnected() && (saving || state.agentFileWriteRevisions.get(name) === revision);
   const completion = Promise.withResolvers<AgentFileOutcome>();
   state.agentFileOutcome = completion.promise;
   if (!saving) {
@@ -164,7 +162,11 @@ async function requestAgentFile(
           : {}),
       },
     );
-    if (res?.file && isCurrent()) {
+    if (
+      res?.file &&
+      isCurrent() &&
+      (resolution !== "draft" || state.agentFileEditors[name] === editor)
+    ) {
       const content = operation.kind === "write" ? operation.content : (res.file.content ?? "");
       const file = state.agentFileEditors[name] ?? {};
       const nextVersion: AgentFileVersion | undefined = res.file.missing

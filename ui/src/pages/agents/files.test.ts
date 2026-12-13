@@ -447,7 +447,7 @@ describe("agent file requests", () => {
     expect(state.agentFileSaving).toBe(false);
   });
 
-  it("keeps edits and the original save target when typing during conflict Reload", async () => {
+  it.each(["success", "refusal"])("keeps edits during conflict Reload %s", async (outcome) => {
     const reload = createDeferred<AgentsFilesGetResult>();
     const request = vi
       .fn()
@@ -463,9 +463,16 @@ describe("agent file requests", () => {
 
     const pending = actions.onFileReload("AGENTS.md", resolved);
     actions.onFileDraftChange("AGENTS.md", "Hello");
-    reload.resolve({ ...fileResult(appended, currentHash), workspace: "other" });
+    if (outcome === "refusal") {
+      reload.reject(new GatewayRequestError({ code: "UNAVAILABLE", message: "Reload refused" }));
+    } else {
+      reload.resolve({ ...fileResult(appended, currentHash), workspace: "other" });
+    }
     await pending;
 
+    if (outcome === "refusal") {
+      expect(await state.agentFileOutcome).toEqual({ error: "Reload refused" });
+    }
     expect(editor()?.draft).toBe("Hello");
     expect(state.agentFileConflict).toBe("AGENTS.md");
     expect(resolved).not.toHaveBeenCalled();
