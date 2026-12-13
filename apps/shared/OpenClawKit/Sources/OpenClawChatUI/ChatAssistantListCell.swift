@@ -78,6 +78,7 @@ struct ChatAssistantListCell: Identifiable {
         }
 
         private var last: Snapshot?
+        private(set) var revision: UInt64 = 0
 
         /// The cells last projected, as the List shows them.
         var cells: [ChatAssistantListCell] {
@@ -125,6 +126,7 @@ struct ChatAssistantListCell: Identifiable {
                 hasLive: hasLive,
                 search: search,
                 cells: next)
+            self.revision &+= 1
             return next
         }
 

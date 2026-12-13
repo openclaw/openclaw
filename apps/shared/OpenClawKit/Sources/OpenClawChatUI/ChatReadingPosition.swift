@@ -747,12 +747,10 @@ final class ChatReadingPosition {
     var seekPrependRow: ((ChatAssistantListCell.ID) -> Void)?
     /// ForEach identities of the captured prepend anchors, read while they were laid out.
     private var prependListIDs: [ChatReadingRowKey: ChatAssistantListCell.ID] = [:]
-    /// The List's current cells, for finding captured rows the older page re-identified.
-    var listCells: (() -> [ChatAssistantListCell])?
+    var listHistory: ChatAssistantListCell.History?
     /// What each captured anchor showed (`ChatAssistantListCell.readingMembers`).
     private var prependMembers: [ChatReadingRowKey: Set<String>] = [:]
-    /// Cell identities when re-identification last ran; it runs again only when the cells change.
-    private var prependCellIDs: [ChatAssistantListCell.ID]?
+    private var prependRevision: UInt64?
     private var prependSignpost = ChatScrollSignpostInterval("OlderPagePrepend")
     /// Space owned by the sent turn. SwiftUI owns the rest of each inset (header, keyboard and dock).
     private var room = UIEdgeInsets.zero
@@ -853,20 +851,26 @@ final class ChatReadingPosition {
         let anchors = ((primary.map { [$0] } ?? []) + Array(neighbors.prefix(5)))
             .map { self.withContentTop($0, in: collection) }
         self.policy.olderPageWillPrepend(capture, rows: anchors, finishesCachedPage: finishesCachedPage)
+        guard self.policy.prepend != nil else { return }
         self.prependListIDs = [:]
         self.prependMembers = [:]
-        self.prependCellIDs = nil
-        let cells = self.listCells?() ?? []
+        self.prependRevision = nil
+        var wanted = Set<ChatReadingRowKey>()
         for anchor in anchors {
             var key = anchor.key
-            if case let .answerBlock(run, _) = key { key = .answer(run) }
+            if case let .answerBlock(run, _) = key {
+                key = .answer(run)
+            } else {
+                wanted.insert(key)
+            }
             if let id = self.rows[key]?.marker?.listID { self.prependListIDs[key] = id }
-            // A block key is re-found inside its answer already; only whole rows are re-identified.
-            if key == anchor.key, let cell = cells.first(where: { ChatReadingRowKey($0) == key }) {
-                self.prependMembers[anchor.key] = cell.readingMembers
+        }
+        for cell in self.listHistory?.cells ?? [] {
+            if wanted.isEmpty { break }
+            if let key = Self.takeKey(for: cell, from: &wanted) {
+                self.prependMembers[key] = cell.readingMembers
             }
         }
-        guard self.policy.prepend != nil else { return }
         self.prependSignpost.begin()
         self.prependClock?.stop()
         self.prependClock = JumpClock { [weak self] elapsed in
@@ -885,31 +889,45 @@ final class ChatReadingPosition {
         self.sentinel?.setNeedsLayout()
     }
 
+    private static func takeKey(
+        for cell: ChatAssistantListCell,
+        from wanted: inout Set<ChatReadingRowKey>) -> ChatReadingRowKey?
+    {
+        if !wanted.contains(.cell(cell.id)) {
+            guard let runID = cell.group.runID, wanted.contains(.answer(runID)) else { return nil }
+        }
+        return wanted.remove(ChatReadingRowKey(cell))
+    }
+
     /// The older page can give a captured row a new identity (an activity run named by its first
     /// call gains earlier calls). Re-key such anchors before the pass reads their frames, so the
     /// hold and the seek follow the row the reader was on.
     private func renameReidentifiedAnchors() {
-        guard let prepend = self.policy.prepend, let cells = self.listCells?() else { return }
-        let ids = cells.map(\.id)
-        guard ids != self.prependCellIDs else { return }
-        self.prependCellIDs = ids
-        let current = cells.map { (key: ChatReadingRowKey($0), members: $0.readingMembers, id: $0.id) }
-        // A row can keep its key and change its List identity (a live answer becoming final).
-        for key in Array(self.prependListIDs.keys) {
-            if let cell = current.first(where: { $0.key == key }) { self.prependListIDs[key] = cell.id }
+        guard self.policy.prepend != nil, let history = self.listHistory,
+              history.revision != self.prependRevision else { return }
+        self.prependRevision = history.revision
+        var missing = Set(self.prependListIDs.keys).union(self.prependMembers.keys)
+        guard !missing.isEmpty else { return }
+        let cells = history.cells
+        for cell in cells {
+            guard let key = Self.takeKey(for: cell, from: &missing) else { continue }
+            if self.prependListIDs[key] != nil { self.prependListIDs[key] = cell.id }
+            if missing.isEmpty { return }
         }
-        let pending = prepend.anchors.compactMap { anchor in
-            self.prependMembers[anchor.key].map { (anchor.key, $0) }
-        }
+        let pending = self.prependMembers.filter { missing.contains($0.key) && !$0.value.isEmpty }
         guard !pending.isEmpty else { return }
-        let renames = ChatPrependIdentity.renames(
-            captured: Dictionary(pending, uniquingKeysWith: { first, _ in first }),
-            current: current.map { (key: $0.key, members: $0.members) })
+        let sought = Set(pending.values.joined())
+        let current = cells.compactMap { cell -> (key: ChatReadingRowKey, members: Set<String>)? in
+            let members = cell.readingMembers
+            guard !sought.isDisjoint(with: members) else { return nil }
+            return (ChatReadingRowKey(cell), members)
+        }
+        let renames = ChatPrependIdentity.renames(captured: pending, current: current)
         guard !renames.isEmpty else { return }
         for (old, new) in renames {
             if let members = self.prependMembers.removeValue(forKey: old) { self.prependMembers[new] = members }
             self.prependListIDs.removeValue(forKey: old)
-            if let cell = current.first(where: { $0.key == new }) { self.prependListIDs[new] = cell.id }
+            if let cell = cells.first(where: { ChatReadingRowKey($0) == new }) { self.prependListIDs[new] = cell.id }
         }
         self.policy.renamePrependAnchors(renames)
     }
