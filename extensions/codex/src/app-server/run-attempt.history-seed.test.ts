@@ -515,6 +515,28 @@ it.each(["thread_bootstrap", "per_turn"] as const)(
   },
 );
 
+it("fits an appended suffix when acknowledged history exceeds the new turn allowance", async () => {
+  const { params, assemble } = seedParams();
+  const harness = selectedHarness();
+  params.authoredContextTokenCap = 50_000;
+  params.contextTokenBudget = 50_000;
+  const prefix = userMessage(original + "h".repeat(54_000), 1);
+  assemble.mockResolvedValue({ messages: [prefix], estimatedTokens: 13_500 });
+  const first = await runTurn(params, harness, "large-prefix");
+  expect(JSON.stringify(selectedItems(first))).toContain(original);
+
+  params.prompt = "p".repeat(54_000);
+  assemble.mockResolvedValue({
+    messages: [prefix, assistantMessage(appended, 2)],
+    estimatedTokens: 13_510,
+  });
+  const next = await runTurn(params, harness, "small-suffix");
+  expect(next.some(({ method }) => method === "thread/start")).toBe(false);
+  const injected = JSON.stringify(selectedItems(next));
+  expect(injected).toContain(appended);
+  expect(injected).not.toContain(original);
+});
+
 it("resumes acknowledged history after a cold restart without reinjecting user items", async () => {
   const { params } = seedParams();
   const first = selectedHarness();
