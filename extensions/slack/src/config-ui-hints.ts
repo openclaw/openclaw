@@ -182,4 +182,10 @@ export const slackChannelConfigUiHints = {
     label: "Slack Thread Initial History Limit",
     help: "Maximum number of existing Slack thread messages to fetch when starting a new thread session (default: 20, set to 0 to disable).",
   },
+  channels: { directoryPicker: "group" },
+  "accounts.*.channels": { directoryPicker: "group" },
+  allowFrom: { directoryPicker: "user" },
+  "accounts.*.allowFrom": { directoryPicker: "user" },
+  "channels.*.users": { directoryPicker: "user" },
+  "accounts.*.channels.*.users": { directoryPicker: "user" },
 } satisfies Record<string, ChannelConfigUiHint>;

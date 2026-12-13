@@ -12,6 +12,8 @@ import {
   type ConfigFormCollectionDraftProps,
 } from "./config-form-collection-draft.tsx";
 import { defaultValue, NO_SAFE_DEFAULT } from "./config-form.constraints.ts";
+import { directoryPickerKind } from "./config-form.directory-picker.ts";
+import { DirectoryPickerControl } from "./config-form.directory-picker.tsx";
 import { configLabelInContext } from "./config-form.label-context.ts";
 import {
   configChildRenderOptions,
@@ -74,6 +76,38 @@ function ConfigMapRow(
   const errorId = createMemo(() => configFieldId(valuePath(), "key-error"));
   const [renameError, setRenameError] = createSignal("");
   const keyValue = liveValue<HTMLInputElement>(() => key());
+  const pickerKind = createMemo(() =>
+    props.params.directory ? directoryPickerKind(props.params.path, props.params.hints) : undefined,
+  );
+  const applyRename = (nextKey: string): boolean => {
+    setRenameError("");
+    if (nextKey === key()) {
+      return true;
+    }
+    // A new key must never carry a server-redacted credential sentinel.
+    const error =
+      Object.hasOwn(props.params.value, nextKey) || props.params.reservedKeys.has(nextKey)
+        ? t("configForm.renameDuplicateKey")
+        : !nextKey || !props.params.validateKey(nextKey)
+          ? t("configForm.renameInvalidKey")
+          : containsRedactedSentinel(props.params.value[key()])
+            ? t("configForm.renameRedactedBlocked")
+            : "";
+    if (error) {
+      // The restored key is valid; describe the rejected action, not an invalid field.
+      setRenameError(t("configForm.renameRejected", { reason: error }));
+      return false;
+    }
+    const nextValue = { ...props.params.value, [nextKey]: props.params.value[key()] };
+    delete nextValue[key()];
+    if (props.params.onPatch(props.params.path, nextValue) === false) {
+      setRenameError(
+        t("configForm.renameRejected", { reason: t("configForm.renameChangeRejected") }),
+      );
+      return false;
+    }
+    return true;
+  };
   const sensitiveState = createMemo(
     () =>
       getSensitiveRenderState({
@@ -110,48 +144,41 @@ function ConfigMapRow(
         class="settings-row cfg-collection-row"
       >
         <div class="settings-row__text">
-          <input
-            type="text"
-            class="settings-input"
-            placeholder={t("configForm.key")}
-            aria-label={`${t("configForm.key")}: ${key()}`}
-            ref={keyValue}
-            aria-describedby={renameError() ? errorId() : undefined}
-            disabled={props.params.disabled}
-            onInput={() => setRenameError("")}
-            onChange={(event) => {
-              setRenameError("");
-              const target = event.currentTarget;
-              const nextKey = target.value.trim();
-              if (nextKey === key()) {
-                target.value = key();
-                return;
-              }
-              // A new key must never carry a server-redacted credential sentinel.
-              const error =
-                Object.hasOwn(props.params.value, nextKey) || props.params.reservedKeys.has(nextKey)
-                  ? t("configForm.renameDuplicateKey")
-                  : !nextKey || !props.params.validateKey(nextKey)
-                    ? t("configForm.renameInvalidKey")
-                    : containsRedactedSentinel(props.params.value[key()])
-                      ? t("configForm.renameRedactedBlocked")
-                      : "";
-              if (error) {
-                target.value = key();
-                // The restored key is valid; describe the rejected action, not an invalid field.
-                setRenameError(t("configForm.renameRejected", { reason: error }));
-                return;
-              }
-              const nextValue = { ...props.params.value, [nextKey]: props.params.value[key()] };
-              delete nextValue[key()];
-              if (props.params.onPatch(props.params.path, nextValue) === false) {
-                target.value = key();
-                setRenameError(
-                  t("configForm.renameRejected", { reason: t("configForm.renameChangeRejected") }),
-                );
-              }
-            }}
-          />
+          <Show
+            when={pickerKind()}
+            fallback={
+              <input
+                type="text"
+                class="settings-input"
+                placeholder={t("configForm.key")}
+                aria-label={`${t("configForm.key")}: ${key()}`}
+                ref={keyValue}
+                aria-describedby={renameError() ? errorId() : undefined}
+                disabled={props.params.disabled}
+                onInput={() => setRenameError("")}
+                onChange={(event) => {
+                  const target = event.currentTarget;
+                  if (!applyRename(target.value.trim())) {
+                    target.value = key();
+                  }
+                }}
+              />
+            }
+          >
+            {(kind) => (
+              <DirectoryPickerControl
+                value={key()}
+                ariaLabel={`${t("configForm.key")}: ${key()}`}
+                disabled={props.params.disabled}
+                kind={kind()}
+                directory={props.params.directory!}
+                placeholder={t("configForm.key")}
+                describedBy={renameError() ? errorId() : undefined}
+                listId={configFieldId(valuePath(), "key-directory-options")}
+                onSubmitValue={applyRename}
+              />
+            )}
+          </Show>
           <span id={errorId()} class="cfg-field__error" role="alert" hidden={!renameError()}>
             {renameError()}
           </span>

@@ -603,6 +603,11 @@ const enSettings = {
       "This setting doesn’t allow that rename. Check which keys it allows before trying again.",
     renameRedactedBlocked:
       "This entry holds a stored secret. Add the new key with its value, then remove this one.",
+    directoryPlaceholder: "Type a name or paste an ID",
+    directorySearching: "Searching…",
+    directoryNoMatches: "No matches. You can still enter an ID.",
+    directoryLookupFailed: "Name lookup is unavailable. Enter the ID directly.",
+    directorySuggestions: "Directory matches",
     schemaUnavailable: "The form doesn’t have the information it needs to show these settings.",
     unsupportedSchema: "Unsupported schema. Use Raw.",
     unsupportedNode: "Unsupported schema node. Use Raw mode.",

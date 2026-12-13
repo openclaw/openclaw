@@ -10,6 +10,7 @@ export type ChannelConfigUiHint = Pick<
   | "sensitive"
   | "placeholder"
   | "presentation"
+  | "directoryPicker"
   | "itemTemplate"
 >;
 

@@ -339,6 +339,7 @@ const ConfigUiHintSchema = closedObject({
   multiline: Type.Optional(Type.Boolean()),
   inheritedDefault: Type.Optional(Type.Boolean()),
   presentation: Type.Optional(Type.Literal("phone-number")),
+  directoryPicker: Type.Optional(stringLiteralUnion(["user", "group"])),
   itemTemplate: Type.Optional(Type.Unknown()),
 });
 

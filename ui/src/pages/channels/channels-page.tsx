@@ -1,10 +1,15 @@
 import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
+import type { ConversationListResult } from "@openclaw/gateway-protocol";
 import { action, createMemo, createOptimisticStore, createSignal, onSettled } from "solid-js";
 import type { ChannelsPairingListResult, ChannelsPairingRequest } from "../../api/types.ts";
 import { openAgentMainChat, openDefaultAgentMainChat } from "../../app/agent-main-chat.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { hasOperatorAdminAccess, hasOperatorPairingAccess } from "../../app/operator-access.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
+import {
+  conversationDirectoryEntry,
+  DIRECTORY_SEARCH_LIMIT,
+} from "../../components/config-form.directory-picker.ts";
 import { LearnMoreLink, SettingsPageHeader } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
@@ -28,6 +33,7 @@ import { getLocale, t } from "../../lib/reactive/i18n.ts";
 import { projectMutableSource, projectSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
+import { resolveUiDefaultAgentId } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import {
   buildChannelConfigPatch,
@@ -720,6 +726,27 @@ export function ChannelsPage() {
           path,
           value,
         });
+      },
+      onDirectorySearch: async (channelId, kind, query) => {
+        const snapshot = context.gateway.snapshot;
+        const client = snapshot.phase === "connected" ? snapshot.client : null;
+        if (!client) {
+          throw new Error("gateway disconnected");
+        }
+        const agentId = resolveUiDefaultAgentId({
+          agentsList: context.agents.state.agentsList,
+          hello: snapshot.hello,
+        });
+        const trimmed = query.trim();
+        const result = await client.request<ConversationListResult>("conversations.list", {
+          agentId,
+          channel: channelId,
+          ...(trimmed ? { query: trimmed } : {}),
+          limit: DIRECTORY_SEARCH_LIMIT,
+        });
+        return result.conversations
+          .map(conversationDirectoryEntry)
+          .filter((entry) => entry.kind === kind);
       },
       onConfigSave: (channelId) => void runMutation("config", saveChannelConfig(channelId)),
       onConfigDiscard: (channelId) => void discardChannelConfig(channelId),
