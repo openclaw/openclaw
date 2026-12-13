@@ -72,7 +72,6 @@ function reply(
   });
 }
 beforeEach(() => {
-  // Select direct DNS; ambient proxy coverage belongs to mcp-http-fetch.test.ts.
   for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) {
     vi.stubEnv(key, "");
     vi.stubEnv(key.toLowerCase(), "");

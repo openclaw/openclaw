@@ -3,7 +3,6 @@ import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error
 export { collectNestedErrorCandidates };
 export { extractErrorCodeOrErrno } from "@openclaw/normalization-core/error-coercion";
 
-/** Await owned work and cleanup, retaining both failures without changing their identity. */
 export async function settleWithCleanup<T>(
   operation: Promise<T>,
   cleanup: () => void | Promise<void>,
@@ -34,7 +33,6 @@ export function throwIfSettledRejected(
   throwCollectedErrors(failures, message);
 }
 
-/** Keep an aggregate envelope even when only one joined operation failed. */
 export function throwSettledAggregate(
   results: readonly PromiseSettledResult<unknown>[],
   message: string,
@@ -47,7 +45,6 @@ export function throwSettledAggregate(
   }
 }
 
-/** Preserve a sole failure; aggregate independent failures in their original order. */
 export function throwCollectedErrors(errors: readonly unknown[], message: string): void {
   if (errors.length === 1) {
     throw errors[0];
@@ -57,7 +54,6 @@ export function throwCollectedErrors(errors: readonly unknown[], message: string
   }
 }
 
-/** Retained errors must not keep callers alive through V8's lazy stack frames. */
 export function materializeErrorStack(failure: unknown): void {
   try {
     for (const error of collectNestedErrorCandidates(failure)) {
@@ -68,19 +64,13 @@ export function materializeErrorStack(failure: unknown): void {
         try {
           error.stack = String(error.stack);
         } catch {
-          // The setter releases private frames even when a custom formatter throws.
           error.stack = "Stack trace unavailable: custom formatter failed";
         }
-      } catch {
-        // An immutable error must not hide sibling causes.
-      }
+      } catch {}
     }
-  } catch {
-    // Opaque diagnostic graphs must not replace the original failure.
-  }
+  } catch {}
 }
 
-/** Run every operation in iteration order; callers retain their own settlement and error envelope. */
 export function collectSynchronousErrors<T>(
   items: Iterable<T>,
   run: (item: T) => unknown,

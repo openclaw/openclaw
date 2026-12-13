@@ -1,16 +1,14 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.AndroidScreenshotFixture
-import ai.openclaw.app.AndroidScreenshotScene
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
-import ai.openclaw.app.NodeRuntimeMode
+import ai.openclaw.app.NodeRuntimeGatewayTestFixture
 import ai.openclaw.app.PermissionRequester
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.VoiceCaptureMode
 import ai.openclaw.app.bindNodeRuntimeTestFixture
-import ai.openclaw.app.closeNodeRuntimeTestFixture
+import ai.openclaw.app.voice.TalkChime
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -21,6 +19,7 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.SavedStateHandle
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -43,14 +42,17 @@ class ChatRealtimeTalkTest {
   private lateinit var app: NodeApp
   private lateinit var prefs: SecurePrefs
   private lateinit var runtime: NodeRuntime
+  private lateinit var gateway: NodeRuntimeGatewayTestFixture
   private var originalRuntime: NodeRuntime? = null
 
   @Before
   fun setUp() {
     app = RuntimeEnvironment.getApplication() as NodeApp
-    AndroidScreenshotFixture.configure(AndroidScreenshotScene.Chat)
     prefs = SecurePrefs(app, app.getSharedPreferences("chat-realtime-talk-test", Context.MODE_PRIVATE))
-    runtime = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture)
+    // Robolectric's MediaPlayer never completes; chime gating has its own TalkModeManager coverage.
+    TalkChime.entries.forEach { prefs.setTalkChimeEnabled(it, false) }
+    runtime = NodeRuntime(app, prefs, initialForeground = false, initialReconnectSuppressed = true)
+    gateway = NodeRuntimeGatewayTestFixture(runtime)
     originalRuntime = app.peekRuntime()
     bindNodeRuntimeTestFixture(app, runtime)
   }
@@ -58,8 +60,7 @@ class ChatRealtimeTalkTest {
   @After
   fun tearDown() {
     bindNodeRuntimeTestFixture(app, originalRuntime)
-    closeNodeRuntimeTestFixture(runtime)
-    AndroidScreenshotFixture.configure(AndroidScreenshotScene.Home)
+    runBlocking { gateway.close() }
   }
 
   @Test
@@ -77,6 +78,10 @@ class ChatRealtimeTalkTest {
 
   @Test
   fun talkStartsOnTheOriginalTapAfterALateMicrophoneGrant() {
+    gateway.respond = { request ->
+      if (request.method == "talk.session.create") """{"relaySessionId":"late-grant"}""" else null
+    }
+    runBlocking { gateway.connect(methods = setOf("agents.list", "talk.session.create", "talk.session.appendAudio")) }
     requestMicrophone()
     composeRule.mainClock.advanceTimeBy(25_000)
     composeRule.runOnUiThread {
@@ -84,8 +89,11 @@ class ChatRealtimeTalkTest {
       assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
       shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
       deliverMicrophoneResult(PackageManager.PERMISSION_GRANTED)
-      assertEquals(VoiceCaptureMode.TalkMode, runtime.voiceCaptureMode.value)
     }
+    composeRule.waitUntil(timeoutMillis = 5_000) {
+      gateway.requests.any { it.method == "talk.session.appendAudio" }
+    }
+    assertEquals(VoiceCaptureMode.TalkMode, runtime.voiceCaptureMode.value)
   }
 
   @Test
@@ -102,7 +110,7 @@ class ChatRealtimeTalkTest {
     val activity = composeRule.activity
     shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
     val model = MainViewModel(app, prefs, SavedStateHandle())
-    model.enterScreenshotFixtureMode(AndroidScreenshotScene.Chat)
+    model.setVoiceScreenActive(true)
     val requester = PermissionRequester(app)
     composeRule.runOnUiThread {
       requester.attach(activity)

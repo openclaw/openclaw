@@ -40,9 +40,8 @@ function mountBrowser() {
   const view = mountProjectChip(fixture, () => ({
     folder: "",
     workspace: "/workspace",
-    projectId: browser.projectId,
+    selectedProject: browser.listedProject,
     selectedRemoteProject: null,
-    projects: browser.projects,
     recents: [],
     projectQuery: "",
   }));

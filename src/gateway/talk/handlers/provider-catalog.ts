@@ -8,7 +8,6 @@ import {
   resolveConfiguredRealtimeTranscriptionProvider,
 } from "../session-config.js";
 
-/** A failed row must not release single-flight custody of its still-running siblings. */
 export async function settleTalkCatalogTasks<const T extends readonly Promise<unknown>[]>(
   tasks: T,
 ): Promise<{ -readonly [P in keyof T]: Awaited<T[P]> }> {
@@ -23,7 +22,6 @@ export async function resolveCatalogProviderSelection<T extends { provider: { id
   configuredProvider: string | undefined,
   resolveAutomaticProvider: () => Promise<T>,
 ) {
-  // Provider priority belongs to the runtime resolver; catalog consumers must not infer it from row order.
   try {
     const resolvedProvider = await resolveAutomaticProvider();
     return {
@@ -67,10 +65,72 @@ export async function buildTalkTranscriptionCatalog(
           }),
       );
   const activeTranscriptionProvider = transcriptionSelection.activeProvider;
-  // Voice notes keep using the media-understanding models when Talk does not,
-  // so report their readiness for the picked model's warning.
+  const streamingConfig =
+    useMedia && config.talk?.transcription?.provider
+      ? await buildTalkTranscriptionConfig(
+          { ...config, talk: { ...config.talk, transcription: undefined } },
+          undefined,
+          undefined,
+          agentId,
+          fileTranscription,
+        )
+      : transcriptionConfig;
+  const streamingProviderId = canonicalizeRealtimeTranscriptionProviderId(
+    streamingConfig.provider,
+    config,
+  );
+  const streamingProviders = await settleTalkCatalogTasks(
+    listTalkTranscriptionProviders(config, [
+      streamingConfig.provider,
+      ...Object.keys(streamingConfig.providers),
+    ]).map(async (provider) => {
+      let configured =
+        !useMedia && transcriptionSelection.ready && provider.id === activeTranscriptionProvider;
+      if (!configured) {
+        const rawConfig = getVoiceProviderConfig({
+          providerConfigs: streamingConfig.providers,
+          provider,
+          configuredProviderId:
+            provider.id === streamingProviderId ? streamingConfig.provider : undefined,
+        });
+        const rawConfigWithModel =
+          streamingConfig.model && rawConfig.model === undefined
+            ? { ...rawConfig, model: streamingConfig.model }
+            : rawConfig;
+        const providerConfig =
+          provider.resolveConfig?.({ cfg: config, rawConfig: rawConfigWithModel }) ??
+          rawConfigWithModel;
+        try {
+          configured = await (provider.isConfiguredAsync?.({ cfg: config, providerConfig }) ??
+            provider.isConfigured?.({ cfg: config, providerConfig }) ??
+            false);
+        } catch (error) {
+          configured = onReadinessError(error);
+        }
+      }
+      const entry: Record<string, unknown> = {
+        id: provider.id,
+        label: provider.label,
+        configured,
+        modes: ["transcription"],
+        transports: ["gateway-relay"],
+        brains: ["none"],
+      };
+      if (provider.models?.length) {
+        entry.models = [...provider.models];
+      }
+      if (provider.defaultModel) {
+        entry.defaultModel = provider.defaultModel;
+      }
+      if (provider.aliases?.length) {
+        entry.aliases = [...provider.aliases];
+      }
+      return entry;
+    }),
+  );
   return {
     source: transcriptionConfig.source,
+    ...(useMedia ? { streamingProviders } : {}),
     ...(!useMedia && mediaConfig
       ? {
           mediaProviders: mediaConfig.providers.map(({ id, models, configured }) => ({
@@ -96,56 +156,6 @@ export async function buildTalkTranscriptionCatalog(
           transports: ["gateway-relay"],
           brains: ["none"],
         }))
-      : await settleTalkCatalogTasks(
-          listTalkTranscriptionProviders(config, [
-            transcriptionConfig.provider,
-            ...Object.keys(transcriptionConfig.providers),
-          ]).map(async (provider) => {
-            let configured =
-              transcriptionSelection.ready && provider.id === activeTranscriptionProvider;
-            if (!configured) {
-              const rawConfig = getVoiceProviderConfig({
-                providerConfigs: transcriptionConfig.providers,
-                provider,
-                configuredProviderId:
-                  provider.id === activeTranscriptionProvider
-                    ? transcriptionConfig.provider
-                    : undefined,
-              });
-              const rawConfigWithModel =
-                transcriptionConfig.model && rawConfig.model === undefined
-                  ? { ...rawConfig, model: transcriptionConfig.model }
-                  : rawConfig;
-              const providerConfig =
-                provider.resolveConfig?.({ cfg: config, rawConfig: rawConfigWithModel }) ??
-                rawConfigWithModel;
-              try {
-                configured = await (provider.isConfiguredAsync?.({ cfg: config, providerConfig }) ??
-                  provider.isConfigured?.({ cfg: config, providerConfig }) ??
-                  false);
-              } catch (error) {
-                configured = onReadinessError(error);
-              }
-            }
-            const entry: Record<string, unknown> = {
-              id: provider.id,
-              label: provider.label,
-              configured,
-              modes: ["transcription"],
-              transports: ["gateway-relay"],
-              brains: ["none"],
-            };
-            if (provider.models?.length) {
-              entry.models = [...provider.models];
-            }
-            if (provider.defaultModel) {
-              entry.defaultModel = provider.defaultModel;
-            }
-            if (provider.aliases?.length) {
-              entry.aliases = [...provider.aliases];
-            }
-            return entry;
-          }),
-        ),
+      : streamingProviders,
   };
 }

@@ -108,10 +108,10 @@ class QuickChatFixture(GatewayFixture):
             f"native chat.send {count}",
         )
 
-    def acknowledge(self, send):
+    def acknowledge(self, send, *, status="started"):
         send["client"].send_json({
             "type": "res", "id": send["requestId"], "ok": True,
-            "payload": {"runId": send["idempotencyKey"], "status": "started"},
+            "payload": {"runId": send["idempotencyKey"], "status": status},
         })
 
     def reply(self, send, text, state="delta", *, widget=False):
@@ -366,6 +366,53 @@ class QuickChatFixture(GatewayFixture):
             raise RuntimeError("Collapsing or reopening recreated the native child document")
         self.capture("widget-reopened")
         self.record("widget hides on collapse and retains interactive state on reopening")
+
+        click("Collapse reply")
+        disclosure(False)
+        fill("Summarize the checklist.")
+        self.hold_next_ack = True
+        click("Send message")
+        self.acknowledge(self.wait_for_send(5), status="ok")
+        error = wait("The message completed, but its reply could not be recovered.", prefix=True)
+        chip = wait("Choose agent", AGENT_BUTTON_ROLES)
+        banner = error.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+        selector = chip.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+        if (banner.x < selector.x + selector.width and selector.x < banner.x + banner.width
+                and banner.y < selector.y + selector.height and selector.y < banner.y + banner.height):
+            raise RuntimeError("The Quick Chat error banner overlaps the agent selector")
+        self.record("the collapsed error banner leaves the agent selector clear")
+
+        for count, command, text, is_error in (
+            (6, "/btw What is 17 * 19?", "323", False),
+            (7, "/side Explain this error.", "The side question could not be answered.", True),
+        ):
+            fill(command)
+            self.hold_next_ack = True
+            click("Send message")
+            send = self.wait_for_send(count)
+            send["client"].send_json({
+                "type": "event", "event": "chat.side_result", "payload": {
+                    "sessionKey": send["sessionKey"], "runId": send["idempotencyKey"],
+                    "kind": "btw", "text": text, "isError": is_error,
+                },
+            })
+            send["client"].send_json({
+                "type": "event", "event": "chat", "payload": {
+                    "sessionKey": send["sessionKey"], "runId": send["idempotencyKey"],
+                    "state": "final",
+                },
+            })
+            self.acknowledge(send)
+            if is_error:
+                wait("", ("alert", "notification"), prefix=True, predicate=lambda node:
+                     node.get_state_set().contains(Atspi.StateType.SHOWING))
+            else:
+                wait(text)
+            self.capture("side-error" if is_error else "side-answer")
+            fill("A new question")
+            wait("Send message", ("button", "push button"), predicate=lambda node:
+                 node.get_state_set().contains(Atspi.StateType.SENSITIVE))
+        self.record("side answers and errors survive a textless final before acknowledgement")
         if self.failure:
             raise RuntimeError(self.failure)
         self.passed = True

@@ -18,7 +18,6 @@ vi.mock("./config-api.js", () => ({
 
 import { buildElevenLabsRealtimeTranscriptionProvider } from "./realtime-transcription-provider-factory.js";
 
-// The saved-key store is fixture-owned; no test reads real credentials.
 const savedKey = vi.fn<(lookup: object) => Promise<string | undefined>>();
 const provider = buildElevenLabsRealtimeTranscriptionProvider({
   createRealtimeTranscriptionWebSocketSession,
@@ -74,7 +73,7 @@ async function createSession(
     await promisify(wss.close.bind(wss))();
     await promisify(server.close.bind(server))();
   };
-  return { session, requests, apiKeys, chunks };
+  return { session, requests, apiKeys, chunks, wss };
 }
 
 describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
@@ -84,6 +83,44 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     vi.unstubAllEnvs();
     resolveApiKeyMock.mockReset();
     savedKey.mockReset();
+  });
+
+  it("closes the socket after delivering the final commit on shutdown", async () => {
+    const onTranscript = vi.fn();
+    const onClose = vi.fn();
+    const { session, chunks, wss } = await createSession([], { onTranscript, onClose });
+    await session.connect();
+    session.close();
+    await vi.waitFor(() =>
+      expect(chunks).toContainEqual(expect.objectContaining({ commit: true })),
+    );
+    for (const socket of wss.clients) {
+      socket.send(JSON.stringify(committed));
+    }
+    await vi.waitFor(() => expect(wss.clients.size).toBe(0));
+    expect(onTranscript).toHaveBeenCalledWith(committed.text);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("drains the manual pause commit and its timestamp echo before the stop commit", async () => {
+    const onTranscript = vi.fn();
+    const { session, chunks, wss } = await createSession([], {
+      providerConfig: { commitStrategy: "manual" },
+      onTranscript,
+    });
+    await session.connect();
+    session.sendAudio(Buffer.alloc(800, 0x20));
+    session.sendAudio(Buffer.alloc(6400, 0xff));
+    session.sendAudio(Buffer.alloc(800, 0x20));
+    session.close();
+    await vi.waitFor(() => expect(chunks.filter((chunk) => chunk.commit)).toHaveLength(2));
+    for (const socket of wss.clients) {
+      for (const event of [committed, timestamped, committedNo]) {
+        socket.send(JSON.stringify(event));
+      }
+    }
+    await vi.waitFor(() => expect(wss.clients.size).toBe(0));
+    expect(onTranscript.mock.calls).toEqual([["yes"], ["no"]]);
   });
 
   it("normalizes nested config and connects with the configured URL params", async () => {
@@ -219,7 +256,6 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     savedKey.mockResolvedValue("saved-key");
 
     const readiness = { cfg: {}, providerConfig: { apiKey } };
-    // Unnamed, as a candidate of automatic selection, the saved key does not count.
     expect(await provider.isConfiguredAsync?.(readiness)).toBe(expected !== "saved-key");
     expect(await provider.isConfiguredAsync?.({ ...readiness, selectedExplicitly: true })).toBe(
       true,
@@ -227,7 +263,6 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     const { session, apiKeys } = await createSession([], { cfg: {}, providerConfig: { apiKey } });
     await session.connect();
     expect(apiKeys).toEqual([expected]);
-    // Only a provider with no other key asks the store, and only for its own API key.
     const lookup = { provider: "elevenlabs", cfg: {}, profileTypes: ["api_key"] };
     expect(savedKey.mock.calls).toEqual(expected === "saved-key" ? [[lookup], [lookup]] : []);
   });

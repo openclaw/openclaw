@@ -1,4 +1,3 @@
-// Npm Verify Exec script supports OpenClaw repository automation.
 import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
 import { readPositiveEnvInt } from "./numeric-options.mjs";
 

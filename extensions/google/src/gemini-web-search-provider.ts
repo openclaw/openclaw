@@ -48,10 +48,11 @@ export function createGeminiWebSearchProvider(): WebSearchProviderPlugin {
   return {
     id: "gemini",
     label: "Gemini (Google Search)",
-    hint: "Requires Google Gemini API key · Google Search grounding",
+    hint: "Google Gemini API key or AI Ultra plan · Google Search grounding",
     onboardingScopes: ["text-inference"],
     credentialLabel: "Google Gemini API key",
     envVars: ["GEMINI_API_KEY"],
+    authProviderId: "google",
     placeholder: "AIza...",
     signupUrl: "https://aistudio.google.com/apikey",
     docsUrl: "https://docs.openclaw.ai/tools/web",
@@ -85,8 +86,6 @@ export function createGeminiWebSearchProvider(): WebSearchProviderPlugin {
         if (provider.baseUrl !== undefined) {
           gemini.providerBaseUrl = provider.baseUrl;
         }
-        // Provider headers stay scoped to the provider base URL. Web-search headers
-        // are configured explicitly under the Google plugin for its own endpoint.
         Object.defineProperty(mergedSearchConfig, "gemini", {
           value: gemini,
           enumerable: geminiDescriptor?.enumerable ?? false,
@@ -101,7 +100,7 @@ export function createGeminiWebSearchProvider(): WebSearchProviderPlugin {
         parameters: GEMINI_TOOL_PARAMETERS,
         execute: async (args, context) => {
           const { executeGeminiSearch } = await loadGeminiWebSearchRuntime();
-          return await executeGeminiSearch(args, searchConfig, context);
+          return await executeGeminiSearch(args, searchConfig, context, ctx);
         },
       };
     },

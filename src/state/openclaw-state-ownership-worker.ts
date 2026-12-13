@@ -20,7 +20,6 @@ type OpenClawStateOwnershipWorkerReply =
 function readOwnershipWorkerReply(stdout: string, stderr: string): string {
   let reply: OpenClawStateOwnershipWorkerReply;
   try {
-    // This bundled child emits the private reply contract; check its envelope below.
     reply = JSON.parse(stdout);
   } catch {
     throw createSqliteReadOnlyWorkerError("returned invalid ownership JSON", stderr);
@@ -39,7 +38,6 @@ function readOwnershipWorkerReply(stdout: string, stderr: string): string {
   throw createSqliteReadOnlyWorkerError("returned an invalid ownership result", stderr);
 }
 
-/** Read live ownership in a child so closing the reader cannot release this process's locks. */
 export function inspectOpenClawStateOwnershipWithWorker(
   databasePath: string,
   signal?: AbortSignal,

@@ -4,6 +4,7 @@ import { authorizeSlackSystemEventSender } from "../auth.js";
 import type { SlackMonitorContext } from "../context.js";
 import { resolveSlackDeferredActionTarget } from "../deferred-action-routing.js";
 import { resolveSlackInteractionEventScope } from "../event-scope.js";
+import type { SlackMessageHandler } from "../message-handler.js";
 import {
   captureSlackInteractionEventRoute,
   enqueueSlackInteractionEvent,
@@ -16,6 +17,7 @@ type SlackShortcutHandlerArgs = SlackShortcutMiddlewareArgs &
 
 export function registerSlackInteractionEvents(params: {
   ctx: SlackMonitorContext;
+  handleSlackMessage: SlackMessageHandler;
   trackEvent?: () => void;
 }) {
   const { ctx, trackEvent } = params;
@@ -129,7 +131,6 @@ export function registerSlackInteractionEvents(params: {
     );
   });
 
-  // Bolt routes both modal lifecycles through view constraints; there is no viewClosed API.
   for (const interactionType of ["view_submission", "view_closed"] as const) {
     registerModalLifecycleHandler({
       ctx,

@@ -4,8 +4,6 @@ import { PluginHostObject } from "./plugin-instance-owned-values.js";
 
 type ToolExecutionBinding = <T extends object>(tool: T) => T;
 
-// Definition views may be rebuilt by host policy; their source edge keeps the
-// exact invocation/registry binding, never a fresh lookup by plugin id.
 const ToolExecutionOwner = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginToolExecutionOwner"),
   () =>
@@ -29,7 +27,6 @@ export function bindPluginToolExecutionSource<T extends object>(target: object, 
 
 const SOURCE_TOOL = Symbol.for("openclaw.beforeToolCallSourceTool");
 
-/** Public tool objects adapt definition data to one captured execution scope. */
 export function createPluginToolExecutionBinding(context: {
   admit: <T>(run: () => T) => T;
   call: (method: Function, receiver: object, args: unknown[]) => unknown;
@@ -44,7 +41,6 @@ export function createPluginToolExecutionBinding(context: {
       return cached as T;
     }
     for (let source: object | null = tool; source; source = Object.getPrototypeOf(source)) {
-      // Callable tools and Proxy fields require the generic callable/reflective contract.
       if (typeof source === "function" || types.isProxy(source)) {
         const view = context.wrapProxy(tool);
         views.set(tool, view);
@@ -83,8 +79,6 @@ export function createPluginToolExecutionBinding(context: {
         if (!descriptor) {
           continue;
         }
-        // Accessors remain lazy so an unreadable schema reaches tool quarantine,
-        // and class-backed tools keep their private-field receiver.
         descriptor.configurable = true;
         if ("value" in descriptor) {
           descriptor.writable = true;

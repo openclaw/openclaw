@@ -21,7 +21,7 @@ function createGeneration(config: OpenClawConfig = {}) {
 }
 
 const tokenRef = { source: "env", provider: "default", id: "OPENCLAW_GATEWAY_TOKEN" } as const;
-function install(options: Partial<Parameters<typeof resolveGatewayInstallToken>[0]> = {}) {
+function install(options: Partial<Parameters<typeof resolveGatewayInstallToken>[0]>) {
   return resolveGatewayInstallToken({
     config: { gateway: { auth: { mode: "token" } } },
     env: {},

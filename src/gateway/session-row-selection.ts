@@ -6,25 +6,32 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionRevision } from "../infra/gateway-work-metrics.js";
 import {
   projectSessionOwner,
+  projectSessionPersonalProfileIds,
   projectSessionRelatedProfileIds,
   projectSessionProfileInvolvements,
 } from "./session-identity-projection.js";
-import { compareSessionEntryPairs, type SessionEntryPair } from "./session-list-order.js";
+import {
+  compareSessionEntryPairs,
+  sortAndLimitSessionEntries,
+  type SessionEntryPair,
+} from "./session-list-order.js";
 import {
   identity as rowIdentity,
   type SelectionRow as SelectionTarget,
   type SelectionChange,
 } from "./session-row-projection-record.js";
-import type { prepareSessionRowScopes } from "./session-row-scope.js";
 import { sameSelectionFacts } from "./session-row-selection-facts.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
 import { matchesSessionArchiveFilter } from "./session-utils-core.js";
 
 const sentinel = (key: string) => key === "global" || key === "unknown";
-type SelectionScope = Omit<
-  ReturnType<ReturnType<typeof prepareSessionRowScopes>["select"]>,
-  "targets"
->;
+type SelectionScope = {
+  path: string;
+  paths: ReadonlyMap<string, number>;
+  agentId?: string;
+  configuredAgentIds?: ReadonlySet<string>;
+  ownerAgentIds: ReadonlySet<string>;
+};
 const EMPTY_KEYS: ReadonlySet<string> = Object.freeze(new Set<string>());
 type IndexedTarget = { row: SelectionTarget; pair: SessionEntryPair };
 type SessionRowSelectionSource = {
@@ -32,7 +39,11 @@ type SessionRowSelectionSource = {
   onMembershipChange(listener: (sessionKey?: string) => void): void;
 };
 
-function isSelectionRowInScope(cfg: OpenClawConfig, scope: SelectionScope, row: SelectionTarget) {
+export function isSelectionRowInScope(
+  cfg: OpenClawConfig,
+  scope: SelectionScope,
+  row: SelectionTarget,
+) {
   return (
     scope.paths.has(row.storeTarget.storePath) &&
     (!scope.agentId || row.agentId === scope.agentId) &&
@@ -47,7 +58,6 @@ function duplicateSelectionKey(key: string) {
   );
 }
 
-/** Resolve an indexed ordinary key in the federation scope. Sentinels use physical ownership. */
 export function selectUniqueSessionRow(
   cfg: OpenClawConfig,
   scope: SelectionScope,
@@ -66,7 +76,6 @@ export function selectUniqueSessionRow(
   return winner;
 }
 
-// Topology retires scopes; accepted facts advance only their affected partitions.
 const sessionRowSelections = new WeakMap<
   SessionRowSelectionSource,
   Map<SelectionScope, Map<boolean, ReturnType<typeof createSessionRowSelection>>>
@@ -106,11 +115,10 @@ export function createSessionRowSelection(
   scope: SelectionScope,
   activeOnly: boolean,
   getContext: () => SessionListRowContext,
-  indexCreators = false,
 ) {
-  // Singleton rows live only in winners; retain physical competitors only when needed.
   const groups = new Map<string, Map<string, IndexedTarget>>();
   const winners = new Map<string, IndexedTarget>();
+  const sharedPinRank = ([key]: SessionEntryPair) => winners.get(key)?.row.selection.pinnedAt ?? 0;
   const duplicates = new Set<string>();
   const orders = new Map<
     string,
@@ -120,12 +128,10 @@ export function createSessionRowSelection(
       entries: SessionEntryPair[];
     }
   >();
-  // Archive populations own separate revisions; each winner belongs to only one partition.
   let partitions:
     | Array<{
         archived: boolean;
         revision: object;
-        // Membership publications rotate only invited views of this partition.
         invitedRevision?: object;
         entries: Map<string, SessionEntryPair>;
       }>
@@ -151,7 +157,7 @@ export function createSessionRowSelection(
   const creatorOrders = new Map<string, IndexedTarget[]>();
   const updateCreator = (target: IndexedTarget | undefined, remove = false) => {
     const profileId = target && sessionCreatorProfileId(target.row.entry.createdActor);
-    if (!indexCreators || !target || !profileId) {
+    if (!target || !profileId) {
       return;
     }
     const entries = creators.get(profileId) ?? new Map<string, IndexedTarget>();
@@ -165,7 +171,6 @@ export function createSessionRowSelection(
     } else {
       creators.delete(profileId);
     }
-    // Retired arrays remain stable for readers awaiting repository facts.
     creatorOrders.delete(profileId);
   };
   const compareCreated = (left: IndexedTarget, right: IndexedTarget) =>
@@ -179,7 +184,6 @@ export function createSessionRowSelection(
       throw duplicateSelectionKey(key);
     }
   };
-  // Store-admission scopes also include ACP IDs; owner facets use only the agent roster.
   const configuredAgentIds = scope.ownerAgentIds;
   let involvementRevision: object | undefined;
   const removeInvolvement = (key: string) => {
@@ -228,26 +232,10 @@ export function createSessionRowSelection(
         identities,
       );
       const related = projectSessionRelatedProfileIds(entry, identities, owner, states);
-      // Most rows have identical facets; copy only when a personal override changes membership.
-      let personal = related;
-      for (const [profileId, state] of states) {
-        if (state.hidden) {
-          if (personal?.has(profileId)) {
-            if (personal === related) {
-              personal = new Set(related);
-            }
-            personal.delete(profileId);
-          }
-        } else if (!personal?.has(profileId)) {
-          if (personal === related) {
-            personal = new Set(related);
-          }
-          (personal ??= new Set()).add(profileId);
-        }
-      }
+      const personal = projectSessionPersonalProfileIds(related, states);
       for (const [profiles, index] of [
-        [personal ?? EMPTY_KEYS, personalInvolvements],
-        [related ?? EMPTY_KEYS, relatedInvolvements],
+        [personal, personalInvolvements],
+        [related, relatedInvolvements],
       ] as const) {
         for (const profileId of profiles) {
           const keys = index.get(profileId) ?? new Set<string>();
@@ -255,10 +243,10 @@ export function createSessionRowSelection(
           index.set(profileId, keys);
         }
       }
-      if (personal?.size || related?.size) {
+      if (personal.size || related.size) {
         rowInvolvements.set(key, {
-          personal: personal?.size ? personal : EMPTY_KEYS,
-          related: related ?? EMPTY_KEYS,
+          personal: personal.size ? personal : EMPTY_KEYS,
+          related,
         });
       }
     }
@@ -301,7 +289,6 @@ export function createSessionRowSelection(
     } else {
       duplicates.delete(key);
     }
-    // Raw selections without an owner snapshot still need structural comparison.
     if (
       winner &&
       oldWinner &&
@@ -341,7 +328,6 @@ export function createSessionRowSelection(
       partition.entries.set(key, winner!.pair);
     }
     if (involvementRevision) {
-      // Publication records only the changed metadata; identity preparation stays in the reader.
       removeInvolvement(key);
       if (winner) {
         changedInvolvements.add(key);
@@ -391,7 +377,7 @@ export function createSessionRowSelection(
         }
       }
     },
-    createdEntries(profileIds: ReadonlySet<string>): Iterable<SelectionTarget> {
+    createdEntries: (profileIds: ReadonlySet<string>): Iterable<SelectionTarget> => {
       assertCanonical();
       const profileOrders = Array.from(profileIds, (profileId) => {
         let entries = creatorOrders.get(profileId);
@@ -438,6 +424,7 @@ export function createSessionRowSelection(
       }
       return {
         configuredAgentIds,
+        sharedPinRank,
         partitions: candidates ? undefined : partitions,
         entries(this: void, archived: SessionsListParams["archived"]) {
           const orderKey = `${sortBy}:${archived ?? false}`;
@@ -463,7 +450,8 @@ export function createSessionRowSelection(
             );
             entries = targets.map((target) => target.pair);
             if (sortBy) {
-              entries.sort((a, b) => compareSessionEntryPairs(a, b, sortBy));
+              const rank = sortBy === "updatedAt" ? sharedPinRank : undefined;
+              entries = sortAndLimitSessionEntries(entries, undefined, sortBy, rank);
               if (!candidates) {
                 orders.set(orderKey, { sortBy, archived, entries });
               }

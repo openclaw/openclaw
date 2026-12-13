@@ -123,7 +123,7 @@ it("preempts a running turn and cancels two queued follow-ups before /new resets
     expect(getFollowupQueueDepth(sessionKey)).toBe(0);
     expect(await fs.stat(transcriptPath).catch(() => null)).not.toBeNull();
   } finally {
-    clearSessionQueues([sessionKey, sessionId]);
+    clearSessionQueues([sessionKey, sessionId], "reset");
     await Promise.allSettled([initialization, activeRun]);
   }
 });

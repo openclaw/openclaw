@@ -1,4 +1,3 @@
-// CI-only synthetic diagnostic. No product modules, arbitrary paths, or retries.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -26,8 +25,6 @@ const identity = (stat) => String(stat.dev) + ":" + String(stat.ino);
 
 async function workerMain() {
   const closed = new Int32Array(workerData.closed);
-  // Keep message handling in the awaited worker entry point so async failures
-  // become Worker errors and reject the parent's pending work before exit.
   const messages = on(parentPort, "message");
   // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node MessagePort has no Window target origin.
   parentPort.postMessage({ type: "ready" });
@@ -40,7 +37,6 @@ async function workerMain() {
     try {
       const deadline = BigInt(message.deadline);
       for (const file of workerData.files) {
-        // Shared failure closure works even when a sibling is in synchronous I/O.
         if (Atomics.load(closed, 0) || now() >= deadline) {
           throw Object.assign(new Error(), { code: "ADMISSION_CLOSED" });
         }
@@ -215,7 +211,6 @@ async function childMain() {
     });
     for (let sample = 0; sample < SAMPLE_COUNT; sample++) {
       assert(!Atomics.load(new Int32Array(closed), 0) && now() < deadline);
-      // Revalidate admitted parents/sources outside each measured window.
       for (let index = 0; index < directories.length; index++) {
         const stat = await fs.lstat(directories[index], { bigint: true });
         assert(stat.isDirectory());
@@ -289,7 +284,6 @@ async function childMain() {
     failure = codeOf(error);
   } finally {
     Atomics.store(new Int32Array(closed), 0, 1);
-    // Sample allSettled above drains accepted work before these stop messages.
     for (const worker of workers) {
       worker.stop();
     }
@@ -332,8 +326,6 @@ async function supervise() {
       count++;
     }
   };
-  // The child only creates Worker threads, never subprocesses. Terminating this
-  // one process terminates its workers; close (not kill's return) is settlement.
   const start = now();
   const child = spawn(process.execPath, [filename, "--child"], {
     stdio: ["ignore", "ignore", "ignore", "ipc"],
@@ -355,7 +347,6 @@ async function supervise() {
   const watchdog = setTimeout(
     () => {
       timedOut = true;
-      // A fixed settlement-observation allowance does not admit more child work.
       killGrace = setTimeout(uncertainty, 5_000);
       child.kill("SIGKILL");
     },
@@ -369,7 +360,6 @@ async function supervise() {
       result = message;
     } else if (message.type === "header" && !header && count === 0) {
       header = true;
-      // spawn inherits NODE_OPTIONS, not the supervisor's command-line flags.
       emit({ ...message, supervisorExecArgvPresent: process.execArgv.length > 0 });
     } else if (message.type === "sample" && header && count <= SAMPLE_COUNT) {
       emit(message);

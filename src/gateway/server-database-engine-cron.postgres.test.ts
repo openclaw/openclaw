@@ -19,11 +19,15 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronRunLogEntry } from "../cron/run-log-types.js";
 import { parseCronScheduledRunId } from "../cron/store/run-request-id.js";
 import type { CronJob } from "../cron/types.js";
+import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
+import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
+import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resetDatabaseEngineSelectionForTest } from "../infra/database-engine/context.test-support.js";
 import { dropPostgresTestSchemas } from "../infra/postgres-sync/schema-cleanup.test-support.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { resetLogger } from "../logging/logger.js";
 import { clearSecretsRuntimeSnapshot } from "../secrets/runtime.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -62,7 +66,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
     resetConfigRuntimeState();
     await closeStateDatabaseForTest();
     try {
-      // Real agent turns also create agent namespaces; drain both owners before dropping schemas.
       await state?.restoreEnv();
       await dropPostgresTestSchemas(client, PREFIX);
     } finally {
@@ -77,7 +80,10 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
     resources: AsyncDisposableStack,
     signal: AbortSignal,
     providerUrl: string,
-    { schedulerEnabled = false }: { schedulerEnabled?: boolean } = {},
+    {
+      schedulerEnabled = false,
+      existingState = false,
+    }: { schedulerEnabled?: boolean; existingState?: boolean } = {},
   ) {
     const nodeExecutable = resolveTestNodeExecPath();
     const applicationName = `gateway-cron-stop-${randomUUID()}`;
@@ -96,7 +102,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
         OPENCLAW_GATEWAY_RESTART_TRACE: "1",
         OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-        // Kill the Gateway owner itself, rather than a CLI respawn wrapper.
         OPENCLAW_NO_RESPAWN: "1",
         OPENCLAW_SKIP_CRON: schedulerEnabled ? "0" : "1",
         NODE_DISABLE_COMPILE_CACHE: "1",
@@ -115,7 +120,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
       },
     });
     resources.defer(() => instance.cleanup());
-    // Tag only child connections; fixture-side observers must survive its shutdown.
     instance.env[DSN_ENV] = gatewayConnection.href;
     const current = instance.state;
     state = current;
@@ -138,7 +142,13 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
       cron: { enabled: true },
     };
     await current.writeConfig(config);
-    // Only the child leaves test mode so it acquires the real Gateway owner lease.
+    if (existingState) {
+      const selection = await resolveDatabaseEngineSelection(config, current.env);
+      withDatabaseEngineSelection(selection, () =>
+        withEngineStoreAdmission(() => openOpenClawStateDatabase({ env: current.env })),
+      );
+      await closeStateDatabaseForTest();
+    }
     delete instance.env.VITEST;
     delete instance.env.NODE_ENV;
     await instance.startGateway();
@@ -203,7 +213,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
     resources.defer(() => locker.end());
     await locker.connect();
     await locker.query("BEGIN");
-    // Register rollback last so failed assertions unlock before Gateway cleanup joins writes.
     const lock = resources.use(new AsyncDisposableStack());
     lock.defer(() => locker.query("ROLLBACK").then(() => undefined));
     await locker.query(
@@ -217,7 +226,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         "SELECT pid FROM pg_stat_activity WHERE application_name = $1 AND query ILIKE '%UPDATE%cron_run_receipts%' AND $2 = ANY(pg_blocking_pids(pid)) ORDER BY pid",
         [applicationName, lockerPid],
       );
-    // The provider is still running: restart-intent consumption must precede finalization.
     const restart = await gateway.request<{ preflight: { counts: { cronRuns: number } } }>(
       "gateway.restart.request",
       { skipDeferral: true, reason: "postgres-cron-in-process-test" },
@@ -226,7 +234,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
     expect(restart.preflight.counts.cronRuns).toBeGreaterThan(0);
     await withinTest(aborted, signal);
     await expect.poll(blockedBackends, { timeout: 15_000 }).toEqual([{ pid: expect.any(Number) }]);
-    // Ingress retires after cron's grace window, before the retained finalizer joins.
     await expect(withinTest(closed, signal)).resolves.toEqual({
       code: 1012,
       reason: "service restart",
@@ -254,13 +261,9 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
               changed: Boolean(body.gatewayBootId && body.gatewayBootId !== bootId),
             };
           } catch {
-            // The old listener closes before the next in-process boot opens it.
             return undefined;
           }
         },
-        // Unlocking the receipt still leaves finalizer shutdown and a fresh Gateway boot.
-        // Hosted PG conformance observed startupz still returning 503 at 30s; allow a
-        // full startup budget while still requiring an exact new ready boot.
         { timeout: 60_000 },
       )
       .toEqual({ status: 200, changed: true });
@@ -317,7 +320,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
                 aborted.resolve();
               }
             });
-            // Only restart cancellation may release this response. Replays finish visibly.
             accepted.resolve();
             return;
           }
@@ -416,7 +418,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
 
   it(
     "automatically retries a scheduled one-shot after an in-process Gateway restart",
-    // A retry already due at startup can receive the native 120-second agent-work deferral.
     { timeout: 210_000 },
     async ({ signal }) => {
       await using resources = new AsyncDisposableStack();
@@ -489,10 +490,9 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         },
       });
       await expect(restarted.request("cron.status", {})).resolves.toMatchObject({ enabled: true });
-      // The scheduler owns the retry deadline, including any startup deferral.
       const pending = await restarted.request<CronJob>("cron.get", { id: job.id });
       expect(pending).toMatchObject({ enabled: true, schedule: { kind: "at", at } });
-      expect(pending.state.nextRunAtMs).toEqual(expect.any(Number));
+      expect(pending.state.nextRunAtMs).toBeGreaterThan(Date.parse(at));
       expect(pending.state.consecutiveErrors).toBe(activeJob.state.consecutiveErrors);
       const completeRetry = await withinTest(retryResponse.promise, signal);
       const receipts = await readReceipts();
@@ -506,14 +506,13 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         status: "running",
       });
       expect(retry.receipt_id).not.toBe(first.receipt_id);
-      // Startup may defer the retry after the earlier public read; bind its admitted slot.
       const admitted = await restarted.request<CronJob>("cron.get", { id: job.id });
       expect(parseCronScheduledRunId(retry.receipt_id)).toEqual({
         storeKey: firstSlot!.storeKey,
         jobId: job.id,
         scheduledSlotMs: admitted.state.nextRunAtMs,
       });
-      expect(admitted.state.nextRunAtMs).toBeGreaterThan(Date.parse(at));
+      expect(admitted.state.nextRunAtMs).toBe(pending.state.nextRunAtMs);
       const readHistory = () =>
         restarted.request<{ entries: CronRunLogEntry[] }>("cron.runs", { id: job.id, limit: 10 });
       const interrupted = await readHistory();
@@ -525,7 +524,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         completionStatus: "failed",
       });
       completeRetry();
-      // Broadcasts carry bounded status; the persisted history below owns response text.
       expect(await withinTest(finished.promise, signal)).toMatchObject({
         jobId: job.id,
         runId: expect.stringContaining(retry.receipt_id),
@@ -604,7 +602,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
           if (requests.length === 1) {
             completeResponse.resolve(complete);
           } else {
-            // Complete duplicates so replay produces an observable extra request.
             complete();
           }
         })().catch((error: unknown) => {
@@ -621,7 +618,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         agentId: "main",
         enabled: true,
         deleteAfterRun: false,
-        // Automatic dispatch stays disabled until this manual run is finalized.
         schedule: { kind: "at", at: new Date(Date.now() - 1_000).toISOString() },
         sessionTarget: "isolated",
         wakeMode: "now",
@@ -663,12 +659,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
       const blocked = await blockedBackends();
       expect(blocked).toHaveLength(1);
       const exited = once(firstChild, "exit");
-      // SIGINT enters shutdown without a restart-intent read queued behind the held write.
-      // Signal the command directly; the fixture adapter's kill cancels its whole tree.
       process.kill(firstChild.pid!, "SIGINT");
-      // Readiness shares the retiring HTTP transport, so its draining 503 can be missed.
-      // Deliberately cross transport retirement while the accepted finalizer is held:
-      // its database owner and original process must survive until the lock is released.
       await expect
         .poll(() => instance.logs(), { timeout: 15_000 })
         .toContain("restart trace: restart.close.http-server ");
@@ -729,6 +720,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
     "recovers completed and interrupted one-shots after their Gateway process is killed",
     { timeout: 90_000 },
     async ({ signal }) => {
+      const phaseSignal = (ms: number) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
       await using resources = new AsyncDisposableStack();
       const prompt = "Report the retained one-shot result.";
       const summary = "Retained one-shot completed.";
@@ -746,7 +738,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
           requests.push(body);
           if (holdUnfinished && body.includes(unfinishedPrompt)) {
             holdUnfinished = false;
-            // Leave the accepted response open; a duplicate must finish so replay fails visibly.
             accepted.resolve();
             return;
           }
@@ -765,6 +756,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         resources,
         signal,
         providerUrl,
+        { existingState: true },
       );
       const firstChild = instance.child!;
       const job = await gateway.request<{ id: string }>("cron.add", {
@@ -772,7 +764,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         agentId: "main",
         enabled: true,
         deleteAfterRun: false,
-        // Automatic dispatch stays disabled; a due occurrence belongs to this manual run.
         schedule: { kind: "at", at: new Date(Date.now() - 1_000).toISOString() },
         sessionTarget: "isolated",
         wakeMode: "now",
@@ -818,13 +809,12 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         delivery: { mode: "none" },
         failureAlert: { after: 1, cooldownMs: 0 },
       });
-      // Omit the completion wait: the process must die with accepted, unfinished work.
       const unfinishedRun = await gateway.request<{ runId: string }>("cron.run", {
         id: unfinishedJob.id,
         mode: "force",
       });
       expect(unfinishedRun).toMatchObject({ enqueued: true, runId: expect.any(String) });
-      await withinTest(accepted.promise, signal);
+      await withinTest(accepted.promise, phaseSignal(30_000));
       const activeJob = await gateway.request<CronJob>("cron.get", { id: unfinishedJob.id });
       expect(activeJob).toMatchObject({
         enabled: true,
@@ -847,16 +837,23 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         request_run_id: unfinishedRun.runId,
       };
       expect(activeReceipts[0]).toMatchObject({ ...receipt, status: "running" });
-      // Public RPCs hide receipt IDs; bind the private marker and receipt in one SQL snapshot.
       expect(JSON.parse(activeReceipts[0]!.state_json)).toMatchObject({
         runningAtMs: activeJob.state.runningAtMs,
         runningReceiptId: receipt.receipt_id,
       });
-      await instance.crashGateway();
+      await instance.crashGateway(phaseSignal(10_000));
       expect(firstChild.signalCode).toBe("SIGKILL");
       await disconnectGatewayClient(gateway);
       instance.env.OPENCLAW_SKIP_CRON = "0";
-      await instance.startGateway();
+      await client.query("BEGIN");
+      try {
+        await client.query(
+          `LOCK TABLE ${quoteIdentifier(anchor.namespace)}.device_pairing_join_codes IN ACCESS EXCLUSIVE MODE`,
+        );
+        await instance.startGateway();
+      } finally {
+        await client.query("ROLLBACK");
+      }
       expect(instance.child?.pid).not.toBe(firstChild.pid);
       const newOwners = await readOwner();
       expect(newOwners).toHaveLength(1);
@@ -891,8 +888,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
       await expect(restarted.request("cron.status", {})).resolves.toMatchObject({
         enabled: true,
       });
-      // A due slot created after cron.status proves this scheduler generation ran.
-      // Backdating it can invoke downtime catch-up instead of a fresh dispatch.
       const probe = await restarted.request<{ id: string }>("cron.add", {
         name: "automatic-scheduler-probe",
         agentId: "main",
@@ -905,12 +900,11 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         delivery: { mode: "none" },
       });
       probeState.id = probe.id;
-      // The broadcast may precede the cron.add response on the same connection.
       const alreadyFinished = finishedEvents.get(probe.id);
       if (alreadyFinished) {
         probeFinished.resolve(alreadyFinished);
       }
-      expect(await withinTest(probeFinished.promise, signal)).toMatchObject({
+      expect(await withinTest(probeFinished.promise, phaseSignal(30_000))).toMatchObject({
         jobId: probe.id,
         status: "ok",
         completionStatus: "succeeded",

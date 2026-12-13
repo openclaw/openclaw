@@ -54,7 +54,6 @@ async function createAcquisitionPeer(
     const completion = (async () => {
       await nativeStop.call(this, stopOptions);
       socketStopped.resolve();
-      // Hold completion after the real socket stop, never instead of stopping it.
       await stopRelease.promise;
       if (options.stopError) {
         throw options.stopError;
@@ -79,7 +78,6 @@ async function createAcquisitionPeer(
   });
   context.onTestFinished(async () => {
     stopRelease.resolve();
-    // Retain every native client even if acquisition fails before handoff.
     try {
       const results = await Promise.allSettled(
         [...clients].map((client) => nativeStop.call(client, { timeoutMs: 1_000 })),
@@ -161,7 +159,7 @@ it("joins a cancelled hello acquisition before rejecting and refuses a late hell
   const controller = new AbortController();
   const reason = new Error("cancel pending hello");
   const onHelloOk = vi.fn();
-  const acquisition = peer.acquire({ signal: controller.signal }, onHelloOk);
+  const acquisition = peer.acquire({ timeoutMs: undefined, signal: controller.signal }, onHelloOk);
   const markSettled = vi.fn();
   void acquisition.then(markSettled, markSettled);
   const connection = await peer.connection;
@@ -242,8 +240,6 @@ it("suppresses a cancelled acquisition's late hello while rollback has not start
     const pong = once(connection.socket, "pong", { signal: AbortSignal.timeout(1_000) });
     peer.sendHello(connection);
     connection.socket.ping("after-late-hello");
-    // The roundtrip follows hello on the same live socket; no native stop can
-    // conceal a late callback while the verifier still holds the rollback.
     await pong;
     expect(onHelloOk).not.toHaveBeenCalled();
     expect(handedOff).not.toHaveBeenCalled();

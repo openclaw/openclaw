@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -138,6 +138,7 @@ describe("setup-pnpm-store-cache ensure-node", () => {
       writeFileSync(helper, readFileSync(ensureNodeScript));
       const activeBin = join(root, "active");
       writeFakeNode(activeBin, "20.20.0");
+      writeExecutable(activeBin, "curl", "exit 97");
       const toolcache = join(root, "toolcache");
       const requested = String(workflow.env.IOS_SCREENSHOT_NODE_VERSION);
       const cachedBin = join(toolcache, "node", requested, "x64", "bin");
@@ -360,6 +361,72 @@ describe("setup-pnpm-store-cache ensure-node", () => {
       expect(result.stdout).toContain("::error::Expected Node");
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "probes aliased toolcaches once before selecting a later compatible Node",
+    () => {
+      const root = temps.make("openclaw-ensure-node-");
+      const activeBin = join(root, "active");
+      writeFakeNode(activeBin, "20.20.0");
+      const toolcache = join(root, "toolcache");
+      const probeLog = join(root, "probes");
+      writeExecutable(
+        join(toolcache, "node", "24.13.0", "x64", "bin"),
+        "node",
+        `echo probe >> "${probeLog}"\necho 24.13.0`,
+      );
+      const alias = join(root, "toolcache-alias");
+      symlinkSync(toolcache, alias, "dir");
+      const container = join(root, "container");
+      const selectedBin = join(container, "node", "24.22.1", "x64", "bin");
+      const selectedNode = writeFakeNode(selectedBin, "24.22.1");
+
+      const result = runEnsureNode(root, "24.22.1", {
+        PATH: `${activeBin}:${process.env.PATH ?? ""}`,
+        RUNNER_TOOL_CACHE: toolcache,
+        AGENT_TOOLSDIRECTORY: alias,
+        ACTIONS_RUNNER_TOOL_CACHE: `${toolcache}/`,
+        OPENCLAW_NODE_TOOLCHAIN_ROOT: "",
+        OPENCLAW_CONTAINER_TOOL_CACHE: container,
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain(`${selectedNode}\n24.22.1`);
+      expect(readFileSync(join(root, "github-path"), "utf8").trim()).toBe(selectedBin);
+      expect(readFileSync(probeLog, "utf8").trim().split("\n")).toEqual(["probe"]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "still searches a real root after a direct node-directory symlink",
+    () => {
+      const root = temps.make("openclaw-ensure-node-");
+      const activeBin = join(root, "active");
+      writeFakeNode(activeBin, "20.20.0");
+      writeExecutable(activeBin, "curl", "exit 97");
+      const toolcache = join(root, "toolcache");
+      const selectedBin = join(toolcache, "node", "24.22.1", "x64", "bin");
+      const selectedNode = writeFakeNode(selectedBin, "24.22.1");
+      const cached = join(root, "cached");
+      mkdirSync(cached);
+      const alias = join(cached, "node");
+      symlinkSync(join(toolcache, "node"), alias, "dir");
+
+      const result = runEnsureNode(root, "24.22.1", {
+        PATH: `${activeBin}:${process.env.PATH ?? ""}`,
+        OPENCLAW_NODE_TOOLCHAIN_ROOT: alias,
+        RUNNER_TOOL_CACHE: toolcache,
+        AGENT_TOOLSDIRECTORY: "",
+        ACTIONS_RUNNER_TOOL_CACHE: "",
+        OPENCLAW_CONTAINER_TOOL_CACHE: join(root, "missing"),
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain(`${selectedNode}\n24.22.1`);
+      expect(result.stdout).not.toContain("Downloading Node");
+      expect(readFileSync(join(root, "github-path"), "utf8").trim()).toBe(selectedBin);
+    },
+  );
 
   it("handles missing toolcache roots under nounset", () => {
     const root = temps.make("openclaw-ensure-node-");

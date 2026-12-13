@@ -144,6 +144,7 @@ it("keeps MCP file and upload authority on the original actor when a same-ID act
   withoutHostSql(async () => {
     using connection = createSessionFileDownloadClient();
     const options = {
+      req: { type: "req", id: "actor-file-view", method: "mcp.app.launch" },
       client: {
         connId: "actor-file-view",
         connect: { role: "operator", scopes: ["operator.admin"] },

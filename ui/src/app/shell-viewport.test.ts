@@ -142,7 +142,6 @@ describe("shell visual viewport", () => {
     });
     disconnect = connectShellViewport();
     const input = editor();
-    // Without a keyboard there is no uncovered layout area to pan into.
     expect(drag(input, -40)).toBe(false);
     resize({ height: 480 });
 
@@ -153,7 +152,6 @@ describe("shell visual viewport", () => {
     thread.scrollTop = 0;
     expect(drag(message, 40)).toBe(true);
     expect(drag(input, -40, 500)).toBe(false);
-    // Safari panned the header away; dragging down must still bring it back.
     resize({ height: 440, offsetTop: 70 }, "scroll");
     expect(drag(input, 40)).toBe(false);
     expect(drag(input, -40)).toBe(true);
@@ -165,7 +163,6 @@ describe("shell visual viewport", () => {
   it("captures focus before a content-resizing keyboard and restores its inset", () => {
     disconnect = connectShellViewport();
     editor();
-    // The browser can resize both viewports before the first focus frame.
     vi.stubGlobal("innerHeight", 480);
     resize({ height: 480 });
     expect(height()).toBe("480px");

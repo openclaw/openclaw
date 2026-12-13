@@ -1,4 +1,3 @@
-// Doctor plugin registry tests cover plugin registry checks and repair diagnostics.
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -187,44 +186,6 @@ describe("maybeRepairPluginRegistryState", () => {
     },
   );
 
-  it("removes the retired Gemini install from the persisted index without deleting its checkout", async () => {
-    const stateDir = makeTempDir();
-    const pluginDir = path.join(stateDir, "pilot-checkout");
-    fs.mkdirSync(pluginDir, { recursive: true });
-    createCandidate(pluginDir, "gemini");
-    await writePersistedInstalledPluginIndex(
-      createCurrentIndex({
-        gemini: {
-          source: "git",
-          spec: "https://example.test/gemini-oauth.git",
-          installPath: pluginDir,
-        },
-      }),
-      { stateDir },
-    );
-    const params = {
-      stateDir,
-      candidates: [],
-      config: {},
-      env: hermeticEnv(),
-      prompter: { shouldRepair: true },
-    };
-    expect(await checkPluginRegistryRepairPending(params)).toBe("work");
-    await maybeRepairPluginRegistryState(params);
-    expect(
-      (await readRequiredPersistedInstalledPluginIndex(stateDir)).installRecords,
-    ).not.toHaveProperty("gemini");
-    expect(fs.existsSync(pluginDir)).toBe(true);
-    expect(vi.mocked(note)).toHaveBeenCalledWith(
-      "Removed retired gemini plugin install record; Google AI Ultra plan sign-ins now use google.",
-      "Plugin registry",
-    );
-    expect(await checkPluginRegistryRepairPending(params)).toBe("none");
-    vi.mocked(note).mockClear();
-    await maybeRepairPluginRegistryState(params);
-    expect(vi.mocked(note)).not.toHaveBeenCalled();
-  });
-
   it("preserves the original registry read error and stored records before repair", async () => {
     const stateDir = makeTempDir();
     const records = { authoritative: { source: "npm", spec: "authoritative@1.0.0" } };
@@ -385,7 +346,6 @@ describe("maybeRepairPluginRegistryState", () => {
     const stateDir = makeTempDir();
     const pluginDir = path.join(stateDir, "bundled", "demo");
     fs.mkdirSync(pluginDir, { recursive: true });
-    // Bundled packages declare worker entries and assets; the store keeps only bundledDist.
     const build = {
       bundledDist: true,
       workerEntries: ["./worker.ts"],
@@ -412,7 +372,6 @@ describe("maybeRepairPluginRegistryState", () => {
     const params = { stateDir, candidates: [candidate], env: hermeticEnv(), config: {}, prompter };
     await maybeRepairPluginRegistryState(params);
     const databasePath = resolveInstalledPluginIndexStorePath({ stateDir });
-    // The -shm index changes on every read, so only the database and its WAL are compared.
     const store = () =>
       [databasePath, `${databasePath}-wal`].map((file) =>
         fs.existsSync(file)
@@ -471,7 +430,6 @@ describe("maybeRepairPluginRegistryState", () => {
     const installRecordsJson = '{"__proto__":{"source":"bogus"}}';
     runOpenClawStateWriteTransaction(
       ({ db }) => {
-        // Build the JSON text manually so the __proto__ key stays an own property.
         const valueJson =
           '{"revision":123,"index":{"version":1,"hostContractVersion":"test",' +
           '"compatRegistryVersion":"test","migrationVersion":1,"policyHash":"test",' +

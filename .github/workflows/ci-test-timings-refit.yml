@@ -41,14 +41,38 @@ jobs:
           cache-mode: restore
           install-bun: "false"
 
-      - name: Refit measured test timings
-        id: refit
+      - name: Collect measured test timings
+        id: collect
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          pnpm --silent ci:timings:refit > "$RUNNER_TEMP/ci-test-timings-report.md"
+          pnpm --silent ci:timings:refit --capture "$RUNNER_TEMP/ci-test-timings-capture.jsonl" > "$RUNNER_TEMP/ci-test-timings-report.md"
+
+      # Collection dominates elapsed time. Replay and admit against fresh source;
+      # the publisher still rejects any relevant changes after this checkout.
+      - name: Checkout replay source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Setup replay Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-bun: "false"
+
+      - name: Refit measured test timings
+        id: refit
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --silent ci:timings:refit --replay "$RUNNER_TEMP/ci-test-timings-capture.jsonl" >> "$RUNNER_TEMP/ci-test-timings-report.md"
+          cp config/ci-test-timings.json "$RUNNER_TEMP/ci-test-timings.json"
           node --input-type=module <<'NODE'
           import { appendFileSync, readFileSync } from "node:fs";
           import path from "node:path";
@@ -68,8 +92,7 @@ jobs:
         if: steps.refit.outputs.changed == 'true'
         run: |
           set -euo pipefail
-          report="$(mktemp "$RUNNER_TEMP/ci-timing-admission.XXXXXX")"
-          trap 'rm -f "$report"' EXIT
+          report="$RUNNER_TEMP/ci-test-timings-admission.json"
           # Source CI owns the general regressions. Refit admission exercises
           # the generated weights through real full and selected planner inputs.
           selection='^(bounds hosted groups \((push|main|full)\)|plans measured and fallback command allocations on (blacksmith|hybrid|github)|retains canonical capacity and exact scope for a compact selection|keeps the hybrid hourly plan within the main-tier cap)$'
@@ -91,11 +114,14 @@ jobs:
 
       - name: Upload full timing refit report
         id: report
-        if: ${{ !cancelled() && steps.refit.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.collect.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-test-timings-report-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ci-test-timings-report.md
+          path: |
+            ${{ runner.temp }}/ci-test-timings-report.md
+            ${{ runner.temp }}/ci-test-timings.json
+            ${{ runner.temp }}/ci-test-timings-admission.json
           if-no-files-found: error
           retention-days: 30
 
@@ -174,7 +200,7 @@ jobs:
           pr-body: |
             ## What Problem This Solves
 
-            Refresh stale CI shard weights from successful jobs in completed scheduled main CI workflows, successful release-check runs, and exact compact selectors and tooling files from successful pull-request CI runs.
+            Refresh stale CI shard weights from successful jobs in completed scheduled main CI workflows, successful release-check runs, and exact compact selectors and tooling files from successful pull-request CI runs. Qualified tooling file measurements contribute from both main and PR compact jobs.
 
             ## Why This Change Was Made
 
@@ -188,4 +214,4 @@ jobs:
 
             Generated with `pnpm ci:timings:refit` from runs: ${{ steps.refit.outputs.run_ids }}.
 
-            [Download the complete timing report](${{ steps.report.outputs.artifact-url }}).
+            [Download the complete timing report and generated snapshot](${{ steps.report.outputs.artifact-url }}).

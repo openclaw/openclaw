@@ -24,7 +24,6 @@ function resolveMissingMetaError(sessionKey: string): AcpRuntimeError {
   );
 }
 
-/** Project the selected store result without reopening storage. */
 export function resolveStoredAcpSession(
   target: AcpSessionTarget,
   stored: AcpSessionStoreEntry | null,
@@ -59,7 +58,6 @@ export function requireReadySessionMeta(resolution: AcpSessionResolution): Sessi
   throw toErrorObject(resolveAcpSessionResolutionError(resolution), "Non-Error thrown");
 }
 
-/** Resolve ownership before main aliases can erase the encoded agent namespace. */
 export function resolveAcpSessionTarget(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -76,7 +74,6 @@ export function resolveAcpSessionTarget(params: {
   return { agentId, sessionKey };
 }
 
-/** Components normalize before encoding; base64url itself is case-sensitive. */
 export function acpSessionActorKey(target: AcpSessionTarget): string {
   return buildAcpDatabaseSessionKey(normalizeStoreSessionKey(target.sessionKey), target.agentId);
 }

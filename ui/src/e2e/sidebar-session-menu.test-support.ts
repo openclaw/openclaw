@@ -1,7 +1,6 @@
 import type { Locator, Page } from "playwright";
 import { controlUiBundledGatewayUrl } from "../test-helpers/control-ui-e2e.ts";
 
-/** Save an owner-filter choice before the app mounts, as a returning browser would. */
 export async function seedSidebarOwnerFilter(
   page: Page,
   baseUrl: string,
@@ -30,7 +29,6 @@ export async function openSidebarMenu(page: Page) {
   return menu;
 }
 
-/** Waits for the phone sheet and its choice pages to finish sliding in. */
 export async function settleSidebarMenuMotion(locator: Locator) {
   await locator.evaluate((element) =>
     Promise.all(

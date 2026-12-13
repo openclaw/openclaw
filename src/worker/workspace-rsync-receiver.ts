@@ -39,8 +39,6 @@ const receiverTarget =
           "next",
         )
       : workspace;
-// rsync implementations disagree on quote preservation in --rsync-path. This entry accepts only
-// safe words, then restores the attested destination before the shared locked receiver runs.
 process.argv = [
   process.argv[0]!,
   workspace,

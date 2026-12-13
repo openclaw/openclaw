@@ -56,66 +56,28 @@ struct NativeToolSettingsScreen: View {
     @Environment(NodeAppModel.self) private var appModel
     @State private var query: String
     @State private var inventory = NativeToolSettingsInventory()
+    @State private var artwork = NativeToolArtworkStore()
 
     private var connectionID: String {
         "\(self.appModel.operatorAuthorityGeneration)|\(self.agentID)"
     }
 
     var body: some View {
-        let visibleSkills = self.inventory.skills.filter { self.matchesQuery($0.name) }
-        let visiblePlugins = self.inventory.plugins.filter { self.matchesQuery($0.name) }
-        List {
-            Section {
-                if self.inventory.isLoading, !self.inventory.hasLoaded {
-                    ProgressView()
-                }
-                NativeToolSettingsFeedback(inventory: self.inventory)
-                if self.inventory.hasLoaded, visibleSkills.isEmpty, visiblePlugins.isEmpty {
-                    Text(self.emptyLabel)
-                        .font(SettingsType.label)
-                        .foregroundStyle(SettingsInk.secondary)
-                }
-                if self.kind == .skills {
-                    ForEach(visibleSkills) { skill in
-                        NavigationLink {
-                            self.detail(id: skill.id)
-                        } label: {
-                            self.inventoryRow(
-                                name: skill.name,
-                                status: Self.attentionStatus(skill))
-                        }
-                    }
-                } else {
-                    ForEach(visiblePlugins) { plugin in
-                        NavigationLink {
-                            self.detail(id: plugin.id)
-                        } label: {
-                            self.inventoryRow(
-                                name: plugin.name,
-                                status: plugin.attentionStatus)
-                        }
-                    }
-                }
-            } header: {
-                if let name = self.kind == .skills ? self.agentName.trimmedNonEmpty : self.gatewayName?
-                    .trimmedNonEmpty
-                {
-                    SettingsSectionTitle(verbatim: name)
-                }
-            } footer: {
-                if self.inventory.hasLoaded, !self.inventory.canEdit {
-                    SettingsFootnote("Read-only access")
-                }
+        Group {
+            if self.inventory.isOffline {
+                GatewayUnavailableView(
+                    systemImage: self.kind == .skills ? "book" : "shippingbox",
+                    reload: { Task { await self.load() } })
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // Keeps the Settings page background the list would draw.
+                    .background(Color(uiColor: .systemGroupedBackground))
+            } else {
+                self.inventoryList
             }
         }
-        .listStyle(.insetGrouped)
         .navigationTitle(self.kind.title)
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(
-            text: self.$query,
-            placement: .navigationBarDrawer(displayMode: .always),
-            prompt: Text(self.kind.searchPrompt))
-        .refreshable { await self.load() }
+        .modifier(NativeToolAgentSubtitle(name: self.kind == .skills ? self.agentName.trimmedNonEmpty : nil))
         .task(id: self.connectionID) {
             self.inventory.route = nil
             self.inventory.skills = []
@@ -123,27 +85,115 @@ struct NativeToolSettingsScreen: View {
             self.inventory.hasLoaded = false
             self.inventory.canEdit = false
             self.inventory.notice = nil
+            self.artwork.reset()
             await self.load()
         }
     }
 
-    private var emptyLabel: LocalizedStringKey {
-        if !self.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "No matches" }
+    private var inventoryList: some View {
+        let search = NativeToolSearch(query: self.query)
+        return List {
+            if (self.inventory.isLoading && !self.inventory.hasLoaded) || self.inventory.failure != nil
+                || self.inventory.notice != nil
+            {
+                Section {
+                    if self.inventory.isLoading, !self.inventory.hasLoaded {
+                        ProgressView().frame(maxWidth: .infinity)
+                    }
+                    NativeToolSettingsFeedback(inventory: self.inventory)
+                }
+            }
+            if self.kind == .skills {
+                self.sections(NativeToolSection<SkillStatus>.skills(
+                    search.filter(self.inventory.skills, name: \.name)), search: search)
+                { skill in
+                    self.row(
+                        artwork: .skill(emoji: skill.emoji),
+                        name: skill.name,
+                        detail: Self.unavailableReason(skill) ?? skill.description,
+                        status: nil)
+                }
+            } else {
+                self.sections(NativeToolSection<NativeInstalledPlugin>.plugins(
+                    search.filter(self.inventory.plugins, name: \.name)), search: search)
+                { plugin in
+                    let status = NativeToolStatus.plugin(plugin)
+                    self.row(
+                        artwork: .plugin(id: plugin.id, category: plugin.category),
+                        name: plugin.name,
+                        detail: plugin.description,
+                        status: status.needsAttention ? status : nil)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .searchable(
+            text: self.$query,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: Text(self.kind.searchPrompt))
+        .refreshable { await self.load() }
+    }
+
+    private func emptyLabel(for search: NativeToolSearch) -> LocalizedStringKey {
+        if !search.isEmpty { return "No matches" }
         return self.kind == .skills ? "No skills available" : "No plugins installed"
     }
 
-    private func matchesQuery(_ name: String) -> Bool {
-        let filter = self.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return filter.isEmpty || name.localizedStandardContains(filter)
+    @ViewBuilder
+    private func sections<Item: Identifiable>(
+        _ sections: [NativeToolSection<Item>],
+        search: NativeToolSearch,
+        @ViewBuilder row: @escaping (Item) -> some View) -> some View where Item.ID == String
+    {
+        ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+            Section {
+                ForEach(section.items) { item in
+                    NavigationLink {
+                        self.detail(id: item.id)
+                    } label: {
+                        row(item)
+                    }
+                }
+            } header: {
+                SettingsSectionTitle(verbatim: section.title)
+            } footer: {
+                if index == sections.count - 1, self.inventory.hasLoaded, !self.inventory.canEdit {
+                    SettingsFootnote("Read-only access")
+                }
+            }
+        }
+        if self.inventory.hasLoaded, sections.isEmpty {
+            Text(self.emptyLabel(for: search))
+                .font(SettingsType.label)
+                .foregroundStyle(SettingsInk.secondary)
+        }
     }
 
-    @ViewBuilder
-    private func inventoryRow(name: String, status: String?) -> some View {
-        if let status {
-            SettingsDetailRow(.verbatim(name), value: .verbatim(status))
-        } else {
-            Text(verbatim: name).font(SettingsType.label)
+    /// Icon, name and one line under it: the description, or the problem when there is one.
+    private func row(
+        artwork: NativeToolArtwork.Subject,
+        name: String,
+        detail: String?,
+        status: NativeToolStatus?) -> some View
+    {
+        HStack(spacing: 12) {
+            NativeToolArtwork(subject: artwork, size: 32, store: self.artwork)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: name)
+                    .font(SettingsType.label)
+                    .lineLimit(1)
+                if let status {
+                    NativeToolStatusLabel(status: status)
+                } else if let detail = detail?.trimmedNonEmpty {
+                    Text(verbatim: detail)
+                        .font(SettingsType.description)
+                        .foregroundStyle(SettingsInk.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         }
+        .padding(.vertical, 2)
     }
 
     private func detail(id: String) -> some View {
@@ -151,16 +201,12 @@ struct NativeToolSettingsScreen: View {
             kind: self.kind,
             id: id,
             inventory: self.inventory,
+            artwork: self.artwork,
             onTrySkill: self.onTrySkill,
             onSetEnabled: { enabled, id in await self.setEnabled(enabled, id: id) })
     }
 
-    fileprivate static func attentionStatus(_ skill: SkillStatus) -> String? {
-        if skill.disabled { return String(localized: "Disabled") }
-        return self.unavailableReason(skill) == nil ? nil : String(localized: "Unavailable")
-    }
-
-    fileprivate static func sourceLabel(_ source: String) -> String? {
+    static func sourceLabel(_ source: String) -> String? {
         switch source {
         case "openclaw-workspace", "workspace": String(localized: "Agent workspace")
         case "openclaw-bundled": String(localized: "Built-in")
@@ -176,6 +222,7 @@ struct NativeToolSettingsScreen: View {
         self.inventory.loadID = loadID
         self.inventory.isLoading = true
         self.inventory.failure = nil
+        self.inventory.isOffline = false
         defer {
             if self.inventory.loadID == loadID {
                 self.inventory.isLoading = false
@@ -185,7 +232,8 @@ struct NativeToolSettingsScreen: View {
         guard let currentRoute = await gateway.currentRoute() else {
             guard self.inventory.loadID == loadID, !Task.isCancelled else { return }
             self.inventory.canEdit = false
-            self.inventory.failure = String(localized: "Connect to OpenClaw to load these settings.")
+            // Not connected: the page shows the connection state instead of an empty list with an error.
+            self.inventory.isOffline = true
             return
         }
         do {
@@ -224,6 +272,13 @@ struct NativeToolSettingsScreen: View {
                 self.inventory.canEdit = scopes.contains("operator.admin") && supportsUpdate && report.mutationAllowed
             }
             self.inventory.route = currentRoute
+            if self.kind == .plugins {
+                self.artwork.connect(
+                    loader: IOSSourceResourceLoader(
+                        gateway: gateway,
+                        connectionProvider: self.appModel.chatMediaConnection),
+                    route: currentRoute)
+            }
             self.inventory.hasLoaded = true
         } catch {
             guard self.inventory.loadID == loadID, !Task.isCancelled else { return }
@@ -297,7 +352,7 @@ struct NativeToolSettingsScreen: View {
         }
     }
 
-    fileprivate static func unavailableReason(_ skill: SkillStatus) -> String? {
+    nonisolated static func unavailableReason(_ skill: SkillStatus) -> String? {
         if skill.blockedByAllowlist == true {
             return String(localized: "Blocked by the skill allowlist.")
         }
@@ -327,169 +382,16 @@ struct NativeToolSettingsScreen: View {
     }
 }
 
-@MainActor
-@Observable
-private final class NativeToolSettingsInventory {
-    var skills: [SkillStatus] = []
-    var plugins: [NativeInstalledPlugin] = []
-    var route: GatewayNodeSessionRoute?
-    var canEdit = false
-    var isLoading = false
-    var loadID = UUID()
-    var hasLoaded = false
-    var pendingID: String?
-    var failure: String?
-    var notice: String?
-}
+/// Skills belong to one agent, so its name sits under the title. Plugins belong to the whole
+/// Gateway and get no subtitle.
+private struct NativeToolAgentSubtitle: ViewModifier {
+    let name: String?
 
-private struct NativeToolSettingsFeedback: View {
-    let inventory: NativeToolSettingsInventory
-
-    var body: some View {
-        if let failure = self.inventory.failure {
-            Text(verbatim: failure).font(SettingsType.description).foregroundStyle(OpenClawBrand.danger)
-        }
-        if let notice = self.inventory.notice {
-            Text(verbatim: notice).font(SettingsType.description).foregroundStyle(SettingsInk.secondary)
-        }
-    }
-}
-
-private struct NativeToolSettingsDetail: View {
-    let kind: NativeToolSettingsScreen.Kind
-    let id: String
-    let inventory: NativeToolSettingsInventory
-    let onTrySkill: ((String) -> Void)?
-    let onSetEnabled: (Bool, String) async -> Void
-
-    var body: some View {
-        if self.kind == .skills {
-            self.skillDetail(id: self.id)
+    func body(content: Content) -> some View {
+        if let name {
+            content.navigationSubtitle(Text(verbatim: name))
         } else {
-            self.pluginDetail(id: self.id)
+            content
         }
-    }
-
-    /// The name is the page title; the description explains the rows above it, as a footer.
-    private func detailFooter(description: String?, problem: String?) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let description = description?.trimmedNonEmpty {
-                SettingsFootnote(verbatim: description)
-            }
-            if let problem = problem?.trimmedNonEmpty {
-                SettingsFootnote(verbatim: problem)
-            }
-        }
-    }
-
-    private func skillDetail(id: String) -> some View {
-        let skill = self.inventory.skills.first(where: { $0.id == id })
-        return List {
-            if let skill {
-                let unavailableReason = NativeToolSettingsScreen.unavailableReason(skill)
-                Section {
-                    let status = NativeToolSettingsScreen.attentionStatus(skill) ?? String(localized: "Available")
-                    SettingsDetailRow("Status", value: .verbatim(status))
-                    if let source = NativeToolSettingsScreen.sourceLabel(skill.source) {
-                        SettingsDetailRow("Source", value: .verbatim(source))
-                    }
-                    if let onTrySkill, skill.eligible, !skill.disabled {
-                        Button {
-                            onTrySkill(String.localizedStringWithFormat(
-                                String(localized: "Use the %@ skill."),
-                                skill.name))
-                        } label: {
-                            Text("Try in chat").font(SettingsType.label)
-                        }
-                        .disabled(self.inventory.pendingID != nil || self.inventory.isLoading)
-                    }
-                    if self.inventory.canEdit, unavailableReason == nil {
-                        self.enableButton(id: id, enabled: !skill.disabled)
-                    }
-                } footer: {
-                    self.detailFooter(description: skill.description, problem: unavailableReason)
-                }
-            }
-            NativeToolSettingsFeedback(inventory: self.inventory)
-        }
-        .listStyle(.insetGrouped)
-        .navigationTitle(skill?.name ?? self.kind.detailTitle)
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func pluginDetail(id: String) -> some View {
-        let plugin = self.inventory.plugins.first(where: { $0.id == id })
-        return List {
-            if let plugin {
-                Section {
-                    SettingsDetailRow("Status", value: .verbatim(plugin.status))
-                    if self.inventory.canEdit {
-                        self.enableButton(id: id, enabled: plugin.enabled)
-                    }
-                } footer: {
-                    self.detailFooter(description: plugin.description, problem: plugin.runtime?.error ?? plugin.error)
-                }
-            }
-            NativeToolSettingsFeedback(inventory: self.inventory)
-        }
-        .listStyle(.insetGrouped)
-        .navigationTitle(plugin?.name ?? self.kind.detailTitle)
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func enableButton(id: String, enabled: Bool) -> some View {
-        Button {
-            Task { await self.onSetEnabled(!enabled, id) }
-        } label: {
-            HStack {
-                Text(enabled ? String(localized: "Disable") : String(localized: "Enable"))
-                    .font(SettingsType.label)
-                Spacer()
-                if self.inventory.pendingID == id {
-                    ProgressView()
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .disabled(!self.inventory.canEdit || self.inventory.pendingID != nil || self.inventory.isLoading)
-    }
-}
-
-private struct NativeInstalledPluginsReport: Decodable {
-    let plugins: [NativeInstalledPlugin]
-    let mutationAllowed: Bool
-}
-
-private struct NativePluginUpdateResult: Decodable {
-    let restartRequired: Bool
-    let warnings: [String]?
-}
-
-private struct NativeInstalledPlugin: Decodable, Identifiable {
-    struct Runtime: Decodable {
-        let state: String
-        let error: String?
-    }
-
-    let id: String
-    let name: String
-    let description: String?
-    let installed: Bool
-    let enabled: Bool
-    let state: String
-    let error: String?
-    let runtime: Runtime?
-
-    var status: String {
-        self.attentionStatus ?? String(localized: "Enabled")
-    }
-
-    var attentionStatus: String? {
-        if !self.enabled { return String(localized: "Disabled") }
-        if self.state == "needs-setup" { return String(localized: "Setup required") }
-        if self.state == "error" || self.runtime?.error != nil || self.error != nil {
-            return String(localized: "Couldn’t load")
-        }
-        return self.runtime?.state == "active" ? nil : String(localized: "Enabled, not active")
     }
 }

@@ -108,7 +108,6 @@ describe("tencent provider plugin", () => {
         });
       expect((await apply({}))?.models?.providers?.[providerId]?.models).toEqual([]);
       const provider = build();
-      // Authored config rows cannot carry the catalog-only family.
       const { family: _family, ...model } = provider.models[0]!;
       const authored = [{ ...model, id: "operator-model" }];
       const result = await apply({
@@ -162,7 +161,6 @@ describe("tencent provider plugin", () => {
 
   it("keeps listed ids the catalog does not describe out of default pickers", async () => {
     const provider = await getProvider();
-    // Shape of the incident listing (#198288): ids only, a speech model among chat models.
     const rows = ["hy3", "VendorSpeech-2", "hy-next"].map((id) => ({ id, object: "model" }));
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ data: rows }));
     try {
@@ -196,7 +194,6 @@ describe("tencent provider plugin", () => {
         ["hy4-preview", "medium", "high"],
         ["hy4-preview", "high", "high"],
         ["hy4-preview", "xhigh", "high"],
-        // hy4-flash ships the same none/high ladder, so it collapses identically.
         ["hy4-flash", "off", "none"],
         ["hy4-flash", "none", "none"],
         ["hy4-flash", "minimal", "high"],

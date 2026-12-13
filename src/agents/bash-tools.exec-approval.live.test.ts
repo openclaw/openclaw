@@ -30,7 +30,6 @@ describe.skipIf(!live || process.platform === "win32")("exec approval with a liv
             baseUrl: "https://api.anthropic.com",
             api: "anthropic-messages",
             apiKey,
-            // This lane owns approval behavior, independently of refreshable catalog state.
             models: [
               {
                 id: "claude-sonnet-4-6",
@@ -46,7 +45,6 @@ describe.skipIf(!live || process.platform === "win32")("exec approval with a liv
         },
       },
     };
-    // Keep the credential in the provider configuration, out of the exec environment.
     await withEnvAsync(
       {
         HOME: root,

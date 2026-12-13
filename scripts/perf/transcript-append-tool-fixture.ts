@@ -9,7 +9,6 @@ import { snapshotToolSearchTargetTranscriptResult } from "../../src/agents/tool-
 import { failText, jsonResult } from "../../src/agents/tools/tool-results.js";
 import type { Message } from "../../src/llm/types.js";
 
-/** Synthetic control results and their raw/direct siblings, through real producers. */
 export function toolAppendFixture(index: number, payloadBytes: number): Message {
   const text = `Synthetic output ${index}: `.padEnd(payloadBytes, "x");
   const records = Array.from({ length: 16 }, (_, row) => ({
@@ -71,7 +70,6 @@ export function toolAppendFixture(index: number, payloadBytes: number): Message 
         name: "target",
         source: kind === 3 ? "plugin" : "mcp",
       };
-      // dispatch_action renders target content and retains the complete snapshot in details.
       result = {
         ...formatToolSearchControlResult({ tool, result: { content: target.content } }, undefined),
         details: { tool, result: target },

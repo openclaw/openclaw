@@ -33,10 +33,12 @@ import {
   loadSessionEntry,
   loadTranscriptEvents,
   patchSessionEntryCore,
+  readActiveTranscriptEntryAnchor,
   resolveSessionTranscriptRuntimeTarget,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { amendSessionFailureNotice } from "../config/sessions/session-run-failure-notice.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import {
   SessionTranscriptWriterClaimReboundError,
@@ -137,6 +139,42 @@ function terminalHarness(id: string) {
 }
 
 describe("durable pre-reply run failure", () => {
+  it("keeps the original failure before delivery and amends the same receipt after a rewrite", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      await seed();
+      const original = "Choose another model.";
+      await persistGatewaySessionLifecycleEvent({
+        ...target,
+        event: {
+          ...event,
+          data: { ...event.data, errorNotice: original, desktopErrorNotice: original },
+        },
+      });
+      const [before] = await reports();
+      assert(isRecord(before));
+      expect(before).toMatchObject({ content: original, details: { runId, error } });
+      const notice = "Please try this request again later.";
+      const input = readActiveTranscriptEntryAnchor({ ...target, entryId: "user-turn" });
+      assert(input);
+      await amendSessionFailureNotice(input, event, { runId, notice }, () => {});
+      expect(await reports()).toEqual([
+        expect.objectContaining({
+          id: before.id,
+          content: notice,
+          details: { runId, error, summaryAsTitle: true },
+        }),
+      ]);
+      expect(loadSessionEntry(target)).toMatchObject({
+        lastRunId: runId,
+        lastRunError: notice,
+        status: "failed",
+        endedAt: event.ts,
+        goal: { status: "active" },
+      });
+    });
+  });
+
   it.each(["embedded", "command-rpc"] as const)(
     "keeps an internal missing result failed without blaming the prior successful user request through %s",
     async (route) => {
@@ -161,7 +199,6 @@ describe("durable pre-reply run failure", () => {
               ...target,
               runId: attemptRunId,
               messageChannel: "internal",
-              // Parent completion inputs are optional unless this turn owes a result.
               terminalReplyExpectation: "result-required",
               inputProvenance: {
                 kind: "inter_session",
@@ -364,8 +401,9 @@ describe("durable pre-reply run failure", () => {
         try {
           expect(
             abortChatRunById(ops, {
+              diagnosticReason:
+                stopReason === "timeout" ? "timeout" : stopReason === "restart" ? "restart" : "rpc",
               runId: queuedRunId,
-              sessionKey: target.sessionKey,
               stopReason,
             }),
           ).toEqual({ aborted: true });
@@ -448,13 +486,9 @@ describe("durable pre-reply run failure", () => {
         },
         () => persistGatewaySessionLifecycleEvent({ ...target, event }),
       );
-      const pausedGoal = loadSessionEntry(target)?.goal;
-      expect(pausedGoal).toMatchObject({
-        id: "failure-goal",
-        status: "paused",
-        pausedAt: 2_000,
-        lastStatusNote: `Paused after an error. ${error}`,
-      });
+      const goal = loadSessionEntry(target)?.goal;
+      expect(goal).toMatchObject({ id: "failure-goal", status: "active" });
+      expect(goal?.lastStatusNote).toBeUndefined();
       expect(await reports()).toMatchObject([
         {
           type: "custom_message",
@@ -475,7 +509,7 @@ describe("durable pre-reply run failure", () => {
         },
       });
       expect(await reports()).toHaveLength(1);
-      expect(loadSessionEntry(target)?.goal).toEqual(pausedGoal);
+      expect(loadSessionEntry(target)?.goal).toEqual(goal);
     });
   });
 
@@ -571,7 +605,7 @@ describe("durable pre-reply run failure", () => {
         expect(loadSessionEntry(target)).toMatchObject({
           status: "failed",
           lastRunError: expected,
-          goal: { status: "paused", lastStatusNote: `Paused after an error. ${expected}` },
+          goal: { status: "active" },
         });
         expect(await reports()).toMatchObject([
           { content: full ? guidance : expect.not.stringContaining(guidance) },
@@ -717,9 +751,8 @@ describe("durable pre-reply run failure", () => {
       expect(lastRunError).toMatch(/upload failed$/);
       expect(lastRunError?.length).toBeLessThanOrEqual(160);
       const goal = loadSessionEntry(target)?.goal;
-      expect(goal?.status).toBe("paused");
-      expect(goal?.lastStatusNote).toContain(lastRunError);
-      expect(goal?.lastStatusNote).not.toContain(secret);
+      expect(goal?.status).toBe("active");
+      expect(goal?.lastStatusNote).toBeUndefined();
     });
   });
 

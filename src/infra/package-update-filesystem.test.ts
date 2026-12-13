@@ -631,7 +631,6 @@ it.each([
   ).rejects.toThrow(refusal);
 
   expect(attempts).toBe(1);
-  // Nothing moves after the refusal; a changed backup still gets its candidate back.
   const retained = change === "retained backup" ? `${backupRoot}.retained` : denied;
   await expectFile(path.join(retained, "marker.txt"), activation ? "staged" : "original");
   if (activation) {

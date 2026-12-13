@@ -90,12 +90,10 @@ describe("ingestMemoryWikiSource", () => {
     let ingest: ReturnType<typeof ingestMemoryWikiSource> | undefined;
     try {
       ingest = startIngest();
-      // Pre-fix, only nested compile queued, after the source page was already written.
       await ingestQueued.promise;
       await expect(fs.access(pagePath)).rejects.toThrow();
 
       releaseLock.resolve();
-      // Completion proves nested compile re-enters instead of deadlocking.
       const result = await ingest;
       await holder;
       expect(result.created).toBe(true);

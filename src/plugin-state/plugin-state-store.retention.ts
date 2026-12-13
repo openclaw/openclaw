@@ -57,7 +57,6 @@ type PluginStateRetentionRow = {
 };
 
 function selectPluginStateRetention(db: EngineConnection, now: Expression<number>) {
-  // Expired rows trigger cleanup; only a live deadline invalidates the retained count.
   return getPluginStateKysely(db)
     .selectFrom("plugin_state_entries")
     .select((eb) => [
@@ -104,7 +103,6 @@ type PluginStateRetentionBatchParams = {
   namespaces: readonly string[];
   now: number;
 };
-// Separate indexed aggregates keep undeclared namespaces out of the query plan.
 const pluginStateRetentionBatchQueries = Array.from({ length: 4 }, (_, lastIndex) =>
   createSqliteQueryCache((db: EngineConnection) =>
     prepareSqliteQuerySync<
@@ -275,12 +273,16 @@ export type PluginStateRegisterEntryParams = {
   maxEntries: number | undefined;
   overflowPolicy: PluginStateOverflowPolicy;
   ttlMs?: number;
-  // Migration-only override: eviction orders rows by created_at, so imported
-  // legacy rows must keep their original age instead of the import time.
   createdAtMs?: number;
 };
 
-/** The caller owns the write transaction, including expiry cleanup and quota eviction. */
+export type PluginStateNamespaceReplacement = Omit<
+  PluginStateRegisterEntryParams,
+  "createdAtMs" | "key" | "valueJson" | "ttlMs"
+> & {
+  entries: readonly Pick<PluginStateRegisterEntryParams, "key" | "valueJson" | "ttlMs">[];
+};
+
 export function registerPluginStateEntry(
   store: PluginStateDatabase,
   params: PluginStateRegisterEntryParams,
@@ -296,8 +298,6 @@ export function registerPluginStateEntry(
     operation: "register",
     path: store.path,
   });
-  // Counts belong to this transaction. Namespace expiry or a backward clock
-  // invalidates them; ordinary writes update them incrementally.
   if (retention && (now < retention.now || now >= retention.nextExpiry)) {
     Object.assign(retention, readPluginStateRetention(store.db, { ...params, now }));
   }
@@ -312,7 +312,6 @@ export function registerPluginStateEntry(
       retention.sweepPending = deleted === PLUGIN_STATE_EXPIRY_BATCH_ROWS ? "unknown" : false;
     }
   }
-  // Quotas and batch counts need existence, never the previous JSON payload.
   const existing =
     existingEntry ??
     (retention || params.overflowPolicy === "reject-new"

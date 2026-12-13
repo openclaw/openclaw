@@ -230,7 +230,7 @@ describe("source update build output transaction", () => {
         runUpdateGatewayBuild("stop-selected", "restart-selected", shimDir, target),
       ).rejects.toThrow(
         reachedPublication
-          ? "another managed Gateway"
+          ? 'Gateway "sibling"'
           : failure === "migration refusal"
             ? "Conflicting automation scratch"
             : "Candidate admission unavailable (exit-2)",

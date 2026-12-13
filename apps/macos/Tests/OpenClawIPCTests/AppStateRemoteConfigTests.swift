@@ -1509,7 +1509,7 @@ extension AppStateRemoteConfigTests {
         }
     }
 
-    /// "Set up later" is kept in the app's defaults (#187841): the file's `gateway.mode` belongs to
+    /// "Set up later" is kept in the app's defaults: the file's `gateway.mode` belongs to
     /// whichever Gateway runs from it, so the selection must not write, and the re-read after the
     /// sync must not snap the app back to the file's mode.
     @Test(arguments: ["local", "remote"])

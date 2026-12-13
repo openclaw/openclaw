@@ -93,13 +93,10 @@ export function ensureRelayVoiceSession(session: RelaySession): Promise<boolean>
           errors.push(error);
           if (writer && !hasSqliteWorkerOutcomeUnknown(error)) {
             try {
-              // Admission may have created the file before the voice write was refused.
               const admitted = writer.source;
               admitted.assertCurrent();
               session.voiceSessionSource = admitted;
-            } catch {
-              // Keep the original descriptor fenced when its creator cannot certify the file.
-            }
+            } catch {}
           }
           throw error;
         } finally {
@@ -225,7 +222,6 @@ export function closeRelayVoiceSession(
         if (disposition === "detach") {
           for (const append of session.unspokenAnswers?.values() ?? []) {
             try {
-              // The stable-key transcript turn reconciles any earlier commit before inserting.
               await withRelayTranscriptRetries(() => append(writer), true);
             } catch (error) {
               errors.push(error);

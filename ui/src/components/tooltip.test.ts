@@ -9,6 +9,7 @@ import { createPortaledHovercard, createPortaledHovercardOwner } from "./portale
 import { Kbd } from "./solid/kbd.tsx";
 import { installTitleTooltips } from "./tooltip-title.ts";
 import {
+  element,
   createTooltip,
   createRichTooltip,
   createProvider,
@@ -23,13 +24,12 @@ import {
 } from "./tooltip.test-support.ts";
 import { focusWithoutTooltip } from "./tooltip.ts";
 
-// Keep renderer-specific readiness and content lookup at the fixture boundary.
-function commitTooltip(tooltip: TooltipElement) {
-  return tooltip.updateComplete;
+function previewProvider() {
+  return installTestLinkReader(document.createElement("openclaw-link-reader-hovercard-provider"));
 }
 
-function commitTooltipSurface(tooltip: TooltipElement) {
-  return settleTooltip(tooltip);
+function commitTooltip(tooltip: TooltipElement) {
+  return tooltip.updateComplete;
 }
 
 function tooltipIsOpen(tooltip: TooltipElement) {
@@ -54,7 +54,6 @@ function interactiveTooltipContent(tooltip: TooltipElement) {
   return tooltip.shadowRoot?.querySelector(".tooltip-rich-content");
 }
 
-// Fake timers cannot advance CSS animations; motion contracts live in tooltip.browser.test.ts.
 beforeEach(() => {
   document.documentElement.style.setProperty("--openclaw-tooltip-popup-show-duration", "0ms");
   document.documentElement.style.setProperty("--openclaw-tooltip-popup-hide-duration", "0ms");
@@ -302,12 +301,12 @@ describe("openclaw-tooltip", () => {
     await expectOpenCount(0);
 
     reveal.trigger.click();
-    await commitTooltipSurface(reveal.tooltip);
+    await settleTooltip(reveal.tooltip);
     const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     document.dispatchEvent(escape);
     await expectOpenCount(0);
     expect(escape.defaultPrevented).toBe(true);
-    await commitTooltipSurface(reveal.tooltip);
+    await settleTooltip(reveal.tooltip);
 
     reveal.trigger.click();
     dispatchMousePointer(outside, "pointerdown");
@@ -397,7 +396,6 @@ describe("openclaw-tooltip", () => {
     vi.advanceTimersByTime(1);
     await expectOpenCount(1);
 
-    // The card's padding keeps it open, not only its slotted content.
     const surface = currentTooltipSurface(tooltip)!;
     dispatchMousePointer(trigger, "pointerleave");
     dispatchMousePointer(surface, "pointerenter");
@@ -435,44 +433,35 @@ describe("openclaw-tooltip", () => {
     tooltip.remove();
     document.body.append(tooltip);
     await commitTooltip(tooltip);
-    // Retiring a sibling must not discard queued content records when shared observation rebuilds.
     sibling.tooltip.remove();
     detail.textContent = "Updated detail";
     await Promise.resolve();
     expect(document.getElementById(descriptionId)?.textContent).toBe("Updated detail");
   });
 
-  it.each([true])(
-    "returns Escape focus from rich content to its trigger (wrapped=%s)",
-    async (wrapped) => {
-      const { tooltip, trigger: directTrigger, card } = createRichTooltip("Focusable card");
-      const trigger = wrapped ? document.createElement("button") : directTrigger;
-      if (wrapped) {
-        const wrapper = document.createElement("span");
-        trigger.textContent = directTrigger.textContent;
-        wrapper.append(trigger);
-        directTrigger.replaceWith(wrapper);
-      }
-      tooltip.descriptionTarget = () => trigger;
-      const action = document.createElement("button");
-      action.textContent = "Card action";
-      card.append(action);
-      document.body.append(tooltip);
-      await settleTooltip(tooltip);
-      trigger.focus();
-      expect(document.activeElement).toBe(trigger);
-      await expectOpenCount(1);
-      action.focus();
-      await expectOpenCount(1);
-      action.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
-      );
-      expect(document.activeElement).toBe(trigger);
-      await expectOpenCount(0);
-      vi.advanceTimersByTime(500);
-      await expectOpenCount(0);
-    },
-  );
+  it("returns Escape focus from rich content to its wrapped trigger", async () => {
+    const { tooltip, trigger: directTrigger, card } = createRichTooltip("Focusable card");
+    const trigger = element("button", { textContent: directTrigger.textContent });
+    directTrigger.replaceWith(element("span", {}, trigger));
+    tooltip.descriptionTarget = () => trigger;
+    const action = document.createElement("button");
+    action.textContent = "Card action";
+    card.append(action);
+    document.body.append(tooltip);
+    await settleTooltip(tooltip);
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+    await expectOpenCount(1);
+    action.focus();
+    await expectOpenCount(1);
+    action.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    expect(document.activeElement).toBe(trigger);
+    await expectOpenCount(0);
+    vi.advanceTimersByTime(500);
+    await expectOpenCount(0);
+  });
 
   it("stays open when a focused trigger is swept through and out of rich content", async () => {
     const { tooltip, trigger } = createRichTooltip("Scrollable card");
@@ -564,22 +553,10 @@ describe("title tooltips", () => {
     expect(trigger.title).toBe("GPT-5.6 Sol");
   });
 
-  it.each([
-    {
-      name: "hidden-only label",
-      title: "Open settings",
-      text: "Open settings",
-      prepare: (trigger: HTMLElement) => {
-        trigger.firstElementChild?.setAttribute("hidden", "");
-      },
-    },
-  ])("routes $name titles through the shared tooltip", async ({ title, text, prepare }) => {
-    const trigger = document.createElement("button");
-    trigger.title = title;
-    const label = document.createElement("span");
-    label.textContent = text;
-    trigger.append(label);
-    prepare(trigger);
+  it("routes hidden-only label titles through the shared tooltip", async () => {
+    const title = "Open settings";
+    const label = element("span", { textContent: title, hidden: true });
+    const trigger = element("button", { title }, label);
     document.body.append(trigger);
 
     label.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
@@ -666,55 +643,46 @@ describe("title tooltips", () => {
     await expectOpenCount(1);
   });
 
-  it.each(["link"])(
-    "claims preview ownership when an active %s moves into a provider",
-    async (moved) => {
-      const provider = installTestLinkReader(
-        document.createElement("openclaw-link-reader-hovercard-provider"),
-      );
-      const wrapper = document.createElement("div");
-      const link = document.createElement("a");
-      link.href = "https://github.com/openclaw/openclaw/pull/99816";
-      link.title = "Pull request details";
-      link.textContent = "#99816";
-      wrapper.append(link);
-      document.body.append(provider, wrapper);
-      dispatchMousePointer(link, "pointerover");
-      // previewForAnchor arms its hover timer after the tooltip's first commit.
-      const tooltip = document.querySelector<TooltipElement>("openclaw-tooltip")!;
-      await commitTooltip(tooltip);
-      await vi.advanceTimersByTimeAsync(200);
-      await expectOpenCount(1);
-      provider.append(moved === "link" ? link : wrapper);
-      await vi.advanceTimersByTimeAsync(0);
-      await settleTooltip(tooltip);
-      expect(tooltip.hasAttribute("open")).toBe(false);
-      expect(tooltip.content).toBe("");
-      // Accepted closure precedes the native top layer's finite exit work.
-      finishElementAnimations(currentTooltipSurface(tooltip)!);
-      vi.advanceTimersToNextFrame();
-      await expectOpenCount(0);
-      expect(link.title).toBe("");
-      expect(link.hasAttribute("aria-expanded")).toBe(false);
-      document.body.append(moved === "link" ? link : wrapper);
-      await vi.advanceTimersByTimeAsync(200);
-      await expectOpenCount(0);
-      dispatchMousePointer(link, "pointerleave");
-      expect(link.title).toBe("Pull request details");
-      dispatchMousePointer(link, "pointerover");
-      await commitTooltip(document.querySelector<TooltipElement>("openclaw-tooltip")!);
-      await vi.advanceTimersByTimeAsync(200);
-      await expectOpenCount(1);
-      expect(link.href).toBe("https://github.com/openclaw/openclaw/pull/99816");
-    },
-  );
+  it("claims preview ownership when an active link moves into a provider", async () => {
+    const provider = previewProvider();
+    const wrapper = document.createElement("div");
+    const link = document.createElement("a");
+    link.href = "https://github.com/openclaw/openclaw/pull/99816";
+    link.title = "Pull request details";
+    link.textContent = "#99816";
+    wrapper.append(link);
+    document.body.append(provider, wrapper);
+    dispatchMousePointer(link, "pointerover");
+    const tooltip = document.querySelector<TooltipElement>("openclaw-tooltip")!;
+    await commitTooltip(tooltip);
+    await vi.advanceTimersByTimeAsync(200);
+    await expectOpenCount(1);
+    provider.append(link);
+    await vi.advanceTimersByTimeAsync(0);
+    await settleTooltip(tooltip);
+    expect(tooltip.hasAttribute("open")).toBe(false);
+    expect(tooltip.content).toBe("");
+    finishElementAnimations(currentTooltipSurface(tooltip)!);
+    vi.advanceTimersToNextFrame();
+    await expectOpenCount(0);
+    expect(link.title).toBe("");
+    expect(link.hasAttribute("aria-expanded")).toBe(false);
+    document.body.append(link);
+    await vi.advanceTimersByTimeAsync(200);
+    await expectOpenCount(0);
+    dispatchMousePointer(link, "pointerleave");
+    expect(link.title).toBe("Pull request details");
+    dispatchMousePointer(link, "pointerover");
+    await commitTooltip(document.querySelector<TooltipElement>("openclaw-tooltip")!);
+    await vi.advanceTimersByTimeAsync(200);
+    await expectOpenCount(1);
+    expect(link.href).toBe("https://github.com/openclaw/openclaw/pull/99816");
+  });
 
   it("keeps inherited titles scoped when moving between a GitHub link and an ordinary control", async () => {
     const parent = document.createElement("div");
     parent.title = "Shared context hint";
-    const provider = installTestLinkReader(
-      document.createElement("openclaw-link-reader-hovercard-provider"),
-    );
+    const provider = previewProvider();
     const link = document.createElement("a");
     link.href = "https://github.com/openclaw/openclaw/pull/99816";
     link.textContent = "#99816";
@@ -744,9 +712,7 @@ describe("title tooltips", () => {
   });
 
   it("yields a nested title when its link becomes preview eligible and restores ordinary hints on reentry", async () => {
-    const provider = installTestLinkReader(
-      document.createElement("openclaw-link-reader-hovercard-provider"),
-    );
+    const provider = previewProvider();
     const link = document.createElement("a");
     link.href = "https://example.com/item";
     const label = document.createElement("span");
@@ -932,7 +898,7 @@ describe("title tooltips", () => {
     const tooltip = document.querySelector<TooltipElement>("openclaw-tooltip")!;
     expect(tooltip).not.toBeNull();
     await commitTooltip(tooltip);
-    await commitTooltipSurface(tooltip);
+    await settleTooltip(tooltip);
     vi.advanceTimersByTime(150);
     await settleTooltip(tooltip);
     expect(tooltipIsOpen(tooltip)).toBe(true);

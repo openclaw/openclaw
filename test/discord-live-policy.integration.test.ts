@@ -144,6 +144,7 @@ describe("Discord admission through Gateway policy publication", () => {
       client,
       cfg,
       discordConfig: cfg.channels?.discord,
+      buildContext: api.runtime.channel.inbound.buildContext,
       accountId: "default",
       token: "synthetic-token",
       runtime: {

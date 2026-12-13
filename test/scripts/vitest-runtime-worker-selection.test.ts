@@ -26,6 +26,15 @@ const gatewayMethods = "test/vitest/vitest.gateway-methods.config.ts";
 const gatewayAggregate = "test/vitest/vitest.gateway.config.ts";
 const githubReadTarget = "src/gateway/server-methods/sessions-github-read.target.test.ts";
 const streamApproval = "src/gateway/server-methods/cron-stream-approval.integration.test.ts";
+const recapFreshness = "src/gateway/session-activity-summaries.freshness.test.ts";
+const statusText = "src/status/status-text.test.ts";
+const updateFailure = "src/update/prepare-failure.test.ts";
+const pluginUpdate = "src/plugins/update.test.ts";
+const agentCommand = "src/commands/agent.test.ts";
+const pluginVersionDrift =
+  "src/commands/doctor/shared/missing-configured-plugin-install.version-drift.test.ts";
+const unitSrc = "test/vitest/vitest.unit-src.config.ts";
+const configPatch = "src/gateway/server.config-patch.test.ts";
 const cronCompletion = "src/gateway/server-cron-completion.test.ts";
 const cronService = "src/gateway/server-cron.test.ts";
 const cronCohort = [
@@ -69,8 +78,31 @@ const ciVolumeTargets = [
   "test/scripts/ci-node-test-volume.test.ts",
   "test/scripts/type-suppression-inventory.test.ts",
 ];
+const ciFailedTests = "test/scripts/ci-failed-tests.test.ts";
+const prProvision = "test/scripts/pr-worktree-provision.test.ts";
+const changedLanes = "test/scripts/changed-lanes.test.ts";
+const googleMeetStartup = "extensions/google-meet/src/transports/chrome-startup.test.ts";
+const extensions = "test/vitest/vitest.extensions.config.ts";
+const lifecycleCheck = "test/scripts/check-runtime-process-lifecycle.test.ts";
+const ciGitChecks = ["test/scripts/ci-git-owner.test.ts", "test/scripts/ci-linux-git.test.ts"];
+const toolingDiscovery = [
+  "test/scripts/test-projects-routing.test.ts",
+  "test/scripts/native-glob-coordinates.test.ts",
+];
+const manifestFixtures = [
+  "test/scripts/ci-workflow-complete.test.ts",
+  "test/scripts/ci-test-runtime-trial.test.ts",
+];
 
 it.each([
+  { name: "Google Meet startup", config: extensions, files: [googleMeetStartup], runtime: true },
+  { name: "broad extensions", config: extensions, files: [], runtime: false },
+  {
+    name: "mixed Google Meet startup",
+    config: extensions,
+    files: [googleMeetStartup, "extensions/google-meet/src/unknown.test.ts"],
+    runtime: false,
+  },
   {
     name: "GitHub publication target reads",
     config: gatewayMethods,
@@ -85,6 +117,39 @@ it.each([
   },
   { name: "broad Gateway aggregate", config: gatewayAggregate, files: [], runtime: false },
   { name: "stream approval", config: gatewayMethods, files: [streamApproval], runtime: true },
+  { name: "recap freshness", config: gatewayDatabase, files: [recapFreshness], runtime: true },
+  {
+    name: "status text",
+    config: "test/vitest/vitest.unit.config.ts",
+    files: [statusText],
+    runtime: true,
+  },
+  { name: "CI status text", config: unitSrc, files: [statusText], runtime: true },
+  { name: "broad CI source unit", config: unitSrc, files: [], runtime: false },
+  {
+    name: "mixed CI status text",
+    config: unitSrc,
+    files: [statusText, "src/status/unknown.test.ts"],
+    runtime: false,
+  },
+  {
+    name: "mixed status text",
+    config: "test/vitest/vitest.unit.config.ts",
+    files: [statusText, "src/status/unknown.test.ts"],
+    runtime: false,
+  },
+  {
+    name: "aggregate recap freshness",
+    config: gatewayAggregate,
+    files: [recapFreshness],
+    runtime: true,
+  },
+  {
+    name: "mixed recap freshness",
+    config: gatewayDatabase,
+    files: [recapFreshness, "src/gateway/unknown.test.ts"],
+    runtime: false,
+  },
   {
     name: "mixed stream approval",
     config: gatewayMethods,
@@ -104,6 +169,7 @@ it.each([
     runtime: false,
   },
   { name: "Gateway lifecycle", config: gatewayServer, files: gatewayLifecycle, runtime: true },
+  { name: "config RPC", files: [configPatch], config: gatewayServer, runtime: true },
   { name: "cron completion", config: gatewayServer, files: [cronCompletion], runtime: true },
   { name: "cron service", config: gatewayServer, files: [cronService], runtime: true },
   { name: "complete cron cohort", config: gatewayServer, files: cronCohort, runtime: true },
@@ -137,7 +203,21 @@ it.each([
     files: [...gatewayLifecycle, "src/gateway/unknown.test.ts"],
     runtime: false,
   },
+  { name: "agent command", config: commands, files: [agentCommand], runtime: true },
+  {
+    name: "mixed agent commands",
+    config: commands,
+    files: [agentCommand, "src/commands/unknown.test.ts"],
+    runtime: false,
+  },
   { name: "Doctor commands", config: commands, files: doctorCommandFiles, runtime: true },
+  {
+    name: "plugin update",
+    config: "test/vitest/vitest.infra.config.ts",
+    files: [pluginUpdate],
+    runtime: true,
+  },
+  { name: "plugin version drift", config: commands, files: [pluginVersionDrift], runtime: true },
   {
     name: "Doctor infra",
     config: "test/vitest/vitest.infra.config.ts",
@@ -310,18 +390,70 @@ it.each([
 });
 
 it.each([
+  { name: "Google Meet startup", targets: [googleMeetStartup], config: extensions },
+  {
+    name: "changed-file check routing",
+    targets: [changedLanes],
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
+    name: "CI Git process fixtures",
+    targets: ciGitChecks,
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
+    name: "test routing and native discovery",
+    targets: toolingDiscovery,
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
+    name: "CI manifest fixtures",
+    targets: manifestFixtures,
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
+    name: "worker lifecycle source checker",
+    targets: [lifecycleCheck],
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
+    name: "CI failure diagnostics",
+    targets: [ciFailedTests],
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
+    name: "native PR provisioning",
+    targets: [prProvision],
+    config: "test/vitest/vitest.infra.config.ts",
+  },
+  {
+    name: "update preparation failures",
+    targets: [updateFailure],
+    config: "test/vitest/vitest.infra.config.ts",
+  },
+  { name: "plugin updates", targets: [pluginUpdate], config: "test/vitest/vitest.infra.config.ts" },
+  { name: "plugin version drift", targets: [pluginVersionDrift], config: commands },
+  { name: "agent command", targets: [agentCommand], config: commands },
   { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },
   { name: "stream approval", targets: [streamApproval], config: gatewayAggregate },
+  { name: "recap freshness", targets: [recapFreshness], config: gatewayDatabase },
+  { name: "status text", targets: [statusText], config: "test/vitest/vitest.unit.config.ts" },
   { name: "cron completion", targets: [cronCompletion], config: gatewayServer },
   { name: "cron service", targets: [cronService], config: gatewayServer },
   { name: "complete cron cohort", targets: cronCohort, config: gatewayServer },
-])("uses runtime workers for the planned $name", ({ targets, config }) => {
+])("uses narrow workers for the planned $name", ({ targets, config, preset = "runtime" }) => {
   const plans = buildVitestRunPlans(targets);
   expect(plans).toHaveLength(1);
   const plan = plans[0]!;
   expect(plan.config).toBe(config);
   expect(
-    shouldUseRuntimeOnlyVitestWorkers(
+    (preset === "tooling" ? shouldUseToolingOnlyVitestWorkers : shouldUseRuntimeOnlyVitestWorkers)(
       plan.config,
       ["run", ...plan.forwardedArgs],
       {},
@@ -333,16 +465,57 @@ it.each([
     resolveCiVitestWorkerPreset([
       { configs: [plan.config], includePatterns: plan.includePatterns },
     ]),
-  ).toBe("runtime");
+  ).toBe(preset);
 });
 
 it.each([
+  { targets: [googleMeetStartup], extraArgs: false, preset: "runtime" },
+  { targets: [googleMeetStartup, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [googleMeetStartup], extraArgs: true, preset: "full" },
+  { targets: [changedLanes], extraArgs: false, preset: "tooling" },
+  { targets: [changedLanes, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [changedLanes], extraArgs: true, preset: "full" },
+  { targets: [ciGitChecks[0]!], extraArgs: false, preset: "tooling" },
+  { targets: [ciGitChecks[1]!], extraArgs: false, preset: "tooling" },
+  { targets: ciGitChecks, extraArgs: false, preset: "tooling" },
+  { targets: [...ciGitChecks, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: ciGitChecks, extraArgs: true, preset: "full" },
+  { targets: toolingDiscovery, extraArgs: false, preset: "tooling" },
+  { targets: [...toolingDiscovery, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: toolingDiscovery, extraArgs: true, preset: "full" },
+  { targets: manifestFixtures, extraArgs: false, preset: "tooling" },
+  { targets: [...manifestFixtures, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: manifestFixtures, extraArgs: true, preset: "full" },
+  { targets: [lifecycleCheck], extraArgs: false, preset: "tooling" },
+  { targets: [lifecycleCheck, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [lifecycleCheck], extraArgs: true, preset: "full" },
+  { targets: [ciFailedTests], extraArgs: false, preset: "tooling" },
+  { targets: [ciFailedTests, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [ciFailedTests], extraArgs: true, preset: "full" },
+  { targets: [prProvision], extraArgs: false, preset: "runtime" },
+  { targets: [prProvision, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [prProvision], extraArgs: true, preset: "full" },
+  { targets: [agentCommand], extraArgs: false, preset: "runtime" },
+  { targets: [agentCommand, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [agentCommand], extraArgs: true, preset: "full" },
+  { targets: [updateFailure], extraArgs: false, preset: "runtime" },
+  { targets: [updateFailure, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [updateFailure], extraArgs: true, preset: "full" },
+  { targets: [pluginUpdate, pluginVersionDrift], extraArgs: false, preset: "runtime" },
+  { targets: [pluginUpdate, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [pluginVersionDrift, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [pluginUpdate, pluginVersionDrift], extraArgs: true, preset: "full" },
   { targets: ciVolumeTargets, extraArgs: false, preset: "runtime" },
   { targets: [...ciVolumeTargets, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [githubReadTarget], extraArgs: false, preset: "runtime" },
   { targets: [githubReadTarget, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [streamApproval], extraArgs: false, preset: "runtime" },
   { targets: [streamApproval, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [recapFreshness], extraArgs: false, preset: "runtime" },
+  { targets: [recapFreshness, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [statusText], extraArgs: false, preset: "runtime" },
+  { targets: [statusText, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [statusText], extraArgs: true, preset: "full" },
   { targets: [cronCompletion], extraArgs: false, preset: "runtime" },
   { targets: [cronCompletion, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [cronService], extraArgs: false, preset: "runtime" },
@@ -361,6 +534,35 @@ it.each([
     ),
   ).toBe(preset);
 });
+
+it.each([
+  { files: [statusText], extraArgs: false, preset: "runtime" },
+  { files: [statusText, "src/status/unknown.test.ts"], extraArgs: false, preset: "full" },
+  { files: [], extraArgs: false, preset: "full" },
+  { files: [statusText], extraArgs: true, preset: "full" },
+])("keeps CI source-unit workers $preset for $files", ({ files, extraArgs, preset }) => {
+  expect(
+    resolveCiVitestWorkerPreset([{ configs: [unitSrc], includePatterns: files }], extraArgs),
+  ).toBe(preset);
+});
+
+it.each([
+  { build: "runtime", files: [configPatch], preset: "runtime" },
+  { build: "private-qa", files: [configPatch], preset: "full" },
+  { build: "runtime", files: [configPatch], requiresDist: true, preset: "full" },
+  { build: "unknown", files: [configPatch], preset: "full" },
+  { build: "runtime", files: [configPatch, "src/gateway/unknown.test.ts"], preset: "full" },
+  { build: "runtime", files: [], preset: "full" },
+])(
+  "keeps $build build workers $preset for $files",
+  ({ build, files, requiresDist = false, preset }) => {
+    expect(
+      resolveCiVitestWorkerPreset([
+        { configs: [gatewayServer], includePatterns: files, pretestBuildMode: build, requiresDist },
+      ]),
+    ).toBe(preset);
+  },
+);
 
 it("retains full workers when the boundary inventory gains an unqualified owner", () => {
   const previousLength = boundaryTestFiles.length;

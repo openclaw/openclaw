@@ -1,4 +1,3 @@
-// Requesty live tests prove model discovery, streamed text, and a tool-call round trip.
 import { completeSimple, streamSimple, type Model } from "openclaw/plugin-sdk/llm";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";

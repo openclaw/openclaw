@@ -1,7 +1,6 @@
 import type { ImageGenerationProvider } from "openclaw/plugin-sdk/image-generation";
 import { OPENAI_DEFAULT_IMAGE_MODEL as DEFAULT_OPENAI_IMAGE_MODEL } from "./default-models.js";
 
-// OpenAI image model catalog and per-model request limits advertised to image generation.
 export const OPENAI_TRANSPARENT_BACKGROUND_IMAGE_MODEL = "gpt-image-1.5";
 export const OPENAI_SUPPORTED_SIZES = [
   "1024x1024",
@@ -24,9 +23,6 @@ const OPENAI_MAX_INPUT_IMAGES = 5;
 const OPENAI_OUTPUT_FORMATS = ["png", "jpeg", "webp"] as const;
 const OPENAI_BACKGROUNDS = ["transparent", "opaque", "auto"] as const;
 const OPENAI_QUALITIES = ["low", "medium", "high", "auto"] as const;
-// GPT Image 2.5 and 2.6 share auto and flexible WIDTHxHEIGHT sizes, xhigh/max quality, and native
-// transparent backgrounds. OpenAI's size and quality prose still names only 2.5; 2.6 parity comes
-// from the Images API model enum plus a 2026-11-07 live validation probe of both 2.6 models.
 const OPENAI_SUNBURST_FLARE_IMAGE_MODELS = [
   "gpt-image-2.6-flare",
   "gpt-image-2.6-sunburst",
@@ -38,8 +34,6 @@ export const OPENAI_IMAGE_MODELS = [
   DEFAULT_OPENAI_IMAGE_MODEL,
   ...OPENAI_SUNBURST_FLARE_IMAGE_MODELS,
   OPENAI_TRANSPARENT_BACKGROUND_IMAGE_MODEL,
-  "gpt-image-1",
-  "gpt-image-1-mini",
 ] as const;
 const OPENAI_FLEXIBLE_IMAGE_MODELS = [
   DEFAULT_OPENAI_IMAGE_MODEL,
@@ -95,7 +89,6 @@ export function buildOpenAIImageCapabilities(): ImageGenerationProvider["capabil
     },
     geometry: {
       sizes: [...OPENAI_SUPPORTED_SIZES],
-      // Empty model-specific lists stop core from snapping valid flexible dimensions.
       sizesByModel: {
         ...OPENAI_IMAGE_SIZES_BY_MODEL,
         ...Object.fromEntries(OPENAI_FLEXIBLE_IMAGE_MODELS.map((model) => [model, []])),

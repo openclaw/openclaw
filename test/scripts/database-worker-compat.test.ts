@@ -132,6 +132,8 @@ it.each([
   ],
   ["escaped callback", fromBarrel("export function callback() { return oldQuery; }")],
   ["shorthand callback escape", fromBarrel("export const callbacks = { oldQuery };")],
+  ["property value escape", fromBarrel("export const callbacks = { query: oldQuery };")],
+  ["computed property call", fromBarrel("export const values = { [oldQuery()]: 1 };")],
   ["escaped namespace", fromBarrel("export const api = legacy;", "* as legacy")],
   [
     "unregistered deprecated wrapper",
@@ -892,10 +894,13 @@ export function ${first}() { return read(); }`,
       );
     const phases: string[] = [];
     expectClosed(
-      scan("readKernel(); return readKernel();", (phase) => {
-        phases.push(phase);
-        throw new Error("observer failed");
-      }),
+      scan(
+        'void [{ readKernel: 1 }, { "readKernel": 2 }]; readKernel(); return readKernel();',
+        (phase) => {
+          phases.push(phase);
+          throw new Error("observer failed");
+        },
+      ),
     );
     expect(phases).toEqual([
       "inputs",
@@ -916,6 +921,11 @@ export function ${first}() { return read(); }`,
         (node) => node.parent && ts.isShorthandPropertyAssignment(node.parent),
       ),
     ).toBe(false);
+    expect(
+      [...counts.keys()].filter(
+        (node) => node.parent && ts.isPropertyAssignment(node.parent) && node.parent.name === node,
+      ),
+    ).toEqual([]);
     expect(
       [...counts.keys()].filter((node) => node.getText() === "readKernel").length,
     ).toBeGreaterThan(1);

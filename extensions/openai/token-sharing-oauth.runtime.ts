@@ -1,9 +1,13 @@
 import { createHash } from "node:crypto";
 import { createLocalJWKSet, decodeJwt, jwtVerify } from "jose";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { ProviderAuthContext, ProviderAuthResult } from "openclaw/plugin-sdk/plugin-entry";
 import type { OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
 import { buildOauthProviderAuthResult } from "openclaw/plugin-sdk/provider-auth-result";
-import { startProviderOAuthLoopbackCallbackServer } from "openclaw/plugin-sdk/provider-auth-runtime";
+import {
+  startProviderOAuthLoopbackCallbackServer,
+  waitForOAuthRedirect,
+} from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
   createOAuthRefreshError,
   createOAuthRefreshResponseError,
@@ -11,6 +15,7 @@ import {
   generatePKCE,
   oauthErrorHtml,
   oauthSuccessHtml,
+  parseOAuthAuthorizationInput,
   resolveOAuthTokenExpiresAt,
   withOAuthLoginAbort,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
@@ -79,9 +84,7 @@ async function requestJson(url: string, owner: LoginOwner, body?: URLSearchParam
         json = asOptionalRecord(
           JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
         );
-      } catch {
-        // Provider bodies can contain credentials: report bounded status, never the body.
-      }
+      } catch {}
       if (isTokenRefresh && (!response.ok || json?.error !== undefined)) {
         const failure = createOAuthRefreshResponseError(
           "ChatGPT token-sharing refresh",
@@ -124,8 +127,6 @@ async function requestJson(url: string, owner: LoginOwner, body?: URLSearchParam
       "code" in cause &&
       cause.code === "UND_ERR_CONNECT_TIMEOUT"
     ) {
-      // Undici failed to connect before sending the POST. Redirects are disabled,
-      // so this cannot be a connection failure on a later hop.
       throw createOAuthRefreshError(
         "ChatGPT token-sharing refresh could not connect. Try again shortly.",
         {
@@ -206,10 +207,7 @@ async function readCredential(params: {
     ) {
       expires = Math.min(expires, exp * 1000);
     }
-  } catch {
-    // Opaque access tokens retain expires_in; JWT claims can only shorten their lifetime.
-  }
-  // Initial identity is signature-verified; refresh may omit its unchanged ID token.
+  } catch {}
   const identity =
     json.id_token !== undefined || !previous
       ? await verifyIdentity(idToken, clientId, owner, params.nonce)
@@ -218,7 +216,6 @@ async function readCredential(params: {
   if (!subject || (previous?.idToken && decodeJwt(previous.idToken).sub !== subject)) {
     throw new Error("ChatGPT account changed during refresh. Sign in again to reconnect.");
   }
-  // OAuth refresh may omit unchanged scope; never infer a grant from requested permissions.
   const scope =
     json.scope === undefined
       ? previous?.grantedScope
@@ -249,8 +246,6 @@ async function readCredential(params: {
       email: normalizeOptionalString(identity.email),
       clientId,
       issuer: TOKEN_SHARING_ISSUER,
-      // The canonical OAuth owner retains this opaque identity in secret-free
-      // refresh fences; it is not a ChatGPT workspace ID or an inference header.
       accountId: createHash("sha256")
         .update(`${TOKEN_SHARING_ISSUER}\0${clientId}\0${subject}`)
         .digest("hex"),
@@ -262,7 +257,6 @@ async function readCredential(params: {
   };
 }
 
-/** The auth-profile owner serializes refresh and atomically persists the returned rotation. */
 export async function refreshTokenSharingCredential(
   credential: OAuthCredential,
 ): Promise<OAuthCredential> {
@@ -290,7 +284,6 @@ export async function refreshTokenSharingCredential(
       await readCredential({ json, clientId: credential.clientId, owner: {}, previous: credential })
     ).credential;
   } catch (cause) {
-    // The token endpoint has already replied; a later JWKS/identity failure cannot replay it.
     throw createOAuthRefreshError(
       "ChatGPT refresh identity could not be verified. Sign in again.",
       { version: 1, phase: "after-token-response", outcome: "unknown" },
@@ -299,7 +292,6 @@ export async function refreshTokenSharingCredential(
   }
 }
 
-/** Local authorization owns the listener, state, verifier, and callback lifetime together. */
 export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
   const owner = {
     ...ctx,
@@ -309,8 +301,6 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
     ]),
   };
   owner.assertCurrent?.();
-  // Only the host's authorized profiles participate. A personal sign-in must
-  // never discover another person's registration from the shared auth store.
   const existingProfiles = (ctx.existingProfiles ?? []).filter(
     (profile): profile is typeof profile & { credential: OAuthCredential } =>
       profile.credential.type === "oauth" &&
@@ -343,8 +333,6 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
   );
   const clientId = existingProfile?.credential.clientId ?? TOKEN_SHARING_CLIENT_ID;
   const registering = clientId === TOKEN_SHARING_CLIENT_ID;
-  // Reconnect preserves the registration's requested permissions, replacing only
-  // the obsolete preview spelling. Older static clients keep their narrower scope.
   const authorizationScope = (
     existingProfile?.credential.authorizationScope ??
     (existingProfile ? TOKEN_SHARING_LEGACY_SCOPE : TOKEN_SHARING_SCOPE)
@@ -363,13 +351,10 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
     redirectUrl: TOKEN_SHARING_REDIRECT_URI,
     expectedState: state,
     signal: owner.signal,
-    // SSH forwards target IPv4 loopback; the redirect still names localhost.
     bindOnlyHostname: "127.0.0.1",
     deferResponse: true,
   });
   try {
-    // A free port per attempt, so an app on any fixed port cannot block sign-in. Loopback
-    // redirects may vary their port (RFC 8252 section 7.3); exchange must repeat the exact URI.
     const redirectUri = callback.redirectUrl;
     const { port } = new URL(redirectUri);
     const url = new URL(`${TOKEN_SHARING_ISSUER}/api/accounts/authorize`);
@@ -386,11 +371,9 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
       ...(registering ? { agent_name_hint: "OpenClaw" } : {}),
     }).toString();
     owner.assertCurrent?.();
-    // Gateway wizards attach the browser URL to the next note they publish.
     await withOAuthLoginAbort(ctx.openUrl(url.toString()), owner.signal);
     owner.assertCurrent?.();
     owner.signal.throwIfAborted();
-    // Remote notes await acknowledgement; the OAuth deadline still owns listener cleanup.
     await withOAuthLoginAbort(
       ctx.prompter.note(
         [
@@ -413,7 +396,30 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
     );
     owner.assertCurrent?.();
     owner.signal.throwIfAborted();
-    const authorization = await withOAuthLoginAbort(callback.waitForCallback(), owner.signal);
+    const authorization = await withOAuthLoginAbort(
+      waitForOAuthRedirect({
+        server: callback,
+        paste: (signal) =>
+          ctx.prompter.text({
+            message:
+              "If the browser does not return to OpenClaw, paste the address it ended on here",
+            placeholder: `${redirectUri}?code=...&state=...`,
+            signal,
+            validate: (value) => {
+              try {
+                parseOAuthAuthorizationInput(value, { state, signInUrl: url.toString() });
+                return undefined;
+              } catch (error) {
+                return formatErrorMessage(error);
+              }
+            },
+          }),
+        expectedState: state,
+        signInUrl: url.toString(),
+        signal: owner.signal,
+      }),
+      owner.signal,
+    );
     owner.assertCurrent?.();
     owner.signal.throwIfAborted();
     if (authorization.type === "oauth_error") {
@@ -425,7 +431,6 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
     }
     const returnedIds = authorization.parameters.getAll("client_id");
     const returnedId = returnedIds[0];
-    // Registration changes the client ID mid-flow. Reauthorization cannot replace it.
     if (
       returnedIds.length > 1 ||
       (registering
@@ -455,8 +460,6 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
     credential.authorizationScope = authorizationScope;
     if (existingProfile) {
       const previous = existingProfile.credential;
-      // Refresh fences retain the bound identity but discard ID tokens. Older
-      // preview logins may reconnect using their previously verified subject.
       const sameIdentity =
         previous.accountId !== undefined
           ? previous.accountId === credential.accountId
@@ -474,7 +477,7 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
       contentType: "text/html; charset=utf-8",
       body: oauthSuccessHtml(
         sharing
-          ? "ChatGPT token sharing is connected. You can return to OpenClaw."
+          ? "ChatGPT token sharing is connected. You can close this tab and return to OpenClaw."
           : "ChatGPT sign-in succeeded. Token sharing is disabled; return to OpenClaw to choose inference access.",
       ),
     });
@@ -497,12 +500,9 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
       ],
     });
     if (existingProfile) {
-      // CLI callers can give profiles custom names. Reconnect replaces the
-      // selected, identity-matched profile so existing session pins still work.
       result.profiles[0]!.profileId = existingProfile.profileId;
     }
     if (!sharing) {
-      // Identity-only login must not change the model or silently choose another funding source.
       return { profiles: result.profiles, notes: result.notes };
     }
     return result;
@@ -510,7 +510,7 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
     await callback.complete({
       status: 400,
       contentType: "text/html; charset=utf-8",
-      body: oauthErrorHtml("Sign-in did not complete. Return to OpenClaw for details and retry."),
+      body: oauthErrorHtml("Return to OpenClaw for details and retry."),
     });
     throw error;
   } finally {

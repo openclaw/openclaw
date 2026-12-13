@@ -123,7 +123,6 @@ export function fixture(options: {
     if (!delivery.deliver) {
       throw new Error("Missing X text delivery adapter");
     }
-    // Core turn delivery contract: a null prepared payload is suppressed, never delivered.
     const finals = options.finals ?? [{ text: options.replyText ?? "[[x_success]] I am on it." }];
     for (const payload of finals) {
       const prepared = delivery.preparePayload
@@ -149,7 +148,6 @@ export function fixture(options: {
     }
   });
   const queue = options.queue ?? createQueue<Payload>();
-  // The host doubles expose only the runtime facilities this channel consumes.
   const stateDir = `synthetic-x-monitor:${randomUUID()}`;
   const sessionEntries = new Map<
     string,

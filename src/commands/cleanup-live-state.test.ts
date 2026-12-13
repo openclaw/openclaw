@@ -377,8 +377,6 @@ it.skipIf(process.platform !== "linux")(
     await fs.mkdir(state.workspaceDir, { recursive: true });
     await fs.writeFile(path.join(state.workspaceDir, "project.txt"), "remove selected workspace");
 
-    // Only host service-manager files are synthetic; configuration, state ownership,
-    // and selected file removal run through their real implementations.
     const lstat = fs.lstat;
     vi.spyOn(fs, "lstat").mockImplementation((file, ...args) =>
       String(file).includes("/systemd")

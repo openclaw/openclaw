@@ -666,7 +666,7 @@ struct ChatToolActivityRowContent: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openClawOpenChatSession) private var openChatSession
-    @Environment(\.openClawToolRowContext) private var toolContext
+    @Environment(OpenClawChatViewModel.self) private var chatModel: OpenClawChatViewModel?
     let item: ChatToolActivityItem
     let attempts: [ChatToolActivityItem]
     #if os(iOS)
@@ -695,7 +695,7 @@ struct ChatToolActivityRowContent: View {
 
     private var chatName: String? {
         #if os(iOS)
-        self.item.addressedSessionKey.flatMap(self.toolContext.names.name(for:))
+        self.item.addressedSessionKey.flatMap { self.chatModel?.addressedChatName(for: $0) }
         #else
         nil
         #endif
@@ -1211,13 +1211,13 @@ struct ChatToolActivityList: View {
     @Environment(\.openClawOpenToolSheet) private var openToolSheet
     #endif
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
-    @Environment(\.openClawToolRowContext) private var toolContext
+    @Environment(\.openClawToolRepeats) private var repeats
     let items: [ChatToolActivityItem]
 
     var body: some View {
         VStack(alignment: .leading, spacing: self.isDesktopLayout ? 6 : 2) {
             // A repeated failure is drawn in its first attempt's row.
-            let shown = self.items.filter { !self.toolContext.repeats.absorbed.contains($0.id) }
+            let shown = self.items.filter { !self.repeats.absorbed.contains($0.id) }
             ForEach(Self.visibleRuns(shown), id: \.first) { run in
                 if run.count > 1 {
                     #if os(iOS)
@@ -1230,7 +1230,7 @@ struct ChatToolActivityList: View {
                 } else {
                     ChatToolActivityRow(
                         item: shown[run[0]],
-                        attempts: self.toolContext.repeats.attempts[shown[run[0]].id] ?? [])
+                        attempts: self.repeats.attempts[shown[run[0]].id] ?? [])
                         .equatable()
                 }
             }
