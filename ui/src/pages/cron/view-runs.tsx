@@ -622,6 +622,12 @@ function isInteractiveTarget(target: EventTarget | null) {
     target instanceof Element && target.closest("a, button, summary, input, textarea") !== null
   );
 }
+function renderedHtmlText(html: string): string {
+  const spaced = html.replace(/<br\s*\/?>|<\/(?:p|div|li|pre|blockquote|h[1-6]|tr)>/gi, " ");
+  const parsed = new DOMParser().parseFromString(spaced, "text/html");
+  return (parsed.body.textContent ?? "").replace(/\s+/g, " ").trim();
+}
+
 function Run(props: {
   entry: CronRunLogEntry;
   formatTimestamp: ReturnType<typeof createCompactMsFormatter>;
@@ -700,12 +706,12 @@ function Run(props: {
     if (!text || !rawSummary || formatUiExternalText(rawSummary) !== text) {
       return text;
     }
-    const visibleInSummary = expanded()
-      ? expandedSummaryHtml()
-          .replace(/<[^>]*>/g, "")
-          .trim() !== "" && !/^[ \t]{0,3}\[[^\]]+\]:/m.test(rawSummary)
-      : flattenMarkdownToPlainText(rawSummary) !== "" && !/(?:```|~~~)/.test(rawSummary);
-    return visibleInSummary ? "" : text;
+    const renderedSummary = expanded()
+      ? renderedHtmlText(expandedSummaryHtml())
+      : flattenMarkdownToPlainText(rawSummary);
+    return formatUiExternalText(renderedSummary).replace(/\s+/g, " ") === text.replace(/\s+/g, " ")
+      ? ""
+      : text;
   };
   let row!: HTMLDivElement;
   onSettled(() => props.onRunMount?.(row, () => props.entry));
