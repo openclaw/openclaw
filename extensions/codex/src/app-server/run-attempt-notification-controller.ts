@@ -260,9 +260,7 @@ export function createCodexAttemptNotificationController(
             if (nativeItem?.type === "userMessage" && read !== undefined) {
               resourceState.thread.preparedInstructionSources =
                 read && instructionReads.size === 1 && resumeSources.includes(read)
-                  ? resumeSources.length === 1
-                    ? resumeSources
-                    : { observedPaths: [read] }
+                  ? { observedPaths: [read] }
                   : [];
               prompt.adoptThreadBaseInstructions(resourceState.thread);
             }
