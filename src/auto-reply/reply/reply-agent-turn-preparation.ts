@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { formatMediaUnderstandingBody } from "../../../packages/media-understanding-common/src/format.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import { readAgentRunAbortCause } from "../../agents/run-termination.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
@@ -352,28 +353,29 @@ export async function prepareReplyAgentTurn<TConfigured>(
         delete run.preparedModelProfile;
       }
       const queued: InternalFollowupRun = { ...params.queued, operatorAuthority, run };
-      const queuedSource = sources.length === 1 ? sources[0] : undefined;
+      const queuedSource: InternalFollowupRun | undefined =
+        sources.length === 1 ? sources[0] : undefined;
       const lifecycle = queuedSource?.turnAdoptionLifecycle;
       const message = lifecycle?.queuedMessage;
-      const sourceBody = queuedSource?.summaryLine ?? message?.original;
-      const bodyOffset =
-        message?.original && sourceBody ? sourceBody.indexOf(message.original) : -1;
+      const outputs = queuedSource?.queuedMessageMedia;
+      const render = (body: string) =>
+        outputs?.length ? formatMediaUnderstandingBody({ body, outputs }) : body;
+      const original = message?.original && render(message.original);
+      const sourceBody = queuedSource?.summaryLine ?? original;
       const promptOffset =
-        queuedSource && sourceBody
-          ? queuedSource.prompt.length - sourceBody.length + bodyOffset
-          : -1;
+        queuedSource && sourceBody ? queuedSource.prompt.length - sourceBody.length : 0;
       const recorder = queuedSource?.userTurnTranscriptRecorder;
       if (
         kind === "queued_followup" &&
         queuedSource &&
         lifecycle?.admission === "exclusive" &&
-        message?.original &&
-        sourceBody &&
-        bodyOffset >= 0 &&
+        message &&
+        original &&
+        sourceBody?.startsWith(original) &&
         queuedSource.prompt.endsWith(sourceBody) &&
         (queuedSource.transcriptPrompt === undefined ||
           queuedSource.transcriptPrompt.startsWith(
-            queuedSource.prompt.slice(0, promptOffset + message.original.length),
+            queuedSource.prompt.slice(0, promptOffset + original.length),
           )) &&
         !recorder?.hasPersisted() &&
         !recorder?.getPendingInputMessage?.()
@@ -389,11 +391,16 @@ export async function prepareReplyAgentTurn<TConfigured>(
           }
         }
         assertAdmissionCurrent();
-        if (latest && latest !== message.original && !isFollowupRunAborted(queuedSource)) {
+        if (
+          latest !== undefined &&
+          latest !== message.original &&
+          !isFollowupRunAborted(queuedSource)
+        ) {
+          const replacement = render(latest);
           const update = (body: string, offset: number) =>
-            body.slice(0, offset) + latest + body.slice(offset + message.original.length);
+            body.slice(0, offset) + replacement + body.slice(offset + original.length);
           const edited = {
-            summaryLine: update(sourceBody, bodyOffset),
+            summaryLine: update(sourceBody, 0),
             prompt: update(queuedSource.prompt, promptOffset),
             transcriptPrompt:
               queuedSource.transcriptPrompt === undefined

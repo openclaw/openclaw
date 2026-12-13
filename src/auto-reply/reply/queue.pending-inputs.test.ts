@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { formatMediaUnderstandingBody } from "../../../packages/media-understanding-common/src/format.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import {
@@ -309,14 +310,21 @@ describe("followup queue durable input consumption", () => {
     expectWrites(first, second);
   });
 
-  it("keeps a queued edit inside enriched input across lookup and staging retries", async ({
-    signal,
-  }) => {
+  it.for(["GREEN", ""])("retries the caption change to %j", async (latest, { signal }) => {
     const { createFollowupRunner } = await import("./followup-runner.js");
-    const body = "[Audio]\nUser text:\nBLUE\nTranscript:\nBLUE\n\n<file>BLUE</file>";
-    const transcriptPrompt = `[attachment: BLUE]\n${body}`;
-    const expected =
-      "[attachment: BLUE]\n[Audio]\nUser text:\nGREEN BLUE\nTranscript:\nBLUE\n\n<file>BLUE</file>";
+    const outputs = [
+      {
+        kind: "audio.transcription" as const,
+        attachmentIndex: 0,
+        provider: "fixture",
+        text: "Audio",
+      },
+    ];
+    const file = "\n\n<file>Audio</file>";
+    const body = formatMediaUnderstandingBody({ body: "Audio", outputs }) + file;
+    const transcriptPrompt = `[attachment: Audio]\n${body}`;
+    const caption = latest ? `User text:\n${latest}\n` : "";
+    const expected = `[attachment: Audio]\n[Audio]\n${caption}Transcript:\nAudio${file}`;
     const marker = "\n\n[Image not processed]";
     const recorder = createUserTurnTranscriptRecorder({
       input: { text: transcriptPrompt, idempotencyKey: "edit:user" },
@@ -325,18 +333,19 @@ describe("followup queue durable input consumption", () => {
     });
     recorders.push(recorder);
     const stage = vi.spyOn(recorder, "stageApproved").mockRejectedValueOnce(new Error("busy"));
-    const read = vi.fn(async () => "GREEN BLUE");
+    const read = vi.fn(async () => latest);
     const run = createQueueTestRun(
       {
         prompt: transcriptPrompt + marker,
         transcriptPrompt,
         summaryLine: body + marker,
+        queuedMessageMedia: outputs,
         messageId: "edit",
         userTurnTranscriptRecorder: recorder,
         turnAdoptionLifecycle: {
           admission: "exclusive",
           onAdopted: () => {},
-          queuedMessage: { original: "BLUE", read },
+          queuedMessage: { original: "Audio", read },
         },
       },
       { agentId: "main", sessionKey, sessionId, config },
@@ -365,7 +374,10 @@ describe("followup queue durable input consumption", () => {
     expect(stage).toHaveBeenCalledTimes(2);
     expect(read).toHaveBeenCalledTimes(2);
     expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ commandBody: expected + marker, transcriptCommandBody: expected }),
+      expect.objectContaining({
+        commandBody: expected + marker,
+        transcriptCommandBody: expected,
+      }),
     );
     expect(await loadMessages()).toMatchObject([{ message: { content: expected } }]);
   });

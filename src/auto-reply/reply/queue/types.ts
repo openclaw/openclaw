@@ -5,6 +5,7 @@ import type {
   ReplyOperationRunState,
 } from "../../../sessions/session-controller.contracts.js";
 import type { GetReplyOptions, SourceReplyDeliveryMode } from "../../get-reply-options.types.js";
+import type { MsgContext } from "../../templating.js";
 import type { HistoryEntry } from "../history.types.js";
 
 export type { FollowupRun } from "../../../sessions/session-controller.contracts.js";
@@ -73,6 +74,7 @@ export function bindQueuedGroupHistory(
 
 /** Admission-owned image facts stay out of the public FollowupRun contract. */
 export type InternalFollowupRun = FollowupRun & {
+  queuedMessageMedia?: MsgContext["MediaUnderstanding"];
   pendingGroupHistory?: QueuedGroupHistory;
   /** Prepared policy callbacks are process-local and never part of the queued wire payload. */
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };
