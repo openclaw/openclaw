@@ -643,8 +643,12 @@ function convertResponsesMessagesWithStyle(
       }
       appendAssistant(messages, output, msg);
     } else {
-      if (waivedTracker && msg.role === "user" && !isRuntimeContextMessage(msg)) {
-        waivedTracker.onUserMessage();
+      if (waivedTracker) {
+        for (const item of output) {
+          if ("role" in item && item.role === "user") {
+            waivedTracker.onUserMessage();
+          }
+        }
       }
       messages.push(...output);
     }

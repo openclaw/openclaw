@@ -8,6 +8,7 @@ import {
 import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { ResponseInput } from "openai/resources/responses/responses.js";
+import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
 import {
   buildProviderReplayContext,
   isProviderReplayContext,
@@ -116,6 +117,7 @@ export type CompletedReplyRequirement = {
 export type CompactionWaiverSpec = {
   boundaryUserOrdinal: number;
   requirements: CompletedReplyRequirement[];
+  ineligibleTurnReplyCounts: ReadonlyMap<string, number>;
 };
 
 const compactedDeadlineWaivedBoundaryOrdinal = new WeakMap<Context, number>();
@@ -171,6 +173,7 @@ export function createWaivedReplyTracker(
             fingerprint: fp,
             minCount: (ineligibleReplyCounts.get(fp) ?? 0) + 1,
           })),
+          ineligibleTurnReplyCounts: new Map(ineligibleReplyCounts),
         });
       }
     },
@@ -207,6 +210,22 @@ function emitsResponsesReplyItem(message: AssistantHistoryMessage): boolean {
   return message.content.some((block) => block.type === "text" || block.type === "toolCall");
 }
 
+export function isWireInstructionUserMessage(
+  message: Context["messages"][number],
+  model: Model,
+): boolean {
+  if (isRuntimeContextMessage(message)) {
+    return true;
+  }
+  return Boolean(
+    message.role === "user" &&
+    message.operatorMessage &&
+    supportsNativeOpenAIResponsesEndpoint(model) &&
+    (typeof message.content === "string" ||
+      message.content.every((block) => block.type === "text")),
+  );
+}
+
 function isCompletedFixedReply(message: AssistantHistoryMessage): boolean {
   if (message.stopReason !== "stop") {
     return false;
@@ -219,6 +238,7 @@ function isCompletedFixedReply(message: AssistantHistoryMessage): boolean {
 
 function activePersistentRunStart(
   messages: Context["messages"],
+  model: Model,
   route: ProviderReplayContext,
 ): { start: number; boundaryUserOrdinal: number } {
   let start = 0;
@@ -227,7 +247,7 @@ function activePersistentRunStart(
   let timed = false;
   let completedFixedReply = false;
   for (const [index, message] of messages.entries()) {
-    if (isRuntimeContextMessage(message)) {
+    if (isWireInstructionUserMessage(message, model)) {
       continue;
     }
     if (message.role === "user") {
@@ -306,7 +326,7 @@ export function restoreCompactedResponsesDeadline(
   readHistory: (responseId: string) => readonly AssistantHistoryMessage[] | undefined,
 ): Context {
   const route = buildProviderReplayContext(model, { sessionId });
-  const { start, boundaryUserOrdinal } = activePersistentRunStart(context.messages, route);
+  const { start, boundaryUserOrdinal } = activePersistentRunStart(context.messages, model, route);
   const waivedPrior =
     start > 0 &&
     boundaryUserOrdinal > 0 &&

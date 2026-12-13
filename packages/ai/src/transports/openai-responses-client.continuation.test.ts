@@ -581,11 +581,13 @@ describe("native OpenAI Responses SSE continuation", () => {
   it.each([
     "completed fixed-effort reply",
     "completed fixed-effort reply with runtime-context carrier",
+    "completed fixed-effort reply with operatorMessage prompt update",
     "completed fixed-effort reply with JSON round-trip onPayload",
     "earlier thinking-only length turn dropped during normalization",
     "earlier turn identical length reply intact with no hook",
     "subsequent timed Persistent turn with identical reply text",
     "transformPayload redacts text in completed fixed-effort reply",
+    "transformPayload drops commentary leaving terminal answer",
     "in-place transformPayload redaction preserves unstored tool continuation",
     "ordinary uncompacted switch after length reply",
     "onPayload strips fixed-effort reply",
@@ -596,6 +598,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     "onPayload strips earlier stop reply with identical content to later length reply",
     "onPayload strips final text after fixed-effort tool call",
     "transformPayload moves configuration_update after the new user message",
+    "transformPayload swaps activation prompt with cloned earlier user prompt",
     "transformPayload drops clock tool from configuration_update",
     "transformPayload strips completed reply leaving earlier retained tool call",
     "transformPayload strips completed reply leaving same-turn truncated reply",
@@ -671,7 +674,16 @@ describe("native OpenAI Responses SSE continuation", () => {
               runtimeContext: true as const,
             },
           ]
-        : []),
+        : scenario === "completed fixed-effort reply with operatorMessage prompt update"
+          ? [
+              {
+                role: "user" as const,
+                content: [{ type: "text" as const, text: "Retained operator prompt update." }],
+                timestamp: 0,
+                operatorMessage: true as const,
+              },
+            ]
+          : []),
       userMessage("summary"),
       retained,
       ...(scenario === "onPayload strips completed reply after timed stop reply and truncated reply"
@@ -768,11 +780,13 @@ describe("native OpenAI Responses SSE continuation", () => {
         const stopReason =
           scenario === "completed fixed-effort reply" ||
           scenario === "completed fixed-effort reply with runtime-context carrier" ||
+          scenario === "completed fixed-effort reply with operatorMessage prompt update" ||
           scenario === "completed fixed-effort reply with JSON round-trip onPayload" ||
           scenario === "earlier thinking-only length turn dropped during normalization" ||
           scenario === "earlier turn identical length reply intact with no hook" ||
           scenario === "subsequent timed Persistent turn with identical reply text" ||
           scenario === "transformPayload redacts text in completed fixed-effort reply" ||
+          scenario === "transformPayload drops commentary leaving terminal answer" ||
           scenario === "in-place transformPayload redaction preserves unstored tool continuation" ||
           scenario === "onPayload strips fixed-effort reply" ||
           scenario === "onPayload strips completed reply after truncated reply" ||
@@ -786,6 +800,7 @@ describe("native OpenAI Responses SSE continuation", () => {
             "onPayload strips earlier stop reply with identical content to later length reply" ||
           scenario === "onPayload strips final text after fixed-effort tool call" ||
           scenario === "transformPayload moves configuration_update after the new user message" ||
+          scenario === "transformPayload swaps activation prompt with cloned earlier user prompt" ||
           scenario === "transformPayload drops clock tool from configuration_update" ||
           scenario ===
             "transformPayload strips completed reply leaving earlier retained tool call" ||
@@ -832,6 +847,26 @@ describe("native OpenAI Responses SSE continuation", () => {
             timestamp: 3.4,
             usage,
             content: [{ type: "text", text: "Second turn truncated." }],
+          });
+        }
+        if (scenario === "transformPayload drops commentary leaving terminal answer") {
+          messages.push({
+            role: "assistant",
+            responseId: "resp_commentary",
+            provider: requestModel.provider,
+            api: requestModel.api,
+            model: requestModel.id,
+            stopReason: "stop",
+            endTurn: false,
+            timestamp: 3.4,
+            usage,
+            content: [
+              {
+                type: "text",
+                text: "Working commentary.",
+                textSignature: JSON.stringify({ v: 1, id: "msg_commentary", phase: "commentary" }),
+              },
+            ],
           });
         }
         if (scenario === "onPayload strips final text after fixed-effort tool call") {
@@ -1051,7 +1086,7 @@ describe("native OpenAI Responses SSE continuation", () => {
                     };
                   },
                 }
-              : scenario === "transformPayload drops clock tool from configuration_update"
+              : scenario === "transformPayload drops commentary leaving terminal answer"
                 ? {
                     transformPayload: (payload: unknown) => {
                       if (!payload || typeof payload !== "object" || !("input" in payload)) {
@@ -1063,18 +1098,79 @@ describe("native OpenAI Responses SSE continuation", () => {
                       }
                       return {
                         ...payload,
-                        input: input.map((item) =>
-                          item &&
-                          typeof item === "object" &&
-                          "type" in item &&
-                          item.type === "configuration_update"
-                            ? Object.assign({}, item, { tools: { add: [] } })
-                            : item,
+                        input: input.filter(
+                          (item) =>
+                            !(
+                              item &&
+                              typeof item === "object" &&
+                              "role" in item &&
+                              item.role === "assistant" &&
+                              JSON.stringify(item).includes("Working commentary.")
+                            ),
                         ),
                       };
                     },
                   }
-                : {}),
+                : scenario ===
+                    "transformPayload swaps activation prompt with cloned earlier user prompt"
+                  ? {
+                      transformPayload: (payload: unknown) => {
+                        if (!payload || typeof payload !== "object" || !("input" in payload)) {
+                          return payload;
+                        }
+                        const input = (payload as { input?: unknown }).input;
+                        if (!Array.isArray(input)) {
+                          return payload;
+                        }
+                        const earlierUserIndex = input.findIndex(
+                          (item) =>
+                            item &&
+                            typeof item === "object" &&
+                            "role" in item &&
+                            item.role === "user" &&
+                            JSON.stringify(item).includes("answer at fixed effort"),
+                        );
+                        const nextUserIndex = input.findIndex(
+                          (item) =>
+                            item &&
+                            typeof item === "object" &&
+                            "role" in item &&
+                            item.role === "user" &&
+                            JSON.stringify(item).includes("switch back to persistent"),
+                        );
+                        if (earlierUserIndex < 0 || nextUserIndex < 0) {
+                          return payload;
+                        }
+                        const swapped = input.slice();
+                        swapped[earlierUserIndex] = structuredClone(input[nextUserIndex]);
+                        swapped[nextUserIndex] = structuredClone(input[earlierUserIndex]);
+                        return { ...payload, input: swapped };
+                      },
+                    }
+                  : scenario === "transformPayload drops clock tool from configuration_update"
+                    ? {
+                        transformPayload: (payload: unknown) => {
+                          if (!payload || typeof payload !== "object" || !("input" in payload)) {
+                            return payload;
+                          }
+                          const input = (payload as { input?: unknown }).input;
+                          if (!Array.isArray(input)) {
+                            return payload;
+                          }
+                          return {
+                            ...payload,
+                            input: input.map((item) =>
+                              item &&
+                              typeof item === "object" &&
+                              "type" in item &&
+                              item.type === "configuration_update"
+                                ? Object.assign({}, item, { tools: { add: [] } })
+                                : item,
+                            ),
+                          };
+                        },
+                      }
+                    : {}),
     });
     const stripsFixedReply =
       scenario === "onPayload strips fixed-effort reply" ||
@@ -1140,6 +1236,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     if (
       stripsFixedReply ||
       scenario === "transformPayload moves configuration_update after the new user message" ||
+      scenario === "transformPayload swaps activation prompt with cloned earlier user prompt" ||
       scenario === "transformPayload drops clock tool from configuration_update" ||
       scenario === "transformPayload strips completed reply leaving earlier retained tool call" ||
       scenario === "transformPayload strips completed reply leaving same-turn truncated reply"
@@ -1185,11 +1282,13 @@ describe("native OpenAI Responses SSE continuation", () => {
     if (
       scenario !== "completed fixed-effort reply" &&
       scenario !== "completed fixed-effort reply with runtime-context carrier" &&
+      scenario !== "completed fixed-effort reply with operatorMessage prompt update" &&
       scenario !== "completed fixed-effort reply with JSON round-trip onPayload" &&
       scenario !== "earlier thinking-only length turn dropped during normalization" &&
       scenario !== "earlier turn identical length reply intact with no hook" &&
       scenario !== "subsequent timed Persistent turn with identical reply text" &&
       scenario !== "transformPayload redacts text in completed fixed-effort reply" &&
+      scenario !== "transformPayload drops commentary leaving terminal answer" &&
       scenario !== "ordinary uncompacted switch after length reply"
     ) {
       await expect(send()).rejects.toThrow("Persistent lost the response chain");

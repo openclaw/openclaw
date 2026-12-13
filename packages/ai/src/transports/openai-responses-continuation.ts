@@ -739,7 +739,8 @@ type AdmittedWaivedActivation = {
   updateFingerprint: string;
   replyKind: "assistant" | "function_call";
   replyId?: string;
-  turnKindCount: number;
+  ineligibleTurnReplyCounts: ReadonlyMap<string, number>;
+  distinctOtherUserFingerprints: ReadonlySet<string>;
   usersAfterUpdate: number;
 };
 
@@ -848,6 +849,7 @@ export class PersistentResponsesTurn {
       !isRecord(nextItem) ||
       nextItem.role !== "user" ||
       binding?.otherUserRefs.has(nextItem) ||
+      admitted.distinctOtherUserFingerprints.has(canonicalResponsesInputFingerprint(nextItem)) ||
       usersAfterUpdate !== admitted.usersAfterUpdate
     ) {
       throw new Error(
@@ -858,25 +860,30 @@ export class PersistentResponsesTurn {
       .slice(0, updateIndex)
       .findLastIndex((item) => isRecord(item) && item.role === "user");
     const turnSlice = input.slice(prevUserIndex + 1, updateIndex);
-    let matchingKindCount = 0;
-    let hasMatchingId = admitted.replyId === undefined;
+    const matchingCounts = new Map<string, number>();
+    let hasAdmittedReply = false;
     for (const item of turnSlice) {
       if (!isRecord(item)) {
         continue;
       }
       const matchesKind =
         admitted.replyKind === "assistant"
-          ? "role" in item && item.role === "assistant"
+          ? "role" in item && item.role === "assistant" && item.phase !== "commentary"
           : item.type === "function_call";
       if (!matchesKind) {
         continue;
       }
-      matchingKindCount += 1;
-      if (admitted.replyId !== undefined && item.id === admitted.replyId) {
-        hasMatchingId = true;
+      if (admitted.replyId !== undefined && item.id !== admitted.replyId) {
+        continue;
+      }
+      const fp = canonicalResponsesInputFingerprint(item);
+      const count = (matchingCounts.get(fp) ?? 0) + 1;
+      matchingCounts.set(fp, count);
+      if (count > (admitted.ineligibleTurnReplyCounts.get(fp) ?? 0)) {
+        hasAdmittedReply = true;
       }
     }
-    if (matchingKindCount < admitted.turnKindCount || !hasMatchingId) {
+    if (!hasAdmittedReply) {
       throw new Error(
         "Persistent lost the response chain. Check completed tool actions before starting another turn.",
       );
@@ -951,18 +958,24 @@ export class PersistentResponsesTurn {
         "role" in admittedReply && admittedReply.role === "assistant"
           ? ("assistant" as const)
           : ("function_call" as const);
-      const turnKindCount = turnSlice.filter(
-        (item) =>
-          isRecord(item) &&
-          (replyKind === "assistant"
-            ? "role" in item && item.role === "assistant"
-            : item.type === "function_call"),
-      ).length;
+      const nextUserItem = tail[0];
+      const nextUserFingerprint =
+        nextUserItem !== undefined ? canonicalResponsesInputFingerprint(nextUserItem) : undefined;
+      const distinctOtherUserFingerprints = new Set<string>();
+      for (const [index, item] of input.entries()) {
+        if (index !== start && "role" in item && item.role === "user") {
+          const fp = canonicalResponsesInputFingerprint(item);
+          if (fp !== nextUserFingerprint) {
+            distinctOtherUserFingerprints.add(fp);
+          }
+        }
+      }
       this.#admittedWaivedActivation = {
         updateFingerprint: canonicalResponsesInputFingerprint(update),
         replyKind,
         replyId: typeof admittedReply.id === "string" ? admittedReply.id : undefined,
-        turnKindCount,
+        ineligibleTurnReplyCounts: this.#waiverSpec.ineligibleTurnReplyCounts,
+        distinctOtherUserFingerprints,
         usersAfterUpdate: tail.filter((item) => "role" in item && item.role === "user").length,
       };
     }
