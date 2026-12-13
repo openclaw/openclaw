@@ -243,7 +243,7 @@ describe("createTelegramBot channel_post media", () => {
     ["local streaming", "http://localhost:8081/", undefined, 2000, 99200],
     ["local buffered", "http://localhost:8081/", ["/var/telegram"], 100, 99300],
   ] as const)(
-    "rejects cloud 30 MB files before getFile and reads live overrides (%s)",
+    "applies the cloud 20 MB getFile limit before getFile and reads live overrides (%s)",
     async (_name, apiRoot, trustedLocalFileRoots, platformMb, messageId) => {
       const telegram = {
         dmPolicy: "open" as const,
@@ -311,10 +311,31 @@ describe("createTelegramBot channel_post media", () => {
           document: { ...next.message.document, file_size: 30 * 1024 * 1024 },
         },
       });
-      expect(getNextFile).toHaveBeenCalledOnce();
-      expect(saveRemoteMedia).toHaveBeenLastCalledWith(
-        expect.objectContaining({ maxBytes: 40 * 1024 * 1024 }),
-      );
+      if (platformMb === 20) {
+        // A larger configured cap does not lift the cloud getFile limit.
+        expect(getNextFile).not.toHaveBeenCalled();
+        expectTelegramDownloadWarning(
+          messageId + 2,
+          "⚠️ File is larger than the 20MB file limit of telegram; send a smaller file or share it another way.",
+        );
+        const cfgC = { channels: { telegram: { ...telegram, mediaMaxMb: 10 } } };
+        loadConfig.mockReturnValue(cfgC);
+        setRuntimeConfigSnapshot(cfgC);
+        await handler(
+          createTelegramPrivateMediaContext({
+            messageId: messageId + 3,
+            fileId: `lower-${messageId}`,
+          }),
+        );
+        expect(saveRemoteMedia).toHaveBeenLastCalledWith(
+          expect.objectContaining({ maxBytes: 10 * 1024 * 1024 }),
+        );
+      } else {
+        expect(getNextFile).toHaveBeenCalledOnce();
+        expect(saveRemoteMedia).toHaveBeenLastCalledWith(
+          expect.objectContaining({ maxBytes: 40 * 1024 * 1024 }),
+        );
+      }
     },
   );
 
