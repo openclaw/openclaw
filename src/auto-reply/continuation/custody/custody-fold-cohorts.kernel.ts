@@ -318,11 +318,18 @@ export function claimFoldPaymentInDatabase(
       skipped.push(cohort);
       continue;
     }
-    // Preserve an existing bound target from annotation or an earlier intent; never overwrite it
-    // with a replacement session or chain observed later.
-    const boundTargetSessionId = cohort.targetSessionId ?? input.targetSessionId;
+    // For `event` cohorts, NEVER rebind a NULL target from a later occupant — an unnamed/unbound
+    // event cohort must fail closed (held). Only adopted legacy `unidentified` folds bind on claim.
+    const boundTargetSessionId =
+      cohort.origin === "event"
+        ? cohort.targetSessionId
+        : (cohort.targetSessionId ?? input.targetSessionId);
     const boundTargetChainId =
-      cohort.targetSessionId !== undefined ? cohort.targetChainId : input.targetChainId;
+      cohort.origin === "event"
+        ? cohort.targetChainId
+        : cohort.targetSessionId !== undefined
+          ? cohort.targetChainId
+          : input.targetChainId;
     executeSqliteQuerySync(
       db,
       custodyDb(db)
@@ -425,7 +432,9 @@ export function settleFoldPaymentInDatabase(
         owners.add(record.ownerSessionKey);
       }
     }
-    if (claimedCopies === 0) {
+    // Keep `paid` event cohorts as durable paid witnesses until retention pruning so a replay
+    // across session/chain replacement can never charge the replacement entry.
+    if (claimedCopies === 0 && cohort.origin !== "event") {
       executeSqliteQuerySync(
         db,
         custodyDb(db).deleteFrom(CONTINUATION_FOLD_COHORTS_TABLE).where("cohort_id", "=", cohortId),
@@ -522,7 +531,11 @@ function hasStaleMember(db: EngineConnection, cohortId: string): boolean {
 
 export function listFoldCohortsInDatabase(
   db: EngineConnection,
-  query: { states: readonly ContinuationFoldCohortState[]; reconcilableUnpaidOnly?: boolean },
+  query: {
+    states: readonly ContinuationFoldCohortState[];
+    reconcilableUnpaidOnly?: boolean;
+    staleUnpaidOnly?: boolean;
+  },
 ): ContinuationFoldCohort[] {
   if (!tableExists(db, CONTINUATION_FOLD_COHORTS_TABLE) || query.states.length === 0) {
     return [];
@@ -536,24 +549,31 @@ export function listFoldCohortsInDatabase(
       .orderBy("created_at")
       .orderBy("cohort_id"),
   ).rows.map(decodeCohortRow);
-  if (!query.reconcilableUnpaidOnly || !tableExists(db, CONTINUATION_FOLD_COHORT_MEMBERS_TABLE)) {
+  if (!tableExists(db, CONTINUATION_FOLD_COHORT_MEMBERS_TABLE)) {
     return rows;
   }
-  // An unpaid cohort with no live bound carrier and no stale (older-build rewritten) membership
-  // either had zero queued members at annotation or its carriers terminalized via exception
-  // fallback; reconciliation owns paying or holding it.
-  return rows.filter(
-    (cohort) => !hasLiveBoundMember(db, cohort.cohortId) && !hasStaleMember(db, cohort.cohortId),
-  );
+  if (query.reconcilableUnpaidOnly) {
+    // An unpaid cohort with no live bound carrier and no stale (older-build rewritten) membership
+    // either had zero queued members at annotation or its carriers terminalized via exception
+    // fallback; reconciliation owns paying or holding it.
+    return rows.filter(
+      (cohort) => !hasLiveBoundMember(db, cohort.cohortId) && !hasStaleMember(db, cohort.cohortId),
+    );
+  }
+  if (query.staleUnpaidOnly) {
+    // An unpaid cohort with no live bound carrier and at least one stale membership (older writer
+    // moved the carrier revision) must be visibly held, never silently pruned unpaid.
+    return rows.filter(
+      (cohort) => !hasLiveBoundMember(db, cohort.cohortId) && hasStaleMember(db, cohort.cohortId),
+    );
+  }
+  return rows;
 }
 
 /**
- * A cohort no live row carries at its current revision can never be claimed by a
- * live delegate: an older build rewrote or cleared every copy (stale membership),
- * or every carrier ended. Unpaid cohorts without stale memberships belong to
- * boot/upkeep reconciliation (never dropped here); unpaid ones with stale
- * memberships qualify only from an earlier process; paid ones once their last
- * claimed copy ends; held ones once retention expires.
+ * Retention pruning for terminal (`paid` and `held`) cohorts once past the retention
+ * window and no live row carries them at its current revision. Unpaid cohorts are
+ * NEVER pruned here — reconciliation owns paying or visibly holding every unpaid cohort.
  */
 export function pruneOrphanFoldCohortsInDatabase(
   db: EngineConnection,
@@ -562,25 +582,9 @@ export function pruneOrphanFoldCohortsInDatabase(
   if (!tableExists(db, CONTINUATION_FOLD_COHORTS_TABLE)) {
     return { dropped: [] };
   }
-  const dropped = listFoldCohortsInDatabase(db, { states: ["unpaid", "held", "paid"] }).filter(
-    (cohort) => {
-      if (
-        cohort.state !== "paid" &&
-        !(cohort.state === "unpaid"
-          ? cohort.createdAt < input.unpaidCreatedBefore
-          : cohort.updatedAt < input.heldUpdatedBefore)
-      ) {
-        return false;
-      }
-      if (hasLiveBoundMember(db, cohort.cohortId)) {
-        return false;
-      }
-      if (cohort.state === "unpaid") {
-        // Only drop an unpaid cohort whose carrier was rewritten by an older build (stale membership).
-        return hasStaleMember(db, cohort.cohortId);
-      }
-      return true;
-    },
+  const dropped = listFoldCohortsInDatabase(db, { states: ["held", "paid"] }).filter(
+    (cohort) =>
+      cohort.updatedAt < input.heldUpdatedBefore && !hasLiveBoundMember(db, cohort.cohortId),
   );
   for (const cohort of dropped) {
     executeSqliteQuerySync(

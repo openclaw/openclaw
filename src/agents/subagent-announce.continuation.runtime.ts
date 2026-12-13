@@ -120,10 +120,11 @@ async function drainChildContinuationQueue(params: {
           { agentId, sessionKey: params.childSessionKey, storePath },
           (entry) => {
             if (
-              (expectedSessionId && entry.sessionId !== expectedSessionId) ||
-              (expectedChainId !== undefined &&
-                entry.continuationChainId !== undefined &&
-                entry.continuationChainId !== expectedChainId)
+              !expectedSessionId ||
+              entry.sessionId !== expectedSessionId ||
+              !expectedChainId ||
+              !entry.continuationChainId ||
+              entry.continuationChainId !== expectedChainId
             ) {
               targetMismatch = true;
               return null;
@@ -138,6 +139,9 @@ async function drainChildContinuationQueue(params: {
           { requireWriteSuccess: true },
         );
         if (targetMismatch) {
+          defaultRuntime.error?.(
+            `[continuation:drain-persist-target-mismatch] child=${params.childSessionKey} session or chain identity changed; refused advanced chain-state write`,
+          );
           return false;
         }
         if (!persisted) {

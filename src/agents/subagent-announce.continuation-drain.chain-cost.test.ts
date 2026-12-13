@@ -698,6 +698,7 @@ describe("subagent-announce continuation drain (F7)", () => {
     const childEntry = {
       sessionId: "session-child",
       updatedAt: Date.now(),
+      continuationChainId: "chain-cost-child",
       continuationChainCount: 1,
       continuationChainStartedAt: 1_700_000_000_000,
       continuationChainTokens: 5_000,
@@ -807,6 +808,7 @@ describe("subagent-announce continuation drain (F7)", () => {
     const childEntry = {
       sessionId: "session-child",
       updatedAt: Date.now(),
+      continuationChainId: "chain-cost-child-noop",
       continuationChainCount: 1,
       continuationChainStartedAt: 1_700_000_000_000,
       continuationChainTokens: 5_000,
@@ -845,6 +847,7 @@ describe("subagent-announce continuation drain (F7)", () => {
             "run-cost-child-noop",
           ),
           sessionId: childEntry.sessionId,
+          chainId: childEntry.continuationChainId,
           amount: 550_000,
         }),
       ],

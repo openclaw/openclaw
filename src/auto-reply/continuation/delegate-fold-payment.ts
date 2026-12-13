@@ -112,9 +112,14 @@ function targetMatchesEntry(
   entry: Pick<SessionEntry, "sessionId" | "continuationChainId">,
   expectedTarget: ContinuationFoldChargeTarget,
 ): boolean {
+  // Fail closed when either sessionId or chainId is unnamed/missing on either side.
   return (
+    Boolean(entry.sessionId) &&
+    Boolean(expectedTarget.sessionId) &&
     entry.sessionId === expectedTarget.sessionId &&
-    (expectedTarget.chainId === undefined || entry.continuationChainId === expectedTarget.chainId)
+    typeof expectedTarget.chainId === "string" &&
+    expectedTarget.chainId.length > 0 &&
+    entry.continuationChainId === expectedTarget.chainId
   );
 }
 
@@ -241,11 +246,16 @@ function receiptVerdict(
   entry: SessionEntry | undefined,
   cohort: ContinuationFoldCohort,
 ): ReceiptVerdict {
-  // A missing entry or unbound intent can never prove a receipt belongs to this debt.
-  if (!entry || !entry.sessionId || cohort.targetSessionId === undefined) {
+  // A missing entry or unbound/unnamed target identity can never prove a receipt belongs to this debt.
+  if (
+    !entry ||
+    !entry.sessionId ||
+    cohort.targetSessionId === undefined ||
+    cohort.targetChainId === undefined
+  ) {
     return "ambiguous";
   }
-  // Validate session AND chain identity BEFORE accepting any receipt.
+  // Validate exact session AND chain identity BEFORE accepting any receipt.
   if (
     !targetMatchesEntry(entry, {
       sessionId: cohort.targetSessionId,
@@ -357,17 +367,17 @@ export async function payContinuationFoldCohorts(params: {
     return NO_PAYMENT;
   }
   let currentEntry: SessionEntry | undefined;
-  let readFailed = false;
   try {
     currentEntry = readEntry(scope);
   } catch (error) {
-    readFailed = true;
+    if (!params.expectedTarget) {
+      // Re-throw so callers (e.g. dispatchToolDelegates) run their distinct fallback instead of
+      // treating an unreadable entry as 0 owed debt.
+      throw error;
+    }
     log.warn(
-      `[continuation:fold-read-failed] session=${scope.sessionKey} error=${formatErrorMessage(error)}: leaving cohorts unpaid for reconciliation`,
+      `[continuation:fold-read-failed] session=${scope.sessionKey} error=${formatErrorMessage(error)}: proceeding with caller-supplied target identity`,
     );
-  }
-  if (readFailed && !params.expectedTarget) {
-    return NO_PAYMENT;
   }
   const targetSessionId = params.expectedTarget?.sessionId ?? currentEntry?.sessionId;
   const targetChainId = params.expectedTarget
@@ -398,7 +408,8 @@ async function payClaimedCohorts(params: {
   targetSessionId: string | undefined;
   targetChainId: string | undefined;
 }): Promise<ContinuationFoldPayment> {
-  const { scope, payer, currentEntry, targetSessionId, targetChainId } = params;
+  const { scope, payer, targetSessionId, targetChainId } = params;
+  let sampledEntry = params.currentEntry;
   const { claimed: cohorts, skipped } = await claimContinuationFoldPayment({
     ownerSessionKey: scope.sessionKey,
     recordIds: [...(params.recordIds ?? [])],
@@ -409,31 +420,66 @@ async function payClaimedCohorts(params: {
     ...(targetChainId ? { targetChainId } : {}),
     now: Date.now(),
   });
-  const committedEntryTokens =
-    currentEntry &&
-    (targetSessionId === undefined ||
-      targetMatchesEntry(currentEntry, { sessionId: targetSessionId, chainId: targetChainId }))
-      ? (currentEntry.continuationChainTokens ?? 0)
-      : undefined;
-  // A skipped `paying` cohort whose exact bound receipt is ALREADY on `currentEntry` is already
-  // reflected in `committedEntryTokens` — do not add its amount a second time in budget checks.
+  // If another payer committed AND settled a cohort between our entry read and claim, re-read
+  // the entry so `committedEntryTokens` reflects the newly settled tokens.
+  const settledAfterRead = skipped.filter(
+    (cohort) =>
+      cohort.state === "paid" &&
+      !(
+        sampledEntry?.sessionId &&
+        cohort.targetSessionId &&
+        cohort.targetChainId &&
+        targetMatchesEntry(sampledEntry, {
+          sessionId: cohort.targetSessionId,
+          chainId: cohort.targetChainId,
+        }) &&
+        classifyReceipt(sampledEntry.continuationChainFoldReceipts ?? [], sampledEntry, cohort) ===
+          "exact"
+      ),
+  );
+  if (settledAfterRead.length > 0) {
+    try {
+      sampledEntry = readEntry(scope) ?? sampledEntry;
+    } catch {
+      // Keep prior sampledEntry; any still-unreceipted settled cohort is counted below.
+    }
+  }
+  const entryMatchesTarget = (entry: SessionEntry | undefined) =>
+    Boolean(
+      entry &&
+      targetSessionId &&
+      targetChainId &&
+      targetMatchesEntry(entry, { sessionId: targetSessionId, chainId: targetChainId }),
+    );
+  const committedFrom = (entry: SessionEntry | undefined) =>
+    entryMatchesTarget(entry) ? (entry?.continuationChainTokens ?? 0) : undefined;
+  const isReceiptedOn = (entry: SessionEntry | undefined, cohort: ContinuationFoldCohort) =>
+    Boolean(
+      entry?.sessionId &&
+      cohort.targetSessionId &&
+      cohort.targetChainId &&
+      targetMatchesEntry(entry, {
+        sessionId: cohort.targetSessionId,
+        chainId: cohort.targetChainId,
+      }) &&
+      classifyReceipt(entry.continuationChainFoldReceipts ?? [], entry, cohort) === "exact",
+    );
+  // A skipped `paying` or `paid` cohort whose exact bound receipt is ALREADY on `sampledEntry`
+  // is reflected in `committedEntryTokens` — do not add its amount a second time in budget checks.
   const skippedOwed = skipped.filter((cohort) => {
-    if (cohort.state !== "paying" && cohort.state !== "held") {
-      return false;
+    if (cohort.state === "held") {
+      return true;
     }
-    if (
-      cohort.state === "paying" &&
-      currentEntry?.sessionId &&
-      cohort.targetSessionId === currentEntry.sessionId &&
-      cohort.targetChainId === (currentEntry.continuationChainId ?? undefined) &&
-      classifyReceipt(currentEntry.continuationChainFoldReceipts ?? [], currentEntry, cohort) ===
-        "exact"
-    ) {
-      return false;
+    if (cohort.state === "paying") {
+      return !isReceiptedOn(sampledEntry, cohort);
     }
-    return true;
+    if (cohort.state === "paid") {
+      return settledAfterRead.includes(cohort) && !isReceiptedOn(sampledEntry, cohort);
+    }
+    return false;
   });
   if (cohorts.length === 0) {
+    const committedEntryTokens = committedFrom(sampledEntry);
     return skippedOwed.length > 0 || committedEntryTokens !== undefined
       ? {
           ...NO_PAYMENT,
@@ -443,22 +489,21 @@ async function payClaimedCohorts(params: {
       : NO_PAYMENT;
   }
   logUncertainCharges(cohorts);
-  // Group claimed cohorts by their bound `(targetSessionId, targetChainId)`. A cohort without a
-  // bound target session is NEVER charged (it goes straight to decideFromEntry -> held).
+  // Group claimed cohorts by their bound `(targetSessionId, targetChainId)`. A cohort missing
+  // EITHER sessionId or chainId is NEVER charged (it goes straight to decideFromEntry -> held).
   const byTarget = new Map<
     string,
     { target?: ContinuationFoldChargeTarget; list: ContinuationFoldCohort[] }
   >();
   for (const cohort of cohorts) {
-    const key = cohort.targetSessionId
-      ? `${cohort.targetSessionId}\0${cohort.targetChainId ?? ""}`
-      : "";
+    const bound = Boolean(cohort.targetSessionId && cohort.targetChainId);
+    const key = bound ? `${cohort.targetSessionId}\0${cohort.targetChainId}` : "";
     const existing = byTarget.get(key);
     if (existing) {
       existing.list.push(cohort);
     } else {
       byTarget.set(key, {
-        ...(cohort.targetSessionId
+        ...(bound && cohort.targetSessionId && cohort.targetChainId
           ? {
               target: {
                 sessionId: cohort.targetSessionId,
@@ -470,7 +515,7 @@ async function payClaimedCohorts(params: {
       });
     }
   }
-  let entry: SessionEntry | null | undefined = currentEntry;
+  let entry: SessionEntry | null | undefined = sampledEntry;
   const allFresh: string[] = [];
   for (const { target, list } of byTarget.values()) {
     if (!target) {
@@ -481,8 +526,12 @@ async function payClaimedCohorts(params: {
       entry = result.entry;
       allFresh.push(...result.freshCohortIds);
     } catch (error) {
-      // The commit may have landed: whatever the entry now shows is counted as this charge.
-      allFresh.push(...list.map((cohort) => cohort.cohortId));
+      // Only count cohorts that were NOT already receipted on `sampledEntry` as freshly added.
+      for (const cohort of list) {
+        if (!isReceiptedOn(sampledEntry, cohort)) {
+          allFresh.push(cohort.cohortId);
+        }
+      }
       log.warn(
         `[continuation:fold-charge-failed] session=${scope.sessionKey} cohorts=${list.length} error=${formatErrorMessage(error)}`,
       );
@@ -492,6 +541,7 @@ async function payClaimedCohorts(params: {
         log.warn(
           `[continuation:fold-charge-unknown] session=${scope.sessionKey} cohorts=${list.map((cohort) => cohort.cohortId).join(",")} error=${formatErrorMessage(readError)}: kept for reconciliation`,
         );
+        const committedEntryTokens = committedFrom(sampledEntry);
         return {
           charged: [],
           uncharged: cohorts,
@@ -508,6 +558,7 @@ async function payClaimedCohorts(params: {
     freshCohortIds: allFresh,
     payer,
   });
+  const committedEntryTokens = committedFrom(entry ?? sampledEntry);
   return {
     ...decided,
     skippedOwed,
@@ -583,12 +634,63 @@ export async function reconcileContinuationFoldPayments(params: {
   }
   for (const [owner, cohorts] of unpaidByOwner) {
     const scope = params.resolveScope(owner);
-    const payment = await payContinuationFoldCohorts({
-      scope,
+    try {
+      const payment = await payContinuationFoldCohorts({
+        scope,
+        cohortIds: cohorts.map((cohort) => cohort.cohortId),
+      });
+      totals.charged += payment.charged.length;
+      totals.pending += payment.uncharged.length;
+    } catch (error) {
+      totals.pending += cohorts.length;
+      log.warn(
+        `[continuation:fold-reconcile-unreadable] session=${owner} cohorts=${cohorts.length} error=${formatErrorMessage(error)}: kept for the next pass`,
+      );
+    }
+  }
+
+  // Unpaid cohorts whose carriers all went stale (rewritten/terminalized by an older build)
+  // must be visibly HELD, never silently pruned unpaid.
+  const staleUnpaid = (
+    await listContinuationFoldCohorts({ states: ["unpaid"], staleUnpaidOnly: true })
+  ).filter(
+    (cohort) =>
+      params.unpaidCreatedAtOrBefore === undefined ||
+      cohort.createdAt <= params.unpaidCreatedAtOrBefore,
+  );
+  const staleByOwner = new Map<string, ContinuationFoldCohort[]>();
+  for (const cohort of staleUnpaid) {
+    staleByOwner.set(cohort.ownerSessionKey, [
+      ...(staleByOwner.get(cohort.ownerSessionKey) ?? []),
+      cohort,
+    ]);
+  }
+  for (const [owner, cohorts] of staleByOwner) {
+    const now = Date.now();
+    const holdPayer = `stale-carrier-hold-${crypto.randomUUID()}`;
+    const { claimed } = await claimContinuationFoldPayment({
+      ownerSessionKey: owner,
+      recordIds: [],
       cohortIds: cohorts.map((cohort) => cohort.cohortId),
+      excludeCohortIds: [],
+      payer: holdPayer,
+      now,
     });
-    totals.charged += payment.charged.length;
-    totals.pending += payment.uncharged.length;
+    if (claimed.length === 0) {
+      continue;
+    }
+    await releaseContinuationFoldPayment({
+      cohortIds: claimed.map((cohort) => cohort.cohortId),
+      payer: holdPayer,
+      to: "held",
+      now,
+    });
+    totals.held += claimed.length;
+    for (const cohort of claimed) {
+      log.warn(
+        `[continuation:fold-cohort-held] cohort=${cohort.cohortId} session=${cohort.ownerSessionKey} amount=${cohort.amount}: every carrier row moved revision under an older writer; holding unpaid debt visibly instead of dropping it`,
+      );
+    }
   }
   return totals;
 }

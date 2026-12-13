@@ -67,11 +67,13 @@ function sessionRowChainState(sessionKey: string, storePath: string, entry: Sess
     const updated = await updateSessionEntry(
       { sessionKey, storePath },
       (sessionEntry) => {
+        // Fail closed when sessionId or chainId is missing on either side or mismatches.
         if (
-          (expectedSessionId && sessionEntry.sessionId !== expectedSessionId) ||
-          (expectedChainId !== undefined &&
-            sessionEntry.continuationChainId !== undefined &&
-            sessionEntry.continuationChainId !== expectedChainId)
+          !expectedSessionId ||
+          sessionEntry.sessionId !== expectedSessionId ||
+          !expectedChainId ||
+          !sessionEntry.continuationChainId ||
+          sessionEntry.continuationChainId !== expectedChainId
         ) {
           targetMismatch = true;
           return null;
@@ -88,7 +90,7 @@ function sessionRowChainState(sessionKey: string, storePath: string, entry: Sess
       { requireWriteSuccess: true },
     );
     if (targetMismatch) {
-      return;
+      throw new Error(`session or chain identity changed during recovery: ${sessionKey}`);
     }
     if (!updated) {
       throw new Error(`session entry disappeared during recovery: ${sessionKey}`);

@@ -142,6 +142,7 @@ async function seedChild(sessionKey: string): Promise<void> {
   await upsertSessionEntryCore(
     { sessionKey, agentId: "main", storePath: storePath() },
     {
+      continuationChainId: `chain-${sessionKey}`,
       continuationChainCount: 1,
       continuationChainStartedAt: 1_700_000_000_000,
       continuationChainTokens: BASE_TOKENS,
@@ -345,6 +346,7 @@ describe("chain-cost folds charged by cohort", () => {
       await recoverNow();
       expect(chainTokens(sessionKey)).toBe(BASE_TOKENS + 500);
       if (prunedBeforeReplay) {
+        vi.setSystemTime(Date.now() + 8 * 24 * 60 * 60 * 1000);
         await maintainContinuationCustody({ aliveSince: Date.now() + 1 });
       }
 

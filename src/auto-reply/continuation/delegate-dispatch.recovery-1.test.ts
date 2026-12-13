@@ -442,6 +442,7 @@ describe("recoverPendingContinuationDelegates", () => {
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
+        continuationChainId: "chain-child",
         continuationChainCount: 0,
         continuationChainStartedAt: Date.now(),
         continuationChainTokens: 0,
@@ -474,6 +475,7 @@ describe("recoverPendingContinuationDelegates", () => {
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
+        continuationChainId: "chain-child",
         continuationChainCount: 0,
         continuationChainStartedAt: Date.now(),
         continuationChainTokens: 0,
@@ -552,7 +554,11 @@ describe("recoverPendingContinuationDelegates", () => {
       delayMs: 60_000,
     });
     loadSessionStoreForRecoveryMock.mockReturnValue({
-      [sessionKey]: { sessionId: "session-child", continuationChainCount: 0 },
+      [sessionKey]: {
+        sessionId: "session-child",
+        continuationChainId: "chain-child",
+        continuationChainCount: 0,
+      },
     });
 
     const recovered = await recoverPendingContinuationDelegates({
@@ -598,6 +604,7 @@ describe("recoverPendingContinuationDelegates", () => {
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
+        continuationChainId: "chain-child",
         continuationChainCount: 1,
         continuationChainStartedAt: 1_700_000_000_000,
         continuationChainTokens: 555_000,
@@ -641,6 +648,7 @@ describe("recoverPendingContinuationDelegates", () => {
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
+        continuationChainId: "chain-child",
         continuationChainCount: 1,
         continuationChainStartedAt: 1_700_000_000_000,
         continuationChainTokens: 300_000,
@@ -710,7 +718,11 @@ describe("recoverPendingContinuationDelegates", () => {
   it("keeps regular accepted rows recoverable when recovered chain-state persist fails", async () => {
     const sessionKey = "agent:main:subagent:delegate-recover-persist-fail";
     loadSessionStoreForRecoveryMock.mockReturnValue({
-      [sessionKey]: { sessionId: "session-child", continuationChainCount: 0 },
+      [sessionKey]: {
+        sessionId: "session-child",
+        continuationChainId: "chain-child",
+        continuationChainCount: 0,
+      },
     });
     const record = await enqueuePendingDelegate(sessionKey, {
       task: "accepted before persist failure",
@@ -782,6 +794,7 @@ describe("recoverPendingContinuationDelegates", () => {
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
+        continuationChainId: "chain-child",
         continuationChainCount: 1,
         continuationChainStartedAt: 1_700_000_000_000,
         continuationChainTokens: 100_000,
@@ -815,6 +828,7 @@ describe("recoverPendingContinuationDelegates", () => {
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
+        continuationChainId: "chain-child",
         continuationChainCount: 1,
         continuationChainStartedAt: 1_700_000_000_000,
         continuationChainTokens: 100_000,
@@ -858,6 +872,7 @@ describe("recoverPendingContinuationDelegates", () => {
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
+        continuationChainId: "chain-child",
         continuationChainCount: 1,
         continuationChainStartedAt: 1_700_000_000_000,
         continuationChainTokens: 100_000,
@@ -906,6 +921,7 @@ describe("recoverPendingContinuationDelegates", () => {
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
+        continuationChainId: "chain-child",
         continuationChainCount: 1,
         continuationChainStartedAt: 1_700_000_000_000,
         continuationChainTokens: 100_000,
@@ -980,6 +996,7 @@ describe("recoverPendingContinuationDelegates", () => {
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
+        continuationChainId: "chain-child",
         continuationChainCount: 2,
         continuationChainStartedAt: 1_700_000_000_000,
         continuationChainTokens: 150_000,
@@ -1043,6 +1060,7 @@ describe("recoverPendingContinuationDelegates", () => {
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
+        continuationChainId: "chain-child",
         continuationChainCount: 2,
         continuationChainStartedAt: 1_700_000_000_000,
         continuationChainTokens: 600_000,

@@ -531,7 +531,11 @@ export function releaseContinuationFoldPayment(
 }
 
 export function listContinuationFoldCohorts(
-  query: { states: readonly ContinuationFoldCohortState[]; reconcilableUnpaidOnly?: boolean },
+  query: {
+    states: readonly ContinuationFoldCohortState[];
+    reconcilableUnpaidOnly?: boolean;
+    staleUnpaidOnly?: boolean;
+  },
   options?: ContinuationCustodyStoreOptions,
 ): Promise<ContinuationFoldCohort[]> {
   return execute(
@@ -540,6 +544,7 @@ export function listContinuationFoldCohorts(
     {
       states: [...query.states],
       ...(query.reconcilableUnpaidOnly ? { reconcilableUnpaidOnly: true } : {}),
+      ...(query.staleUnpaidOnly ? { staleUnpaidOnly: true } : {}),
     },
     [],
   );

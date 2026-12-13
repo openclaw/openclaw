@@ -305,6 +305,7 @@ describe("recoverPendingContinuationDelegates", () => {
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
+        continuationChainId: "chain-child",
         continuationChainCount: 1,
         continuationChainStartedAt: 1_700_000_000_000,
         continuationChainTokens: 300_000,
@@ -361,6 +362,7 @@ describe("recoverPendingContinuationDelegates", () => {
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
+        continuationChainId: "chain-child",
         continuationChainCount: 0,
         continuationChainStartedAt: 1_700_000_000_000,
         continuationChainTokens: 100_000,
@@ -420,6 +422,7 @@ describe("recoverPendingContinuationDelegates", () => {
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
+        continuationChainId: "chain-child",
         continuationChainCount: 0,
         continuationChainStartedAt: 1_700_000_000_000,
         continuationChainTokens: 0,

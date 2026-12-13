@@ -17,6 +17,7 @@ const admittedChildRuns = new Map<
 // delegate-dispatch.test.ts).
 const loadOwnerSession = (sessionKey: string) => ({
   sessionId: `session-${sessionKey}`,
+  continuationChainId: `chain-${sessionKey}`,
   lifecycleRevision: "revision-1",
 });
 

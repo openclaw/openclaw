@@ -201,7 +201,8 @@ export async function dispatchToolDelegates(
   // session entry; one still owed (failed charge, paying by another claimant, or held) is
   // counted once in this dispatch's budget basis.
   let appliedChainTokensFold = 0;
-  let budgetChainTokensFold = 0;
+  let addedChainTokensFold = 0;
+  let owedChainTokensFold = 0;
   let committedEntryTokens: number | undefined;
   if (params.applyDelegateChainTokensFold && params.chainTokensFoldScope) {
     try {
@@ -212,8 +213,9 @@ export async function dispatchToolDelegates(
         ),
         excludeCohortIds: params.chainTokensFoldCountedCohortIds ?? [],
       });
+      addedChainTokensFold = payment.addedTokens;
       appliedChainTokensFold = payment.addedTokens + sumFoldCohorts(payment.uncharged);
-      budgetChainTokensFold = appliedChainTokensFold + sumFoldCohorts(payment.skippedOwed);
+      owedChainTokensFold = sumFoldCohorts(payment.uncharged) + sumFoldCohorts(payment.skippedOwed);
       committedEntryTokens = payment.committedEntryTokens;
     } catch (error) {
       const excluded = new Set(params.chainTokensFoldCountedCohortIds ?? []);
@@ -233,17 +235,19 @@ export async function dispatchToolDelegates(
       appliedChainTokensFold =
         [...distinctCohorts.values()].reduce((sum, amount) => sum + amount, 0) +
         unidentifiedFallback;
-      budgetChainTokensFold = appliedChainTokensFold;
+      owedChainTokensFold = appliedChainTokensFold;
       log.warn(
         `[continuation:fold-payment-failed] session=${sessionKey} counting ${appliedChainTokensFold} claimed fold tokens in memory only: ${formatErrorMessage(error)}`,
       );
     }
   }
+  // `committedEntryTokens` already reflects post-charge / post-reread committed tokens, so
+  // `addedChainTokensFold` is compared against it via `max` rather than added on top of it.
   const baseAccumulatedTokens =
     committedEntryTokens !== undefined
-      ? Math.max(chainState.accumulatedChainTokens, committedEntryTokens)
-      : chainState.accumulatedChainTokens;
-  let currentAccumulatedTokens = baseAccumulatedTokens + budgetChainTokensFold;
+      ? Math.max(chainState.accumulatedChainTokens + addedChainTokensFold, committedEntryTokens)
+      : chainState.accumulatedChainTokens + addedChainTokensFold;
+  let currentAccumulatedTokens = baseAccumulatedTokens + owedChainTokensFold;
   let currentChainId = chainState.chainId;
   let chainStatePersistedBeforeTerminalCommit = false;
   const terminalChainStateForDelegate = (delegate: PendingContinuationDelegate): ChainState =>
