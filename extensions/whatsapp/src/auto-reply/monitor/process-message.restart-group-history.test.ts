@@ -19,6 +19,7 @@ import {
   startInboxMonitor,
   waitForInboundWorkDrained,
 } from "../../monitor-inbox.test-harness.js";
+import { lookupInboundMessageMeta } from "../../quoted-message.js";
 import { getWhatsAppRuntime } from "../../runtime.js";
 import { createWebOnMessageHandler } from "./on-message.js";
 
@@ -870,6 +871,60 @@ describe("WhatsApp queued followup group context across restart", () => {
     const { recovered } = await restartAndRecover(cfg, queue, 1);
     expect(recovered.map((entry) => entry.history)).toEqual([["Delivery: Friday"]]);
   });
+
+  it.each([false, true])(
+    "dispatches a matched mention edit even if both history writes fail (stall retry=%s)",
+    async (stall) => {
+      const queue = createTestDurableInboundQueue();
+      const update = queue.updateMetadata!.bind(queue);
+      const resume = Promise.withResolvers<void>();
+      const text = "@123 Is Friday confirmed?";
+      const note = "msg-edit-mention";
+      let attempts = 0;
+      queue.updateMetadata = async (claim, options) => {
+        if (options.metadata?.admittedGroupHistory?.[0]?.body === text) {
+          attempts += 1;
+          if (stall && attempts === 2) {
+            await resume.promise;
+          }
+          throw new Error("failed to refresh pending history");
+        }
+        return update(claim, options);
+      };
+      const bodies: string[] = [];
+      const defer = deferTurns([]);
+      const monitor = await startMonitor(makeGroupConfig(), queue, async (params) => {
+        bodies.push(params.ctx.Body ?? "");
+        if (bodies.length === 1) {
+          return defer(params);
+        }
+        await params.replyOptions?.turnAdoptionLifecycle?.onAdopted?.();
+        return NO_REPLY;
+      });
+      try {
+        await sendNote(monitor, note, "Delivery: Thursday", 1_700_000_045);
+        sendQuestion(monitor, "msg-held-question", "@123 When is delivery?", 1_700_000_046);
+        await waitForInboundWorkDrained();
+        expect(bodies).toHaveLength(1);
+        sendGroupEdit(
+          monitor,
+          note,
+          SENDER_JID,
+          { extendedTextMessage: { text, contextInfo: { mentionedJid: [SELF_JID] } } },
+          1_700_000_047,
+        );
+        await vi.waitFor(() => expect(attempts).toBe(2), { timeout: 5_000 });
+        await vi.waitFor(() => expect(bodies).toHaveLength(2), { timeout: 5_000 });
+        expect(bodies[1]).toContain(text);
+        expect(lookupInboundMessageMeta("default", GROUP_JID, note)?.body).toBe(text);
+      } finally {
+        resume.resolve();
+        await monitor.listener.close();
+      }
+      expect(bodies).toHaveLength(2);
+      expect(await queue.listPending({ limit: "all" })).toHaveLength(1);
+    },
+  );
 
   it("retries a failed quiet history edit write before restart", async () => {
     const cfg = makeGroupConfig();

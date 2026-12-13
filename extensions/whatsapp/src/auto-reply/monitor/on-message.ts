@@ -60,7 +60,7 @@ import {
   snapshotGroupHistory,
   type GroupHistoryEntry,
 } from "./inbound-context.js";
-import { updateLastRouteInBackground } from "./last-route.js";
+import { trackBackgroundTask, updateLastRouteInBackground } from "./last-route.js";
 import { processMessage } from "./process-message.js";
 import {
   createWhatsAppStatusReactionController,
@@ -266,16 +266,25 @@ export function createWebOnMessageHandler(params: {
       if (!edit) {
         return;
       }
-      const refreshed = await edit.refreshed;
       cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, editId, {
         body: msg.payload.body,
         participant: msg.platform.senderJid,
       });
       if (msg.wasMentioned === false) {
-        if (refreshed?.every(Boolean)) {
+        if ((await edit.refreshed)?.every(Boolean)) {
           await ingressLifecycle?.onAdopted();
         }
         return;
+      }
+      if (edit.refreshed) {
+        trackBackgroundTask(
+          params.backgroundTasks,
+          edit.refreshed.catch(() => {
+            params.replyLogger.warn(
+              "could not persist WhatsApp group history after a mention edit",
+            );
+          }),
+        );
       }
     }
     const restoreAdmittedHistory = () => {
