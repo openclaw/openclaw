@@ -35,7 +35,6 @@ async function workspaceFixture(beforeDownload?: () => Promise<void>) {
     isOwnerCurrent: () => !owner.signal.aborted,
     workspaceTransfer: transfer,
     runWorkspaceCommand: async (command) => {
-      // The real node command defaults to 60 seconds if its caller drops this budget.
       expect(command.timeoutMs).toBe(600_000);
       command.assertCurrent?.();
       if (!command.transfer || command.transfer.direction !== "download") {

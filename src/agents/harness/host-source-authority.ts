@@ -25,7 +25,6 @@ import { requiresOperatorModelExecutionPolicy } from "../operator-access-program
 import type { getGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 
-/** Keep the original run and caller predicates attached to every host capability. */
 export function bindHarnessHostSourceAuthority(params: {
   attempt: {
     admittedRunContext: AdmittedRunContext;
@@ -111,7 +110,6 @@ export function bindHarnessSettledTurnCallback(
   };
 }
 
-/** Native delegation keeps the incumbent requester and its live turn authority. */
 export function bindHarnessNativeSpawnAuthority(
   participants: ReplyTurnParticipants | undefined,
   assertActive: () => void,
@@ -124,7 +122,6 @@ export function bindHarnessNativeSpawnAuthority(
     : undefined;
 }
 
-/** Acquires original-source model authority while the issuing host is active. */
 export function bindHarnessModelExecution(
   admittedRunContext: AdmittedRunContext,
   model: Parameters<NonNullable<AgentHarnessHostCapabilities["bindModelExecution"]>>[0],
@@ -146,7 +143,6 @@ registerAgentEventLifecycleRotationHandler("harness-retained-sources", () => {
   }
 });
 
-/** Transfers original-source custody while the issuing foreground host is still live. */
 export function retainHarnessSource(
   admittedRunContext: AdmittedRunContext,
   assertActive: () => void,
@@ -238,7 +234,6 @@ export function retainHarnessSource(
   });
 }
 
-/** Host-only original source; an explicit undefined operator identifies System work. */
 export type AgentHarnessCompactionSourceAuthority = Readonly<{
   assertActive: SessionSourceAssertion;
   prepareDispatch?: () => Promise<void>;
@@ -257,7 +252,6 @@ export function assertCompactionSource(
   }
 }
 
-/** Retains the existing issuer through queueing; the compaction work owner releases it. */
 export function retainAgentHarnessCompactionSource(
   source: AgentHarnessCompactionSourceAuthority | undefined,
 ): () => void {
@@ -278,7 +272,6 @@ export function retainAgentHarnessCompactionSource(
   };
 }
 
-/** The MCP store witness and work already admitted by the host expire together. */
 export function createHarnessHostLifetime(storeAdmission: object | undefined) {
   const controller = new AbortController();
   const toolMetadata: BeforeToolCallMetadataScope = { entries: new WeakMap() };

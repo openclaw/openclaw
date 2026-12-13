@@ -48,7 +48,6 @@ const namedRoles: OpenClawConfig = { gateway: { roles: { default: "viewer" } } }
 
 const reply = { role: "assistant", content: [{ type: "text", text: "Done." }] };
 
-/** Registers a run as the runner does. */
 function registered(
   runId: string,
   context: Partial<Parameters<typeof registerAgentRunContext>[1]> = {},
@@ -57,7 +56,6 @@ function registered(
   onTestFinished(() => clearAgentRunContext(runId));
 }
 
-/** The facts a broadcaster captures from the run's registry record and carries with the final. */
 const run = (runId: string) => ({ notificationRun: captureNotificationRunFacts(runId) });
 
 function recordingDestination() {
@@ -108,7 +106,6 @@ describe("notification intents", () => {
       title: "Ops",
       body: "Nightly failed and needs attention.",
     });
-    // Without an agent, the automation titles itself.
     delivery.handleEvent("cron", {
       action: "finished",
       status: "error",
@@ -220,12 +217,10 @@ describe("notification intents", () => {
     );
     expect(intents).toHaveLength(0);
 
-    // A person's message taking over the run makes its reply an ordinary one.
     registered("run-taken-over", {
       sessionKey: "agent:main:main",
       cronRunsByJobId: new Map([["cleanup", { nextCheckEnabled: false }]]),
     });
-    // The reply operation records the person's input that took the run over.
     const { replyOperation: takenOver } = createMockReplyOperation();
     markReplyOperationUserReplyAccepted(takenOver, "required");
     mocks.operationByRunId.mockImplementation((runId: string) =>
@@ -236,7 +231,6 @@ describe("notification intents", () => {
       { state: "final", runId: "run-taken-over", sessionKey: "agent:main:main", message: reply },
       { agentId: "main", sessionKeys: ["agent:main:main"], ...run("run-taken-over") },
     );
-    // The same holds for a person writing into the automation's own session.
     registered("run-cron-taken-over", { sessionKey: "agent:main:cron:cleanup:run:r1" });
     delivery.handleEvent(
       "chat",
@@ -264,13 +258,11 @@ describe("notification intents", () => {
     });
     registered("run-addressed");
 
-    // A post addressed to people finalizes without an agent reply.
     delivery.handleEvent(
       "chat",
       { state: "final", runId: "run-addressed" },
       { ...scope, ...run("run-addressed") },
     );
-    // A queued reply whose text the session-message stream already delivered.
     registered("run-queued");
     delivery.handleEvent(
       "chat",
@@ -282,7 +274,6 @@ describe("notification intents", () => {
     );
     expect(intents.map((intent) => intent.category)).toEqual(["agent-finished"]);
     intents.length = 0;
-    // No registered run at all, such as an injected message.
     delivery.handleEvent("chat", { state: "final", runId: "inject-1", message: reply }, scope);
     expect(intents).toHaveLength(0);
 
@@ -477,7 +468,6 @@ describe("detailed notification content", () => {
       title: "Login fix",
       body: summary,
     });
-    // Without a summary, detailed falls back to the identified copy.
     expect(renderNotificationCopy(intent, "detailed", labels).body).toBe("Finished its response.");
 
     const { intents, destination } = recordingDestination();
@@ -527,11 +517,9 @@ describe("detailed notification content", () => {
     expect(renderNotificationCopy(intent, "detailed").body).toBe(
       "Needs your approval.\nCommand: pnpm test --filter gateway",
     );
-    // Commands keep their shell syntax; they are not read as Markdown.
     expect(approvalRequestDetail({ command: "echo `date` *.log" })).toBe(
       "Command: echo `date` *.log",
     );
-    // Chat apps read Markdown, so there the command sits in a code fence.
     expect(approvalRequestDetail({ command: "echo `date` *.log" }, { fenceCommand: true })).toBe(
       "Command:\n```\necho `date` *.log\n```",
     );

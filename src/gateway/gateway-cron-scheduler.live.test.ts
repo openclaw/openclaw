@@ -84,7 +84,6 @@ describeLive("cron scheduling through an isolated Gateway", () => {
       }
       return pid;
     };
-    // PID publication precedes the receipt; gateway exit may beat socket delivery.
     return await Promise.race([
       receipts.waitFor(pidPath, "ready").then(readPid),
       gatewayClosed.then(readPid),
@@ -477,7 +476,6 @@ describeLive("cron scheduling through an isolated Gateway", () => {
             fixturePidBeforeSettlement(path.join(onExitDir, "payload-2.pid"), gatewayClosed),
             signal,
           );
-          // The replacement watcher joins its predecessor's payload before admission.
           expect(isProcessAlive(firstPid)).toBe(false);
           let completedRuns: CronRunLogEntry[] = [];
           const completionDeadline = Date.now() + 30_000;
@@ -494,7 +492,6 @@ describeLive("cron scheduling through an isolated Gateway", () => {
             await delay(100);
           } while (Date.now() < completionDeadline);
           expect(completedRuns).toHaveLength(2);
-          // Successful command receipts are published after the command scope joins exit.
           expect(isProcessAlive(secondPid)).toBe(false);
           expect(new Set(completedRuns.map((run) => run.summary))).toEqual(
             new Set(["on-exit payload 1", "on-exit payload 2"]),
@@ -545,7 +542,6 @@ describeLive("cron scheduling through an isolated Gateway", () => {
           ]);
         const { job } = await declare();
         for (let cycle = 0; cycle < 2; cycle += 1) {
-          // Seed the streak, but let the scheduler run the command and record the tenth failure.
           await cliJson(instance, [
             "gateway",
             "call",

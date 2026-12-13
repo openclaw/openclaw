@@ -1,7 +1,3 @@
-/**
- * Tests that chat send rejects deleted-agent sessions before dispatch.
- */
-
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../../infra/device-identity-async.js";

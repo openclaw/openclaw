@@ -1,4 +1,3 @@
-/** Retains cancellation selection, session facts, and exact dispatch ownership. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
 import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
@@ -75,7 +74,6 @@ export type KillSelection = {
   ownsRoot?: (entry: SubagentRunRecord) => boolean;
   selectPublishedRoot?: (entry: SubagentRunRecord) => boolean;
   controller?: Pick<ResolvedSubagentController, "controllerSessionKey" | "controllerAgentId">;
-  /** Keep inert roots as discovery anchors without preparing their session storage. */
   deferInertRoots?: boolean;
 };
 
@@ -94,12 +92,9 @@ export async function withSubagentKillScope<T>(
   onSnapshot?: (result: T) => void,
   finishResult?: (result: T) => T,
 ): Promise<T> {
-  // Discovery retains the cancellation scope, not a child's temporary write admission.
   const runInScope = AsyncLocalStorage.snapshot();
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
   const stateContext = captureOpenClawStateWorkerContext();
-  // The caller's authority is checked while the Stop selects its tree. Once the kill runs,
-  // the admitted Stop finishes; a later revocation applies to the caller's next request.
   let admitted = false;
   const assertCurrent = () => {
     assertSubagentRegistryWriteSourceCurrent(stateContext);
@@ -108,7 +103,6 @@ export async function withSubagentKillScope<T>(
     }
   };
   const cancellationControl = {
-    // The caller's read preparation also checks its authority, so it ends with admission.
     prepareRead: () => (admitted ? undefined : params.prepareRead?.()),
     assertCurrent,
   };
@@ -207,8 +201,6 @@ export async function withSubagentKillScope<T>(
       );
       retirements.push(retirement);
       const selectedEntry = () => retirement.observation.entry;
-      // The retirement owner exposes only this run (including its accepted rekey),
-      // or no entry once it is superseded/released.
       const ownsRun = () =>
         selectedEntry() !== undefined &&
         isAgentEventLifecycleGenerationCurrent(lifecycleGeneration);
@@ -254,7 +246,6 @@ export async function withSubagentKillScope<T>(
         discoveryFailed: false,
       };
       hold(tree);
-      // Publish each captured hold before another candidate's authority read can throw.
       trees.push(tree);
       pending.push({
         tree,
@@ -287,8 +278,6 @@ export async function withSubagentKillScope<T>(
     }
   };
   const captureResidentDescendants = (pending: PendingKillTree[]) => {
-    // Resident reservations can dispatch on the first await. Capture all known roots and
-    // descendants first; persisted-only discovery below remains worker-owned.
     const hasRetainedWork = captureSubagentRetainedWork();
     for (const { tree } of pending) {
       const controller = controllerFor(tree);
@@ -312,8 +301,6 @@ export async function withSubagentKillScope<T>(
     parent?: KillBinding,
     ownsRoot?: (entry: SubagentRunRecord) => boolean,
   ) => {
-    // New descendants need their own admission to the captured parent's incarnation.
-    // Previously selected rows keep settling under their existing kill claims.
     if (parent?.session) {
       try {
         parent.session.assertCurrent();
@@ -327,7 +314,6 @@ export async function withSubagentKillScope<T>(
     const pending: PendingKillTree[] = [];
     capture(pending, runs, trees, owner, parent, ownsRoot);
     captureResidentDescendants(pending);
-    // Hold every resident target before preparing the caller's source generation.
     const preparation = cancellationControl.prepareRead();
     if (preparation) {
       await preparation;
@@ -336,7 +322,6 @@ export async function withSubagentKillScope<T>(
       params.deferInertRoots && !parent ? captureSubagentRetainedWork() : undefined;
     for (const item of pending) {
       if (hasRetainedWork?.(item.tree.entry) === false) {
-        // Finished history has nothing to stop, and its original session may be gone.
         deferredRoots.set(item.tree, item.prepare);
       } else {
         await item.prepare();
@@ -350,7 +335,6 @@ export async function withSubagentKillScope<T>(
     try {
       const prepareDeferred = deferredRoots.get(tree);
       if (prepareDeferred) {
-        // Work started beneath a finished root gets the normal fenced preparation.
         if (!captureSubagentRetainedWork()(tree.entry)) {
           return;
         }
@@ -370,7 +354,6 @@ export async function withSubagentKillScope<T>(
       if (tree.isCurrent(tree.entry)) {
         hold(tree);
         const controller = controllerFor(tree);
-        // Retirement preserves captured work, not discovery beneath a missing ancestor.
         const candidates = await withSubagentRunReadSnapshot(
           subagentRuns,
           (snapshot) => ({
@@ -500,7 +483,6 @@ export async function withSubagentKillScope<T>(
             }
           });
         } catch (error) {
-          // This Stop owns observation failure; it cannot reject another registration.
           rootObservationFailure = { error };
           disposeRootObservation?.();
         }
@@ -514,7 +496,6 @@ export async function withSubagentKillScope<T>(
       sealRootSelection,
     };
     await scope.refresh();
-    // Admission: a caller revoked while the tree was selected is refused before any effect.
     assertCurrent();
     admitted = true;
     const result = await run(scope, trees);
@@ -558,13 +539,9 @@ export async function withSubagentKillScope<T>(
       ),
     };
   }
-  // Failed-launch cleanup may own the same provisional session. Let it proceed only
-  // after the selected snapshot publishes (including failure), before releasing a
-  // scheduler hold that can itself await that cleanup.
   retirements.forEach(({ completePublication }) => completePublication());
   const withdrawRetainedKills = (selectedTrees: KillTree[]) => {
     for (const tree of selectedTrees) {
-      // A committed kill still owns its reservation when a later session read fails.
       if (tree.entry.killIntent && tree.ownsRun()) {
         tree.dispatchHold?.withdraw();
       }
