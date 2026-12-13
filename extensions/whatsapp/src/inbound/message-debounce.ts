@@ -2,7 +2,11 @@ import { createInboundDebouncer } from "openclaw/plugin-sdk/channel-inbound-debo
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { getPrimaryIdentityId, identitiesOverlap } from "../identity.js";
 import { cacheInboundMessageEdit } from "../quoted-message.js";
-import type { WhatsAppIngressLifecycle, WhatsAppReadReceiptTarget } from "./durable-receive.js";
+import {
+  isGroupHistoryExpired,
+  type WhatsAppIngressLifecycle,
+  type WhatsAppReadReceiptTarget,
+} from "./durable-receive.js";
 import { attachWhatsAppIngressLifecycle } from "./ingress-lifecycle.js";
 import { groupText, type AdmittedWebInboundCallbackMessage } from "./types.js";
 
@@ -59,47 +63,42 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       return entries[0]?.turnAdoptionLifecycle?.saveGroupHistory;
     }
     const mentions = new Set(replacements.values());
-    let owner: WhatsAppQueuedInboundMessage | undefined;
-    for (const entry of entries) {
-      const order = entry.turnAdoptionLifecycle?.replayOrder;
-      if (!order || replacements.has(entry) || (entry.event.isEdit && !mentions.has(entry))) {
-        continue;
-      }
-      const first = owner?.turnAdoptionLifecycle?.replayOrder;
-      if (
-        !first ||
-        order.receivedAt < first.receivedAt ||
-        (order.receivedAt === first.receivedAt && order.id < first.id)
-      ) {
-        owner = entry;
-      }
-    }
-    const save = owner?.turnAdoptionLifecycle?.saveGroupHistory;
-    if (!owner || !save) {
+    const candidates = entries
+      .flatMap((entry) => {
+        const order = entry.turnAdoptionLifecycle?.replayOrder;
+        if (!order || replacements.has(entry) || (entry.event.isEdit && !mentions.has(entry))) {
+          return [];
+        }
+        return [{ entry, order }];
+      })
+      .toSorted(
+        (a, b) => a.order.receivedAt - b.order.receivedAt || a.order.id.localeCompare(b.order.id),
+      );
+    if (!candidates.length) {
       return undefined;
     }
-    const previous = entries.flatMap((entry) => {
-      const clear = entry.turnAdoptionLifecycle?.saveGroupHistory;
-      return entry !== owner &&
-        !replacements.has(entry) &&
-        entry.turnAdoptionLifecycle?.admittedGroupHistory?.length &&
-        clear
-        ? [clear]
-        : [];
-    });
+    const previous = new Set(
+      entries.filter(
+        (entry) =>
+          !replacements.has(entry) && entry.turnAdoptionLifecycle?.admittedGroupHistory?.length,
+      ),
+    );
     const edits = entries.flatMap((entry) => {
       const adopt = entry.turnAdoptionLifecycle?.onAdopted;
       return isHistoryOnlyEdit(entry) && entry.event.id && adopt
         ? [{ id: entry.event.id, adopt }]
         : [];
     });
-    if (!previous.length && !edits.length && !replacements.size) {
-      return save;
-    }
-    return async (rows) => {
-      if (!(await save(rows ?? (owner.event.isEdit ? [] : undefined)))) {
+    return async (rows, now = Date.now()) => {
+      const owner = (
+        candidates.find(({ order }) => !isGroupHistoryExpired(order.receivedAt, now)) ??
+        candidates[0]
+      )?.entry;
+      const save = owner?.turnAdoptionLifecycle?.saveGroupHistory;
+      if (!owner || !save || !(await save(rows ?? (owner.event.isEdit ? [] : undefined), now))) {
         return false;
       }
+      previous.add(owner);
       for (const [draft, edit] of replacements) {
         if (edit !== owner && !(await edit.turnAdoptionLifecycle?.saveGroupHistory?.([]))) {
           return false;
@@ -107,10 +106,14 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         await draft.turnAdoptionLifecycle?.onAdopted();
         replacements.delete(draft);
       }
-      for (const clear of previous) {
-        await clear(undefined);
+      for (const entry of previous) {
+        if (entry !== owner) {
+          await entry.turnAdoptionLifecycle?.saveGroupHistory?.(
+            entry.event.isEdit ? [] : undefined,
+          );
+          previous.delete(entry);
+        }
       }
-      previous.length = 0;
       for (const { id, adopt } of edits) {
         if (rows?.some((row) => (row.batchedMessages ?? [row]).some((part) => part.id === id))) {
           await adopt();

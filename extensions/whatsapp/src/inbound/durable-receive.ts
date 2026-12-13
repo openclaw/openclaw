@@ -54,10 +54,18 @@ function batchBody(parts: SavedGroupHistoryEntry["batchedMessages"]) {
     .join("\n");
 }
 
-function saveHistory(rows: readonly SavedGroupHistoryEntry[], receivedAt: number) {
+export function isGroupHistoryExpired(receivedAt: number, now: number) {
+  return now - receivedAt >= RECEIPT_TTL_MS;
+}
+
+function saveHistory(
+  rows: readonly SavedGroupHistoryEntry[],
+  receivedAt: number,
+  now = Date.now(),
+) {
   const admittedGroupHistory: SavedGroupHistoryEntry[] = [];
   const metadata = { admittedGroupHistory };
-  if (Date.now() - receivedAt >= RECEIPT_TTL_MS) {
+  if (isGroupHistoryExpired(receivedAt, now)) {
     return metadata;
   }
   let bytes = Buffer.byteLength(JSON.stringify(metadata));
@@ -100,7 +108,10 @@ export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "adm
   replayOrder?: { receivedAt: number; id: string };
   isReplay?: boolean;
   hasBufferedMentionEdit?: boolean;
-  saveGroupHistory?: (rows: WhatsAppGroupHistoryEntry[] | undefined) => Promise<boolean>;
+  saveGroupHistory?: (
+    rows: WhatsAppGroupHistoryEntry[] | undefined,
+    now?: number,
+  ) => Promise<boolean>;
 };
 
 type WhatsAppIngressDispatchResult = ChannelIngressMonitorDeliveryResult;
@@ -197,11 +208,11 @@ export function createWhatsAppIngressMonitor(params: {
     },
     deliver: async (admission, lifecycle, { id, receivedAt, claim, metadata }) => {
       const saveGroupHistory: WhatsAppIngressLifecycle["saveGroupHistory"] = updateMetadata
-        ? async (rows) =>
+        ? async (rows, now) =>
             !lifecycle.abortSignal.aborted &&
             updateMetadata(
               { id, claim },
-              { metadata: rows ? saveHistory(rows, receivedAt) : undefined },
+              { metadata: rows ? saveHistory(rows, receivedAt, now) : undefined },
             )
         : undefined;
       const saved = metadata?.admittedGroupHistory;

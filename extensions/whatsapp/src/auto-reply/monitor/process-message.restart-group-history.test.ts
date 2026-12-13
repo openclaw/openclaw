@@ -561,7 +561,7 @@ describe("WhatsApp queued followup group context across restart", () => {
     }
   });
 
-  it("merges saved group histories when multiple deferred questions replay into one debounce batch", async () => {
+  async function deferSeparateQuestions() {
     const cfg = makeGroupConfig();
     const queue = createTestDurableInboundQueue();
     const seen: Array<string[] | undefined> = [];
@@ -578,6 +578,49 @@ describe("WhatsApp queued followup group context across restart", () => {
       await first.listener.close();
     }
 
+    return { cfg, queue };
+  }
+
+  it.each([false, true])(
+    "keeps only unexpired history when questions regroup and defer again (both expired=%s)",
+    async (bothExpired) => {
+      const { cfg, queue: source } = await deferSeparateQuestions();
+      const queue = createTestDurableInboundQueue();
+      const cutoff = Date.now() - 7 * 86_400_000;
+      const saved = await source.listPending({ limit: "all" });
+      expect(saved).toHaveLength(2);
+      const second = bothExpired ? cutoff - 300_000 : cutoff + 600_000;
+      for (const [index, row] of saved.entries()) {
+        await queue.enqueue(row.id, row.payload, {
+          laneKey: row.laneKey,
+          metadata: row.metadata,
+          receivedAt: index === 0 ? cutoff - 600_000 : second,
+        });
+      }
+      const expected = bothExpired ? undefined : ["Gate code: 4821"];
+      const seen: Array<string[] | undefined> = [];
+      const monitor = await startMonitor(cfg, queue, deferTurns(seen), { debounceMs: 100 });
+      try {
+        await waitForInboundWorkDrained();
+        expect(seen).toEqual([expected]);
+      } finally {
+        await monitor.listener.close();
+      }
+
+      const { pending, recovered } = await restartAndRecover(cfg, queue, 1, { debounceMs: 100 });
+      expect(pending).toHaveLength(2);
+      expect(pending[0]?.metadata?.admittedGroupHistory).toEqual([]);
+      expect(pending[1]?.metadata?.admittedGroupHistory?.map((row) => row.body)).toEqual(
+        expected ?? [],
+      );
+      expect(recovered.map((entry) => entry.history)).toEqual([expected]);
+      expect(recovered[0]?.body).toContain("@123 When is delivery?");
+      expect(recovered[0]?.body).toContain("@123 What is the code?");
+    },
+  );
+
+  it("merges saved group histories when multiple deferred questions replay into one debounce batch", async () => {
+    const { cfg, queue } = await deferSeparateQuestions();
     const clear = queue.updateMetadata!.bind(queue);
     let rejectClear = true;
     queue.updateMetadata = async (claim, options) => {
