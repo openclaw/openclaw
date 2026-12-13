@@ -220,12 +220,12 @@ it("keeps Retry usable when a status read fails during publishing", () => {
 });
 
 it("locks an unconfirmed publish to Retry with its original account", () => {
-  const publish = vi.fn();
+  const retry = vi.fn();
   const select = vi.fn();
   const view = render(
     publication({
       unconfirmed: true,
-      publish,
+      retry,
       select,
       options: {
         shared,
@@ -248,5 +248,16 @@ it("locks an unconfirmed publish to Retry with its original account", () => {
   );
   expect(view.container.querySelector(".chat-pr__actions-trigger")).toBeNull();
   view.button()!.click();
-  expect(publish).toHaveBeenCalledOnce();
+  expect(retry).toHaveBeenCalledOnce();
+});
+
+it("holds an unconfirmed My GitHub Retry until the workspace is ready", () => {
+  const retry = vi.fn();
+  const view = render(
+    publication({ unconfirmed: true, retry, source: "personal", personalReady: false }),
+  );
+  expect(view.button()?.disabled).toBe(true);
+  expect(view.status()?.textContent).toBe(
+    "Wait for work to finish and bring it back to the computer running OpenClaw to publish with My GitHub.",
+  );
 });

@@ -33,9 +33,12 @@ function primaryAction(view: GitHubPublicationView, publishLabel: string | undef
   if (error) {
     return { label: t("common.retry"), run: view.retry };
   }
-  // An earlier publish's outcome is unknown; it resends with its original key and account.
+  // An earlier publish's outcome is unknown; it resends with its original key and account once
+  // that account's workspace is ready.
   if (view.unconfirmed) {
-    return { label: t("common.retry"), run: view.publish };
+    return view.source === "personal" && !view.personalReady
+      ? { label: t("common.retry") }
+      : { label: t("common.retry"), run: view.retry };
   }
   if (result?.status === "requested" || result?.status === "publishing") {
     // My GitHub writes send no publication events; a status read is how another view settles.
@@ -85,7 +88,9 @@ function statusLine(view: GitHubPublicationView) {
     };
   }
   if (view.unconfirmed && !view.busy) {
-    return { alert: true, text: t("githubPublication.unconfirmed") };
+    return view.source === "personal" && !view.personalReady
+      ? { text: t("githubPublication.personalWorkspace") }
+      : { alert: true, text: t("githubPublication.unconfirmed") };
   }
   switch (result?.status) {
     case "failed":

@@ -600,3 +600,112 @@ it("keeps a hidden shared failure hidden after the last pane closes", async () =
   await vi.waitFor(() => expect(returned.view()?.busy).toBeNull());
   expect(returned.view()?.result).toBeNull();
 });
+
+it("sends the account the viewer picked, even after My GitHub changes before the send", async () => {
+  const other = { accountId: 3, login: "bob-tools" };
+  const changedGeneration = "4b0f1a3e-2f75-4b51-9a65-1d3f0c8e9b21";
+  let changed = false;
+  const { settled, harness, calls } = setup({
+    "sessions.github.options": () =>
+      changed
+        ? {
+            ...options,
+            personal: { ...options.personal, account: other, generation: changedGeneration },
+          }
+        : options,
+    "sessions.github.publish": () => published,
+  });
+  (await settled()).select("personal");
+  changed = true;
+  harness.emitEvent(publicationEvent);
+  await vi.waitFor(() => expect(calls("options")).toHaveLength(2));
+  (await settled()).publish();
+  await settled();
+  expect(sentPublishes(calls)[0]?.selection).toEqual({ source: "personal", generation, account });
+});
+
+it("lets a newer shared receipt replace a kept My GitHub outcome", async () => {
+  const failedPersonal = { ...failed, publisher: { source: "personal" as const, ...account } };
+  const newer = {
+    requestId: "request-7",
+    publisher: shared,
+    status: "publishing" as const,
+    message: "Pushing the branch.",
+  };
+  let latest: unknown = { result: failed, confirmation: null };
+  const { binding, settled, harness, calls } = setup({
+    "sessions.github.options": () => ({ ...options, latestShared: latest }),
+    "sessions.github.publish": () => failedPersonal,
+  });
+  (await settled()).select("personal");
+  binding.view()!.publish();
+  expect((await settled()).result).toEqual(failedPersonal);
+  // The already known shared failure does not replace it; another client's new publish does.
+  harness.emitEvent(publicationEvent);
+  await vi.waitFor(() => expect(calls("options")).toHaveLength(2));
+  expect((await settled()).result).toEqual(failedPersonal);
+  latest = { result: newer, confirmation: null };
+  harness.emitEvent(publicationEvent);
+  await vi.waitFor(() => expect(calls("options")).toHaveLength(3));
+  await vi.waitFor(() => expect(binding.view()?.result).toEqual(newer));
+});
+
+it("reads instead of writing when a closed pane's first send is rejected after reopening", async () => {
+  let reject: ((error: unknown) => void) | undefined;
+  let sent: unknown;
+  const { binding, sessions, settled, calls } = setup({
+    "sessions.github.options": () => options,
+    "sessions.github.publish": (params) =>
+      new Promise((_, fail) => {
+        sent = params;
+        reject = fail;
+      }),
+  });
+  (await settled()).publish();
+  await vi.waitFor(() => expect(reject).toBeTypeOf("function"));
+  binding.detach();
+  const returned = sessions.githubPublication.attach(row, createGitHubPublicationOwner)!;
+  onTestFinished(() => returned.detach());
+  returned.sync({ canPublishShared: true, canPublishPersonal: true, personalReady: true });
+  await vi.waitFor(() => expect(returned.view()?.unconfirmed).toBe(true));
+  const retry = returned.view()!.retry;
+
+  reject!(selectionRejected(sent));
+  await vi.waitFor(() => expect(returned.view()?.unconfirmed).toBe(false));
+  await vi.waitFor(() => expect(returned.view()?.busy).toBeNull());
+  const reads = calls("options").length;
+  // The Retry rendered before the release now reads instead of starting a new publish.
+  retry();
+  await vi.waitFor(() => expect(calls("options")).toHaveLength(reads + 1));
+  expect(calls("publish")).toHaveLength(1);
+});
+
+it("resends a lost My GitHub publish only while the initiating pane's workspace is ready", async () => {
+  let attempt = 0;
+  const { binding, settled, calls } = setup({
+    "sessions.github.options": () => options,
+    "sessions.github.publish": () => {
+      attempt += 1;
+      if (attempt === 1) {
+        throw new Error("connection lost");
+      }
+      return { ...published, publisher: { source: "personal" as const, ...account } };
+    },
+  });
+  (await settled()).select("personal");
+  binding.view()!.publish();
+  await vi.waitFor(async () => expect((await settled()).error).toContain("connection lost"));
+  binding.sync({ canPublishShared: true, canPublishPersonal: true, personalReady: false });
+  binding.view()!.retry();
+  binding.view()!.refresh();
+  const blocked = await settled();
+  expect(calls("publish")).toHaveLength(1);
+  expect(blocked.unconfirmed).toBe(true);
+  expect(calls("options").length).toBeGreaterThan(1);
+
+  binding.sync({ canPublishShared: true, canPublishPersonal: true, personalReady: true });
+  binding.view()!.retry();
+  expect((await settled()).result?.status).toBe("published");
+  const [lost, resent] = sentPublishes(calls);
+  expect(resent).toEqual(lost);
+});

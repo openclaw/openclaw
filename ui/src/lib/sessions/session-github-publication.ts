@@ -1,11 +1,11 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import type { SessionGitHubPublicationResult } from "../../../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { isGatewayMethodAdvertised } from "../gateway-methods.ts";
 import type {
   createGitHubPublicationOwner,
   GitHubPublicationBinding,
   GitHubPublicationInvocation,
+  KeptPublication,
 } from "./github-publication-owner.ts";
 import { readSessionChangedEvent } from "./reconcile.ts";
 import { isUiGlobalSessionKey, resolveUiConversationIdentity } from "./session-key.ts";
@@ -55,7 +55,7 @@ export function createSessionGitHubPublication(host: Host) {
     viewer: string;
     rowAuthority: string;
     invocation: GitHubPublicationInvocation | null;
-    personal: SessionGitHubPublicationResult | null;
+    personal: KeptPublication | null;
     dismissed: string | null;
   };
   const records = new Map<string, Retained>();
@@ -96,6 +96,13 @@ export function createSessionGitHubPublication(host: Host) {
           const record = records.get(key);
           return record?.viewer === viewer && record.rowAuthority === rowAuthority ? record : null;
         };
+        // A closed pane's late settle reaches the pane reopened meanwhile, which reads again.
+        const notifyReopened = () => {
+          const live = entries.get(key);
+          if (live && live !== created && live.rowAuthority === rowAuthority) {
+            live.refresh();
+          }
+        };
         const write = (next: Partial<Retained>) => {
           const record = {
             ...(own() ?? {
@@ -133,6 +140,7 @@ export function createSessionGitHubPublication(host: Host) {
             release: (invocationKey) => {
               if (own()?.invocation?.key === invocationKey) {
                 write({ invocation: null });
+                notifyReopened();
               }
             },
             kept: () => own()?.personal ?? null,
@@ -141,11 +149,7 @@ export function createSessionGitHubPublication(host: Host) {
             keep: (personal) => {
               if (own() || !records.has(key)) {
                 write({ personal });
-                // A closed pane's late outcome reaches the pane reopened meanwhile.
-                const live = entries.get(key);
-                if (live && live !== created && live.rowAuthority === rowAuthority) {
-                  live.refresh();
-                }
+                notifyReopened();
               }
             },
           }),

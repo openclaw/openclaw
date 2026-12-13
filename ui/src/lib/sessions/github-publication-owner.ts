@@ -86,11 +86,17 @@ export function publicationChoices(
 type State = {
   busy: "loading" | "publishing" | null;
   options: SessionGitHubOptionsResult | null;
-  choice: GitHubPublicationSource | null;
+  /** The account the viewer picked, captured as offered; the Gateway rejects it if it changed. */
+  choice: GitHubPublicationSelection | null;
   result: SessionGitHubPublicationResult | null;
   confirmation: SessionGitHubStatusResult["confirmation"];
   error: string | null;
   failed: "read" | "publish" | null;
+};
+
+export type KeptPublication = {
+  result: SessionGitHubPublicationResult;
+  over: string | null;
 };
 
 /** What the session registry hands a publication owner for one session. */
@@ -106,9 +112,12 @@ export type GitHubPublicationContext = {
   hold: (invocation: GitHubPublicationInvocation) => void;
   /** Releases the held invocation only if it is still the one with this key. */
   release: (key: string) => void;
-  /** The latest My GitHub outcome, which only this browser saw; kept past the last pane. */
-  kept: () => SessionGitHubPublicationResult | null;
-  keep: (result: SessionGitHubPublicationResult | null) => void;
+  /**
+   * The latest My GitHub outcome, which only this browser saw, kept past the last pane, with the
+   * shared receipt it superseded; a different shared receipt is newer work and replaces it.
+   */
+  kept: () => KeptPublication | null;
+  keep: (kept: KeptPublication | null) => void;
   /** The receipt the viewer hid; it stays hidden when the Gateway reports it again. */
   dismissed: () => string | null;
   dismiss: (requestId: string) => void;
@@ -125,7 +134,7 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
     busy: null,
     options: null,
     choice: null,
-    result: kept(),
+    result: kept()?.result ?? null,
     confirmation: null,
     error: null,
     failed: null,
@@ -134,7 +143,6 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
     state = { ...state, ...next };
     listeners.forEach((listener) => listener());
   };
-  const scope = () => [...scopes.values()].find((value) => value !== null) ?? null;
 
   async function run(
     kind: "loading" | "publishing",
@@ -161,7 +169,7 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       next.result?.publisher?.source === "personal" &&
       (next.result.status === "published" || next.result.status === "failed")
     ) {
-      keep(next.result);
+      keep({ result: next.result, over: state.options?.latestShared?.result.requestId ?? null });
     }
     if (!current()) {
       return;
@@ -203,9 +211,13 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
         keep(null);
       }
       // Only this browser saw a finished My GitHub publication, possibly from a pane that has
-      // since closed. It outranks the session's older shared receipt until it is hidden or a
-      // shared publish from here replaces it.
-      const personal = kept();
+      // since closed. It outranks the shared receipt it superseded until it is hidden; a different
+      // shared receipt is newer work, from here or another client, and replaces it.
+      const known = kept();
+      if (known && latest && latest.result.requestId !== known.over) {
+        keep(null);
+      }
+      const personal = kept()?.result ?? null;
       return {
         options,
         result: pendingPersonal?.result ?? personal ?? latest?.result ?? null,
@@ -215,24 +227,35 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
     });
   }
 
-  function selection(): GitHubPublicationSelection | null {
-    const view = readView();
-    if (!view) {
-      return null;
+  function offered(
+    facts: GitHubPublicationScope,
+    source: GitHubPublicationSource,
+  ): GitHubPublicationSelection | null {
+    const { shared, personal } = publicationChoices({ ...facts, options: state.options });
+    if (source === "personal") {
+      return personal ? { source: "personal", ...personal } : null;
     }
-    const { shared, personal } = publicationChoices(view);
-    if (view.source === "personal" && personal && view.personalReady) {
-      return { source: "personal", ...personal };
-    }
-    return view.source === "shared" && shared ? { source: "shared", expected: shared } : null;
+    return shared ? { source: "shared", expected: shared } : null;
   }
 
-  function publish() {
-    const chosen = held()?.selection ?? selection();
-    if (!chosen) {
+  /** A My GitHub write needs the initiating pane's workspace ready; a shared one does not. */
+  const ready = (facts: GitHubPublicationScope | null, chosen: GitHubPublicationSelection) =>
+    Boolean(facts && (chosen.source !== "personal" || facts.personalReady));
+
+  function publish(handle: object) {
+    const view = readView(handle);
+    // An explicit choice is sent as captured, so a changed account is the Gateway's rejection
+    // rather than a silent switch.
+    const chosen =
+      held()?.selection ?? state.choice ?? (view?.source ? offered(view, view.source) : null);
+    if (!chosen || !ready(scopes.get(handle) ?? null, chosen)) {
       return;
     }
     void run("publishing", "publish", async () => {
+      // Readiness is checked again at dispatch; the invocation stays held for a later Retry.
+      if (!ready(scopes.get(handle) ?? null, chosen)) {
+        return {};
+      }
       const replay = held();
       const invocation = replay ?? { key: generateUUID(), selection: chosen };
       if (!replay) {
@@ -266,9 +289,9 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
     });
   }
 
-  function confirm() {
+  function confirm(handle: object) {
     const { confirmation, result } = state;
-    if (!confirmation || !result || !scope()?.personalReady) {
+    if (!confirmation || !result || !scopes.get(handle)?.personalReady) {
       return;
     }
     void run("publishing", "read", async () => {
@@ -287,8 +310,8 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
     });
   }
 
-  function readView(): GitHubPublicationView | undefined {
-    const facts = scope();
+  function readView(handle: object): GitHubPublicationView | undefined {
+    const facts = scopes.get(handle);
     if (!facts || !current()) {
       return undefined;
     }
@@ -296,9 +319,12 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
     // The recorded publisher wins only while it is still available to this viewer.
     const source =
       held()?.selection.source ??
-      [state.choice, recordedSource(state.result), "shared" as const, "personal" as const].find(
-        (choice) => (choice === "shared" && shared) || (choice === "personal" && personal),
-      ) ??
+      [
+        state.choice?.source,
+        recordedSource(state.result),
+        "shared" as const,
+        "personal" as const,
+      ].find((choice) => (choice === "shared" && shared) || (choice === "personal" && personal)) ??
       null;
     return {
       ...facts,
@@ -310,12 +336,13 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       error: state.error,
       unconfirmed: held() !== null,
       // An unacknowledged publish keeps its account until its outcome is known.
-      select: (choice) => !state.busy && !held() && update({ choice }),
-      publish,
-      confirm,
+      select: (choice) => !state.busy && !held() && update({ choice: offered(facts, choice) }),
+      publish: () => publish(handle),
+      confirm: () => confirm(handle),
       refresh,
-      // A held publish settles only by resending it, even after a read cleared its error.
-      retry: state.failed === "publish" || (!state.failed && held()) ? publish : refresh,
+      // Decided at the click: a held publish settles only by resending it, and once released
+      // (for example by a late rejection seen in a closed pane) Retry reads instead of writing.
+      retry: () => (held() ? publish(handle) : refresh()),
       dismiss: () => {
         const { result } = state;
         if (!state.busy && (result?.status === "published" || result?.status === "failed")) {
@@ -348,7 +375,7 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
             refresh();
           }
         },
-        view: () => (scopes.get(handle) ? readView() : undefined),
+        view: () => readView(handle),
         matches: context.matches,
         detach: () => {
           scopes.delete(handle);
