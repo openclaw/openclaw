@@ -9,7 +9,6 @@ import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
 import { withConsoleSubsystemsSuppressed } from "../logging/console.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
-// Guided onboarding verifies the selected AI connection before persisting its route.
 import type { SetupInferenceDetection } from "../system-agent/setup-inference.js";
 import { displayPath, resolveUserPath } from "../utils.js";
 import { t } from "../wizard/i18n/index.js";
@@ -39,12 +38,6 @@ export type GuidedOnboardingDeps = GuidedOnboardingHandoffDeps & {
   activate?: typeof import("../system-agent/setup-inference.js").activateSetupInference;
   persistRiskAcknowledgement?: (config: OpenClawConfig) => Promise<string | void>;
   persistAccessMode?: (mode: GuidedAccessMode) => Promise<void>;
-  /**
-   * "hatch" (default) runs the local custodian flow: discovery consent,
-   * explicit provider selection, deterministic setup apply, then the agent TUI.
-   * "chat" preserves the legacy handoff into the OpenClaw system-agent chat —
-   * remote-gateway onboarding requires it because setup must apply remotely.
-   */
   handoffMode?: "hatch" | "chat";
   runSetupMemoryImportStep?: typeof import("../wizard/setup.memory-import.js").runSetupMemoryImportStep;
 };
@@ -86,7 +79,6 @@ async function runGuidedOnboardingFlow(
   }
   const existingConfig =
     snapshot.exists && snapshot.valid ? (snapshot.sourceConfig ?? snapshot.config) : {};
-  // Migrations add an implicit agent roster, so only the pre-migration view shows authored setup.
   const unconfigured = isUnconfiguredConfigSource(
     snapshot.sourceConfigBeforeMigrations ?? existingConfig,
   );
@@ -94,13 +86,10 @@ async function runGuidedOnboardingFlow(
   const localOnboarding = custodianMode
     ? await import("../state/local-onboarding-state.js")
     : undefined;
-  // Capture receipt ownership before risk acknowledgement creates the config;
-  // otherwise a concurrent fresh run could be mistaken for stale reset state.
   const previousLocalSetup = localOnboarding?.readLocalOnboardingState(snapshot.path);
   const offerQuickstart =
     custodianMode &&
     (!snapshot.exists || unconfigured) &&
-    // An interrupted setup's ask-first consent must survive; quick start assumes full discovery.
     existingConfig.wizard?.accessMode !== "guarded" &&
     opts.nonInteractive !== true &&
     opts.skipUi !== true &&
@@ -133,8 +122,6 @@ async function runGuidedOnboardingFlow(
           offerTeam: opts.nonInteractive !== true,
         });
 
-  // Reset removes config but keeps SQLite. Only the original, pre-acknowledgement
-  // snapshot distinguishes a new installation from an interrupted previous run.
   if (previousLocalSetup?.status === "pending" && localSetup === undefined) {
     const currentSnapshot = await readConfigFileSnapshot();
     const currentAcknowledgement = currentSnapshot.valid
@@ -176,10 +163,6 @@ async function runGuidedOnboardingFlow(
     }
   };
 
-  // Question zero: consent to automatic discovery is front-loaded into one
-  // choice so the rest of the flow can be silent (full) or ask-first (guarded).
-  // Remote-gateway onboarding (chat handoff) discovers on the gateway host and
-  // keeps its legacy flow; the local-consent question would be misleading there.
   let accessMode: GuidedAccessMode = "full";
   if (custodianMode && !quickstart) {
     const accessChoice = await prompter.select<string>({
@@ -196,8 +179,6 @@ async function runGuidedOnboardingFlow(
           hint: t("wizard.guided.accessGuardedHint"),
         },
       ],
-      // Reruns default to the saved preference; accepting the default must
-      // never silently downgrade a guarded choice to full discovery.
       initialValue: existingConfig.wizard?.accessMode === "guarded" ? "guarded" : "full",
     });
     accessMode = accessChoice === "guarded" ? "guarded" : "full";
@@ -206,9 +187,6 @@ async function runGuidedOnboardingFlow(
     await (deps.persistAccessMode ?? persistGuidedAccessMode)(accessMode);
   }
 
-  // Inference is the only prerequisite for OpenClaw. Use the caller's or
-  // current default workspace as isolated probe context; OpenClaw owns any
-  // workspace choice and persistence after the live completion succeeds.
   const workspace = resolveUserPath(
     opts.workspace?.trim() ||
       (resumingSetup ? localSetup?.workspace : undefined) ||
@@ -314,8 +292,6 @@ async function runGuidedOnboardingFlow(
     });
   };
 
-  // Guarded mode turns automatic discovery into an explicit ask; declining it
-  // routes straight to the manual provider picker without any scanning.
   const wantsDiscovery =
     accessMode === "full" ||
     (await prompter.select<string>({
@@ -355,7 +331,6 @@ async function runGuidedOnboardingFlow(
         }),
       );
       await prompter.note(candidates.join("\n"), t("wizard.guided.detectedTitle"));
-      // The quip claims "this machine"; remote detection runs gateway-side.
       const codingAgents = !custodianMode
         ? []
         : detection.candidates
@@ -381,7 +356,6 @@ async function runGuidedOnboardingFlow(
       await prompter.note(unavailable.join("\n"), t("wizard.guided.unavailableTitle"));
     }
   } else {
-    // Declined discovery: build the manual picker from config/manifests only.
     const { listManualSetupInferenceDetection } =
       await import("../system-agent/setup-inference.js");
     detection = await listManualSetupInferenceDetection();
@@ -411,8 +385,6 @@ async function runGuidedOnboardingFlow(
   });
   if (localOnboarding && (resumingSetup || (!existingConfig.gateway && !detection.setupComplete))) {
     const { withConfigMutationExclusive } = await import("../config/config.js");
-    // A verified existing route may need no config write. Claim before provisioning
-    // even when activation's commit callback did not run.
     await withConfigMutationExclusive(async (sourceConfig) => claimLocalSetup(sourceConfig));
   }
   if (resultLines?.length) {
@@ -455,14 +427,8 @@ async function runGuidedOnboardingFlow(
     };
   }
 
-  // Setup apply installs and restarts the machine-level Gateway service.
-  // A configured install re-running onboarding is a verification pass — it
-  // must never bounce a live gateway as a side effect of accepting defaults.
-  // A durable pending receipt proves a previous activation belonged to unfinished
-  // onboarding; authored model-only configs without that receipt stay untouched.
   const alreadyConfigured =
     localSetup?.status !== "pending" && Boolean(detection?.setupComplete || existingConfig.gateway);
-  // Something other than this terminal keeps the Gateway alive after onboarding exits.
   let gatewayRunsWithoutTerminal = false;
   const { resolveSetupWorkspaceSelection } = await import("../wizard/setup.workspace.js");
   const workspaceSelection = await resolveSetupWorkspaceSelection({
@@ -516,8 +482,6 @@ async function runGuidedOnboardingFlow(
         message: t("wizard.guided.quickstartKeepRunningQuestion"),
         initialValue: true,
       }));
-    // Announced default: apply the same setup plan the conversational "yes"
-    // would, then hand off to the hatch instead of parking in the OpenClaw chat.
     const applyProgress = prompter.progress(t("wizard.guided.settingUp"));
     let failureTitle = t("wizard.guided.setupFailed");
     try {
@@ -535,8 +499,6 @@ async function runGuidedOnboardingFlow(
         assertLocalSetupOwner(ownerSnapshot.sourceConfig ?? ownerSnapshot.config);
       }
       const { applySystemAgentSetup } = await import("../system-agent/setup-apply.js");
-      // Inference can materialize a roster before setup applies the workspace;
-      // the pending receipt remains the authority for that approved write.
       const applied = await withConsoleSubsystemsSuppressed(() =>
         applySystemAgentSetup(
           {
@@ -579,7 +541,6 @@ async function runGuidedOnboardingFlow(
       }
       gatewayRunsWithoutTerminal =
         gateway.status === "skipped" ? gateway.reason === "external" : keepGatewayRunning;
-      // Accepted one-shot setup exception: record completion after Gateway startup.
       const appliedSnapshot =
         localSetup?.status === "pending"
           ? await (
@@ -659,8 +620,6 @@ async function runGuidedOnboardingFlow(
     );
   }
   if (wantsDiscovery && !quickstart && !setupOnly) {
-    // Import destinations come from the final persisted agent workspace. Importing
-    // before setup apply strands memories when first run specifies --workspace.
     await importMemories();
     const { setupAppRecommendations } = await import("../wizard/setup.app-recommendations.js");
     const recommendationOutcome = await setupAppRecommendations({
@@ -719,8 +678,6 @@ async function runGuidedOnboardingFlow(
   }
   await prompter.note(t("wizard.guided.findMeLater"), t("wizard.guided.welcomeTitle"));
   await prompter.outro(t("wizard.guided.hatchingNow"));
-  // The TUI opens the configured default agent/workspace; on a configured
-  // rerun that is the persisted default, not the --workspace probe context.
   return {
     workspace: hatchWorkspace,
     next: "hatch",
