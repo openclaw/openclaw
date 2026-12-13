@@ -1637,12 +1637,13 @@ describe("keep-warm eligibility", () => {
       historyLimit: 50,
       slot: "summary",
     },
-    // Only the observed peer resolves this DM key's per-peer window, as the foreground reads it;
-    // the default DM limit would cover the history and allow a summary.
+    // The DM's per-peer window, resolved from the observed peer as the foreground reads it,
+    // leaves out another model's answer that the summary's cut would replace.
     {
-      name: "a large DM whose per-peer history window leaves out earlier turns",
+      name: "a large DM whose per-peer history window excludes another model's answer",
       promptTokens: 160_000,
       pings: 2,
+      firstAnswer: { provider: "anthropic", bytes: 200_000 },
       routePeer: "direct:peer",
       slot: "ping",
     },

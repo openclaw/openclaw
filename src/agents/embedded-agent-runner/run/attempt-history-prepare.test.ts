@@ -430,6 +430,7 @@ it.each([16_000, 30_000])(
     byteLimit.mockReturnValue(limit);
     Object.assign(fixture.input, {
       activeContextEngine: new LegacyContextEngine(),
+      resolveActiveContextEnginePluginId: () => "legacy",
       agentDir: "/tmp/s11-hierarchy/agent",
     });
     Object.assign(fixture.input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
