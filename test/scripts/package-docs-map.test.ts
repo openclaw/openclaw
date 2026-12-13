@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import packageJson from "../../package.json" with { type: "json" };
 import { renderDocsHeadingMap } from "../../scripts/docs-list.js";
 import { restorePrepackArtifacts } from "../../scripts/openclaw-postpack.mjs";
 import { preparePackageChangelog } from "../../scripts/package-changelog.mjs";
@@ -32,6 +33,24 @@ beforeEach(() => {
   write("docs/page.md", "# Package docs\n");
   write("package.json", '{"name":"openclaw","version":"2026.8.1"}\n');
   write("CHANGELOG.md", sourceChangelog);
+});
+
+it("ships plugin reference pages with authored guidance", () => {
+  const prefix = "docs/plugins/reference/";
+  const source = path.resolve(import.meta.dirname, "../..", prefix);
+  const authoredReferences = readdirSync(source)
+    .filter((name) => name.endsWith(".md"))
+    .filter((name) =>
+      readFileSync(path.join(source, name), "utf8").includes(
+        "<!-- openclaw-plugin-reference:manual-start -->",
+      ),
+    )
+    .map((name) => `${prefix}${name}`)
+    .toSorted();
+  expect(packageJson.files).toContain(`!${prefix}*.md`);
+  expect(packageJson.files.filter((name) => name.startsWith(prefix)).toSorted()).toEqual(
+    authoredReferences,
+  );
 });
 it.each(["source stub", "generated map"])(
   "serializes preparations starting from a %s",
