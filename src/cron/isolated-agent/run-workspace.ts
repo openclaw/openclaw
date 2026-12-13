@@ -41,7 +41,7 @@ export async function prepareCronSessionWorkspace(params: {
   const assertCurrent = () => {
     abortSignal?.throwIfAborted();
     if (!params.sessionPreparationEffect.isActive()) {
-      throw new CronSessionLifecycleClaimError(sessionKey);
+      throw new CronSessionLifecycleClaimError(sessionKey, undefined, "lifecycle_claim_lost");
     }
     if (params.childParent?.binding) {
       params.childParent.assertCurrent();

@@ -4,6 +4,7 @@ export const SESSION_WORK_START_CHANGED_ERROR_CODE = "SESSION_WORK_START_CHANGED
 export type SessionWorkStartChangedReason =
   | "session_replaced"
   | "session_row_missing"
+  | "session_row_created"
   | "retained_session_changed"
   | "store_incarnation_changed"
   | "operation_changed"
@@ -54,6 +55,31 @@ export function createSessionWorkStartChangedError(
     `Session "${sessionKey}" changed while starting work. Retry.`,
     { reason },
   );
+}
+
+const SESSION_WORK_START_CHANGED_REASONS: ReadonlySet<string> =
+  new Set<SessionWorkStartChangedReason>([
+    "session_replaced",
+    "session_row_missing",
+    "session_row_created",
+    "retained_session_changed",
+    "store_incarnation_changed",
+    "operation_changed",
+    "lifecycle_claim_lost",
+    "persist_rejected",
+  ]);
+
+export function readSessionWorkStartChangedReason(
+  error: unknown,
+): SessionWorkStartChangedReason | undefined {
+  for (let current = error, depth = 0; current instanceof Error && depth < 4; depth += 1) {
+    const reason: unknown = (current as { reason?: unknown }).reason;
+    if (typeof reason === "string" && SESSION_WORK_START_CHANGED_REASONS.has(reason)) {
+      return reason as SessionWorkStartChangedReason;
+    }
+    current = current.cause;
+  }
+  return undefined;
 }
 
 export type SessionChangeRejection = Error & { readonly reason: SessionWorkStartChangedReason };

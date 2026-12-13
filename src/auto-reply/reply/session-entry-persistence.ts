@@ -1,6 +1,5 @@
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions.js";
-import { resolveSessionWorkStartError } from "../../config/sessions/lifecycle.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import {
   mergeSessionSnapshotChanges,
@@ -11,6 +10,10 @@ import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import {
+  resolveSessionWorkStartBlock,
+  type SessionWorkStartError,
+} from "../../config/sessions/session-work-start.js";
 import type { SessionWorkStartChangedReason } from "../../config/sessions/work-start-error.js";
 
 type PersistReplySessionEntryParams = {
@@ -41,14 +44,11 @@ type PersistReplySessionEntryResult =
 
 class SessionCommitRejectedError extends Error {}
 
-function blockedReason(
-  existingEntry: SessionEntry | undefined,
-  expectedSessionId: string,
-): { reason: SessionWorkStartChangedReason } | undefined {
-  if (!existingEntry) {
-    return { reason: "session_row_missing" };
+function blockedReason(block: SessionWorkStartError): SessionWorkStartChangedReason | undefined {
+  if (block.reason === "deleted") {
+    return "session_row_missing";
   }
-  return existingEntry.sessionId === expectedSessionId ? undefined : { reason: "session_replaced" };
+  return block.reason === "changed" ? "session_replaced" : undefined;
 }
 
 export async function persistReplySessionEntry(
@@ -79,15 +79,16 @@ export async function persistReplySessionEntry(
         if (!existingEntry && params.allowCreate === true) {
           return params.entry;
         }
-        const lifecycleError = resolveSessionWorkStartError(params.sessionKey, existingEntry, {
+        const workStartBlock = resolveSessionWorkStartBlock(params.sessionKey, existingEntry, {
           expectedSessionId: params.initialEntry.sessionId,
           allowPendingWorkspace: workspaceReadiness ? true : undefined,
         });
-        if (lifecycleError) {
+        if (workStartBlock) {
+          const reason = blockedReason(workStartBlock);
           blocked = {
             status: "lifecycle-invalidated",
-            error: lifecycleError,
-            ...blockedReason(existingEntry, params.initialEntry.sessionId),
+            error: workStartBlock.message,
+            ...(reason ? { reason } : {}),
             ...(existingEntry ? { entry: existingEntry } : {}),
           };
           return null;

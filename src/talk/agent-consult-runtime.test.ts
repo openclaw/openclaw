@@ -554,6 +554,29 @@ describe("realtime voice agent consult runtime", () => {
     expect(runEmbeddedAgent).not.toHaveBeenCalled();
   });
 
+  it("tags a consult refused after a row appeared for a session that had none as created", async () => {
+    const { runtime, runEmbeddedAgent, sessionStore } = createAgentRuntime();
+    const sessionKey = "voice:created-race";
+    const readEntry = runtime.session.getSessionEntryAsync;
+    let reads = 0;
+    runtime.session.getSessionEntryAsync = async (params) => {
+      const entry = await readEntry(params);
+      reads += 1;
+      if (reads === 1) {
+        sessionStore[sessionKey] = { sessionId: "new-session", updatedAt: 2 };
+      }
+      return entry;
+    };
+
+    const error = await runConsult(runtime, { sessionKey }).then(
+      () => undefined,
+      (rejection: unknown) => rejection,
+    );
+
+    expect(error).toMatchObject({ reason: "session_row_created" });
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  });
+
   it("fresh-checks archive state after a queued lifecycle mutation", async () => {
     const { runtime, runEmbeddedAgent, sessionStore } = createAgentRuntime();
     const sessionKey = "voice:archive-race";

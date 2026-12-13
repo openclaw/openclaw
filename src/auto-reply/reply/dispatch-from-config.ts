@@ -1,4 +1,5 @@
 import { scopePreparedModelRuntimeLease } from "../../agents/prepared-model-runtime-generation-scope.js";
+import { readSessionWorkStartChangedReason } from "../../config/sessions/work-start-error.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { getGroupThreadTurn } from "../group-thread-context.js";
@@ -195,8 +196,12 @@ async function dispatchReplyFromConfigInner(
       if (err instanceof DispatchSessionRefreshRequiredError) {
         markIdle("session_refresh");
       } else {
-        recordAgentDispatchCompleted("error", { error: String(err) });
-        recordProcessed("error", { error: String(err) });
+        const reason = readSessionWorkStartChangedReason(err);
+        recordAgentDispatchCompleted("error", {
+          error: String(err),
+          ...(reason ? { reason } : {}),
+        });
+        recordProcessed("error", { error: String(err), ...(reason ? { reason } : {}) });
         markIdle("message_error");
       }
       failDispatchReplyOperation(err);

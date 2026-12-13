@@ -454,7 +454,12 @@ export async function admitReplyTurn(
           return { status: "skipped", reason: "aborted" };
         }
         if (error instanceof QueuedFollowupLifecycleInvalidatedError) {
-          return { status: "skipped", reason: "lifecycle-invalidated", error: error.cause };
+          return {
+            status: "skipped",
+            reason: "lifecycle-invalidated",
+            error: error.cause,
+            ...(error.reason ? { changeReason: error.reason } : {}),
+          };
         }
         if (error instanceof ReplyOperationChangedDuringAdmissionError) {
           if (!rotations.hasCurrentRotationEvidence()) {

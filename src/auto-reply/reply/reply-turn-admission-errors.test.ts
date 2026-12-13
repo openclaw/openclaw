@@ -5,7 +5,7 @@ import {
 } from "./reply-turn-admission-errors.js";
 
 describe("rejectLifecycleInvalidatedWork", () => {
-  it("keeps the change reason on a rejected queued follow-up", () => {
+  it("carries the change reason on a rejected queued follow-up without a failure cause", () => {
     let thrown: unknown;
     try {
       rejectLifecycleInvalidatedWork({
@@ -18,12 +18,23 @@ describe("rejectLifecycleInvalidatedWork", () => {
       thrown = error;
     }
     expect(thrown).toBeInstanceOf(QueuedFollowupLifecycleInvalidatedError);
-    expect((thrown as Error).cause).toMatchObject({ reason: "session_replaced" });
+    expect(thrown).toMatchObject({ reason: "session_replaced", cause: undefined });
   });
 
   it("leaves the cause empty when a queued follow-up carries neither error nor reason", () => {
     expect(() =>
       rejectLifecycleInvalidatedWork({ kind: "queued_followup", message: "invalidated" }),
-    ).toThrow(expect.objectContaining({ cause: undefined }));
+    ).toThrow(expect.objectContaining({ cause: undefined, reason: undefined }));
+  });
+
+  it("keeps the change reason on a visible turn rejection", () => {
+    expect(() =>
+      rejectLifecycleInvalidatedWork({
+        kind: "visible",
+        message: "changed while starting work",
+        transientSessionChange: true,
+        reason: "operation_changed",
+      }),
+    ).toThrow(expect.objectContaining({ reason: "operation_changed" }));
   });
 });

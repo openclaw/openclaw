@@ -3,6 +3,7 @@ import { rejectLifecycleInvalidatedWork } from "../../auto-reply/reply/reply-tur
 import { CronSessionLifecycleClaimError } from "../../cron/run-authority.js";
 import {
   createSessionWorkStartChangedError,
+  readSessionWorkStartChangedReason,
   SESSION_WORK_START_CHANGED_ERROR_CODE,
   SessionWorkStartChangedError,
 } from "./work-start-error.js";
@@ -28,12 +29,26 @@ describe("session work-start changed errors", () => {
       thrown = error;
     }
     expect(thrown).toBeInstanceOf(SessionWorkStartChangedError);
-    expect((thrown as SessionWorkStartChangedError).reason).toBe("store_incarnation_changed");
+    expect(readSessionWorkStartChangedReason(thrown)).toBe("store_incarnation_changed");
   });
 
-  it("tags a cron lifecycle claim loss", () => {
-    expect(new CronSessionLifecycleClaimError("agent:main:cron:job").reason).toBe(
+  it("reads the reason from a wrapped cause and ignores an unknown value", () => {
+    const wrapped = new Error("outer", {
+      cause: createSessionWorkStartChangedError("agent:main:main", "operation_changed"),
+    });
+    expect(readSessionWorkStartChangedReason(wrapped)).toBe("operation_changed");
+    expect(
+      readSessionWorkStartChangedReason(Object.assign(new Error("x"), { reason: "rate_limit" })),
+    ).toBeUndefined();
+  });
+
+  it("labels a cron claim loss only when the rejecting check passes the reason", () => {
+    const key = "agent:main:cron:job";
+    expect(new CronSessionLifecycleClaimError(key, undefined, "lifecycle_claim_lost").reason).toBe(
       "lifecycle_claim_lost",
     );
+    expect(
+      new CronSessionLifecycleClaimError(key, "Bound automation session is mismatched.").reason,
+    ).toBeUndefined();
   });
 });

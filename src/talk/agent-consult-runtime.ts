@@ -445,7 +445,11 @@ async function runRealtimeVoiceAgentConsult(
       if (changed) {
         throw createSessionChangeRejection(
           params.sessionKey,
-          initialSessionEntry && !currentEntry ? "session_row_missing" : "session_replaced",
+          !initialSessionEntry
+            ? "session_row_created"
+            : currentEntry
+              ? "session_replaced"
+              : "session_row_missing",
         );
       }
       const archivedSessionError = resolveSessionWorkStartError(params.sessionKey, currentEntry);
