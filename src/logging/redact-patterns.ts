@@ -140,7 +140,6 @@ function* matchAwsSecretAccessKeys(text: string): Iterable<RedactMatch> {
         const before = text[run.start - 1] ?? "";
         const after = text[run.end] ?? "";
         const slashCredential = run.start !== run.origin;
-        // Its terminal @ qualifies that whole run, not userinfo in the URL's path.
         const portCredential =
           context &&
           context.portStart !== -1 &&
