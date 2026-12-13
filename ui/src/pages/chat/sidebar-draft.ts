@@ -161,12 +161,15 @@ export class SidebarDraft {
   }
 
   append(field: HTMLTextAreaElement, retained?: RetainedSelection): void {
-    const value = this.direct?.value ?? retained?.value ?? this.prefix;
+    // An empty editor has no tab text to replace. Keep temporary typing as
+    // a prefix until a tab paint or direct input supplies the editable part.
+    const tab = retained?.value ? retained : undefined;
+    const value = this.direct?.value ?? tab?.value ?? this.prefix;
     const caret = this.direct?.caret ?? this.caret;
-    const start = caret?.selectionStart ?? retained?.start ?? value.length;
-    const end = caret?.selectionEnd ?? retained?.end ?? start;
+    const start = caret?.selectionStart ?? tab?.start ?? value.length;
+    const end = caret?.selectionEnd ?? tab?.end ?? start;
     const next = value.slice(0, start) + field.value + value.slice(end);
-    const initial = this.direct?.initial ?? retained?.value;
+    const initial = this.direct?.initial ?? tab?.value;
     if (initial !== undefined) {
       this.direct = { initial, value: next, caret: selection(field, start) };
     } else {
@@ -187,11 +190,13 @@ export class SidebarDraft {
       return;
     }
     let initial = this.direct?.initial ?? input.value;
+    let displayed = this.direct;
     const paint = () => {
       if (!this.direct) {
         return;
       }
-      const { value, caret } = this.direct;
+      displayed = this.direct;
+      const { value, caret } = displayed;
       input.value = value;
       selectComposerInput(
         input,
@@ -257,6 +262,7 @@ export class SidebarDraft {
         }
         flush();
         this.direct = { initial, value: input.value, caret: selection(input) };
+        displayed = this.direct;
         composition.commit();
         return true;
       },
@@ -267,8 +273,12 @@ export class SidebarDraft {
       stopFocus();
       if (composer.sidebarInput === binding) {
         composer.sidebarInput = undefined;
-        if (this.direct && input.value === this.direct.value) {
-          this.direct.caret = selection(input);
+        if (displayed && input.value === displayed.value) {
+          // A later temporary replacement owns its caret even if the text
+          // is identical. Otherwise keep selection moves made after typing.
+          if (displayed === this.direct) {
+            displayed.caret = selection(input);
+          }
           input.value = committed?.() ?? initial;
           syncComposerInput(input);
         }

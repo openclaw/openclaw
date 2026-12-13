@@ -116,35 +116,43 @@ it("records a late controlled tab paint before an input-only editor transaction"
   expect(insert).toHaveBeenCalledWith("", { original: "abcd", value: "abcdX" });
 });
 
-it("takes over a late tab paint in an already focused editor before input-only typing", () => {
-  const container = document.body.appendChild(createComposerContainer());
-  const props = createComposerProps();
-  const composer = getChatComposerState(props.paneId);
-  const draft = new SidebarDraft("pane", "agent:main:b", undefined, () => undefined);
-  onTestFinished(() => {
+it.each(["cold", "retained"])(
+  "takes over a late tab paint in an already focused editor before input-only typing: %s",
+  (source) => {
+    const container = document.body.appendChild(createComposerContainer());
+    const props = createComposerProps();
+    const composer = getChatComposerState(props.paneId);
+    const draft = new SidebarDraft("pane", "agent:main:b", undefined, () => undefined);
+    onTestFinished(() => {
+      draft.unbind();
+      container.remove();
+    });
+    renderComposerInto(container, props);
+    const input = expectDefined(composer.composerTextarea, "empty editor");
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    const field = document.createElement("textarea");
+    field.value = "X";
+    field.setSelectionRange(1, 1);
+    const capture = vi.fn<() => void>();
+    if (source === "retained") {
+      capture.mockImplementationOnce(() => draft.append(field, { value: "", start: 0, end: 0 }));
+    } else {
+      draft.append(field);
+    }
+    draft.bind(composer, capture);
+    renderComposerInto(container, { ...props, draft: "abcd" });
+    flush();
+    expect(input.value).toBe("abcdX");
+    expect([input.selectionStart, input.selectionEnd]).toEqual([5, 5]);
+    input.setRangeText("Y", input.selectionStart, input.selectionEnd, "end");
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, data: "Y" }));
     draft.unbind();
-    container.remove();
-  });
-  renderComposerInto(container, props);
-  const input = expectDefined(composer.composerTextarea, "empty editor");
-  input.focus();
-  expect(document.activeElement).toBe(input);
-  const field = document.createElement("textarea");
-  field.value = "X";
-  field.setSelectionRange(1, 1);
-  draft.append(field);
-  draft.bind(composer, vi.fn());
-  renderComposerInto(container, { ...props, draft: "abcd" });
-  flush();
-  expect(input.value).toBe("abcdX");
-  expect([input.selectionStart, input.selectionEnd]).toEqual([5, 5]);
-  input.setRangeText("Y", input.selectionStart, input.selectionEnd, "end");
-  input.dispatchEvent(new InputEvent("input", { bubbles: true, data: "Y" }));
-  draft.unbind();
-  const insert = vi.fn<SidebarInsertion>(() => 0);
-  draft.apply(insert);
-  expect(insert).toHaveBeenCalledWith("", { original: "abcd", value: "abcdXY" });
-});
+    const insert = vi.fn<SidebarInsertion>(() => 0);
+    draft.apply(insert);
+    expect(insert).toHaveBeenCalledWith("", { original: "abcd", value: "abcdXY" });
+  },
+);
 
 const sidebarScenarios = [
   "control",
@@ -160,6 +168,7 @@ const sidebarScenarios = [
   "before-mount",
   "dock-during-restore",
   "dock-key-during-restore",
+  "retained-empty-direct",
   "retained-pending-selection",
   "retained-pending-identical",
   "retained-pending-unrelated",
@@ -171,6 +180,8 @@ const sidebarScenarios = [
   "first-Unidentified",
   "retained-before-mount",
   "parked-direct-return",
+  "parked-identical-before-focus",
+  "parked-selection-move",
   "parked-identical-selection",
   "parked-focused-input-only",
   "saved-early-append",
@@ -213,6 +224,7 @@ it.each(sidebarScenarios)(
     });
     const tabKey = storedChatOutboxScopeKey({ sessionKey, agentId: "main" });
     const scopeKey = `chat:v3:${tabKey}`;
+    const retainedEmpty = scenario === "retained-empty-direct";
     const retainedUnrelated = scenario === "retained-pending-unrelated";
     const retainedIdentical = scenario === "retained-pending-identical" || retainedUnrelated;
     const retainedPending = scenario === "retained-pending-selection" || retainedIdentical;
@@ -224,7 +236,9 @@ it.each(sidebarScenarios)(
     const parkedDirect = scenario.startsWith("parked-");
     const cancelReturn = scenario === "parked-cancel-return";
     const cancelPreedit = scenario === "parked-cancel-preedit";
-    const identical = scenario === "parked-identical-selection";
+    const restoreFirst = scenario === "parked-identical-before-focus";
+    const moved = scenario === "parked-selection-move";
+    const identical = scenario === "parked-identical-selection" || restoreFirst || moved;
     const alreadyFocused = scenario === "parked-focused-input-only";
     const tabDraft =
       savedSuffix || inputOnly || savedAppend || retainedPending
@@ -300,7 +314,7 @@ it.each(sidebarScenarios)(
       retention.settleRoute({ sessionKey: key });
     }
     // A pane opened by the router has no earlier sidebar draft to park.
-    if (!retainedPending) {
+    if (!retainedPending && !retainedEmpty) {
       navigate(sessionKey);
     }
     // jsdom has no keyboard default action. Apply it to the actual focus owner.
@@ -360,7 +374,7 @@ it.each(sidebarScenarios)(
       field.setSelectionRange(1, 2);
     } else if (savedAppend) {
       type("X");
-    } else if (scenario !== "suspend-before-edit" && !tabDraft && !parkedDirect) {
+    } else if (scenario !== "suspend-before-edit" && !tabDraft && !parkedDirect && !retainedEmpty) {
       type("ab");
     }
     if (scenario === "before-mount" || scenario === "cancel-return" || prefixSelection) {
@@ -476,23 +490,30 @@ it.each(sidebarScenarios)(
         expect(document.activeElement).toBe(input);
       }
       publish(sessionKey);
-      if (!alreadyFocused) {
-        input.focus();
-      }
-      if (cancelPreedit || cancelReturn) {
-        expect(input.value).toBe("ab");
-        expect([input.selectionStart, input.selectionEnd]).toEqual([0, 2]);
-        input.setSelectionRange(2, 2);
-      }
-      const caret = selected ? 2 : 4;
-      expect([input.selectionStart, input.selectionEnd]).toEqual([caret, caret]);
-      if (alreadyFocused) {
-        input.setRangeText("ef", input.selectionStart, input.selectionEnd, "end");
-        input.dispatchEvent(new InputEvent("input", { bubbles: true, data: "ef" }));
+      if (restoreFirst) {
+        expect(document.activeElement).toBe(host.querySelector(":scope > textarea"));
       } else {
-        type("ef");
+        if (!alreadyFocused) {
+          input.focus();
+        }
+        if (cancelPreedit || cancelReturn) {
+          expect(input.value).toBe("ab");
+          expect([input.selectionStart, input.selectionEnd]).toEqual([0, 2]);
+          input.setSelectionRange(2, 2);
+        }
+        const caret = selected ? 2 : 4;
+        expect([input.selectionStart, input.selectionEnd]).toEqual([caret, caret]);
+        if (alreadyFocused) {
+          input.setRangeText("ef", input.selectionStart, input.selectionEnd, "end");
+          input.dispatchEvent(new InputEvent("input", { bubbles: true, data: "ef" }));
+        } else {
+          type("ef");
+        }
+        expect(input.value).toBe(selected ? "abef" : "abcdef");
+        if (moved) {
+          input.setSelectionRange(1, 2);
+        }
       }
-      expect(input.value).toBe(selected ? "abef" : "abcdef");
     }
     if (scenario === "reentry") {
       navigate("agent:main:c");
@@ -546,16 +567,26 @@ it.each(sidebarScenarios)(
     if (tabDraft) {
       await waitForSolid(() => expect(input.value).toBe(tabDraft));
     }
-    if (retainedPending) {
+    if (retainedPending || retainedEmpty) {
       navigate("agent:main:c");
       pane.presented = false;
       publish("agent:main:c");
-      input.setSelectionRange(1, 2);
+      if (retainedEmpty) {
+        expect(input.value).toBe("");
+      } else {
+        input.setSelectionRange(1, 2);
+      }
       navigate(sessionKey);
-      type(retainedIdentical ? "b" : "X");
+      type(retainedEmpty ? "ab" : retainedIdentical ? "b" : "X");
+      expect(document.activeElement).toBe(host.querySelector(":scope > textarea"));
       await vi.waitFor(() => expect(location.href).toBe(link.href));
       publish(sessionKey);
       expect(pane.composerElement).toBe(input);
+      if (retainedEmpty) {
+        input.focus();
+        expect(document.activeElement).toBe(input);
+        type("c");
+      }
       expect(send).not.toHaveBeenCalled();
     }
     if (savedAppend) {
@@ -646,6 +677,17 @@ it.each(sidebarScenarios)(
     const destinationWrites = () =>
       write.mock.calls.filter(([target]) => target.scopeKey === scopeKey);
     await pane.composerRestoring;
+    if (restoreFirst || retainedEmpty || moved) {
+      const restored = moved ? "saved: abef" : restoreFirst ? "saved: ab" : "saved: abc";
+      const range = moved ? [8, 9] : [restored.length, restored.length];
+      await waitForSolid(() => {
+        expect(input.value).toBe(restored);
+        expect(document.activeElement).toBe(input);
+        expect([input.selectionStart, input.selectionEnd]).toEqual(range);
+      });
+      expect(send).not.toHaveBeenCalled();
+      type(moved ? "X" : restoreFirst ? "ef" : "d");
+    }
     if (retainedIdentical) {
       await waitForSolid(() => {
         expect(input.value).toBe(storedText);
@@ -684,6 +726,9 @@ it.each(sidebarScenarios)(
       "saved-suffix": "aXcY!",
       "input-only": "abcdX!",
       "saved-early-append": "abcdXY",
+      "retained-empty-direct": "saved: abcd",
+      "parked-identical-before-focus": "saved: abef",
+      "parked-selection-move": "saved: aXef",
       "retained-pending-selection": "aXcd!",
       "retained-pending-identical": "abXcd!",
       "prefix-selection": "saved: aXc",
@@ -710,7 +755,16 @@ it.each(sidebarScenarios)(
     const beforeSuffix = inputOnly || scenario === "selection" || prefixSelection;
     if (retainedIdentical) {
       expect([input.selectionStart, input.selectionEnd]).toEqual([3, 3]);
-    } else if (tabDraft || early || parkedDirect || scenario === "direct" || beforeSuffix) {
+    } else if (moved) {
+      expect([input.selectionStart, input.selectionEnd]).toEqual([9, 9]);
+    } else if (
+      retainedEmpty ||
+      tabDraft ||
+      early ||
+      parkedDirect ||
+      scenario === "direct" ||
+      beforeSuffix
+    ) {
       const caret =
         savedSuffix || retainedPending ? 2 : beforeSuffix ? expected.length - 1 : expected.length;
       await waitForSolid(() => {
