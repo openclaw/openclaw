@@ -42,7 +42,7 @@ export function isThreadBackgroundOnly(
  */
 export type CodexEphemeralThreadPolicy = {
   /** Null means the execution scope changed after Codex selected its sources. */
-  instructionSources?: readonly string[] | null;
+  instructionSources?: readonly string[] | { observedPath: string } | null;
   autoCompactTokenLimit?: number;
   autoCompactTokenLimitScope?: string;
   /** OpenClaw's rendered base, in the base or developer carrier. */

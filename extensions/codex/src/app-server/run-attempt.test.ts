@@ -2319,22 +2319,39 @@ describe("runCodexAppServerAttempt", () => {
 
   registerCodexMemoryInstructionTests();
 
-  it.each(["start", "resume", "changed", "blank prefix"])(
-    "checks the mounted workspace override on %s",
+  it.each(["start", "resume", "changed", "blank prefix", "layered resume", "complete resume"])(
+    "checks mounted workspace instructions on %s",
     async (scenario) => {
       const { workspaceDir, params, sessionFile } = createRunFixture();
       await fs.mkdir(workspaceDir, { recursive: true });
-      await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "Use tabs.");
+      const layered = scenario === "layered resume" || scenario === "complete resume";
+      const original =
+        scenario === "layered resume"
+          ? "Use tabs.\n\n--- project-doc ---\n\nUse tabs."
+          : "Use tabs.";
+      await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), original);
+      if (layered) {
+        vi.spyOn(
+          await import("./native-model-context.js"),
+          "readCodexNativeModelContext",
+        ).mockResolvedValueOnce({
+          agentsMd: { directory: "/workspace", text: original },
+        });
+      }
       setAgentWorkspaceForTest(params, workspaceDir);
       enableRuntimeTools(params);
       setCodexTestToolFactory(params, () => []);
       const content = scenario === "blank prefix" ? "\u2003Use spaces." : "Use spaces.";
-      const sandbox = createSandboxContext({ readFile: async () => Buffer.from(content) });
+      const sandbox = createSandboxContext({
+        readFile: async () => Buffer.from(layered ? original : content),
+      });
       params.sandbox = { ...sandbox, workspaceDir, agentWorkspaceDir: workspaceDir };
       const threadId = "thread-1";
       const response = {
         ...threadStartResult(threadId, { cwd: "/workspace" }),
-        instructionSources: ["/workspace/AGENTS.override.md"],
+        instructionSources: layered
+          ? ["/global/AGENTS.md", "/workspace/AGENTS.md"]
+          : ["/workspace/AGENTS.override.md"],
       };
       if (scenario !== "start") {
         await writeExistingBinding(sessionFile, "/workspace", {
@@ -2363,7 +2380,7 @@ describe("runCodexAppServerAttempt", () => {
         try {
           await rpc(socket, "initialize", { clientName: "test" });
           socket.send(JSON.stringify({ method: "initialized" }));
-          const file = scenario === "changed" ? "AGENTS.md" : "AGENTS.override.md";
+          const file = layered || scenario === "changed" ? "AGENTS.md" : "AGENTS.override.md";
           await rpc(socket, "fs/readFile", { path: `file:///workspace/${file}` });
           await emitItem(harness, "started", { type: "userMessage", id: "input", content: [] });
         } finally {
@@ -2374,9 +2391,13 @@ describe("runCodexAppServerAttempt", () => {
       const file = (await run).systemPromptReport?.injectedWorkspaceFiles.find(
         (f) => f.name === "AGENTS.md",
       );
-      expect(file?.injectionStatus).toBe(
-        scenario === "start" || scenario === "resume" ? "overridden" : "native_unverified",
-      );
+      if (scenario === "complete resume") {
+        expect(file?.injectedChars).toBe(original.length);
+      } else {
+        expect(file?.injectionStatus).toBe(
+          scenario === "start" || scenario === "resume" ? "overridden" : "native_unverified",
+        );
+      }
     },
   );
 

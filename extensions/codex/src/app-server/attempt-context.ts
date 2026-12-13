@@ -29,6 +29,7 @@ import {
   normalizeCodexContextFilePath,
   type CodexWorkspaceBootstrapContext,
 } from "./attempt-workspace-context.js";
+import type { CodexEphemeralThreadPolicy } from "./client-thread-owner.js";
 import type { CodexAgentsMdSnapshot, CodexNativeModelContext } from "./client-workspace-state.js";
 import { resolveGatewayOnlySkillDirs } from "./dynamic-tool-content.js";
 import type { CodexDynamicToolFunctionSpec, CodexDynamicToolSpec, JsonValue } from "./protocol.js";
@@ -164,7 +165,7 @@ export function buildCodexSystemPromptReport(params: {
   sourceTools?: readonly AnyAgentTool[];
   /** What Codex recorded after the turn; absent before the first turn or off-host. */
   nativeModelContext?: CodexNativeModelContext;
-  instructionSources?: readonly string[] | null;
+  instructionSources?: CodexEphemeralThreadPolicy["instructionSources"];
   remoteWorkspace?: { localWorkspaceRoot: string; remoteWorkspaceRoot: string };
 }): CodexSystemPromptReport {
   const tools = flattenCodexDynamicToolFunctions(params.tools);
@@ -310,8 +311,9 @@ function matchInstructionSource(
   params: Parameters<typeof buildCodexSystemPromptReport>[0],
   filePath: string,
 ) {
-  if (!params.instructionSources) {
-    return params.instructionSources;
+  const { instructionSources } = params;
+  if (!instructionSources) {
+    return instructionSources;
   }
   let target = filePath;
   if (params.remoteWorkspace) {
@@ -321,17 +323,34 @@ function matchInstructionSource(
       return "unlisted";
     }
   }
-  const sources = params.instructionSources.map(instructionPathKey);
+  const observed = "observedPath" in instructionSources;
+  const sources = (observed ? [instructionSources.observedPath] : instructionSources).map(
+    instructionPathKey,
+  );
   const index = sources.lastIndexOf(instructionPathKey(target));
   if (index >= 0) {
+    if (observed) {
+      return "observed";
+    }
+    if (sources.length === 1) {
+      return "only";
+    }
     return index === sources.length - 1 ? "last" : "earlier";
   }
   const override = target.replace(/AGENTS\.md$/iu, "AGENTS.override.md");
   return sources.includes(instructionPathKey(override)) ? "overridden" : "unlisted";
 }
 
-function matchesFinalInstruction(recorded: string, content: string) {
-  if (!recorded.endsWith(`\n\n${content}`)) {
+function matchesFinalInstruction(
+  source: ReturnType<typeof matchInstructionSource>,
+  recorded: string,
+  content: string,
+) {
+  if (recorded === content) {
+    if (source !== "observed") {
+      return source !== "last";
+    }
+  } else if (source === null || !recorded.endsWith(`\n\n${content}`)) {
     return false;
   }
   for (let i = content.indexOf("\n\n"); i >= 0; i = content.indexOf("\n\n", i + 1)) {
@@ -387,8 +406,7 @@ function buildCodexBootstrapInjectionStats(
         content &&
         (source === "earlier"
           ? recorded.startsWith(complete) || recorded.includes(`\n\n${complete}`)
-          : (recorded === content && (params.instructionSources?.length ?? 0) <= 1) ||
-            (source !== null && matchesFinalInstruction(recorded, content)));
+          : matchesFinalInstruction(source, recorded, content));
       if (overridden || nativeText === null || confirmed) {
         const entry: CodexSystemPromptReport["injectedWorkspaceFiles"][number] = {
           name: displayName,
