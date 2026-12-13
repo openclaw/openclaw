@@ -2,6 +2,7 @@ import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coe
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { createMessageInjectionAuthority } from "../../auto-reply/reply/message-injection-authority.js";
 import { hasPendingFollowupQueueWork } from "../../auto-reply/reply/queue/state.js";
+import { CommandTranscriptDestinationChangedError } from "../../config/sessions/command-transcript-destination-error.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import type { QualifiedSessionEntryAccessTarget } from "../../config/sessions/session-accessor.types.js";
 import {
@@ -425,7 +426,7 @@ export function createChatSendWorkAdmission(params: {
         isCommittedDestinationCurrent &&
         (references === 0 || !terminal?.isActive() || !isCommittedDestinationCurrent())
       ) {
-        throw new Error("Committed chat input session changed");
+        throw new CommandTranscriptDestinationChangedError();
       }
     },
     async resolveDeferredCommandInputSessionId(this: void): Promise<string | undefined> {

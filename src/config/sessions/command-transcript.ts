@@ -16,6 +16,7 @@ import {
 import { waitForSessionRunIdle } from "../../sessions/session-controller.wait.js";
 import { getConfigValueAtPath, parseConfigPath, setConfigValueAtPath } from "../config-paths.js";
 import { REDACTED_SENTINEL } from "../redact-sentinel.js";
+import { CommandTranscriptDestinationChangedError } from "./command-transcript-destination-error.js";
 import { resolveSessionStorePathCore } from "./paths.js";
 import { appendAssistantMessageToSessionTranscript } from "./transcript.js";
 
@@ -184,11 +185,7 @@ async function commitAcknowledgedCommandInput(
   if (!params.persistDeferredInput) {
     return {};
   }
-  try {
-    return (await params.persistDeferredInput()) ?? undefined;
-  } catch {
-    return undefined;
-  }
+  return (await params.persistDeferredInput()) ?? undefined;
 }
 
 async function runAfterActiveTurnSettles(
@@ -206,7 +203,21 @@ async function runAfterActiveTurnSettles(
   return { ok: false as const, reason: "session stayed busy" };
 }
 
+export type DeferredCommandExchangeOutcome =
+  | { ok: true }
+  | {
+      ok: false;
+      reason:
+        | "deferred queue full"
+        | "acknowledged input did not persist"
+        | "session stayed busy"
+        | "destination changed"
+        | "transcript recording failed";
+    };
+
+const MAX_DEFERRED_GATEWAY_EXCHANGES_PER_SESSION = 32;
 const deferredGatewayExchangeTail = new Map<string, Promise<unknown>>();
+const deferredGatewayExchangeDepth = new Map<string, number>();
 
 function deferredGatewayExchangeKey(
   params: CommandExchangeOwnerParams,
@@ -217,38 +228,65 @@ function deferredGatewayExchangeKey(
     : `${params.storePath ?? ""}\u0000${params.sessionKey.trim()}`;
 }
 
+function isDeferredCommandExchangeOutcome(value: unknown): value is DeferredCommandExchangeOutcome {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { ok?: unknown }).ok === "boolean"
+  );
+}
+
 export function deferGatewayTranscriptAppendAfterActiveTurn(
   params: DeferredTranscriptRunParams,
   append: (receipt: unknown) => Promise<unknown>,
-): void {
+): Promise<DeferredCommandExchangeOutcome> {
   const target = resolveExchangeTarget(params);
   const queueKey = deferredGatewayExchangeKey(params, target);
+  const pending = deferredGatewayExchangeDepth.get(queueKey) ?? 0;
+  if (pending >= MAX_DEFERRED_GATEWAY_EXCHANGES_PER_SESSION) {
+    logVerbose("Command transcript recording skipped: deferred queue full");
+    params.onDeferredSettled?.();
+    return Promise.resolve({ ok: false, reason: "deferred queue full" });
+  }
+  deferredGatewayExchangeDepth.set(queueKey, pending + 1);
   const previous = deferredGatewayExchangeTail.get(queueKey) ?? Promise.resolve();
   const run = previous
     .catch(() => undefined)
-    .then(async () => {
+    .then(async (): Promise<DeferredCommandExchangeOutcome> => {
       try {
-        await runAfterActiveTurnSettles(params, target, async () => {
+        const outcome = await runAfterActiveTurnSettles(params, target, async () => {
           const receipt = await commitAcknowledgedCommandInput(params);
           if (!receipt) {
             logVerbose("Command transcript recording skipped: acknowledged input did not persist");
-            return { ok: false as const, reason: "acknowledged input did not persist" };
+            return { ok: false as const, reason: "acknowledged input did not persist" as const };
           }
           return await append(receipt);
         });
-      } catch {
+        return isDeferredCommandExchangeOutcome(outcome) ? outcome : { ok: true };
+      } catch (error) {
+        if (error instanceof CommandTranscriptDestinationChangedError) {
+          return { ok: false, reason: "destination changed" };
+        }
         logVerbose("Command transcript recording failed after delivery");
+        return { ok: false, reason: "transcript recording failed" };
       } finally {
         params.onDeferredSettled?.();
       }
     });
   deferredGatewayExchangeTail.set(queueKey, run);
   const forget = () => {
+    const remaining = (deferredGatewayExchangeDepth.get(queueKey) ?? 1) - 1;
+    if (remaining <= 0) {
+      deferredGatewayExchangeDepth.delete(queueKey);
+    } else {
+      deferredGatewayExchangeDepth.set(queueKey, remaining);
+    }
     if (deferredGatewayExchangeTail.get(queueKey) === run) {
       deferredGatewayExchangeTail.delete(queueKey);
     }
   };
   void run.then(forget, forget);
+  return run;
 }
 
 export function shouldDeferDeliveredCommandExchange(params: CommandExchangeOwnerParams): boolean {

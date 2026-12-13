@@ -8,6 +8,7 @@ import {
   shouldDeferDeliveredCommandExchange,
 } from "../../config/sessions/command-transcript.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import {
   projectAssistantDisplayContent,
   readAssistantDisplayContent,
@@ -384,7 +385,7 @@ export async function finalizeChatSendDispatchedReplies(
       if (authorizeDelivery("transcript append")) {
         const releaseDeferredPersistence = params.retainDeferredCommandPersistence?.();
         try {
-          deferGatewayTranscriptAppendAfterActiveTurn(
+          void deferGatewayTranscriptAppendAfterActiveTurn(
             {
               sessionKey: transcriptSessionKey,
               agentId: transcriptAgentId,
@@ -421,6 +422,23 @@ export async function finalizeChatSendDispatchedReplies(
                   `webchat transcript append failed: ${appended.error ?? "unknown error"}`,
                 );
               }
+            },
+          ).then(
+            (outcome) => {
+              if (outcome.ok) {
+                return;
+              }
+              const message = `deferred command transcript not recorded (${outcome.reason}) for session ${transcriptSessionKey}`;
+              if (outcome.reason === "destination changed") {
+                context.logGateway.debug(message);
+              } else {
+                context.logGateway.warn(message);
+              }
+            },
+            (error: unknown) => {
+              context.logGateway.warn(
+                `deferred command transcript not recorded (${formatErrorMessage(error)}) for session ${transcriptSessionKey}`,
+              );
             },
           );
         } catch (error) {
