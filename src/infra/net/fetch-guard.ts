@@ -66,6 +66,7 @@ export type GuardedFetchOptions = {
   /** Observes response headers for each hop, including redirects, before cleanup. */
   onResponse?: (status: number) => void;
   init?: RequestInit;
+  originBoundHeaderNames?: readonly string[];
   capture?:
     | false
     | {
@@ -277,11 +278,18 @@ async function prepareGuardedFetchCapture(params: GuardedFetchOptions, fetchImpl
   };
 }
 
-function retainSafeHeadersForCrossOriginRedirect(init?: RequestInit): RequestInit | undefined {
-  if (!init?.headers) {
+function retainSafeHeadersForCrossOriginRedirect(
+  init?: RequestInit,
+  originBoundHeaderNames?: readonly string[],
+): RequestInit | undefined {
+  const headers = retainSafeRedirectHeaders(init?.headers);
+  if (!headers) {
     return init;
   }
-  return { ...init, headers: retainSafeRedirectHeaders(init.headers) };
+  for (const name of originBoundHeaderNames ?? []) {
+    delete headers[name.toLowerCase()];
+  }
+  return { ...init, headers };
 }
 
 function resolveRetainedAuthorizationForRedirect(params: {
@@ -751,7 +759,10 @@ async function fetchWithSsrFGuardInternal(
           allowUnsafeReplay: params.allowCrossOriginUnsafeRedirectReplay === true,
         });
         if (crossOrigin) {
-          currentInit = retainSafeHeadersForCrossOriginRedirect(currentInit);
+          currentInit = retainSafeHeadersForCrossOriginRedirect(
+            currentInit,
+            params.originBoundHeaderNames,
+          );
           currentInit = restoreRedirectAuthorization({
             init: currentInit,
             authorization: retainedAuthorization,
