@@ -56,7 +56,7 @@ async function fetchLinkContent(params: {
   }
 }
 
-function collectLinks(message: string, maxLinks: number) {
+function collectLinks(message: string, maxLinks: number, prepared?: ReadonlyMap<string, string>) {
   const chunks: string[] = [];
   let cursor = 0;
   for (const [start, end] of findMarkdownLinkSourceSpans(message)) {
@@ -68,7 +68,7 @@ function collectLinks(message: string, maxLinks: number) {
   const links: string[] = [];
   for (const match of chunks.join("").matchAll(BARE_LINK_RE)) {
     const raw = match[0]?.trim();
-    if (!raw) {
+    if (!raw || (prepared && !prepared.has(raw))) {
       continue;
     }
     const parsed = URL.parse(raw);
@@ -253,7 +253,7 @@ export async function applyLinkUnderstanding(params: {
     params.onPrepared?.({
       suffix: `\n\n${suffix}`,
       render: (text) => {
-        const retained = collectLinks(text, maxLinks).flatMap((url) => byUrl.get(url) ?? []);
+        const retained = collectLinks(text, byUrl.size, byUrl).map((url) => byUrl.get(url));
         return retained.length ? `\n\n${retained.join("\n")}` : "";
       },
     });
