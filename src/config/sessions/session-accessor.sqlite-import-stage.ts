@@ -4,8 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
-import { retireSqliteDatabaseAdmissionForPath } from "../../infra/sqlite-database-admission.js";
+import { openPrivateNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { createPrivateSqliteTempDirectorySync } from "../../infra/sqlite-private-directory.js";
 import {
   normalizeLegacyOpenAICodexTranscriptMetadata,
@@ -26,11 +25,11 @@ type StagedTranscriptRow = { seq: number; eventJson: string };
 
 export function withSqliteSessionImportStage<T>(run: (stage: SqliteSessionImportStage) => T): T {
   const directory = createPrivateSqliteTempDirectorySync(os.tmpdir(), "openclaw-session-import-");
-  const filename = path.join(directory, "transcripts.sqlite");
   let database: DatabaseSync | undefined;
   try {
+    const filename = path.join(directory, "transcripts.sqlite");
     fs.closeSync(fs.openSync(filename, "wx", 0o600));
-    database = openNodeSqliteDatabase(filename);
+    database = openPrivateNodeSqliteDatabase(filename);
     database.exec(`
       PRAGMA cache_size = -2048;
       PRAGMA temp_store = FILE;
@@ -50,7 +49,6 @@ export function withSqliteSessionImportStage<T>(run: (stage: SqliteSessionImport
     return run(new SqliteSessionImportStage(database));
   } finally {
     database?.close();
-    retireSqliteDatabaseAdmissionForPath(filename);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }
