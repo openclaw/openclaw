@@ -68,6 +68,7 @@ type UsageCostRefreshState = {
   sessionActor?: SessionActorStorageBinding;
   fullRefreshRequested: boolean;
   error?: unknown;
+  lastMissing?: MissingUsageTranscriptsError;
   pendingSessionFiles: Map<string, { firstAt: number; lastAt: number } | null>;
   pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
   storePath: string;
@@ -168,8 +169,15 @@ async function flushPendingUsageCostRefresh(
       if (state.runningSessionFiles === "all" || !state.runningSessionFiles.has(file)) {
         state.pendingSessionFiles.set(file, null);
       }
+      const previous = state.lastMissing;
       pending.push(
-        onPublicationError ? completion.promise.catch(onPublicationError) : completion.promise,
+        onPublicationError
+          ? completion.promise.then(() => {
+              if (state.lastMissing && state.lastMissing !== previous) {
+                onPublicationError(state.lastMissing);
+              }
+            }, onPublicationError)
+          : completion.promise,
       );
     }
     state.resume?.();
@@ -248,21 +256,28 @@ async function loadAggregateCostUsageSummary(
     }
     return result;
   };
-  let refresh: Awaited<ReturnType<typeof refreshCostUsageCacheForAgent>> | undefined;
+  let busy = false;
+  let partial = false;
   let result: Awaited<ReturnType<typeof run>>;
-  if (refreshFirst) {
-    await flushPendingUsageCostRefresh(prepared);
-    refresh = await refreshCostUsageCacheForAgent({
-      config: params.config,
-      agentId: params.agentId,
-      agentDir: prepared.agentDir,
-      databasePath,
-      storePath,
-      sessionActor: prepared.sessionActor,
-    });
-    result = await run();
-  } else if (params.requestRefresh === false) {
-    await flushPendingUsageCostRefresh(prepared);
+  if (refreshFirst || params.requestRefresh === false) {
+    const handleMissing = (error: unknown) => {
+      if (!(error instanceof MissingUsageTranscriptsError)) {
+        throw error;
+      }
+      partial = true;
+    };
+    await flushPendingUsageCostRefresh(prepared, undefined, undefined, handleMissing);
+    if (refreshFirst) {
+      const refresh = await refreshCostUsageCacheForAgent({
+        config: params.config,
+        agentId: params.agentId,
+        agentDir: prepared.agentDir,
+        databasePath,
+        storePath,
+        sessionActor: prepared.sessionActor,
+      }).catch(handleMissing);
+      busy = refresh === "busy";
+    }
     result = await run();
   } else {
     result = await runUsageReportAfterRefresh(prepared, params, run);
@@ -286,13 +301,16 @@ async function loadAggregateCostUsageSummary(
     });
   }
   if (
-    refresh === "busy" ||
+    busy ||
     isUsageCostRefreshQueued(databasePath) ||
     (prepared.memory
       ? isSessionActorUsageRefreshRunning(prepared.memory)
       : await isSessionCostUsageRefreshRunning(params.agentId, databasePath))
   ) {
     cacheStatus.status = "refreshing";
+  }
+  if (partial) {
+    cacheStatus.status = "partial";
   }
   summary.updatedAt = Date.now();
   return summary;
@@ -854,6 +872,7 @@ async function runQueuedUsageCostRefresh(
             if (!(error instanceof MissingUsageTranscriptsError)) {
               throw error;
             }
+            state.lastMissing = error;
             if (partialBatch) {
               state.fullRefreshRequested = true;
             }

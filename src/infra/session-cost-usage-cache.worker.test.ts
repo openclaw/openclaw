@@ -26,6 +26,7 @@ import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { collectNestedErrorCandidates } from "./error-graph-internal.js";
 import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
+import { requestCostUsageCacheRefresh } from "./session-cost-usage-cache-runtime.js";
 import {
   acquireUsageLock,
   createUsageCacheWrite,
@@ -37,6 +38,7 @@ import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing
 import { openUsageCostRefreshFailures } from "./session-cost-usage-refresh-health.js";
 import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
 import {
+  loadCostUsageSummary,
   loadCostUsageSummaryFromCache,
   loadSessionCostSummariesFromCache,
 } from "./session-cost-usage.js";
@@ -595,6 +597,79 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
     expect((await loadCostUsageSummaryFromCache(summaryParams)).totals.totalTokens).toBe(30);
   });
 }, 30_000);
+
+it.each(["queued", "direct"] as const)(
+  "reports the survivor as incomplete when another transcript disappears (%s)",
+  async (mode) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      setRuntimeConfigSnapshot(config);
+      const agentId = "main";
+      const dir = state.sessionsDir(agentId);
+      const request = { agentId, config, storePath: path.join(dir, "sessions.json") };
+      const a = path.join(dir, "a.jsonl");
+      const b = path.join(dir, "b.jsonl");
+      await fs.mkdir(dir, { recursive: true });
+      await Promise.all([a, b].map((file) => fs.writeFile(file, usageLine("priced"))));
+      const options = { config, agentId, startMs: 0, endMs: Date.now() };
+      const scope = new AsyncWorkScope();
+      const entered = createDeferred();
+      const release = createDeferred();
+      using _ = observeHostRequests(async (value, next) => {
+        if (
+          isRecord(value) &&
+          value.kind === "refresh-session" &&
+          isRecord(value.input) &&
+          value.input.sessionFile === a
+        ) {
+          entered.resolve();
+          await release.promise;
+          await fs.rm(a);
+        }
+        return next();
+      });
+      try {
+        if (mode === "queued") {
+          scope.run(() => requestCostUsageCacheRefresh(request));
+          await entered.promise;
+          scope.run(() =>
+            requestCostUsageCacheRefresh({ ...request, sessionFiles: [b], coalesce: true }),
+          );
+        }
+        using timer = vi.spyOn(globalThis, "setTimeout");
+        const reading =
+          mode === "queued"
+            ? loadCostUsageSummaryFromCache(options)
+            : loadCostUsageSummary(options);
+        try {
+          if (mode === "queued") {
+            await vi.waitFor(() =>
+              expect(
+                timer.mock.calls.some(([, ms]) => ms !== undefined && ms > 5000 && ms <= 10000),
+              ).toBe(true),
+            );
+          } else {
+            await awaitGateBeforeSettlement(entered.promise, reading, "Refresh skipped the file");
+          }
+        } finally {
+          release.resolve();
+        }
+        await expect(reading).resolves.toMatchObject({
+          totals: { totalCost: 1 },
+          cacheStatus: { status: "partial" },
+        });
+        await scope.runWhenIdle(() => undefined);
+        await expect(loadCostUsageSummaryFromCache(options)).resolves.toMatchObject({
+          totals: { totalCost: 1 },
+          cacheStatus: { status: "fresh" },
+        });
+      } finally {
+        release.resolve();
+        await scope.drain();
+        await closeStateDatabaseForTest();
+      }
+    });
+  },
+);
 
 it("prunes a cached transcript after its queued selection disappears", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
