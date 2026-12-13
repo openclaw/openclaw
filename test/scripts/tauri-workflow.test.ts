@@ -18,6 +18,23 @@ const windowsBuild = buildStep(windowsJob.steps);
 const override = (step: Step) =>
   JSON.parse(step.run!.match(/--config (['"])(.+)\1/)![2]!.replaceAll('\\"', '"'));
 
+it("offers native ARM64 bundles on dispatch while keeping x64 as the default", () => {
+  expect(workflow.on.workflow_dispatch.inputs.linux_arch).toMatchObject({
+    type: "choice",
+    options: ["x64", "arm64"],
+    default: "x64",
+  });
+  const job = workflow.jobs.build;
+  expect(job["runs-on"]).toBe(
+    "${{ inputs.linux_arch == 'arm64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}",
+  );
+  const upload = job.steps.find((step: Step) => step.name === "Upload bundles");
+  expect(upload.if).toBe("github.event_name == 'workflow_dispatch'");
+  expect(upload.with.name).toBe(
+    "openclaw-linux-companion${{ runner.arch == 'ARM64' && '-arm64' || '' }}",
+  );
+});
+
 it("removes uploaded Linux bundles while preserving Cargo inputs and compiler output", async () => {
   const steps = workflow.jobs.build.steps;
   const cleanup = steps.at(-1);
@@ -27,9 +44,9 @@ it("removes uploaded Linux bundles while preserving Cargo inputs and compiler ou
   expect(steps.at(-2).name).toBe("Upload bundles");
   const cache = steps.find((step: Step) => step.name === "Cache Cargo").with;
   expect(cache.key).toBe(
-    "linux-app-v2-${{ runner.os }}-${{ hashFiles('apps/linux/src-tauri/Cargo.lock') }}",
+    "linux-app-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/linux/src-tauri/Cargo.lock') }}",
   );
-  expect(cache["restore-keys"].trim()).toBe("linux-app-v2-${{ runner.os }}-");
+  expect(cache["restore-keys"].trim()).toBe("linux-app-v2-${{ runner.os }}-${{ runner.arch }}-");
 
   await withTempDir("openclaw-linux-cargo-cache-", async (root) => {
     const removed = ["target/release/bundle/appimage/desktop.AppImage"];

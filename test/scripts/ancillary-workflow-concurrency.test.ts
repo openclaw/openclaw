@@ -396,6 +396,18 @@ it.each([
   },
 );
 
+it("isolates Linux architectures but cancels duplicate manual builds", () => {
+  const workflow = readWorkflow(workflowPath("linux-app"));
+  const { group } = workflowConcurrency(workflow);
+  const dispatch = (linux_arch: string, id: number) =>
+    evaluate(group, {
+      github: refEvent(workflow, "workflow_dispatch", id),
+      inputs: { linux_arch },
+    });
+  expect(dispatch("arm64", 201)).not.toBe(dispatch("x64", 202));
+  expect(dispatch("arm64", 201)).toBe(dispatch("arm64", 203));
+});
+
 describe.each(WORKFLOWS)("ancillary admission: $file", (policy) => {
   const { file, prGroup, manual, push, convertToDraft } = policy;
   const workflow = readWorkflow(file);

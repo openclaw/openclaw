@@ -745,8 +745,10 @@ candidate; successful startup and chat do not establish complete qualification.
 
 For the **Linux App** workflow, select `desktop_runtime: aot`, supply `aot_run_id`
 from a successful push or manually dispatched workflow in this repository and
-`aot_artifact_name`. The artifact must target Linux x64 and have the standalone
-files at its root. Runtime selection applies only to the packaging step;
+`aot_artifact_name`. The artifact must match the selected Linux architecture
+and have the standalone files at its root. Use JIT for ARM64 workflow builds;
+ARM64 AOT packaging is not qualified here. Runtime selection applies only to
+the packaging step;
 ordinary native test fixtures and release builds remain JIT. Flip the build
 input back to `jit` to produce a JIT app; after replacing an existing app,
 activate its runtime through **Use bundled runtime…**. Both
@@ -824,8 +826,10 @@ checks remain manual dispatch checks.
 Manually dispatch `Linux App` on the branch to validate packaging before a
 release. It retains all pull-request checks, builds the `.deb` and AppImage,
 runs packaged first-run choices and the packaged AppImage runtime smoke, and
-uploads the bundles as the `openclaw-linux-companion` workflow artifact. This
-validation does not publish a release.
+uploads the bundles as a workflow artifact. Choose `arm64` under `linux_arch`
+to build on a native ARM64 runner and download `openclaw-linux-companion-arm64`.
+The default `x64` build keeps the `openclaw-linux-companion` artifact name.
+This validation does not publish a release.
 
 ## Releases
 
