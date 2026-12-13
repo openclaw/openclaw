@@ -232,32 +232,6 @@ vi.mock("../../infra/shell-env.js", () => ({
   shouldEnableShellEnvFallback: mocks.shouldEnableShellEnvFallback,
 }));
 
-vi.mock("../../gateway/auth.js", () => ({
-  resolveGatewayAuth: (params: {
-    authConfig?: { mode?: string; token?: unknown; password?: unknown };
-    authOverride?: { mode?: string; token?: unknown; password?: unknown };
-    env?: NodeJS.ProcessEnv;
-  }) => {
-    const mode = params.authOverride?.mode ?? params.authConfig?.mode ?? "token";
-    const token =
-      (typeof params.authOverride?.token === "string" ? params.authOverride.token : undefined) ??
-      (typeof params.authConfig?.token === "string" ? params.authConfig.token : undefined) ??
-      params.env?.OPENCLAW_GATEWAY_TOKEN;
-    const password =
-      (typeof params.authOverride?.password === "string"
-        ? params.authOverride.password
-        : undefined) ??
-      (typeof params.authConfig?.password === "string" ? params.authConfig.password : undefined) ??
-      params.env?.OPENCLAW_GATEWAY_PASSWORD;
-    return {
-      mode,
-      token,
-      password,
-      allowTailscale: false,
-    };
-  },
-}));
-
 vi.mock("../../gateway/net.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../gateway/net.js")>();
   return {

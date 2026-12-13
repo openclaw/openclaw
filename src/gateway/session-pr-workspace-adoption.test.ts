@@ -712,7 +712,7 @@ it("prepares an own PR in an ordinary sandboxed chat through the registered hand
     const earlier = await manager.appendMessageAsync(makeUserMessage("Open notes.md", 1));
     assert(earlier, "The earlier message must be persisted");
     await fs.writeFile(path.join(state.workspaceDir, "notes.md"), "original notes\n");
-    vi.spyOn(requester, "prepareGitHubPublicationRequesterV2").mockResolvedValue({
+    vi.spyOn(requester, "admitGitHubPublicationRequester").mockResolvedValue({
       requester: {
         snapshot: {
           actor: { kind: "system" },

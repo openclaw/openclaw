@@ -93,3 +93,28 @@ it("points a shortened scratch at the scratch_get action instead of an unaddress
   expect(prompt).toContain("scratch_get");
   expect(prompt).not.toContain("reread the complete scratch before replacing it.]");
 });
+
+it("clarifies operator-attention semantics and clearing rules for blocked and needs_attention", () => {
+  const { commandBody } = buildCronCommandBody({
+    job: {
+      id: "stock-alert",
+      name: "Daily stock alert",
+      payload: { kind: "agentTurn", message: "Prepare daily stock alert for warehouse lead." },
+    },
+    cfg: {},
+    message: "Prepare daily stock alert for warehouse lead.",
+    baseSessionKey: "agent:main:cron:stock-alert",
+    formattedTime: "2026-12-03T09:00:00Z",
+    timeLine: "Current time: 2026-12-03T09:00:00Z",
+  });
+
+  expect(commandBody).toContain(
+    "Reserve blocked and needs_attention for problems the Gateway operator must act on",
+  );
+  expect(commandBody).toContain(
+    "stay flagged in Automations across quiet no_change checks until a later run records progress or done",
+  );
+  expect(commandBody).toContain(
+    "A routine report or alert that reached its recipients records done (or progress), even when the message asks recipients to act.",
+  );
+});

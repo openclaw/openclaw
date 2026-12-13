@@ -26,6 +26,8 @@ The `runtime.node_security_patch` warning reports when the **Node running the au
 
 Plain `security audit` stays on the cold config/filesystem/read-only path: it does not discover plugin runtime security collectors, so routine audits do not load every installed plugin runtime. `--deep` adds best-effort live Gateway checks and plugin-owned security audit collectors (explicit internal callers may also opt into those collectors when they already have an appropriate runtime scope).
 
+For `gateway.bind: "custom"`, the audit uses `gateway.customBindHost` to distinguish loopback (such as `127.0.0.1`) from a network bind (such as `0.0.0.0`). It does not probe whether the address is bindable on the machine running the audit. The audit still treats Tailscale Serve or Funnel as remote exposure, even for a loopback listener.
+
 If Gateway password auth is supplied only at startup, pass the same value with `--auth password --password <password>` so the audit can check it against `hooks.token`.
 
 ## What it checks

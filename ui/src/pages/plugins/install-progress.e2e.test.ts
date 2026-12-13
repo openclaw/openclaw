@@ -98,8 +98,9 @@ describeControlUiE2e("plugin install button progress", () => {
     }
     // The fresh page has no remembered install. Its local inventory still takes precedence.
     await page.reload();
-    await featured.getByText("Installed", { exact: true }).waitFor();
-    expect(await featured.getByRole("button", { name: /Install/iu }).count()).toBe(0);
+    const calendarCard = results.locator(cards);
+    await calendarCard.getByText("Installed", { exact: true }).waitFor();
+    expect(await calendarCard.getByRole("button", { name: /Install/iu }).count()).toBe(0);
   });
 
   it.each([

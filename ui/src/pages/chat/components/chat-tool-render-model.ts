@@ -49,6 +49,7 @@ export type ToolRenderOptions = {
   interruptedRunIds?: ReadonlySet<string>;
   inlineCommands?: InlineCommandPresentation;
   toolMessageSource?: ChatToolMessageSource;
+  retainGroupedToolOutput?: () => (() => void) | undefined;
   onOpenSidebar?: (content: SidebarContent) => void;
   onOpenWorkspaceFile?: (target: { path: string; line?: number | null }) => void;
   onPermissionRetry?: (message: string) => void;
