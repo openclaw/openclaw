@@ -27,7 +27,10 @@ import {
   readRootBoundFileRawIfExists,
   resolveExpectedRootBoundIncludeFile,
 } from "../config/mutate.include-io.js";
-import { replaceMaskedAuthoredConfigInclude, resolveIncludeOwnedWriteCandidate } from "../config/mutate.js";
+import {
+  replaceMaskedAuthoredConfigInclude,
+  resolveIncludeOwnedWriteCandidate,
+} from "../config/mutate.js";
 import {
   collectEnvSecretRefIds,
   copyConfigResolutionFactsThroughRewrite,
@@ -442,26 +445,38 @@ async function projectPlanState(params: {
     changedFiles,
     warnings,
   };
-  const needsProviderPreparation = providerOnlyConfig &&
+  const needsProviderPreparation =
+    providerOnlyConfig &&
     snapshot.includeProvenance?.length &&
-    resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig: credentialConfig, writeOptions, io }) &&
+    resolveIncludeOwnedWriteCandidate({
+      snapshot,
+      nextConfig: credentialConfig,
+      writeOptions,
+      io,
+    }) &&
     !resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig, writeOptions, io });
-  if (needsProviderPreparation && (
-    (params.plan.providerDeletes?.length ?? 0) > 0 ||
-    Object.keys(params.plan.providerUpserts ?? {}).some((alias) =>
-      snapshot.config.secrets?.providers?.[alias] !== undefined,
-    ) ||
-    !isDeepStrictEqual(providerOnlyConfig?.plugins, snapshot.config.plugins)
-  )) {
-    throw new Error("Cannot replace an existing provider while migrating an include-owned credential. Add a distinct provider first, then rerun this plan.");
+  if (
+    needsProviderPreparation &&
+    ((params.plan.providerDeletes?.length ?? 0) > 0 ||
+      Object.keys(params.plan.providerUpserts ?? {}).some(
+        (alias) => snapshot.config.secrets?.providers?.[alias] !== undefined,
+      ) ||
+      !isDeepStrictEqual(providerOnlyConfig?.plugins, snapshot.config.plugins))
+  ) {
+    throw new Error(
+      "Cannot replace an existing provider while migrating an include-owned credential. Add a distinct provider first, then rerun this plan.",
+    );
   }
   const providerPreparation = needsProviderPreparation ? providerOnlyConfig : undefined;
   const authoredIncludes = createSecretsAuthoredIncludeTransforms(configBackups);
-  if ((liveFilesChanged || authoredIncludes.size > 0) && backupRefs.size) {
+  if (backupRefs.size && snapshot.raw !== null) {
+    createSecretsConfigBackupTransform({ ...configBackups, changedFiles: new Set() })(
+      snapshot.raw,
+      configBackups.sources[0]!.path,
+    );
+  }
+  if (liveFilesChanged && backupRefs.size) {
     const transform = createSecretsConfigBackupTransform(configBackups);
-    if (snapshot.raw !== null) {
-      transform(snapshot.raw, configBackups.sources[0]!.path);
-    }
     const include = snapshot.includeProvenance?.length
       ? resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig, writeOptions, io })
       : null;
@@ -480,6 +495,8 @@ async function projectPlanState(params: {
       if (raw !== null) {
         transform(raw, file.absolutePath);
       }
+    } else if (snapshot.raw !== null) {
+      transform(snapshot.raw, configBackups.sources[0]!.path);
     }
   }
   scrubSecretsConfigBackups(configBackups, false);
@@ -793,17 +810,26 @@ export async function runSecretsApply(params: {
           let baseHash: string | undefined;
           if (projected.providerPreparation) {
             const prepared = await replaceConfigFile({
-              nextConfig: projected.providerPreparation, snapshot, writeOptions, io,
+              nextConfig: projected.providerPreparation,
+              snapshot,
+              writeOptions,
+              io,
               afterWrite: { mode: "auto" },
             });
             if (!prepared.persistedHash) {
-              throw new Error("Cannot verify the committed recovery provider config. Read the config again.");
+              throw new Error(
+                "Cannot verify the committed recovery provider config. Read the config again.",
+              );
             }
             baseHash = prepared.persistedHash;
             ({ snapshot, writeOptions } = await io.readConfigFileSnapshotForWrite());
           }
           return await replaceConfigFile({
-            nextConfig: projected.nextConfig, snapshot, writeOptions, io, baseHash,
+            nextConfig: projected.nextConfig,
+            snapshot,
+            writeOptions,
+            io,
+            baseHash,
             afterWrite: { mode: "auto" },
           });
         },

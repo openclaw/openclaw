@@ -596,10 +596,12 @@ export async function runSecretsAudit(
   for (const source of listSecretsConfigBackupSources(snapshot, { env })) {
     let backupPaths: string[];
     try {
-      backupPaths = [...new Set([
-        ...(source.root ? [] : [source.path]),
-        ...[...source.backupPaths].flatMap(listConfigBackupPaths),
-      ])];
+      backupPaths = [
+        ...new Set([
+          ...(source.root ? [] : [source.path]),
+          ...[...source.backupPaths].flatMap(listConfigBackupPaths),
+        ]),
+      ];
     } catch {
       collector.findings.push({
         code: "REF_UNRESOLVED",

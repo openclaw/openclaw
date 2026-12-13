@@ -305,11 +305,18 @@ function selectSecretsConfigBackupCredentials(
   });
 }
 
-function matchingRecoverySources(params: ConfigBackupSelection, ownership: ConfigIncludeResolutionEvent) {
+function matchingRecoverySources(
+  params: ConfigBackupSelection,
+  ownership: ConfigIncludeResolutionEvent,
+) {
   const paths = ownership.targetPaths ?? (ownership.targetPath ? [ownership.targetPath] : []);
-  return params.sources.filter((source) => !source.root &&
-    isDeepStrictEqual(source.prefix, ownership.path) &&
-    paths.some((file) => source.path === (realpathViaExistingPrefixSync(file) ?? path.resolve(file))),
+  return params.sources.filter(
+    (source) =>
+      !source.root &&
+      isDeepStrictEqual(source.prefix, ownership.path) &&
+      paths.some(
+        (file) => source.path === (realpathViaExistingPrefixSync(file) ?? path.resolve(file)),
+      ),
   );
 }
 
@@ -323,16 +330,26 @@ function resolveRecoveryConfigKey(
     replacement?: { path: string; raw: string };
   } = {},
 ): OpenClawConfig {
-  return coerceConfig(resolveConfigIncludesForTopLevelKey(config, configPath, key, {
-    readFile: (file) => fs.readFileSync(file, "utf8"),
-    readFileWithGuards: (input) => {
-      const raw = readConfigIncludeFileWithGuards(input);
-      return options.replacement?.path === (realpathViaExistingPrefixSync(input.resolvedPath) ?? path.resolve(input.resolvedPath))
-        ? options.replacement.raw : raw;
-    },
-    parseJson: parseJsonWithJson5Fallback,
-    onIncludeResolved: options.onIncludeResolved,
-  }, { allowedRoots: resolveIncludeRoots(env) }));
+  return coerceConfig(
+    resolveConfigIncludesForTopLevelKey(
+      config,
+      configPath,
+      key,
+      {
+        readFile: (file) => fs.readFileSync(file, "utf8"),
+        readFileWithGuards: (input) => {
+          const raw = readConfigIncludeFileWithGuards(input);
+          return options.replacement?.path ===
+            (realpathViaExistingPrefixSync(input.resolvedPath) ?? path.resolve(input.resolvedPath))
+            ? options.replacement.raw
+            : raw;
+        },
+        parseJson: parseJsonWithJson5Fallback,
+        onIncludeResolved: options.onIncludeResolved,
+      },
+      { allowedRoots: resolveIncludeRoots(env) },
+    ),
+  );
 }
 
 function scrubSecretsConfigBackupSource(
@@ -360,19 +377,32 @@ function scrubSecretsConfigBackupSource(
         onIncludeResolved: (ownership) => {
           for (const source of matchingRecoverySources(params, ownership)) {
             for (const backupBase of source.backupPaths) {
-              rewriteConfigBackups(backupBase, (raw) => {
-                const historical = resolveRecoveryConfigKey(config, params.source.path, "secrets", params.env, {
-                  replacement: { path: source.path, raw },
-                });
-                const historicalProvider = historical.secrets?.providers?.[ref.provider];
-                if (!isBuiltInDefaultSecretProviderRef(historical, ref) &&
-                  (historicalProvider === undefined || !isDeepStrictEqual(historicalProvider, provider))) {
-                  throw new ConfigBackupInspectionError(
-                    `Cannot preserve recovery provider "${ref.provider}" in ${params.backupPath}. A managed secrets include has incompatible recovery settings. Reconcile its backup generations before applying this plan.`,
+              rewriteConfigBackups(
+                backupBase,
+                (raw) => {
+                  const historical = resolveRecoveryConfigKey(
+                    config,
+                    params.source.path,
+                    "secrets",
+                    params.env,
+                    {
+                      replacement: { path: source.path, raw },
+                    },
                   );
-                }
-                return raw;
-              }, false);
+                  const historicalProvider = historical.secrets?.providers?.[ref.provider];
+                  if (
+                    !isBuiltInDefaultSecretProviderRef(historical, ref) &&
+                    (historicalProvider === undefined ||
+                      !isDeepStrictEqual(historicalProvider, provider))
+                  ) {
+                    throw new ConfigBackupInspectionError(
+                      `Cannot preserve recovery provider "${ref.provider}" in ${params.backupPath}. A managed secrets include has incompatible recovery settings. Reconcile its backup generations before applying this plan.`,
+                    );
+                  }
+                  return raw;
+                },
+                false,
+              );
             }
           }
         },
@@ -441,23 +471,37 @@ function scrubSecretsConfigBackupSource(
         continue;
       }
       const selectKeys = (historical: ReturnType<typeof discoverSecretsConfigBackup>) => {
-        for (const { target } of selectSecretsConfigBackupCredentials(historical, params.backupRefs)) {
+        for (const { target } of selectSecretsConfigBackupCredentials(
+          historical,
+          params.backupRefs,
+        )) {
           const key = source.prefix[0] ?? target.sourcePath[0];
           if (key) {
             relevantKeys.add(key);
           }
         }
       };
-      selectKeys(parseSecretsConfigBackup({
-        ...params, source, raw: readConfigIncludeFileWithGuards({
-          includePath: source.path, resolvedPath: source.path, rootRealDir: fs.realpathSync(path.dirname(source.path)),
-        }), backupPath: source.path,
-      }));
+      selectKeys(
+        parseSecretsConfigBackup({
+          ...params,
+          source,
+          raw: readConfigIncludeFileWithGuards({
+            includePath: source.path,
+            resolvedPath: source.path,
+            rootRealDir: fs.realpathSync(path.dirname(source.path)),
+          }),
+          backupPath: source.path,
+        }),
+      );
       for (const backupBase of source.backupPaths) {
-        rewriteConfigBackups(backupBase, (raw, backupPath) => {
-          selectKeys(parseSecretsConfigBackup({ ...params, source, raw, backupPath }));
-          return raw;
-        }, false);
+        rewriteConfigBackups(
+          backupBase,
+          (raw, backupPath) => {
+            selectKeys(parseSecretsConfigBackup({ ...params, source, raw, backupPath }));
+            return raw;
+          },
+          false,
+        );
       }
     }
     for (const key of relevantKeys) {
@@ -540,11 +584,17 @@ export function createSecretsAuthoredIncludeTransforms(params: ConfigBackupSelec
       continue;
     }
     const raw = readConfigIncludeFileWithGuards({
-      includePath: source.path, resolvedPath: source.path, rootRealDir: fs.realpathSync(path.dirname(source.path)),
+      includePath: source.path,
+      resolvedPath: source.path,
+      rootRealDir: fs.realpathSync(path.dirname(source.path)),
     });
-    const transform = (current: string) => scrubSecretsConfigBackupSource({
-      ...params, source, raw: current, backupPath: source.path,
-    });
+    const transform = (current: string) =>
+      scrubSecretsConfigBackupSource({
+        ...params,
+        source,
+        raw: current,
+        backupPath: source.path,
+      });
     if (transform(raw) !== raw) {
       transforms.set(source.path, (current) => parseJsonWithJson5Fallback(transform(current)));
     }

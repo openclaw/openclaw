@@ -497,9 +497,13 @@ describe("secrets apply", () => {
     await apply(providerPlan());
 
     const audit = await runSecretsAudit({ env: fixture.env });
-    expect.soft(audit.findings).not.toEqual(
-      expect.arrayContaining([expect.objectContaining({ file: include, code: "PLAINTEXT_FOUND" })]),
-    );
+    expect
+      .soft(audit.findings)
+      .not.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ file: include, code: "PLAINTEXT_FOUND" }),
+        ]),
+      );
     expect.soft(await readText(include)).not.toContain(plaintext);
     await fs.copyFile(backup, fixture.configPath);
     const restored = await createConfigIO({ env: fixture.env }).readConfigFileSnapshot();
@@ -510,44 +514,49 @@ describe("secrets apply", () => {
     ).resolves.toBe(fixture.env.OPENAI_API_KEY);
   });
 
-  it("rejects conflicting historical provider generations before recovery rewrites", async () => {
-    const include = path.join(fixture.stateDir, "providers.json");
-    const secrets = path.join(fixture.stateDir, "secrets.json");
-    const ref = { ...OPENAI_API_KEY_ENV_REF, provider: "recovery", id: "KEY" };
-    const otherRef = { ...ref, id: "OTHER_KEY" };
-    const provider = { source: "env" as const, allowlist: [ref.id] };
-    const historicalProvider = { source: "env" as const, allowlist: [otherRef.id] };
-    fixture.env.KEY = "synthetic-current-key";
-    fixture.env.OTHER_KEY = "synthetic-other-key";
-    const root = {
-      models: { $include: "providers.json" },
-      secrets: { $include: "secrets.json" },
-    };
-    await writeConfig(root);
-    await writeJsonFile(include, providerConfig(ref).models);
-    await writeJsonFile(secrets, { providers: { recovery: provider } });
-    await writeJsonFile(include + ".bak", providerConfig("synthetic-historical-key").models);
-    await writeJsonFile(secrets + ".bak", { providers: { recovery: historicalProvider } });
-    await writeJsonFile(fixture.configPath + ".bak", {
-      ...root,
-      memory: { search: { remote: { apiKey: otherRef } } },
-    });
-    const files = [
-      fixture.configPath,
-      include,
-      secrets,
-      fixture.configPath + ".bak",
-      include + ".bak",
-      secrets + ".bak",
-    ];
-    const before = await contents(files);
-    for (const write of [false, true]) {
-      await expect(apply(targetPlan(createOpenAiProviderTarget({ ref })), write)).rejects.toThrow(
-        "recovery provider",
-      );
-      expect(await contents(files)).toEqual(before);
-    }
-  });
+  it.each([false, true])(
+    "rejects conflicting historical provider generations before recovery rewrites (root backup: %s)",
+    async (rootBackup) => {
+      const include = path.join(fixture.stateDir, "providers.json");
+      const secrets = path.join(fixture.stateDir, "secrets.json");
+      const ref = { ...OPENAI_API_KEY_ENV_REF, provider: "recovery", id: "KEY" };
+      const otherRef = { ...ref, id: "OTHER_KEY" };
+      const provider = { source: "env" as const, allowlist: [ref.id] };
+      const historicalProvider = { source: "env" as const, allowlist: [otherRef.id] };
+      fixture.env.KEY = "synthetic-current-key";
+      fixture.env.OTHER_KEY = "synthetic-other-key";
+      const root = {
+        models: { $include: "providers.json" },
+        secrets: { $include: "secrets.json" },
+      };
+      await writeConfig(root);
+      await writeJsonFile(include, providerConfig(ref).models);
+      await writeJsonFile(secrets, { providers: { recovery: provider } });
+      await writeJsonFile(include + ".bak", providerConfig("synthetic-historical-key").models);
+      await writeJsonFile(secrets + ".bak", { providers: { recovery: historicalProvider } });
+      if (rootBackup) {
+        await writeJsonFile(fixture.configPath + ".bak", {
+          ...root,
+          memory: { search: { remote: { apiKey: otherRef } } },
+        });
+      }
+      const files = [
+        fixture.configPath,
+        include,
+        secrets,
+        ...(rootBackup ? [fixture.configPath + ".bak"] : []),
+        include + ".bak",
+        secrets + ".bak",
+      ];
+      const before = await contents(files);
+      for (const write of [false, true]) {
+        await expect(apply(targetPlan(createOpenAiProviderTarget({ ref })), write)).rejects.toThrow(
+          "recovery provider",
+        );
+        expect(await contents(files)).toEqual(before);
+      }
+    },
+  );
 
   it("adds the first named provider through a partial config include", async () => {
     const include = path.join(fixture.stateDir, "providers.json");
@@ -564,7 +573,10 @@ describe("secrets apply", () => {
     await apply(plan, false);
     expect(await contents([fixture.configPath, include])).toEqual(before);
     await apply(plan);
-    expect(await readJsonFile(fixture.configPath)).toHaveProperty("models.$include", "providers.json");
+    expect(await readJsonFile(fixture.configPath)).toHaveProperty(
+      "models.$include",
+      "providers.json",
+    );
     expect(await readJsonFile(include)).toHaveProperty("providers.openai.apiKey", ref);
     const current = await createConfigIO({ env: fixture.env }).readConfigFileSnapshot();
     expect(current.valid).toBe(true);
@@ -584,20 +596,22 @@ describe("secrets apply", () => {
 
   it("ignores an unrelated deleted historical include during credential migration", async () => {
     const backup = fixture.configPath + ".bak.1";
-    await writeConfig(providerConfig("synthetic-current-key"));
+    const include = path.join(fixture.stateDir, "providers.json");
+    await writeJsonFile(include, providerConfig("synthetic-current-key").models);
+    await writeConfig({ models: { $include: "providers.json" } });
     await writeJsonFile(backup, {
       ...providerConfig("synthetic-historical-key"),
       agents: { defaults: { $include: "deleted-defaults.json" } },
     });
-    const before = await contents([fixture.configPath, backup]);
+    const before = await contents([fixture.configPath, include, backup]);
     await apply(providerPlan(), false);
-    expect(await contents([fixture.configPath, backup])).toEqual(before);
+    expect(await contents([fixture.configPath, include, backup])).toEqual(before);
     await apply(providerPlan());
-    expect(await readJsonFile(backup + ".1")).toHaveProperty(
+    expect(await readJsonFile(backup)).toHaveProperty(
       "models.providers.openai.apiKey",
       OPENAI_API_KEY_ENV_REF,
     );
-    expect(await readJsonFile(backup + ".1")).toHaveProperty(
+    expect(await readJsonFile(backup)).toHaveProperty(
       "agents.defaults.$include",
       "deleted-defaults.json",
     );
@@ -607,7 +621,9 @@ describe("secrets apply", () => {
     await expect(
       resolveSecretRefValue(OPENAI_API_KEY_ENV_REF, { config: current.config, env: fixture.env }),
     ).resolves.toBe(fixture.env.OPENAI_API_KEY);
-    await expect(fs.stat(path.join(fixture.stateDir, "deleted-defaults.json"))).rejects.toMatchObject({
+    await expect(
+      fs.stat(path.join(fixture.stateDir, "deleted-defaults.json")),
+    ).rejects.toMatchObject({
       code: "ENOENT",
     });
   });

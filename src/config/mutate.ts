@@ -405,18 +405,25 @@ function assertAuthoredIncludeMutationIsMasked(params: {
 }): void {
   const root = parseJsonWithJson5Fallback(params.snapshot.raw ?? "{}");
   const resolve = (replace: boolean) =>
-    resolveConfigIncludes(root, params.snapshot.path, {
-      readFile: (file) => fsNode.readFileSync(file, "utf8"),
-      readFileWithGuards: (input) => {
-        const raw = readConfigIncludeFileWithGuards(input);
-        return replace && path.normalize(input.resolvedPath) === params.mutation.includePath
-          ? formatJsonFileValue(params.mutation.value)
-          : raw;
+    resolveConfigIncludes(
+      root,
+      params.snapshot.path,
+      {
+        readFile: (file) => fsNode.readFileSync(file, "utf8"),
+        readFileWithGuards: (input) => {
+          const raw = readConfigIncludeFileWithGuards(input);
+          return replace && path.normalize(input.resolvedPath) === params.mutation.includePath
+            ? formatJsonFileValue(params.mutation.value)
+            : raw;
+        },
+        parseJson: parseJsonWithJson5Fallback,
       },
-      parseJson: parseJsonWithJson5Fallback,
-    }, { allowedRoots: resolveIncludeRoots(params.env) });
+      { allowedRoots: resolveIncludeRoots(params.env) },
+    );
   if (!isDeepStrictEqual(resolve(false), resolve(true))) {
-    throw new ConfigMutationConflictError("authored include mutation changes effective config", { retryable: false });
+    throw new ConfigMutationConflictError("authored include mutation changes effective config", {
+      retryable: false,
+    });
   }
 }
 
@@ -844,7 +851,9 @@ async function replaceConfigFileUnlocked(
     setDeferredPluginMigrationConfigFacts(writeResult.persistedConfig, deferredPluginMigrations);
   } else {
     if (params.authoredInclude) {
-      throw new ConfigMutationConflictError("authored include mutation lost its owner", { retryable: false });
+      throw new ConfigMutationConflictError("authored include mutation lost its owner", {
+        retryable: false,
+      });
     }
     const fallbackWriteOptions: ConfigWriteOptions = copyRuntimeConfigWriteApplication(
       mergedWriteOptions,
@@ -918,9 +927,15 @@ export async function replaceMaskedAuthoredConfigInclude(params: {
     async () => {
       const prepared = await readConfigSnapshotForMutation({ io: params.io });
       assertExpectedConfigPathMatches(prepared.snapshot, initial.snapshot.path);
-      assertBaseHashMatches(prepared.snapshot, resolveConfigSnapshotHash(initial.snapshot) ?? undefined);
-      const includePath = Object.entries(prepared.writeOptions.includeFileTargetsForWrite ?? {}).find(
-        ([name, target]) => path.normalize(name) === path.normalize(params.includePath) ||
+      assertBaseHashMatches(
+        prepared.snapshot,
+        resolveConfigSnapshotHash(initial.snapshot) ?? undefined,
+      );
+      const includePath = Object.entries(
+        prepared.writeOptions.includeFileTargetsForWrite ?? {},
+      ).find(
+        ([name, target]) =>
+          path.normalize(name) === path.normalize(params.includePath) ||
           path.normalize(target) === path.normalize(params.includePath),
       )?.[0];
       const ownership = prepared.snapshot.includeProvenance?.find((entry) =>
@@ -928,12 +943,18 @@ export async function replaceMaskedAuthoredConfigInclude(params: {
           (target) => path.normalize(target) === includePath,
         ),
       );
-      const expectedAbsolutePath = includePath && prepared.writeOptions.includeFileTargetsForWrite?.[includePath];
+      const expectedAbsolutePath =
+        includePath && prepared.writeOptions.includeFileTargetsForWrite?.[includePath];
       if (!includePath || !ownership || !expectedAbsolutePath) {
-        throw new ConfigMutationConflictError("authored include mutation lost its owner", { retryable: false });
+        throw new ConfigMutationConflictError("authored include mutation lost its owner", {
+          retryable: false,
+        });
       }
       const target = await resolveExpectedRootBoundIncludeFile({
-        configPath: prepared.snapshot.path, includePath, allowedRoots: [], expectedAbsolutePath,
+        configPath: prepared.snapshot.path,
+        includePath,
+        allowedRoots: [],
+        expectedAbsolutePath,
       });
       const raw = await readRootBoundFileRawIfExists(target);
       if (raw === null) {
