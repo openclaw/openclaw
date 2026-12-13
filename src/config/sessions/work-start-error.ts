@@ -9,7 +9,6 @@ export type SessionWorkStartChangedReason =
   | "store_incarnation_changed"
   | "operation_changed"
   | "lifecycle_claim_lost"
-  | "session_snapshot_changed"
   | "persist_rejected";
 
 export class SessionWorkStartInvalidatedError extends Error {
@@ -67,7 +66,6 @@ const SESSION_WORK_START_CHANGED_REASONS: ReadonlySet<string> =
     "store_incarnation_changed",
     "operation_changed",
     "lifecycle_claim_lost",
-    "session_snapshot_changed",
     "persist_rejected",
   ]);
 

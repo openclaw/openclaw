@@ -147,11 +147,7 @@ export async function beginCronPreparationEffect(params: {
           )
         : Boolean(currentEntry);
       if (changed) {
-        throw new CronSessionLifecycleClaimError(
-          agentSessionKey,
-          undefined,
-          "session_snapshot_changed",
-        );
+        throw new CronSessionLifecycleClaimError(agentSessionKey);
       }
       const archivedSessionError = resolveSessionWorkStartError(agentSessionKey, currentEntry);
       if (archivedSessionError) {

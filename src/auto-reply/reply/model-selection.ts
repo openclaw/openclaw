@@ -385,11 +385,7 @@ export async function createModelSelectionState(params: {
             persistence.status === "lifecycle-invalidated" ||
             persistence.status === "commit-rejected"
           ) {
-            throw new SessionWorkStartInvalidatedError(persistence.error, {
-              ...(persistence.status === "lifecycle-invalidated"
-                ? { reason: persistence.reason }
-                : {}),
-            });
+            throw new SessionWorkStartInvalidatedError(persistence.error);
           }
           const persistedEntry = persistence.entry;
           resetApplied = sessionModelOverrideChangesApplied({

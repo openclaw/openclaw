@@ -64,24 +64,25 @@ async function dispatchReplyFromConfigWithQueuePolicy(
   const params = { ...inputParams, replyOptions: source.options };
   const messageAuditTerminal = createInboundMessageAuditTerminal(params);
   let refreshedSessionSnapshot = false;
+  const canRefreshSessionSnapshot = () =>
+    !refreshedSessionSnapshot &&
+    source.input?.retirementRequested !== true &&
+    source.input?.claim?.releaseRequested !== true &&
+    params.replyOptions?.abortSignal?.aborted !== true;
   try {
     while (true) {
+      const refreshable = canRefreshSessionSnapshot();
       try {
         const result = await dispatchReplyFromConfigInner(
           params,
           messageAuditTerminal,
           allowActiveQueueResolution,
+          refreshable,
         );
         messageAuditTerminal?.finishSuccess(result);
         return result;
       } catch (error) {
-        if (
-          error instanceof DispatchSessionRefreshRequiredError &&
-          !refreshedSessionSnapshot &&
-          source.input?.retirementRequested !== true &&
-          source.input?.claim?.releaseRequested !== true &&
-          params.replyOptions?.abortSignal?.aborted !== true
-        ) {
+        if (error instanceof DispatchSessionRefreshRequiredError && refreshable) {
           refreshedSessionSnapshot = true;
           continue;
         }
@@ -100,6 +101,7 @@ async function dispatchReplyFromConfigInner(
   params: DispatchFromConfigParams,
   messageAuditTerminal: ReturnType<typeof createInboundMessageAuditTerminal>,
   allowActiveQueueResolution: boolean,
+  sessionRefreshAvailable: boolean,
 ): Promise<DispatchFromConfigResult> {
   await using runtimeResources = new AsyncDisposableStack();
   const runtime: DispatchRuntimeResources = { stack: runtimeResources };
@@ -193,7 +195,7 @@ async function dispatchReplyFromConfigInner(
           inboundDedupeClaim.release();
         }
       }
-      if (err instanceof DispatchSessionRefreshRequiredError) {
+      if (err instanceof DispatchSessionRefreshRequiredError && sessionRefreshAvailable) {
         markIdle("session_refresh");
       } else {
         const reason = readSessionWorkStartChangedReason(err);

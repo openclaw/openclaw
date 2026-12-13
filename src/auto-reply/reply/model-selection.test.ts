@@ -604,7 +604,6 @@ describe("session override precedence and persistence", () => {
         ? {
             status: "lifecycle-invalidated",
             error: `Session "${sessionKey}" changed while starting work. Retry.`,
-            reason: "session_replaced",
             entry: concurrentEntry,
           }
         : { status: "current", entry: concurrentEntry },
@@ -616,10 +615,7 @@ describe("session override precedence and persistence", () => {
       model: "gpt-4o-mini",
     });
     if (rotating) {
-      await expect(selection).rejects.toMatchObject({
-        message: expect.stringMatching(/changed while starting work/i),
-        reason: "session_replaced",
-      });
+      await expect(selection).rejects.toThrow(/changed while starting work/i);
     } else {
       const state = await selection;
       expect(state.modelPolicy.allows({ provider: "openai", model: "gpt-5.5" })).toBe(true);
