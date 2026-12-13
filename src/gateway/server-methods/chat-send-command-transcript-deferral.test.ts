@@ -82,6 +82,7 @@ async function finalizeCommand(
   overrides: {
     retainDeferredCommandPersistence?: () => () => void;
     assertDeferredCommandDestination?: () => void;
+    clientRunId?: string;
   } = {},
 ) {
   await finalizeChatSendDispatchedReplies({
@@ -93,7 +94,7 @@ async function finalizeCommand(
       agentId: fixture.scope.agentId,
       backingSessionId: fixture.scope.sessionId,
       cfg: fixture.context.getRuntimeConfig(),
-      clientRunId: "mid-turn-command-run",
+      clientRunId: overrides.clientRunId ?? "mid-turn-command-run",
       sessionKey: fixture.scope.sessionKey,
       sessionLoadOptions: { agentId: fixture.scope.agentId },
       storePath: fixture.scope.storePath,
@@ -536,5 +537,53 @@ it("keeps the acknowledgement when a compaction leaves the destination current",
       expect(ack.content).toEqual([{ type: "text", text: "Thinking level set to ultra." }]);
     });
     expect(assertDeferredCommandDestination).toHaveBeenCalled();
+  });
+});
+
+it("settles deferred command exchanges on one turn in transcript order", async () => {
+  await withActiveFixture(async (fixture, activeRun) => {
+    const before = await readMessages(fixture);
+    const persistCommand = (commandText: string) =>
+      vi.fn(async () => {
+        await appendTranscriptMessage(
+          {
+            agentId: fixture.scope.agentId,
+            sessionKey: fixture.scope.sessionKey,
+            sessionId: fixture.scope.sessionId,
+            storePath: fixture.scope.storePath,
+          },
+          { message: { role: "user", content: commandText, timestamp: Date.now() } },
+        );
+        return persistedCommandInput(fixture, commandText);
+      });
+    await finalizeCommand(
+      fixture,
+      setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
+      "/think ultra",
+      persistCommand("/think ultra"),
+      { clientRunId: "ordered-command-a" },
+    );
+    await finalizeCommand(
+      fixture,
+      setReplyPayloadMetadata({ text: "Reasoning effort set to off." }, { commandReply: true }),
+      "/reasoning off",
+      persistCommand("/reasoning off"),
+      { clientRunId: "ordered-command-b" },
+    );
+    await expectTranscriptUntouchedWhileActive(fixture, before);
+    activeRun.complete();
+    await vi.waitFor(
+      async () => {
+        const messages = await readMessages(fixture);
+        expect(messages.length).toBe(before.length + 4);
+        expect(messages.slice(-4)).toMatchObject([
+          { role: "user", content: "/think ultra" },
+          { role: "assistant", model: "gateway-injected" },
+          { role: "user", content: "/reasoning off" },
+          { role: "assistant", model: "gateway-injected" },
+        ]);
+      },
+      { timeout: 20_000 },
+    );
   });
 });

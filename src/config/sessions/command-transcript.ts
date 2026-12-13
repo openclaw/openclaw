@@ -222,26 +222,42 @@ async function runAfterActiveTurnSettles(
   return { ok: false as const, reason: "session stayed busy" };
 }
 
+/** Orders deferred Gateway exchanges per physical session: one settles before the next writes. */
+const deferredGatewayExchangeTail = new Map<string, Promise<unknown>>();
+
 export function deferGatewayTranscriptAppendAfterActiveTurn(
   params: DeferredTranscriptRunParams,
   append: () => Promise<unknown>,
 ): void {
   const target = resolveExchangeTarget(params);
-  void (async () => {
-    try {
-      await runAfterActiveTurnSettles(params, target, async () => {
-        if (!(await commitAcknowledgedCommandInput(params))) {
-          logVerbose("Command transcript recording skipped: acknowledged input did not persist");
-          return { ok: false as const, reason: "acknowledged input did not persist" };
-        }
-        return await append();
-      });
-    } catch {
-      logVerbose("Command transcript recording failed after delivery");
-    } finally {
-      params.onDeferredSettled?.();
+  const queueKey = target
+    ? `${target.storeScope}\u0000${target.sessionKey}\u0000${target.agentId ?? ""}`
+    : `${params.storePath ?? ""}\u0000${params.sessionKey.trim()}`;
+  const previous = deferredGatewayExchangeTail.get(queueKey) ?? Promise.resolve();
+  const run = previous
+    .catch(() => undefined)
+    .then(async () => {
+      try {
+        await runAfterActiveTurnSettles(params, target, async () => {
+          if (!(await commitAcknowledgedCommandInput(params))) {
+            logVerbose("Command transcript recording skipped: acknowledged input did not persist");
+            return { ok: false as const, reason: "acknowledged input did not persist" };
+          }
+          return await append();
+        });
+      } catch {
+        logVerbose("Command transcript recording failed after delivery");
+      } finally {
+        params.onDeferredSettled?.();
+      }
+    });
+  deferredGatewayExchangeTail.set(queueKey, run);
+  const forget = () => {
+    if (deferredGatewayExchangeTail.get(queueKey) === run) {
+      deferredGatewayExchangeTail.delete(queueKey);
     }
-  })();
+  };
+  void run.then(forget, forget);
 }
 
 export function shouldDeferDeliveredCommandExchange(params: CommandExchangeOwnerParams): boolean {
