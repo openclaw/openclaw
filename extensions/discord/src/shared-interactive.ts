@@ -30,10 +30,6 @@ import { buildDiscordQuestionCustomId } from "./question-custom-id.js";
 
 const DISCORD_INTERACTIVE_BUTTON_ROW_SIZE = 5;
 
-/**
- * Agent controls are stateless only when every one fits its id; otherwise all of them use the
- * registry, so one tap consumes them together.
- */
 type AgentControlIds = { stateless: boolean; index: number; overflow: boolean };
 
 function buildDiscordButtonComponent(

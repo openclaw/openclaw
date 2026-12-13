@@ -43,8 +43,6 @@ function probeSqliteHeader(pathname: string): boolean {
         if (attempt === 0) {
           retriedSources.push(`${pathname} (${code})`);
         }
-        // Windows scanners can briefly deny reads. Close the descriptor before
-        // backing off in this isolated child, then reopen and classify normally.
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
         continue;
       }
@@ -69,7 +67,6 @@ for (const candidate of paths) {
   }
 }
 if (unreadable) {
-  // Descriptor read errors omit their path. Never publish partial classifications.
   process.stderr.write(JSON.stringify(unreadable));
   process.exitCode = 3;
 } else {

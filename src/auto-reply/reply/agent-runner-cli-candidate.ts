@@ -129,9 +129,6 @@ export async function runCliFallbackCandidate(
     originatingChannel: turn.followupRun.originatingChannel,
     provider: turn.sessionCtx.Provider,
   });
-  // Thread-originated turns take the channel adapter's thread target and reply
-  // mode, as on the embedded path. A configured replyToMode "off" would otherwise
-  // post untargeted message-tool sends at the channel root.
   const cliThreadingContext = buildReplyRouteThreadingToolContext({
     run: params.candidateRun,
     replyRoute: turn.followupRun,
@@ -157,10 +154,6 @@ export async function runCliFallbackCandidate(
     shouldEmitToolOutput: turn.shouldEmitToolOutput,
     deliver: (payload) => turn.opts?.onToolResult?.(payload),
   });
-  // CLI backends report a tool's outcome on the result event and never repeat it,
-  // so the terminal fact has to be projected here. The embedded path gets this
-  // from the shared agent-event handler; without it a failed CLI command renders
-  // exactly like one that succeeded.
   const deliverCliCommandOutcome = async (
     payload: Parameters<typeof cliToolSummaryTracker.noteToolEvent>[0],
     commandBearing: boolean,
@@ -231,8 +224,6 @@ export async function runCliFallbackCandidate(
             storePath: turn.storePath,
             activeSessionEntry: sessionEntry,
           });
-        // Only a session pin follows the conversation into another provider's CLI, where the
-        // CLI owner rejects it. A configured model account stays with that model's provider.
         const sessionPinned =
           params.candidateRun.authProfileId?.trim() === sessionEntry?.authProfileOverride?.trim() &&
           resolveCollapsedSessionAuthPinSource(sessionEntry) === "user";
@@ -253,8 +244,6 @@ export async function runCliFallbackCandidate(
               config: params.runtimeConfig,
             }).authProfileId;
         const diagnosticOwner = params.deferredLifecycle.handoffToCli();
-        // A forked child carries the parent's binding with a one-shot fork marker;
-        // honor it here or the child resumes inside the parent's native thread.
         const forkCliSessionOnResume = cliSessionBinding?.forkNextResume === true;
         const forkRunParams =
           cliSessionBinding?.sessionId && sessionKey && turn.activeSessionStore && turn.storePath
@@ -349,7 +338,6 @@ export async function runCliFallbackCandidate(
               await Promise.all([turn.typingSignals.signalToolStart(), deliverToolStart()]);
               return;
             }
-            // Tool and assistant bridges drain independently. Preserve source order.
             await Promise.all([
               summaryPromise,
               params.presentation.presentWithTyping(
@@ -371,14 +359,11 @@ export async function runCliFallbackCandidate(
                         itemId: payload.itemId,
                         kind: "preamble",
                         progressText: payload.text,
-                        // The block bridge owns durability; this event remains a progress preview.
                         ...(bridgeCliDurableCommentary ? { suppressDurableProgress: true } : {}),
                       }),
                     );
                   }
                   if (bridgeCliDurableCommentary) {
-                    // Block mode treats completed CLI text as an ordinary answer block so
-                    // the existing pipeline owns coalescing and final-payload dedupe.
                     const reply = prepareCliReplyPayload(payload.text, cliCurrentMessageId);
                     if (!turn.blockStreamingEnabled) {
                       reply.isCommentary = true;
@@ -414,8 +399,6 @@ export async function runCliFallbackCandidate(
             diagnosticOwner,
             publishContext,
             sessionId: turn.followupRun.run.sessionId,
-            // The stranded-reply retry keeps the human turn's provenance and authority; only
-            // its native input is host-generated, so the CLI must not save it as user text.
             ...(turn.followupRun.strandedReplyRetry === true
               ? { promptOrigin: "host" as const }
               : {}),
@@ -435,13 +418,10 @@ export async function runCliFallbackCandidate(
               : undefined,
             scheduledToolPolicy: resolveReplyScheduledToolPolicy(turn.followupRun.run),
             config: params.runtimeConfig,
-            // Room events suppress assistant text, not the measured cost of the turn.
             persistAssistantTranscript:
               turn.followupRun.currentInboundEventKind === "room_event" ||
               turn.followupRun.run.suppressTranscriptOnlyAssistantPersistence !== true,
             storePath: turn.storePath,
-            // Carry the runner-owned facts instead of inferring from this shared
-            // dispatch path, or primary CLI runs lose delegation.
             ...buildCliMcpDelegationCapabilityBinding(
               resolveDelegationCapability({
                 fallbackActive: isFallbackAttempt(params),
@@ -474,7 +454,6 @@ export async function runCliFallbackCandidate(
             cliSessionBinding,
             forkCliSessionOnResume,
             ...forkRunParams,
-            // Room events and preserved provenance never publish a new native session.
             ...(turn.followupRun.currentInboundEventKind === "room_event" ||
             shouldPreserveUserFacingSessionStateForInputProvenance(
               turn.followupRun.run.inputProvenance,
@@ -510,16 +489,12 @@ export async function runCliFallbackCandidate(
             agentAccountId: turn.followupRun.run.agentAccountId,
             skillLibraryAuthoring: params.candidateRun.skillLibraryAuthoring,
             toolAuthorityFingerprint,
-            // Native input is already host-authored. Keep its stable delivery
-            // context out of the model-output normalization wrapper.
             onBlockReply: onNativeBlockReply,
             onPartialReply: turn.opts?.onPartialReply,
             onExecutionPhase: params.signalExecutionPhaseForTyping,
           },
         });
         if (droppedCliSessionReplacement) {
-          // The room-event transform removed native continuity; only its guarded
-          // invalidation remains, and failure must retain the returned turn.
           return await settleCliSessionResult(candidateResult, async () => {
             await clearCliBinding();
             params.classifyResult(candidateResult);

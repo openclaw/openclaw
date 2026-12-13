@@ -10,7 +10,6 @@ export function isUpdateCompatibilityChunk(source) {
 
 /** @param {unknown} source @param {unknown} target */
 export function supportsUpdateSchemas(source, target) {
-  // Historical v1 inventories shipped as admitted-source lists without schema metadata.
   if (source === undefined) {
     return true;
   }

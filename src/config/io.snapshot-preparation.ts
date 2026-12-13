@@ -13,7 +13,6 @@ import {
   validateConfigObjectWithStrictFactsAsync,
 } from "./validation.js";
 
-/** Preserve the ordinary reader's lazy defaults, including an unused manifest loader. */
 export function materializeConfigSnapshotDefaults(
   context: ConfigSnapshotPreparationContext,
   config: OpenClawConfig,
@@ -43,7 +42,6 @@ export async function materializeConfigSnapshotDefaultsAsync(
   return materializeConfigSnapshotDefaults(context, config, metadata);
 }
 
-/** Runtime validation consumes canonical config; Doctor supplies its own pending facts. */
 export async function prepareConfigSnapshotValidation(
   request: ValidationRequest,
 ): Promise<PreparedValidation> {

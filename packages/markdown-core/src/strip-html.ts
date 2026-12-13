@@ -2,7 +2,6 @@ import { RAW_TEXT_TAGS, readRawTextBounds } from "./html-scanner.js";
 import { matchMarkdownHtmlTag, tokenizeHtmlTags } from "./html-tags.js";
 import { parseMarkdownOwnership } from "./reasoning-tag-parser.js";
 
-/** Removes authored HTML before block parsing while preserving code and escaped literals. */
 export function stripHtmlFromMarkdown(markdown: string): string {
   const firstTagStart = markdown.indexOf("<");
   if (firstTagStart === -1) {
@@ -13,7 +12,6 @@ export function stripHtmlFromMarkdown(markdown: string): string {
   let cursor = 0;
   let textSpanIndex = 0;
   for (let start = firstTagStart; start !== -1; start = markdown.indexOf("<", start + 1)) {
-    // Text spans and tag candidates follow source order, so each span is retired once.
     let textSpan = textSpans[textSpanIndex];
     while (textSpan && textSpan[1] <= start) {
       textSpanIndex += 1;

@@ -267,8 +267,6 @@ async function mutatePreparedSessionAtMessage({
     prepare: async () => {
       const current = await loadCurrent();
       const projectActiveRun = createSessionMessageCutRunProjector(context.resolveGatewayContext);
-      // A message cut cannot disturb its source or invalidate queued work on failure.
-      // Reject live work before transcript mutation instead of interrupting it.
       blockedByActiveRun =
         !terminalSettled ||
         isCompetingSessionControllerWorkActive(
@@ -297,8 +295,6 @@ async function mutatePreparedSessionAtMessage({
       });
     },
     run: async () => {
-      // A queued sharing mutation can revoke participation without rotating the source identity.
-      // Revalidate under the shared lifecycle fence before delegating or writing history.
       assertMutationCurrent();
       if (blockedByActiveRun) {
         reject(
@@ -443,8 +439,6 @@ async function mutatePreparedSessionAtMessage({
         return;
       }
       if (upstreamFork?.status === "created") {
-        // Canonical fork lineage stays upstream. Linked sessions intentionally do not enter
-        // the local branch graph; branch listing/switching remains rejected for them above.
         respond(
           true,
           {
@@ -657,7 +651,6 @@ async function mutatePreparedSessionAtMessage({
           incomplete ||= editor.incomplete;
         }
         if (action !== "fork") {
-          // The committed cut retires captured inputs while the mutation still fences claims.
           if (queuedWork) {
             cancelCapturedSessionControllerSource(queuedWork, { cause: "rewind" });
           }
@@ -706,7 +699,6 @@ async function mutatePreparedSessionAtMessage({
       };
       if (memory) {
         const assertCurrent = readGatewayRequestMutationAuthority(options).assertLifetimeCurrent;
-        // The mutation consumed the old instance authority; publication uses live recipient policy.
         const actor = await memory.actor.storage!.acquire(committedResult.key, {
           assertCurrent,
           assertReadable: assertCurrent,

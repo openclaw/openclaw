@@ -90,13 +90,11 @@ it.each([
   if (observerThrows) {
     expect(observerError).toMatchObject({ sentBeforeError: true, visibleReplySent: true });
   }
-  // A fresh payload identity consults durable custody rather than the retained receipt.
   await run();
   once();
   expect((await readEntry())?.pendingFinalDelivery).toEqual(expectedPending);
   expect((await readEntry())?.updatedAt).toBe(1);
 
-  // Replaying a crash-ambiguous attempt must not restore it to sendable custody.
   const admitted = expectDefined(admittedEntry, "expected persisted pre-send custody");
   await replaceSessionEntry(scope, admitted);
   await run();

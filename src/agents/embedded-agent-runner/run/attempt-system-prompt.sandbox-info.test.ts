@@ -1,4 +1,3 @@
-// Caller coverage for optional elevation reporting with real session and approval readers.
 import { expect, it } from "vitest";
 import { withDiagnosticsTimelineObserver } from "../../../infra/diagnostics-timeline.js";
 import {

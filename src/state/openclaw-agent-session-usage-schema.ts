@@ -12,11 +12,6 @@ import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
 import type { DB } from "./openclaw-agent-db.generated.js";
 import { ensureColumn, tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 
-/**
- * Report usage per transcript source in quarter-hour rows, written with its rollup. The usage
- * writer creates these SQLite tables on first use; they are not part of the numeric agent schema.
- * PostgreSQL stores keep reading the packed quarter rows instead.
- */
 export const SESSION_USAGE_TABLES = [
   "session_usage_sources",
   "session_usage_quarters",
@@ -24,14 +19,12 @@ export const SESSION_USAGE_TABLES = [
   "session_usage_tools",
 ] as const;
 
-/** Whether this store holds report usage rows yet (SQLite, after the first usage write). */
 export function hasSessionUsageTables(db: EngineConnection): boolean {
   return (
     !isPostgresSqlConnection(db) && SESSION_USAGE_TABLES.every((table) => tableExists(db, table))
   );
 }
 
-/** Session entry fields the usage overview reads, in the order of the indexed facts array. */
 export const SESSION_NODE_USAGE_FACT_FIELDS = [
   "sessionId",
   "updatedAt",
@@ -43,15 +36,9 @@ export const SESSION_NODE_USAGE_FACT_FIELDS = [
   "usageFamilySessionIds",
 ] as const;
 
-/**
- * The overview's fields of one `session_nodes` row as a JSON array, or NULL when the row's
- * identity is unreadable (as `parseSqliteSessionEntryRecord` refuses it). The index below
- * stores it, so the overview reads it without the entry; a reader must use this exact text.
- */
 const SESSION_NODE_USAGE_FACTS_SQL = `CASE WHEN json_valid(entry_json) AND json_type(entry_json, '$.sessionId') = 'text' AND json_type(entry_json, '$.updatedAt') IN ('integer', 'real') AND entry_json ->> '$.sessionId' = current_session_id AND entry_json ->> '$.updatedAt' = updated_at THEN json_array(${SESSION_NODE_USAGE_FACT_FIELDS.map((field) => `entry_json -> '$.${field}'`).join(", ")}) END`;
 const SESSION_NODE_USAGE_FACTS = sql.raw(SESSION_NODE_USAGE_FACTS_SQL); // kysely-allow-raw: schema constant
 
-/** The entry record of one `SESSION_NODE_USAGE_FACTS_SQL` value, before canonical admission. */
 export function decodeSessionNodeUsageFacts(
   value: string,
 ): Record<string, unknown> & { sessionId: string; updatedAt: number } {
@@ -66,10 +53,6 @@ export function decodeSessionNodeUsageFacts(
   return record as Record<string, unknown> & { sessionId: string; updatedAt: number };
 }
 
-/**
- * Session rows' usage facts from `session_nodes_usage_creator` alone: the rows recording
- * history (`"history"`), or the rows whose current session is one of `sessionIds`.
- */
 export function sessionNodeUsageFactsQuery(sessionIds: "history" | readonly string[]) {
   const where =
     sessionIds === "history"
@@ -194,11 +177,6 @@ const ensureNativeSessionUsageSchema = createSqliteSchemaEnsurer(() => SESSION_U
 
 const warmedStores = new WeakSet<object>();
 
-/**
- * Run before a write transaction that may install the tables: on a store without the facts
- * index, read every entry its build reads, holding no lock, so the build under the write lock
- * reads cached pages. Appends wait for that lock only up to the busy timeout.
- */
 export function readSessionUsageIndexInputs(db: EngineConnection): void {
   if (isPostgresSqlConnection(db) || warmedStores.has(db)) {
     return;
@@ -216,12 +194,6 @@ export function readSessionUsageIndexInputs(db: EngineConnection): void {
   executeSqliteQuerySync(db, kysely.selectFrom(facts.as("q")).selectAll());
 }
 
-/**
- * Facts promoted to source columns. The rollup facts (checkpoint, `applied_seq`) count only
- * while `facts_updated_at` equals `rollup_updated_at`: a build that upserts the source without
- * them leaves an older stamp behind. The session facts (agent, creator, private, family) are
- * owned by the session entry writer and keep their last value when the session goes away.
- */
 const SESSION_USAGE_SOURCE_FACT_COLUMNS = [
   "facts_updated_at INTEGER",
   "session_id TEXT",
@@ -229,7 +201,6 @@ const SESSION_USAGE_SOURCE_FACT_COLUMNS = [
   "checkpoint_generation TEXT",
   "timed INTEGER",
   "scanned_at INTEGER",
-  // Highest transcript `seq` the source's rows include, within `checkpoint_generation`.
   "applied_seq INTEGER",
   "agent_id TEXT",
   "created_actor_type TEXT",
@@ -238,12 +209,6 @@ const SESSION_USAGE_SOURCE_FACT_COLUMNS = [
   "family_key TEXT",
 ] as const;
 
-/**
- * Whether this store keeps report usage rows. Installs the SQLite tables in the caller's
- * write transaction on first use, and the columns added since on tables created before
- * them; all follow that transaction's commit or rollback. PostgreSQL stores have none.
- * Returns whether this call added the fact columns, so the caller fills them once.
- */
 export function ensureSessionUsageTables(db: EngineConnection): { factsAdded: boolean } | false {
   if (isPostgresSqlConnection(db)) {
     return false;
@@ -257,7 +222,6 @@ export function ensureSessionUsageTables(db: EngineConnection): { factsAdded: bo
   return { factsAdded };
 }
 
-/** Session facts a usage source keeps (`bindSessionUsageSourceFacts`). */
 export type SessionUsageSourceFacts = {
   agent_id: string | null;
   created_actor_type: string | null;
@@ -267,7 +231,6 @@ export type SessionUsageSourceFacts = {
 };
 
 type Owned<T> = T & { source_id: number };
-/** First-use SQLite tables outside the generated agent schema (`ensureSessionUsageTables`). */
 export type UsageTablesDatabase = Pick<DB, "cache_entries"> & {
   session_usage_sources: {
     source_id: Generated<number>;
@@ -280,8 +243,6 @@ export type UsageTablesDatabase = Pick<DB, "cache_entries"> & {
   session_usage_models: Owned<SessionUsageRows["models"][number]>;
   session_usage_tools: Owned<SessionUsageRows["tools"][number]>;
 };
-/** Fact columns (`ensureSessionUsageTables`). This build's writer sets the rollup facts with
- * every row write and the session facts once, from the session's entry. */
 type SourceFactColumns = {
   facts_updated_at: number | null;
   session_id: string | null;
@@ -296,11 +257,6 @@ type SourceFactsDatabase = Pick<DB, "session_windows"> & {
   session_usage_sources: Partial<SessionUsageSourceFacts> & { session_id: string | null };
 };
 
-/**
- * Set the session facts on every usage source of a session key's windows, in the caller's
- * write transaction. Stores without usage rows (or without these columns yet) are left
- * alone: the usage writer fills the facts when it adds them.
- */
 export function writeSessionUsageSourceFacts(
   db: EngineConnection,
   sessionKey: string,

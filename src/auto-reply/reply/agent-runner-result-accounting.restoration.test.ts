@@ -53,7 +53,6 @@ it.each(["ordinary", "followup"] as const)(
       },
     ]);
     expect(f.read()?.fallbackNotice).toBeUndefined();
-    // Replay after the transcript commit but before fallback bookkeeping must adopt the same event.
     await f.patch({ fallbackNotice: f.activeNotice });
     await f.account(lane, primary);
     await f.account(lane, primary);

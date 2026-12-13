@@ -4,7 +4,6 @@ import { type NostrProfile, NostrProfileSchema } from "./config-schema.js";
 import { contentToProfile, type ProfileContent } from "./nostr-profile-core.js";
 import { validateUrlSafety } from "./nostr-profile-url-safety.js";
 
-/** Import the latest verified kind:0 profile across the configured relays. */
 export async function importProfileFromRelays(opts: { pubkey: string; relays: string[] }) {
   const { pubkey, relays } = opts;
 
@@ -29,7 +28,6 @@ export async function importProfileFromRelays(opts: { pubkey: string; relays: st
   const subscriptions: Array<ReturnType<typeof pool.subscribeMany>> = [];
 
   try {
-    // Keep subscriptions separate: pool-wide ID dedupe runs before signature verification.
     const events: Array<{ event: Event; relay: string }> = [];
     await raceWithTimeout(
       () =>
@@ -69,10 +67,8 @@ export async function importProfileFromRelays(opts: { pubkey: string; relays: st
       };
     }
 
-    // Find the canonical latest replaceable event: newest timestamp, then lowest id.
     const bestEvent = events.reduce((current, candidate) => {
       const candidateIsNewer = candidate.event.created_at > current.event.created_at;
-      // NIP-01 breaks replaceable-event timestamp ties with the lowest event id.
       const candidateWinsTie =
         candidate.event.created_at === current.event.created_at &&
         candidate.event.id < current.event.id;
@@ -106,8 +102,6 @@ export async function importProfileFromRelays(opts: { pubkey: string; relays: st
 
     const profile = contentToProfile(content);
 
-    // Drop unsafe URLs before schema validation so an otherwise valid profile remains importable.
-    // Other invalid known fields reject the event atomically instead of silently changing its data.
     for (const field of ["picture", "banner", "website"] as const) {
       const value = profile[field];
       if (value && typeof value === "string") {
@@ -139,7 +133,6 @@ export async function importProfileFromRelays(opts: { pubkey: string; relays: st
       sourceRelay: bestEvent.relay,
     };
   } finally {
-    // Individual closers catch relay connections that finish after the deadline.
     for (const subscription of subscriptions) {
       subscription.close();
     }
@@ -147,7 +140,6 @@ export async function importProfileFromRelays(opts: { pubkey: string; relays: st
   }
 }
 
-/** Preserve local customizations while filling missing fields from the imported profile. */
 export function mergeProfiles(
   local: NostrProfile | undefined,
   imported: NostrProfile | undefined,

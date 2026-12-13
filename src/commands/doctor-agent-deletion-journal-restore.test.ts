@@ -138,7 +138,6 @@ function copyAgent(source: string, target: string, agentId: string) {
 }
 
 function seedLegacyQuarantineHolds(env: NodeJS.ProcessEnv, held: HeldAgentDatabase[]) {
-  // The shipped Doctor could hold reserved stores; the fixed producer must never do so.
   runOpenClawStateWriteTransaction(
     (database) =>
       recordLegacyMigrationReceipt(database.db, {
@@ -308,8 +307,6 @@ it.each([
           expect(preview.warnings.join("\n")).not.toContain("without activating held stores");
         }
         if (phase === "already-held") {
-          // The old Doctor owner produces a real reconstruction receipt; remove only
-          // the new optional observation field to exercise the published format.
           await repairDoctorAgentDeletionJournal({
             preflight: await prepareDoctorDatabasePreflight(),
             shouldRepair: true,

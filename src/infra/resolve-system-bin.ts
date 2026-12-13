@@ -4,12 +4,8 @@ import { pruneMapToMaxSize } from "./map-size.js";
 import { canAccessSync } from "./path-existence.js";
 import { getWindowsInstallRoots, getWindowsProgramFilesRoots } from "./windows-install-roots.js";
 
-/** Standard trust appends local-admin/package-manager paths after strict system paths. */
 type SystemBinTrust = "strict" | "standard";
 
-// Unix directories where OS-managed or system-installed binaries live.
-// User-writable or package-manager-managed directories are excluded so that
-// attacker-planted binaries cannot shadow legitimate system executables.
 const UNIX_BASE_TRUSTED_DIRS = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] as const;
 
 const DARWIN_STANDARD_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"] as const;
@@ -39,16 +35,10 @@ function collectWindowsProgramFilesToolDirs(programFilesRoot: string): string[] 
         dirs.push(path.win32.join(programFilesRoot, entry.name));
       }
     }
-  } catch {
-    // Program Files can be unreadable in constrained contexts; static candidates still cover common installs.
-  }
+  } catch {}
   return dirs;
 }
 
-/**
- * Build the trusted-dir list for Windows. Only system-managed directories
- * are included; user-profile paths like %LOCALAPPDATA% are excluded.
- */
 function buildWindowsTrustedDirs(): readonly string[] {
   const dirs: string[] = [];
   const { systemRoot } = getWindowsInstallRoots();
@@ -57,7 +47,6 @@ function buildWindowsTrustedDirs(): readonly string[] {
   dirs.push(path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0"));
 
   for (const programFilesRoot of getWindowsProgramFilesRoots()) {
-    // Trust the machine's validated Program Files roots rather than assuming C:.
     dirs.push(path.win32.join(programFilesRoot, "OpenSSL-Win64", "bin"));
     dirs.push(path.win32.join(programFilesRoot, "OpenSSL", "bin"));
     dirs.push(path.win32.join(programFilesRoot, "ffmpeg", "bin"));
@@ -81,9 +70,6 @@ function buildUnixTrustedDirs(trust: SystemBinTrust): readonly string[] {
   const platform = process.platform;
 
   if (platform === "linux") {
-    // Fixed NixOS system profile path. Never derive trust from NIX_PROFILES:
-    // env-controlled Nix store/profile entries can be attacker-selected.
-    // Callers that intentionally rely on non-default Nix paths must opt in via extraDirs.
     dirs.push("/run/current-system/sw/bin");
     dirs.push("/snap/bin");
   }
@@ -110,15 +96,6 @@ function getTrustedDirs(trust: SystemBinTrust): readonly string[] {
         : [...getTrustedDirs("strict"), ...buildWindowsStandardDirs()]);
 }
 
-/**
- * Resolve a binary name to an absolute path by searching only trusted system
- * directories. Returns `null` when the binary is not found. Results are cached
- * for the lifetime of the process.
- *
- * This MUST be used instead of bare binary names in `execFile`/`spawn` calls
- * for internal infrastructure binaries (ffmpeg, ffprobe, openssl, etc.) to
- * prevent PATH-hijack attacks via user-writable directories.
- */
 export function resolveSystemBin(
   name: string,
   opts?: { trust?: SystemBinTrust; extraDirs?: readonly string[] },
@@ -130,8 +107,6 @@ export function resolveSystemBin(
   if (!hasExtra) {
     const cached = cache.get(name);
     if (cached !== undefined) {
-      // Trusted-directory probes hit the filesystem repeatedly; keep active binaries ahead of
-      // colder entries when the shared insertion-order pruning helper enforces the bound.
       cache.delete(name);
       cache.set(name, cached);
       return cached;

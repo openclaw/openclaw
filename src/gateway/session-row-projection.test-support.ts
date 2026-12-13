@@ -151,7 +151,6 @@ export function requestSessionRow(
   });
 }
 
-/** Synthetic owner state; tests publish changes explicitly through setEntry. */
 export function createSessionRowProjectionFixture(params: {
   cfg: OpenClawConfig;
   store: Record<string, SessionEntry>;
@@ -358,7 +357,6 @@ export function createSessionRowProjectionFixture(params: {
     readPreview: () => undefined,
     readSource: () => undefined,
     readMembership: (query) => describe(query)?.membership,
-    // This row-only fixture cannot certify the resident owner's complete ancestry graph.
     ancestorRows: () => undefined,
     setArchivePageSize: () => {},
     ...createSessionRowModelFactsReader({
@@ -538,7 +536,6 @@ export function createSessionRowProjectionFixture(params: {
   return Object.assign(projection, { setEntry });
 }
 
-/** One actual owner per isolated state scope, retained across warm reads and writes. */
 export function createResidentSessionRowReader() {
   let pending: Promise<SessionRowProjection> | undefined;
   const ready = () =>

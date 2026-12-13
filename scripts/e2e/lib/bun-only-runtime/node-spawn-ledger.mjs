@@ -25,8 +25,6 @@ export function attributeSpawns({ sentinelRecords, traceRecords, steps }) {
   const attempts = sentinelRecords.map((sentinel, recordIndex) => {
     const index = sentinel.index ?? recordIndex;
     const step = steps.findLast((candidate) => index >= candidate.sentinelStart);
-    // childPid identifies the exact process, so correlation ignores step windows:
-    // a background spawn can straddle a step boundary between trace and sentinel.
     const directIndex = traceRecords.findIndex(
       (trace, candidateIndex) =>
         !used.has(candidateIndex) &&
@@ -40,8 +38,6 @@ export function attributeSpawns({ sentinelRecords, traceRecords, steps }) {
     if (directIndex !== -1) {
       used.add(directIndex);
     }
-    // A shell trace only lends its caller's stack to the sentinels it started; `sh -c`
-    // may exec its last command in place, so the sentinel can be the shell itself.
     const trace =
       directIndex !== -1
         ? traceRecords[directIndex]
@@ -134,7 +130,6 @@ export function classifyNodeSpawns({ attempts, steps, blockers }) {
     const step = steps.find((candidate) => candidate.name === blocker.step);
     const exercised = step && !["skipped", "not-run"].includes(step.status);
     const evidence = Array.isArray(blocker.evidence) ? blocker.evidence : [blocker.evidence];
-    // Failure-only entries must never excuse spawns, even if they declare a matcher.
     const matchedAttempts = evidence.includes("spawn")
       ? attempts.filter((attempt) => matches(attempt, blocker, steps))
       : [];

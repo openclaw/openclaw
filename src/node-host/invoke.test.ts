@@ -1,4 +1,3 @@
-/** Tests node-host invoke command routing and event emission. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -910,8 +909,6 @@ describe("node host invoke", () => {
       plan?: { policySnapshot?: unknown };
     };
     expect(payload.execPolicy).toEqual({ security: "full", ask: "off" });
-    // The plan snapshot binds persisted approval state. Effective config-layer
-    // policy is returned separately above and re-evaluated at execution.
     expect(payload.plan?.policySnapshot).toEqual({
       security: "full",
       ask: "off",

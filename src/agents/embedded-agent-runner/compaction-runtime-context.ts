@@ -50,7 +50,6 @@ type EmbeddedCompactionRuntimeContextParams = Omit<
   activeProcessSessions?: ActiveProcessSessionReference[];
 };
 
-/** Resolve the provider's compaction thinking default against the concrete model candidate. */
 export function resolveEmbeddedCompactionThinkingLevel(params: {
   config?: OpenClawConfig;
   provider: string;
@@ -61,7 +60,6 @@ export function resolveEmbeddedCompactionThinkingLevel(params: {
   sessionKey?: string;
   agentRuntime?: string | null;
 }): ThinkLevel {
-  // A fallback candidate can change the supported level set; revalidate per candidate.
   return (
     resolveCandidateThinkingLevel({
       ...params,
@@ -71,7 +69,6 @@ export function resolveEmbeddedCompactionThinkingLevel(params: {
   );
 }
 
-/** Compaction runs on the session's own provider/model, falling back to the caller's defaults. */
 export function resolveEmbeddedCompactionTarget(params: {
   provider?: string | null;
   modelId?: string | null;
@@ -94,7 +91,6 @@ export function resolveEmbeddedCompactionTarget(params: {
   };
 }
 
-/** Binds harness ownership without repeating model or alias selection. */
 export function resolveCompactionTargetRuntime(
   provider: string | undefined,
   harnessRuntime?: string | null,
@@ -103,13 +99,11 @@ export function resolveCompactionTargetRuntime(
     return {};
   }
   const selectedHarnessRuntime = normalizeOptionalAgentRuntimeId(harnessRuntime);
-  // Provider defaults choose new runs; they cannot move an existing transcript.
   const useNativeHarnessRuntime =
     selectedHarnessRuntime !== "openclaw" && !isDefaultAgentRuntimeId(selectedHarnessRuntime);
   return useNativeHarnessRuntime ? { nativeHarnessCompaction: true } : {};
 }
 
-/** Resolves the concrete harness already bound to this exact compaction target. */
 export function resolveCompactionHarnessRuntime(params: {
   boundHarnessRuntime?: string | null;
   preparedRuntimePlan?: AgentRuntimePlan;
@@ -147,7 +141,6 @@ export function resolveCompactionContextTokenBudget(params: {
   requestedTokenBudget?: number;
   fallbackTokenBudget?: number;
 }) {
-  // Caller budgets stay bounded by the selected model ceiling.
   const resolvedBudget =
     floorPositiveFiniteNumber(
       resolveContextWindowInfo({
@@ -174,7 +167,6 @@ export function buildEmbeddedCompactionRuntimeContext(
   params: EmbeddedCompactionRuntimeContextParams,
   profile: "full" | "after-turn" | "recovery" = "full",
 ) {
-  // After-turn maintenance and overflow recovery forward narrower run context.
   const afterTurn = profile === "after-turn";
   const resolved = resolveEmbeddedCompactionTarget(params);
   const agentHarnessId = params.harnessRuntime?.trim() || undefined;
