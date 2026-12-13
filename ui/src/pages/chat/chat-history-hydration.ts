@@ -258,10 +258,14 @@ export async function hydrateChatHistory(
           : await import("./chat-history-progress.ts");
       applyStream = await prepareHistoryStream(run, runResponse.messages);
     }
-    const recovery =
+    const {
+      fillHeldHistoryGap,
+      reconcileHistoryTail,
+      resetHistoryVisibility,
+    }: Partial<typeof import("./chat-history-held-gap.ts")> =
       !isHistoryCursor(response) && state.currentSessionId
         ? await import("./chat-history-held-gap.ts")
-        : undefined;
+        : {};
     if (!isCurrent()) {
       return undefined;
     }
@@ -269,9 +273,9 @@ export async function hydrateChatHistory(
       cursorReset &&
       !isHistoryCursor(response) &&
       !requests.windowReset?.isCurrent() &&
-      recovery
+      fillHeldHistoryGap
     ) {
-      response = await recovery.fillHeldHistoryGap(
+      response = await fillHeldHistoryGap(
         state,
         client,
         sessionKey,
@@ -397,8 +401,8 @@ export async function hydrateChatHistory(
       res.windowReset !== true &&
       (!previousSessionId || !nextSessionId || previousSessionId === nextSessionId);
     const reconciledHistory =
-      retainsTranscriptIdentity && recovery
-        ? recovery.reconcileHistoryTail({
+      retainsTranscriptIdentity && reconcileHistoryTail
+        ? reconcileHistoryTail({
             sameLeaf:
               previousDisplayedLeafEntryId === undefined ||
               previousDisplayedLeafEntryId === nextDisplayedLeafEntryId,
@@ -425,8 +429,8 @@ export async function hydrateChatHistory(
         messages: authoritativeMessages,
         options: {
           shouldIncludeMessage:
-            cursorReset && beforeCursorRead && recovery && !nextPagination.hasMore
-              ? recovery.resetHistoryVisibility(state, beforeCursorRead, res, authoritativeMessages)
+            cursorReset && beforeCursorRead && resetHistoryVisibility && !nextPagination.hasMore
+              ? resetHistoryVisibility(state, beforeCursorRead, res, authoritativeMessages)
               : isVisibleChatHistoryMessage,
         },
       },
