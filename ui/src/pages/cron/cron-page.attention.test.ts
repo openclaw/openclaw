@@ -102,7 +102,6 @@ it("opens a job-only failure link on its history and reviews the failed run on r
     ],
   );
   page.routeSearch = `?job=${job.id}`;
-  // An automation opens on its prompt and history; the failure sits under the prompt.
   await waitForCronPage(() =>
     expect(
       page.querySelector('.cron-page[data-view="detail"] .cron-failure-details'),

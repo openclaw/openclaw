@@ -18,7 +18,6 @@ const assignmentSchema = z
     nativeTurnId: identifier.optional(),
     nativeParentThreadId: identifier,
     owner: codexNativeSubagentHistoryOwnerSchema,
-    // Accepted but not yet observed follow-ups keep their actual strict receipt.
     submission: submissionSchema.optional(),
     recordedCompletion: z
       .object({
@@ -59,7 +58,6 @@ const inventorySchema = z
 
 export type CodexNativeSubagentPendingAssignment = z.infer<typeof assignmentSchema>;
 export type CodexNativeSubagentAssignmentStore = {
-  /** In-process binding ownership; use the async check before recovered work escapes. */
   assertCurrent(): void;
   assertCurrentAsync(): Promise<void>;
   read(): Promise<readonly CodexNativeSubagentPendingAssignment[]>;
@@ -74,7 +72,6 @@ export type CodexNativeSubagentAssignmentStore = {
   ): Promise<boolean>;
 };
 
-/** Native parent rotation is not physical requester or connection adoption. */
 export function matchesNativeAssignmentLifecycle(
   saved: CodexNativeSubagentHistoryOwner,
   current: CodexNativeSubagentHistoryOwner,
@@ -119,7 +116,6 @@ function mergeNativeAssignmentMetadata(
   ) {
     throw new Error("Conflicting Codex native pending assignment metadata.");
   }
-  // A resumed turn still needs its original submission locator to retire the receipt.
   if (current.runId === genericRunId) {
     current.runId = incoming.runId;
   }
@@ -131,7 +127,6 @@ function mergeNativeAssignmentMetadata(
   }
 }
 
-/** Doctor and binding writes merge compatible facts for one obligation, never distinct turns. */
 export function normalizeNativePendingAssignments(value: unknown) {
   if (value === undefined) {
     return undefined;

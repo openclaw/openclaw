@@ -208,7 +208,6 @@ describe("kysely sync helpers", () => {
     const visited = trackVisits();
     database.exec("insert into items (id, name) values (2, 'Lin')");
     const rawRows = {
-      // Raw readers share the completion path with writes; selecting a first result must drain them.
       compile: () => sql`select visit(id) as id from items order by id`.compile(db),
     };
     expect(prepareSqliteQueryTakeFirstSync(database, () => rawRows)(undefined)).toEqual({ id: 1 });
@@ -489,7 +488,6 @@ describe("kysely sync helpers", () => {
     expect(prepares()).toBe(6);
   });
 
-  // Explicit statement disposal is a public Node API starting in 26.8.
   it
     .skipIf(!Object.getOwnPropertyDescriptor(StatementSync.prototype, Symbol.dispose))
     .each(["uncached", "candidate", "oversized", "first", "iterator", "iterator-return", "error"])(
@@ -752,7 +750,6 @@ function runRetentionScenario(
     process.stdout.write(JSON.stringify(await runScenario()), () => process.exit(0));
   `;
   const result = spawnSync(
-    // These scenarios lock Node's native statement-to-database retention contract.
     resolveTestNodeExecPath(),
     [
       "--disable-warning=ExperimentalWarning",

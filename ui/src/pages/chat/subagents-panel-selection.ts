@@ -38,7 +38,6 @@ type ParentScope = {
   query: { spawnedBy: string; agentId?: string };
 };
 
-/** Keep detail open across partial pages until the viewer's exact row or ancestry proves it has left the panel. */
 export class SubagentsPanelSelection {
   target: SessionRowTarget | null = null;
   private input?: ParentScope;
@@ -170,8 +169,6 @@ export class SubagentsPanelSelection {
           );
         }))
     ) {
-      // A selected off-page row has no window publication to repair its descriptor.
-      // Changes during its exact read coalesce into one following read.
       if (this.missingInspection && !this.missingInspection.settled) {
         this.missingInspection.invalidated = true;
       } else {
@@ -203,7 +200,6 @@ export class SubagentsPanelSelection {
     const row =
       this.placements.get(key)?.session ??
       (check?.settled && !check.invalidated ? check.session : undefined);
-    // An off-page key can already name a successor while its descriptor is pending.
     if (!row?.sessionId) {
       return false;
     }
@@ -232,7 +228,6 @@ export class SubagentsPanelSelection {
     ) {
       return true;
     }
-    // A disappearing coordinator can still be waiting on its covering branch read.
     return (
       check.outside === true &&
       !check.targets.some(({ key: parent }) => this.children?.awaitsBranchAbsence(parent))
@@ -256,8 +251,6 @@ export class SubagentsPanelSelection {
         error instanceof GatewayProtocolRequestError &&
         error.gatewayCode === ErrorCodes.INVALID_REQUEST
       ) {
-        // A hidden descriptor shares INVALID_REQUEST with malformed requests.
-        // Exact discovery filters by visibility and distinguishes a missing key.
         const result = await scope.client
           .request<SessionsResolveResult>("sessions.resolve", {
             reference: { key: target.key },
@@ -286,7 +279,6 @@ export class SubagentsPanelSelection {
     }
     const root = input.query;
     let uncertain = false;
-    // Walk only this inspection's unknown physical owners; a repeated target closes a cycle.
     const add = (key: string, agentId: string) => {
       if (
         !check.targets.some(
@@ -371,7 +363,6 @@ export class SubagentsPanelSelection {
         this.placements.has(anchor))
     ) {
       if (previous.settled && anchor && !previous.requestedCover && this.children) {
-        // Mark before starting reads: a synchronous window publication can reenter here.
         previous.requestedCover = true;
         if (!this.children.repairMissingChild(anchor, this.placements.get(anchor)?.parentKey)) {
           previous.requestedCover = false;

@@ -122,7 +122,6 @@ function assertCodexThreadInferenceAuthority(
   }
 }
 
-/** Preserve the selected provider when only its physical thread must be replaced. */
 export async function prepareCodexThreadRequestContext(
   params: CodexStartOrResumeThreadParams,
   options: {
@@ -228,7 +227,6 @@ export async function prepareCodexThreadRequestContext(
   } finally {
     source?.release();
   }
-  // Each retry starts from caller configuration, never a previously injected private URL.
   params.config = inference?.config ?? options.config;
   const contextTokenCap = resolveModelServiceTierContextTokens("openai", serviceTier ?? undefined);
   if (contextTokenCap !== undefined) {
@@ -241,7 +239,6 @@ export async function prepareCodexThreadRequestContext(
         typeof configuredLimit === "number"
           ? Math.min(configuredLimit, contextTokenCap)
           : contextTokenCap,
-      // Body-only limits exclude the initial prefix, which can exceed the serving ceiling.
       model_auto_compact_token_limit_scope: "total",
     };
   }
@@ -253,12 +250,10 @@ export async function prepareCodexThreadRequestContext(
     assertCodexThreadInferenceAuthority(params, modelPolicyEnforced);
   };
   params.assertCurrent();
-  // Supervision threads render for the native model they resume on, not the outer route's.
   const resumeAttempt = (binding: CodexAppServerThreadBinding) =>
     binding.connectionScope === "supervision" && binding.model
       ? { ...params.params, modelId: binding.model }
       : params.params;
-  // Rendering and request construction reuse one preparation per selected native identity.
   const preparedPrompts = new Map<string, PreparedCodexThreadPrompt>();
   const carriedPrompt = params.preparedRuntimePrompt;
   const carriedContext = carriedPrompt?.modelProfile?.resolved.context;
@@ -283,7 +278,6 @@ export async function prepareCodexThreadRequestContext(
       selectedBinding?.pendingSupervisionBranch ||
       (attempt.provider === "codex" && !preservesNativeModel)
     ) {
-      // A fresh supervised branch learns its identity from its native probe response.
       return undefined;
     }
     const provider = preservesNativeModel
@@ -303,7 +297,6 @@ export async function prepareCodexThreadRequestContext(
     if (!prepared) {
       prepared = prepareCodexThreadPrompt(attempt, { provider, modelId });
       if (!attempt.runtimePlan && selectedBinding?.connectionScope !== "supervision") {
-        // A model profile does not grant prompt ownership to an adopted native thread.
         prepared = Object.freeze({ modelProfile: prepared.modelProfile });
       }
       preparedPrompts.set(key, prepared);
@@ -361,7 +354,6 @@ export async function prepareCodexThreadRequestContext(
         authProfileId,
         config,
       }),
-    // Start requests take their prompt options from `params`, as this omitted binding does.
     resolveOpenClawBaseInstructions: (binding?: CodexAppServerThreadBinding) =>
       resolveCodexOpenClawBaseInstructions(
         binding ? resumeAttempt(binding) : params.params,
@@ -407,7 +399,6 @@ export async function publishCodexThreadInferenceBinding(
         params.client,
         binding.threadId,
       ),
-      // Preflight stored its effective config here; reporting reuses it instead of re-reading.
       ...(params.nativeConfig ? { preparedEffectiveConfig: params.nativeConfig } : {}),
     };
   };
@@ -422,7 +413,6 @@ function codexThreadAgentId(params: CodexStartOrResumeThreadParams): string {
   }).sessionAgentId;
 }
 
-/** A run's own prompt-cache key, scoped to its agent: equal keys never share a route across agents. */
 function codexRunCacheKey(params: CodexStartOrResumeThreadParams): string | undefined {
   const key = params.params.promptCacheKey?.trim();
   return key ? JSON.stringify([codexThreadAgentId(params), key]) : undefined;
@@ -518,7 +508,6 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
       modelAdmissionAvailable = false;
     }
   }
-  // Slow resumes must be diagnosable without enabling a profiler beforehand.
   const lifecycleTiming = createCodexThreadLifecycleTimingTracker(
     isCodexAppServerProfilerEnabled(params.params.config),
   );
@@ -605,9 +594,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     !ringZeroActive &&
     !messageOnlySourceReply &&
     params.params.scheduledRuntimeAuthority === undefined;
-  // A hidden child at its current depth cap cannot delegate through Codex either.
   const leafSubagent = params.nativeExecutionPolicy?.subagentControlScope === "none";
-  // Kept apart so conflict errors name the depth cap rather than a tools.deny entry.
   const depthLimitedFeatures = leafSubagent ? ["multi_agent", "multi_agent_v2"] : [];
   const additionalDeniedFeatures = [
     ...collectCodexSafeDenyRequiredDisabledFeatures(
@@ -658,8 +645,6 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
               : readScheduledCodexAppManagedRequirementsFingerprint(
                   params.params.scheduledRuntimeAuthority,
                 ),
-          // Plugin policy restricts model-visible tools, while configured hooks are
-          // administrator policy. Stricter and detached surfaces remain fail closed.
           allowConfiguredManagedHooks,
         },
         params.signal,
@@ -667,8 +652,6 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     );
   }
   const features = effectiveConfig?.config.features;
-  // Legacy managed layers outrank session flags without appearing in requirements.
-  // Their effective shell denial must fence native capture before thread startup.
   if (
     params.nativeCodeModeEnabled !== false &&
     isJsonObject(features) &&
@@ -681,11 +664,6 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
       "Codex native code mode requires shell_tool, but the effective shell setting cannot be overridden. Ask your administrator to allow the shell, or select a tool policy that disables native code mode; no automation authority was captured.",
     );
   }
-  // Legacy managed layers can also pin denied features or settings on outside requirements,
-  // as a boolean, an alias such as collab, a table such as [features.multi_agent_v2],
-  // or a top-level setting such as web_search or tools.experimental_request_user_input.enabled.
-  // The same holds for plugins this thread disables, such as Computer Use under a
-  // `computer` deny.
   const threadPlugins = params.config?.plugins;
   const deniedPluginIds = isJsonObject(threadPlugins)
     ? Object.keys(threadPlugins).filter((id) => {
@@ -751,7 +729,6 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
   };
 }
 
-/** Refresh async requester facts after lifecycle preparation, before binding write admission. */
 export async function withCodexThreadWriteCurrent(
   params: CodexStartOrResumeThreadParams,
   write: () => void,

@@ -9,7 +9,6 @@ export class PreparedModelRuntimeOwnerNotPublishedError extends Error {
   }
 }
 
-/** Facts recorded by the recovery owner, including when another attempt is eligible. */
 export class PreparedModelRuntimeRecoveryError extends PreparedModelRuntimeOwnerNotPublishedError {
   constructor(
     agentId: string,

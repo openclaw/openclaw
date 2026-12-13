@@ -145,7 +145,6 @@ for (const callback of ["sampling/createMessage", "elicitation/create"] as const
       await withinTest(receipts.waitFor(file, "origin accepted"), signal);
       cancelled.abort(new Error("cancelled request A"));
       await rejected;
-      // Retirement may reject B; A's callback must never execute with B's authority.
       const successor = second.callTool({ name: "successor" }, options(signal)).then(
         () => undefined,
         () => undefined,

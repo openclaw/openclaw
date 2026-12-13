@@ -7,8 +7,6 @@ export type FileTransferToolDescriptor = Pick<
   "label" | "name" | "description" | "parameters"
 >;
 
-// Keep fetched files in the managed tool-media namespace so sandboxed replies
-// can attach them and follow-up file_write calls can reuse the media id.
 export const FILE_TRANSFER_SUBDIR = "tool-file-transfer";
 
 export const DIR_LIST_DEFAULT_MAX_ENTRIES = 200;
