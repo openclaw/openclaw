@@ -192,8 +192,11 @@ it("renews expired participant automation sign-in without widening or reviving i
             capture.release();
           }
         };
-        await edit(other.client);
-        expect((await cron.readJob(job.id))?.operatorSource).toEqual(job.operatorSource);
+        const beforeOtherEdit = await cron.readJob(job.id);
+        await expect(edit(other.client)).rejects.toMatchObject({
+          details: { code: "automation-edit-sign-in" },
+        });
+        expect(await cron.readJob(job.id)).toEqual(beforeOtherEdit);
         await edit(fresh.client);
         let saved = expectDefined(await cron.readJob(job.id), "renewed work");
         expect(saved.operatorSource?.source.snapshot.sharedGeneration).toBe("participant-current");
@@ -257,7 +260,10 @@ it("renews expired participant automation sign-in without widening or reviving i
         expect(participationAllowsTool(retained, "exec")).toBe(false);
         await removeSessionMember(target, profile.id);
         await expect(restore()).rejects.toThrow(/was not found/i);
-        expect((await cron.readJob(job.id))?.operatorSource).toEqual(saved.operatorSource);
+        await expect(edit(fresh.client)).rejects.toMatchObject({
+          details: { code: "automation-edit-sign-in" },
+        });
+        expect(await cron.readJob(job.id)).toEqual(saved);
       } finally {
         cron.stop();
         await scheduler.stop();

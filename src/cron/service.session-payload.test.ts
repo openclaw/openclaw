@@ -88,6 +88,30 @@ const schedule = (kind: "at" | "every" | "cron", at: number): CronJobCreate["sch
       : { kind, expr: "* * * * *", tz: "UTC", staggerMs: 0 };
 
 describe("ordinary session agent turns", () => {
+  it("keeps deferred events when an exact resume loses mutation authority", async () => {
+    const discardDeferredSessionEvents = vi.fn(async () => {});
+    const { cron, storePath } = await service({ discardDeferredSessionEvents });
+    const source = createTestCronOperatorSource("agent:main:main").source;
+    const job = await cron.add(jobInput({ enabled: false, sessionTarget: "isolated" }), {
+      operatorSource: { ...source, kind: "gateway" },
+    });
+    const before = await loadCronStore(storePath);
+    discardDeferredSessionEvents.mockClear();
+    await expect(
+      cron.update(
+        job.id,
+        { enabled: true },
+        {
+          commitGuard() {
+            throw new Error("mutation authority ended");
+          },
+        },
+      ),
+    ).rejects.toThrow("mutation authority ended");
+    expect(discardDeferredSessionEvents).not.toHaveBeenCalled();
+    expect(await loadCronStore(storePath)).toEqual(before);
+  });
+
   it("keeps the original due time without an offer when the receiver already authorized this job", async () => {
     const profiles = await createOpenClawTestState({
       scenario: "minimal",

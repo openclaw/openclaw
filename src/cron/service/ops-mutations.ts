@@ -378,7 +378,9 @@ async function updateLoadedJob(params: {
     throw new Error(`unknown cron job id: ${id}`);
   }
   const captured = consumeRuntimeAuthorityMutationOptions(
-    cronUpdateRetainsExecutionAuthority(previousJob, patch) ? undefined : opts,
+    cronUpdateRetainsExecutionAuthority(previousJob, patch)
+      ? { ...opts, captureRuntimeAuthority: undefined }
+      : opts,
   );
   Object.assign(mutation.options, captured);
   if (!previousJob.pluginCommand) {

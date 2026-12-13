@@ -47,19 +47,56 @@ export async function restoreCronOperatorSource(params: CronOperatorSourceRestor
 }
 
 export async function assertCronOperatorSourceCanResume(
-  params: Pick<CronOperatorSourceRestoreParams, "job" | "context" | "signal" | "sourceGuard">,
+  params: Pick<CronOperatorSourceRestoreParams, "job" | "context" | "signal" | "sourceGuard"> & {
+    renewedSource?: RestartRecoveryOperatorSource;
+  },
 ) {
   try {
-    const operator = await restoreCronOperatorSourceForOperation(
-      { ...params, deliveryAttemptFence: null },
-      "resume",
-    );
+    let operator: RestoredGatewayOperatorAuthority | undefined;
+    if (params.renewedSource) {
+      const context =
+        params.context ?? getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext?.();
+      const sourceGuard = params.sourceGuard;
+      if (!context || !sourceGuard) {
+        throw new Error("Scheduled operator continuation requires its live Gateway operation");
+      }
+      operator = await restoreScheduledAutomationOperator({
+        agentId: params.renewedSource.agentId,
+        source: { kind: "gateway", snapshot: params.renewedSource.snapshot },
+        context,
+        requiredStartScope:
+          params.job.payload.kind === "command" ||
+          params.job.schedule.kind === "on-exit" ||
+          params.job.schedule.kind === "stream"
+            ? "operator.write"
+            : undefined,
+        assertCurrent: () => {
+          params.signal?.throwIfAborted();
+          if (context.resolveGatewayContext?.() !== context) {
+            throw new Error("Scheduled operator continuation requires its live Gateway operation");
+          }
+          sourceGuard();
+        },
+      });
+    } else {
+      operator = await restoreCronOperatorSourceForOperation(
+        { ...params, deliveryAttemptFence: null },
+        "resume",
+      );
+    }
     if (!operator) {
       throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
     }
     operator.release();
   } catch (error) {
-    if (error instanceof CronOperatorSourceError) {
+    if (
+      error instanceof CronOperatorSourceError ||
+      (params.renewedSource &&
+        !isOperatorAuthorityUnavailable(error) &&
+        !(error instanceof GatewayDispatchUnavailableError && error.retryable) &&
+        !params.signal?.aborted &&
+        !isAbortError(error))
+    ) {
       throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
     }
     throw error;
