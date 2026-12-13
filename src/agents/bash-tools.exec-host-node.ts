@@ -92,6 +92,7 @@ export async function executeNodeHostCommand(
   const {
     analysisOk,
     allowlistSatisfied,
+    remoteAllowlistSatisfied,
     durableApprovalSatisfied,
     nodeApprovalPolicyKnown,
     nodeSecurity,
@@ -120,18 +121,19 @@ export async function executeNodeHostCommand(
   if (effectiveSecurity === "deny") {
     throw execHostShared.execDeniedError("exec denied: host=node security=deny");
   }
+  const nodeAllowlistSatisfied = allowlistSatisfied || remoteAllowlistSatisfied;
   const requiresAsk =
     requiresExecApproval({
       ask: effectiveAsk,
       security: effectiveSecurity,
       analysisOk,
-      allowlistSatisfied,
+      allowlistSatisfied: nodeAllowlistSatisfied,
       durableApprovalSatisfied,
     }) || inlineEvalHit !== null;
   if (
     !requiresAsk &&
     effectiveSecurity === "allowlist" &&
-    !(durableApprovalSatisfied || (analysisOk && allowlistSatisfied))
+    !(durableApprovalSatisfied || (analysisOk && nodeAllowlistSatisfied))
   ) {
     throw execHostShared.execDeniedError("exec denied: host=node allowlist miss (ask=off)");
   }

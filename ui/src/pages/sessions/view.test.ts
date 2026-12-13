@@ -200,6 +200,12 @@ describe("sessions view", () => {
         updatedAt: now - 3,
       }),
       createRow("agent:main:idle", { label: "Idle", updatedAt: now - 2 * 60 * 60_000 }),
+      createRow("agent:main:waiting", {
+        label: "Waiting run",
+        status: "queued",
+        hasActiveRun: true,
+        updatedAt: now - 4,
+      }),
     ]);
     const row = (title: string) =>
       expectDefined(
@@ -221,6 +227,10 @@ describe("sessions view", () => {
     );
     expect(text(".session-row__time", row("Idle"))).toBe("2h");
     expect(queryAll(".session-row__state > *", row("Idle"))).toHaveLength(1);
+    expect(query(".session-row__spinner", row("Waiting run"))?.getAttribute("aria-label")).toBe(
+      "Running",
+    );
+    expect(row("Waiting run").textContent).not.toContain("Queued");
   });
 
   it("shows unread activity only for the viewer's own or participating sessions", async () => {
