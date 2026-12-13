@@ -54,11 +54,20 @@ describe("continuation tool registration", { timeout: 240000 }, () => {
       throw new Error("continue_delegate tool not registered");
     }
 
-    expect(tool.description).toContain("default returns to the dispatching session");
-    expect(tool.description).toContain("targetSessionKey returns to one other session");
-    expect(tool.description).toContain("targetSessionKeys returns byte-identical enrichment");
-    expect(tool.description).toContain("fanoutMode=tree returns to all ancestors");
-    expect(tool.description).toContain("fanoutMode=all returns to all known sessions");
+    const params = tool.parameters as {
+      properties?: Record<string, { description?: string }>;
+    };
+    const properties = params.properties ?? {};
+
+    expect(tool.description).toContain("The result comes back to you by default.");
+    expect(properties.targetSessionKey?.description).toContain(
+      "Return to this session key instead of the sender.",
+    );
+    expect(properties.targetSessionKeys?.description).toContain(
+      "Send the same result to these session keys.",
+    );
+    expect(properties.fanoutMode?.description).toContain('"tree" returns to every ancestor');
+    expect(properties.fanoutMode?.description).toContain('"all" targets all known sessions');
   });
 
   it("hides continue_delegate when continuation is disabled", () => {
@@ -188,7 +197,7 @@ describe("continuation tool registration", { timeout: 240000 }, () => {
     expect(params.required).toContain("task");
 
     const delaySecondsProp = properties.delaySeconds as { description?: string };
-    expect(delaySecondsProp.description).toContain("0 or omitted = dispatch after this response");
+    expect(delaySecondsProp.description).toContain("Use 0 or omit for no added delay.");
     expect(delaySecondsProp.description).not.toContain("omitted = default delay");
 
     // mode enum must include the four canonical values.
