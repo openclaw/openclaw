@@ -138,6 +138,17 @@ export async function executeUsageCostWorker(
     const database = target(agentId, storePath);
     return control.runNativeSection(() => readDatabase(database, read));
   };
+  if (operation.kind === "logs" || operation.kind === "timeseries") {
+    const { readUsageDetailInWorker } = await import("./session-cost-usage-details.worker.js");
+    return readUsageDetailInWorker({
+      operation,
+      target,
+      readDatabase,
+      env,
+      control,
+      resolveCosts: createUsageCostWorkerPriceResolver((pairs) => host("pricing", pairs), 4096),
+    });
+  }
   const { yieldRead, readRows, settleReadPacing } = createUsageCostTranscriptReader({
     target,
     readStore,

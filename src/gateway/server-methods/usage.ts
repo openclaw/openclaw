@@ -937,7 +937,7 @@ export const usageHandlers: GatewayRequestHandlers = {
     if (!resolved) {
       return;
     }
-    let matchesTimestamp: ((ms: number) => boolean) | undefined;
+    let filter: Parameters<typeof loadSessionUsageTimeSeries>[0]["filter"];
     if (params?.selectedDays !== undefined) {
       if (
         !assertValidParams(
@@ -953,17 +953,16 @@ export const usageHandlers: GatewayRequestHandlers = {
       if (!dates) {
         return;
       }
-      const days = new Set(params.selectedDays);
-      const { startMs, endMs } = dates.range;
-      // A sample can span midnight. Select the original turns in the displayed calendar first.
-      matchesTimestamp = (ms) =>
-        ms >= startMs &&
-        ms <= endMs &&
-        (!days.size || days.has(formatDateLabel(ms, dates.interpretation)));
+      filter = {
+        startMs: dates.range.startMs,
+        endMs: dates.range.endMs,
+        days: params.selectedDays,
+        dayBucket: resolveDayBucket(dates.interpretation),
+      };
     }
     const timeseries = await loadSessionUsageTimeSeries({
       ...resolved,
-      matchesTimestamp,
+      filter,
       maxPoints: 200,
     });
 
