@@ -887,7 +887,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
           // Cancellation took effect: the stopped run neither completes nor calls the model again.
           expect(finished, "stopped run outcome").not.toMatchObject({ status: "ok" });
           expect(
-            requests.flatMap((request, index) =>
+            requests.flatMap((_, index) =>
               requestTimes[index]! > ackAt && requestRuns[index]! <= 1 ? [index + 1] : [],
             ),
             "stopped run's model requests after the abort ACK",
