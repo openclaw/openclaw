@@ -170,6 +170,15 @@ function StartBrowserButton(props: ControllerProps) {
 }
 
 function ErrorActions(props: ControllerProps & { inline?: boolean }) {
+  const label = () => {
+    if (props.controller.closeRecovery) {
+      return t("browser.refreshTabs");
+    }
+    if (props.controller.errorRetry === props.controller.startBrowserNow) {
+      return t("browser.start");
+    }
+    return t(props.controller.errorRetry ? "common.retry" : "common.refresh");
+  };
   return (
     <span
       class="row"
@@ -182,13 +191,7 @@ function ErrorActions(props: ControllerProps & { inline?: boolean }) {
         onClick={() => void props.controller.retryEmptyError()}
       >
         {!props.inline && <Icon name="refresh" />}
-        {t(
-          props.controller.closeRecovery
-            ? "browser.refreshTabs"
-            : props.controller.errorRetry
-              ? "common.retry"
-              : "common.refresh",
-        )}
+        {label()}
       </button>
       {props.controller.closeRecovery?.offerStart && (
         <StartBrowserButton controller={props.controller} />
@@ -222,13 +225,7 @@ function ViewportContent(props: ControllerProps & BrowserEmptyProps & { emptyErr
           details={
             <ErrorDetails error={props.controller.errorText!.split("\n").slice(1).join("\n")} />
           }
-          action={
-            props.controller.errorRetry === props.controller.startBrowserNow ? (
-              <StartBrowserButton controller={props.controller} />
-            ) : (
-              <ErrorActions controller={props.controller} />
-            )
-          }
+          action={<ErrorActions controller={props.controller} />}
         />
       </Match>
       <Match
