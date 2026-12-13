@@ -235,9 +235,9 @@ export function createInstalledSkillTools(
             content: [{ type: "text" as const, text }],
             details: instructions,
           };
-          if (relativePath && activeReads && activeReads === reads) {
+          if (whole && activeReads && activeReads === reads) {
             signal?.throwIfAborted();
-            const readRef = activeReads.remember(relativePath, instructions.content);
+            const readRef = activeReads.remember(relativePath ?? "SKILL.md", instructions.content);
             result.content.push({ type: "text", text: JSON.stringify({ readRef }) });
           }
           if (

@@ -65,6 +65,7 @@ it("keeps completed companion reads within the current authorized Scribe run", a
     [
       skill({
         pluginId: "notes",
+        source: { filePath: guideMetadata.location, readContent: "# Notes\n" },
         resourceRoot: Promise.resolve({ read: async () => ({ buffer: Buffer.from(content) }) }),
       }),
     ],
@@ -72,6 +73,11 @@ it("keeps completed companion reads within the current authorized Scribe run", a
   );
   finalizeAgentToolAvailability([...tools, fakeTool("knowledge_attach", "attach")]);
   const read = expectDefined(tools[1], "read");
+  const primary = (await read.execute("primary", { name: "guide" })).content[1];
+  expect(primary?.type === "text" && reads.resolve(JSON.parse(primary.text).readRef)).toEqual({
+    filename: "SKILL.md",
+    content: "# Notes\n",
+  });
   const result = await read.execute("read", { name: "guide", relativePath: "file.txt" });
   const ref = JSON.parse(
     expectDefined(
