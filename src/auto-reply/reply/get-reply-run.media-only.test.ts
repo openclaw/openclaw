@@ -979,6 +979,29 @@ describe("runPreparedReply media-only handling", () => {
     });
   });
 
+  it("keeps the silent-reply prompt mode stable between user and system-event turns", async () => {
+    vi.mocked(buildSourceConversationContexts).mockReturnValueOnce(
+      conversationModes("direct:automatic"),
+    );
+    await runPrepared({
+      ...turn("hello", { ...createProviderSurface("telegram"), ChatType: "direct" }),
+    });
+    const userRun = requireRunReplyAgentCall(-1).followupRun.run;
+
+    vi.mocked(buildSourceConversationContexts).mockReturnValueOnce(conversationModes());
+    await runPrepared({
+      ...turn("background task finished", {
+        ...createProviderSurface("telegram"),
+        InternalTurnSource: "event",
+        InputProvenance: { kind: "internal_system", sourceTool: "background-task" },
+      }),
+    });
+    const eventRun = requireRunReplyAgentCall(-1).followupRun.run;
+
+    expect(userRun.silentReplyPromptMode).toBe("generic");
+    expect(eventRun.silentReplyPromptMode).toBe(userRun.silentReplyPromptMode);
+  });
+
   it("keeps addressed message-tool delivery hints out of persisted transcript rows", async () => {
     mockInboundUserContext("Current message:\nchat_id=-100123\ninbound_event_kind: user_request");
 

@@ -277,10 +277,12 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       ? { sourceReplyDeliveryMode: sessionPromptSourceReplyDeliveryMode }
       : {}),
   };
+  // Do not key this on the per-turn conversation context: user turns carry it and
+  // system-event turns (wakes, heartbeats, completions) do not, so toggling here
+  // rewrites the system prompt between turns of one session and drops its cache.
   const silentReplyPromptMode: SilentReplyPromptMode =
     isInternalPromptChannel ||
     terminalReplyExpectation === "result-required" ||
-    sessionStableConversationContext ||
     sourceReplyDeliveryMode === "message_tool_only"
       ? "none"
       : "generic";
