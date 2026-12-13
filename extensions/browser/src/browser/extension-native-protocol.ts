@@ -16,7 +16,7 @@ type BrowserNativeFailureCode =
   | "relay_unavailable";
 export type BrowserNativeRelayEnsureStatus = "spawned" | "running" | "skipped";
 type BrowserNativeBootstrapRequest =
-  | { v: 1; op: "bootstrap"; nonce: string }
+  | { v: 1; op: "bootstrap"; nonce: string; authVersion?: 3 }
   | { v: 1; op: "ensure_relay"; nonce: string; relayPort: number };
 export type BrowserNativeBootstrapResponse =
   | { v: 1; ok: true; nonce: string; pairingString: string }
@@ -50,12 +50,21 @@ function parseBrowserNativeRequest(raw: string): BrowserNativeBootstrapRequest |
     return null;
   }
   const expected =
-    record.op === "ensure_relay" ? ["v", "op", "nonce", "relayPort"] : ["v", "op", "nonce"];
+    record.op === "ensure_relay"
+      ? ["v", "op", "nonce", "relayPort"]
+      : record.authVersion === 3
+        ? ["v", "op", "nonce", "authVersion"]
+        : ["v", "op", "nonce"];
   if (!hasExactKeys(record, expected)) {
     return null;
   }
   if (record.op === "bootstrap") {
-    return { v: 1, op: "bootstrap", nonce: record.nonce };
+    return {
+      v: 1,
+      op: "bootstrap",
+      nonce: record.nonce,
+      ...(record.authVersion === 3 ? { authVersion: 3 as const } : {}),
+    };
   }
   return record.op === "ensure_relay" &&
     typeof record.relayPort === "number" &&

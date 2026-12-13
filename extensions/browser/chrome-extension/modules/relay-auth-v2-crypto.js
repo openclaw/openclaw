@@ -3,7 +3,6 @@ import { normalizeRelayQuery } from "./relay-url.js";
 // Browser-native proof primitives shared by the extension auth client and its vectors.
 
 export const RELAY_AUTH_LABEL = "openclaw.browser-relay.auth";
-export const RELAY_AUTH_VERSION = 2;
 
 const RELAY_KEY_PATTERN = /^[0-9a-f]{64}$/;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
@@ -73,7 +72,7 @@ export function canonicalRelayAuthProofBytes(proofKind, fields, clientProof) {
   }
   const values = [
     RELAY_AUTH_LABEL,
-    RELAY_AUTH_VERSION,
+    fields.audience === undefined ? 2 : 3,
     proofKind,
     fields.keyId,
     fields.instanceId,
@@ -82,6 +81,7 @@ export function canonicalRelayAuthProofBytes(proofKind, fields, clientProof) {
     fields.serverNonce,
     fields.issuedAtMs,
     fields.expiresAtMs,
+    ...(fields.audience === undefined ? [] : [fields.audience]),
     fields.role,
     fields.transport,
     fields.method,
@@ -128,4 +128,26 @@ export async function computeRelayAuthProof(
     canonicalRelayAuthProofBytes(proofKind, fields, clientProof),
   );
   return relayBytesToBase64Url(new Uint8Array(signature));
+}
+
+export function relayListenerAudience(kind, port) {
+  return `${kind}:${port}`;
+}
+
+export function isRelayListenerAudience(value, kind) {
+  if (typeof value !== "string") {
+    return false;
+  }
+  const match = /^(relay|gateway):([1-9][0-9]{0,4})$/.exec(value);
+  return Boolean(match && (!kind || match[1] === kind) && Number(match[2]) <= 65535);
+}
+
+export function extensionRelayListenerKind(url) {
+  if (url.pathname === "/extension") {
+    return "relay";
+  }
+  if (url.pathname === "/browser/extension") {
+    return "gateway";
+  }
+  throw new Error("unsupported browser relay route");
 }

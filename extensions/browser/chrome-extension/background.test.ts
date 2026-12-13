@@ -53,6 +53,35 @@ afterEach(async () => {
 });
 
 describe("native extension bootstrap", () => {
+  it("keeps the released pairing on v2 until the host upgrades", async () => {
+    const relayUrl = "ws://127.0.0.1:18797/extension";
+    let modern = false;
+    const h = await loadBackground({
+      storedConfig: { ...relayConfig("selected"), relayUrl, groupColor: "blue" },
+      nativeMessage: async (request) =>
+        modern
+          ? {
+              ...nativeSuccess(request),
+              pairingString: `${relayUrl}?listener=relay%3A18797#${TEST_RELAY_KEY}`,
+            }
+          : { v: 1, ok: false, code: "invalid_request" },
+    });
+    await h.authenticate(h.relaySockets[0]!);
+    modern = true;
+    h.alarmListener({ name: "openclaw-relay-watchdog" });
+    await vi.waitFor(() =>
+      expect(h.relaySockets.at(-1)?.protocols).toEqual(["openclaw-extension-relay.v3"]),
+    );
+    await h.authenticate(h.relaySockets.at(-1)!);
+    expect(h.storageValues).toMatchObject({
+      relayUrl,
+      token: TEST_RELAY_KEY,
+      authVersion: 3,
+      accessMode: "selected",
+      groupColor: "blue",
+    });
+  });
+
   it("recovers after a repaired manifest only when automatic setup is explicitly enabled again", async () => {
     let repaired = false;
     const h = await loadBackground({
@@ -274,7 +303,12 @@ describe("standalone relay wake-up", () => {
   it("wakes the paired port on reconnect, at most once per minute", async () => {
     const relayPort = 20123;
     const h = await loadBackground({
-      storedConfig: { relayUrl: `ws://127.0.0.1:${relayPort}/extension`, token: TEST_RELAY_KEY },
+      storedConfig: {
+        relayUrl: `ws://127.0.0.1:${relayPort}/extension`,
+        token: TEST_RELAY_KEY,
+        authVersion: 3,
+        listener: `relay:${relayPort}`,
+      },
       nativeMessage: async (request) => ({
         v: 1,
         ok: true,
@@ -285,6 +319,7 @@ describe("standalone relay wake-up", () => {
     expectUnused(h.sendNativeMessage);
     h.relaySockets.at(-1)?.close();
     await vi.advanceTimersByTimeAsync(1000);
+    await vi.waitFor(() => expect(h.relaySockets).toHaveLength(2));
     expect(h.sendNativeMessage).toHaveBeenCalledExactlyOnceWith("ai.openclaw.browser_bootstrap", {
       v: 1,
       op: "ensure_relay",
@@ -293,12 +328,12 @@ describe("standalone relay wake-up", () => {
     });
     h.relaySockets.at(-1)?.close();
     await vi.advanceTimersByTimeAsync(2000);
-    expect(h.relaySockets).toHaveLength(3);
+    await vi.waitFor(() => expect(h.relaySockets).toHaveLength(3));
     expect(h.sendNativeMessage).toHaveBeenCalledOnce();
     vi.setSystemTime(Date.now() + 60_000);
     h.relaySockets.at(-1)?.close();
     await vi.advanceTimersByTimeAsync(4000);
-    expect(h.sendNativeMessage).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(h.sendNativeMessage).toHaveBeenCalledTimes(2));
   });
   it.each([
     ["remote Gateway", "wss://gateway.example.com/browser/extension", false],

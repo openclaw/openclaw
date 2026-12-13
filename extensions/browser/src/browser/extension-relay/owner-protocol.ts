@@ -38,6 +38,7 @@ export const relayOwnerStatus = z.strictObject({
     })
     .nullable(),
   generation: z.number().int().nonnegative(),
+  v2Deadline: z.number().int().nonnegative().optional(),
 });
 export type RelayOwnerStatus = z.infer<typeof relayOwnerStatus>;
 

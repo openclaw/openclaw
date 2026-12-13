@@ -43,6 +43,10 @@ import { getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
 import { applyBrowserTabToolBinding } from "../browser-tool-binding.js";
 import { createBrowserToolSessionTabs } from "../browser-tool-session-tabs.js";
 import { isOperatorOnlyBrowserPageUrl } from "../browser/cdp-target-filter.js";
+import {
+  BROWSER_RELAY_DESCRIPTOR_PATH,
+  describeBrowserGatewayListener,
+} from "../browser/extension-pairing.js";
 import { persistBrowserProxyResultFiles } from "../browser/proxy-files.js";
 import {
   isBrowserHostLocalRoute,
@@ -401,6 +405,28 @@ export async function handleBrowserGatewayRequest({
     }
   }
   const cfg = getRuntimeConfig();
+  if (methodRaw === "GET" && path === BROWSER_RELAY_DESCRIPTOR_PATH) {
+    const descriptorQuery = z
+      .strictObject({ profile: z.string().min(1).max(128).optional() })
+      .safeParse(query ?? {});
+    if (
+      !descriptorQuery.success ||
+      explicitNode ||
+      requestedNode ||
+      typed.dashboard !== undefined ||
+      tabScope
+    ) {
+      reject(ErrorCodes.INVALID_REQUEST, "Relay metadata requires the selected Gateway host");
+      return;
+    }
+    try {
+      requestSignal?.throwIfAborted();
+      respond(true, describeBrowserGatewayListener(cfg, descriptorQuery.data.profile), undefined);
+    } catch (error) {
+      reject(ErrorCodes.UNAVAILABLE, formatErrorMessage(error));
+    }
+    return;
+  }
   const configuredNode = normalizeOptionalString(cfg.gateway?.nodes?.browser?.node);
   // System-profile listing and import can only run where the local Keychain and
   // Chrome profiles live, so they must never route to a browser node. Force

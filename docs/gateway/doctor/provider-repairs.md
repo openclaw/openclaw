@@ -18,7 +18,7 @@ OAuth TLS prerequisites, and route cleanup.
   <Accordion title="2c. Browser migration and Chrome MCP readiness">
     If an extension-driver profile still carries a retired relay `cdpUrl`, doctor removes that URL while preserving `driver: "extension"`; the current extension relay owns its endpoint.
 
-    Doctor warns while `browser.extensionRelay.allowLegacyAuth` is enabled. Upgrade paired Chrome extensions and external CDP clients to Browser Relay Authentication v2, then set the flag to `false`. V2 clients do not downgrade to legacy authentication.
+    Doctor warns while `browser.extensionRelay.allowLegacyAuth` is enabled. Upgrade paired Chrome extensions and external CDP clients to Browser Relay Authentication v3, then set the flag to `false`. V3 clients do not downgrade to legacy authentication.
 
     Doctor does not inspect personal browser profiles for optional extension
     readiness or cookie-import availability. It reports the importable cookie

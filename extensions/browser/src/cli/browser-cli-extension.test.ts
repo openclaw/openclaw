@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import * as gatewayRuntime from "openclaw/plugin-sdk/gateway-config-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { installChromeExtensionBootstrap } from "../browser/extension-install.js";
 import { relayKeyIdFromHex } from "../browser/extension-relay/auth-v2-crypto.js";
@@ -77,6 +78,9 @@ describe("browser extension pairing Gateway URL", () => {
     expect(output.error).toHaveBeenCalledWith(expect.stringContaining(message));
   }
   beforeEach(() => {
+    vi.spyOn(gatewayRuntime, "resolveRuntimeServiceBuiltAt").mockReturnValue(
+      new Date().toISOString(),
+    );
     configMocks.read.mockReset().mockReturnValue({});
     output = installRuntime();
     installMocks.browserExtensionStatus.mockResolvedValue(createExtensionStatus());

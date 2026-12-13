@@ -13,6 +13,7 @@ import {
   withProfileOperationLease,
 } from "../server-context.lifecycle.js";
 import type { BrowserServerState, ProfileRuntimeState } from "../server-context.types.js";
+import { browserRelayV2Deadline } from "./auth-release.js";
 import { RelayOwnerClient } from "./owner-client.js";
 import { registerBorrowedRelayCdpAccess, type ExtensionRelayResource } from "./relay-access.js";
 import { startExtensionRelayServer } from "./relay-server.js";
@@ -211,6 +212,12 @@ async function ensureDesiredRelay(params: {
           if (!handle.allowLegacyAuth && status.allowLegacyAuth) {
             throw new Error(
               "Existing relay permits legacy authentication; its owner must retire it before this stricter profile can use it.",
+            );
+          }
+          const deadline = browserRelayV2Deadline();
+          if (status.v2Deadline === undefined ? !deadline : status.v2Deadline > deadline) {
+            throw new Error(
+              "Restart the standalone browser relay to use this installation’s authentication policy.",
             );
           }
           const borrowed = handle;

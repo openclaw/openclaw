@@ -3,6 +3,7 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import http, { type Server } from "node:http";
 import path from "node:path";
+import * as gatewayRuntime from "openclaw/plugin-sdk/gateway-config-runtime";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -191,6 +192,8 @@ describe("local Gateway extension relay wakeup", { concurrent: false }, () => {
                 daemon = await runExtensionRelayDaemon({ port: relayPort });
               }
 
+              using build = vi.spyOn(gatewayRuntime, "resolveRuntimeServiceBuiltAt");
+              build.mockReturnValue(new Date().toISOString());
               const pairing = await buildBrowserExtensionPairing({
                 cfg: config,
                 localTransport: "gateway",

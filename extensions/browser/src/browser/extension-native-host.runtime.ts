@@ -2,11 +2,13 @@ import { readBrowserHostConfig } from "./extension-host-config.js";
 import { buildBrowserExtensionPairing } from "./extension-pairing.js";
 import { ensureExtensionRelayDaemonProcess } from "./extension-relay-daemon-spawn.js";
 
-export async function buildBrowserNativeHostPairing(profile?: string) {
+export async function buildBrowserNativeHostPairing(profile?: string, authVersion?: 3) {
+  const cfg = await readBrowserHostConfig();
   return buildBrowserExtensionPairing({
-    cfg: await readBrowserHostConfig(),
-    localTransport: "gateway",
+    cfg,
+    authVersion,
     profile,
+    localTransport: authVersion === 3 && cfg.gateway?.tls?.enabled ? "relay" : "gateway",
   });
 }
 
