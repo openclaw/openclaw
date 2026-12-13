@@ -325,11 +325,39 @@ describe("Browser panel streaming", () => {
     expect(controller.errorText).toBe(warning);
     await controller.retryEmptyError();
     expect(controller.errorText).toBe(warning);
+    expect(controller.closeRecovery?.offerStart).toBe(true);
     running = true;
     await controller.retryEmptyError();
     expect(controller.errorText).toBeNull();
     expect(calls("/tabs/tab-a")).toHaveLength(1);
     expect(calls("/start")).toHaveLength(0);
+  });
+
+  it("ignores a tab list requested before a failed close", async () => {
+    const list = createDeferred<unknown>();
+    const { controller } = setup(async ({ path }) => {
+      if (path === "/tabs") {
+        return list.promise;
+      }
+      throw new Error("Close failed");
+    });
+    const refresh = controller.refreshAll();
+    await controller.closeTab("tab-a");
+    list.resolve({ running: true, tabs: [] });
+    await refresh;
+    expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
+  });
+
+  it("retires a pending close when a newer action uses the same view", async () => {
+    const close = createDeferred();
+    const { controller } = setup(async () => close.promise);
+    const pending = controller.closeTab("tab-a");
+    await controller.runAction(async () => {
+      throw new Error("Newer failure");
+    });
+    close.reject(new Error("Late close failure"));
+    await pending;
+    expect(controller.errorText).toContain("Newer failure");
   });
 
   it("remembers unsupported streaming until the route or client changes", async () => {

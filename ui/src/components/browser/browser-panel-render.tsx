@@ -156,6 +156,47 @@ function BrowserEmptyState(props: BrowserEmptyProps) {
   );
 }
 
+function StartBrowserButton(props: ControllerProps) {
+  return (
+    <button
+      class="btn"
+      type="button"
+      disabled={props.controller.loading}
+      onClick={() => void props.controller.startBrowserNow()}
+    >
+      {t("browser.start")}
+    </button>
+  );
+}
+
+function ErrorActions(props: ControllerProps & { inline?: boolean }) {
+  return (
+    <span
+      class="row"
+      style={{ display: "inline-flex", "flex-wrap": "wrap", "justify-content": "center" }}
+    >
+      <button
+        class={props.inline ? "bp-btn" : "btn"}
+        type="button"
+        disabled={props.controller.loading}
+        onClick={() => void props.controller.retryEmptyError()}
+      >
+        {!props.inline && <Icon name="refresh" />}
+        {t(
+          props.controller.closeRecovery
+            ? "browser.refreshTabs"
+            : props.controller.errorRetry
+              ? "common.retry"
+              : "common.refresh",
+        )}
+      </button>
+      {props.controller.closeRecovery?.offerStart && (
+        <StartBrowserButton controller={props.controller} />
+      )}
+    </span>
+  );
+}
+
 function ViewportContent(props: ControllerProps & BrowserEmptyProps & { emptyError: boolean }) {
   const remoteInput = () =>
     props.controller.native.activeTab ? undefined : props.controller.input;
@@ -175,32 +216,20 @@ function ViewportContent(props: ControllerProps & BrowserEmptyProps & { emptyErr
           presentation={props.mobilePresentation ? "mobile" : "desktop"}
           icon={<Icon name="globe" />}
           heading={t(
-            props.controller.errorRetry === "refreshTabs"
-              ? "chat.sidePanel.browser"
-              : "browser.loadFailed",
+            props.controller.closeRecovery ? "chat.sidePanel.browser" : "browser.loadFailed",
           )}
           description={props.controller.errorText!.split("\n", 1).join("")}
           details={
             <ErrorDetails error={props.controller.errorText!.split("\n").slice(1).join("\n")} />
           }
           action={
-            <button
-              class="btn"
-              type="button"
-              disabled={props.controller.loading}
-              onClick={() => void props.controller.retryEmptyError()}
-            >
-              <Icon name="refresh" />
-              {t(
-                props.controller.errorRetry === "refreshTabs"
-                  ? "browser.refreshTabs"
-                  : props.controller.errorRetry
-                    ? "common.retry"
-                    : props.controller.running === false && !props.controller.host.fixedTab
-                      ? "browser.start"
-                      : "common.refresh",
-              )}
-            </button>
+            !props.controller.errorRetry &&
+            props.controller.running === false &&
+            !props.controller.host.fixedTab ? (
+              <StartBrowserButton controller={props.controller} />
+            ) : (
+              <ErrorActions controller={props.controller} />
+            )
           }
         />
       </Match>
@@ -218,13 +247,7 @@ function ViewportContent(props: ControllerProps & BrowserEmptyProps & { emptyErr
           description={t("browser.notRunning")}
           action={
             props.controller.host.fixedTab ? undefined : (
-              <button
-                class="btn"
-                type="button"
-                onClick={() => void props.controller.startBrowserNow()}
-              >
-                {t("browser.start")}
-              </button>
+              <StartBrowserButton controller={props.controller} />
             )
           }
         />
@@ -470,7 +493,7 @@ export function BrowserPanelChrome(
   }
 
   const emptyError = () =>
-    (!props.mobilePresentation || props.controller.errorRetry === "refreshTabs") &&
+    (!props.mobilePresentation || props.controller.closeRecovery !== null) &&
     !props.controller.native.activeTab &&
     !props.controller.view &&
     Boolean(props.controller.errorText);
@@ -541,15 +564,8 @@ export function BrowserPanelChrome(
         emptyError() ? null : (
           <div class="bp-note bp-note--error" role="alert">
             <div>{props.controller.errorText.split("\n")[0]}</div>
-            {props.controller.errorRetry === "refreshTabs" && (
-              <button
-                class="bp-btn"
-                type="button"
-                disabled={props.controller.loading}
-                onClick={() => void props.controller.refreshAll()}
-              >
-                {t("browser.refreshTabs")}
-              </button>
+            {props.controller.closeRecovery && (
+              <ErrorActions controller={props.controller} inline />
             )}
             <ErrorDetails error={props.controller.errorText.split("\n").slice(1).join("\n")} />
           </div>
