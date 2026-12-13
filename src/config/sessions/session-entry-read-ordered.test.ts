@@ -468,7 +468,6 @@ test("reads through the active writer around its queued mutation", async ({ stor
   const { scope, sessionKey, options, read: readExact } = store;
   const skillsSnapshot = { prompt: "retained instructions", skills: [] };
   store.replace({ sessionId: "writer-read", label: "before", skillsSnapshot });
-  // A warm postimage must not overtake work already submitted to this writer.
   await readExact();
   await withSessionEntryWorker(
     options,
