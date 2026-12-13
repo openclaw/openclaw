@@ -34,7 +34,6 @@ export type PromptCacheRequestObservation = {
   cacheWrite?: number;
   previousCacheRead?: number;
   previousCacheWrite?: number;
-  /** Prefix the previous measured request made reusable; the baseline of a flagged drop. */
   previousReusable?: number;
   requestGapMs?: number;
   providerPrefix?: string;
@@ -49,10 +48,6 @@ export type PromptCacheRequestObservation = {
   };
 };
 
-/**
- * Attributed drops warn. An unattributed drop warns only when it lost all of a prefix the
- * previous request wrote cold: nothing else reports that loss.
- */
 export function shouldWarnPromptCacheDrop(observation: PromptCacheRequestObservation): boolean {
   return (
     !observation.dropCause?.startsWith("unattributed:") ||

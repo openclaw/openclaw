@@ -7,7 +7,10 @@ import type { ReplyOperation } from "../../sessions/session-controller.contracts
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
 import { effectMatchesSessionId } from "../../sessions/session-controller.lifecycle-projections.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
-import type { SessionControllerInput } from "../../sessions/session-controller.mailbox.js";
+import {
+  isSessionControllerSourceQueued,
+  type SessionControllerInput,
+} from "../../sessions/session-controller.mailbox.js";
 import {
   isRpcSourceQueued,
   isRpcSourceRegistered,
@@ -164,7 +167,10 @@ export function prepareChatSessionAbort(
     ...(keepQueued ? { includeQueued: false } : {}),
   });
   const candidateInputs = candidates.inputs.filter(
-    (input) => includesSource(input) && inIncarnation(input),
+    (input) =>
+      includesSource(input) &&
+      inIncarnation(input) &&
+      (!keepQueued || !isSessionControllerSourceQueued(input)),
   );
   const candidateOperations = params.requester.participationOnly
     ? []

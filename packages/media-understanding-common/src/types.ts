@@ -46,7 +46,6 @@ export type MediaAttachment = {
   alreadyTranscribed?: boolean;
 };
 
-/** Normalized text output produced by media understanding. */
 export type MediaUnderstandingOutput = {
   kind: MediaUnderstandingKind;
   attachmentIndex: number;
@@ -86,13 +85,7 @@ export type MediaUnderstandingDecision = {
     attempts: MediaUnderstandingModelDecision[];
     chosen?: MediaUnderstandingModelDecision;
   }[];
-  // Optional on the shipped SDK contract: plugins pass FinalizedMsgContext into
-  // inbound-reply dispatch and may hold legacy decision literals. Core producers
-  // (runner, apply, runtime) always populate it; absence renders no
-  // markers rather than breaking plugin compilation.
   attachmentDispositions?: Record<number, MediaAttachmentDisposition>;
-  // CLI/provider completion is independent of usable output or a rendered marker.
-  // Optional for shipped SDK decision literals; absence means unknown processing.
   attachmentProcessing?: Record<number, MediaAttachmentProcessing>;
   nativeVisionActive?: boolean;
 };

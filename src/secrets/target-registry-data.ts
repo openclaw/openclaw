@@ -151,8 +151,11 @@ const CORE_SECRET_TARGET_REGISTRY: SecretTargetRegistryEntry[] = [
     "database.postgres.connection",
     "gateway.auth.token",
     "gateway.auth.password",
+    "gateway.controlUi.github.token",
+    "gateway.remote.edgeAuth.*",
     "gateway.remote.password",
     "gateway.remote.token",
+    "storage.locations.*.encryption.passphrase",
   ].map((pathPattern) => createOpenClawConfigSecretTargetEntry(pathPattern)),
   // Command resolution targets; do not add these to migration plans, configure, or audit.
   ...[
@@ -162,6 +165,10 @@ const CORE_SECRET_TARGET_REGISTRY: SecretTargetRegistryEntry[] = [
     "tools.media.image.request.auth.token",
     "tools.media.models[].request.headers.*",
     "tools.media.models[].request.auth.token",
+    "tools.media.audio.request.headers.*",
+    "tools.media.audio.request.auth.token",
+    "tools.media.video.request.headers.*",
+    "tools.media.video.request.auth.token",
   ].map((pathPattern): SecretTargetRegistryEntry =>
     Object.assign(createOpenClawConfigSecretTargetEntry(pathPattern), {
       includeInPlan: false,

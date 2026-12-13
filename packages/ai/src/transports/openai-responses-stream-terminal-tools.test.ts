@@ -248,7 +248,6 @@ it.each([false, true])(
         ? [
             added(1),
             {
-              // An unroutable delta invalidates both otherwise complete argument buffers.
               type: "response.function_call_arguments.delta",
               item_id: "fc_unknown",
               delta: streamedArgs,

@@ -108,8 +108,6 @@ export default defineSingleProviderPluginEntry({
       }
       const underlying = isKimi
         ? createPayloadPatchStreamWrapper(ctx.streamFn, ({ payload }) => {
-            // Fireworks Kimi can emit chain-of-thought in visible `content` unless
-            // the Anthropic-style thinking toggle is explicitly disabled.
             payload.thinking = { type: "disabled" };
             delete payload.reasoning;
             delete payload.reasoning_effort;
@@ -146,7 +144,6 @@ export default defineSingleProviderPluginEntry({
             !cache ||
             usage.cacheTelemetry?.state !== "unavailable" ||
             usage.input + usage.cacheRead + usage.cacheWrite !== cache.prompt ||
-            // Header reads come out of the uncached input; the body's billed writes stay.
             cache.read > usage.input
           ) {
             return;

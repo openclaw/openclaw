@@ -1,5 +1,3 @@
-// An app approved as an owner device may bring its node in the same decision: the node is listed
-// for admission, never gains human authority, and goes with the device.
 import { describe, expect, it } from "vitest";
 import { fingerprint, formatIrohEndpointKey } from "../keys.js";
 import { signStatement } from "../statements/envelope.js";

@@ -131,6 +131,52 @@ export function captureGatewaySessionWorkAdmissionInterruption(
     hasGatewayContextOwner(effect, resolveGatewayContext),
   );
   return {
+    describePending: () => {
+      const groups = new Map<
+        string,
+        {
+          producer: NonNullable<Effect["producer"]> | "unknown";
+          operation: string;
+          activeCallbacks: number;
+          effects: number;
+          settling: number;
+          releaseRequested: number;
+        }
+      >();
+      for (const effect of effects) {
+        if (effect.phase === "released") {
+          continue;
+        }
+        const producer = effect.producer ?? "unknown";
+        const { activeCallbacks, releaseRequested } = effect.inspectCallbacks();
+        const settling = effect.isSettling?.() === true;
+        const replyPhase = effect.ref.operation?.phase;
+        const sourcePhase = effect.sourceInput?.phase;
+        const operation =
+          effect.inspectAwaitedOperation?.() ??
+          (replyPhase
+            ? `reply:${replyPhase}`
+            : sourcePhase
+              ? `input:${sourcePhase}`
+              : activeCallbacks > 0
+                ? `callback:${effect.diagnostic?.phase ?? effect.phase}`
+                : "owner-release");
+        const key = `${producer}/${operation}/${activeCallbacks}`;
+        const group = groups.get(key) ?? {
+          producer,
+          operation,
+          activeCallbacks,
+          effects: 0,
+          settling: 0,
+          releaseRequested: 0,
+        };
+        group.effects++;
+        group.settling += Number(settling);
+        group.releaseRequested += Number(releaseRequested);
+        groups.set(key, group);
+      }
+      return [...groups.values()];
+    },
     interrupt(reason: Error) {
       const cancellations = effects.map(async (effect) => {
         try {

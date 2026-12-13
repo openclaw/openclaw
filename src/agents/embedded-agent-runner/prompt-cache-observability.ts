@@ -65,9 +65,7 @@ type PromptCacheTracker = {
   declaredRewrites?: Set<PromptHistoryRewriteReason>;
   snapshot: PromptCacheSnapshot;
   lastCacheRead: number | null;
-  /** Prefix the last measured request stored; the next request can reuse it with its read. */
   lastCacheWrite: number;
-  /** Prefix the last measured request made reusable; null when its usage cannot tell. */
   lastReusable: number | null;
   /** Missing usage must not bind an older hit to a new request fingerprint. */
   lastCacheReadSnapshot?: PromptCacheSnapshot;
@@ -577,7 +575,6 @@ export function completePromptCacheObservation(
   if (
     params.usage?.cacheTelemetry?.state === "unavailable" ||
     cacheRead === undefined ||
-    // A blank usage report measures no prompt; it is not a miss and not a new baseline.
     ((params.usage?.input ?? 0) + cacheRead + (params.usage?.cacheWrite ?? 0) === 0 &&
       !(
         params.usage?.contextUsage?.state === "available" &&
@@ -595,10 +592,6 @@ export function completePromptCacheObservation(
   const previousProviderPrompt = tracker.lastProviderPrompt;
   tracker.lastCacheRead = cacheRead;
   tracker.lastCacheWrite = params.usage?.cacheWrite ?? 0;
-  // A cold write is reusable by the next request even though its own read was zero.
-  // Multi-iteration responses report cumulative cache totals, larger than their final prompt or
-  // beside an unreadable final iteration; they do not say which prefix the next request can reuse.
-  // Explicit cache telemetry stays exact when only the context totals are incomplete.
   const contextUsage = params.usage?.contextUsage;
   const reusable = cacheRead + tracker.lastCacheWrite;
   tracker.lastReusable =
