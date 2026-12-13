@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createDeferred } from "../../../test/helpers/promise.js";
 
 const integrityCounterPreload = `
+  import { toNamespacedPath } from "node:path";
   import { DatabaseSync } from "node:sqlite";
   import { parentPort, workerData } from "node:worker_threads";
   const databasePath = workerData.integrityDatabasePath ?? (
@@ -17,7 +18,7 @@ const integrityCounterPreload = `
     const targetPath = pathControl
       ? Buffer.from(pathControl).toString("utf8", 4, 4 + Atomics.load(new Int32Array(pathControl, 0, 1), 0))
       : databasePath;
-    if (this.location() === targetPath &&
+    if (toNamespacedPath(this.location()) === toNamespacedPath(targetPath) &&
         (/^PRAGMA integrity_check;?$/i.test(sql.trim()) ||
          sql.trim() === "PRAGMA integrity_check('sqlite_schema');")) {
       for (const method of ["all", "get", "iterate", "run"]) {

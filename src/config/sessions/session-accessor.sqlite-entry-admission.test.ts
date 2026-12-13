@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 import {
   collectNestedErrorCandidates,
   extractErrorCode,
@@ -12,6 +13,7 @@ import { listDirectoryTreeStrictSync } from "../../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../../infra/sqlite-database-admission.js";
 import * as integrity from "../../infra/sqlite-integrity-worker.js";
+import type { SqliteWorkerRequest } from "../../infra/sqlite-worker-contract.js";
 import * as writerQueue from "../../shared/store-writer-queue.js";
 import { closeCachedOpenClawAgentDatabase } from "../../state/openclaw-agent-db-lifecycle.js";
 import { invalidateOpenClawAgentDatabaseValidation } from "../../state/openclaw-agent-db-validation-cache.js";
@@ -163,6 +165,38 @@ function holdWorkerValidation(databasePath: string) {
   gate.arm();
   releases.push(gate.release);
   return { entered: { promise: gate.entered }, release: { resolve: gate.release } };
+}
+
+// SQLite locks the open file on Windows. Pause after capturing its identity,
+// before the worker opens it, so the test can still replace the actual file.
+function holdWorkerOpen(databasePath: string) {
+  const observed = createWorkerSqliteIntegrityGate(databasePath);
+  worker.gate = observed;
+  const entered = createDeferred();
+  let send: (() => void) | undefined;
+  // oxlint-disable-next-line typescript/unbound-method -- Preserve the intercepted Worker receiver.
+  const post = Worker.prototype.postMessage;
+  const spy = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+    this: Worker,
+    request: SqliteWorkerRequest,
+    transferList,
+  ) {
+    if (request?.type === "open" && request.databasePath === databasePath) {
+      spy.mockRestore();
+      observed.workers.add(this);
+      send = () => post.call(this, request, transferList);
+      entered.resolve();
+      return;
+    }
+    return post.call(this, request, transferList);
+  });
+  const release = () => {
+    const dispatch = send;
+    send = undefined;
+    dispatch?.();
+  };
+  releases.push(release);
+  return { entered, release: { resolve: release } };
 }
 
 async function expectAdmission(
@@ -445,7 +479,10 @@ it.each(["dispose", "physical replacement"] as const)(
     const f = fixture();
     closeCold(f);
     requireSchemaRepair(f.databasePath);
-    const gate = holdWorkerValidation(f.databasePath);
+    const windowsReplacement = process.platform === "win32" && mode === "physical replacement";
+    const gate = windowsReplacement
+      ? holdWorkerOpen(f.databasePath)
+      : holdWorkerValidation(f.databasePath);
     const update = vi.fn(() => ({ label: "must not commit" }));
     const committed = vi.fn();
     const operation = own(
@@ -459,6 +496,10 @@ it.each(["dispose", "physical replacement"] as const)(
       } else {
         const replacementPath = `${f.databasePath}.replacement`;
         fs.copyFileSync(f.databasePath, replacementPath);
+        if (windowsReplacement) {
+          // A retained descriptor can move, but Windows refuses overwriting it.
+          fs.renameSync(f.databasePath, `${f.databasePath}.previous`);
+        }
         fs.renameSync(replacementPath, f.databasePath);
       }
       gate.release.resolve();
