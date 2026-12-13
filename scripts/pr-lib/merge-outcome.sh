@@ -550,7 +550,9 @@ merge_outcome_verify_fork_intent() {
     merge_outcome_default_fork_proof "$pr" "$head" "$proof" >/dev/null
   else
     resources=$(jq -ce .retention <<< "$record") || return 1
-    if jq -e '(.transport // "graphql") == "graphql"' <<< "$record" >/dev/null; then reader=retention-sync; fi
+    if jq -e '(.transport // "graphql") == "graphql" and .retention.remote.protection.kind == "fork-writer-no-push"' <<< "$record" >/dev/null; then
+      reader=retention-sync
+    fi
     merge_retention_verify "$pr" "$resources" "$head" "$reader"
   fi
 }

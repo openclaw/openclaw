@@ -525,9 +525,9 @@ describePosix("hosted fork retention transport", () => {
     },
   );
 
-  it("retains actor-independent protection on the REST route with one pinned async request", () => {
+  it("retains actor-independent protection with one pinned REST request when GraphQL preview is unavailable", () => {
     const { f, assertNoDeletion } = hostedFork();
-    configureMerge(f, { retentionProtected: true, quotaAt: "checks", asyncMergeStatus: "" });
+    configureMerge(f, { retentionProtected: true, unavailable: true, asyncMergeStatus: "" });
     expectExit(f.retain());
     expect(f.record()).toMatchObject({
       version: 2,
@@ -536,21 +536,41 @@ describePosix("hosted fork retention transport", () => {
       head: f.head,
       retention: { remote: { protection: { kind: "classic" } } },
     });
-    expect(f.state()).toMatchObject({
-      quotaTriggered: true,
+    const state = f.state();
+    expect(state).toMatchObject({
       mutations: 1,
       posts: 1,
       graphqlMergePayloads: [],
-      restMergePayload: { sha: f.head, merge_method: "squash" },
+      restMergePayload: {
+        sha: f.head,
+        merge_method: "squash",
+        merge_action: "direct_merge",
+        bypass_rules: false,
+      },
     });
     expect(
-      f
-        .state()
-        .calls.filter(
-          (call) =>
-            call.includes("PUT") && call.includes("repos/fixture/repo/pulls/123/merge-async"),
-        ),
+      state.calls.filter(
+        (call) => call.includes("PUT") && call.includes("repos/fixture/repo/pulls/123/merge-async"),
+      ),
     ).toHaveLength(1);
+    expect(state.calls.flat().some((arg) => arg.includes("viewerMergeBodyText"))).toBe(false);
+    assertNoDeletion();
+  });
+
+  it("retains actor-independent protection through GraphQL when REST policy is unsupported", () => {
+    const { f, assertNoDeletion } = hostedFork();
+    configureMerge(f, { retentionProtected: true, restPolicy: "unsupported" });
+    expectExit(f.retain());
+    expect(f.record()).toMatchObject({
+      version: 2,
+      phase: "retained",
+      head: f.head,
+      retention: { remote: { protection: { kind: "classic" } } },
+    });
+    expectExit(f.retain());
+    const state = f.state();
+    expectGraphqlSquash(f, state.mergeBody);
+    expect(state).toMatchObject({ mutations: 1, posts: 1, asyncPolls: 0, restMergePayload: null });
     assertNoDeletion();
   });
 });
