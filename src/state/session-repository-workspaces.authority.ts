@@ -22,7 +22,6 @@ export function requireRepositoryWorkspaceDiskAuthority(
   };
 }
 
-/** Resource identity is separate from the caller's live placement/operation authority. */
 export function assertRepositoryWorkspaceDiskIdentity(
   authority: RepositoryWorkspaceDiskAuthority,
   environment:

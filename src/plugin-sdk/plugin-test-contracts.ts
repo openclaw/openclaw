@@ -1,6 +1,3 @@
-/**
- * Test SDK subpath for plugin package, registration, and public surface contracts.
- */
 import { getPluginRegistrationContracts } from "../plugins/contracts/registry.js";
 import {
   installPluginRegistrationContract,
@@ -24,7 +21,6 @@ function resolvePluginRegistrationContract(pluginId: string) {
   return getPluginRegistrationContracts().find((entry) => entry.pluginId === pluginId);
 }
 
-/** Installs tests against the runtime plugin registration contract registry. */
 export function describePluginRegistrationContract(params: PluginRegistrationContractParams) {
   installPluginRegistrationContract(params, resolvePluginRegistrationContract);
 }

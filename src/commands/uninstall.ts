@@ -132,8 +132,6 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
     if (dryRun) {
       runtime.log("[dry-run] remove gateway service");
     } else if (!(await stopGatewayForCleanup(runtime, "uninstall"))) {
-      // Service removal may prevent relaunch even when runtime termination is
-      // uncertain; preserve mutable user data until teardown can be verified.
       serviceSafe = false;
       failed = true;
     }
@@ -166,7 +164,6 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
         failed = true;
       }
     }
-    // Preserve workspaces when state-only uninstall is requested; workspace scope removes them explicitly.
     const state = await attemptCleanup("State cleanup failed", () =>
       removeStateAndLinkedPaths(cleanupPlan, runtime, {
         dryRun,

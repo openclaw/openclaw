@@ -21,7 +21,6 @@ export async function pauseInterruptedShellTurn(params: {
           if (!runtime) {
             throw new Error("The original channel notice is awaiting its Gateway delivery owner");
           }
-          // The admitted input owns this route. A new session destination cannot receive the notice.
           const { channel, to, accountId, threadId, replyToId } = route;
           const sent = await runtime.sendNotice({
             channel,

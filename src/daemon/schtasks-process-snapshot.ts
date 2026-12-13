@@ -1,4 +1,3 @@
-/** Bounded native Windows process snapshots; callers own interpretation and control. */
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
@@ -100,7 +99,6 @@ export function matchesInstalledGatewayChildArguments(
   );
 }
 
-/** Finds the current supervised child or a legacy directly launched Gateway. */
 export function findInstalledGatewayChildPid(
   entries: WindowsProcessSnapshotEntry[],
   port: number,
@@ -127,7 +125,6 @@ function nativeImageBasename(value: unknown): string | undefined {
     : undefined;
 }
 
-/** Native image names can exclude unrelated protected processes, never prove a matching command. */
 export function isCompleteWindowsProcessSnapshot(
   entries: readonly WindowsProcessSnapshotEntry[],
   executable?: string,
@@ -140,7 +137,6 @@ export function isCompleteWindowsProcessSnapshot(
       ? nativeImageBasename(path.win32.basename(executable))
       : undefined;
   const expectedImage = basename?.endsWith(".exe") ? basename : undefined;
-  // CIM includes the System Idle Process at PID 0, which cannot own this service.
   const candidates = entries.filter((entry) => entry.ProcessId !== 0);
   return (
     candidates.length > 0 &&
@@ -182,7 +178,6 @@ export function readWindowsProcessSnapshot(
         "$ErrorActionPreference='Stop'",
         "$json = Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,CommandLine,Name | ConvertTo-Json -Compress",
         "$bytes = [Text.Encoding]::UTF8.GetBytes($json)",
-        // Write pipe bytes directly: OutputEncoding calls SetConsoleOutputCP without a console.
         "[Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)",
       ].join("; "),
     ],
@@ -200,6 +195,5 @@ export function readWindowsProcessSnapshot(
   const entries = (Array.isArray(parsedSnapshot) ? parsedSnapshot : [parsedSnapshot]).filter(
     (entry): entry is WindowsProcessSnapshotEntry => typeof entry === "object" && entry !== null,
   );
-  // Healthy CIM includes PowerShell itself; empty output cannot prove target exit.
   return entries.length > 0 ? entries : null;
 }

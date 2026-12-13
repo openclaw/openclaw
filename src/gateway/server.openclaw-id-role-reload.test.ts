@@ -161,7 +161,6 @@ it("activates presets without breaking device-token reconnect, and reloads a mem
     const firstViewer = await connectMember();
     expect(firstViewer.hello?.auth.scopes).toEqual(["operator.sessions.read"]);
     expect(firstViewer.hello?.auth.deviceToken).toBeUndefined();
-    // The real owner RPC accepts a device signature; a member cannot sign this change.
     const changeRole = async (role: string) => {
       const { link } = await reconnect.request<{ link: { seq: number } }>("openclawId.people", {});
       const statement = await signStatement(
@@ -212,7 +211,6 @@ it("activates presets without breaking device-token reconnect, and reloads a mem
     expect(await withinTest(viewer.closed.promise, signal)).toBe(4001);
     await viewer.client.stopAndWait();
     await expect(connectMember()).rejects.toThrow();
-    // An independent named-role default must not cap administrator members.
     config.gateway!.roles!.default = "blocked";
     config.gateway!.roles!.definitions.blocked = {
       scopes: [],

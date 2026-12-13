@@ -57,7 +57,6 @@ export function readReport(database: RecoveryDatabase): RecoveryReport | undefin
       "Invalid missing-journal provenance in deletion journal reconstruction receipt.",
     );
   }
-  // Older reconstruction receipts recorded table absence only in this exact description.
   const missingJournal = Array.isArray(report.missingJournal)
     ? parseHolds(report.missingJournal)
     : report.description === AGENT_DELETION_RECONSTRUCTION_DESCRIPTION
@@ -83,12 +82,10 @@ export function decodeHolds(database: RecoveryDatabase, held: readonly HeldAgent
     .filter((entry) => !isTransientSqliteBackupPath(entry.path));
 }
 
-/** Read recovery facts from this exact shared-state generation without opening another database. */
 export function readAgentDeletionRecoveryHolds(database: RecoveryDatabase): HeldAgentDatabase[] {
   return decodeHolds(database, readReport(database)?.held ?? []);
 }
 
-/** Only table-absence reconstruction can grant this provenance; quarantine cannot. */
 export function readAgentDeletionMissingJournalHolds(
   database: RecoveryDatabase,
 ): HeldAgentDatabase[] {

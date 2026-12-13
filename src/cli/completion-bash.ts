@@ -1,4 +1,3 @@
-// Bash completion owns shell-word normalization and Readline insertion spans.
 import type { ShellCompletionCommandTree } from "./completion-command-tree.js";
 import { quoteCliArg } from "./quote-cli-arg.js";
 

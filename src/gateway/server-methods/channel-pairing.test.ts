@@ -315,7 +315,6 @@ it("links the approved sender to the person the administrator names, without reo
       expect(resolveUserChannelIdentity(identity)?.profileId, String(repeat)).toBe(admin.id);
     }
 
-    // A link owned by another person stays until it is explicitly unlinked; approval still lands.
     const respond = await approveAs(other.id);
     expect(respond.mock.calls[0]?.[1]).toMatchObject({ identityLink: "linked-elsewhere" });
     expect(resolveUserChannelIdentity(identity)?.profileId).toBe(admin.id);

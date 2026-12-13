@@ -60,7 +60,6 @@ function setup(config: OpenClawConfig = {}, synthetic = false) {
         : {}),
       ...params,
     };
-    // Exercise the real router; replace only the upload side effect.
     const methodRegistry = createGatewayMethodRegistry([
       {
         name: method,

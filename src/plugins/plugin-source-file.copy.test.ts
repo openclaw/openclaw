@@ -149,7 +149,6 @@ it("preserves disk-full diagnostics and does not retry descriptor transfer", () 
 
 it("admits Windows copies through the native spelling of an aliased root", () => {
   const { root, source, target } = fixture(Buffer.alloc(128 * 1024, 1));
-  // A symlink stands in for an 8.3 alias: its native realpath differs from its spelling.
   const alias = `${root}-alias`;
   fs.symlinkSync(root, alias, "dir");
   vi.spyOn(process, "platform", "get").mockReturnValue("win32");

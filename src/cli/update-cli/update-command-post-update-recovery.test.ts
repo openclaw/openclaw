@@ -776,7 +776,6 @@ describe("failed package update recovery safety", () => {
       });
       expect(rollback).toHaveBeenCalledOnce();
       expect(complete).toHaveBeenCalledOnce();
-      // Cleanup is pre-terminal; rollback is recorded only after completion settles.
       expect(cleanupStatus).toBe("running");
       expect(recorded.status).toBe("rolled-back");
       expect(await fs.readFile(configPath, "utf8")).toBe(original);

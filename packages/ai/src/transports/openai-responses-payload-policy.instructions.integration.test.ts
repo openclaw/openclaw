@@ -18,7 +18,6 @@ const context: Context = {
   tools: [],
 };
 
-// Real HTTP/SSE verifies wire bytes through the unmocked OpenAI SDK.
 async function runOnce(compat?: Record<string, boolean>) {
   const requests: Array<Record<string, unknown>> = [];
   const server = createServer((req, res) => {
@@ -46,7 +45,6 @@ async function runOnce(compat?: Record<string, boolean>) {
         ...(compat ? { compat } : {}),
       }),
       {
-        // Share the registry key without a packages/ai -> src/agents dependency.
         [Symbol.for("openclaw.modelProviderRequestTransport")]: { allowPrivateNetwork: true },
       },
     );
@@ -71,7 +69,6 @@ describe("real HTTP/SSE Responses instructions policy", () => {
   it("embeds the prompt in input for an unverified proxy", async () => {
     const wireRequest = await runOnce();
     expect(wireRequest).not.toHaveProperty("instructions");
-    // Reasoning models default to developer rather than system.
     expect((wireRequest?.input as Array<{ role?: string }> | undefined)?.[0]?.role).toBe(
       "developer",
     );

@@ -349,8 +349,6 @@ it("logs in and probes through the CLI with a portless loopback registration", a
       await set(oauthServer(`${fixture.issuer}/mcp`, { redirectUrl }));
       logs.length = 0;
 
-      // Drive the browser from the published URL, not a polling deadline that
-      // can abandon login while discovery still owns the temporary state.
       const browser = authorizationUrl.promise.then(async (url) => {
         const response = await fetch(url);
         return { status: response.status, body: await response.text() };
@@ -389,7 +387,6 @@ it("logs in and probes through the CLI with a portless loopback registration", a
       expect(requests.slice(1).map((request) => request.headers.authorization)).toEqual(
         Array(4).fill("Bearer fixture-refreshed-access-token"),
       );
-      // Probes still require offline custody because they may refresh credentials.
       const discover = vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity").mockResolvedValue({
         pid: process.pid,
         ownerId: "synthetic-other-process-owner",

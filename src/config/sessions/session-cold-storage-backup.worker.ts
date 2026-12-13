@@ -18,7 +18,6 @@ type ColdSnapshotDatabase = Pick<
   sqlite_schema: { name: string | null; type: string };
 };
 
-/** Embed cold files into a private snapshot before its integrity check and publication. */
 export async function embedSessionColdArchivesInSnapshotInWorker(params: {
   database: DatabaseSync;
   sourceStorePath: string;
@@ -36,11 +35,9 @@ export async function embedSessionColdArchivesInSnapshotInWorker(params: {
   ) {
     return;
   }
-  // A portable snapshot embeds live payloads; it does not own the source's retired files.
   if (tableExists(params.database, "cache_entries")) {
     clearRetainedSessionColdFiles({ db: params.database });
   }
-  // Historical snapshots predate the chunk table and retain their single-file contract.
   const hasChunks = Boolean(
     executeSqliteQueryTakeFirstSync(
       params.database,
@@ -59,7 +56,6 @@ export async function embedSessionColdArchivesInSnapshotInWorker(params: {
     if (!pending.length) {
       return;
     }
-    // Only verified bytes enter the transaction; no filesystem awaits hold the writer lock.
     runSqliteImmediateTransactionSync(params.database, () => {
       for (const { sessionId, bytes, chunkIndex } of pending) {
         if (chunkIndex === undefined) {
@@ -91,7 +87,6 @@ export async function embedSessionColdArchivesInSnapshotInWorker(params: {
     }
     pending.push({ sessionId, bytes, chunkIndex });
     pendingBytes += bytes.length;
-    // A single larger payload is written alone; the codec owns its size contract.
     if (pending.length === 128 || pendingBytes >= maxBatchBytes) {
       flush();
     }
@@ -112,8 +107,6 @@ export async function embedSessionColdArchivesInSnapshotInWorker(params: {
       flush();
       return;
     }
-    // The copied row fixes the generation. Immutable source files survive
-    // restoration, so a live restore cannot invalidate this snapshot's read.
     const chunks = hasChunks ? readSessionColdChunks(params.database, archive) : [];
     for (const chunk of chunks) {
       const embedded =

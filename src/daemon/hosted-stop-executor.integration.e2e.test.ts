@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareHostedStopExecutor } from "./hosted-stop-executor.js";
 
-// Requires an isolated systemd VM with permission to create transient scopes.
 describe.runIf(
   process.platform === "linux" && process.getuid?.() === 0 && existsSync("/run/systemd/system"),
 )("hosted stop executor native systemd scope", () => {

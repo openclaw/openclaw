@@ -5,12 +5,10 @@ import { listThinkingLevels } from "./thinking.js";
 
 let cachedCommands: ChatCommandDefinition[] | null = null;
 
-/** Returns the built-in command registry with runtime thinking-level choices. */
 export function getChatCommands(): ChatCommandDefinition[] {
   return (cachedCommands ??= buildBuiltinChatCommands({ listThinkingLevels }));
 }
 
-/** Lists slash command names reserved by built-in chat commands and callers. */
 export function listReservedChatSlashCommandNames(extraNames: string[] = []): Set<string> {
   const reserved = new Set<string>();
   for (const command of getChatCommands()) {
