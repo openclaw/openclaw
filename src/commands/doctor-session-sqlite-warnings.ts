@@ -19,6 +19,7 @@ import {
 import { countTranscriptEventsForPath } from "../infra/session-sqlite-migration-readers.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
+import { VERSION } from "../version.js";
 import { resolveActiveSqliteTranscriptFile } from "./doctor-session-sqlite-transcript-file.js";
 import type { DoctorSessionSqliteTargetReport } from "./doctor-session-sqlite-types.js";
 
@@ -188,37 +189,52 @@ export function readSessionSqliteMigrationStatus(env = process.env) {
   const warnings: string[] = [];
   const historicalNotices: string[] = [];
   const seen = new Set<string>();
-  for (const manifestPath of listSessionSqliteMigrationManifestPaths(env)) {
-    const manifest = readSessionSqliteMigrationManifest(manifestPath);
+  const completedManifests = listSessionSqliteMigrationManifestPaths(env)
+    .map((manifestPath) => readSessionSqliteMigrationManifest(manifestPath))
+    .filter((manifest): manifest is NonNullable<typeof manifest> => Boolean(manifest?.completedAt));
+  const latestCompletedAt = completedManifests.reduce<string>(
+    (latest, manifest) => (manifest.completedAt! > latest ? manifest.completedAt! : latest),
+    "",
+  );
+  for (const manifest of completedManifests) {
     // Starting a retry does not clear the previous completed import's warnings.
-    if (!manifest?.completedAt) {
-      continue;
-    }
     for (const target of manifest.targets) {
       const key = JSON.stringify([target.agentId, target.storePath, target.sqlitePath]);
       if (seen.has(key)) {
         continue;
       }
       seen.add(key);
+      const isEarlierRunReceipt =
+        manifest.openClawVersion !== VERSION || manifest.completedAt !== latestCompletedAt;
+      const isHistoricalCompactionReceipt =
+        !manifest.failedAt && target.validationBeforeArchive === "passed" && isEarlierRunReceipt;
       const currentIssues: typeof target.issues = [];
       const historicalIssues: typeof target.issues = [];
       for (const issue of currentMigrationIssues(target, env)) {
-        const issues =
+        const isHistoricalNotice =
           !manifest.failedAt &&
           target.validationBeforeArchive === "passed" &&
-          (issue.code === "entry_invalid" || isHistoricalSessionSqliteMigrationIssue(issue))
-            ? historicalIssues
-            : currentIssues;
+          (issue.code === "entry_invalid" ||
+            isHistoricalSessionSqliteMigrationIssue(issue) ||
+            (issue.code === "sqlite_compact_failed" && isHistoricalCompactionReceipt));
+        const issues = isHistoricalNotice ? historicalIssues : currentIssues;
         issues.push(
-          issue.code === "active_sqlite_transcript_jsonl"
+          issue.code === "sqlite_compact_failed"
             ? {
                 ...issue,
-                message: issue.message.replace(
-                  /Run openclaw doctor --fix or .*$/s,
-                  "Run openclaw doctor --session-sqlite inspect to check current originals before choosing recovery.",
-                ),
+                message: isEarlierRunReceipt
+                  ? `Historical failure recorded ${manifest.completedAt} on OpenClaw ${manifest.openClawVersion} (not confirmed resolved): ${issue.message}`
+                  : `Failure recorded ${manifest.completedAt} on OpenClaw ${manifest.openClawVersion}: ${issue.message}`,
               }
-            : issue,
+            : issue.code === "active_sqlite_transcript_jsonl"
+              ? {
+                  ...issue,
+                  message: issue.message.replace(
+                    /Run openclaw doctor --fix or .*$/s,
+                    "Run openclaw doctor --session-sqlite inspect to check current originals before choosing recovery.",
+                  ),
+                }
+              : issue,
         );
       }
       for (const warning of formatSessionSqliteMigrationWarnings(
