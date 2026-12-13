@@ -296,10 +296,12 @@ export async function createServiceChildRelayAdapter(
       child.stderr?.destroy();
     }
   };
+  const skipRetire = Boolean(custody || commandOptions);
   const cleanupDeadline = createServiceChildCleanupDeadline({
     enabled: () => !useWindowsJobAnchor && !completionSettled,
     expire: expireCleanup,
-    force: (hard) => (hard ? retireAnchor(child, anchorPid, state, loseIdentity, custody) : kill()),
+    force: (hard) =>
+      hard ? retireAnchor(child, anchorPid, state, skipRetire, control, loseIdentity) : kill(),
   });
   const recordControlError = (error: unknown) => {
     controlError ??= toErrorObject(error, "service child control delivery failed");

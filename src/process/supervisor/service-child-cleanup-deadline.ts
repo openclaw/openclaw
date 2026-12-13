@@ -15,13 +15,12 @@ export function createServiceChildCleanupDeadline(params: {
   let escalationTimer: NodeJS.Timeout | undefined;
   let escalationPoll: NodeJS.Immediate | undefined;
   let forceAt = Infinity;
-  let forced = false;
-  let hardScheduled = false;
+  let phase: 0 | 1 | 2 = 0;
   const scheduleHard = () => {
-    if (hardScheduled || !budget || deadline === undefined) {
+    if (phase === 2 || !budget || deadline === undefined) {
       return;
     }
-    hardScheduled = true;
+    phase = 2;
     escalationTimer = setTimeout(
       () => {
         escalationPoll = setImmediate(params.force, true);
@@ -30,7 +29,7 @@ export function createServiceChildCleanupDeadline(params: {
     );
   };
   const scheduleForce = (delay: number) => {
-    if (forced) {
+    if (phase) {
       scheduleHard();
       return;
     }
@@ -41,7 +40,7 @@ export function createServiceChildCleanupDeadline(params: {
     clearTimeout(escalationTimer);
     forceAt = at;
     escalationTimer = setTimeout(() => {
-      forced = true;
+      phase = 1;
       scheduleHard();
       params.force(false);
     }, delay);
@@ -99,6 +98,7 @@ export function createServiceChildCleanupDeadline(params: {
       clearImmediate(escalationPoll);
       escalationPoll = undefined;
       forceAt = Infinity;
+      phase = 0;
     },
   };
 }
