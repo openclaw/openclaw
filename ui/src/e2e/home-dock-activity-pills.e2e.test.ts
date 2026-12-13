@@ -232,6 +232,21 @@ suite.define(() => {
         expect((await popup).url()).toBe("https://github.com/openclaw/openclaw/pull/4821");
 
         // Finished work stays in Details but leaves the dock strip.
+        await gateway.setSessionRow({
+          ...(await gateway.getSessionRow(homeKey)),
+          goal: {
+            schemaVersion: 1,
+            id: "goal-release",
+            objective: "Ship the release fix",
+            status: "complete",
+            createdAt: now - 60_000,
+            updatedAt: now,
+            completedAt: now,
+            tokenStart: 0,
+            tokensUsed: 100,
+            continuationTurns: 1,
+          },
+        });
         for (const key of ["agent:main:subagent:docs", "agent:main:subagent:tests"]) {
           await gateway.setSessionRow({
             ...(await gateway.getSessionRow(key)),
@@ -256,10 +271,12 @@ suite.define(() => {
           pullRequest(4790, { state: "closed" }),
         ]);
         await expect.poll(() => dock.locator(".activity-pill").count()).toBe(0);
-        await expect.poll(() => pills.count()).toBe(0);
+        await expect.poll(() => pills.isVisible()).toBe(false);
+        expect(await dock.locator(".agent-chat__goal").count()).toBe(0);
         await capture(page, dock, "after-idle");
 
         await openHomeFullPage(page);
+        await page.locator(".agent-chat__goal").getByText("Ship the release fix").first().waitFor();
         const details = await openChatDetails(page);
         await details.locator("openclaw-chat-details-progress").waitFor();
         await emitPullRequests(gateway, await waitForWatchedSessionKey(gateway, homeKey), [
@@ -345,7 +362,7 @@ suite.define(() => {
             await nextPaint(page);
             await nextPaint(page);
             expect(await publication.count()).toBe(0);
-            expect(await dock.locator(".chat-activity-pills").count()).toBe(0);
+            expect(await dock.locator(".chat-activity-pills").isVisible()).toBe(false);
           }
           await capture(page, dock, `retained-${status}-publication`);
           expect(await gateway.getRequests("sessions.github.publish")).toEqual([]);

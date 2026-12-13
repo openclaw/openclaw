@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { children, createMemo, For, onSettled, Show } from "solid-js";
+import { children, createMemo, For, merge, onSettled, Show } from "solid-js";
 import type {
   ControlUiSessionPullRequest,
   ControlUiSessionPullRequestSnapshot,
@@ -12,6 +12,7 @@ import { registerChatGoalsEnglish } from "../../../i18n/locales/en-chat-goals.ts
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerGitHubEnglish } from "../../../i18n/locales/en-github.ts";
 import { openExternalUrlSafe } from "../../../lib/open-external-url.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
@@ -474,7 +475,43 @@ function avatarColors(key: string) {
   return avatarPalette[hash % avatarPalette.length]!;
 }
 
-export function ChatActivityPills(props: ChatActivityPillsProps) {
+export function ChatActivityPills(input: ChatActivityPillsProps) {
+  const dock = useOptionalApplication()?.assistantDock;
+  const open = (action: (source: HTMLButtonElement) => void, source: HTMLButtonElement) =>
+    input.navigate ? dock?.openHomePage() : action(source);
+  const pullRequests = createMemo(() =>
+    input.navigate && input.pullRequests
+      ? {
+          ...input.pullRequests,
+          items: input.pullRequests.items.filter(
+            (pr) => pr.state === "open" || pr.state === "draft",
+          ),
+        }
+      : input.pullRequests,
+  );
+  const props = merge(input, {
+    get goal() {
+      return input.navigate && input.goal?.value.status === "complete" ? undefined : input.goal;
+    },
+    get progress() {
+      const steps = input.progress?.card.steps;
+      return input.navigate && steps?.length && steps.every((step) => step.status === "completed")
+        ? undefined
+        : input.progress;
+    },
+    get pullRequests() {
+      return pullRequests();
+    },
+    get publication() {
+      const view = input.publication?.view;
+      return input.navigate &&
+        !view?.activity &&
+        !view?.error &&
+        view?.result?.status === "published"
+        ? undefined
+        : input.publication;
+    },
+  });
   let strip!: HTMLDivElement;
   let row!: HTMLDivElement;
   const buttons = new Set<HTMLButtonElement>();
@@ -588,14 +625,14 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
         <Show when={!props.approvalPending && working().length > 0}>
           <ActivityPill
             registerButton={registerButton}
-            navigates={Boolean(props.navigate)}
+            navigates={props.navigate}
             family="subagents"
             view={{
               label: t("chat.activityPills.working", { count: String(working().length) }),
               icon: "bot",
               shine: true,
             }}
-            onOpen={(source) => (props.navigate ?? props.subagents!.onOpen)(source)}
+            onOpen={(source) => open(props.subagents!.onOpen, source)}
             flow={working().length >= 10}
             leading={
               <span class="activity-pill__avatars" aria-hidden="true">
@@ -621,7 +658,7 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
         <Show when={hasGoal()}>
           <ActivityPill
             registerButton={registerButton}
-            navigates={Boolean(props.navigate)}
+            navigates={props.navigate}
             family="goal"
             view={{
               ...goalView(props.goal!),
@@ -630,16 +667,16 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
                 objective: props.goal!.value.objective,
               }),
             }}
-            onOpen={(source) => (props.navigate ?? props.goal!.onOpen)(source)}
+            onOpen={(source) => open(props.goal!.onOpen, source)}
           />
         </Show>
         <Show when={!props.approvalPending && props.progress}>
           <ActivityPill
             registerButton={registerButton}
-            navigates={Boolean(props.navigate)}
+            navigates={props.navigate}
             family="progress"
             view={progressView(props.progress!)}
-            onOpen={(source) => (props.navigate ?? props.progress!.onOpen)(source)}
+            onOpen={(source) => open(props.progress!.onOpen, source)}
           />
         </Show>
         <Show when={!props.approvalPending}>
@@ -647,7 +684,7 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
             {(pr) => (
               <ActivityPill
                 registerButton={registerButton}
-                navigates={Boolean(props.navigate)}
+                navigates={props.navigate}
                 family="pull-request"
                 view={pullRequestView(pr(), props.pullRequests!.status)}
                 onOpen={(source) =>
@@ -682,10 +719,10 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
           <Show when={props.publication}>
             <ActivityPill
               registerButton={registerButton}
-              navigates={Boolean(props.navigate)}
+              navigates={props.navigate}
               family="publication"
               view={publicationView(props.publication!.view)}
-              onOpen={(source) => (props.navigate ?? props.publication!.onOpen)(source)}
+              onOpen={(source) => open(props.publication!.onOpen, source)}
             />
           </Show>
         </Show>

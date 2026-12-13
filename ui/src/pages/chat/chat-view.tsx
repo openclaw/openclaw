@@ -196,22 +196,19 @@ function ChatComposerView(input: ChatViewInput) {
     }
     const goal = input.props.selectedSession?.goal;
     const card = input.props.progressCard;
-    const dock = !input.props.mobileComposer && input.props.applicationContext?.assistantDock;
     return {
       presented: input.presented,
-      navigate: dock ? () => dock.openHomePage() : undefined,
+      navigate: !input.props.mobileComposer,
       approvalPending: Boolean(input.props.inlineApproval),
       subagents: destinations?.onOpenSubagents
         ? { activities: listSubagents(input.props), onOpen: destinations.onOpenSubagents }
         : undefined,
       goal:
-        goal && destinations?.goal && !(dock && goal.status === "complete")
+        goal && destinations?.goal
           ? { ...destinations.goal, value: goal, pending: input.props.goalPending }
           : undefined,
       progress:
-        card &&
-        destinations?.onOpenProgress &&
-        !(dock && card.steps?.length && card.steps.every((step) => step.status === "completed"))
+        card && destinations?.onOpenProgress
           ? {
               card,
               pane: input.props,
@@ -222,22 +219,13 @@ function ChatComposerView(input: ChatViewInput) {
           : undefined,
       pullRequests: destinations?.onOpenPullRequest
         ? {
-            items: orderSessionPullRequests(input.props.pullRequests ?? []).filter(
-              (pr) => !dock || pr.state === "open" || pr.state === "draft",
-            ),
+            items: orderSessionPullRequests(input.props.pullRequests ?? []),
             status: input.props.pullRequestsStatus ?? "ready",
             onOpen: destinations.onOpenPullRequest,
           }
         : undefined,
       publication:
-        input.props.githubPublication &&
-        destinations?.publication?.eligible &&
-        !(
-          dock &&
-          !input.props.githubPublication.activity &&
-          !input.props.githubPublication.error &&
-          input.props.githubPublication.result?.status === "published"
-        )
+        input.props.githubPublication && destinations?.publication?.eligible
           ? { view: input.props.githubPublication, onOpen: destinations.publication.onOpen }
           : undefined,
     };
