@@ -264,6 +264,19 @@ const VoiceCallStreamingConfigSchema = z
   })
   .strict();
 
+const ProcessingAudioConfigSchema = z
+  .object({
+    /** Play a looping indicator to the caller while the agent is processing. */
+    enabled: z.boolean().default(false),
+    /**
+     * Base64-encoded 8 kHz mu-law loop to play while processing. When enabled
+     * without an asset the feature is a no-op and a warning is logged.
+     */
+    asset: z.string().min(1).optional(),
+  })
+  .strict();
+export type ProcessingAudioConfig = z.infer<typeof ProcessingAudioConfigSchema>;
+
 const VoiceCallConfigSchema = z
   .object({
     enabled: z.boolean().default(false),
@@ -329,6 +342,7 @@ const VoiceCallConfigSchema = z
     streaming: VoiceCallStreamingConfigSchema.default(VoiceCallStreamingConfigSchema.parse({})),
 
     realtime: VoiceCallRealtimeConfigSchema.default(VoiceCallRealtimeConfigSchema.parse({})),
+    processingAudio: ProcessingAudioConfigSchema.default(ProcessingAudioConfigSchema.parse({})),
 
     /** Session memory scope for voice conversations. */
     sessionScope: VoiceCallSessionScopeSchema.default("per-phone"),

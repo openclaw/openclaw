@@ -17,6 +17,7 @@ type RealtimeAudioQueueItem =
       durationMs: number;
       segment: RealtimePlaybackSegment;
       type: "audio";
+      nonSpeech?: boolean;
     }
   | {
       name: string;
@@ -69,7 +70,7 @@ export class RealtimeAudioPacer {
   ) {}
 
   /** Queue mulaw audio and split it into 20ms-ish telephony chunks. */
-  sendAudio(muLaw: Buffer, metadata?: { itemId?: string }): void {
+  sendAudio(muLaw: Buffer, metadata?: { itemId?: string; nonSpeech?: boolean }): void {
     if (this.closed || muLaw.length === 0) {
       return;
     }
@@ -93,6 +94,7 @@ export class RealtimeAudioPacer {
         chunk,
         durationMs,
         segment,
+        nonSpeech: metadata?.nonSpeech,
       });
       this.queuedAudioBytes += chunk.length;
     }
@@ -309,7 +311,9 @@ export class RealtimeAudioPacer {
     if (sent) {
       // A drained local queue can still leave audio buffered at the carrier.
       this.carrierAudioEndsAt = Math.max(Date.now(), this.carrierAudioEndsAt) + item.durationMs;
-      this.params.onAudioSent?.(item.chunk);
+      if (!item.nonSpeech) {
+        this.params.onAudioSent?.(item.chunk);
+      }
       item.segment.sentMs += item.durationMs;
       this.sentAudioMs += item.durationMs;
       item.segment.lastSentEndMs = this.sentAudioMs;
