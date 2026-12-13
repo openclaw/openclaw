@@ -1,5 +1,9 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { ErrorCodes, errorShape } from "openclaw/plugin-sdk/gateway-runtime";
+import {
+  ErrorCodes,
+  errorShape,
+  runWithLocalStateMutationOwner,
+} from "openclaw/plugin-sdk/gateway-runtime";
 import { resolveDefaultAgentId } from "openclaw/plugin-sdk/memory-host-core";
 import type { MemoryCallerContext } from "openclaw/plugin-sdk/memory-host-search";
 import { readPositiveIntegerParam } from "openclaw/plugin-sdk/param-readers";
@@ -34,6 +38,19 @@ const READ_SCOPE = "operator.read" as const;
 const WRITE_SCOPE = "operator.write" as const;
 const ADMIN_SCOPE = "operator.admin" as const;
 const LOCAL_FILE_INGEST_SCOPE = ADMIN_SCOPE;
+const CLI_OWNER_METHODS = new Set([
+  "wiki.status",
+  "wiki.doctor",
+  "wiki.init",
+  "wiki.compile",
+  "wiki.ingest",
+  "wiki.lint",
+  "wiki.bridge.import",
+  "wiki.unsafeLocal.import",
+  "wiki.search",
+  "wiki.apply",
+  "wiki.get",
+]);
 type GatewayMethodContext = Parameters<
   Parameters<OpenClawPluginApi["registerGatewayMethod"]>[1]
 >[0];
@@ -43,16 +60,16 @@ function readStringParam(params: Record<string, unknown>, key: string): string |
 function readStringParam(
   params: Record<string, unknown>,
   key: string,
-  options: { required: true },
+  options: { required: true; preserveWhitespace?: boolean },
 ): string;
 function readStringParam(
   params: Record<string, unknown>,
   key: string,
-  options?: { required?: boolean },
+  options?: { required?: boolean; preserveWhitespace?: boolean },
 ): string | undefined {
   const value = params[key];
   if (typeof value === "string" && value.trim()) {
-    return value.trim();
+    return options?.preserveWhitespace ? value : value.trim();
   }
   if (options?.required) {
     throw new Error(`${key} is required.`);
@@ -110,35 +127,67 @@ export function registerMemoryWikiGatewayMethods(params: {
     handler: (
       requestParams: GatewayMethodContext["params"],
       memoryContext: MemoryCallerContext,
+      cli?: { signal?: AbortSignal },
     ) => Promise<unknown>,
   ) => {
-    api.registerGatewayMethod(
-      method,
-      async ({ params: requestParams, respond, client, signal, hasCurrentClientAuthority }) => {
-        let active = true;
-        const memoryContext: MemoryCallerContext = {
-          authority:
-            client && hasCurrentClientAuthority
-              ? { kind: "operator", scopes: client.connect.scopes ?? [], connId: client.connId }
-              : { kind: "host", operation: method },
-          signal,
-          assertCurrent() {
-            signal?.throwIfAborted();
-            if (!active) {
-              throw new Error("Memory Wiki request ended. Start a new request to retry.");
+    const handle = async (request: GatewayMethodContext, cliOwner: boolean) => {
+      const { params: requestParams, respond, client, signal, hasCurrentClientAuthority } = request;
+      let active = true;
+      const memoryContext: MemoryCallerContext = {
+        authority:
+          client && hasCurrentClientAuthority
+            ? { kind: "operator", scopes: client.connect.scopes ?? [], connId: client.connId }
+            : { kind: "host", operation: method },
+        signal,
+        assertCurrent() {
+          signal?.throwIfAborted();
+          if (!active) {
+            throw new Error("Memory Wiki request ended. Start a new request to retry.");
+          }
+        },
+      };
+      try {
+        let result: unknown;
+        if (cliOwner) {
+          let started = false;
+          try {
+            if (!client?.internal?.isLocalClient) {
+              throw new Error("Run this command on the Gateway host.");
             }
-          },
-        };
-        try {
-          respond(true, await handler(requestParams, memoryContext));
-        } catch (error) {
-          respondError(respond, error);
-        } finally {
-          active = false;
+            const expectedOwnerId = readStringParam(requestParams, "expectedOwnerId", {
+              required: true,
+            });
+            result = await runWithLocalStateMutationOwner(expectedOwnerId, request, () => {
+              started = true;
+              return handler(requestParams, memoryContext, { signal });
+            });
+          } catch (error) {
+            if (started) {
+              throw error;
+            }
+            respond(
+              false,
+              undefined,
+              errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error), {
+                details: { mutationAccepted: false },
+              }),
+            );
+            return;
+          }
+        } else {
+          result = await handler(requestParams, memoryContext);
         }
-      },
-      { scope },
-    );
+        respond(true, result);
+      } catch (error) {
+        respondError(respond, error);
+      } finally {
+        active = false;
+      }
+    };
+    api.registerGatewayMethod(method, (request) => handle(request, false), { scope });
+    if (CLI_OWNER_METHODS.has(method)) {
+      api.registerGatewayMethod(`${method}.owner`, (request) => handle(request, true), { scope });
+    }
   };
 
   const resolveSourceSyncSignal = () => {
@@ -148,8 +197,16 @@ export function registerMemoryWikiGatewayMethods(params: {
     }
     return signal;
   };
-  const resolveRequestContext = (requestParams: Record<string, unknown>) => {
-    const signal = resolveSourceSyncSignal();
+  const resolveRequestContext = (
+    requestParams: Record<string, unknown>,
+    cli?: { signal?: AbortSignal },
+  ) => {
+    const serviceSignal = resolveSourceSyncSignal();
+    const requestSignal = cli?.signal;
+    const signal =
+      serviceSignal && requestSignal
+        ? AbortSignal.any([serviceSignal, requestSignal])
+        : (serviceSignal ?? requestSignal);
     const appConfig = params.getAppConfig();
     const requestedAgentId = readStringParam(requestParams, "agentId");
     const config = params.resolveConfig(requestedAgentId, appConfig);
@@ -157,12 +214,18 @@ export function registerMemoryWikiGatewayMethods(params: {
       config.agentId ??
       requestedAgentId ??
       (appConfig ? resolveDefaultAgentId(appConfig) : undefined);
-    return { agentId, appConfig, config, signal };
+    const sourceSync = {
+      config,
+      appConfig,
+      ...(signal ? { signal } : {}),
+      ...(cli ? { validateSnapshot: true } : {}),
+    };
+    return { agentId, appConfig, config, signal, sourceSync };
   };
 
-  registerResultMethod("wiki.status", READ_SCOPE, async (requestParams) => {
-    const { appConfig, config, signal } = resolveRequestContext(requestParams);
-    await syncMemoryWikiImportedSources({ config, appConfig, ...(signal ? { signal } : {}) });
+  registerResultMethod("wiki.status", READ_SCOPE, async (requestParams, _context, cli) => {
+    const { appConfig, config, sourceSync } = resolveRequestContext(requestParams, cli);
+    await syncMemoryWikiImportedSources(sourceSync);
     return await resolveMemoryWikiStatus(config, { appConfig });
   });
 
@@ -184,78 +247,80 @@ export function registerMemoryWikiGatewayMethods(params: {
     return (await loadMemoryWikiCompiledDashboards(config)).overview;
   });
 
-  registerResultMethod("wiki.init", WRITE_SCOPE, async (requestParams) => {
-    const { config, signal } = resolveRequestContext(requestParams);
+  registerResultMethod("wiki.init", WRITE_SCOPE, async (requestParams, _context, cli) => {
+    const { config, signal } = resolveRequestContext(requestParams, cli);
     return await initializeMemoryWikiVault(config, signal ? { signal } : undefined);
   });
 
-  registerResultMethod("wiki.doctor", READ_SCOPE, async (requestParams) => {
-    const { appConfig, config, signal } = resolveRequestContext(requestParams);
-    await syncMemoryWikiImportedSources({ config, appConfig, ...(signal ? { signal } : {}) });
+  registerResultMethod("wiki.doctor", READ_SCOPE, async (requestParams, _context, cli) => {
+    const { appConfig, config, sourceSync } = resolveRequestContext(requestParams, cli);
+    await syncMemoryWikiImportedSources(sourceSync);
     const status = await resolveMemoryWikiStatus(config, { appConfig });
     return buildMemoryWikiDoctorReport(status);
   });
 
-  registerResultMethod("wiki.compile", WRITE_SCOPE, async (requestParams) => {
-    const { appConfig, config, signal } = resolveRequestContext(requestParams);
-    await syncMemoryWikiImportedSources({
-      config,
-      appConfig,
-      deferIndexRefresh: true,
-      ...(signal ? { signal } : {}),
-    });
+  registerResultMethod("wiki.compile", WRITE_SCOPE, async (requestParams, _context, cli) => {
+    const { config, signal, sourceSync } = resolveRequestContext(requestParams, cli);
+    await syncMemoryWikiImportedSources({ ...sourceSync, deferIndexRefresh: true });
     return await compileMemoryWikiVault(config, signal ? { signal } : undefined);
   });
 
-  registerResultMethod("wiki.ingest", LOCAL_FILE_INGEST_SCOPE, async (requestParams) => {
-    const { config, signal } = resolveRequestContext(requestParams);
-    const inputPath = readStringParam(requestParams, "inputPath", { required: true });
-    const title = readStringParam(requestParams, "title");
-    return await ingestMemoryWikiSource({
-      config,
-      inputPath,
-      ...(title ? { title } : {}),
-      ...(signal ? { signal } : {}),
-    });
-  });
+  registerResultMethod(
+    "wiki.ingest",
+    LOCAL_FILE_INGEST_SCOPE,
+    async (requestParams, _context, cli) => {
+      const { config, signal } = resolveRequestContext(requestParams, cli);
+      const inputPath = readStringParam(requestParams, "inputPath", {
+        required: true,
+        preserveWhitespace: Boolean(cli),
+      });
+      const title = readStringParam(requestParams, "title");
+      return await ingestMemoryWikiSource({
+        config,
+        inputPath,
+        ...(title ? { title } : {}),
+        ...(signal ? { signal } : {}),
+      });
+    },
+  );
 
-  registerResultMethod("wiki.lint", WRITE_SCOPE, async (requestParams) => {
-    const { appConfig, config, signal } = resolveRequestContext(requestParams);
-    await syncMemoryWikiImportedSources({
-      config,
-      appConfig,
-      deferIndexRefresh: true,
-      ...(signal ? { signal } : {}),
-    });
+  registerResultMethod("wiki.lint", WRITE_SCOPE, async (requestParams, _context, cli) => {
+    const { config, signal, sourceSync } = resolveRequestContext(requestParams, cli);
+    await syncMemoryWikiImportedSources({ ...sourceSync, deferIndexRefresh: true });
     return await lintMemoryWikiVault(config, signal ? { signal } : undefined);
   });
 
-  registerResultMethod("wiki.bridge.import", WRITE_SCOPE, async (requestParams) => {
-    const { appConfig, config, signal } = resolveRequestContext(requestParams);
+  registerResultMethod("wiki.bridge.import", WRITE_SCOPE, async (requestParams, _context, cli) => {
+    const { config, sourceSync } = resolveRequestContext(requestParams, cli);
     return await syncMemoryWikiImportedSources({
-      config: { ...config, vaultMode: "bridge" },
-      appConfig,
-      ...(signal ? { signal } : {}),
+      ...sourceSync,
+      config: cli ? config : { ...config, vaultMode: "bridge" },
     });
   });
 
-  registerResultMethod("wiki.unsafeLocal.import", WRITE_SCOPE, async (requestParams) => {
-    const { appConfig, config, signal } = resolveRequestContext(requestParams);
-    if (config.vault.scope === "agent") {
-      throw new Error("Unsafe-local import does not support memory-wiki vault.scope=agent.");
-    }
-    return await syncMemoryWikiImportedSources({
-      config: { ...config, vaultMode: "unsafe-local" },
-      appConfig,
-      ...(signal ? { signal } : {}),
-    });
-  });
+  registerResultMethod(
+    "wiki.unsafeLocal.import",
+    WRITE_SCOPE,
+    async (requestParams, _context, cli) => {
+      const { config, sourceSync } = resolveRequestContext(requestParams, cli);
+      if (config.vault.scope === "agent") {
+        throw new Error("Unsafe-local import does not support memory-wiki vault.scope=agent.");
+      }
+      return await syncMemoryWikiImportedSources({
+        ...sourceSync,
+        config: cli ? config : { ...config, vaultMode: "unsafe-local" },
+      });
+    },
+  );
 
-  registerResultMethod("wiki.search", READ_SCOPE, async (requestParams, memoryContext) => {
-    const { agentId, appConfig, config, signal } = resolveRequestContext(requestParams);
-    if (!signal) {
+  registerResultMethod("wiki.search", READ_SCOPE, async (requestParams, memoryContext, cli) => {
+    const { agentId, appConfig, config, signal, sourceSync } = resolveRequestContext(
+      requestParams,
+      cli,
+    );
+    if (cli || !signal) {
       // One-shot hosts have no service to own background work.
-      await syncMemoryWikiImportedSources({ config, appConfig });
+      await syncMemoryWikiImportedSources(sourceSync);
     }
     const query = readStringParam(requestParams, "query", { required: true });
     const maxResults = readPositiveIntegerParam(requestParams, "maxResults");
@@ -273,14 +338,18 @@ export function registerMemoryWikiGatewayMethods(params: {
       searchBackend,
       searchCorpus,
       mode,
-    }).finally(() => params.refreshSources(config, appConfig));
+    }).finally(() => {
+      if (!cli) {
+        params.refreshSources(config, appConfig);
+      }
+    });
   });
 
-  registerResultMethod("wiki.apply", WRITE_SCOPE, async (requestParams) => {
-    const { appConfig, config, signal } = resolveRequestContext(requestParams);
+  registerResultMethod("wiki.apply", WRITE_SCOPE, async (requestParams, _context, cli) => {
+    const { config, signal, sourceSync } = resolveRequestContext(requestParams, cli);
     // Source sync can write imported pages and indexes, so validate first.
     const mutation = normalizeMemoryWikiMutationInput(requestParams);
-    await syncMemoryWikiImportedSources({ config, appConfig, ...(signal ? { signal } : {}) });
+    await syncMemoryWikiImportedSources(sourceSync);
     return await applyMemoryWikiMutation({
       config,
       mutation,
@@ -288,9 +357,9 @@ export function registerMemoryWikiGatewayMethods(params: {
     });
   });
 
-  registerResultMethod("wiki.get", READ_SCOPE, async (requestParams, memoryContext) => {
-    const { agentId, appConfig, config, signal } = resolveRequestContext(requestParams);
-    await syncMemoryWikiImportedSources({ config, appConfig, ...(signal ? { signal } : {}) });
+  registerResultMethod("wiki.get", READ_SCOPE, async (requestParams, memoryContext, cli) => {
+    const { agentId, appConfig, config, sourceSync } = resolveRequestContext(requestParams, cli);
+    await syncMemoryWikiImportedSources(sourceSync);
     const lookup = readStringParam(requestParams, "lookup", { required: true });
     const fromLine = readPositiveIntegerParam(requestParams, "fromLine");
     const lineCount = readPositiveIntegerParam(requestParams, "lineCount");

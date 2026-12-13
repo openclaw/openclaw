@@ -1029,6 +1029,7 @@ export async function refreshMemoryWikiIndexesAfterImport(params: {
   config: ResolvedMemoryWikiConfig;
   syncResult: { importedCount: number; updatedCount: number; removedCount: number };
   signal?: AbortSignal;
+  validateSnapshot?: boolean;
 }): Promise<RefreshMemoryWikiIndexesResult> {
   params.signal?.throwIfAborted();
   const importChanged =
@@ -1046,9 +1047,7 @@ export async function refreshMemoryWikiIndexesAfterImport(params: {
   }
 
   const missingIndexes = await hasMissingWikiIndexes(params.config.vault.path);
-  if (!importChanged && !missingIndexes && dashboardNeedsCompile) {
-    // Another compiler can replace our publication without changing sources.
-    // Validate and adopt its durable cache before deciding to rebuild it.
+  if (!importChanged && !missingIndexes && (dashboardNeedsCompile || params.validateSnapshot)) {
     await initializeMemoryWikiVault(params.config, { signal: params.signal });
     await activateExistingMemoryWikiVault(params.config, params.signal);
     dashboardNeedsCompile = (await readMemoryWikiDashboardState(params.config)).state !== "ready";

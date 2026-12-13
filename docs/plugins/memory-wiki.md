@@ -248,13 +248,13 @@ causally chained compile publication with SQLite and rejects a snapshot from a
 newer, rolled-back state. A compiler that started before the rollback cannot
 publish against the restored predecessor. Prompt preparation does not poll the
 vault or install file watchers.
-After rollback quarantine, a compile in the running process clears the owner
-immediately; a separate compiler process requires plugin lifecycle refresh so
-the daemon can confirm the new durable publication.
-When automatic compilation is enabled, source synchronization for status and
-wiki tools checks for a valid externally published cache before rebuilding a
-missing in-process snapshot. An unchanged vault reuses that publication;
-changed imports, missing indexes, or an invalid cache still require compilation.
+The local Wiki CLI publishes through the running Gateway or holds exclusive
+offline ownership while it compiles. A Gateway compile clears rollback
+quarantine and publishes the replacement snapshot to dashboard reads.
+When automatic compilation is enabled, source synchronization can reuse a
+valid durable publication after offline compilation. Changed imports, missing
+indexes, or an invalid cache still require compilation. An explicit local CLI
+status check can also validate edited vault pages under the active owner.
 Explicit compilation retains a valid cached publication when both the source
 identity and compiled output are unchanged. Changed sources or output, missing
 rows, and corrupt rows still produce a replacement publication.

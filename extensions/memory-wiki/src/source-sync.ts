@@ -27,6 +27,7 @@ type SyncMemoryWikiImportedSourcesParams = {
   signal?: AbortSignal;
   /** Set when the caller compiles next (compile, lint), so the import does not compile too. */
   deferIndexRefresh?: boolean;
+  validateSnapshot?: boolean;
 };
 
 type ActiveImportedSourceSync = {
@@ -70,6 +71,7 @@ async function syncMemoryWikiImportedSourcesOnce(
     config: params.config,
     syncResult,
     ...(params.signal ? { signal: params.signal } : {}),
+    ...(params.validateSnapshot ? { validateSnapshot: true } : {}),
   });
   return {
     ...syncResult,
@@ -87,6 +89,7 @@ export async function syncMemoryWikiImportedSources(
     ...params.config,
     vault: { ...params.config.vault, path: vaultKey },
     deferIndexRefresh: params.deferIndexRefresh === true,
+    validateSnapshot: params.validateSnapshot === true,
   });
   const active = activeImportedSourceSyncs.get(vaultKey) ?? new Set<ActiveImportedSourceSync>();
   const matching = [...active].find(
