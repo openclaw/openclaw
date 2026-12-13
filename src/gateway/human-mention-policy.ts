@@ -16,6 +16,7 @@ import {
   type UsersMentionableResult,
 } from "../../packages/gateway-protocol/src/index.js";
 import type { SessionEntry } from "../config/sessions.js";
+import { canReadSessionAccess } from "../config/sessions/session-access.js";
 import { updateSessionProfileInvolvementAsync } from "../config/sessions/session-accessor.js";
 import { readSessionEntriesFromStoreInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { SessionParticipantRecord } from "../config/sessions/session-membership-facts.types.js";
@@ -68,7 +69,7 @@ export type MentionSharingTarget = SessionSharingTarget & {
 type MentionTarget = {
   agentId: string;
   sessionKey?: string;
-  entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito">;
+  entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito" | "access">;
   membership?: ReadonlySet<string>;
   memberAccess?: Readonly<Record<string, SessionMemberPermissionLevel>>;
 };
@@ -229,6 +230,13 @@ export function createHumanMentionPolicy(params: {
     if (scopes.includes(ADMIN_SCOPE)) {
       return profile;
     }
+    if (
+      !canReadSessionAccess(cfg, target.sessionKey, target.entry, (actor) =>
+        isSessionCreatorProfile(actor, profile.profileId),
+      )
+    ) {
+      return undefined;
+    }
     const access = resolveSessionMemberAccess({
       policy,
       scopes,
@@ -274,6 +282,7 @@ export function createHumanMentionPolicy(params: {
           createdActor: resolved.entry.createdActor,
           visibility: resolved.entry.visibility,
           incognito: resolved.entry.incognito,
+          access: resolved.entry.access,
         },
       };
       if (!target || !requester.canRead(target)) {
@@ -536,6 +545,7 @@ export function createHumanMentionPolicy(params: {
         canInvite,
         target.membership && [...target.membership].toSorted(),
         cfg.gateway?.roles,
+        cfg.session?.sharing?.accessPolicy,
       ]);
       if (eligibleDirectory?.key !== key) {
         const users = directory.profiles.flatMap(({ id, logins }) => {

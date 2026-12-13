@@ -44,7 +44,9 @@ import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
 import {
   authorizeIncognitoSessionTarget,
   createSessionListEntryFilter,
+  createSessionDirectEntryFilter,
   isGatewayAdmin,
+  prepareSessionSharing,
 } from "../session-sharing.js";
 import { resolveSessionStoreAgentId } from "../session-store-key.js";
 import { readSessionPreviewItemsFromTranscriptAsync } from "../session-transcript-preview.js";
@@ -453,6 +455,22 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
             }),
           consume,
         );
+      const previewVisibilityFilter = (
+        cfg: SessionRowReadView["state"]["policyConfig"],
+        row?: MaterializedRow,
+      ) => {
+        if (!hasOperatorBoundary(client, cfg)) {
+          return undefined;
+        }
+        const ordinary = createSessionDirectEntryFilter({
+          client,
+          cfg,
+          membership: row?.membership,
+        });
+        return (key: string | undefined, entry: SessionEntry) =>
+          ordinary?.(key, entry) !== false ||
+          prepareSessionSharing({ client, cfg }).directEntryFilter?.(key, entry) === true;
+      };
       const previews: SessionsPreviewEntry[] = [];
       const buffered: Array<{
         preview: SessionsPreviewEntry;
@@ -487,13 +505,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
               return undefined;
             }
             const current = read.describe({ key, agentId: currentAgent.agentId });
-            const visibilityFilter = hasOperatorBoundary(client, policyConfig)
-              ? createSessionListEntryFilter({
-                  client,
-                  cfg: policyConfig,
-                  membership: current?.membership,
-                })
-              : undefined;
+            const visibilityFilter = previewVisibilityFilter(policyConfig, current);
             return current?.entry.sessionId &&
               visibilityFilter?.(current.key, current.entry) !== false
               ? current
@@ -549,13 +561,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
                   previous.record,
                 )
               : undefined;
-            const visibilityFilter = hasOperatorBoundary(client, policyConfig)
-              ? createSessionListEntryFilter({
-                  client,
-                  cfg: policyConfig,
-                  membership: current?.membership,
-                })
-              : undefined;
+            const visibilityFilter = previewVisibilityFilter(policyConfig, current);
             if (
               !current ||
               current.agentId !== previous.record.agentId ||

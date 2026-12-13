@@ -483,6 +483,7 @@ describe("spawnAcpDirect", () => {
     callGatewayMock: hoisted.callGatewayMock,
     readAcpResumeSessionOwnerMock: hoisted.readAcpResumeSessionOwnerMock,
     countActiveRunsForSessionMock: hoisted.countActiveRunsForSessionMock,
+    configureParentDelivery,
   });
 
   beforeEach(() => {

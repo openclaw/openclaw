@@ -42,6 +42,7 @@ type GatewaySessionLifecycleEventParams = {
   assertCommitAllowed?: () => void;
   recordFailureNotice?: false;
   onFailureNoticeRecorded?: () => void;
+  assertTranscriptWriteAllowed?: () => void;
   expectedWriter?: {
     allowUnstartedFailure?: true;
     requireYielded?: true;
@@ -314,7 +315,10 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       desktopNotice,
       summaryAsTitle,
       errorObservation,
-      assertCommitAllowed: params.assertCommitAllowed,
+      assertCommitAllowed: composeSessionSourceAssertion([
+        params.assertCommitAllowed,
+        params.assertTranscriptWriteAllowed,
+      ]),
     };
     // An accepted terminal owns its receipt, independently of an ambient requester turn.
     await measureDiagnosticsTimelineSpan(
@@ -323,7 +327,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         withOwnedSessionTranscriptWrites(
           {
             sessionTarget: receipt.target,
-            assertCommitAllowed: params.assertCommitAllowed,
+            assertCommitAllowed: receipt.assertCommitAllowed,
             withTranscriptWrite: trackAsyncWork,
           },
           () => recordGatewaySessionRunFailure(receipt),

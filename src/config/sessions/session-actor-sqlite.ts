@@ -48,6 +48,11 @@ import {
 } from "./session-actor-receipt.js";
 import type { createSessionActorReplica } from "./session-actor-replica.js";
 import { sessionMemberAccessFacts } from "./session-member-access-facts.js";
+import {
+  captureSessionSourceEffectAssertion,
+  retainPendingSessionSourceEffect,
+  publishSessionSourceEffects,
+} from "./session-source-effects.js";
 import { publishCommittedSessionTranscriptReceipts } from "./session-transcript-authority.js";
 
 type NativeAdmission = {
@@ -240,6 +245,13 @@ export function createSqliteSessionActorExecutor(
     authority: SessionActorAuthority,
     observer?: SessionActorCommitObserver<SessionActorPhaseResults[Phase]>,
   ): Promise<SessionActorOutcome<SessionActorPhaseResults[Phase]>> => {
+    const sourceAssertion = captureSessionSourceEffectAssertion(() => authority.assertCurrent());
+    const commandAuthority: SessionActorAuthority = {
+      assertCurrent: sourceAssertion,
+      authorize: (stage, facts, publication) => authority.authorize(stage, facts, publication),
+    };
+    const pendingSourceOwner = {};
+    let releasePendingSource: (() => void) | undefined;
     const captured = input;
     type Outcome = SessionActorOutcome<SessionActorPhaseResults[Phase]>;
     let native: NativeAdmission | undefined;
@@ -406,9 +418,17 @@ export function createSqliteSessionActorExecutor(
                     }
                   }
                   // Partial transcript publication precedes installation of the full actor replica.
-                  publishCommittedSessionTranscriptReceipts(
+                  const transcriptChanges = publishCommittedSessionTranscriptReceipts(
                     committed.receipt.transcript.authorityReceipts,
                   );
+                  if (target.database.kind === "file") {
+                    publishSessionSourceEffects(sourceAssertion, {
+                      agentId: params.transport.agentId,
+                      storePath: target.database.nativeLocation,
+                      databaseIdentity: target.database.physicalIdentity,
+                      changes: transcriptChanges,
+                    });
+                  }
                   try {
                     // Publish committed row facts before observers read the resident list.
                     if (target.database.kind === "file" && metadata?.length) {
@@ -419,6 +439,7 @@ export function createSqliteSessionActorExecutor(
                         params.transport.agentId,
                       );
                       const publication = retainSessionEntryWorkerPublication({
+                        sourceAssertion,
                         agentId,
                         storePath: target.database.nativeLocation,
                         databaseIdentity,
@@ -515,7 +536,7 @@ export function createSqliteSessionActorExecutor(
           return running;
         },
         authorize(
-          authority,
+          commandAuthority,
           (admission, publication, stage, snapshot) => {
             native = admission;
             // Compound phases and transfer frames carry later snapshots of the same transaction.
@@ -540,6 +561,19 @@ export function createSqliteSessionActorExecutor(
               throw new Error("Session actor commit omitted its conversation publication");
             }
             conversation?.begin(receipts);
+            if (target.database.kind === "file") {
+              releasePendingSource?.();
+              releasePendingSource = retainPendingSessionSourceEffect(
+                {
+                  owner: pendingSourceOwner,
+                  agentId: params.transport.agentId,
+                  storePath: target.database.nativeLocation,
+                  databaseIdentity: target.database.physicalIdentity,
+                  keys: [target.sessionKey],
+                },
+                sourceAssertion,
+              );
+            }
           },
           () => entryReference,
         ),
@@ -579,6 +613,8 @@ export function createSqliteSessionActorExecutor(
         conversation?.settle(undefined, outcome.kind === "unknown");
       }
       params.replica.invalidate();
+    } finally {
+      releasePendingSource?.();
     }
     if (outcome.kind === "committed" && params.transport.afterCommitted) {
       try {

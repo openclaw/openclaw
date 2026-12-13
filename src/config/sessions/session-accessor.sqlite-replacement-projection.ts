@@ -72,6 +72,7 @@ import { resolveMaintenanceConfig } from "./store-maintenance-runtime.js";
 
 export type SessionEntryCanonicalReplacement = SqliteSessionEntryReplacement & {
   previousSessionKeys: readonly string[];
+  accessMutation?: boolean;
 };
 
 type CreationProjection = {
@@ -679,6 +680,7 @@ export async function applySessionEntryCanonicalReplacements<T>(
       [...(replacements ?? [])].map((replacement) => {
         const normalized: SessionEntryCanonicalReplacement = {
           entry: replacement.entry,
+          accessMutation: replacement.accessMutation,
           previousSessionKeys: uniqueStrings(
             replacement.previousSessionKeys.map((key) => key.trim()).filter(Boolean),
           ),

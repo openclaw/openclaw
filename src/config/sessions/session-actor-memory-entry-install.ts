@@ -19,6 +19,7 @@ export function installSessionActorMemoryEntry(
   options: {
     providerReviewMutation?: boolean;
     consumePendingReset?: boolean;
+    accessMutation?: boolean;
     preserveVisibility?: boolean;
   } = {},
 ): SessionEntry {
@@ -29,6 +30,9 @@ export function installSessionActorMemoryEntry(
   }
   next = preserveCreationStamp(next, previous);
   next = preserveSessionDelegationConstraints(next, previous);
+  if (previous && !options.accessMutation) {
+    next.access = previous.access;
+  }
   next.createdAt ??= previous?.updatedAt ?? Date.now();
   const sameWindow = previous?.sessionId === next.sessionId;
   const sameLifecycle = sameWindow && previous?.lifecycleRevision === next.lifecycleRevision;

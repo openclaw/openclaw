@@ -304,6 +304,14 @@ export const SessionRowSchema = Type.Object(
     ),
     participantCount: Type.Optional(Type.Integer({ minimum: 0 })),
     visibility: Type.Optional(SessionVisibilitySchema),
+    accessMode: Type.Optional(
+      Type.Union([
+        Type.Literal("creator"),
+        Type.Literal("audience"),
+        Type.Literal("source"),
+        Type.Literal("unrestricted"),
+      ]),
+    ),
     sharingRole: Type.Optional(SessionSharingRoleSchema),
     /** Recipient-local invitation level, only for ceiling-role participants. */
     invitedAccess: Type.Optional(SessionMemberPermissionLevelSchema),

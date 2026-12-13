@@ -149,6 +149,7 @@ export function commitSessionEntryReplacementsInDatabase(
         ...(input.consumePendingReset ? { consumePendingReset: true } : {}),
         archiveUndo: replacement.archiveUndo,
         previousEntry: selectedBefore ?? null,
+        accessMutation: replacement.accessMutation,
         canonicalPreviousEntry: canonical?.entry ?? null,
         canonicalPreviousRow: canonical?.row,
         canonicalPreviousWindow:

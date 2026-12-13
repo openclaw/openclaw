@@ -359,9 +359,9 @@ it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", asyn
         }
         if (
           Array.isArray(value) &&
-          value.length === 11 &&
           isRecord(value[0]) &&
-          value[0].kind === "operator"
+          value[0].kind === "operator" &&
+          typeof value.at(-1) === "boolean"
         ) {
           sharingKeyEncodings++;
         }
@@ -467,7 +467,7 @@ it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", asyn
       expect(fieldNameInsertions).toBe(0);
       // Index construction must not stage a tuple for every field before inserting it.
       expect(stagedFieldIndexTuples).toBe(0);
-      // Row changes retain connection keys; only four unprimed legacy sockets need encoding.
+      // Authority keys end in ownerEquivalent; only four unprimed legacy sockets encode them.
       expect(sharingKeyEncodings).toBe(4);
       expect(rowEncodings).toBeLessThanOrEqual(16);
       // Stable fields are serialized apart from each socket's delta and ancestor history.
