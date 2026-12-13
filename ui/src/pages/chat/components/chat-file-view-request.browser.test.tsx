@@ -57,7 +57,6 @@ function mountRequest(content: FileSidebarContent, requestedFile = content) {
   const chat = createChatProps();
   const context = createInitializationContext();
   const onFileInteraction = vi.fn();
-  // The slot publishes the loaded file and its identity-bound view request together.
   const view = mountSolid(() => (
     <ApplicationProvider value={context}>
       <ChatDetailSlot
@@ -96,7 +95,6 @@ describe.runIf(browserMode)("file view request delivery", () => {
     await userEvent.fill(editor, "Unsaved report draft");
     for (const mode of ["reading", "edit"] as const) {
       view.navigate({ view: { file: content, view: mode } });
-      // Request delivery uses commit microtasks; observe after their native frame boundary.
       await new Promise(requestAnimationFrame);
       expect(edits()).toHaveLength(mode === "edit" ? 2 : 1);
       expect(editable()).toBe(editor);

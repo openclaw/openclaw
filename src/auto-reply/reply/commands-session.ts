@@ -46,7 +46,7 @@ import {
   rejectNonOwnerCommand,
   rejectUnauthorizedCommand,
 } from "./command-gates.js";
-import { handleAbortTrigger, handleStopCommand } from "./commands-session-abort.js";
+import { handleStopCommand } from "./commands-session-abort.js";
 import {
   persistCommandSession,
   sessionEntryPersistenceConflictReply,
@@ -317,8 +317,6 @@ export const handleSessionCommand: CommandHandler = defineAuthorizedTextCommand(
     if (!bindingContext) {
       return sessionCommandReply("OpenClaw can’t use /session in this chat.");
     }
-    // Detaching only needs the binding service; not every binding adapter offers
-    // lifecycle updates (for example, generic current-conversation bindings).
     if (action !== SESSION_ACTION_UNBIND) {
       const conversationBindings = getChannelPlugin(bindingContext.channel)?.conversationBindings;
       const supportsLifecycleUpdate =
@@ -452,8 +450,6 @@ export const handleRestartCommand: CommandHandler = defineGatewayControlCommand(
     if (process.listenerCount("SIGUSR2") > 0) {
       scheduleGatewayRestart({
         reason: "/restart",
-        // The routed restart acknowledgement and scheduler must own the same
-        // pending session key to avoid cross-session overwrite.
         sessionKey: sentinelPayload?.sessionKey,
         emitHooks: {
           beforeEmit: prepareSentinel,
@@ -489,4 +485,4 @@ export const handleRestartCommand: CommandHandler = defineGatewayControlCommand(
   },
 );
 
-export { handleAbortTrigger, handleStopCommand };
+export { handleStopCommand };

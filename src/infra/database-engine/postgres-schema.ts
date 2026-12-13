@@ -32,12 +32,10 @@ export const postgresSchemaMetadataSql = `CREATE TABLE openclaw_schema_meta (
   fingerprint TEXT, ddl_hash TEXT, server_major BIGINT)`;
 const recovery =
   "Use a compatible OpenClaw binary or restore the matching PostgreSQL schema and anchor; do not edit schema metadata.";
-// Keep the DDL seal portable when a backup is restored into a fresh namespace.
 const canonicalNamespace = "openclaw_schema";
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const capabilities = new WeakMap<PostgresSqlConnection, PostgresCapabilities>();
-// Definitions follow physical admission across handles and worker isolates.
 const admittedSchemaKey: SqliteDatabaseFactKey<StoreSchema> = {
   name: "database.postgres.schema",
   schemaDependent: true,
@@ -45,7 +43,6 @@ const admittedSchemaKey: SqliteDatabaseFactKey<StoreSchema> = {
 export const getAdmittedPostgresSchema = (db: PostgresSqlConnection) =>
   getSqliteDatabaseAdmission(db, admittedSchemaKey);
 export const retainPostgresSchema = (db: PostgresSqlConnection, schema: StoreSchema) => {
-  // Upgrade recipes can contain backup callbacks; workers only need the current definition.
   const { postgresMigrations: _migrations, ...definition } = schema;
   publishSqliteDatabaseAdmission(db, admittedSchemaKey, definition);
 };
@@ -125,7 +122,6 @@ function postgresSchemaFingerprint(
   if (!scratch) {
     return hash(text);
   }
-  // PostgreSQL quotes hyphenated namespaces such as team-reports, unlike the scratch name.
   const from = JSON.stringify(scratch.from).slice(1, -1);
   const quotedFrom = JSON.stringify(quote(scratch.from)).slice(1, -1);
   const to = JSON.stringify(scratch.to).slice(1, -1);
@@ -217,7 +213,6 @@ export function recordPostgresSchema(
   return schemaHash;
 }
 
-/** Rare upgrade/unsealed-pilot path: PostgreSQL deparses both sides on this server. */
 export function verifyPostgresSchema(
   db: PostgresSqlConnection,
   namespace: string,
@@ -242,7 +237,6 @@ export function verifyPostgresSchema(
     return schemaHash;
   }
   if (newer) {
-    // The newer writer attests compatibility; its whole-catalog seal stays authoritative.
     if (metadata.server_major !== major || !metadata.fingerprint || !metadata.ddl_hash) {
       throw new Error(
         `Compatible newer PostgreSQL schema requires a matching installed schema seal. ${recovery}`,
@@ -253,12 +247,10 @@ export function verifyPostgresSchema(
   if (requireSeal) {
     throw new Error(`Read-only PostgreSQL admission requires a matching schema seal. ${recovery}`);
   }
-  // Inspection may compare reconstructed source DDL without rewriting the installed seal.
   if (preserveSeal) {
     db.runTransaction(() => verifyPostgresSchemaDefinition(db, namespace, schema, snapshot));
     return undefined;
   }
-  // Fragment regrouping can change DDL bytes without changing the canonical catalog.
   verifyAndRecordPostgresSchema(db, namespace, schema, snapshot);
   return schemaHash;
 }
@@ -293,7 +285,6 @@ function verifyPostgresSchemaDefinition(
   }
 }
 
-/** Migrations and major upgrades validate the destination before publishing its seal. */
 export function verifyAndRecordPostgresSchema(
   db: PostgresSqlConnection,
   namespace: string,

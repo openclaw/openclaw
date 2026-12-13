@@ -19,7 +19,6 @@ import {
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 type Asset = Extract<SessionsFilesAssetsResult["assets"][number], { content: string }>;
-/** Compose the existing bounded asset reader with the existing retained-grant lifetime. */
 export async function respondSessionFilePreview({
   options,
   params,
@@ -98,7 +97,6 @@ export async function respondSessionFilePreview({
     }
   }
   await load(nested);
-  // CSS resources remain image/media reads; no import/font/code edge acquires a grant.
   for (const ref of nested) {
     const asset = loaded.get(ref);
     if (asset && !/^(?:image|audio|video)\//.test(asset.mimeType)) {
@@ -125,7 +123,6 @@ export async function respondSessionFilePreview({
     } satisfies SessionsFilesPreviewResult);
     return;
   }
-  // Relative resources load from the Gateway sandbox listener, which a claw-loader sandbox cannot reach.
   if (usesClawSandbox(options.client)) {
     unsupported();
     return;

@@ -1,4 +1,3 @@
-/** Worker-thread entrypoint for complete model-catalog discovery. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
@@ -94,15 +93,12 @@ function restoreWorkerConfig(
   value: PreparedModelCatalogWorkerInput,
   config: WorkerGeneration["config"],
 ) {
-  // Restore the captured pair before discovery, including known-empty facts and shared identity.
-  // Without loader facts, decoded literal strings can be reparsed as references.
   restoreConfigResolutionFacts(value.input.config, value.configResolutionFacts);
   if (value.sourceConfigResolutionFacts === value.configResolutionFacts) {
     copyConfigResolutionFacts(value.input.config, value.sourceConfigForSecrets);
   } else {
     restoreConfigResolutionFacts(value.sourceConfigForSecrets, value.sourceConfigResolutionFacts);
   }
-  // Alternating workspaces must republish the pair already owned by their registrations.
   setRuntimeConfigSnapshot(config.runtime, config.source);
   return getRuntimeConfigSnapshot()!;
 }
@@ -134,10 +130,7 @@ async function runCatalogRequest(
         throw new Error(`Conflicting registered agent owners for ${directoryOwner.agentDir}`);
       }
     }
-    // Structured-cloned requests need their own provenance even when preparation is reused.
     const publishedConfig = restoreWorkerConfig(value, generationConfig);
-    // Publication can deduplicate equal configs. Bind its actual identity and the
-    // request identity to the same closed facts after the preceding task has drained.
     restorePreparedSyntheticAuthFacts(
       request.syntheticAuth,
       [...new Set([value.input.config, generationConfig.runtime, publishedConfig])].flatMap(
@@ -148,13 +141,10 @@ async function runCatalogRequest(
       ),
     );
     prepared = await prepareGeneration();
-    // Configured rows are cloned anew even when this worker retains its metadata generation.
     restoreProfileDefaultBindings(
       prepared.profileDefaultSources,
       value.configuredProfileDefaultBindings ?? [],
     );
-    // The loader owns scoped registration facts. Request config and auth inputs
-    // travel explicitly below; attaching them must not rerun broad auto-enable.
     const pluginGenerationScope = {
       metadataSnapshot: prepared.pluginGeneration.pluginMetadataSnapshot,
       pluginRegistry: prepared.pluginGeneration.pluginRegistry,
@@ -184,8 +174,6 @@ async function runCatalogRequest(
     if (request.kind === "auth-refresh") {
       await beginDiscovery();
     }
-    // Full discovery is one point-in-time operation: refresh first, then let every provider hook
-    // and the returned availability projection consume the same exact store.
     const { agentDir, inheritedAuthDir, config, env } = value.input;
     const authRefreshProfileIds = request.kind === "auth-refresh" ? request.profileIds : undefined;
     const authRefreshProviderIds = request.providerIds ?? listExternalCliSyncProviderIds();
@@ -267,13 +255,9 @@ async function runCatalogRequest(
       pluginMetadataSnapshot,
       providerDiscoveryProviderIds: discoveryIds,
     });
-    // Unknown credential providers are not plugin owners. Keep planning coverage bounded
-    // by this metadata generation, independently of which owners require runtime loading.
     const discoveryPluginIds = [...(discoveryScope?.keys() ?? [])].filter((id) =>
       pluginMetadataSnapshot.byPluginId.has(id),
     );
-    // A lightweight catalog entry covers listing, not renewal of its selected account.
-    // Expiry can change between requests on a worker whose catalog plan is already warm.
     const mayNeedOAuthOwner =
       value.sourceConfigForSecrets.models?.mode !== "replace" &&
       Object.values(authStore.profiles).some(
@@ -357,7 +341,6 @@ async function runCatalogRequest(
       }
     }
     let catalogGeneration = prepared.pluginGeneration;
-    // Grow only for newly required owners; retain registrations and recorded load failures.
     if (runtimePluginIds.some((id) => !registeredPluginIds.has(id))) {
       acquiredGeneration = await prepareWorkerGeneration(
         value,
@@ -376,9 +359,6 @@ async function runCatalogRequest(
         .map(normalizeProviderId)
         .filter((id) => ownedProviderIds.has(id)),
     ]);
-    // Unknown credential identities cannot add static hooks. Retain only requested refs
-    // with a plugin owner, including aliases and sibling providers of the same owner.
-    // Registry replacement clears the result so retired handles cannot survive.
     if (
       !catalogGeneration.preparedStaticProviderCatalog ||
       staticProviderIds.size > staticOwner.staticProviderIds.size
@@ -422,8 +402,6 @@ async function runCatalogRequest(
         providerIds: request.providerIds,
       },
     );
-    // Full discovery can publish routes absent from startup config. Pair those exact rows with
-    // provider-owned synthetic auth before the catalog and auth modes cross the worker boundary.
     const catalogCredentials = {
       ...resolveSyntheticCredentials(
         [...facts.modelCatalog.entries, ...facts.modelCatalog.routeVariants]
@@ -444,10 +422,7 @@ async function runCatalogRequest(
       models.push(model);
       runtimeModels.set(provider, models);
     }
-    // Saved catalogs seed the template registry. Every provider this plan saves publishes its
-    // live rows, so an accepted empty listing withdraws the saved ones.
     const plannedProviders = source.pluginCatalogs.flatMap(({ contents }) => {
-      // A merge with no discoveries reuses the stored catalog, including accepted JSONC.
       // SAFETY: provider keys are read from the same catalog input as the model registry.
       const catalog = parseModelCatalogJson(contents, true) as { providers?: object };
       return Object.keys(catalog.providers ?? {});
@@ -545,8 +520,6 @@ async function runCatalogRequest(
       await releasePrevious();
     }
     if (discoveryPlan) {
-      // Publish only after successful discovery/adoption; failed expansion must not
-      // make the predecessor skip admission on the next request.
       prepared.plannedPluginIds = new Set([...prepared.plannedPluginIds, ...discoveryPluginIds]);
     }
     return result;
@@ -557,13 +530,10 @@ async function runCatalogRequest(
     };
   } finally {
     try {
-      // A catalog deadline can finish observing OAuth before its credential write settles.
-      // Join that admitted work before releasing its plugin generation and source context.
       work.beginClose();
       await work.runWhenIdle(() => undefined);
       await acquiredGeneration?.release();
     } finally {
-      // Registry retirement is admitted cleanup in this request; close only after it settles.
       await work.drain();
       if (directoryOwner && registeredDirectoryOwner) {
         unregisterResolvedAgentDir(directoryOwner);
@@ -580,8 +550,6 @@ if (parentPort) {
   if (data.databaseEngineSelection) {
     installDatabaseEngineSelection(data.databaseEngineSelection);
   }
-  // Evicting another workspace recaptures native ESM graphs that Node cannot unload.
-  // Keep each workspace's current context within this inventory-owned worker lifetime.
   const contexts = new Map<
     string | undefined,
     { fingerprint: string; registrationFingerprint: string; prepared: WorkerGeneration }
@@ -595,7 +563,6 @@ if (parentPort) {
   serveWorkerTasks(
     async (input, channel) => {
       if (input === "retire") {
-        // Child exit callbacks must run in this isolate before its host terminates it.
         await closeDefaultRetainedNativeWorkerSource();
         return "retired";
       }
@@ -604,7 +571,6 @@ if (parentPort) {
       let value: PreparedModelCatalogWorkerInput;
       if ("pluginMetadataSnapshot" in requestValue) {
         const captured = requestValue.remoteCatalog;
-        // Reuse only the captured source and content revision, including after the parent rotates.
         const remoteCatalog =
           captured &&
           (readRemoteModelCatalogStartupPublication(captured) ??
@@ -659,7 +625,6 @@ if (parentPort) {
       };
       nativeReferenceProgress.subscribe(reportProgress);
       const stopProgress = () => nativeReferenceProgress.unsubscribe(reportProgress);
-      // The publisher validates this JSON; the private transport only clones its data.
       const pendingCatalog = withPluginSourceAdmissionPublisher(publishSourceAdmission, () =>
         withRemoteModelCatalogSnapshot(freezeTrustedJsonSnapshot(value.remoteCatalog), () =>
           withPluginSourceCaptureDirectory(
@@ -673,7 +638,6 @@ if (parentPort) {
                     previous?.registrationFingerprint === registrationFingerprint
                       ? previous.prepared.config
                       : freezeTrustedJsonSnapshot({
-                          // Freeze decoded inputs at admission; a fingerprint cannot protect mutable roots.
                           runtime: value.input.config,
                           source: value.sourceConfigForSecrets,
                         });
@@ -704,8 +668,6 @@ if (parentPort) {
                                 ));
                               },
                               async () => {
-                                // Admission can outlast a refresh on slow filesystems; only completed
-                                // generation preparation starts the provider-discovery deadline.
                                 stopProgress();
                                 if (!(await requestHost(null))) {
                                   throw new Error(
@@ -725,18 +687,13 @@ if (parentPort) {
                       });
                       attempted = undefined;
                       replacing = false;
-                      // Acquire the replacement before releasing shared source registrations.
                       await previous?.prepared.release();
-                      // Registry custody can retain this request's async context until retirement.
-                      // Drop the settled predecessor instead of retaining its callbacks through that scope.
                       previous = undefined;
                     }
                     return result;
                   } finally {
                     try {
                       if (replacing) {
-                        // Registration can replace module-level API handles before a refresh fails.
-                        // Re-register the requested config next time instead of reusing that context.
                         contexts.delete(workspaceDir);
                         await previous?.prepared.release();
                       }

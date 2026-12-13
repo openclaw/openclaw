@@ -6,7 +6,6 @@ import type { ApplicationGateway } from "../app/gateway.ts";
 
 export type McpAppDisplayModeDetail = {
   sessionKey: string;
-  /** Host-created presentation command; the receiver selects its live conversation owner. */
   present: (
     owner: Pick<
       import("../pages/chat/chat-pane-mcp-app.ts").ChatPaneMcpAppOwner,
@@ -15,7 +14,6 @@ export type McpAppDisplayModeDetail = {
   ) => void;
 };
 
-/** The synchronous workspace owner retires presentation without cancelling admitted writes. */
 export type McpAppPanelRetirement = (retire: () => void) => () => void;
 
 export const MCP_APP_OPEN_EVENT = "openclaw-mcp-app-open";
@@ -31,7 +29,6 @@ export type McpAppOpenDetail = McpAppExtensionTarget & {
 
 export type McpAppOpenEventDetail = McpAppOpenDetail | McpAppDisplayModeDetail;
 
-/** The containing conversation accepts synchronously before any remote tool runs. */
 export function requestMcpAppOpen(element: HTMLElement, detail: McpAppOpenDetail): boolean {
   return !element.dispatchEvent(
     new CustomEvent<McpAppOpenDetail>(MCP_APP_OPEN_EVENT, {

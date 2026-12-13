@@ -30,7 +30,6 @@ function resolveZshForTest(): string | null {
 }
 
 function setSnapshotStateForTest(stateDir: string, home: string): void {
-  // Snapshot tests mutate trusted process env, not per-command untrusted env.
   setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
   setTestEnvValue("HOME", home);
   delete process.env.ZDOTDIR;
@@ -176,7 +175,6 @@ describe("exec shell snapshots", () => {
   );
 
   it("does not honor per-call env for selecting the snapshot state dir", async () => {
-    // Per-call env may be model/tool-controlled, so snapshot roots come from process env.
     const trustedStateDir = makeDir(),
       untrustedStateDir = makeDir();
     const home = makeDir(),

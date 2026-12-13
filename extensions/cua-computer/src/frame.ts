@@ -120,8 +120,6 @@ function issueRef<T>(
 }
 
 export function adoptGeneration(state: CuaFrameState, generation: string): void {
-  // Native session replacement invalidates every authority-bearing reference,
-  // even when the same window ids and display geometry reappear.
   if (state.generation !== generation) {
     state.lastFrame = undefined;
     state.apps = undefined;
@@ -172,8 +170,6 @@ export function issueObservation(
   windowRef: string,
   options: { fromZoom?: boolean } = {},
 ): CuaObservationState {
-  // Only the newest observation may authorize element or window-pixel actions;
-  // retaining older element tokens would bypass the driver's snapshot lifecycle.
   const observation: CuaObservationState = {
     id: opaqueRef("observation"),
     windowRef,
@@ -249,8 +245,6 @@ export function issueBrowserObservation(
   browserRef: string,
   pageRef: string,
 ): CuaBrowserObservationState {
-  // CUA invalidates page refs after navigation and each newer snapshot. Keep
-  // only the newest browser observation so stale DOM capabilities fail closed.
   const observation: CuaBrowserObservationState = {
     id: opaqueRef("observation"),
     browserRef,
@@ -334,17 +328,11 @@ export function resolveDialogRef(
   return dialog.nativeId;
 }
 
-/**
- * CUA Driver exposes only the primary-display label, not a stable display ID.
- * Bind authorization to connection generation plus the complete live geometry.
- */
 export function issueFrame(
   state: CuaFrameState,
   geometry: CuaDesktopGeometry,
   capture: { width: number; height: number; referenceWidth: number },
 ): string {
-  // Snapshot encoding bounds both dimensions before issuing the frame, so direct
-  // callers and the model receive the same bitmap without another coordinate projection.
   const digest = createHash("sha256")
     .update(JSON.stringify([state.generation, geometry, capture]))
     .digest("hex");
@@ -365,10 +353,6 @@ export function issueFrame(
   return id;
 }
 
-// CUA Driver exposes no stable display identity, only "display":"primary".
-// Verification therefore binds to this trusted-session generation plus full
-// live geometry. A new session invalidates every frame; upstream has no signal
-// for a same-geometry primary-display substitution inside one session.
 export function verifyFrame(
   state: CuaFrameState,
   echoedId: string | undefined,
@@ -388,8 +372,6 @@ export function verifyFrame(
     state.lastFrame = undefined;
     throw staleFrame("the primary display geometry changed");
   }
-  // Core echoes the requested cap; direct callers echo the returned bitmap width.
-  // Both identify the same bounded image. Other widths cannot authorize input.
   if (refWidth !== frame.referenceWidth && refWidth !== frame.deliveredWidth) {
     state.lastFrame = undefined;
     throw staleFrame("the coordinate reference width changed");

@@ -106,7 +106,6 @@ async function runHistoryMessage(event: SlackMessageEvent) {
   try {
     await waitForSlackTestApp(monitor, "started");
     const handler = await getSlackHandlerOrThrow("message");
-    // Policy interleavings own these downloads; host load must not expire their deadlines.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await runSlackHandlerWithDispatch(handler, { event });
   } finally {

@@ -1,4 +1,3 @@
-/** Evidence and shared question shapes used by both Decision contracts. */
 export type JsonValue =
   | null
   | boolean
@@ -33,5 +32,4 @@ export type DecisionQuestion =
       } | null;
     };
 
-/** Provider-declared execution mode; omission leaves the provider default unchanged. */
 export type DecisionReasoning = "auto" | "off" | "on";

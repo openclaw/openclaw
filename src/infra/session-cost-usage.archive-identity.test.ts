@@ -22,6 +22,7 @@ import {
   replaceSessionEntry,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
 import { readSessionColdTranscript as readCold } from "../config/sessions/session-cold-storage-state.js";
 import { runSessionColdStorageMaintenance as maintainCold } from "../config/sessions/session-cold-storage.js";
@@ -479,7 +480,6 @@ describe("usage archive identity", () => {
     expect(sessions).toEqual([{ sessionId, sessionFile, mtime: sourceStats.mtimeMs }]);
 
     const resolved = expectDefined(await resolveTranscript(sessionFile), "resolved archive");
-    // Identity describes the durable compressed source; resolving never decodes it.
     expect(resolved).toMatchObject({ size: sourceStats.size, mtimeMs: sourceStats.mtimeMs });
     expect(resolved.filePath).not.toBe(sessionFile);
 
@@ -550,6 +550,38 @@ describe("usage archive identity", () => {
     await expectTotal("worker", 100);
   });
 
+  it("keeps the first billing path order when timeline timestamps tie", async () => {
+    const scope = scopeFor("rewound-usage");
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: archiveTime });
+    const timestamp = new Date(archiveTime).toISOString();
+    await replaceTranscriptEvents(scope, [
+      { type: "message", id: "root", parentId: null, timestamp, message: assistant(1) },
+      { type: "message", id: "old", parentId: "root", timestamp, message: assistant(2) },
+      {
+        type: "leaf",
+        id: "rewind",
+        parentId: "old",
+        targetId: "root",
+        timestamp,
+        billsDisplaced: true,
+      },
+      { type: "message", id: "new", parentId: "root", timestamp, message: assistant(4) },
+      { type: "message", id: "tip", parentId: "new", timestamp, message: assistant(3) },
+    ]);
+
+    expect(
+      await timeSeries({
+        ...usageLookup(formatSqliteSessionFileMarker(scope)),
+        maxPoints: 2,
+      }),
+    ).toMatchObject({
+      points: [
+        { totalTokens: 5, cumulativeTokens: 5 },
+        { totalTokens: 5, cumulativeTokens: 10 },
+      ],
+    });
+  });
+
   it("keeps newest-archive and primary precedence with compressed archives", async () => {
     const manager = transcript();
     const sessionId = manager.getSessionId();
@@ -615,12 +647,10 @@ describe("usage archive identity", () => {
       expect(rows).toHaveLength(1);
       await fs.writeFile(sessionFile, "not a zstd frame");
 
-      // The new bytes have a new identity; only a scan discovers they cannot be decoded.
       expect((await resolveTranscript(sessionFile))?.filePath).not.toBe(rows[0]!.key);
       expect(await discoverAllSessions({ agentId: "main" })).toMatchObject([
         { sessionId: manager.getSessionId(), sessionFile },
       ]);
-      // The rest of the batch commits; this archive's last usage moves to its new identity.
       await expect(
         refreshCostUsageCacheForAgent(
           kind === "targeted" ? { ...main, sessionFiles: [sessionFile] } : main,

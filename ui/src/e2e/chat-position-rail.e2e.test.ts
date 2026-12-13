@@ -106,7 +106,6 @@ async function trackReader(page: Page) {
   const gateway = await installMockGateway(page, { historyMessages: messages });
   await prepareRailPage(page, "dark");
   const checkThemes = async (run: () => Promise<void>) => {
-    // Theme changes paint; keep both presentations around one reader lifecycle.
     for (const mode of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: mode });
       await evaluateControlUiContext(page, (context, value) => context.theme.setMode(value), mode);
@@ -149,13 +148,11 @@ async function trackReader(page: Page) {
     expect(await rail.locator('[role="status"]').count()).toBe(0);
   });
 
-  // Exercise the composite through real Tab navigation, including reentry.
   const focusedMarkerId = () =>
     page.evaluate(() => document.activeElement?.getAttribute("data-position-marker-id"));
   const currentMarkerId = () =>
     rail.locator('[aria-current="true"]').getAttribute("data-position-marker-id");
   const tabIntoCurrentPosition = async () => {
-    // Layout can publish a new reader position between host-side browser calls.
     const entry = await rail.evaluateHandle((element) => {
       const ids = (selector: string) =>
         [...element.querySelectorAll(selector)].map((marker) =>
@@ -267,8 +264,6 @@ async function trackReader(page: Page) {
   await expect.poll(visibilityMatchesViewport).toBe(true);
   await expect.poll(currentIsVisible).toBe(true);
 
-  // Crossing the midpoint can change the anchor while the visible cohort stays fixed.
-  // Nearby preparation must settle before reusing this native coordinate.
   await waitForChatScrollIdle(page);
   const crossingOffset = await transcript.evaluate((element) => {
     const row = element
@@ -298,7 +293,6 @@ async function trackReader(page: Page) {
   await expect.poll(currentMarkerIndex).toBe(120);
   expect(await visibleMarkerIds()).toEqual(cohort);
 
-  // Wheel exploration stays within the rail and does not snap back to the active mark.
   const readerOffset = await scrollTop(transcript);
   await scroller.hover();
   await page.mouse.wheel(0, -6000);
@@ -329,7 +323,6 @@ async function trackReader(page: Page) {
   ]);
   expect(await scrollTop(transcript)).toBe(readerOffset);
   expect(await scrollTop(scroller)).toBe(0);
-  // Pointer focus must not move an edge mark before its click completes.
   await showMarker(60);
   const edgeBounds = (await markerForIndex(60).boundingBox())!;
   await page.mouse.move(edgeBounds.x + 5, edgeBounds.y + edgeBounds.height / 2);
@@ -403,7 +396,6 @@ async function trackReader(page: Page) {
         return overlay.content !== "none" && Number.parseFloat(overlay.opacity) > 0;
       });
   const clickAndObserveFlash = async (index: number, animated: boolean) => {
-    // Retain the transient paint in the renderer before a delayed host can miss it.
     const observation = await transcript.evaluateHandle((element: HTMLElement, position) => {
       const id = `position-rail-${position}`;
       let clicked = false;
@@ -501,7 +493,6 @@ async function trackReader(page: Page) {
   await expect.poll(currentMarkerIndex).toBe(239);
 
   await checkThemes(async () => {
-    // Pane-local width matters even inside an otherwise wide desktop.
     await setStyle(transcript, "width", "800px");
     await markers.first().waitFor({ state: "hidden" });
     await setStyle(transcript, "width");
@@ -516,7 +507,6 @@ async function trackReader(page: Page) {
   });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await checkThemes(async () => {
-    // Global reduced-motion policy uses 0.01ms.
     expect(
       Number.parseFloat(
         await readStyle(
@@ -530,8 +520,6 @@ async function trackReader(page: Page) {
     await clickAndObserveFlash(239, false);
   });
 
-  // A foreign-host commit can change the inner column while the pane's
-  // own dimensions stay fixed. Exercise that existing event boundary.
   for (const width of ["95%", "48rem"]) {
     await transcript.evaluate(
       (element, { columnWidth, eventName }) => {

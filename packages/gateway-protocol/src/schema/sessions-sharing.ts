@@ -10,7 +10,6 @@ import {
 import { SessionCreatedActorSchema } from "./sessions.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
-/** A selectable sharing identity is a created actor with a durable id. */
 export const SessionSharingIdentitySchema = closedObject({
   ...SessionCreatedActorSchema.properties,
   id: NonEmptyString,
@@ -78,7 +77,6 @@ export const SessionMemberEvidenceSchema = Object.assign(
   closedObject({
     identityId: NonEmptyString,
     addedBy: Type.Optional(NonEmptyString),
-    /** Explicit principal-less evidence; omission means no actor evidence was supplied. */
     addedByState: Type.Optional(Type.Literal("unknown")),
     addedAt: Type.Integer({ minimum: 0 }),
     access: Type.Optional(SessionMemberPermissionLevelSchema),
@@ -98,7 +96,6 @@ export const SessionMembersListResultSchema = closedObject({
 
 export const SessionMemberPermissionSchema = closedObject({
   identityId: NonEmptyString,
-  /** Ceiling-role membership, including legacy grants with no stored access. Absent for ordinary roles. */
   invitation: Type.Optional(stringLiteralUnion(["available", "member"])),
   level: SessionMemberPermissionLevelSchema,
   options: Type.Array(SessionMemberPermissionLevelSchema, {
@@ -110,7 +107,6 @@ export const SessionMemberPermissionSchema = closedObject({
 
 export const SessionMembersListEvidenceResultSchema = closedObject({
   sessionKey: NonEmptyString,
-  /** Current profile-policy participation; independent of connection/login state. */
   permissions: Type.Optional(Type.Array(SessionMemberPermissionSchema)),
   publicShare: Type.Optional(SessionPublicShareSchema),
   owner: Type.Optional(SessionSharingIdentitySchema),
@@ -141,7 +137,6 @@ export const SessionMemberMutationResultSchema = closedObject({
   ok: Type.Literal(true),
   sessionKey: NonEmptyString,
   identityId: NonEmptyString,
-  /** Permission committed; reports settlement of any requested access-loss Stop. */
   workStop: Type.Optional(stringLiteralUnion(["stopped", "unconfirmed"])),
 });
 
@@ -159,17 +154,14 @@ const SessionSharingEventChangeFields = {
   ts: Type.Integer({ minimum: 0 }),
 };
 
-/** Original sharing event contract. Older generated clients require `actor`. */
 export const SessionSharingEventSchema = closedObject({
   ...SessionSharingEventTargetFields,
   actor: SessionSharingIdentitySchema,
   ...SessionSharingEventChangeFields,
 });
 
-/** Principal-less sharing changes use a distinct additive event name. */
 export const SessionSharingEvidenceEventSchema = closedObject({
   ...SessionSharingEventTargetFields,
-  /** Explicit principal-less evidence; omission means no actor evidence was supplied. */
   actorState: Type.Optional(Type.Literal("unknown")),
   ...SessionSharingEventChangeFields,
 });

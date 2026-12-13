@@ -10,8 +10,6 @@ import type { MemoryHostEventRecord } from "./event-types.js";
 const MEMORY_HOST_EVENTS_PLUGIN_ID = "memory-core";
 const MEMORY_HOST_EVENTS_NAMESPACE = "memory-host.events";
 const MEMORY_HOST_EVENT_CURSORS_NAMESPACE = "memory-host.event-cursors";
-// Event rotation retains deep diagnostics without consuming memory-core's
-// plugin-wide 50,000-row budget or starving sibling state namespaces.
 const MAX_MEMORY_HOST_EVENTS = 10_000;
 const MAX_MEMORY_HOST_EVENT_CURSORS = 1_000;
 const MAX_MEMORY_HOST_EVENT_JSON_BYTES = 8 * 1024;
@@ -114,8 +112,6 @@ const memoryHostEventRecordSchema = z.discriminatedUnion("type", [
 ]);
 
 function normalizeMemoryHostWorkspaceKey(workspaceDir: string): string {
-  // Workspace aliases must share one event/cursor namespace. Otherwise two
-  // configured paths to the same workspace can publish conflicting exports.
   const resolved = resolveWorkspaceStateIdentity(workspaceDir).workspacePath.replace(/\\/g, "/");
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
@@ -142,7 +138,6 @@ function truncateUtf8(value: string, maxBytes: number): { value: string; truncat
   return { value: `${value.slice(0, end)}…`, truncated: true };
 }
 
-/** Validate and bound one diagnostic event before storing it in plugin state. */
 export function normalizeMemoryHostEventRecordForStorage(
   value: unknown,
 ): MemoryHostEventRecord | null {
@@ -277,7 +272,6 @@ export async function registerMemoryHostEvent(params: {
     },
     journalValue: { kind: "event", event, recordedAt },
   };
-  // Capture workspace keys and event time together before the lazy store load yields.
   const pluginState = await import("../plugin-state/plugin-state-store.js");
   await pluginState.registerPluginStateSequencedJournalEntry(journal);
 }
@@ -318,7 +312,6 @@ export async function listStoredMemoryHostEvents(params: {
   return entries.toReversed();
 }
 
-/** Test-only retention override; production keeps a 10,000-event namespace budget. */
 export function setMaxMemoryHostEventsForTests(maxEntries?: number): void {
   maxMemoryHostEventsForTests = maxEntries;
 }

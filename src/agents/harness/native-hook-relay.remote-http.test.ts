@@ -95,7 +95,6 @@ it("requires a current relay capability and preserves policy denial over HTTP", 
       expect((await post("operator-token")).status).toBe(403);
       const { token } = relay.enableRemoteCallback();
       expect((await post("wrong-token")).status).toBe(403);
-      // Transport authentication grants access to policy evaluation, not permission to execute.
       const deny = vi.fn(async () => ({ block: true, blockReason: "remote policy denied" }));
       hooks.initializeGlobalHookRunner(
         createMockPluginRegistry([
@@ -172,7 +171,6 @@ it("accepts each remote tool callback once and logs every outcome", async () => 
         });
       relayLog.mockClear();
       expect((await post("pre_tool_use", "call-1")).status).toBe(200);
-      // An identical body is a replay, not a second hook invocation.
       expect((await post("pre_tool_use", "call-1")).status).toBe(409);
       expect((await post("post_tool_use", "call-1")).status).toBe(200);
       expect((await post("post_tool_use", "call-1")).status).toBe(409);

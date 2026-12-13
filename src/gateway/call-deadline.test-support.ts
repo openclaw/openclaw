@@ -6,7 +6,6 @@ import type { GatewayClientOptions, GatewayClientRequestOptions } from "./client
 import { GATEWAY_EVENTS } from "./events.js";
 import { isGatewayTransportError } from "./transport-error.js";
 
-// Reuse the call owner fixture without growing its oversized test file or duplicating mocks.
 export function registerGatewayCallDeadlineTests(
   makeHello: () => HelloOk,
   setup: () => {
@@ -100,7 +99,6 @@ export function registerGatewayCallDeadlineTests(
       const dispatched = mode !== "silent";
       expect(request).toHaveBeenCalledTimes(dispatched ? 1 : 0);
       await vi.advanceTimersByTimeAsync(1);
-      // Hello must not renew the budget. Deadline failure joins teardown before settling.
       expect(stop).toHaveBeenCalledOnce();
       expect(settled).toBe(false);
       expect(vi.getTimerCount()).toBe(0);

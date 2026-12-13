@@ -7,7 +7,6 @@ import { TRANSCRIPT_OVERSIZED_MESSAGE_PLACEHOLDER } from "../sessions/transcript
 export type TranscriptRecord = {
   byteLength: number;
   id?: string;
-  /** Private provenance; synthesized oversized placeholders must never qualify. */
   recoveredImageData?: true;
   record: Record<string, unknown>;
 };
@@ -178,7 +177,6 @@ function recoverOversizedMultimodalTranscriptRecord(
       return source?.type === "base64" ? [block, source] : [block];
     };
 
-    // Parse all bounded candidates once, then classify image ownership from real JSON structure.
     const preview = parseBoundedRedaction(payloads);
     const previewContent = asOptionalRecord(preview?.message)?.content;
     if (!Array.isArray(previewContent)) {
@@ -204,7 +202,6 @@ function recoverOversizedMultimodalTranscriptRecord(
       return undefined;
     }
 
-    // Rebuild from the original line so document and metadata bytes remain untouched.
     const imagePayloads = payloads.filter((payload) => imageMarkers.has(payload.marker));
     const record = parseBoundedRedaction(imagePayloads);
     const content = asOptionalRecord(record?.message)?.content;
@@ -234,7 +231,6 @@ function recoverOversizedMultimodalTranscriptRecord(
         block.bytes = imageBytes;
       }
     }
-    // Parsed numeric spellings can expand, so both archive readers need the final UTF-8 bound.
     return remaining.size === 0 && jsonUtf8Bytes(record) <= MAX_TRANSCRIPT_PARSE_LINE_BYTES
       ? record
       : undefined;

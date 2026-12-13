@@ -1,4 +1,3 @@
-// Closed consistency labels are safe to retain in worker messages and public reports.
 const SQLITE_SNAPSHOT_CHANGE_REASONS = [
   "source-disappeared",
   "source-identity-changed",

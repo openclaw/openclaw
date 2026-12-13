@@ -33,8 +33,6 @@ export async function prepareWorkerGeneration(
   previous?: WorkerGeneration,
   pluginIds?: readonly string[],
 ): Promise<WorkerGeneration> {
-  // Rediscovery under agent workspaces or runtime activation overlays loses the owner's
-  // metadata generation. Its source/built artifact selection must survive reconstruction too.
   const profileDefaultSources =
     previous?.profileDefaultSources ??
     Object.freeze((value.profileDefaultSources ?? []).map((source) => Object.freeze(source)));
@@ -47,8 +45,6 @@ export async function prepareWorkerGeneration(
   const metadata =
     previous?.pluginGeneration.pluginMetadataSnapshot ??
     restorePluginMetadataSnapshot(value.pluginMetadataSnapshot);
-  // The parent owns native harness observations; this worker owns provider catalog hooks.
-  // An empty eligible set stays empty instead of reopening unscoped plugin discovery.
   const basePluginIds =
     pluginIds ??
     (previous && [...previous.pluginIds]) ??
@@ -59,8 +55,6 @@ export async function prepareWorkerGeneration(
       providerIds: value.providerIds,
     }).withInput;
   await using resources = new PreparedModelRuntimeBuildResources(retainPreparedPluginRegistry);
-  // A remote refresh changes derived catalogs, not the registered module's state.
-  // Retain the same registry before retiring the predecessor's catalog generation.
   const pluginRegistry =
     previous && !pluginIds
       ? previous.pluginGeneration.pluginRegistry
@@ -77,8 +71,6 @@ export async function prepareWorkerGeneration(
           () => {},
         );
   const pluginGeneration = Object.freeze({
-    // Configured model facts arrive with each request; retaining host-only projections here
-    // duplicates those rows for every workspace without contributing to discovery.
     ...previous?.pluginGeneration,
     remoteCatalog: value.remoteCatalog,
     pluginMetadataSnapshot: metadata,
@@ -91,8 +83,6 @@ export async function prepareWorkerGeneration(
     pluginGeneration,
     profileDefaultSources,
     pluginIds: new Set([...basePluginIds, ...pluginRegistry.plugins.map((plugin) => plugin.id)]),
-    // Scope growth preserves admission facts. A remote catalog replacement must
-    // replan, because refreshed manifest rows can change which owners need runtime.
     plannedPluginIds: previous && pluginIds ? previous.plannedPluginIds : new Set(),
     staticProviderIds: previous?.staticProviderIds ?? new Set(),
     release: ownPreparedPluginGeneration(pluginGeneration).retain(),

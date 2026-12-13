@@ -11,9 +11,10 @@ import { resolveTranscriptPolicy } from "./transcript-policy.js";
 
 // mock-isolation: Keep synthetic replay policies independent of plugin runtime discovery.
 vi.mock("../plugins/provider-hook-runtime.js", async () => {
-  const { buildAnthropicReplayPolicyForModel } = await vi.importActual<
-    typeof import("../plugins/provider-replay-helpers.js")
-  >("../plugins/provider-replay-helpers.js");
+  const { buildAnthropicReplayPolicyForModel, buildGoogleGeminiReplayPolicy } =
+    await vi.importActual<typeof import("../plugins/provider-replay-helpers.js")>(
+      "../plugins/provider-replay-helpers.js",
+    );
   type Context = {
     modelId?: string;
     modelApi?: string;
@@ -37,6 +38,7 @@ vi.mock("../plugins/provider-hook-runtime.js", async () => {
   type Policy = ReturnType<typeof buildAnthropicReplayPolicyForModel> | typeof nullReplay;
   const policies: Array<[string, (context: Context) => Policy | undefined]> = [
     ["anthropic", anthropic],
+    ["google", buildGoogleGeminiReplayPolicy],
     ["amazon-bedrock", anthropic],
     ["ollama", () => undefined],
     [
@@ -90,6 +92,17 @@ describe("resolveTranscriptPolicy", () => {
       ...overrides,
     });
   }
+
+  it.each([
+    ["google", "google-interactions", true],
+    ["google", "google-generative-ai", true],
+    ["unowned", "google-interactions", true],
+    ["anthropic", "anthropic-messages", false],
+    ["openai", "openai-responses", false],
+    ["ollama", "ollama", false],
+  ] as const)("resolves signed thinking retention for %s on %s", (provider, api, expected) => {
+    expect(resolve(provider, "model", api).preserveSignedThinkingBeforeCompaction).toBe(expected);
+  });
 
   it("opts only full-history transports into turn instruction references", () => {
     for (const [provider, api] of [

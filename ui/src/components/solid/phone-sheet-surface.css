@@ -22,7 +22,6 @@
   margin-block: 8px 2px;
   border-radius: var(--radius-full);
   background: var(--border-strong);
-  /* The grabber swipes the sheet down; its touch target extends past the pill. */
   touch-action: none;
 
   &::before {
@@ -45,10 +44,7 @@
   }
 }
 
-/* A long list at phone width: the same list and search in a bottom sheet, matching PhoneSheet's
-   panel. The native top layer's backdrop keeps the page behind it from taking taps. */
 .oc-overlay[popover][data-picker-phone-sheet]:popover-open {
-  /* The visible height excludes the keyboard's pan offset; the canvas supplies its bottom. */
   --sheet-viewport-height: 100dvh;
   --sheet-visible-height: var(--shell-visible-height, var(--shell-canvas-height));
   position: fixed;
@@ -64,7 +60,6 @@
     background: var(--overlay-modal-backdrop);
   }
 
-  /* Filtering leaves the sheet at its viewport maximum under the keyboard. */
   &:has(.header-search[data-searching]) {
     height: 100dvh;
   }
@@ -85,7 +80,6 @@
   }
 }
 
-/* Leave the grabber's swipe area above the first menu row. */
 .picker-select__grabber {
   margin-block-end: 14px;
 }

@@ -41,7 +41,6 @@ export function createHostIngressFixture(
   fields: Partial<GatewayRequestContext> = {},
 ) {
   let live = true;
-  // The synthetic Gateway supplies only config and explicitly requested services.
   let gateway = { getRuntimeConfig: () => cfg, ...fields } as GatewayRequestContext;
   const owner = { channelId, isLive: () => live, resolveGatewayContext: () => gateway };
   const ingress = createHostChannelIngressRuntime(owner);

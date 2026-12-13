@@ -274,7 +274,6 @@ it.each([
 
 it("passes live preferences to the shared renderer without enabling disabled placement", async () => {
   const { range, preview } = await mount({ ...disabledPlacement, visibility: 0 });
-  // Hold the preview open while the shared renderer loads at nonzero visibility.
   activate(range, "drag");
   await preview.updateComplete;
   expect(preview.preferenceOverride?.visibility).toBe(0);

@@ -419,6 +419,10 @@ the line check. This heuristic can miss loops and can stop legitimate output wit
 sufficiently dominant repetition. Output limits still bound requests that the
 detector misses.
 
+A block that keeps growing only whitespace (newlines, spaces or tabs) stops
+sooner: when its trailing whitespace run reaches 4,096 characters, it is stopped
+the same way.
+
 To stop irregular mixtures of repeated lines earlier, opt in for the affected
 model:
 

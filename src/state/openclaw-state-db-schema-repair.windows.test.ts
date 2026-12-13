@@ -9,7 +9,6 @@ import { migrateAgentDatabaseRelativePaths as migrate } from "./openclaw-state-d
 import type { AgentDatabases, DB } from "./openclaw-state-db.generated.js";
 
 vi.hoisted(() => {
-  // The custody runner can preload these owners before the Windows path mock.
   vi.resetModules();
 });
 
@@ -20,7 +19,6 @@ vi.mock("node:path", async (importOriginal) => {
 
 beforeEach(() => {
   mockProcessPlatform("win32");
-  // The in-memory migration rows use synthetic roots, including UNC hosts.
   vi.spyOn(pathExistence, "resolveIdentityPathViaExistingAncestorSync").mockImplementation(
     (root) => root,
   );

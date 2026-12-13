@@ -17,12 +17,10 @@ type DesktopSecurityFailureDetail = {
   status?: number;
 };
 
-/** noVNC creates and owns the canvas inside the retained desktop surface. */
 export function desktopCanvas(surface: HTMLElement | undefined): HTMLCanvasElement | null {
   return surface?.querySelector<HTMLCanvasElement>("canvas") ?? null;
 }
 
-/** Connection-local geometry; noVNC still owns canvas scaling and input coordinates. */
 function createDesktopViewport(host: HTMLElement) {
   const viewport = host.ownerDocument.createElement("div");
   viewport.style.cssText = "width:100%;height:100%;overflow:hidden";
@@ -40,8 +38,6 @@ function createDesktopViewport(host: HTMLElement) {
       return;
     }
     const box = viewport.getBoundingClientRect();
-    // Decide gutter reservation from the outer box: a classic scrollbar must not
-    // remove its own overflow by shrinking clientWidth/clientHeight on the next frame.
     const overflows =
       mode === "fit-height"
         ? box.height * canvas.width > box.width * canvas.height
@@ -50,12 +46,9 @@ function createDesktopViewport(host: HTMLElement) {
     viewport.style.overflowY = mode === "fit-width" && overflows ? "scroll" : "hidden";
     const width = viewport.clientWidth;
     const height = viewport.clientHeight;
-    // Hidden retained viewers keep their last geometry until presentation resumes.
     if (!width || !height) {
       return;
     }
-    // Enlarge only the unconstrained dimension of noVNC's public target. Its
-    // normal fit calculation then selects the requested axis, including input scale.
     target.style.width = `${mode === "fit-height" ? Math.max(width, (height * canvas.width) / canvas.height) : width}px`;
     target.style.height = `${mode === "fit-width" ? Math.max(height, (width * canvas.height) / canvas.width) : height}px`;
   };
@@ -77,8 +70,6 @@ function createDesktopViewport(host: HTMLElement) {
         if (!resize) {
           resize = new ResizeObserver(update);
           resize.observe(viewport);
-          // Canvas bitmap dimensions are the framebuffer, unlike its scaled CSS size.
-          // Child observation also covers noVNC attaching the canvas after connect().
           framebuffer = new MutationObserver(update);
           framebuffer.observe(target, {
             childList: true,
@@ -132,15 +123,12 @@ type RfbConstructor = new (
 ) => RfbClient;
 
 const loadDefaultRfb = async () => {
-  // @novnc/novnc 1.7 exports RFB from the package root; keeping this import
-  // here ensures the substantial client stays in the lazy desktop chunk.
   const module = (await retryControlUiImport(() => import("@novnc/novnc"))) as {
     default: RfbConstructor;
   };
   return module.default;
 };
 
-/** Thin owner for one noVNC RFB lifecycle. */
 export class DesktopClient {
   async connect(options: {
     background?: string;
@@ -160,7 +148,6 @@ export class DesktopClient {
   }): Promise<DesktopConnectionHandle> {
     const Rfb = await loadDefaultRfb();
     const wsUrl = resolveGatewayWebSocketUrl(options.wsUrl, options.gatewayUrl);
-    // The socket claims control before RFB authentication; canceled lazy loads must not open it.
     if (!options.isCurrent()) {
       throw new DOMException("Desktop connection is no longer current", "AbortError");
     }
@@ -191,7 +178,6 @@ export class DesktopClient {
     let connected = false;
     let sizingMode = options.sizingMode ?? "fit";
     const dispatchKeyboardEvent = (event: KeyboardEvent) => {
-      // noVNC owns translation for both canvas input and the mobile keyboard bridge.
       desktopCanvas(options.target)?.dispatchEvent(event);
     };
     const cloneKeyboardEvent = (event: KeyboardEvent, type = event.type) =>
@@ -217,7 +203,6 @@ export class DesktopClient {
     };
     const trackKeyDown = (event: KeyboardEvent) => {
       const code = event.code || event.key;
-      // noVNC completes virtual presses and macOS CapsLock toggles on keydown.
       if (
         !rfb.viewOnly &&
         !retired &&
@@ -230,8 +215,6 @@ export class DesktopClient {
     const trackKeyUp = (event: KeyboardEvent) => heldKeys.delete(event.code || event.key);
     const clearHeldKeys = () => heldKeys.clear();
     const releaseHeldKeys = () => {
-      // noVNC's viewOnly setter suppresses ungrab's keyups. Send them through
-      // its keyboard owner before setting viewOnly, while the socket can still write.
       for (const event of heldKeys.values()) {
         dispatchKeyboardEvent(cloneKeyboardEvent(event, "keyup"));
       }
@@ -246,8 +229,6 @@ export class DesktopClient {
       options.target.contains(options.target.ownerDocument.activeElement);
     const guestMeta = /^(darwin|macos)$/iu.test(options.platform ?? "");
     const clipboardPress = (key: string) => {
-      // Keep physical modifiers balanced, including when Command on this computer
-      // needs to become Control on the desktop. Shift stays down for terminal paste.
       const held = [...heldKeys.values()].filter((e) => e.key === "Meta" || e.key === "Control");
       for (const event of held) {
         dispatchKeyboardEvent(cloneKeyboardEvent(event, "keyup"));
@@ -274,8 +255,6 @@ export class DesktopClient {
         event.stopImmediatePropagation();
         clipboardPress(key);
       } else if (modifier && key === "v") {
-        // Let the browser deliver an actual paste, rather than asking the guest
-        // to paste its old clipboard or requesting ambient clipboard access.
         event.stopImmediatePropagation();
       }
     };
@@ -322,8 +301,6 @@ export class DesktopClient {
       rfb.viewOnly = true;
     };
     const applySizing = () => {
-      // Provider permission is not negotiated RFB support. noVNC owns negotiation
-      // and resize scheduling, but only the current authenticated controller may opt in.
       rfb.resizeSession = false;
       if (retired || !options.isCurrent()) {
         return;
@@ -338,10 +315,8 @@ export class DesktopClient {
         sizingMode === "match";
     };
     applySizing();
-    // noVNC's EventTargetMixin ignores listener options, including AbortSignal.
     const stopRfb = [
       listen(rfb, "clipboard", (event) => {
-        // A guest can publish clipboard changes without a user copying anything.
         if (retired || rfb.viewOnly || !options.isCurrent()) {
           return;
         }
@@ -364,7 +339,6 @@ export class DesktopClient {
         applySizing();
       }),
       listen(rfb, "disconnect", (event) => {
-        // noVNC's terminal state is permanent; callbacks may synchronously retire this handle.
         retired = true;
         disableInput();
         stopInputTracking();
@@ -400,8 +374,6 @@ export class DesktopClient {
         if (retired || inputDisabled || !options.isCurrent()) {
           return false;
         }
-        // noVNC cannot release a drag through its public API after the canvas is
-        // hidden. Retire that connection instead of retaining pressed remote buttons.
         if (!presented && activePointers.size > 0) {
           return false;
         }
@@ -421,13 +393,8 @@ export class DesktopClient {
       },
       sendKeyboardEvent: (event) => dispatchKeyboardEvent(cloneKeyboardEvent(event)),
       sendText: (text) => {
-        // Mobile IMEs can omit keydown/keyup. "Unidentified" asks noVNC's
-        // keyboard owner to translate each inserted character and emit a
-        // balanced press/release. Line breaks need Enter rather than Unicode LF.
         const normalizedText = text.replace(/\r\n?/g, "\n");
         for (const character of normalizedText) {
-          // noVNC 1.7's DOM key translator only accepts BMP characters. Its
-          // public RFB sender supports the full Unicode scalar keysym directly.
           if (character.length === 2) {
             rfb.sendKey(0x01000000 | character.codePointAt(0)!, null);
             continue;
