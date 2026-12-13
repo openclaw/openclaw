@@ -52,8 +52,6 @@ const deps: DebugProxyCaptureRuntimeDeps = {
 
 const ONE_MIB = 1024 * 1024;
 
-// Builds a chunked (no Content-Length) response that streams `totalBytes` so the
-// bounded body reader exercises its real overflow/cancel path on the clone.
 function makeStreamingResponse(totalBytes: number): Response {
   let sent = 0;
   const stream = new ReadableStream<Uint8Array>({
@@ -119,7 +117,6 @@ async function expectTooLarge(response: Response) {
 
 beforeEach(() => {
   finalizeDebugProxyCapture(settings, deps);
-  // Each test owns a fresh injected store binding, including its admission.
   deps.getStore = () => store;
   events.length = 0;
   storeCall.mockClear();
@@ -145,7 +142,6 @@ it.each([
       ),
   ],
 ] as const)("does not discover capture paths for disabled %s", (_name, capture) => {
-  // Exercise production path discovery rather than the test-only state-dir shortcut.
   vi.stubEnv("OPENCLAW_TEST_FAST", "0");
   vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
   vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", undefined);
@@ -398,12 +394,10 @@ it("gives up on a stalled response body and lets the caller's cancellation settl
   vi.useFakeTimers();
   try {
     initializeDebugProxyCapture("test", settings, deps);
-    // A stalled tee holds caller cancellation open until capture cancels too.
     const upstream = new Response(makeStallingStream([new TextEncoder().encode("partial")]), {
       status: 200,
       headers: { "content-type": "application/json" },
     });
-    // Capture must own the only clone; a third unread branch would never cancel.
     captureHttp({ url: "https://api.example.test/stalls", method: "GET", response: upstream });
 
     let cancellationSettled = false;

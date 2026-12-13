@@ -22,7 +22,6 @@ const provider = vi.hoisted(() => ({
   rejectUltrafast: true,
   responseTier: undefined as string | undefined,
 }));
-// Fake provider I/O; request assembly, recovery, parsing, and observations stay real.
 vi.mock("openai", () => {
   class FakeOpenAI {
     responses = {
@@ -138,7 +137,6 @@ async function providerTurn(
   record: Parameters<typeof createOpenAIServiceTierObservationWrapper>[1] = () => true,
   fastMode: true | "ultrafast" = "ultrafast",
 ) {
-  // Worker inference recreates the wrapper for each model call in the same run.
   const stream = createOpenAIServiceTierObservationWrapper(
     createOpenAIFastModeWrapper(createOpenAIResponsesTransportStreamFn(), fastMode),
     record,
@@ -292,12 +290,10 @@ it("probes after ten minutes, resets on success, and keeps the cooldown for late
   await providerTurn(account);
   await providerTurn(account);
   expect(provider.tiers.slice(-5)).toEqual([...retry, ...retry, "priority"]);
-  // A rejected tier belongs to the account/model route, so a later turn does not pay for it again.
   await providerTurn({ ...account, runId: "later-run" });
   expect(provider.tiers.at(-1)).toBe("priority");
   await providerTurn({ accountRoute: "profile:openai:other", runId: "later-run" });
   expect(provider.tiers.slice(-2)).toEqual(retry);
-  // Another agent's auth store may hold a different key under the same profile id.
   await providerTurn({ ...account, authScope: "/agents/other", runId: "later-run" });
   expect(provider.tiers.slice(-2)).toEqual(retry);
 });

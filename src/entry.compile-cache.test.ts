@@ -1,4 +1,3 @@
-// Tests compile-cache child-process spawning and environment propagation.
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { constants } from "node:module";
@@ -29,8 +28,6 @@ const { enableCompileCache, getCompileCacheDir, spawn, attachChildProcessBridge 
   }),
 );
 
-// Node's enabled cache survives subsequent calls in the same instance. Observe the
-// API boundary without enabling a real cache in the shared Vitest worker.
 vi.mock("node:module", async (importOriginal) => {
   const { mockNodeBuiltinModule } = await import("./plugin-sdk/test-helpers/node-builtin-mocks.js");
   return mockNodeBuiltinModule(
@@ -41,7 +38,6 @@ vi.mock("node:module", async (importOriginal) => {
 });
 vi.mock("node:child_process", async (importOriginal) => {
   const { mockNodeBuiltinModule } = await import("./plugin-sdk/test-helpers/node-builtin-mocks.js");
-  // The fixture covers the three-argument spawn call used with inherited stdio.
   return mockNodeBuiltinModule<{ spawn: Spawn }>(
     () => importOriginal<typeof import("node:child_process")>(),
     { spawn },
@@ -94,7 +90,6 @@ describe("entry compile cache", () => {
     vi.spyOn(process, "execArgv", "get").mockReturnValue(["--no-warnings"]);
     processKill = vi.spyOn(process, "kill").mockReturnValue(true);
     originalExitCode = process.exitCode;
-    // A nondefault status proves settlement has not published either success or failure.
     process.exitCode = 17;
     writeStderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
   });
@@ -126,7 +121,6 @@ describe("entry compile cache", () => {
   }
 
   function useSourceEntry() {
-    // The respawn policy classifies the entry extension; it never reads this file.
     entryFile = path.join(root, "src", "entry.ts");
     argv[1] = entryFile;
   }

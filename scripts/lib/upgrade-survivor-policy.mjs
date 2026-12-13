@@ -278,7 +278,11 @@ export function supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec
   }
   const version = parsePublishedReleaseVersion(baselineSpec);
   if (scenario === "cron-requester-admission") {
-    return baselineSpec === "openclaw@2026.11.5" || baselineSpec === "openclaw@2026.12.7";
+    return (
+      baselineSpec === "openclaw@2026.11.5" ||
+      baselineSpec === "openclaw@2026.12.7" ||
+      baselineSpec === "openclaw@2026.12.8"
+    );
   }
   if (scenario === "cron-owner-doctor") {
     return baselineSpec === "openclaw@2026.9.4" || baselineSpec === "openclaw@2026.9.7";

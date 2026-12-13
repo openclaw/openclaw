@@ -18,7 +18,6 @@ export async function ensureWritableSkillDirectories(
     observed?: Awaited<ReturnType<Root["stat"]>>,
   ): Promise<void> => {
     const scopedPath = `.${path.sep}${relativeDir}`;
-    // Listing already admits child metadata; only a mode change needs a mutation descriptor.
     const current = observed ?? (await boundary.stat(scopedPath));
     if (
       !current.isDirectory ||
@@ -37,7 +36,6 @@ export async function ensureWritableSkillDirectories(
         throw new Error("Could not open skill directory safely", { cause: opened.error });
       }
       try {
-        // Sealed release copies (including legacy sandboxes) need writable directories, not files.
         const writableMode = (sourceMode ?? opened.stat.mode) | 0o700;
         if (opened.stat.mode !== writableMode) {
           assertCurrent?.();
@@ -47,7 +45,6 @@ export async function ensureWritableSkillDirectories(
         fs.closeSync(opened.fd);
       }
     }
-    // Copying owns this directory's children; only legacy cleanup walks the tree.
     if (sourceMode !== undefined) {
       return;
     }
