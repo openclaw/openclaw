@@ -63,6 +63,19 @@ export const agentSessionQueuePromptContext: unique symbol = Symbol.for(
   "openclaw.agent-session.queue-prompt-context",
 );
 
+/** Input queued after the loop's final drain continues the run unless its last request failed. */
+export function continuesWithQueuedInput(
+  lastAssistant: { stopReason?: string } | undefined,
+  agent: { hasQueuedMessages(): boolean },
+): boolean {
+  return (
+    lastAssistant !== undefined &&
+    lastAssistant.stopReason !== "error" &&
+    lastAssistant.stopReason !== "aborted" &&
+    agent.hasQueuedMessages()
+  );
+}
+
 export abstract class AgentSessionPrompting extends AgentSessionBase {
   private logicalPromptActive = false;
   private promptPreparation?: () => Promise<void | PromptAdmission>;
@@ -211,7 +224,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     // Messages queued by agent_end handlers arrive after the loop's final queue drain.
     // A failed request stays unanswered for the run owner to retry, so queued input
     // must not continue past it; a steer's caller re-queues it when this run settles.
-    return msg.stopReason !== "error" && this.agent.hasQueuedMessages() ? "continue" : "settled";
+    return continuesWithQueuedInput(msg, this.agent) ? "continue" : "settled";
   }
 
   private createUserMessage(

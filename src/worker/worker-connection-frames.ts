@@ -51,6 +51,17 @@ import {
   WORKER_TURN_ADMISSION_METHOD,
 } from "../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import {
+  type WorkerTurnSteerFrame,
+  type WorkerTurnSteerReceiptParams,
+  type WorkerTurnSteerWithdrawFrame,
+  WORKER_TURN_STEER_EVENT,
+  WORKER_TURN_STEER_RECEIPT_METHOD,
+  WORKER_TURN_STEER_WITHDRAW_EVENT,
+  validateWorkerTurnSteerFrame,
+  validateWorkerTurnSteerReceiptResponse,
+  validateWorkerTurnSteerWithdrawFrame,
+} from "../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
+import {
   validateWorkerTurnAdmissionResponseFrame,
   validateWorkerToolAdmissionResponseFrame,
   validateWorkerExecApprovalResponseFrame,
@@ -175,8 +186,11 @@ export function closeInvalidWorkerFrame(socket: WorkerFrameSocket): void {
   }
 }
 
+export type WorkerTurnSteeringFrame = WorkerTurnSteerFrame | WorkerTurnSteerWithdrawFrame;
+
 export class WorkerConnectionFrameDispatcher {
   private readonly observations = new Set<string>();
+  private readonly steerReceipts = new Set<string>();
   private readonly expiredToolAdmissions = new Set<string>();
   private warnedObservationLoss = false;
   private readonly pending = createPendingRequestRegistry<
@@ -187,6 +201,9 @@ export class WorkerConnectionFrameDispatcher {
   private readonly gatewayToolUpdateListeners = new Set<
     (frame: WorkerGatewayToolUpdateFrame) => void
   >();
+  private readonly turnSteerListeners = new Set<(frame: WorkerTurnSteeringFrame) => void>();
+  // Steering can arrive before the turn opens its prompt; it reads these in order.
+  private readonly turnSteerInputs: WorkerTurnSteeringFrame[] = [];
   onInferenceFrame = (_frame: WorkerInferenceEventFrame | WorkerInferenceTerminalFrame) => {};
 
   constructor(private readonly options: WorkerConnectionFrameDispatcherOptions) {}
@@ -195,12 +212,26 @@ export class WorkerConnectionFrameDispatcher {
     return registerListener(this.gatewayToolUpdateListeners, listener);
   }
 
+  onTurnSteer(listener: (frame: WorkerTurnSteeringFrame) => void): () => void {
+    const release = registerListener(this.turnSteerListeners, listener);
+    for (const frame of this.turnSteerInputs.splice(0)) {
+      notifyListeners(this.turnSteerListeners, frame);
+    }
+    return release;
+  }
+
   dispatchReadyFrame(frame: unknown, socket: WorkerFrameSocket): void {
     if (isRecord(frame)) {
       if (frame.type === "res" && typeof frame.id === "string") {
         if (this.observations.delete(frame.id)) {
           if (!validateWorkerModelObservationResponse(frame) || !frame.ok) {
             this.warnObservationLoss();
+          }
+          return;
+        }
+        if (this.steerReceipts.delete(frame.id)) {
+          if (!validateWorkerTurnSteerReceiptResponse(frame)) {
+            closeInvalidWorkerFrame(socket);
           }
           return;
         }
@@ -222,6 +253,20 @@ export class WorkerConnectionFrameDispatcher {
               isWorkerGatewayToolFrameWithinBudget(frame, frame.payload.result)
             ) {
               notifyListeners(this.gatewayToolUpdateListeners, frame);
+              return;
+            }
+            break;
+          case WORKER_TURN_STEER_EVENT:
+          case WORKER_TURN_STEER_WITHDRAW_EVENT:
+            if (
+              validateWorkerTurnSteerFrame(frame) ||
+              validateWorkerTurnSteerWithdrawFrame(frame)
+            ) {
+              if (this.turnSteerListeners.size === 0) {
+                this.turnSteerInputs.push(frame);
+              } else {
+                notifyListeners(this.turnSteerListeners, frame);
+              }
               return;
             }
             break;
@@ -287,12 +332,35 @@ export class WorkerConnectionFrameDispatcher {
     }
   }
 
+  // Same FIFO, fire-and-forget delivery as model observations: a lost receipt leaves the
+  // input to its committed row or the run's terminal on the Gateway.
+  sendTurnSteerReceipt(receipt: WorkerTurnSteerReceiptParams): void {
+    const socket = this.options.isReady() ? this.options.socket() : undefined;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    const id = randomUUID();
+    const frame = { type: "req", id, method: WORKER_TURN_STEER_RECEIPT_METHOD, params: receipt };
+    this.steerReceipts.add(id);
+    try {
+      socket.send(JSON.stringify(frame), (error) => {
+        if (error) {
+          this.steerReceipts.delete(id);
+        }
+      });
+    } catch {
+      // The socket is closing; the Gateway settles this input without the receipt.
+      this.steerReceipts.delete(id);
+    }
+  }
+
   rejectPending(error: Error): void {
     if (this.observations.size > 0) {
       this.observations.clear();
       this.warnObservationLoss();
     }
     this.expiredToolAdmissions.clear();
+    this.steerReceipts.clear();
     this.pending.rejectAll(error);
   }
 

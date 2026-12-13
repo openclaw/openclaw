@@ -49,6 +49,10 @@ import { createWorkerBrowserToolRuntime, type WorkerBrowserRuntime } from "./bro
 import { createWorkerComputerTool } from "./computer-runtime.js";
 import { createWorkerLiveRuntime, type WorkerLiveClient } from "./embedded-agent-live.runtime.js";
 import {
+  runSteerableWorkerPrompt,
+  type WorkerTurnSteeringSource,
+} from "./embedded-agent-steering.js";
+import {
   createWorkerTranscriptRuntime,
   toWorkerInferenceContext,
   type WorkerTranscriptClient,
@@ -106,6 +110,7 @@ type RunWorkerEmbeddedTurnParams = Omit<
     event: Omit<WorkerTurnAdmissionParams, "runEpoch">,
     onWritten: () => void,
   ) => Promise<boolean>;
+  steering?: WorkerTurnSteeringSource;
 };
 
 /** Descriptor-owned inputs can be prepared while Gateway hello is in flight. */
@@ -594,10 +599,12 @@ export async function runWorkerEmbeddedTurn(
         liveRuntime.handleSessionEvent({ type: "agent_end", messages: [], willRetry: false });
       } else {
         const prompt = () =>
-          session.agent.prompt([
-            { role: "user", content, timestamp: Date.now() },
-            ...(runtimeContext ? [runtimeContext] : []),
-          ]);
+          runSteerableWorkerPrompt(session, params.steering, () =>
+            session.agent.prompt([
+              { role: "user", content, timestamp: Date.now() },
+              ...(runtimeContext ? [runtimeContext] : []),
+            ]),
+          );
         if (params.nativeInference) {
           await prompt();
         } else {

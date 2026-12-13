@@ -94,6 +94,7 @@ export async function executeWorkerTurn(
     assertRunCurrent: () => void;
     onTerminal: () => void;
     onReply: (result: EmbeddedAgentRunResult) => void;
+    bindToolAuthorityRoute?: (route: { provider: string; model: string }) => Promise<void>;
   },
 ) {
   const { placement, turn: input } = params;
@@ -197,6 +198,8 @@ export async function executeWorkerTurn(
       turn,
       assertCurrent: assertContextCurrent,
     });
+    assertContextCurrent();
+    await params.bindToolAuthorityRoute?.({ provider: modelRef.provider, model: modelRef.model });
 
     assertContextCurrent();
     const credential = await waitForTurnOperation({

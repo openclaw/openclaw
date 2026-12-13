@@ -47,6 +47,10 @@ import { withSessionManagerAppend } from "./sessions/session-manager-append-admi
 import { prepareSessionManagerSync } from "./sessions/session-manager-incognito-scope.js";
 import { boundSessionToolResult } from "./sessions/session-tool-result-preparation.js";
 import {
+  getSteeringMessageIdentity,
+  setSteeringMessageIdentity,
+} from "./sessions/steering-message-identity.js";
+import {
   extractToolCallsFromAssistant,
   extractToolResultId,
   rewriteToolResultIds,
@@ -374,7 +378,14 @@ export function installSessionToolResultGuard(
     // Update only committed state, before callbacks can re-enter or throw.
     recordPendingReceipt(entryId, persistedMessage, viewWasSuperseded === true);
     if (appended) {
-      void context.onMessagePersisted?.(persistedMessage);
+      // The receipt is an immutable copy; steering receipts follow the committed row.
+      const steerIdentity = getSteeringMessageIdentity(acknowledgementSource);
+      let notified = persistedMessage;
+      if (steerIdentity && getSteeringMessageIdentity(persistedMessage) !== steerIdentity) {
+        notified = { ...persistedMessage };
+        setSteeringMessageIdentity(notified, steerIdentity);
+      }
+      void context.onMessagePersisted?.(notified);
     }
     if (!appended || !sessionTarget) {
       return { entryId, message: persistedMessage, appended, ...(anchor ? { anchor } : {}) };
