@@ -379,7 +379,7 @@ async function runWithModelFallbackInternal<T>(
             authRuntime,
             authStore,
             candidateAuthProfileIds,
-            cooldownProbeUsedProviders,
+            transientProbeAlreadyUsed: cooldownProbeUsedProviders.has(candidate.provider),
             agentDir: params.agentDir,
             sessionId: params.sessionId,
             lane: params.lane,

@@ -15,10 +15,6 @@ const result = spawnSync(
   ],
   {
     stdio: "inherit",
-    env: {
-      ...process.env,
-      OPENCLAW_EXPECT_PROBE_RETRY: process.env.OPENCLAW_EXPECT_PROBE_RETRY ?? "true",
-    },
   },
 );
 

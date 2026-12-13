@@ -60,7 +60,8 @@ export function isKnownPreDispatchProbeFailure(error: unknown): boolean {
   return (
     error instanceof Error &&
     error.name === "WorkerRunnerUnavailableError" &&
-    (error as Error & { providerDispatchStarted?: unknown }).providerDispatchStarted === false
+    "providerDispatchStarted" in error &&
+    error.providerDispatchStarted === false
   );
 }
 
@@ -82,7 +83,7 @@ export async function prepareCooldownProbeAttempt(params: {
   authRuntime: ModelFallbackAuthRuntime;
   authStore: AuthProfileStore;
   candidateAuthProfileIds: string[];
-  cooldownProbeUsedProviders: Set<string>;
+  transientProbeAlreadyUsed: boolean;
   agentDir?: string;
   sessionId?: string;
   lane?: string;
@@ -163,10 +164,7 @@ export async function prepareCooldownProbeAttempt(params: {
 
   if (shouldAllowCooldownProbeForReason(decision.reason)) {
     const isTransientCooldownReason = shouldUseTransientCooldownProbeSlot(decision.reason);
-    if (
-      isTransientCooldownReason &&
-      params.cooldownProbeUsedProviders.has(params.candidate.provider)
-    ) {
+    if (isTransientCooldownReason && params.transientProbeAlreadyUsed) {
       const error = `Provider ${params.candidate.provider} is in cooldown (check already attempted this run)`;
       params.pushSkippedAttempt(error, decision.reason, authMode);
       await params.observeCandidateDecision("skip_candidate", {
