@@ -79,7 +79,10 @@ function installedProcSafe(platform: "freebsd" | "win32" = "freebsd") {
 
   const observed: { startTimeMicros?: number; startTimeSinceBootMicros?: number } =
     platform === "win32" ? { startTimeMicros: 5_200_002 } : { startTimeSinceBootMicros: 5_200_002 };
-  const sourceIdentity = { isSupported: vi.fn(() => true), readProcessIdentity: vi.fn(() => observed) };
+  const sourceIdentity = {
+    isSupported: vi.fn(() => true),
+    readProcessIdentity: vi.fn(() => observed),
+  };
   const identity = { readProcessIdentity: vi.fn(() => observed) };
   const privateModules = path.join(destination, "runtime", "node_modules");
   const privateEntry = path.join(privateModules, procSafe, "dist", "identity.js");
@@ -258,33 +261,41 @@ it("retains Windows process identity without requiring a breakaway launcher", ()
   expect(fixture.staged).not.toHaveBeenCalled();
 });
 
-it.each([false, true])("requires native Windows support only for breakaway=%s", (windowsBreakaway) => {
-  mockProcessPlatform("win32");
-  fixture = installedProcSafe("win32");
-  fixture.sourceIdentity.isSupported.mockReturnValue(false);
-  const stage = () => stageManagedHandoffRuntime(destination, { windowsBreakaway });
-  if (windowsBreakaway) {
-    expect(stage).toThrow("requires the Windows native breakaway runtime");
-  } else {
-    expect(stage()).toHaveLength(3);
-  }
-  expect(fixture.staged).not.toHaveBeenCalled();
-});
+it.each([false, true])(
+  "requires native Windows support only for breakaway=%s",
+  (windowsBreakaway) => {
+    mockProcessPlatform("win32");
+    fixture = installedProcSafe("win32");
+    fixture.sourceIdentity.isSupported.mockReturnValue(false);
+    const stage = () => stageManagedHandoffRuntime(destination, { windowsBreakaway });
+    if (windowsBreakaway) {
+      expect(stage).toThrow("requires the Windows native breakaway runtime");
+    } else {
+      expect(stage()).toHaveLength(3);
+    }
+    expect(fixture.staged).not.toHaveBeenCalled();
+  },
+);
 
-it.each([false, true])("requires the Windows native package only for breakaway=%s", (windowsBreakaway) => {
-  mockProcessPlatform("win32");
-  fixture = installedProcSafe("win32");
-  fixture.source.resolve.mockImplementation(() => {
-    throw Object.assign(new Error("Optional native package is absent"), { code: "MODULE_NOT_FOUND" });
-  });
-  const stage = () => stageManagedHandoffRuntime(destination, { windowsBreakaway });
-  if (windowsBreakaway) {
-    expect(stage).toThrow("Optional native package is absent");
-  } else {
-    expect(stage()).toHaveLength(3);
-  }
-  expect(fixture.staged).not.toHaveBeenCalled();
-});
+it.each([false, true])(
+  "requires the Windows native package only for breakaway=%s",
+  (windowsBreakaway) => {
+    mockProcessPlatform("win32");
+    fixture = installedProcSafe("win32");
+    fixture.source.resolve.mockImplementation(() => {
+      throw Object.assign(new Error("Optional native package is absent"), {
+        code: "MODULE_NOT_FOUND",
+      });
+    });
+    const stage = () => stageManagedHandoffRuntime(destination, { windowsBreakaway });
+    if (windowsBreakaway) {
+      expect(stage).toThrow("Optional native package is absent");
+    } else {
+      expect(stage()).toHaveLength(3);
+    }
+    expect(fixture.staged).not.toHaveBeenCalled();
+  },
+);
 
 it("retains the Windows breakaway executable and loads its private public spawner", async () => {
   mockProcessPlatform("win32");

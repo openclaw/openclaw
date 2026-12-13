@@ -2,15 +2,18 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
+import { createServer } from "node:http";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { createServer } from "node:http";
 import { runGatewayLoop } from "../cli/gateway-cli/run-loop.js";
 import { runSystemAgentGatewayTask } from "../gateway/server-methods/system-agent-execution.js";
 import { createGatewayActiveWorkSnapshot } from "../infra/gateway-active-work.js";
 import { setPreRestartDeferralCheck } from "../infra/restart.js";
-import { loadWindowsManagedHandoffSpawner, stageManagedHandoffNativeRuntime } from "../infra/update-managed-service-handoff-native.js";
 import { createSqliteAuditRecordStore } from "../infra/sqlite-audit-record-store.js";
+import {
+  loadWindowsManagedHandoffSpawner,
+  stageManagedHandoffNativeRuntime,
+} from "../infra/update-managed-service-handoff-native.js";
 import { getCommandLaneSnapshot, getTotalQueueSize } from "../process/command-queue.js";
 import {
   getActiveGatewayRootWorkCount,
@@ -173,7 +176,11 @@ async function prepareUpdateEscape(root: string): Promise<void> {
   fs.mkdirSync(path.join(directory, "runtime"), { recursive: true });
   stageManagedHandoffNativeRuntime(directory, { windowsBreakaway: true });
   const spawnRetained = loadWindowsManagedHandoffSpawner(directory);
-  const child = spawnRetained(process.execPath, ["-e", `
+  const child = spawnRetained(
+    process.execPath,
+    [
+      "-e",
+      `
     const fs = require("node:fs");
     const parentPid = ${process.pid};
     const result = ${JSON.stringify(result)};
@@ -190,14 +197,20 @@ async function prepareUpdateEscape(root: string): Promise<void> {
       }
       if (Date.now() >= deadline) process.exit(2);
     }, 25);
-  `], { detached: true, stdio: "ignore", breakawayFromJob: true });
+  `,
+    ],
+    { detached: true, stdio: "ignore", breakawayFromJob: true },
+  );
   const failed = new Promise<never>((_, reject) => child.once("error", reject));
-  await Promise.race([failed, (async () => {
-    const deadline = Date.now() + 30000;
-    while (!fs.existsSync(ready)) {
-      if (Date.now() >= deadline) throw new Error("Native update escape did not become ready");
-      await delay(25);
-    }
-  })()]);
+  await Promise.race([
+    failed,
+    (async () => {
+      const deadline = Date.now() + 30000;
+      while (!fs.existsSync(ready)) {
+        if (Date.now() >= deadline) throw new Error("Native update escape did not become ready");
+        await delay(25);
+      }
+    })(),
+  ]);
   child.unref();
 }

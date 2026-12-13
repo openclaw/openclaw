@@ -73,7 +73,11 @@ export async function prepareManagedHandoffParentStore(options: ParentStoreOptio
       databaseIdentity: prepared.value,
       close,
       async stageRuntime(directory: string, options?: { windowsBreakaway?: boolean }) {
-        const reply = await run({ kind: "stageRuntime", directory, windowsBreakaway: options?.windowsBreakaway });
+        const reply = await run({
+          kind: "stageRuntime",
+          directory,
+          windowsBreakaway: options?.windowsBreakaway,
+        });
         if (reply.kind !== "stageRuntime") {
           throw new Error("Invalid handoff runtime staging reply");
         }

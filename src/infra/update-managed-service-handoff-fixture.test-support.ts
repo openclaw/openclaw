@@ -13,7 +13,8 @@ const { kill, tmp, spawn, worker, windowsSpawn, systemdInstallation } = vi.hoist
   spawn: vi.fn(),
   worker: { real: false },
   windowsSpawn: vi.fn(),
-  systemdInstallation: vi.fn<typeof import("../daemon/systemd-scope.js").findSystemdGatewayInstallation>(),
+  systemdInstallation:
+    vi.fn<typeof import("../daemon/systemd-scope.js").findSystemdGatewayInstallation>(),
 }));
 
 const mockedChildren = new Set<ReturnType<typeof createSpawnMock>>();

@@ -539,10 +539,13 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
               ...processCapture.ownedPids,
             ]),
           );
-          const preparedEscape = await fetch(`http://127.0.0.1:${gatewayPort}/prepare-update-escape`, {
-            method: "POST",
-            signal: AbortSignal.timeout(WAIT_TIMEOUT_MS),
-          });
+          const preparedEscape = await fetch(
+            `http://127.0.0.1:${gatewayPort}/prepare-update-escape`,
+            {
+              method: "POST",
+              signal: AbortSignal.timeout(WAIT_TIMEOUT_MS),
+            },
+          );
           expect(preparedEscape.status).toBe(200);
           expect(await preparedEscape.json()).toEqual({ ready: true });
           externalStop = {
@@ -578,10 +581,15 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
           const escapePath = path.join(rootDir, `update-escape-${externalRun.pid}.json`);
           const escapeDeadline = Date.now() + WAIT_TIMEOUT_MS;
           while (!(await fs.stat(escapePath).catch(() => undefined))) {
-            if (Date.now() >= escapeDeadline) throw new Error("Managed update died with its Scheduled Task");
+            if (Date.now() >= escapeDeadline)
+              throw new Error("Managed update died with its Scheduled Task");
             await sleep();
           }
-          const escaped = JSON.parse(await fs.readFile(escapePath, "utf8")) as { pid: number; parentPid: number; survived: boolean };
+          const escaped = JSON.parse(await fs.readFile(escapePath, "utf8")) as {
+            pid: number;
+            parentPid: number;
+            survived: boolean;
+          };
           expect(escaped).toMatchObject({ parentPid: externalRun.pid, survived: true });
           await waitForProcessExit(escaped.pid);
           await waitForLoopbackPortRelease(gatewayPort);

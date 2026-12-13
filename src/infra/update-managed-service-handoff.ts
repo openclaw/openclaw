@@ -1085,7 +1085,9 @@ async function spawnManagedServiceUpdateHandoff(
       await writeSystemdHandoffEnvironment(helperParams.environmentPath, env);
     }
     const windowsBreakaway = params.supervisor === "schtasks" && !params.action;
-    helperParams.sensitivePaths.push(...(await identityStore.stageRuntime(dir, { windowsBreakaway })));
+    helperParams.sensitivePaths.push(
+      ...(await identityStore.stageRuntime(dir, { windowsBreakaway })),
+    );
     const spawnHelper = windowsBreakaway ? loadWindowsManagedHandoffSpawner(dir) : spawn;
     await fs.writeFile(scriptPath, `${HANDOFF_SCRIPT}\n`, { mode: 0o700 });
     await fs.writeFile(paramsPath, `${JSON.stringify(helperParams, null, 2)}\n`, { mode: 0o600 });
