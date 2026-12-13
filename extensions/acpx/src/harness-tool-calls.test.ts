@@ -411,6 +411,7 @@ describe("createAcpToolCallProjection", () => {
         result: { content: [{ type: "text", text: "dispatch_action completed" }] },
         outcome: "success",
         executionStarted: true,
+        nativeMutation: { mutatingAction: true, replaySafe: false },
       },
     ]);
   });

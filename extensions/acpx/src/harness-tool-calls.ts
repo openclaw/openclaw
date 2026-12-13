@@ -192,7 +192,7 @@ export function createAcpToolCallProjection(params: {
         result: call.rawOutput ?? { content: [{ type: "text", text }] },
         outcome: isError ? "failure" : "success",
         executionStarted: true,
-        ...(call.unwrapped ? {} : { nativeMutation: { mutatingAction: true, replaySafe: false } }),
+        nativeMutation: { mutatingAction: true, replaySafe: false },
         ...(isError ? { failure: { error: output ? text : event.text?.trim() || text } } : {}),
       });
     },
