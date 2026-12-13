@@ -21,6 +21,8 @@ type WorkspaceAttachmentTurn = {
   config?: OpenClawConfig;
   media?: MediaFact[];
   timeoutMs: number;
+  /** Reject an attachment that cannot be prepared instead of describing it as unavailable. */
+  requirePreparation?: boolean;
 };
 
 /** Host-owned workspace files; callers keep their existing allowlists. */
@@ -490,6 +492,7 @@ export async function prepareAgentWorkspaceAttachments(params: {
             ? Math.max(0, Math.ceil(deadline - performance.now()))
             : params.turn.timeoutMs,
           abortSignal: signal,
+          ...(params.requirePreparation ? { requirePreparation: true } : {}),
         },
         assertCurrent,
       );

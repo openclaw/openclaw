@@ -109,10 +109,12 @@ source adoption therefore uses root-session recovery, not queued-input replay.
 Recovery rechecks current authority; if admission fails, it records a visible
 failure in the conversation instead of silently dropping the turn.
 
-Unmarked crash recovery has no requester source captured by graceful shutdown.
-A running sub-agent uses the requester source its run record saved at spawn. Without
-an exact recorded source, recovery records a visible refusal. It does not
-reconstruct authority from the session owner or queued-input provenance.
+When you start Import from Memory in the dashboard, the Gateway records your
+sign-in and the Memory sources you selected. After a crash, it checks your
+current access before continuing the import in the same chat.
+A running sub-agent uses the requester its run record saved at spawn. Other
+unmarked root runs have no saved requester. If the original sign-in is missing
+or access has ended, the conversation shows a refusal.
 After saving the refusal in the conversation, the Gateway ends any remaining run
 and clears its recovery marker. Later startups leave the saved notice in place.
 If writing the refusal fails, the Gateway keeps the marker and tries again at the
@@ -352,6 +354,11 @@ cron finalizers that settle after their grace warning still proceed through data
 retirement; the warning does not permanently abandon the close operation. Resume
 markers do not replace pending transcript or cron outcome writes. Embedded hosts
 also join those resources before reusing the runtime.
+
+After ten seconds, the Gateway logs each pending maintenance child. It groups
+pending session effects by producer, awaited operation, and active callback count.
+The report includes totals for effects that are settling or have a release request
+and omits session keys and content.
 
 Plugin-origin finalizers retain shared-state admission through this drain so
 worktree run leases and subagent settle records can persist before SDK retirement.
@@ -730,8 +737,9 @@ is unchanged; Stop, cancellation, archive, and reset keep their normal meanings.
 
 Graceful shutdown marks each running child, then cancels it through the ordinary
 abort path. Its run record stays open. At startup the child resumes under its saved
-requester's current authority, and the resumed run takes over the record, so its parent
-receives one completion. A refused resume (for example, no saved requester source) or a
+requester's current authority. The record stays open while the accepted resume waits
+or starts, so the resumed run can take it over and its parent receives one completion.
+A refused resume (for example, no saved requester source) or a
 failed one settles the record once as interrupted. After a crash (`SIGKILL`) a running
 child whose open record still names its orphaned run resumes the same way, under the
 requester source saved at spawn. A child with a pending stop request is not resumed.

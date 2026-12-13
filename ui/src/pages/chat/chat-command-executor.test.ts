@@ -339,6 +339,24 @@ describe("executeSlashCommand directives", () => {
     });
   });
 
+  it("reports a compaction the agent does not confirm as sent, not skipped", async () => {
+    const request = mockRequests({
+      "sessions.compact": () => ({
+        ok: true,
+        compacted: false,
+        reason: "Antigravity does not confirm compaction",
+        result: { details: { pending: true } },
+      }),
+    });
+    const result = await runCommand(request, "compact", "", "main");
+    expect(result).toEqual({
+      content: resultText("compaction.sentWithReason", {
+        reason: "Antigravity does not confirm compaction",
+      }),
+      action: "refresh",
+    });
+  });
+
   it("surfaces terminal compaction failures instead of reporting a skip", async () => {
     const request = mockRequests({
       "sessions.compact": () => ({

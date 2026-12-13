@@ -5,6 +5,7 @@ import {
   enqueueSessionEventForHost,
 } from "../../auto-reply/reply/session-event-handoff.js";
 import { shouldLogVerbose } from "../../globals.js";
+import { emitAgentEventForRunContext } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
@@ -13,7 +14,7 @@ import {
 } from "../../infra/event-session-routing.js";
 import { createModelCallStreamProgressReporter } from "../../logging/diagnostic-model-stream-progress.js";
 import { beginDiagnosticBackendActivity } from "../../logging/diagnostic-run-activity.js";
-import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
+import type { CliBackendConfig, CliBackendInputImage } from "../../plugins/cli-backend.types.js";
 import { appendCapturedOutput, createCapturedOutputBuffers } from "../../process/exec-output.js";
 import { withChildProcessOperation } from "../../process/spawn-diagnostics.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
@@ -25,6 +26,7 @@ import type {
   CliOutput,
   CliTerminalInterruption,
 } from "../cli-output-contracts.js";
+import { normalizeClaudeObservedModel } from "../cli-output-records.js";
 import { transformCliResultText } from "../cli-output-results.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
 import { formatCliOutputError, parseCliOutput } from "../cli-output.js";
@@ -84,6 +86,7 @@ export async function executeCliProcess(params: {
   resolveExecutionArgs: () => string[];
   env: Record<string, string>;
   prompt: string;
+  images: readonly CliBackendInputImage[];
   promptContext?: PreparedCliRunContext["promptContext"];
   argsPrompt?: string;
   stdin?: string;
@@ -207,6 +210,31 @@ export async function executeCliProcess(params: {
       cliBackendLog.warn(`CLI watchdog follow-up unavailable: ${formatErrorMessage(error)}`);
     }
   }
+  // The backend names its serving model in parent init and assistant frames;
+  // publishing it through the run owner lets live sessions expose the model
+  // while the run works. De-duplicated per attempt like publishMessageModel.
+  const runContext = getAgentRunContext(runParams.runId);
+  let publishedModel: string | undefined;
+  const observeBackendModel = runContext
+    ? (model: unknown) => {
+        const observed = normalizeClaudeObservedModel(model);
+        if (!observed || observed === publishedModel) {
+          return;
+        }
+        publishedModel = observed;
+        emitAgentEventForRunContext(
+          {
+            runId: runParams.runId,
+            ...(runParams.sessionKey ? { sessionKey: runParams.sessionKey } : {}),
+            ...(runParams.sessionId ? { sessionId: runParams.sessionId } : {}),
+            ...(runParams.agentId ? { agentId: runParams.agentId } : {}),
+            stream: "lifecycle",
+            data: { phase: "model", provider: context.backendResolved.id, model: observed },
+          },
+          runContext,
+        );
+      }
+    : undefined;
 
   await using contextPublisher =
     hasJsonlOutput &&
@@ -264,6 +292,7 @@ export async function executeCliProcess(params: {
             });
           }
         },
+        onObservedModel: observeBackendModel,
         onUsage: params.diagnostics?.observeUsage,
         onContextTokens: contextPublisher?.observe,
         onAttributedSubagentProgress: (parentToolUseId) => {
@@ -390,6 +419,7 @@ export async function executeCliProcess(params: {
         executionArgs: [...params.executionLeadingArgv, ...params.resolveExecutionArgs()],
         env: params.env,
         prompt: params.prompt,
+        images: params.images,
         ...(params.promptContext ? { promptContext: params.promptContext } : {}),
         useResume: params.useResume,
         forceNewSession:

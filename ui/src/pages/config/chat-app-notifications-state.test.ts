@@ -23,10 +23,14 @@ function harness(params: {
   allowFrom: string[];
   admin: boolean;
   scopes?: string[];
+  hold?: { method: string; until: Promise<void> };
   stored?: unknown;
   unreachable?: Array<{ senderId: string; reason: string }>;
 }) {
   const request = vi.fn(async (method: string, body: Record<string, unknown>) => {
+    if (method === params.hold?.method) {
+      await params.hold.until;
+    }
     switch (method) {
       case "channels.status":
         return status(params.allowFrom);
@@ -53,7 +57,7 @@ function harness(params: {
   });
   const onActionError = vi.fn();
   const state = new ChatAppNotificationsState(() => {}, onActionError);
-  state.sync({
+  const snapshot = {
     phase: "connected",
     client: { request } as unknown as GatewayBrowserClient,
     selfUser: { id: "alice" },
@@ -64,8 +68,9 @@ function harness(params: {
         scopes: params.scopes ?? (params.admin ? ["operator.admin"] : ["operator.read"]),
       },
     },
-  } as unknown as ApplicationGatewaySnapshot);
-  return { state, request, onActionError };
+  } as unknown as ApplicationGatewaySnapshot;
+  state.sync(snapshot);
+  return { state, request, onActionError, snapshot };
 }
 
 describe("chat app notification settings", () => {
@@ -98,6 +103,35 @@ describe("chat app notification settings", () => {
     expect(state.available).toBe(false);
     expect(request).not.toHaveBeenCalled();
   });
+
+  it.each(["channels.status", "users.channelIdentity"])(
+    "starts no more reads when the load retires during %s",
+    async (method) => {
+      const gate = Promise.withResolvers<void>();
+      const { state, request, snapshot } = harness({
+        links: ["42"],
+        allowFrom: [],
+        admin: false,
+        hold: { method, until: gate.promise },
+      });
+      await vi.waitFor(() => expect(request).toHaveBeenCalledWith(method, expect.anything()));
+      if (method === "channels.status") {
+        state.sync({
+          ...snapshot,
+          hello: { ...snapshot.hello!, auth: { role: "operator", scopes: [] } },
+        });
+      } else {
+        state.dispose();
+      }
+      request.mockClear();
+      gate.resolve();
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      expect(request).not.toHaveBeenCalled();
+      expect(state.accounts).toEqual([]);
+    },
+  );
 
   it("offers only a concrete allowlist entry", async () => {
     const wildcard = harness({ links: [], allowFrom: ["*"], admin: true });
@@ -269,5 +303,102 @@ describe("chat app notification settings", () => {
       },
       { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
     );
+  });
+
+  it.each(["ok", "conflict", "no_durable_identity"])(
+    "previews only the toggled linked account and settles a typed %s receipt",
+    async (receipt) => {
+      const targetKey = '["telegram","default","42"]';
+      const neighborKey = '["telegram","default","43"]';
+      const targetSettings = { enabled: false, detailLevel: "identified" };
+      const neighborSettings = { enabled: true, categories: { agentFinished: false } };
+      const { state, request, onActionError } = harness({
+        links: ["42", "43"],
+        allowFrom: [],
+        admin: false,
+        stored: { accounts: { [targetKey]: targetSettings, [neighborKey]: neighborSettings } },
+      });
+      await vi.waitFor(() => expect(state.accounts).toHaveLength(2));
+      const [target, neighbor] = state.accounts;
+      const reply = Promise.withResolvers<{ status: string; body: Record<string, unknown> }>();
+      request.mockImplementationOnce(() => reply.promise);
+
+      const pending = state.update(target!, { enabled: true });
+      expect(state.settingsFor(target!)).toEqual({ ...targetSettings, enabled: true });
+      expect(state.settingsFor(neighbor!)).toEqual(neighborSettings);
+      expect(state.disabled).toBe(true);
+      await state.update(neighbor!, { enabled: false });
+      expect(request.mock.calls.filter(([method]) => method === "users.prefs.set")).toHaveLength(1);
+      expect(request).toHaveBeenLastCalledWith(
+        "users.prefs.set",
+        {
+          entries: {
+            [CHAT_APP_NOTIFICATIONS_KEY]: {
+              accounts: {
+                [targetKey]: { ...targetSettings, enabled: true },
+                [neighborKey]: neighborSettings,
+              },
+            },
+          },
+        },
+        { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+      );
+
+      reply.resolve({ status: receipt, body: {} });
+      await pending;
+
+      expect(state.settingsFor(target!)).toEqual({ ...targetSettings, enabled: receipt === "ok" });
+      expect(state.settingsFor(neighbor!)).toEqual(neighborSettings);
+      expect(state.visible).toBe(receipt !== "no_durable_identity");
+      expect(onActionError.mock.calls).toEqual(
+        receipt === "ok" ? [] : [[{ kind: "rejected", message: "" }]],
+      );
+      expect(request.mock.calls.filter(([method]) => method === "users.prefs.get")).toHaveLength(1);
+    },
+  );
+
+  it.each([true, false])("settles a lost toggle reply from read-back (%s)", async (enabled) => {
+    const key = '["telegram","default","42"]';
+    const params = {
+      links: ["42"],
+      allowFrom: [],
+      admin: false,
+      stored: { accounts: { [key]: { enabled: false } } },
+    };
+    const { state, request, onActionError } = harness(params);
+    await vi.waitFor(() => expect(state.accounts).toHaveLength(1));
+    const account = state.accounts[0]!;
+    request.mockRejectedValueOnce(new Error("Acknowledgement timed out"));
+    params.stored = { accounts: { [key]: { enabled } } };
+
+    const pending = state.update(account, { enabled: true });
+    expect(state.settingsFor(account).enabled).toBe(true);
+    await pending;
+
+    expect(state.settingsFor(account).enabled).toBe(enabled);
+    expect(onActionError.mock.calls).toEqual(enabled ? [] : [[{ kind: "unconfirmed" }]]);
+    expect(request.mock.calls.filter(([method]) => method === "users.prefs.get")).toHaveLength(2);
+  });
+
+  it("keeps an accepted enable when a subsequent disable cannot be read back", async () => {
+    const { state, request, onActionError } = harness({
+      links: ["42"],
+      allowFrom: [],
+      admin: false,
+    });
+    await vi.waitFor(() => expect(state.accounts).toHaveLength(1));
+    const account = state.accounts[0]!;
+    await state.update(account, { enabled: true });
+    request
+      .mockRejectedValueOnce(new Error("Acknowledgement timed out"))
+      .mockRejectedValueOnce(new Error("Channel status unavailable"));
+
+    const pending = state.update(account, { enabled: false });
+    expect(state.settingsFor(account).enabled).toBe(false);
+    await pending;
+
+    expect(state.settingsFor(account).enabled).toBe(true);
+    expect(state.readError).toBe("Channel status unavailable");
+    expect(onActionError).toHaveBeenCalledExactlyOnceWith({ kind: "unconfirmed" });
   });
 });

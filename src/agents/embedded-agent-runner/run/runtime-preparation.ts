@@ -497,6 +497,7 @@ export async function prepareEmbeddedRunTransport(input: {
       provider,
       modelId,
       requestedModelId,
+      ...(resolvedRuntimeModel.continueAfterRepetition ? { continueAfterRepetition: true } : {}),
       expectedHarnessArtifact,
       nativeModelOwned,
       nativeSessionRuntime,

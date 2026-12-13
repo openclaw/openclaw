@@ -68,7 +68,7 @@ export function installRequesterCronAuthorityTestHooks(
       { sessionKey: SESSION },
       {
         sessionId: SESSION_ID,
-        updatedAt: 1,
+        updatedAt: Date.now(),
         lifecycleRevision: "original",
         createdActor:
           typeof createdActor === "string"

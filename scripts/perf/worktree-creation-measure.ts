@@ -78,6 +78,16 @@ import type { SandboxContext } from "../../src/agents/sandbox/types.js";
  * completes during the storage delay, lower send latency without >20% total CPU or
  * allocation regression. refresh-overlap-total owns total resource accounting;
  * the nested send row includes concurrent work and must not be added to it.
+ * --fixture --setup-hook commits an executable .openclaw/worktree-setup.sh that only marks
+ * node_modules; --setup-hook runs it for each measured creation and, without --fixture,
+ * requires that exact script and never writes hooks (not with --alternate-policy,
+ * --base-advance or --project-routing). --fixture-ignored sets the ignored file count. Repeat on one fixture:
+ * node --import ./scripts/tsx.mjs scripts/perf/worktree-creation-measure.ts \
+ *   --fixture --setup-hook --fixture-ignored 350000 --repo <new> --output <out-1>
+ * node --import ./scripts/tsx.mjs scripts/perf/worktree-creation-measure.ts \
+ *   --setup-hook --repo <new> --output <out-2>
+ * Acceptance: identical checkout and setup marker, no source-tree walk before setup, lower
+ * creation latency without a no-hook regression against matched A/A controls.
  * --alternate-commit alternates source generations without requiring a refresh.
  * Acceptance: after seeding both commits, no new generation on a flip back;
  * report owner latency, CPU/allocation, and retained IDs with matched A/A controls.
@@ -100,6 +110,8 @@ const { values } = parseArgs({
     prewarm: { type: "boolean" },
     "checkout-owner": { type: "string" },
     fixture: { type: "boolean" },
+    "fixture-ignored": { type: "string", default: "12000" },
+    "setup-hook": { type: "boolean" },
     "project-routing": { type: "boolean" },
     "project-owner": { type: "string" },
     "eviction-delay-ms": { type: "string" },
@@ -146,12 +158,20 @@ Object.assign(process.env, {
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_ATTR_NOSYSTEM: "1",
 });
+const setupHook = "#!/bin/sh\nmkdir -p node_modules && : > node_modules/.setup-ran\n";
+assert(
+  !values["setup-hook"] ||
+    (!values["alternate-policy"] && !values["base-advance"] && !values["project-routing"]),
+  "--setup-hook measures ordinary samples; omit --alternate-policy, --base-advance and --project-routing",
+);
 if (values.fixture) {
-  // 50k tracked source files + 12k ignored dependency files, 1.10 GB in total.
+  // 50k tracked source files + 12k ignored dependency files by default, 1.10 GB in total.
   // Managed source templates must never copy the host's node_modules.
   await fs.mkdir(values.repo);
+  const ignoredFiles = Number(values["fixture-ignored"]);
+  assert(Number.isSafeInteger(ignoredFiles) && ignoredFiles >= 0);
   const payload = Buffer.alloc(17742, 120);
-  for (let index = 0; index < 62000; index++) {
+  for (let index = 0; index < 50000 + ignoredFiles; index++) {
     const directory = path.join(
       values.repo,
       index < 50000 ? "src" : "node_modules/.pnpm/fixture/node_modules/dependency",
@@ -163,6 +183,12 @@ if (values.fixture) {
     await fs.writeFile(path.join(directory, `file-${index}.txt`), payload);
   }
   await fs.writeFile(path.join(values.repo, ".gitignore"), "node_modules/\n");
+  if (values["setup-hook"]) {
+    await fs.mkdir(path.join(values.repo, ".openclaw"));
+    await fs.writeFile(path.join(values.repo, ".openclaw/worktree-setup.sh"), setupHook, {
+      mode: 0o755,
+    });
+  }
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", values.repo!, ...args], { stdio: "pipe" });
   git("init", "-q", "-b", "main");
@@ -178,6 +204,14 @@ if (values.fixture) {
   );
 }
 const repo = await fs.realpath(values.repo);
+if (values["setup-hook"]) {
+  const hook = path.join(repo, ".openclaw/worktree-setup.sh");
+  const stat = await fs.stat(hook).catch(() => undefined);
+  assert(
+    stat?.isFile() && (stat.mode & 0o111) !== 0 && (await fs.readFile(hook, "utf8")) === setupHook,
+    "--setup-hook needs a repository created with --fixture --setup-hook",
+  );
+}
 const key = Symbol.for("openclaw.perf.worktree-creation");
 let gitTimings: Record<string, { count: number; elapsedMs: number }> = {};
 let workerTimings: Record<string, { count: number; elapsedMs: number }> = {};
@@ -961,7 +995,7 @@ try {
             baseRef: values["default-base"] ? undefined : requestedCommit,
             ownerKind: "session",
             ownerId: `synthetic-${index}`,
-            runSetupScript: false,
+            runSetupScript: values["setup-hook"] === true,
             provisionIgnoredFiles: !sourceOnly,
             onPromptReady: projectSelection
               ? undefined
@@ -1023,6 +1057,9 @@ try {
     }
     assert.equal(await requireGit(created.path, ["rev-parse", "HEAD"]), requestedCommit);
     assert.equal(await requireGit(created.path, ["status", "--porcelain"]), "");
+    if (values["setup-hook"]) {
+      await fs.access(path.join(created.path, "node_modules/.setup-ran"));
+    }
     if (refreshCommit && !values["alternate-commit"]) {
       assert(previous?.backend === "apfs");
       const current = (await listTemplatesAsync(process.env)).find(

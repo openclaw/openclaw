@@ -54,7 +54,7 @@ vi.mock("../../model-auth-availability.js", async (importOriginal) => {
 // Credential evaluation then runs through the real decision owner and evaluator.
 vi.mock("../../prepared-model-catalog.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../prepared-model-catalog.js")>()),
-  getPreparedModelCatalogOwnerSnapshot: () => storeMocks.owner,
+  getPublishedPreparedModelCatalogOwnerSnapshot: () => storeMocks.owner,
   materializePreparedModelCatalogOwner: (owner: unknown) => owner,
 }));
 vi.mock("../../prepared-model-runtime-auth.js", async (importOriginal) => ({

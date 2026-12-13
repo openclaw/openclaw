@@ -53,6 +53,7 @@ export type StatusScanOverviewResult = {
         | "degradedPlugins"
         | "failedPlugins"
         | "startupMigrationWarning"
+        | "sessionMaintenanceWarnings"
         | "modelReasoningWarning"
         | "installationReplacementWarning"
         | "utilityModelWarnings"
@@ -308,6 +309,9 @@ export async function collectStatusScanOverview(params: {
           degradedPlugins: status.degradedPlugins ?? [],
           failedPlugins: status.failedPlugins ?? [],
           startupMigrationWarning: status.startupMigrationWarning,
+          ...(status.sessionMaintenanceWarnings
+            ? { sessionMaintenanceWarnings: status.sessionMaintenanceWarnings }
+            : {}),
           modelReasoningWarning: status.modelReasoningWarning,
           installationReplacementWarning: status.installationReplacementWarning,
           utilityModelWarnings: status.utilityModelWarnings,
@@ -443,6 +447,10 @@ export async function prepareStatusSummaryFromOverview(params: {
           sourceConfig: params.overview.sourceConfig,
           // CLI scans own channel output separately; skip duplicate plugin discovery in the summary.
           includeChannelSummary: false,
+          ...(params.overview.cfg.session?.maintenance?.mode === "warn" &&
+          !params.overview.runtimeDegradation?.sessionMaintenanceWarnings
+            ? { includeSessionMaintenanceWarnings: true }
+            : {}),
           ...(params.overview.sessionStores
             ? { sessionStores: params.overview.sessionStores }
             : {}),

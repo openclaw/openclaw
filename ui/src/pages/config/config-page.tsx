@@ -218,7 +218,7 @@ function ConfigBody(props: {
         <MemorySettingsPage
           configObject={props.configObject}
           mutationDisabled={props.state.mutationDisabled()}
-          pluginsHref={pathForRoute("plugins", context().basePath)}
+          pluginsHref={`${pathForRoute("plugins", context().basePath)}?category=memory`}
           memoryImportHref={pathForRoute("memory-import", context().basePath)}
           routeData={props.routeData}
           admittedRoute={props.state.admittedRoute}

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
+import type { PluginServiceSchedulerV1 } from "../plugins/service-scheduler.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import {
@@ -22,6 +24,113 @@ import {
 
 export function registerPluginServiceRecoveryTests(createRecoveryFixture: RecoveryFixtureFactory) {
   describe("Gateway plugin service recovery ownership", () => {
+    it("keeps the service running until finite background work finishes", async () => {
+      const fixture = await createRecoveryFixture({ abortOnCandidateStart: false });
+      const finish = createDeferredCore();
+      const work = fixture.instance().lifecycle.runInBackgroundContext(() => finish.promise);
+      const reloading = fixture.reload();
+      try {
+        await vi.waitUntil(
+          () =>
+            fixture.firstStop.mock.calls.length ||
+            fixture.owner.getReloadStatus()?.reason?.includes("1 admitted work item"),
+        );
+        expect(fixture.firstStop).not.toHaveBeenCalled();
+      } finally {
+        finish.resolve();
+        await work;
+        await reloading;
+      }
+      expect(fixture.firstStop).toHaveBeenCalledOnce();
+    });
+
+    it.for(["cancellation", "finite poll", "rollback"] as const)(
+      "joins scheduled writes before disposal during %s",
+      async (mode, { signal }) => {
+        vi.useFakeTimers();
+        const entered = createDeferredCore();
+        const cancelled = createDeferredCore();
+        const write = createDeferredCore();
+        const events: string[] = [];
+        let scheduling: PluginServiceSchedulerV1 | undefined;
+        const fixture = await createRecoveryFixture({
+          abortOnCandidateStart: false,
+          ...(mode === "rollback"
+            ? {
+                beforePublish: async () => {
+                  throw new Error("replacement rejected");
+                },
+              }
+            : {}),
+          registerFirst(api) {
+            api.registerService({
+              apiVersion: 2,
+              id: "scheduled-writer",
+              start({ scheduler }) {
+                if (scheduling) {
+                  return;
+                }
+                scheduling = scheduler;
+                scheduler.schedule({
+                  id: "poll",
+                  delayMs: 1,
+                  run: async () => {
+                    scheduler.signal.addEventListener("abort", () => cancelled.resolve(), {
+                      once: true,
+                    });
+                    entered.resolve();
+                    if (mode !== "finite poll") {
+                      await cancelled.promise;
+                    }
+                    await write.promise;
+                    events.push("write");
+                  },
+                });
+              },
+            });
+          },
+        });
+        fixture.instance().onModuleDispose(() => {
+          events.push("disposed");
+        });
+        let reloading: Promise<unknown> | undefined;
+        try {
+          await vi.advanceTimersByTimeAsync(1);
+          await withinTest(entered.promise, signal);
+          vi.useRealTimers();
+          reloading = fixture.reload();
+          void reloading.catch(() => {});
+          if (mode === "finite poll") {
+            write.resolve();
+          } else {
+            await withinTest(
+              awaitGateBeforeSettlement(
+                cancelled.promise,
+                reloading,
+                "Reload settled before cancelling scheduled work",
+              ),
+              signal,
+            );
+            write.resolve();
+          }
+          if (mode === "rollback") {
+            await expect(reloading).rejects.toThrow("replacement rejected");
+            expect(fixture.rollbackConfigEffects).toHaveBeenCalledOnce();
+            expect(fixture.firstStart).toHaveBeenCalledTimes(2);
+          } else {
+            await expect(reloading).resolves.toMatchObject({ runtime: { pluginIds: ["first"] } });
+          }
+          expect(events).toEqual(["write", "disposed"]);
+          expect(fixture.siblingStop).not.toHaveBeenCalled();
+        } finally {
+          scheduling?.beginClose();
+          write.resolve();
+          await reloading?.catch(() => {});
+          vi.useRealTimers();
+        }
+      },
+    );
+
     it("stops services published by deferred startup while reload prepares", async () => {
       const fixture = await createRecoveryFixture({ abortOnCandidateStart: false });
       await fixture.owner.currentServices()?.stop();

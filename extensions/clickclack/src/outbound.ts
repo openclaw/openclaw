@@ -15,7 +15,11 @@ import {
 import { normalizeTrimmedStringList } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import { resolveClickClackAccountAsync } from "./accounts.js";
-import { createClickClackClient, type ClickClackClient } from "./http-client.js";
+import {
+  ClickClackHttpError,
+  createClickClackClient,
+  type ClickClackClient,
+} from "./http-client.js";
 import { resolveChannelId, resolveWorkspaceId } from "./resolve.js";
 import { parseClickClackTarget } from "./target.js";
 import type { ClickClackMessage, ClickClackMessageProvenance, CoreConfig } from "./types.js";
@@ -48,23 +52,41 @@ async function createTargetMessage(params: {
       nonce: params.nonce,
     });
   }
-  if (parsed.kind === "dm") {
-    const dm = await params.client.createDirectConversation(params.workspaceId, [parsed.id]);
-    params.assertDirectAdapterHandoff?.();
-    await params.onPlatformSendDispatch?.();
-    return await params.client.createDirectMessage(dm.id, params.text, {
-      quotedMessageId: replyToId || undefined,
-      nonce: params.nonce,
-    });
-  }
-  const channelId = await resolveChannelId(params.client, params.workspaceId, parsed.id);
-  params.assertDirectAdapterHandoff?.();
-  await params.onPlatformSendDispatch?.();
-  return await params.client.createChannelMessage(channelId, params.text, {
+  const scope =
+    parsed.kind === "dm"
+      ? {
+          direct_conversation_id: (
+            await params.client.createDirectConversation(params.workspaceId, [parsed.id])
+          ).id,
+        }
+      : { channel_id: await resolveChannelId(params.client, params.workspaceId, parsed.id) };
+  const options = {
     provenance: params.provenance,
     quotedMessageId: replyToId || undefined,
     nonce: params.nonce,
-  });
+  };
+  params.assertDirectAdapterHandoff?.();
+  await params.onPlatformSendDispatch?.();
+  try {
+    return scope.direct_conversation_id
+      ? await params.client.createDirectMessage(scope.direct_conversation_id, params.text, options)
+      : await params.client.createChannelMessage(scope.channel_id ?? "", params.text, options);
+  } catch (error) {
+    if (!replyToId || !(error instanceof ClickClackHttpError) || error.status !== 400) {
+      throw error;
+    }
+    params.assertDirectAdapterHandoff?.();
+    const quoted = await params.client.message(replyToId).catch(() => undefined);
+    if (
+      !quoted?.parent_message_id ||
+      quoted.channel_id !== scope.channel_id ||
+      quoted.direct_conversation_id !== scope.direct_conversation_id
+    ) {
+      throw error;
+    }
+    params.assertDirectAdapterHandoff?.();
+    return await params.client.createThreadReply(quoted.thread_root_id, params.text, options);
+  }
 }
 
 function durableDeliveryDigest(params: {
@@ -256,7 +278,10 @@ export async function sendClickClackMedia(
   });
   const receipt = createMessageReceiptFromOutboundResults({
     results: [{ channel: "clickclack", messageId: message.id }],
-    threadId: params.threadId == null ? undefined : String(params.threadId),
+    threadId:
+      params.threadId == null
+        ? message.parent_message_id && message.thread_root_id
+        : String(params.threadId),
     replyToId: params.replyToId == null ? undefined : String(params.replyToId),
     kind: "text",
   });

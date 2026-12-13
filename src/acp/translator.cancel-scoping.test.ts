@@ -129,6 +129,31 @@ it("settles shutdown when a superseded prompt's abort never returns", async () =
   await expect(replacement).resolves.toEqual({ stopReason: "cancelled" });
 });
 
+it("cancels a prompt before its session subscription acknowledges", async ({ signal }) => {
+  const started = createDeferred();
+  const subscription = createDeferred<Record<string, unknown>>();
+  const h = createHarness({
+    request(method) {
+      if (method === "sessions.messages.subscribe") {
+        started.resolve();
+        return subscription.promise;
+      }
+      return {};
+    },
+  });
+  const prompt = h.prompt();
+  await withinTest(started.promise, signal);
+  const cancellation = h.agent.cancel({ sessionId: SESSION_ID });
+  try {
+    await withinTest(cancellation, signal);
+    await expect(prompt).resolves.toEqual({ stopReason: "cancelled" });
+    expect(h.runIds).toEqual([]);
+  } finally {
+    subscription.resolve({});
+    await cancellation;
+  }
+});
+
 it("shutdown interrupts a blocked final snapshot", async ({ signal }) => {
   const h = createHarness({ accepted: true });
   const pending = await h.active();

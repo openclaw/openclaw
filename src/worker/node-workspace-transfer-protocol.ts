@@ -39,7 +39,7 @@ const report = (history) => process.stdout.write(JSON.stringify({baseCommit, ...
   }
   try {
     const { env } = view;
-    const git = (args) => cp.spawnSync("git", args, {cwd:root, env, encoding:"utf8"});
+    const git = (args) => cp.spawnSync("git", args, {cwd:env.GIT_COMMON_DIR, env, encoding:"utf8"});
     const head = git(["rev-parse", "--verify", "HEAD^{commit}"]);
     if (head.status !== 0) throw new Error("Worker Git HEAD is unavailable");
     const headCommit = head.stdout.trim();
@@ -51,7 +51,7 @@ const report = (history) => process.stdout.write(JSON.stringify({baseCommit, ...
     let unavailableReason;
     if (descendsFromBase && headCommit !== baseCommit) {
       // Objects absent from a partial clone fail here instead of being fetched.
-      const child = cp.spawn("git", ["pack-objects", "--revs", "--stdout"], {cwd:root, env, stdio:["pipe","pipe","pipe"]});
+      const child = cp.spawn("git", ["pack-objects", "--revs", "--stdout"], {cwd:env.GIT_COMMON_DIR, env, stdio:["pipe","pipe","pipe"]});
       let bytes = 0;
       let stderr = "";
       child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-4096); });

@@ -72,7 +72,10 @@ import {
 } from "./stalled-turn-recovery.js";
 import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
 import { createTypingSignaler } from "./typing-mode.js";
-import { buildWaitingStatusPayload } from "./waiting-status.js";
+import {
+  attachWaitingStatusProgressContinuation,
+  buildWaitingStatusPayload,
+} from "./waiting-status.js";
 
 /** Resolves one final queued delivery action without performing transport I/O. */
 export async function resolveFollowupDeliveryDecision(params: {
@@ -338,6 +341,13 @@ export async function resolveFollowupDeliveryDecision(params: {
   const waitingStatusPayload = terminalRunFailed
     ? undefined
     : buildWaitingStatusPayload(waitingStatusParams);
+  if (waitingStatusPayload && result.acceptedSessionSpawns?.length) {
+    await attachWaitingStatusProgressContinuation({
+      payload: waitingStatusPayload,
+      acceptedSessionSpawns: result.acceptedSessionSpawns,
+      operation: turn.operation,
+    });
+  }
   const fallbackPayload = terminalRunFailed
     ? accounting.terminalFailurePayload &&
       isInteractive &&
@@ -583,6 +593,7 @@ export async function deliverFollowupDecision(params: {
   const currentMessageId = resolveFollowupSourceMessageId(turn.queued);
   const finalSourceId = kind === "final" ? currentMessageId : undefined;
   let originReply = resolveFollowupImplicitReply(turn.queued, finalSourceId);
+  const adoptQueuedProgressDraft = defaults.opts?.adoptQueuedFollowupProgressDraft;
   for (let payload of payloads) {
     const providerRoute = deliveryPlan.resolveFollowupRoute({
       payload,
@@ -610,6 +621,19 @@ export async function deliverFollowupDecision(params: {
       );
       if (suppressions.length > 0 && suppressions.every(Boolean)) {
         logVerbose("followup queue: origin reply suppressed by source policy");
+        continue;
+      }
+      const progressContinuation =
+        kind === "final" ? getReplyPayloadMetadata(payload)?.progressContinuation : undefined;
+      if (
+        progressContinuation &&
+        adoptQueuedProgressDraft &&
+        (await adoptQueuedProgressDraft(payload, progressContinuation.adopt))
+      ) {
+        for (const correlation of turn.queued.deliveryCorrelations ?? []) {
+          correlation.onReplyDelivered?.(payload);
+        }
+        await onObservedReplyDelivery?.();
         continue;
       }
     }

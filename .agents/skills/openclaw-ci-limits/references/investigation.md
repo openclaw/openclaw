@@ -14,10 +14,7 @@ node scripts/ci-run-timings.mjs --latest-main
 node scripts/ci-run-timings.mjs --recent 10
 ```
 
-For a suspicious queued run, inspect its jobs. A run-level `queued` status does
-not reveal whether the job is waiting on dependencies or has no eligible
-runner. Compare `created_at`, `started_at`, `labels`, and `runner_name`. Recheck
-stale queued runs live before canceling them; cancel only runs proven obsolete.
+Compare job `created_at`, `started_at`, `labels`, `runner_name` and dependencies. Neither run-level `queued` nor `scripts/ci-run-timings.mjs` start delay isolates runner wait. Cancel only proven obsolete runs.
 
 Testbox `warmup` confirms lease creation, not runner readiness. An initial
 `queued` snapshot without `providerMetadata.runURL` does not establish a capacity
@@ -25,9 +22,6 @@ shortage. Use that URL to inspect the exact workflow once associated. An assigne
 `check` runner performing setup is hydration; a confirmed admission or capacity
 queue follows the existing stop-owned-allocation policy. Do not infer association
 from the newest workflow run or wait on a confirmed capacity queue.
-
-`scripts/ci-run-timings.mjs` start delay can include workflow dependency wait
-plus runner queue time. It is trend evidence, not runner-pressure proof alone.
 
 Read:
 
@@ -103,15 +97,10 @@ Blacksmith burst load under 6,000 registrations per 5 minutes with headroom for
 ClawSweeper, ClawHub, Clownfish, OpenClaw RTT, and Clawbench.
 
 Native compact plans admit 90 rows and GitHub-hosted plans 96; final Node caps remain 70 push and 130 PR rows.
-The historical automatic main/PR inventory had 71 potentially
-self-hosted non-Node rows, including five core-lint stripes for fork PRs,
-five type stripes, five Windows rows, and thirteen UI E2E rows. Retain an 84-row
-allowance with thirteen rows reserved: `4 × 154 + 21 × 214 = 5,110` for the
-four-main/21-PR arrival envelope, leaving 890 below the 6,000 reference target.
+Reserve 84 non-Node rows (historical union 71 plus 13 spare): `4 × 154 + 21 × 214 = 5,110` for four main and 21 PR arrivals, 890 below the 6,000 reference target.
 The six extension-lint rows remain hosted. Manual/frozen releases and other
 workflows are outside this envelope. This is conditional planning, not live
-organization-wide capacity proof; older 5,010/5,085/5,160 examples in [test planning](test-planning.md) describe
-historical inventories and do not replace this reserve. Recount actual selected
+organization-wide capacity proof; older [test planning](test-planning.md) inventories do not replace this reserve. Recount actual selected
 runners for a new tuning pass; fork rows now run hosted.
 
 ## Safe Levers
