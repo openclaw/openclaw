@@ -75,7 +75,6 @@ const emptyBridgeImport = {
   indexRefreshReason: "no-import-changes",
 };
 
-// The writer releases a regressed blocking reader; always reap it after the assertion.
 async function withFifoWriter(
   file: string,
   contents: string | undefined,
@@ -338,7 +337,6 @@ describe("memory-wiki cli", () => {
     await runWiki(config, ["--agent", "marketing", "bridge", "import", "--json"], appConfig);
     for (const command of ["status", "doctor"]) {
       const work = new AsyncWorkScope();
-      // The read settles only after Ctrl+C starts closing the command.
       gatewayCall.mockImplementationOnce(async () => {
         work.beginClose();
         return command === "status" ? status : report;
