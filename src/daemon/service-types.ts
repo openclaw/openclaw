@@ -131,6 +131,7 @@ export type GatewayServiceRestartResult = { outcome: "completed" } | { outcome: 
 export type GatewayServiceEnvArgs = {
   env?: GatewayServiceEnv;
   timeoutMs?: number;
+  checkDeadline?: () => void;
   requireEffective?: boolean;
 };
 
@@ -178,6 +179,7 @@ export type SystemdGatewayInstallation =
 
 export type GatewayServiceReadOptions = {
   inspectStateIdentity?: boolean;
+  checkDeadline?: () => void;
   systemdReadTarget?: SystemdServiceReadTarget;
   systemdReadBinding?: SystemdServiceReadBinding;
   timeoutMs?: number;

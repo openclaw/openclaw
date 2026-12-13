@@ -1,9 +1,11 @@
+import fs from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { execLaunchctl } from "./launchd-exec.js";
 import { LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS } from "./launchd-plist.js";
 import {
   bootstrapLaunchAgentOrThrow,
   probeLaunchAgentState,
+  readLaunchAgentRuntime,
   readLoadedLaunchAgentState,
 } from "./launchd-runtime.js";
 import { nativeExit } from "./systemd-exec.test-support.js";
@@ -14,6 +16,20 @@ vi.mock("./launchd-exec.js", async (importOriginal) => ({
 }));
 
 const target = "gui/501/ai.openclaw.fixture";
+
+it("skips the plist check when the service response arrives after expiry", async () => {
+  using access = vi.spyOn(fs, "access").mockResolvedValue(undefined);
+  vi.mocked(execLaunchctl).mockResolvedValue(nativeExit("", "Could not find service", 113));
+  const checkDeadline = () => {
+    if (vi.mocked(execLaunchctl).mock.calls.length) {
+      throw new Error("expired");
+    }
+  };
+  await expect(readLaunchAgentRuntime({ HOME: "/fixture" }, { checkDeadline })).rejects.toThrow(
+    "expired",
+  );
+  expect(access).not.toHaveBeenCalled();
+});
 
 const job = (fields: string, name = target) => `${name} = {\n${fields}\n}`;
 const unknownJob = { state: "unknown", detail: expect.any(String) };

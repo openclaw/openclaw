@@ -198,6 +198,19 @@ it.each([
   await expect(assertNoSystemLaunchDaemonOwnership(label)).resolves.toBeUndefined();
 });
 
+it("stops scanning when a system plist read spends the budget", async () => {
+  plist("a", "other");
+  plist("b", label);
+  const checkDeadline = () => {
+    if (state.capturedPlists.size) {
+      throw new Error("expired");
+    }
+  };
+  await expect(inspect({ checkDeadline })).resolves.toMatchObject({ status: "unverifiable" });
+  expect(state.capturedPlists.size).toBe(1);
+  expect(runExec).not.toHaveBeenCalled();
+});
+
 it("refuses an unreadable native result for a readable plist", async () => {
   const plistPath = plist("com.vendor.worker");
   runExec.mockRejectedValueOnce(fsError("ENOENT"));

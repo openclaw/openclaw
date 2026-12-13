@@ -318,6 +318,7 @@ async function readGatewayServiceStateWithBinding(
           .hasInstalledDefinition?.({
             env: statusEnv,
             timeoutMs: remainingTimeoutMs("installed definition"),
+            ...(args.checkDeadline ? { checkDeadline: args.checkDeadline } : {}),
           })
           .catch((error: unknown) => {
             if (args.requireEffective) {
@@ -336,6 +337,7 @@ async function readGatewayServiceStateWithBinding(
     service
       .readRuntime(env, {
         timeoutMs: remainingTimeoutMs("service runtime"),
+        ...(args.checkDeadline ? { checkDeadline: args.checkDeadline } : {}),
         ...(args.requireEffective ? { requireEffective: true } : {}),
         ...(systemdReadTarget ? { systemdReadTarget } : {}),
         ...(commandInspection ? { commandInspection } : {}),

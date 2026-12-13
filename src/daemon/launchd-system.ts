@@ -178,7 +178,7 @@ function classifySystemLaunchDaemonQuery(
 
 export async function inspectSystemLaunchDaemonOwnership(
   label: string,
-  options: { scanInstalledPlists?: boolean; timeoutMs?: number } = {},
+  options: { scanInstalledPlists?: boolean; timeoutMs?: number; checkDeadline?: () => void } = {},
 ): Promise<SystemLaunchDaemonOwnership> {
   const serviceTarget = `system/${label}`;
   if (process.platform !== "darwin") {
@@ -196,6 +196,7 @@ export async function inspectSystemLaunchDaemonOwnership(
     return { status: "absent", serviceTarget };
   }
 
+  options.checkDeadline?.();
   let entries: string[];
   try {
     entries = await fs.readdir(SYSTEM_LAUNCH_DAEMON_DIR);
@@ -212,6 +213,7 @@ export async function inspectSystemLaunchDaemonOwnership(
   }
 
   for (const entry of entries.filter((candidate) => candidate.endsWith(".plist")).toSorted()) {
+    options.checkDeadline?.();
     const plistPath = path.posix.join(SYSTEM_LAUNCH_DAEMON_DIR, entry);
     try {
       const contents = await fs.readFile(plistPath).catch((error: unknown) => {
@@ -227,6 +229,7 @@ export async function inspectSystemLaunchDaemonOwnership(
       if (contents === null) {
         continue;
       }
+      options.checkDeadline?.();
       const plist = await decodeLaunchdPlistMetadata(contents);
       if (plist?.Label === label) {
         return { status: "installed", serviceTarget, plistPath };

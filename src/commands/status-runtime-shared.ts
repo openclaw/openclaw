@@ -187,6 +187,7 @@ async function buildDaemonStatusSummary(
     const state = await readGatewayServiceState(service, {
       env: process.env,
       timeoutMs: Math.min(timeoutMs, checkDeadline?.() ?? Infinity),
+      checkDeadline,
     });
     checkDeadline?.();
     const layout = await summarizeGatewayServiceLayout(state.command, checkDeadline).catch(
