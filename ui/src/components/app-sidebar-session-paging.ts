@@ -102,6 +102,7 @@ export function pageSidebarSessions(owner: SessionDataOwner, restore = false) {
 function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   const { sessions, gateway } = owner.context;
   const query = owner.sessionListQuery(owner.expandedAgentId());
+  const canonical = isPrimarySessionListQuery(query);
   const scope = {
     ...prepareSessionRefreshOptions(query, gateway.snapshot),
     excludeSubagentKeys: true,
@@ -125,14 +126,14 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     scope,
     error: snapshot.error,
     publish() {
-      const base = sessions.listSnapshot(query);
-      if (
-        base.agentId === query.agentId &&
-        (!sessions.presentation.resultCached || !isPrimarySessionListQuery(query))
-      ) {
-        publishSidebarSessionList(owner, base);
-        owner.requestSessionDataUpdate();
+      if (canonical) {
+        if (sessions.presentation.agentId === query.agentId) {
+          owner.updateSessions(sessions);
+        }
+        return;
       }
+      publishSidebarSessionList(owner, sessions.listSnapshot(query));
+      owner.requestSessionDataUpdate();
     },
     project(primary) {
       if (primary.agentId !== query.agentId) {
@@ -210,7 +211,8 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   };
   function project() {
     const result = snapshot.result;
-    const base = sessions.listSnapshot(query).result;
+    const base = canonical ? sessions.presentation : sessions.listSnapshot(query);
+    const baseRows = base.agentId === query.agentId ? base.result?.sessions : undefined;
     const needed = new Set<string>();
     pendingLineage.clear();
     const held = result?.sessions ?? [];
@@ -222,7 +224,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         depth++
       ) {
         const known =
-          base?.sessions.find((candidate) => candidate.key === key) ??
+          baseRows?.find((candidate) => candidate.key === key) ??
           held.find((candidate) => candidate.key === key);
         if (known) {
           key = resolveSidebarSessionParentKey(known, mainKeys);

@@ -541,7 +541,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.lineage.reset(preserveOperatorContext);
   }
 
-  private readonly updateSessions = (sessions: SessionCapability) => {
+  readonly updateSessions = (sessions: SessionCapability) => {
     const snapshot = sessions.state;
     const listError = sessions.canonicalListError;
     const listErrorChanged = listError !== this.observedCanonicalListError;
