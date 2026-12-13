@@ -4707,7 +4707,7 @@ server.listen(0, "127.0.0.1", () => {
         "persist-credentials": false,
         "sparse-checkout": expect.stringMatching(/\S/u),
         "sparse-checkout-cone-mode": false,
-        filter: "blob:none",
+        filter: depth === 0 ? "tree:0" : "blob:none",
       });
       const patterns = String(inputs?.["sparse-checkout"]).trim().split("\n");
       const matches = runGit(process.cwd(), [
