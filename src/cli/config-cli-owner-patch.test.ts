@@ -12,6 +12,7 @@ async function commitThroughOwner(
   change: { previous: OpenClawConfig; next: OpenClawConfig },
   owner: { hash?: string; config?: unknown } = {},
   patchResponse: Record<string, unknown> = {},
+  replaceObjectPaths?: string[][],
 ) {
   const env = { OPENCLAW_CONFIG_PATH: path.resolve("synthetic-owner", "openclaw.json") };
   const sent: Record<string, unknown>[] = [];
@@ -28,7 +29,7 @@ async function commitThroughOwner(
     { effectiveEngines: resolveDatabaseFamilyEngines({}) },
     () => bindConfigOwner(requestOwner, env),
   );
-  lastCommitted = await commit(change);
+  lastCommitted = await commit(change, replaceObjectPaths);
   return sent[0] as { raw: string; baseHash?: string; replacePaths?: string[] };
 }
 
@@ -94,5 +95,23 @@ describe("bindConfigOwner", () => {
         next: JSON.parse('{"gateway":{"remote":{"url":null}}}'),
       }),
     ).rejects.toThrow("cannot be expressed as a Gateway config patch");
+  });
+
+  it("deduplicates object replace paths after checking final values and segments", async () => {
+    const cfg = (params: Record<string, unknown>): OpenClawConfig => ({
+      agents: { entries: { main: { params } } },
+    });
+    const base = ["agents", "entries", "main", "params"];
+    const p1 = [...base, "a.b", "c"];
+    const request = await commitThroughOwner(
+      {
+        previous: cfg({ "a.b": { c: ["x"] }, kept: ["a"] }),
+        next: cfg({ "a.b": { c: { ok: true } }, a: { "b.c": { ok: true } }, kept: ["b"] }),
+      },
+      {},
+      {},
+      [p1, p1, [...base, "a", "b.c"], [...base, "kept"]],
+    );
+    expect(request.replacePaths).toEqual([`${base.join(".")}.kept`, `${base.join(".")}.a.b.c`]);
   });
 });

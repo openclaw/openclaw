@@ -138,11 +138,16 @@ function buildConfigOwnerPatch(
     change.next,
     owner.config,
   );
+  const seenReplacePaths = new Set(replacePaths);
   for (const path of replaceObjectPaths) {
+    const joined = path.join(".");
     if (
+      !seenReplacePaths.has(joined) &&
+      isPlainObject(getAtPath(change.next, path).value) &&
       [change.previous, owner.config].some((base) => Array.isArray(getAtPath(base, path).value))
     ) {
-      replacePaths.push(path.join("."));
+      seenReplacePaths.add(joined);
+      replacePaths.push(joined);
     }
   }
   if (
