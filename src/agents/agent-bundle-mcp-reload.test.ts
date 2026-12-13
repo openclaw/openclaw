@@ -185,7 +185,9 @@ it("retains unchanged transports and catalogs across publication, including acti
     await publish(config("new"));
     const refreshed = await get(config("new"));
     expect((await refreshed.getCatalog()).servers.healthy).toBe(originalCatalog.servers.healthy);
-    await expect(probe(original, "changed")).rejects.toThrow(/disposed|retir/);
+    await expect(probe(original, "changed")).rejects.toThrow(
+      'bundle-mcp runtime disposed for session reload-test; MCP server "changed" was retired; retry tool discovery on the next turn',
+    );
     await fs.writeFile(held, "release");
     expect(await result).toEqual(healthy);
     expect(await probe(refreshed, "healthy")).toEqual(healthy);
@@ -373,7 +375,9 @@ it.each(["removal", "public origin change", "plugin replacement with explicit sh
       manifestRegistry,
       reloadPlugins,
     });
-    await expect(connect!("after", {})).rejects.toThrow("disposed");
+    await expect(connect!("after", {})).rejects.toThrow(
+      'bundle-mcp runtime disposed for session reload-test; MCP server "calendar" was retired; retry tool discovery on the next turn',
+    );
     expect(startAuthorization).toHaveBeenCalledOnce();
   },
 );

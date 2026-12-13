@@ -152,7 +152,9 @@ function createServerMcpRuntime(
   };
   const failIfDisposed = () => {
     if (retiredCatalog) {
-      throw new Error(`bundle-mcp runtime disposed for session ${params.sessionId}`);
+      throw new Error(
+        `bundle-mcp runtime disposed for session ${params.sessionId}; MCP server "${serverName}" was retired; retry tool discovery on the next turn`,
+      );
     }
   };
   const requireConnectedSession = (): BundleMcpSession => {

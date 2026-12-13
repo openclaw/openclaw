@@ -915,6 +915,16 @@ describe("session MCP runtime", () => {
     await expectHealthyCall(runtime, "child");
   });
 
+  it("tells disposed-runtime tool callers to rediscover on the next turn", async () => {
+    const { runtime } = await stdioRuntime("child");
+    await expectHealthyCall(runtime, "child");
+    await runtime.dispose();
+    await runtime.joinCleanup?.();
+    await expect(runtime.callTool("child", "slow_tool", {})).rejects.toThrow(
+      'bundle-mcp runtime disposed for session fixture-child; MCP server "child" was retired; retry tool discovery on the next turn',
+    );
+  });
+
   it("keeps prompt-only utility tools after unknown-method errors", async () => {
     const { runtime, logPath } = await stdioRuntime("notes", {
       capabilities: { prompts: { listChanged: true } },
