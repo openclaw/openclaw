@@ -9,6 +9,11 @@ import {
   getCurrentSessionControllerOwner,
   withSessionControllerOwner,
 } from "../../sessions/session-controller.context.js";
+import {
+  beginSessionControllerSourceInjection,
+  reserveSessionControllerSource,
+  retireSessionControllerInput,
+} from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -376,10 +381,14 @@ it.each([
 );
 
 it.each([
-  { cap: 1, overlap: false },
-  { cap: 2, overlap: false },
-  { cap: 1, overlap: true },
-  { cap: 2, overlap: true },
+  { cap: 1, overlap: "none" },
+  { cap: 2, overlap: "none" },
+  { cap: 1, overlap: "steer" },
+  { cap: 2, overlap: "steer" },
+  { cap: 1, overlap: "consumed" },
+  { cap: 2, overlap: "consumed" },
+  { cap: 2, overlap: "declined" },
+  { cap: 1, overlap: "idle" },
 ])(
   "retains steering fallback history only when the queue admits it (cap=$cap, overlap=$overlap)",
   async ({ cap, overlap }) => {
@@ -402,28 +411,58 @@ it.each([
       spare: 0,
       retainQueuedRows: retain,
     });
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const deliver = async () => {
+      entered.resolve();
+      await release.promise;
+    };
     try {
+      if (overlap !== "idle") {
+        const active = createRun({ prompt: "active", messageId: "active" });
+        expect(enqueueFollowupRun(key, active, settings, "message-id", deliver)).toBe(true);
+        await entered.promise;
+      }
       expect(
-        enqueueFollowupRun(key, first, settings, "message-id", undefined, false, {
+        enqueueFollowupRun(key, first, settings, "message-id", deliver, false, {
           position: "front",
         }),
       ).toBe(true);
-      const reservation = reserveSteerCandidate(key, fallback, settings, async () => {});
+      const reservation = reserveSteerCandidate(key, fallback, settings, deliver);
       await expect(reservation?.admit()).resolves.toBe("steer");
-      const next = overlap
-        ? reserveSteerCandidate(key, createRun({ prompt: "later" }), settings, async () => {})
-        : undefined;
-      const admitted = next?.admit();
-      reservation!.fallback();
-      if (overlap) {
+      if (overlap === "steer") {
+        const next = reserveSteerCandidate(key, createRun({ prompt: "later" }), settings, deliver)!;
+        const admitted = next.admit();
+        reservation!.fallback();
         await expect(admitted).resolves.toBe("steer");
         expect(retain).not.toHaveBeenCalled();
-        next!.accepted(true);
-        next!.consume("consumed");
+        next.accepted(true);
+        next.consume("consumed");
+      } else if (overlap === "none") {
+        reservation!.fallback();
+      } else {
+        const source = reserveSessionControllerSource(key, {
+          target: fallback.controllerInput!.mailbox.owner.target,
+          policy: settings,
+        });
+        const next = beginSessionControllerSourceInjection(source, { keepOrderOnDecline: true });
+        const settled = source.injection!.settled;
+        const admitted = next.admit();
+        reservation!.fallback();
+        await expect(admitted).resolves.toBe(true);
+        expect(retain).not.toHaveBeenCalled();
+        next.finish(overlap !== "declined");
+        await settled;
+        if (overlap === "declined") {
+          retireSessionControllerInput(source);
+        }
       }
-      expect(disposition.mock.calls).toEqual(cap === 1 ? [["queue-cap"]] : []);
-      expect(retain).toHaveBeenCalledTimes(cap === 1 ? 0 : 1);
+      expect(first.controllerInput!.mailbox.inFlight.has(first)).toBe(overlap === "idle");
+      const refused = cap === 1 && overlap !== "idle";
+      expect(disposition.mock.calls).toEqual(refused ? [["queue-cap"]] : []);
+      expect(retain).toHaveBeenCalledTimes(refused ? 0 : 1);
     } finally {
+      release.resolve();
       clearFollowupQueue(key, "reset");
     }
   },

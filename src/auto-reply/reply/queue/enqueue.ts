@@ -245,7 +245,9 @@ export function enqueueFollowupRun(
       queue.wake();
     }
     if (!options.steerCandidate) {
-      if (!deferOverflow) {
+      if (deferOverflow) {
+        reapplyDeferredOverflow(queue);
+      } else {
         retainQueuedHistory(run);
       }
       settleSessionControllerSourceInjectionOrder(input, false);
@@ -433,10 +435,24 @@ export function claimNextQueuedFollowupRequestFrom(
   return next;
 }
 
+const pendingOverflowChecks = new WeakMap<ReturnType<typeof getFollowupQueue>, Promise<boolean>>();
+
 function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): void {
-  if (queue.entries.some((item) => item.injection)) {
+  const pending = queue.entries.find((item) => item.injection)?.injection?.settled;
+  if (pending) {
+    if (pendingOverflowChecks.get(queue) !== pending) {
+      pendingOverflowChecks.set(queue, pending);
+      void pending
+        .then(() => {
+          if (pendingOverflowChecks.get(queue) === pending) {
+            reapplyDeferredOverflow(queue);
+          }
+        })
+        .catch(() => diagnosticLogger.warn("followup queue could not reapply deferred capacity"));
+    }
     return;
   }
+  pendingOverflowChecks.delete(queue);
   const items = queue.items;
   const rebuild = countPendingQueueItems(items, queue.inFlight) > queue.cap;
   if (rebuild) {
