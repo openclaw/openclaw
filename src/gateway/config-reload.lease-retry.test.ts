@@ -111,6 +111,29 @@ it("keeps config observation and application free of main-thread lease reads", a
   reads.restore();
 });
 
+it("settles the saved write if the lease expires before reload starts", async () => {
+  const harness = await admittedWrite("expired-admission");
+  const withLease = pluginLifecycleLease.withPluginLifecycleLeaseAsync;
+  vi.spyOn(pluginLifecycleLease, "withPluginLifecycleLeaseAsync").mockImplementationOnce(
+    (options, run) =>
+      withLease({ ...options, leaseMs: 1_000 }, (lease) => {
+        // Suspend between acquisition and the reloader's first ownership check.
+        vi.setSystemTime(vi.getRealSystemTime() + 60_000);
+        return run(lease);
+      }),
+  );
+  await flushReload(harness.reloader);
+  expect(harness.log.error).toHaveBeenCalledWith(expect.stringContaining("lease"));
+  expect(harness.onHotReload).not.toHaveBeenCalled();
+  expect(harness.settled).toHaveBeenCalledExactlyOnceWith("failed");
+
+  vi.setSystemTime(vi.getRealSystemTime());
+  harness.watcher.emit("change");
+  await flushReload(harness.reloader);
+  expect(harness.onHotReload).toHaveBeenCalledOnce();
+  expect(harness.settled).toHaveBeenCalledExactlyOnceWith("failed");
+});
+
 it("rejects a lease that expires during observation before applying the config", async () => {
   const withLease = pluginLifecycleLease.withPluginLifecycleLeaseAsync;
   vi.spyOn(pluginLifecycleLease, "withPluginLifecycleLeaseAsync").mockImplementation(
