@@ -97,12 +97,14 @@ describe("Muse process pool", () => {
       const active = await pool.acquire(workspace, undefined, false, undefined, "active");
       expect(registrySize()).toBe(2);
       await first.runtime.close();
+      await first.runtime.host.exited;
       first.release();
-      await expect.poll(registrySize).toBe(1);
+      expect(registrySize()).toBe(1);
       expect(active.runtime.closing).toBe(false);
       await active.runtime.close();
+      await active.runtime.host.exited;
       active.release();
-      await expect.poll(registrySize).toBe(0);
+      expect(registrySize()).toBe(0);
     } finally {
       await pool.dispose();
     }
