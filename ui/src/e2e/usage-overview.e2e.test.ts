@@ -253,6 +253,8 @@ suite.define(() => {
         await expect.poll(() => option.getAttribute("aria-checked")).toBe("true");
         await page.locator(".usage-filter-menu__trigger").click();
         await option.waitFor({ state: "hidden" });
+        const modelFilter = { projection: "overview", query: 'model:"Local Model" ' };
+        await gateway.waitForRequest("sessions.usage", { match: modelFilter });
         const query = page.locator(".usage-filter-menu__query input");
         await openUsageFilter(page);
         await page.mouse.move(0, 0);
@@ -276,20 +278,19 @@ suite.define(() => {
         expect(
           await page.locator(".usage-filter-menu__trigger").getAttribute("aria-expanded"),
         ).toBe("true");
-        expect(await query.inputValue()).toBe('model:"Local Model" ');
+        expect(await query.inputValue()).toBe(modelFilter.query);
         await page.keyboard.press("Escape");
         await expect
           .poll(() => page.locator(".usage-filter-menu__trigger").getAttribute("aria-expanded"))
           .toBe("false");
-        expect(await query.inputValue()).toBe('model:"Local Model" ');
+        expect(await query.inputValue()).toBe(modelFilter.query);
 
-        const previous = (await gateway.getRequests("sessions.usage")).length;
         await applyUsageQuery(page, await query.inputValue());
-        await gateway.waitForRequest("sessions.usage", { after: previous });
         await expect.poll(() => rows.allTextContents()).toEqual(["Synthetic usage example"]);
         await expect
           .poll(() => page.locator(".usage-metric-badge").allTextContents())
           .toEqual(["100 Tokens", "$0.01 Cost", "1 Sessions"]);
+        expect(await gateway.getRequests("sessions.usage", modelFilter)).toHaveLength(1);
       },
     );
   });
