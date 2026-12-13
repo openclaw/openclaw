@@ -642,8 +642,8 @@ function Run(props: {
     const text =
       (props.entry.status === "ok" ? props.entry.result?.summary : undefined) ??
       props.entry.summary;
-    const errorText = error();
-    return text && errorText && formatUiExternalText(text) === errorText ? undefined : text;
+    const rawError = props.entry.error?.trim();
+    return text && rawError && text.trim() === rawError ? undefined : text;
   };
   // An unknown outcome is not a fact worth showing.
   const delivery = () => {
