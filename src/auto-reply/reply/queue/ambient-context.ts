@@ -75,6 +75,22 @@ export function carryPendingGroupHistory(
   }
 }
 
+function currentHistoryLine(
+  { line, editable }: QueuedGroupHistory["own"][number],
+  active: QueuedGroupHistory["active"],
+) {
+  if (editable && active) {
+    try {
+      return editable.format(active.readBody(editable.entry)) ?? "";
+    } catch {
+      diagnosticLogger.warn(
+        "followup queue kept a captured group history line after a read failure",
+      );
+    }
+  }
+  return line;
+}
+
 export function capturePendingGroupHistory(run: InternalFollowupRun): void {
   const history = run.pendingGroupHistory;
   if (!history?.capture) {
@@ -82,9 +98,9 @@ export function capturePendingGroupHistory(run: InternalFollowupRun): void {
   }
   void history
     .capture({
-      entries: [...history.carried, ...history.own].map(({ line, senderIds }) => ({
-        line,
-        senderIds,
+      entries: [...history.carried, ...history.own].map((row) => ({
+        line: currentHistoryLine(row, history.active),
+        senderIds: row.senderIds,
       })),
       ...(history.truncated || history.ownTruncated ? { truncated: true } : {}),
     })
@@ -126,6 +142,7 @@ export function retainQueuedHistory(source: InternalFollowupRun): void {
               editable ? [editable.entry] : [],
             ),
       controller.signal,
+      history.capture ? () => capturePendingGroupHistory(source) : undefined,
     );
     history.active = { readBody, close };
     void input.settlement.promise.then(close, close);
@@ -140,21 +157,14 @@ function readHistoryBlocks(source: InternalFollowupRun) {
   if (!history?.active) {
     return undefined;
   }
-  const { readBody, close } = history.active;
+  const active = history.active;
   const changes = new Map<string, string>();
   function readBlock(block: string, rows: QueuedGroupHistory["own"]) {
     const lines = block.split("\n");
     const offset = lines.length - rows.length;
-    for (const [i, { editable }] of rows.entries()) {
-      if (!editable) {
-        continue;
-      }
-      try {
-        lines[offset + i] = editable.format(readBody(editable.entry)) ?? "";
-      } catch {
-        diagnosticLogger.warn(
-          "followup queue kept a captured group history line after a read failure",
-        );
+    for (const [i, row] of rows.entries()) {
+      if (row.editable) {
+        lines[offset + i] = currentHistoryLine(row, active);
       }
     }
     const updated = lines.join("\n");
@@ -174,7 +184,7 @@ function readHistoryBlocks(source: InternalFollowupRun) {
     }
     return changes.size ? changes : undefined;
   } finally {
-    close();
+    active.close();
   }
 }
 

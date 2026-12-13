@@ -31,7 +31,7 @@ type PendingWindow = () => readonly HistoryEntry[];
 type GroupHistoryOwner = {
   id: symbol;
   sources: WeakMap<HistoryEntry, GroupHistoryEntry>;
-  windows: Map<string, Set<PendingWindow>>;
+  windows: Map<string, Map<PendingWindow, (() => void) | undefined>>;
 };
 const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistoryOwner>();
 
@@ -59,10 +59,10 @@ export function groupHistoryScope(
     owner: id,
     key: scope,
     senders,
-    retainQueuedRows(pending: PendingWindow, until: AbortSignal) {
-      const active = windows.get(scope) ?? new Set<PendingWindow>();
+    retainQueuedRows(pending: PendingWindow, until: AbortSignal, onEdit?: () => void) {
+      const active = windows.get(scope) ?? new Map<PendingWindow, (() => void) | undefined>();
       windows.set(scope, active);
-      active.add(pending);
+      active.set(pending, onEdit);
       until.addEventListener(
         "abort",
         () => {
@@ -108,24 +108,36 @@ export function editGroupHistory(
   messageId: string,
   replacement: ReturnType<typeof groupText>,
 ) {
-  const rows = new Set(histories.get(key)?.filter((row) => !inFlightHistory.has(row)));
+  const edited = new Set<GroupHistoryEntry>();
+  const apply = (row: GroupHistoryEntry | undefined) => {
+    if (!row || !matchesGroupHistoryEdit(row, messageId, sender, authDir)) {
+      return false;
+    }
+    if (!edited.has(row)) {
+      editGroupHistoryEntry(row, messageId, replacement);
+      edited.add(row);
+    }
+    return true;
+  };
+  for (const row of histories.get(key) ?? []) {
+    if (!inFlightHistory.has(row)) {
+      apply(row);
+    }
+  }
   const owner = historyOwners.get(histories);
-  for (const pending of owner?.windows.get(JSON.stringify([key, authDir])) ?? []) {
+  for (const [pending, onEdit] of owner?.windows.get(JSON.stringify([key, authDir])) ?? []) {
+    let changed = false;
     for (const entry of pending()) {
-      const row = owner?.sources.get(entry);
-      if (row) {
-        rows.add(row);
+      if (apply(owner?.sources.get(entry))) {
+        changed = true;
       }
     }
-  }
-  let edited: { row: GroupHistoryEntry; messageId: string } | undefined;
-  for (const row of rows) {
-    if (matchesGroupHistoryEdit(row, messageId, sender, authDir)) {
-      editGroupHistoryEntry(row, messageId, replacement);
-      edited ??= { row, messageId };
+    if (changed) {
+      onEdit?.();
     }
   }
-  return edited;
+  const row = edited.values().next().value;
+  return row ? { row, messageId } : undefined;
 }
 
 function joinGroupText(parts: WhatsAppGroupText[]) {

@@ -165,7 +165,6 @@ export function enqueueFollowupRun(
     if (!deferOverflow && !applyFollowupQueueOverflow(queue, run)) {
       return false;
     }
-    capturePendingGroupHistory(run);
     const front =
       options.position === "front" && (!deferOverflow || options.steerCandidate === true);
     queue.lastEnqueuedAt = performance.now();
@@ -250,6 +249,7 @@ export function enqueueFollowupRun(
       retainQueuedHistory(run);
       settleSessionControllerSourceInjectionOrder(input, false);
     }
+    capturePendingGroupHistory(run);
     return true;
   } catch (error) {
     retireSessionControllerInput(input);

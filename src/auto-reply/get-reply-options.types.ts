@@ -171,6 +171,7 @@ export type GetReplyOptions = {
     retainQueuedRows?: (
       pending: () => readonly HistoryEntry[],
       until: AbortSignal,
+      onEdit?: () => void,
     ) => (entry: HistoryEntry) => string;
     senders: WeakMap<HistoryEntry, readonly string[]>;
     includesSender: (senderIds: readonly string[]) => boolean;
