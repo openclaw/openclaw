@@ -157,25 +157,27 @@ export function statusFromText(text: string): ScribeResult | undefined {
   return undefined;
 }
 
-function parseScribeResult(messages: readonly unknown[], answers?: (sent: string) => boolean) {
+function parseScribeResult(
+  messages: readonly unknown[],
+  answers?: (sent: unknown, reply: unknown) => boolean,
+) {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     const result =
       isRecord(message) && message.role === "assistant"
         ? statusFromText(messageText(message))
         : undefined;
-    if (
-      result &&
-      (!answers || answers(messageText(messages[lastSent(messages.slice(0, index))])))
-    ) {
+    if (result && (!answers || answers(messages[lastSent(messages.slice(0, index))], message))) {
       return { result, index };
     }
   }
   return { result: undefined, index: -1 };
 }
 
-const isRunMessage = (sent: string) =>
-  /^(?:\[cron:[^\]]*\]\s*)?Scheduled run of the Knowledge scribe/.test(sent.trimStart());
+const isRunMessage = (sent: unknown) =>
+  /^(?:\[cron:[^\]]*\]\s*)?Scheduled run of the Knowledge scribe/.test(
+    messageText(sent).trimStart(),
+  );
 
 const lastSent = (messages: readonly unknown[]) =>
   messages.findLastIndex((message) => isRecord(message) && message.role === "user");
@@ -348,42 +350,56 @@ function readHistory(host: ScribeReader, session: ScribeSession, agentId: string
     .catch(() => undefined);
 }
 
-function belongsToImport(message: unknown, key: string) {
-  if (!isRecord(message)) {
-    return false;
-  }
-  const meta = message["__openclaw"];
-  const ids = isRecord(meta) ? [meta.idempotencyKey, meta.runId] : [message.idempotencyKey];
-  return ids.some((id) => typeof id === "string" && id.startsWith(key));
-}
-
-async function latestImportReported(
+async function memoryReport(
   host: ScribeReader,
   session: ScribeSession,
   agentId: string,
   history: ScribeHistory,
-  resultIndex: number,
+  visible: boolean,
 ) {
   const key = setupIdempotencyKey("memory", session.key, "");
   const messages = history.messages ?? [];
-  const latest = messages.findLastIndex(
-    (message, index) =>
-      (index === resultIndex || (isRecord(message) && message.role === "user")) &&
-      belongsToImport(message, key),
+  const isImport = (message: unknown) => {
+    if (!isRecord(message)) {
+      return undefined;
+    }
+    const meta = message["__openclaw"];
+    const id = isRecord(meta)
+      ? (meta.runId ?? meta.idempotencyKey ?? message.idempotencyKey)
+      : message.idempotencyKey;
+    return typeof id === "string" ? id.startsWith(key) : undefined;
+  };
+  const untagged =
+    !history.olderCursor && messages.every((message) => isImport(message) === undefined);
+  const answer = parseScribeResult(
+    messages,
+    (sent, reply) => isImport(reply) ?? isImport(sent) ?? (sent === undefined || untagged),
   );
-  if (latest >= 0) {
-    return latest <= resultIndex;
+  const { index, result } = answer;
+  if (!result) {
+    return { ...answer, current: undefined };
   }
-  let cursor = history.olderCursor;
-  const seen = new Set<string>();
-  let earlier = messages.slice(0, resultIndex);
-  while (cursor && !seen.has(cursor) && lastSent(earlier) < 0) {
-    seen.add(cursor);
-    const page = await readHistory(host, session, agentId, cursor);
-    earlier = page?.messages ?? [];
-    cursor = page?.olderCursor;
+  const latest = messages.findLastIndex(
+    (message) => isRecord(message) && message.role === "user" && isImport(message),
+  );
+  if (
+    isImport(messages[index]) === undefined &&
+    lastSent(messages.slice(0, index)) < 0 &&
+    history.olderCursor
+  ) {
+    const older =
+      visible && latest < 0
+        ? await readHistory(host, session, agentId, history.olderCursor)
+        : undefined;
+    const previous = older?.messages ?? [];
+    if (!isImport(previous[lastSent(previous)])) {
+      return { result: undefined, index: -1, current: undefined };
+    }
   }
-  return belongsToImport(earlier[lastSent(earlier)], key);
+  return {
+    ...answer,
+    current: index > (untagged ? lastSent(messages) : latest) ? result : undefined,
+  };
 }
 
 const messageTime = (message: unknown) =>
@@ -447,7 +463,7 @@ async function findSavedRecords(
 export async function loadScribes(
   host: ScribeReader,
   agentId: string,
-  feature?: Page["feature"],
+  view?: Pick<Page, "s" | "feature">,
 ): Promise<ScribeSnapshot[]> {
   const jobs = await findJobs(host, agentId);
   return Promise.all(
@@ -456,9 +472,15 @@ export async function loadScribes(
       const { session, job } = await pairScribe(host, agentId, scribe, keyed);
       const chat = session ? await readHistory(host, session, agentId) : undefined;
       const messages = chat?.messages ?? [];
-      const { result: said, index: resultIndex } = parseScribeResult(messages);
+      const feature =
+        view && (!view.s.scribe || view.s.scribe === scribe.id) ? view.feature : undefined;
+      const imported =
+        scribe.id === "memory" && session && !session.archived && !job && chat
+          ? await memoryReport(host, session, agentId, chat, Boolean(feature))
+          : undefined;
+      const { result: said, index: resultIndex } = imported ?? parseScribeResult(messages);
       const sentIndex = lastSent(messages);
-      let current = resultIndex > sentIndex ? said : undefined;
+      let current = imported ? imported.current : resultIndex > sentIndex ? said : undefined;
       const answer = job
         ? parseScribeResult(messages, isRunMessage)
         : { result: said, index: resultIndex };
@@ -474,14 +496,6 @@ export async function loadScribes(
       }
       let memory;
       if (scribe.id === "memory" && session && !session.archived && !job) {
-        if (
-          !current &&
-          said &&
-          chat &&
-          (await latestImportReported(host, session, agentId, chat, resultIndex))
-        ) {
-          current = said;
-        }
         const at = messageTime(messages[resultIndex]);
         const fromThisTurn =
           at !== undefined && session.startedAt !== undefined

@@ -2,6 +2,7 @@
 
 import { afterEach, expect, it, vi } from "vitest";
 import { defaultOptions, runPrompt, scribeSetup, setupPrompt } from "./scribes-catalog.js";
+import { countScribesOn } from "./scribes-view.js";
 import {
   buttonNamed,
   fixture,
@@ -988,9 +989,33 @@ it("keeps the latest import result through later questions until another import 
   Object.assign(report, { __openclaw: { runId: "knowledge:scribe:memory:memory:first" } });
   calls.length = 0;
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  const example = statusLine("failed", "Example only.");
+  messages.unshift(start("first"));
+  messages.push(example, question);
+  const detail = await render();
+  expect(detail.querySelector(".scribe-status")?.textContent).toBe("Done");
+  expect(detail.textContent).not.toContain("Example only.");
   messages.push(start("retry"), question);
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Available");
   expect(calls.some(([, params]) => params?.cursor === "older")).toBe(false);
+});
+
+it("reads at most one older page only when displaying the Memory result", async () => {
+  const label = "Scribe · Learn from Memory";
+  const { ui, render, calls } = fixture({
+    sessions: { [label]: { key: "memory", displayName: label } },
+    history: { memory: [statusLine("done", "Checked."), userText("What changed?")] },
+    olderHistory: [],
+  });
+  const olderReads = () =>
+    calls.filter(([method, params]) => method === "chat.history" && params?.cursor).length;
+  await countScribesOn(ui.s.context.host, "main");
+  ui.s.scribe = "claim-consolidation";
+  await render();
+  expect(olderReads()).toBe(0);
+  ui.s.scribe = "";
+  await render();
+  expect(olderReads()).toBe(1);
 });
 
 it("targets only a confirmed running import when two are active", async () => {

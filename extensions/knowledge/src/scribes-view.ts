@@ -212,7 +212,7 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const agentId = ui.viewedAgent();
   const selected = scribeById(s.scribe);
   const [loaded, detection] = await Promise.all([
-    loadScribes(host, agentId, ui.feature),
+    loadScribes(host, agentId, ui),
     selected && !selected.plugin
       ? Promise.resolve({})
       : detectSources(host, agentId).catch(() => ({})),
@@ -221,7 +221,7 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   if (host.connection.canAdmin) {
     const wrote = await Promise.all(snapshots.map((snapshot) => update(ui, snapshot, agentId)));
     if (wrote.some(Boolean)) {
-      snapshots = await loadScribes(host, agentId, ui.feature);
+      snapshots = await loadScribes(host, agentId, ui);
     }
   }
   const snapshot = selected && snapshots.find((entry) => entry.scribe.id === selected.id);

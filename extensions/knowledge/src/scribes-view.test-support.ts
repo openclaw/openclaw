@@ -64,7 +64,7 @@ export function fixture(world: {
         };
       case "chat.history":
         if (params?.cursor === "older") {
-          return { messages: world.olderHistory };
+          return { messages: world.olderHistory, olderCursor: "earlier" };
         }
         return {
           olderCursor: world.olderHistory ? "older" : undefined,
