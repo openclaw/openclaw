@@ -57,8 +57,6 @@ export function resolveSessionPermissionExecPolicy(
   const canonical = resolveExecPolicyForMode(mode);
   const base = policy.execPolicy ?? canonical;
   const override = overrides?.mode ? resolveExecPolicyForMode(overrides.mode) : base;
-  // Overrides may tighten a session mode, never loosen it. Dispatch can echo
-  // the session mode alongside explicit security/ask, so clamp both inputs.
   const security = minSecurity(
     base.security,
     minSecurity(override.security, overrides?.security ?? "full"),
@@ -71,7 +69,6 @@ export function resolveSessionPermissionExecPolicy(
     overrides?.ask !== "always"
       ? "off"
       : maxAsk(base.ask, maxAsk(override.ask, overrides?.ask ?? "off"));
-  // Retaining a changed mode would make downstream normalization erase the tightening.
   return {
     mode: security === canonical.security && ask === canonical.ask ? mode : undefined,
     security,
@@ -81,14 +78,6 @@ export function resolveSessionPermissionExecPolicy(
 
 type ExecPolicyFields = { mode?: ExecMode; security?: ExecSecurity; ask?: ExecAsk };
 
-/**
- * Model ceilings only restrict. Security takes the minimum. Ask takes the maximum,
- * except that when either side denies allowlist misses (non-full security, ask
- * off) misses stay denied; a mandatory `always` is never dropped. Unset fields
- * mean unrestricted host exec downstream. The ceiling's canonical mode is used
- * only when it describes the result exactly; otherwise raw fields stay so mode
- * normalization cannot loosen them, and human `ask` outranks reviewer `auto`.
- */
 export function applyExecModeCeiling<T extends ExecPolicyFields>(
   policy: T,
   ceiling: ExecMode,
@@ -112,13 +101,11 @@ export function applyExecModeCeiling<T extends ExecPolicyFields>(
   };
 }
 
-/** Pure final projection shared by local tool construction and worker dispatch. */
 export function projectEffectiveExecPolicy(params: {
   base: { host?: ExecTarget; mode?: ExecMode; security?: ExecSecurity; ask?: ExecAsk };
   overrides?: { host?: ExecTarget; mode?: ExecMode; security?: ExecSecurity; ask?: ExecAsk };
   permissionPolicy?: Pick<PreparedSessionPermissionPolicy, "mode" | "execPolicy">;
   scheduledExecTarget?: ScheduledToolPolicyContext["execTarget"];
-  /** `tools.byProvider[...].exec.mode` entries for the turn's model; applied after every other layer. */
   modelExecCeilings?: readonly ExecMode[];
   participationCeiling?: ParticipationCeiling;
 }) {

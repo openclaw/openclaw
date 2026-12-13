@@ -1,4 +1,3 @@
-/* Mobile leaf only. The composer owns floating placement and the gap above its input. */
 .chat-activity-pills {
   --activity-surface: var(--composer-attached-surface, var(--chat-composer-surface, var(--card)));
   --activity-fade-left: 0px;
@@ -263,7 +262,6 @@
   animation: activity-pill-frames 1.8s steps(60, end) infinite;
   will-change: transform;
 }
-/* The strip moves; its masked frames stay static inside it (see .btn__spinner). */
 .chat-activity-pills .activity-pill__atlas::before {
   content: "";
   position: absolute;

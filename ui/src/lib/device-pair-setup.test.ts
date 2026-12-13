@@ -303,8 +303,6 @@ describe("device pairing setup state", () => {
     expect(completeDevicePairSetup(state, completion("active-setup"))).toBe(false);
   });
 
-  // The modal keeps only what it renders; correlation and presentation fields
-  // survive, the rest of the event is dropped rather than carried as dead state.
   it("keeps only the rendered fields of the completion payload", () => {
     expect(
       parseDevicePairSetupCompletion({
@@ -411,8 +409,6 @@ describe("device pairing setup state", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // The completion broadcast is droppable, so expiry has to ask the gateway
-  // before it can claim the credential was never used.
   it("reconciles a missed completion at expiry instead of showing expired", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
@@ -577,7 +573,6 @@ describe("device pairing setup state", () => {
     );
 
     await refreshDevicePairSetup(state);
-    // Even an already-lapsed credential reconciles first; expiry lands one turn later.
     await vi.advanceTimersByTimeAsync(0);
 
     expect(state.devicePairSetupLifecycle).toEqual({ phase: "expired", access: "full" });

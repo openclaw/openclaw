@@ -8,7 +8,6 @@ export function registerGooglePlanNodeRelay(api: OpenClawPluginApi) {
   api.registerNodeHostCommand({
     command: COMMAND,
     cap: "google-sign-in",
-    // The listener lives only inside one invocation, which the node host already tracks.
     hasActiveWork: () => false,
     handle: async (paramsJSON, _io, context) => {
       const params = asOptionalRecord(paramsJSON ? JSON.parse(paramsJSON) : undefined);
@@ -43,7 +42,6 @@ export function registerGooglePlanNodeRelay(api: OpenClawPluginApi) {
       }
     },
   });
-  // Only a loopback listener for a Gateway-generated state; no device data or credentials.
   api.registerNodeInvokePolicy({
     commands: [COMMAND],
     defaultPlatforms: ["macos", "linux", "windows"],
@@ -51,7 +49,6 @@ export function registerGooglePlanNodeRelay(api: OpenClawPluginApi) {
   });
 }
 
-/** Relay failures never settle sign-in: the listener and paste paths remain available. */
 export async function relayGooglePlanCode(params: {
   nodes: NonNullable<ProviderAuthContext["nodes"]>;
   state: string;

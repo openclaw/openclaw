@@ -1,8 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Activity-only copy is registered when the lazy Activity page loads so the
-// diagnostic inspector does not tax every Control UI startup.
 const enActivity = {
   activity: {
     pulse: {

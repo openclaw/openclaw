@@ -1,13 +1,10 @@
 import type { Locator } from "playwright";
 import { expect } from "vitest";
 
-/** Press Show more without Playwright's scroll into view: in a lone list that
- *  scroll reaches the list's end, which shows a page by itself. */
 export async function showNextSidebarPage(more: Locator): Promise<void> {
   await more.evaluate((button: HTMLElement) => button.click());
 }
 
-/** Expand one grouped fixture through the published pages, including virtualized rows. */
 export async function expandSidebarSessions(section: Locator, total: number): Promise<void> {
   const row = section.locator(".sidebar-session-window > [aria-setsize]").first();
   const size = async () => Number(await row.getAttribute("aria-setsize"));

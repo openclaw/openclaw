@@ -37,7 +37,6 @@ const ENDPOINT_ENV_KEYS = [
 ] as const;
 const OTEL_GLOBAL_LOGS_KEY = Symbol.for("io.opentelemetry.js.api.logs");
 
-// Real-SDK suites share one owner for global registrations, providers, and environment cleanup.
 export function installRealOtelSdkTestHarness({
   env = [],
   owned = false,

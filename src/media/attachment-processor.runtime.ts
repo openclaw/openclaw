@@ -30,7 +30,6 @@ export function isGenericContainerMime(mime?: string): boolean {
 }
 
 function readAttachmentImageMetadata(base64: string) {
-  // Fixed headers are selected from bytes, never MIME hints.
   if (base64.startsWith("iVBORw0KGgoAAAAN")) {
     return readImageMetadataFromHeader(Buffer.from(base64.slice(0, 32), "base64"));
   }
@@ -54,7 +53,6 @@ function readAttachmentImageMetadata(base64: string) {
       }
     }
   }
-  // Preserve permissive parsing of malformed or unusually long headers and other formats.
   return readImageMetadataFromHeader(Buffer.from(base64, "base64"));
 }
 
@@ -63,7 +61,6 @@ export async function prepareAttachment(input: AttachmentInput): Promise<Prepare
   if (!facts) {
     throw new Error(`attachment ${input.label}: invalid base64 content`);
   }
-  // Reuse large upload bytes for sniffing; above the image cap, classify before decoding.
   let buffer =
     input.imageStorage !== "inline" &&
     facts.decodedBytes > ATTACHMENT_OFFLOAD_THRESHOLD_BYTES &&
@@ -89,7 +86,6 @@ export async function prepareAttachment(input: AttachmentInput): Promise<Prepare
   ) {
     const classification = await classifyAttachmentBytes({ buffer, name: input.label });
     if (classification.class === "text" && classification.charset) {
-      // Inferred MIME becomes a persisted content type; retain its byte-derived encoding.
       mime = `${mime}; charset=${classification.charset}`;
     }
   }

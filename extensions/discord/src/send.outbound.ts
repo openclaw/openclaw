@@ -58,7 +58,6 @@ type DiscordSendOpts = Omit<DiscordReactOpts, "timeoutMs"> &
     threadId?: string | number;
     suppressEmbeds?: boolean;
     allowedMentions?: DiscordAllowedMentions;
-    /** Persist each concrete platform send before any later chunk can fail. */
     onDeliveryResult?: (result: DiscordSendResult) => Promise<void> | void;
     /** @internal Refresh durable custody immediately before Discord REST I/O. */
     onPlatformSendDispatch?: () => Promise<void>;
@@ -67,10 +66,8 @@ type DiscordSendOpts = Omit<DiscordReactOpts, "timeoutMs"> &
   };
 
 const DEFAULT_DISCORD_MEDIA_MAX_MB = 100;
-/** Discord's ChannelFlags.RequireTag is bit 4 on forum/media parent channels. */
 const DISCORD_FORUM_REQUIRE_TAG_FLAG = 1 << 4;
 
-/** Discord thread names are capped at 100 characters. */
 const DISCORD_THREAD_NAME_LIMIT = 100;
 
 function deriveForumThreadName(text: string): string {
@@ -81,7 +78,6 @@ function deriveForumThreadName(text: string): string {
   );
 }
 
-/** Forum/Media channels cannot receive regular messages; detect them here. */
 function isForumLikeChannel(
   channel?: APIChannel,
 ): channel is APIGuildForumChannel | APIGuildMediaChannel {
@@ -93,7 +89,6 @@ export async function sendMessageDiscord(
   text: string,
   opts: DiscordSendOpts,
 ): Promise<DiscordSendResult> {
-  // The REST scheduler can retry after this sender's last handoff check.
   return await withDiscordRequestAuthority(opts.assertPlatformSendAuthorized, async () => {
     const cfg = requireRuntimeConfig(opts.cfg, "Discord send");
     const { token, rest, request, account: accountInfo } = createDiscordClient({ ...opts, cfg });
@@ -120,7 +115,6 @@ export async function sendMessageDiscord(
     );
     const { channelId } = await resolveChannelId(rest, recipient, request);
 
-    // Forum/Media channels reject POST /messages; auto-create a thread post instead.
     const channel = await resolveDiscordChannel(rest, channelId);
     const deliveredResults: DiscordSendResult[] = [];
     let deliveryThreadId: string | undefined;
@@ -251,8 +245,6 @@ export async function sendMessageDiscord(
               {
                 body: {
                   name: threadName,
-                  // Discord clients preselect the parent default; the REST endpoint otherwise
-                  // falls back to 4320 minutes, so carry the fetched parent value explicitly.
                   ...(channel.default_auto_archive_duration === undefined
                     ? {}
                     : { auto_archive_duration: channel.default_auto_archive_duration }),

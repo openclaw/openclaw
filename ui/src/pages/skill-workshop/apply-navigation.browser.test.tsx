@@ -89,7 +89,6 @@ it("keeps the applied skill open when an earlier Retry returns its old draft lis
   await expect.element(archive).toBeEnabled();
 
   retry.resolve(original);
-  // The older inventory has arrived when the live skill's list description disappears.
   await expect.element(description).not.toBeInTheDocument();
   await expect.element(restore).not.toBeInTheDocument();
   expect(context.router.getState().location.search).toBe("?skill=plum-notes");

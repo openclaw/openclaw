@@ -53,7 +53,7 @@ function normalizeIdentifier(value: string): string {
 function splitSqlStatements(sourceSql: string): string[] {
   return sourceSql
     .split(/;\s*(?:\r?\n|$)/u)
-    .map((statement) => statement.trim())
+    .map((statement) => statement.replace(/^(?:\s*--[^\r\n]*(?:\r?\n|$))+/u, "").trim())
     .filter(Boolean);
 }
 

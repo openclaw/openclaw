@@ -8,7 +8,6 @@ import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { REQUESTY_LIVE_MODEL_DISCOVERY } from "./provider-catalog.js";
 import { isRequestyAnthropicModel, REQUESTY_PROVIDER_ID } from "./provider-models.js";
 
-// Requesty attributes traffic per client through these headers.
 const REQUESTY_ATTRIBUTION_HEADERS = {
   "HTTP-Referer": "https://openclaw.ai",
   "X-Title": "OpenClaw",

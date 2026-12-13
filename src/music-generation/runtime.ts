@@ -31,11 +31,9 @@ const log = createSubsystemLogger("music-generation");
 type MusicGenerationRuntimeDeps = {
   getProvider?: typeof getMusicGenerationProvider;
   listProviders?: typeof listMusicGenerationProviders;
-  /** The requester's admitted authority for tool and Gateway callers. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
-/** Generate music with provider fallback and capability-aware request normalization. */
 export async function generateMusic(
   params: GenerateMusicParams,
   deps: MusicGenerationRuntimeDeps = {},
@@ -138,7 +136,6 @@ async function runMusicGeneration(
           if (format) {
             const supportedFormats =
               caps.supportedFormatsByModel?.[candidate.model] ?? caps.supportedFormats ?? [];
-            // An empty list means the provider validates formats internally.
             if (
               !caps.supportsFormat ||
               (supportedFormats.length > 0 && !supportedFormats.includes(format))
