@@ -182,6 +182,7 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/deepseek-search.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-session-companion-private.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-session-diff-folding.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-session-file-names.real-gateway.e2e.test.ts",
   "ui/src/pages/workboard/workboard-distribution.e2e.test.ts",
   "ui/src/e2e/chat-wait-clock.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-yield-pending-reply.real-gateway.e2e.test.ts",
