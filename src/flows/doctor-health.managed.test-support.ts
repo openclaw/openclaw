@@ -105,6 +105,14 @@ async function runManagedRepair(
     materializeSharedStateDatabase(state.env);
     await seedCompletedRuntimePinMigration(state.env);
     const interactive = outcome.startsWith("interactive-");
+    const legacyService = outcome === "interactive-ready" && process.platform === "linux";
+    if (legacyService) {
+      vi.stubEnv("XDG_CONFIG_HOME", state.stateDir);
+      await state.writeText(
+        "systemd/user/clawdbot-gateway.service",
+        "[Service]\nExecStart=/usr/bin/node /opt/clawdbot/dist/entry.js gateway\n",
+      );
+    }
     const declined = outcome === "interactive-declined";
     const clean = declined || outcome.startsWith("clean-") || outcome.startsWith("update-");
     const archiveVerification = is("archive-verification", "update-parent-stopped");
@@ -509,6 +517,16 @@ async function runManagedRepair(
         expect(mocks.lint).toHaveBeenCalledBefore(runtime.exit);
         expectUnchanged();
         return;
+      }
+      if (legacyService) {
+        expect(mocks.confirm).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            message: expect.stringContaining("Remove legacy gateway services now?"),
+          }),
+        );
+        expect(mocks.confirm.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+          mocks.waitForGatewayHealthyRestart.mock.invocationCallOrder[0]!,
+        );
       }
       if (outcome === "ready") {
         expect(runtime.log).not.toHaveBeenCalledWith(

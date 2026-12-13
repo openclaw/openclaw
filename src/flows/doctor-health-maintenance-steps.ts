@@ -223,5 +223,10 @@ export async function finishDoctorMaintenanceThenDiagnose(params: {
   ) {
     const { offerToStartDisabledMacGateway } = await import("../commands/doctor-platform-notes.js");
     await offerToStartDisabledMacGateway(completed.prompter);
+    if (maintenance.gatewayRestartVerified && !completed.prompter.repairMode.updateInProgress) {
+      const { maybeScanExtraGatewayServices } =
+        await import("../commands/doctor-gateway-services.js");
+      await maybeScanExtraGatewayServices(completed.options, completed.runtime, completed.prompter);
+    }
   }
 }

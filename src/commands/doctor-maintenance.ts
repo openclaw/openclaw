@@ -82,6 +82,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
   let serviceVerdict: PreManagedServiceStop["serviceUpdateVerdict"];
   let stopDeadline: number | undefined;
   let stoppedAtMs: number | undefined;
+  let gatewayRestartVerified = false;
   const warnings: string[] = [];
   const warn = (message: string) => {
     warnings.push(message);
@@ -291,6 +292,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         cause: error,
       });
     }
+    gatewayRestartVerified = true;
     params.runtime.log("Gateway restarted and verified after Doctor maintenance.");
     if (before.stopped && stoppedAtMs !== undefined) {
       const seconds = (Date.now() - stoppedAtMs) / 1000;
@@ -704,6 +706,9 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
   const maintenance = {
     signal: exit.signal,
     serviceUpdateVerdict: serviceVerdict,
+    get gatewayRestartVerified() {
+      return gatewayRestartVerified;
+    },
     warnings,
     failureFacts,
     get databaseWrites() {
