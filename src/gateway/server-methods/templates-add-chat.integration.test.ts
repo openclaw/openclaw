@@ -11,6 +11,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../../plugins/installed-plugin-index-records.js";
@@ -693,6 +694,27 @@ it.each(["fetch", "workspace", "manifest collision"] as const)(
     });
   },
 );
+
+it("skips an unlisted agent's existing main session without adopting it", async () => {
+  await withGateway(async (gateway) => {
+    deliver(await writeTemplate(gateway.root));
+    const scope = { agentId: "travel-copilot", sessionKey };
+    await upsertSessionEntryCore(scope, { sessionId: "original-chat", label: "Keep me" });
+    const original = await readSessionEntryReadOnlyInWorker(scope);
+    expect(original?.sessionId).toBe("original-chat");
+
+    const [ok, result, error] = await gateway.add(chatAdd);
+
+    expect(ok, JSON.stringify(error)).toBe(true);
+    expect(result).toMatchObject({
+      agentId: "travel-copilot-2",
+      status: "complete",
+      sessionKey: "agent:travel-copilot-2:main",
+    });
+    expect(await readSessionEntryReadOnlyInWorker(scope)).toEqual(original);
+    expect(gateway.config().agents?.entries?.["travel-copilot"]).toBeUndefined();
+  });
+});
 
 it("gives the new agent an unused id when the Template's id is taken", async () => {
   const existing = { name: "My own travel agent" };
